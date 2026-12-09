@@ -1,7 +1,7 @@
 //! The second-factor tables as [`NoSecondFactors::connect`](super::NoSecondFactors::connect)
 //! asks the catalog about them: the table names and the key every one has. The MFA domain's own
 //! entities (feature `mfa`) are the tables; a test pins these names to them. A catalog check on
-//! `ForgeReady` itself would replace this module (#530).
+//! `ForgeReady` itself (`ForgeReady::missing_tables`, #530) would replace this module.
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};

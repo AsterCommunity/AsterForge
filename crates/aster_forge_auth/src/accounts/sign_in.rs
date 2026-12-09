@@ -148,6 +148,7 @@ impl NoSecondFactors {
     /// [`NoSecondFactorsError::SecondFactorsMigrated`] when either table, or anything of that
     /// name, exists; [`NoSecondFactorsError::Catalog`] when the catalog query failed.
     pub async fn connect(ready: &ForgeReady) -> Result<Self, NoSecondFactorsError> {
+        // TODO(#530): ask `ForgeReady` for the missing tables instead of this stand-in store.
         // No table of its own, so it always connects; failing closed all the same.
         let Ok(probe::Catalog { db, clock }) = probe::Catalog::connect(ready) else {
             return Err(NoSecondFactorsError::SecondFactorsMigrated);

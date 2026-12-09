@@ -125,7 +125,8 @@ cutover: stop old instances before the new one migrates. (#139)
     (`SignInDecision`: `SignedIn`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
     `NoSecondFactors::sign_in` in a product without second factors (`NoSecondFactors::connect`
     asks the database catalog and refuses when Forge's second-factor tables exist, whatever set
-    the component verified). An account with TOTP needs a code
+    the component verified; it decides at startup, so turning on second factors means restarting
+    every component). An account with TOTP needs a code
     or a recovery code after a password or a passkey with presence only; a passkey asserted with
     user verification (`PasskeyVerification::UserVerified`) counts as both factors, on the
     product's word: Forge does not verify WebAuthn assertions (#529). A first factor recorded for
