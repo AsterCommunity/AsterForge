@@ -1,6 +1,6 @@
-//! `reverify`: "confirm it's you" in a live session. The session counts as just signed in, on the
-//! clock read under the lock, and nothing else about it changes. A product without second factors
-//! completes it with `NoSecondFactors`; the MFA tests cover the second-factor step.
+//! `reverify`: "confirm it's you" in a live session. The session's own row counts as just signed
+//! in, on the clock read under the lock, and nothing else about it changes. A product without
+//! second factors completes it with `NoSecondFactors`; the MFA tests cover the second-factor step.
 
 use aster_forge_auth::accounts::{NoSecondFactors, ReverifyInput, ReverifyLock, SessionProofError};
 
@@ -10,9 +10,6 @@ use super::*;
 fn passkey_of(account: &Account) -> FirstFactor {
     FirstFactor::passkey(account, PasskeyVerification::UserVerified)
 }
-
-/// The product's session rows: the key is the token's `sid`.
-const SESSIONS: &str = "product_sessions";
 
 /// What a confirmation completed: the session it named and its new sign-in time.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,7 +29,7 @@ async fn no_second(db: &DatabaseConnection) -> NoSecondFactors {
 }
 
 /// [`AccountStore::reverify`] and the second-factor step in one transaction, with a first
-/// factor: what it confirmed, or `None`. Writes nothing of the product's.
+/// factor: what it confirmed, or `None`.
 async fn reverified(
     db: &DatabaseConnection,
     store: &AccountStore,
@@ -56,198 +53,35 @@ async fn reverified_with(
         };
         Ok(steps
             .sign_in(pending.advance::<Mfa>(), input)
-            .map(|reverified| {
-                let (_, session, signed_in_at) = reverified.into_parts();
-                Confirmed {
-                    session,
-                    signed_in_at,
-                }
+            .await?
+            .map(|reverified| Confirmed {
+                session: reverified.session().clone(),
+                signed_in_at: reverified.signed_in_at(),
             }))
     })
     .await
     .expect("reverify")
 }
 
-/// Why the product's confirmation did not commit.
-#[derive(Debug)]
-enum ConfirmError {
-    Store(AccountStoreError),
-    Database(aster_forge_db::DbError),
-    /// The session row is gone or revoked: rolled back.
-    NoSession,
-}
-
-impl From<AccountStoreError> for ConfirmError {
-    fn from(error: AccountStoreError) -> Self {
-        Self::Store(error)
-    }
-}
-
-impl From<aster_forge_db::DbError> for ConfirmError {
-    fn from(error: aster_forge_db::DbError) -> Self {
-        Self::Database(error)
-    }
-}
-
-impl std::fmt::Display for ConfirmError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Store(error) => write!(formatter, "store: {error}"),
-            Self::Database(error) => write!(formatter, "database: {error}"),
-            Self::NoSession => formatter.write_str("no live session row"),
-        }
-    }
-}
-
-/// The product's whole confirmation, as the docs describe it: reverify, the second-factor step,
-/// and the update of exactly this one live session row, else a rollback.
-async fn confirm(
+/// The sign-in time the session row of `session` holds, if it is live.
+async fn row_signed_in_at(
     db: &DatabaseConnection,
-    store: &AccountStore,
-    steps: &NoSecondFactors,
-    session: &SessionProof,
-    by: &FirstFactor,
-) -> Result<bool, ConfirmError> {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        let ReverifyLock::Pending(pending) = store.reverify(auth, session).await? else {
-            return Ok(false);
-        };
-        let Some(reverified) =
-            steps.sign_in(pending.advance::<Mfa>(), ReverifyInput::FirstFactor(by))
-        else {
-            return Ok(false);
-        };
-        let (held, session, signed_in_at) = reverified.into_parts();
-        let updated = held
-            .auth()
-            .transaction()
-            .execute_raw(Statement::from_string(
-                db.get_database_backend(),
-                format!(
-                    "UPDATE {SESSIONS} SET signed_in_at = {} WHERE id = '{}' AND account_id = {} \
-                     AND revoked = 0",
-                    signed_in_at.timestamp(),
-                    session.as_str(),
-                    held.account().id()
-                ),
-            ))
-            .await
-            .map_err(aster_forge_db::DbError::from)?;
-        if updated.rows_affected() != 1 {
-            return Err(ConfirmError::NoSession);
-        }
-        Ok(true)
-    })
-    .await
-}
-
-/// The sign-in time of the product's session row `id`.
-async fn session_signed_in_at(db: &DatabaseConnection, id: &str) -> Option<i64> {
-    scalar(
-        db,
-        &format!("SELECT signed_in_at FROM {SESSIONS} WHERE id = '{id}'"),
-    )
-    .await
-}
-
-/// The proof of `account`'s session `id`, signed in at the time its row holds.
-async fn proof_from_row(db: &DatabaseConnection, account: &Account, id: &str) -> SessionProof {
-    let signed_in = session_signed_in_at(db, id).await.expect("row");
-    SessionProof::new(
-        &verified(
-            &tokens_of(account, id, Restriction::None, T0).access_token,
-            AuthTokenType::Access,
-            T0,
-        ),
-        account,
-        at(signed_in),
-    )
-    .expect("a session proof")
-}
-
-/// Of two sessions of one account, only the one confirmed in place moves its sign-in time and
-/// becomes recent; a session revoked on its own confirms nothing and the transaction rolls back.
-pub(super) async fn only_the_confirmed_session_moves(backend: Backend) {
-    let (database, db, store, clock) = open(backend).await;
-    let alice = alice(&db, &store).await;
-    execute(
-        &db,
-        &format!(
-            "CREATE TABLE {SESSIONS} (id VARCHAR(64) PRIMARY KEY, account_id BIGINT NOT NULL, \
-             signed_in_at BIGINT NOT NULL, revoked INTEGER NOT NULL)"
-        ),
-    )
-    .await;
-    for id in ["session-1", "session-2"] {
-        execute(
-            &db,
-            &format!(
-                "INSERT INTO {SESSIONS} (id, account_id, signed_in_at, revoked) \
-                 VALUES ('{id}', {}, {T0}, 0)",
-                alice.id()
-            ),
-        )
-        .await;
-    }
-    let steps = no_second(&db).await;
-    clock.set(at(T0 + 3600));
-    let first = proof_from_row(&db, &alice, "session-1").await;
-    let passkey = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
-    assert!(
-        confirm(&db, &store, &steps, &first, &passkey)
-            .await
-            .expect("confirmed"),
-        "session-1 confirmed"
-    );
-    assert_eq!(
-        (
-            session_signed_in_at(&db, "session-1").await,
-            session_signed_in_at(&db, "session-2").await
-        ),
-        (Some(T0 + 3600), Some(T0)),
-        "only the confirmed session row moved"
-    );
-    let second = proof_from_row(&db, &alice, "session-2").await;
-    assert!(
-        in_session(
-            &db,
-            &store,
-            &proof_from_row(&db, &alice, "session-1").await,
-            Recency::Recent
-        )
+    account: AccountId,
+    session: &SessionId,
+) -> Option<DateTime<Utc>> {
+    sessions_at(db, T0)
         .await
-        .is_some(),
-        "the confirmed session is recent"
-    );
-    assert_eq!(
-        in_session(&db, &store, &second, Recency::Recent).await,
-        None,
-        "the other one is not"
-    );
-
-    execute(
-        &db,
-        &format!("UPDATE {SESSIONS} SET revoked = 1 WHERE id = 'session-2'"),
-    )
-    .await;
-    assert!(
-        matches!(
-            confirm(&db, &store, &steps, &second, &passkey).await,
-            Err(ConfirmError::NoSession)
-        ),
-        "a revoked session row: rolled back"
-    );
-    assert_eq!(
-        session_signed_in_at(&db, "session-2").await,
-        Some(T0),
-        "nothing moved"
-    );
-    close(database, db).await;
+        .list_in(db, account)
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|info| &info.session == session)
+        .map(|info| info.signed_in_at)
 }
 
-/// A session too old for [`Recency::Recent`] proves itself again: the new sign-in time is the
-/// clock read under the lock, a session proof made with it is recent, the session version does not
-/// move (the session, and every other one, stays live), and a stale session still needs it.
+/// A session too old for [`Recency::Recent`] proves itself again: its row's new sign-in time is
+/// the clock read under the lock, the same proof is now recent, and the session version does not
+/// move.
 pub(super) async fn a_reverified_session_counts_as_just_signed_in(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
@@ -258,22 +92,27 @@ pub(super) async fn a_reverified_session_counts_as_just_signed_in(backend: Backe
         None,
         "an hour-old sign-in is not recent"
     );
-
-    let reverified = reverified(
-        &db,
-        &store,
-        &stale,
-        &FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly),
-    )
-    .await
-    .expect("the same account, live, at its version");
+    let reverified = reverified(&db, &store, &stale, &passkey_of(&alice))
+        .await
+        .expect("the same account, live, at its version");
     assert_eq!(
         reverified,
         Confirmed {
-            session: SessionId::new("session-1").expect("id"),
+            session: stale.session().clone(),
             signed_in_at: at(T0 + 3600),
         },
         "the clock under the lock, for the proof's session"
+    );
+    assert_eq!(
+        row_signed_in_at(&db, alice.id(), stale.session()).await,
+        Some(at(T0 + 3600)),
+        "written to the session's row"
+    );
+    assert!(
+        in_session(&db, &store, &stale, Recency::Recent)
+            .await
+            .is_some(),
+        "recent with its new sign-in time"
     );
     let after = locked(&db, &store, alice.id()).await.expect("live");
     assert_eq!(
@@ -281,27 +120,62 @@ pub(super) async fn a_reverified_session_counts_as_just_signed_in(backend: Backe
         alice.session_version(),
         "no session ends"
     );
-    let renewed = SessionProof::new(
-        &verified(
-            &tokens(&alice, Restriction::None, T0).access_token,
-            AuthTokenType::Access,
-            T0,
-        ),
-        &after,
-        reverified.signed_in_at,
-    )
-    .expect("the same session");
+    close(database, db).await;
+}
+
+/// Of two sessions of one account, only the one confirmed in place moves its sign-in time and
+/// becomes recent; a session revoked on its own confirms nothing.
+pub(super) async fn only_the_confirmed_session_moves(backend: Backend) {
+    let (database, db, store, clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let first = session_of(&db, &alice, T0).await;
+    let second = session_of(&db, &alice, T0).await;
+    assert_ne!(first.session(), second.session(), "two sessions");
+    clock.set(at(T0 + 3600));
     assert!(
-        in_session(&db, &store, &renewed, Recency::Recent)
+        reverified(&db, &store, &first, &passkey_of(&alice))
             .await
-            .is_some(),
-        "recent with its new sign-in time"
+            .is_some()
+    );
+    assert_eq!(
+        (
+            row_signed_in_at(&db, alice.id(), first.session()).await,
+            row_signed_in_at(&db, alice.id(), second.session()).await
+        ),
+        (Some(at(T0 + 3600)), Some(at(T0))),
+        "only the confirmed session's row moved"
     );
     assert!(
-        in_session(&db, &store, &stale, Recency::Any)
+        in_session(&db, &store, &first, Recency::Recent)
             .await
             .is_some(),
-        "the session itself is still live"
+        "the confirmed session is recent"
+    );
+    assert_eq!(
+        in_session(&db, &store, &second, Recency::Recent).await,
+        None,
+        "the other one is not"
+    );
+
+    let sessions = sessions_at(&db, T0 + 3600).await;
+    let revoked = with_transaction(&AuthConnection::new(&db), async |auth| {
+        let AccountLock::Held(held) = store.lock(auth, alice.id()).await? else {
+            panic!("live");
+        };
+        sessions.revoke_in(&held, second.session()).await
+    })
+    .await
+    .expect("revoke");
+    assert!(revoked, "signed out one device");
+    assert_eq!(
+        reverified(&db, &store, &second, &passkey_of(&alice)).await,
+        None,
+        "a revoked session confirms nothing"
+    );
+    assert_eq!(
+        in_session(&db, &store, &second, Recency::Any).await,
+        None,
+        "and acts for nothing"
     );
     close(database, db).await;
 }
@@ -324,16 +198,26 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
     let session = session_of(&db, &alice, T0).await;
     let before = alice.session_version();
 
-    assert_eq!(
-        SessionProof::new(
-            &verified(
-                &tokens(&alice, Restriction::MustChangePassword, T0).access_token,
-                AuthTokenType::Access,
-                T0,
-            ),
-            &alice,
-            at(T0),
+    let (restricted, _) = live_session(&db, &alice, T0).await;
+    execute(
+        &db,
+        &format!(
+            "UPDATE {} SET restriction = 'must_change_password' WHERE account_id = {} \
+             AND restriction = 'none' AND id <> '{}'",
+            aster_forge_auth::SESSIONS_TABLE,
+            alice.id(),
+            session.session().as_str()
         ),
+    )
+    .await;
+    let restricted = sessions_at(&db, T0)
+        .await
+        .live(&restricted.access_token)
+        .await
+        .expect("read")
+        .expect("live");
+    assert_eq!(
+        SessionProof::new(&restricted),
         Err(SessionProofError::Restricted),
         "a session that must change its password can't ask"
     );

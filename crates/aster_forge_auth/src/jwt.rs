@@ -7,7 +7,9 @@ use crate::{
     AccountPublicId, AuthError, JwtLeeway, RefreshJti, Result, SessionId, SessionVersion,
     TokenBytes, TokenLifetime,
 };
-use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
+#[cfg(feature = "accounts")]
+use aster_forge_crypto::hmac_sign;
+use aster_forge_crypto::{HmacAlgorithm, hmac_verify};
 use aster_forge_utils::time::TimeSource;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};

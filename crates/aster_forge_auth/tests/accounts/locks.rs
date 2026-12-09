@@ -364,6 +364,7 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
             };
             Ok(no_second
                 .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+                .await?
                 .map(|signed_in| signed_in.held().account().id()))
         })
         .await

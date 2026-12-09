@@ -195,10 +195,10 @@ pub(crate) mod purpose {
         fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a>;
 
         /// Completes the sign-in on `held`.
-        fn complete<'t>(
+        fn complete(
             self,
-            held: Held<'t, stage::Mfa>,
-        ) -> impl Future<Output = Result<Self::Done<'t>, aster_forge_db::DbError>> + Send;
+            held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<Self::Done<'_>, aster_forge_db::DbError>> + Send;
     }
 }
 
@@ -235,11 +235,11 @@ impl purpose::Complete for NewSession {
         }
     }
 
-    async fn complete<'t>(
+    fn complete(
         self,
-        held: Held<'t, stage::Mfa>,
-    ) -> Result<SignedIn<'t>, aster_forge_db::DbError> {
-        Ok(SignedIn { held })
+        held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<SignedIn<'_>, aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(SignedIn { held }))
     }
 }
 
@@ -279,10 +279,10 @@ impl purpose::Complete for InPlace {
         }
     }
 
-    async fn complete<'t>(
+    async fn complete(
         self,
-        held: Held<'t, stage::Mfa>,
-    ) -> Result<Reverified<'t>, aster_forge_db::DbError> {
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<Reverified<'_>, aster_forge_db::DbError> {
         let signed_in_at = held.locked_at();
         // The session's row is locked (`reverify`): move only its sign-in time.
         super::sessions::entity::Entity::update_many()

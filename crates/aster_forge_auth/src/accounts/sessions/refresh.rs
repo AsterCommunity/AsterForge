@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use aster_forge_db::lock::LockedOne;
-use aster_forge_db::transaction::with_transaction;
-use chrono::TimeDelta;
+use aster_forge_db::transaction::{InTransaction, with_transaction};
+use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
@@ -12,7 +12,7 @@ use super::entity::{self as session, Column};
 use super::{IssuedSession, Sessions, after, rows, whole_seconds};
 use crate::accounts::error::{AccountStoreError, Result};
 use crate::jwt::PairClaims;
-use crate::{AccountId, AuthConnection, AuthTokenType, RefreshJti, TokenLifetimes};
+use crate::{AccountId, AuthConnection, AuthTokenType, RefreshJti, TokenClaims, TokenLifetimes};
 
 /// How long after a rotation a refresh with the token it replaced gets the same new pair: two
 /// tabs, or a retry after a lost response, refreshing at once (47, 2026-12-09, following RFC
@@ -74,6 +74,7 @@ impl Sessions {
     /// [`AccountStoreError::Signing`], [`AccountStoreError::CorruptRow`],
     /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`]; nothing was written.
     pub async fn refresh(&self, refresh_token: &str, lifetimes: TokenLifetimes) -> Result<Refresh> {
+        // Verify.
         let Ok(verified) = self
             .tokens()
             .verifier
@@ -92,125 +93,181 @@ impl Sessions {
         else {
             return Ok(refused(RefreshRefusal::Ended));
         };
-        let account_id = AccountId::new(found.account_id);
-        let outcome = with_transaction(
-            &AuthConnection::new(self.db()),
-            async |auth| -> Result<Refresh> {
-                let txn = auth.transaction();
-                let Some((account, now)) =
-                    crate::accounts::rows::lock(&txn, self.clock(), account_id).await?
-                else {
-                    return Ok(refused(RefreshRefusal::Ended));
-                };
-                let LockedOne::Found(row) = rows::lock(&txn, &claims.sid).await? else {
-                    return Ok(refused(RefreshRefusal::Ended));
-                };
-                let row = row.into_row();
-                if !rows::is_live(&row, &account, now)
-                    || claims.sub != account.public_id()
-                    || claims.session_version != account.session_version()
-                {
-                    return Ok(refused(RefreshRefusal::Ended));
-                }
-                let Some(restriction) = rows::restriction_of(&row.restriction) else {
-                    return Err(AccountStoreError::CorruptRow {
-                        account: account.id(),
-                        column: "restriction",
-                    });
-                };
-                let pair =
-                    |refresh_jti: RefreshJti,
-                     issued_at: chrono::DateTime<chrono::Utc>,
-                     access: chrono::DateTime<chrono::Utc>,
-                     refresh: chrono::DateTime<chrono::Utc>| PairClaims {
-                        subject: account.public_id(),
-                        session: claims.sid.clone(),
-                        version: account.session_version(),
-                        restriction,
-                        refresh_jti,
-                        issued_at: issued_at.timestamp(),
-                        access_expires_at: access.timestamp(),
-                        refresh_expires_at: refresh.timestamp(),
-                    };
-                if presented.as_str() == row.current_refresh_jti {
-                    let issued_at = whole_seconds(now)?;
-                    let next = self
-                        .tokens()
-                        .signer
-                        .next_refresh_jti()
-                        .map_err(AccountStoreError::Signing)?;
-                    let access = after(issued_at, lifetimes.access.get::<i64>());
-                    let refresh = after(issued_at, lifetimes.refresh.get::<i64>());
-                    let tokens = self
-                        .tokens()
-                        .signer
-                        .sign_pair(&pair(next.clone(), issued_at, access, refresh))
-                        .map_err(AccountStoreError::Signing)?;
-                    session::Entity::update_many()
-                        .col_expr(
-                            Column::PreviousRefreshJti,
-                            Expr::value(Some(row.current_refresh_jti.clone())),
-                        )
-                        .col_expr(Column::CurrentRefreshJti, Expr::value(next.as_str()))
-                        .col_expr(Column::CurrentIssuedAt, Expr::value(issued_at))
-                        .col_expr(Column::CurrentAccessExpiresAt, Expr::value(access))
-                        .col_expr(Column::RefreshExpiresAt, Expr::value(refresh))
-                        .col_expr(Column::RotatedAt, Expr::value(Some(now)))
-                        .filter(Column::Id.eq(row.id.as_str()))
-                        .exec(&txn)
-                        .await?;
-                    aster_forge_logging::debug!(decision = "rotated", "session refreshed");
-                    return Ok(Refresh::Rotated(IssuedSession {
-                        session: claims.sid.clone(),
-                        tokens,
-                    }));
-                }
-                let within_grace = row.previous_refresh_jti.as_deref() == Some(presented.as_str())
-                    && row.rotated_at.is_some_and(|rotated| {
-                        let age = now - rotated;
-                        age >= TimeDelta::zero()
-                            && age
-                                <= TimeDelta::from_std(REFRESH_REUSE_GRACE)
-                                    .unwrap_or(TimeDelta::zero())
-                    });
-                if within_grace {
-                    let current =
-                        RefreshJti::new(row.current_refresh_jti.clone()).map_err(|_| {
-                            AccountStoreError::CorruptRow {
-                                account: account.id(),
-                                column: "current_refresh_jti",
-                            }
-                        })?;
-                    let tokens = self
-                        .tokens()
-                        .signer
-                        .sign_pair(&pair(
-                            current,
-                            row.current_issued_at,
-                            row.current_access_expires_at,
-                            row.refresh_expires_at,
-                        ))
-                        .map_err(AccountStoreError::Signing)?;
-                    aster_forge_logging::debug!(decision = "grace", "session refreshed");
-                    return Ok(Refresh::Rotated(IssuedSession {
-                        session: claims.sid.clone(),
-                        tokens,
-                    }));
-                }
+        let account = AccountId::new(found.account_id);
+        with_transaction(&AuthConnection::new(self.db()), async |auth| {
+            self.refresh_locked(&auth.transaction(), account, &claims, &presented, lifetimes)
+                .await
+        })
+        .await
+    }
+
+    /// Locks the account, then the session row, and decides under both locks.
+    async fn refresh_locked(
+        &self,
+        txn: &impl InTransaction,
+        account: AccountId,
+        claims: &TokenClaims,
+        presented: &RefreshJti,
+        lifetimes: TokenLifetimes,
+    ) -> Result<Refresh> {
+        // Lock.
+        let Some((account, now)) = crate::accounts::rows::lock(txn, self.clock(), account).await?
+        else {
+            return Ok(refused(RefreshRefusal::Ended));
+        };
+        let LockedOne::Found(row) = rows::lock(txn, &claims.sid).await? else {
+            return Ok(refused(RefreshRefusal::Ended));
+        };
+        let row = row.into_row();
+        if !rows::is_live(&row, &account, now)
+            || claims.sub != account.public_id()
+            || claims.session_version != account.session_version()
+        {
+            return Ok(refused(RefreshRefusal::Ended));
+        }
+        let corrupt = |column| AccountStoreError::CorruptRow {
+            account: account.id(),
+            column,
+        };
+        let restriction =
+            rows::restriction_of(&row.restriction).ok_or_else(|| corrupt("restriction"))?;
+        let pair = PairOf {
+            account: &account,
+            session: &claims.sid,
+            restriction,
+        };
+        // Judge reuse and grace, then rotate, sign again or revoke.
+        match judge(&row, presented, now) {
+            Step::Rotate => self.rotate(txn, &row, &pair, now, lifetimes).await,
+            Step::Again => {
+                let current = RefreshJti::new(row.current_refresh_jti.clone())
+                    .map_err(|_| corrupt("current_refresh_jti"))?;
+                let tokens = self
+                    .tokens()
+                    .signer
+                    .sign_pair(&pair.claims(
+                        current,
+                        row.current_issued_at,
+                        row.current_access_expires_at,
+                        row.refresh_expires_at,
+                    ))
+                    .map_err(AccountStoreError::Signing)?;
+                aster_forge_logging::debug!(decision = "grace", "session refreshed");
+                Ok(Refresh::Rotated(IssuedSession {
+                    session: claims.sid.clone(),
+                    tokens,
+                }))
+            }
+            Step::Reused => {
                 session::Entity::update_many()
                     .col_expr(Column::RevokedAt, Expr::value(Some(now)))
                     .filter(Column::Id.eq(row.id.as_str()))
-                    .exec(&txn)
+                    .exec(txn)
                     .await?;
                 aster_forge_logging::warn!(
                     decision = "reused",
                     "a replaced refresh token was presented: the session is revoked"
                 );
                 Ok(refused(RefreshRefusal::Reused))
-            },
-        )
-        .await?;
-        Ok(outcome)
+            }
+        }
+    }
+
+    /// Rotates: a new pair living `lifetimes`, the presented id becomes the previous one.
+    async fn rotate(
+        &self,
+        txn: &impl InTransaction,
+        row: &session::Model,
+        pair: &PairOf<'_>,
+        now: DateTime<Utc>,
+        lifetimes: TokenLifetimes,
+    ) -> Result<Refresh> {
+        let issued_at = whole_seconds(now)?;
+        let next = self
+            .tokens()
+            .signer
+            .next_refresh_jti()
+            .map_err(AccountStoreError::Signing)?;
+        let access = after(issued_at, lifetimes.access.get::<i64>());
+        let refresh = after(issued_at, lifetimes.refresh.get::<i64>());
+        let tokens = self
+            .tokens()
+            .signer
+            .sign_pair(&pair.claims(next.clone(), issued_at, access, refresh))
+            .map_err(AccountStoreError::Signing)?;
+        session::Entity::update_many()
+            .col_expr(
+                Column::PreviousRefreshJti,
+                Expr::value(Some(row.current_refresh_jti.clone())),
+            )
+            .col_expr(Column::CurrentRefreshJti, Expr::value(next.as_str()))
+            .col_expr(Column::CurrentIssuedAt, Expr::value(issued_at))
+            .col_expr(Column::CurrentAccessExpiresAt, Expr::value(access))
+            .col_expr(Column::RefreshExpiresAt, Expr::value(refresh))
+            .col_expr(Column::RotatedAt, Expr::value(Some(now)))
+            .filter(Column::Id.eq(row.id.as_str()))
+            .exec(txn)
+            .await?;
+        aster_forge_logging::debug!(decision = "rotated", "session refreshed");
+        Ok(Refresh::Rotated(IssuedSession {
+            session: pair.session.clone(),
+            tokens,
+        }))
+    }
+}
+
+/// What a refresh does with the presented token id, under the locks.
+enum Step {
+    /// The current id: rotate.
+    Rotate,
+    /// The previous id, within the grace window: the current pair again.
+    Again,
+    /// Any other: revoke this session.
+    Reused,
+}
+
+fn judge(row: &session::Model, presented: &RefreshJti, now: DateTime<Utc>) -> Step {
+    if presented.as_str() == row.current_refresh_jti {
+        return Step::Rotate;
+    }
+    let grace = TimeDelta::from_std(REFRESH_REUSE_GRACE).unwrap_or(TimeDelta::zero());
+    let within_grace = row.previous_refresh_jti.as_deref() == Some(presented.as_str())
+        && row.rotated_at.is_some_and(|rotated| {
+            let age = now - rotated;
+            age >= TimeDelta::zero() && age <= grace
+        });
+    if within_grace {
+        Step::Again
+    } else {
+        Step::Reused
+    }
+}
+
+/// What every pair of one session carries.
+struct PairOf<'a> {
+    account: &'a crate::accounts::Account,
+    session: &'a crate::SessionId,
+    restriction: crate::Restriction,
+}
+
+impl PairOf<'_> {
+    fn claims(
+        &self,
+        refresh_jti: RefreshJti,
+        issued_at: DateTime<Utc>,
+        access: DateTime<Utc>,
+        refresh: DateTime<Utc>,
+    ) -> PairClaims {
+        PairClaims {
+            subject: self.account.public_id(),
+            session: self.session.clone(),
+            version: self.account.session_version(),
+            restriction: self.restriction,
+            refresh_jti,
+            issued_at: issued_at.timestamp(),
+            access_expires_at: access.timestamp(),
+            refresh_expires_at: refresh.timestamp(),
+        }
     }
 }
 
