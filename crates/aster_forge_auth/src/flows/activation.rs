@@ -104,7 +104,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// With password sign-in off, a link mailed before still activates with the password, and
     /// the answer is [`Activation::ActivatedSignInAnotherWay`]. The policy is read once, at the
     /// start. A hash due for a stronger one
-    /// ([`VerifiedCredential::needs_rehash`](crate::VerifiedCredential::needs_rehash)) is not
+    /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)) is not
     /// replaced here: the next password sign-in does it. An account whose stored username the
     /// verifier's policy no longer parses cannot activate: [`Activation::LinkNotValid`], with a
     /// WARN.
