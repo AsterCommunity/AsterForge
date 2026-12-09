@@ -101,7 +101,7 @@ impl<H: AccountHooks> Inner<H> {
         // Look up outside, lock first inside.
         let Some(found) = self
             .accounts
-            .find_login_in(self.db(), &request.identifier)
+            .find_any_login_in(self.db(), &request.identifier)
             .await?
         else {
             return Ok(Outcome::Unknown);

@@ -41,6 +41,7 @@
 pub(crate) mod entity;
 mod error;
 mod held;
+mod holds;
 #[cfg(feature = "migrations")]
 pub mod import;
 mod list;
@@ -53,9 +54,13 @@ mod store;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 
+pub use crate::shared::setting::{RegistrationWindow, RegistrationWindowBounds};
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
-pub use held::{AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount};
+pub use held::{
+    AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount, NewlyCreated,
+    TakenAddress,
+};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,

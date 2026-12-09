@@ -63,6 +63,31 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Username holds and the registration window (breaking, #230)** — a registration with a taken
+  address holds the name it tried, so registering the name again answers "username taken" as it
+  would after a registration with a free address. `AccountStore` is built with the instance's
+  `RegistrationWindow` (`accounts::RegistrationWindow`, 10 minutes to 30 days):
+  `AccountStore::connect_with(&ready, window)` replaces `connect`, and `FlowStores::connect` takes
+  the window too. `AccountStore::create` first claims the username in the new
+  `aster_forge_auth_username_holds` (a new entry in `accounts::migrations()`: a product that
+  extends the set already gets it on its next migration run), one upsert whose row lock makes a concurrent `create` of the
+  name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
+  `TakenAddress` (`auth()` for the product's SQL), which `AccountStore::hold_in(taken)` turns into
+  a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
+  a hold counts until the upkeep deletes it, not until it expires),
+  and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
+  witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
+  holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
+  names no account and holds no address. A refused `create` reads the taken keys with shared
+  locks. Until never-activated accounts are removed after the same window, waiting out the
+  window still tells a taken address from a free one.
+  - **Sign-in sees only accounts that may sign in (47, 2026-12-09):** `find_login_in`, the
+    verifier's lookup, leaves out an account awaiting activation or a claim, or disabled, as it
+    does an unknown name: the dummy hash runs, the failure counts toward the backoff, and the
+    answer is the same, so a right password never resets the backoff for such an account.
+    Products show a standing "Not activated yet? Send the activation link again" hint on the
+    sign-in page.
+
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
   (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE

@@ -303,7 +303,11 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let sessions = super::pending::sessions_on(&ready, clock.clone()).await;
     let with_keys = |keys: MfaSecretKeys| Stores {
         mfa: MfaStore::connect_with(&ready, keys.clone()).expect("store"),
-        accounts: AccountStore::connect(&ready).expect("account store"),
+        accounts: AccountStore::connect_with(
+            &ready,
+            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+        )
+        .expect("account store"),
         import: TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock.clone())),
         sessions: sessions.clone(),
     };
