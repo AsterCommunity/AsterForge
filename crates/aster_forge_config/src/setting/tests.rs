@@ -565,7 +565,8 @@ fn a_str_enum_type_is_a_setting() {
     assert_eq!(
         ENGINE_REGISTRY
             .normalize_value(&lookup, "texture_preview_engine", "skin-2d")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "skin-2d"
     );
     let error = ENGINE_REGISTRY
