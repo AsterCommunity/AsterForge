@@ -33,7 +33,7 @@ title: "aster_forge_runtime"
 
 ## Runtime Lease
 
-模块：`aster_forge_runtime::lease`
+源码：`src/lease/supervisor.rs`（模块私有，条目从 crate 根导出）
 
 Runtime lease 解决的是“多个服务实例里，哪个实例可以启动某一组 singleton 后台循环”。它不是任务 processing lease，也不是任务去重键：
 
@@ -238,7 +238,7 @@ registry.register_bundle(aster_forge_runtime::database_health_component(
 
 ## Runtime Component Registry
 
-模块：`aster_forge_runtime::component`
+源码：`src/component.rs`（模块私有，条目从 crate 根导出）
 
 主要类型：
 
@@ -432,7 +432,7 @@ aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 ## AsterRuntime
 
-模块：`aster_forge_runtime::lifecycle`
+源码：`src/lifecycle.rs`（模块私有，条目从 crate 根导出）
 
 主要类型：
 
@@ -570,7 +570,7 @@ pub fn audit_runtime_component(
 
 ## 健康检查
 
-模块：`aster_forge_runtime::health`
+源码：`src/health.rs`（`health/report.rs`、`health/registry.rs`）（模块私有，条目从 crate 根导出）
 
 主要类型：
 
@@ -808,7 +808,7 @@ report.record_metrics("diagnostics", &ProductHealthMetrics(metrics));
 
 ## Buffered Batch Writer
 
-模块：`aster_forge_runtime::buffered`。主入口为调用方持有的
+源码：`src/buffered.rs`（模块私有，条目从 crate 根导出）。主入口为调用方持有的
 `ManagedBatchWriter<T, E>`，`T: Clone` 用于在持久化期间保留原始记录。
 
 ```rust
@@ -905,7 +905,7 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 
 ## Startup
 
-模块：`aster_forge_runtime::startup`
+源码：`src/startup.rs`（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 
@@ -917,7 +917,7 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 - `StartupPhaseReport`
 - `StartupPhaseStatus`
 - `StartupPhaseFailurePolicy`
-- `PhaseError`、`PhasePanicked`（`aster_forge_runtime::phase`，startup 和 shutdown 共用）
+- `PhaseError`、`PhasePanicked`（`src/phase.rs`，startup 和 shutdown 共用）
 - `RuntimeTempDirError`（`InvalidScope { problem: RuntimeTempScopeProblem }`、`Io`）
 - `ensure_runtime_temp_dir()`
 - `create_runtime_temp_dir_guard()`
@@ -1001,7 +1001,7 @@ let work_dir = temp_dir.path();
 
 ## Shutdown
 
-模块：`aster_forge_runtime::shutdown`
+源码：`src/shutdown.rs`（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 

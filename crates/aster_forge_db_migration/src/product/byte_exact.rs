@@ -7,7 +7,7 @@ use aster_forge_db::ExecuteSql as _;
 use sea_orm_migration::prelude::SchemaManager;
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement};
 
-use crate::plain_identifier::is_plain_identifier;
+use crate::product::plain_identifier::is_plain_identifier;
 
 mod definition;
 mod error;

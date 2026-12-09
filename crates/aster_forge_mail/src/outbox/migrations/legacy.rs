@@ -31,7 +31,7 @@ use sea_orm_migration::sea_orm::sea_query::{
 use sea_orm_migration::sea_orm::{DatabaseBackend, DbErr, QueryResult};
 
 use super::names;
-use crate::store::digest::{RequestFields, request_digest};
+use crate::outbox::store::digest::{RequestFields, request_digest};
 
 /// Mail outbox table name.
 pub const MAIL_OUTBOX_TABLE: &str = "mail_outbox";

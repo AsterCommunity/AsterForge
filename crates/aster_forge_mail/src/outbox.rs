@@ -1,4 +1,7 @@
 //! Product-neutral mail outbox dispatch helpers.
+//!
+//! The outbox table lives here too: its store (`store`, feature `store`) and its Forge migrations
+//! (`migrations`, feature `migrations`).
 
 use std::fmt;
 use std::future::Future;
@@ -18,7 +21,11 @@ use utoipa::ToSchema;
 use crate::{MailDeliveryError, MailSendTimeout, MailSender};
 
 mod delivery;
+#[cfg(feature = "migrations")]
+pub(super) mod migrations;
 mod retry;
+#[cfg(feature = "store")]
+pub(super) mod store;
 mod template_code;
 
 pub use delivery::MailOutboxDelivery;
