@@ -1619,6 +1619,40 @@ cutover: stop old instances before the new one migrates. (#139)
   migrated from master before this change keep the default collation (entries do not rerun, and
   the runtime schema check does not read collations): recreate them.
 
+- **Forge-owned sessions (breaking, #230)** — sessions move from product tables into
+  `aster_forge_auth_sessions` (accounts domain, a new migration entry), written only by the kernel
+  (47, 2026-12-09):
+  - `accounts::Sessions` (`ForgeStore`, `SessionTokens { signer, verifier }`):
+    - `issue_in(SignedIn, lifetimes)` inserts the session row and signs its first pair; the
+      restriction comes from the account.
+    - `live(access_token) -> Option<LiveRequest>` reads the session row and its account per
+      request. `SessionProof`, `PasswordChangeProof` and `AccessReviewProof` are built only from
+      a `LiveRequest` (`::new(&live)`), so a session signed out on its own stops at its next
+      request. `SessionProofError` keeps only `Restricted`.
+    - `refresh(refresh_token, lifetimes)` rotates on the row under the account lock. Within
+      `REFRESH_REUSE_GRACE` (10 s) the replaced token gets the same pair again; after it, reuse
+      revokes this session only (`RefreshRefusal::Reused`).
+    - `revoke_in`, `revoke_others_in`, `sign_out_in`, `list_in` (device list) and
+      `delete_expired` (`FOR UPDATE SKIP LOCKED`, never waiting for a revoke or a version bump).
+  - `lock_session`, `lock_for_admin` (the actor) and `reverify` read the session row under the
+    account lock and judge recency on its sign-in time. `SessionLock::Held(held, LiveSession)`
+    carries the witness products' inserts of anything that gives access take.
+  - `reverify` writes the session's sign-in time itself: `Reverified` has `held()`, `session()`,
+    `signed_in_at()` and `into_held()`, no `into_parts`. `NoSecondFactors::sign_in` is async.
+  - `bump_session_version` revokes every live session row of the account.
+  - The account import moves every `session_version` on by one, so every token issued before
+    the upgrade ends (also those checking only the version); the largest version is refused
+    (`ImportProblem::AtTheLargest`, fix `ResetSessionVersion`).
+  - Removed: `RefreshTokenService`, `RefreshSessionStore`, `RefreshCoordinator`,
+    `classify_refresh`, `RefreshPolicy`, `RefreshRotationRequest`, `RefreshSession`,
+    `RefreshDecision`, `RefreshRejection`, `RefreshStoreOutcome`, `RefreshError`,
+    `RefreshOutcome`, `ClientContext`, `ReuseWindow`, `RefreshConcurrency`, and
+    `JwtSigner::issue`. `JwtSigner::new(key, domain, ids)` takes no clock, and signing is
+    crate-private: only `Sessions` signs, from a row it wrote.
+  - `jwt` is verification only (`JwtVerifier`, claims); `JwtSigner`, `IdSource` and
+    `RandomIdSource` need `accounts`. The JWT contract tests moved in-crate, and the
+    `session_flow` example runs the whole path on SQLite.
+
 - **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
   the read-only FUSE mount was one backend request (128 KiB kernel reads under
   `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.
