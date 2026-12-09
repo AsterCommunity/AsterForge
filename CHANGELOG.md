@@ -73,6 +73,16 @@ cutover: stop old instances before the new one migrates. (#139)
   `scripts/ci/check-bulk-writes.py`, refuses `delete_many()` and `update_many()` in
   `aster_forge_auth`'s non-test code outside its `EXEMPT` table (each entry with a reason) and its
   `PENDING` table (today's call sites, converted in a later PR); both tables only shrink.
+- **`Database::open` refuses MySQL servers Forge does not support (breaking for older servers,
+  #536)** — once connected to `MySQL` it reads `VERSION()` and whether the Aria engine exists
+  (one statement per `open`) and refuses to start, closing the pool, with a non-retryable error: `DbError::ServerTooOld { found, minimum }` below 8.0.19 (an
+  older server ignores `CHECK` constraints or fails the name-key fill partway),
+  `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }` for `MariaDB` at
+  any version (#174), known by its `-MariaDB` suffix or, under `--version=…`, by its Aria engine,
+  and `DbError::ServerVersionUnreadable { minimum }` when the version has no
+  `major.minor.patch`. Versions are the new `ServerVersion` (three numbers, never the server's
+  text). New `DbError` variants break exhaustive matches. `PostgreSQL` is not checked until a
+  minimum is written down.
 - **A transaction deadline that frees its locks on the server (#230)** —
   `RetryConfig::within(deadline)` bounds a whole transaction, retries included, in
   `with_transaction_retry` and `with_effects_retry`. When the deadline passes, the runner cancels
@@ -1938,8 +1948,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - New `methods::resource::{DavParent, resolve_parent}`: `resolve_parent` resolves a target's
     parent once, and `enforce_parent_collection` and `methods::lock::enforce_parent_unlocked` take
     only that `DavParent`.
-  - Writes that commit (`create_dir`, `open_write`, `open_random_write`, `DavLockAcquireRequest`)
-    still take a path and re-check in their transaction (LOCK acquisition follows in #579).
+  - Writes that commit (`create_dir`, `open_write`, `open_random_write`) still take a path and
+    re-check in their transaction.
+  - LOCK acquisition takes the request's resource (#579): `DavLockAcquireRequest<'a, T>::new`
+    takes `&DavRequestResource<T>` instead of `&DavPath`, the public field `path` is replaced by
+    `target()`, and `DavLockSystem::lock` takes `DavLockAcquireRequest<'a, Self::Target>`. A
+    backend reads before its transaction whether the resource exists, and where a lock-null
+    resource goes, from that target instead of resolving the path again; its transaction still
+    checks both.
 
   Migration:
 
@@ -1955,6 +1971,8 @@ cutover: stop old instances before the new one migrates. (#139)
   | `transport::actix::enforce_if_header_with_backends` (removed, a forwarder) | `wire::headers::enforce_if_header_with_backends` |
   | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(principal, fs, locks, &resource, prefix)` |
   | `read_next_directory_page(&enumerator, &path, …)` | `read_next_directory_page(&enumerator, &collection, …)`, `collection: &E::Collection` |
+  | `DavLockAcquireRequest::new(&path, …)`, `request.path` | `DavLockAcquireRequest::new(&resource, …)`, `request.target()` |
+  | in `DavLockSystem::lock`: re-resolving `request.path` in the transaction | re-resolve `request.target().path()` in the transaction; the target read before it only saves work |
 
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
