@@ -1634,7 +1634,11 @@ cutover: stop old instances before the new one migrates. (#139)
   → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
   `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
   gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
-  Pure move: no behaviour change.
+  The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
+  crate root they were already re-exported at (`aster_forge_db::connection::Database` →
+  `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →
+  `aster_forge_db::DbMetricsRecorder`, `aster_forge_db::sql::ExecuteSql` →
+  `aster_forge_db::ExecuteSql`, and so on). Pure move: no behaviour change.
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
   in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
