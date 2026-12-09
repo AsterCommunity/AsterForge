@@ -483,8 +483,8 @@ async fn writers_wait_for_the_fill(handle: &TestDatabase) {
     });
     wait_for_lock_waiter(&db, &[session], &mut writer, "the insert waits").await;
     holding.release();
-    let filled = filler.join().await.expect("filler").expect("fill");
-    assert_eq!(filled, NameKeyFill { written_rows: 2 });
+    let outcome = filler.join().await.expect("filler").expect("fill");
+    assert_eq!(outcome, NameKeyFill { written_rows: 2 });
     writer
         .await
         .expect("task")

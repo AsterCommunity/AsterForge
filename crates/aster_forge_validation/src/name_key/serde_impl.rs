@@ -43,8 +43,7 @@ fn parse_hex(hex: &str) -> Option<NameKey> {
         return None;
     }
     let mut key = [0; NameKey::LEN];
-    for (byte, pair) in key.iter_mut().zip(digits.chunks_exact(2)) {
-        let [high, low] = pair else { return None };
+    for (byte, [high, low]) in key.iter_mut().zip(digits.as_chunks::<2>().0) {
         *byte = (nibble(*high)? << 4) | nibble(*low)?;
     }
     Some(NameKey(key))
