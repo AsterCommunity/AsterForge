@@ -171,8 +171,13 @@ impl Sessions {
                                     .unwrap_or(TimeDelta::zero())
                     });
                 if within_grace {
-                    let current = RefreshJti::new(row.current_refresh_jti.clone())
-                        .map_err(|_| AccountStoreError::CorruptRow)?;
+                    let current =
+                        RefreshJti::new(row.current_refresh_jti.clone()).map_err(|_| {
+                            AccountStoreError::CorruptRow {
+                                account: account.id(),
+                                column: "current_refresh_jti",
+                            }
+                        })?;
                     let tokens = self
                         .tokens()
                         .signer

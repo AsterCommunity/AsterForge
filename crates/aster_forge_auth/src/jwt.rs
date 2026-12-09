@@ -1,8 +1,10 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
+#[cfg(feature = "accounts")]
+use crate::IdSource;
 use crate::time::unix_seconds;
 use crate::{
-    AccountPublicId, AuthError, IdSource, JwtLeeway, RefreshJti, Result, SessionId, SessionVersion,
+    AccountPublicId, AuthError, JwtLeeway, RefreshJti, Result, SessionId, SessionVersion,
     TokenBytes, TokenLifetime,
 };
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};

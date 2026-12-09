@@ -290,7 +290,10 @@ pub(super) async fn an_administrator_ends_another_accounts_sessions(backend: Bac
     )
     .await
     .account();
-    let (admin, bobs) = (session_of(&db, &alice, T0).await, session_of(&db, &bob, T0).await);
+    let (admin, bobs) = (
+        session_of(&db, &alice, T0).await,
+        session_of(&db, &bob, T0).await,
+    );
     let by_alice = Actor::Session(&admin);
     let end = async |commit: bool| {
         with_transaction(&AuthConnection::new(&db), async |auth| {
