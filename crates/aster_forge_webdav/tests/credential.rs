@@ -160,7 +160,7 @@ impl DavLockSystem for Locks {
 
     fn lock<'a>(
         &'a self,
-        _request: DavLockAcquireRequest<'a>,
+        _request: DavLockAcquireRequest<'a, PathTarget>,
     ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>> {
         Box::pin(async { Err(DavLockError::Backend) })
     }
@@ -761,7 +761,8 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
 /// RFC 4918 §6.4: a lock request always has a creator.
 #[test]
 fn rfc4918_6_4_a_lock_request_needs_an_authenticated_principal() {
-    let target = path("/a");
+    let head = request(DavMethod::Lock, "/a", None);
+    let target = resource(&head);
     let acquire = |who| {
         DavLockAcquireRequest::new(
             &target,

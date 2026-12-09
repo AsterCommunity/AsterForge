@@ -23,9 +23,9 @@ use aster_forge_webdav::{
     ports::backend::{
         DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
         DavDirectoryPageRequest, DavFileSystem, DavLock, DavLockAcquireRequest,
-        DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal, DavLockScope,
-        DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveFuture, DavTarget,
-        DavWriteError, FsError, FsFuture, LsFuture,
+        DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
+        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveFuture,
+        DavTarget, DavWriteError, FsError, FsFuture, LsFuture,
     },
     ports::credential::{
         DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
@@ -230,6 +230,8 @@ enum LockRead {
     Conflicts(usize, DavTreeDepth),
     Remove(usize),
     Renew(usize),
+    Prepare(usize),
+    Acquire(usize),
 }
 
 /// Lock reads of a lock system that needs nothing from a target but its path, so it works with
@@ -275,11 +277,36 @@ impl<T: DavTarget> DavLockSystem for Locks<T> {
         Ok(NOW)
     }
 
+    fn prepare_lock<'a>(
+        &'a self,
+        target: &'a T,
+    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
+        self.record(target, LockRead::Prepare);
+        Box::pin(async { Ok(()) })
+    }
+
     fn lock<'a>(
         &'a self,
-        _request: DavLockAcquireRequest<'a>,
+        request: DavLockAcquireRequest<'a, T>,
     ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>> {
-        Box::pin(async { Err(DavLockError::Backend) })
+        self.record(request.target(), LockRead::Acquire);
+        let lock = DavLock {
+            token: TOKEN.to_owned(),
+            path: Box::new(request.target().path().clone()),
+            creator: Some(request.creator().clone()),
+            owner: None,
+            timeout_at: None,
+            timeout: request.timeout,
+            scope: request.scope,
+            depth: request.depth,
+        };
+        Box::pin(async move {
+            // The fake counts reads and doesn't model existence; no assertion here reads this.
+            Ok(DavLockAcquireResult {
+                lock,
+                resource_existed: true,
+            })
+        })
     }
 
     fn unlock<'a>(
@@ -614,6 +641,57 @@ fn unlock_and_refresh_read_the_request_target() {
     assert_eq!(
         locks.reads(),
         reads.map(|read| ("/locked/".to_owned(), read))
+    );
+}
+
+/// A LOCK that creates a lock: the preflight, the parent check and the acquisition all read the
+/// request's one resolution, and the backend gets that resolution to start its transaction from.
+#[test]
+fn a_lock_acquisition_reads_the_request_resource_once() {
+    let files = Namespace::new(&["/folder/"], &[]);
+    let locks = counted_locks(Vec::new());
+    let request = request(DavMethod::Lock, "/folder/new.txt", None);
+    let resource = resolve_request(&files, &request);
+
+    let acquired = block_on(async {
+        locks
+            .prepare_lock(resource.target())
+            .await
+            .expect("room for a lock");
+        let credentials = resolve_mutation_credentials(alice(), &files, &locks, &resource, PREFIX)
+            .await
+            .expect("no If header");
+        // A lock on an unmapped URL creates a resource, which changes the parent.
+        let parent = resolve_parent(&files, resource.target())
+            .await
+            .expect("parent");
+        enforce_parent_unlocked(&locks, &parent, &credentials)
+            .await
+            .expect("nothing locks the parent");
+        let acquire = DavLockAcquireRequest::new(
+            &resource,
+            None,
+            None,
+            DavLockScope::Exclusive,
+            DavTreeDepth::Zero,
+            credentials,
+        )
+        .expect("alice may lock");
+        locks.lock(acquire).await.expect("lock acquired")
+    });
+
+    assert_eq!(acquired.lock.path.as_str(), "/folder/new.txt");
+    assert_eq!(files.resolved(), ["/folder/new.txt", "/folder/"]);
+    assert_eq!(
+        locks.reads(),
+        [
+            ("/folder/new.txt".to_owned(), LockRead::Prepare(0)),
+            (
+                "/folder/".to_owned(),
+                LockRead::Conflicts(1, DavTreeDepth::Zero)
+            ),
+            ("/folder/new.txt".to_owned(), LockRead::Acquire(0)),
+        ]
     );
 }
 
