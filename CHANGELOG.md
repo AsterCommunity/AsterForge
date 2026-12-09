@@ -73,7 +73,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `accounts::migrations()` again), one upsert whose row lock makes a concurrent `create` of the
   name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
   `TakenAddress` (`auth()` for the product's SQL), which `AccountStore::hold_in(taken)` turns into
-  a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone),
+  a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
+  a hold counts until the upkeep deletes it, not until it expires),
   and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
   witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
   holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold

@@ -411,7 +411,7 @@ async fn contract(backend: Backend) {
     concurrent_creates_of_one_name_have_one_winner(backend).await;
     concurrent_creates_of_one_address_have_one_winner(backend).await;
     a_hold_answers_as_an_account_would(backend).await;
-    a_hold_renewed_during_upkeep_survives(backend).await;
+    a_hold_taken_during_upkeep_survives(backend).await;
     a_lagging_id_sequence_is_retried(backend).await;
     a_lock_finds_live_accounts_only(backend).await;
     a_first_factor_counts_only_at_its_version(backend).await;
@@ -482,8 +482,7 @@ async fn on_a_server(backend: Backend) {
     a_deletion_that_commits_while_the_purge_waits_is_held(backend).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(backend).await;
     the_administrator_reads_the_clock_after_both_locks(backend).await;
-    a_concurrent_create_of_a_held_name_waits(backend, false).await;
-    a_concurrent_create_of_a_held_name_waits(backend, true).await;
+    a_concurrent_create_of_a_held_name_waits(backend).await;
     the_upkeep_skips_a_claimed_name(backend).await;
     registrations_with_one_taken_address_do_not_deadlock(backend).await;
 }
@@ -558,7 +557,7 @@ use holds::{
     a_concurrent_create_of_a_held_name_waits, registrations_with_one_taken_address_do_not_deadlock,
     the_upkeep_skips_a_claimed_name,
 };
-use holds::{a_hold_answers_as_an_account_would, a_hold_renewed_during_upkeep_survives};
+use holds::{a_hold_answers_as_an_account_would, a_hold_taken_during_upkeep_survives};
 use lists::{
     a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
     filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,
