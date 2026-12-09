@@ -1721,13 +1721,18 @@ cutover: stop old instances before the new one migrates. (#139)
   (`poll_interval()` up to `idle_max_interval()`, default 30 s and 5 min; cross-instance wakeups
   stay #99). The product implements `MailOutboxHandler`: `sender()`, `deliver`, `on_sent`,
   `on_failed` and optionally the pace. A claim is now one fenced `UPDATE`, dated by a clock reading
-  just before it; a delay that eats the send timeout releases the claim unsent, as before. So a
-  mail costs a claim and a mark besides its share of one listing. A claim the runner never started
-  is released at once, its attempt count unchanged. `consumer.drain()` sends what is due at
-  shutdown and `consumer.dispatch_pass()` is one deterministic pass (tests).
+  just before it. The claim carries its deadline, and right before the send the window left is
+  recomputed: a claim whose rest cannot cover the send timeout, the `mark_sent` retries and half
+  the takeover margin (now `MailOutboxDispatchConfig`'s budget, it was the send timeout alone) is
+  released unsent, so no delay between claim and send lets a takeover race it. A mail costs a claim
+  and a mark besides its share of one listing. A claim the runner never started, and a batch
+  whose claiming failed half way, are released at once, attempt count and last error unchanged.
+  `consumer.drain()` sends what is due at shutdown; `consumer.dispatch_pass()` (feature
+  `test-support`) is one deterministic pass for product tests.
   - Removed: `MailOutboxStore::dispatch_due` (use the consumer), and the public generic engine
     `dispatch_mail_outbox`, `drain_mail_outbox`, `retry_mark_sent`, `MailOutboxClaim` and
-    `MailOutboxMark`, which only a product without the shared table would use; none does.
+    `MailOutboxMark`, which only a product without the shared table would use; none does; and
+    `MailOutboxDeliveryFailureDecision` with `MailOutboxRetryPolicy::delivery_failure_decision`.
     `MailOutboxDelivery` now needs feature `store`. `store` now enables `aster_forge_tasks/runtime`.
   - Logging (#100): no per-row "claimed" or "delivery succeeded" DEBUG lines; one DEBUG summary
     `mail outbox rows processed` per pass or processed row with activity; idle polls stay TRACE;
@@ -1736,7 +1741,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `dispatch_due` closures, build `MailOutboxConsumer::new(store, config, handler, wakeup)` once,
     replace the `MailOutboxDispatch` scheduled task with `run_task_consumer`, call
     `wakeup.notify()` after a transaction that enqueued mail commits, drain with
-    `consumer.drain()`, and step tests with `consumer.dispatch_pass()`.
+    `consumer.drain()`, and step tests with `consumer.dispatch_pass()` (enable
+    `aster_forge_mail/test-support` in dev-dependencies).
 
 - **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
   were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X

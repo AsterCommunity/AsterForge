@@ -208,10 +208,10 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 - **发送：`MailOutboxConsumer`（#452、#100）**。它是一个 `aster_forge_tasks::TaskConsumer`，产品用 `run_task_consumer` 运行它，和后台任务的消费者一样：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler, wakeup)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）；`wakeup` 是产品的 `TaskWakeup`，产品在入队的事务提交之后 `notify()`。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
   - 每封邮件约两次往返：claim 是一条带 fence 的 `UPDATE`，结果标记再一条；一批列出共用一次 `SELECT`。
   - claim 了但还没开始的行（runner 停止或没有空位时）立即释放：一个立即到期的 retry 标记，`attempt_count` 不变。已经开始的发送不会在关机时取消，它在发送超时内结束。
-  - `drain()` 在关机时一轮接一轮地发送到期的行，直到某一轮什么都没 claim 或跑满 `drain_max_rounds` 轮；`dispatch_pass()` 是其中一轮（列出最多 `batch_size` 行，逐行 claim、发送），也是测试推进的确定性步骤。生产只用 `run_task_consumer`，不循环调用 `dispatch_pass`。
+  - `drain()` 在关机时一轮接一轮地发送到期的行，直到某一轮什么都没 claim 或跑满 `drain_max_rounds` 轮（每轮列出最多 `batch_size` 行，逐行 claim、发送）。产品测试要逐轮推进时用 `dispatch_pass()`（feature `test-support`，只放进 dev-dependencies）；生产只用 `run_task_consumer`。claim 一批时中途某条 claim 失败，这批已经 claim 到的行立即释放（立即到期，`attempt_count` 和 `last_error` 不变），不会白等整个窗口。
   - 时间来源是 store 的时钟：构造 store 的 `ForgeReady` 带的时钟（生成 `ForgeReady` 时传入，测试传包着 `ManualClock` 的句柄），dispatcher 不接收时钟参数（#286）。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它。claim 是一条语句（#452），时钟在它之前读：语句生效前的延迟（等连接池，或等同一行别的 claim/标记的单语句写入）是 claim 窗口里损失的时间，claim 时间和截止时间都从这次读数算。
-  - 语句之后再读一次时钟，得到窗口剩余（截止时间 − 这次读数，已过则为 0）。剩余不够一个完整的发送超时，dispatcher 就不开始 `deliver`，而是释放这次 claim、不发送：写一个立即到期的 retry 标记，`attempt_count` 不变，错误说明原因，计入 `DispatchStats::retried`。所以延迟只会让 claim 被释放，接管永远不会和发送竞争。
+  - claim 结果带着截止时间。就在发送之前，dispatcher 再读一次时钟，算出窗口剩余（截止时间 − 这次读数，已过则为 0）：claim 之后、发送之前的任何耽搁（runner 先 claim 一批再逐行执行、等连接池、等锁）都算进去。剩余不够“发送超时 + `mark_sent` 各次重试延迟 + 一半的 `MAIL_OUTBOX_TAKEOVER_MARGIN`（留给节点之间的时钟偏差）”，dispatcher 就不开始 `deliver`，而是释放这次 claim、不发送：写一个立即到期的 retry 标记，`attempt_count` 不变，错误说明原因，计入 `DispatchStats::retried`。另一半 margin 留给 claim 自己的语句。所以延迟只会让 claim 被释放，接管永远不会和发送竞争。runner 没开始执行的 claim（停止时）释放时 `last_error` 保持不变。
   - 到期条件是 `next_attempt_at <= now`；claim 写入截止时间 `claim_stale_at = now + config.processing_stale(sender.send_timeout())`（认领这一行的 dispatcher 自己的窗口），processing 行在 `claim_stale_at <= now` 时可被接管；retry 时间从同一时钟算起。
   - 测试给 `ForgeReady` 注入 `ManualClock`、在每轮之前设定时间，即可在“恰好到期”和“恰好可接管”处做确定性断言。时钟往回走（NTP 跳变、虚拟机迁移）时，比较的都是存储的时间戳，只会推迟：retry 行不会提前 claim，processing 行不会提前被接管；窗口剩余为负时按 0 计。
 - claim 和标记以行上的 `state_version` 为 fence（#204）。每次 claim 和每次 sent/retry/failed 标记都在同一条条件 `UPDATE` 里把版本推进一格，并且只在行仍是自己读到的版本时才写：
@@ -354,7 +354,6 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 - `MailOutboxDelivery<R>`（feature `store`）
 - `MailOutboxConsumer<H>`、`MailOutboxHandler`、`MailOutboxClaimed`（feature `store`，见上文）
 - `MailOutboxRetryPolicy`
-- `MailOutboxDeliveryFailureDecision`
 - `DEFAULT_ERROR_MAX_LEN`
 - `DEFAULT_MARK_SENT_RETRY_DELAYS_MS`
 - `retry_delay_secs(attempt_count)`
@@ -401,44 +400,17 @@ total.merge(DispatchStats {
 
 `claims_lost` 统计 sent/retry/failed 标记什么都没写（行已不带本次 claim 的 fence）的行。通常是 claim 已被别的 dispatcher 接管；但 `mark_sent` 第一次其实已提交、只是结果丢失时，带原 fence 的重试也返回 `ClaimLost` 并计入这里（行已经是 `Sent`，没有接管）。它既不是接管次数，也不是投递失败次数。
 
-`MailOutboxRetryPolicy` 描述产品无关的重试决策。调用方传入“本次投递后的 attempt count”和类型化的 `&MailDeliveryError`，Forge 返回一个明确的 `MailOutboxDeliveryFailureDecision`：`error.is_permanent()`（SMTP 5yz 拒收、收件地址无法解析）时立即 `PermanentFailure`，不管还剩几次尝试；其余失败在 attempt count 达到 `max_attempts` 之前都是 `Retry`。`error_message` 是错误的固定 `Display`（类型加回复码，例如 `the SMTP server refused the mail permanently (reply 550)`），再按 `max_error_len` 截断：
-
-```rust
-use aster_forge_mail::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxDeliveryFailureDecision, MailOutboxRetryPolicy,
-};
-
-let policy = MailOutboxRetryPolicy::new(6, DEFAULT_ERROR_MAX_LEN);
-let decision = policy.delivery_failure_decision(attempt_count, &delivery_error);
-
-match decision {
-    MailOutboxDeliveryFailureDecision::PermanentFailure {
-        attempt_count,
-        error_message,
-    } => {
-        // 产品代码标记 failed，并写入自己的审计字段。
-    }
-    MailOutboxDeliveryFailureDecision::Retry {
-        attempt_count,
-        retry_delay_secs,
-        error_message,
-    } => {
-        // 产品代码用自己的时钟和数据库层写 next_attempt_at。
-    }
-}
-```
-
-Forge 只决定“永久失败还是重试”和“存哪段错误描述”。数据库状态、审计、时间戳和事务仍然由产品侧处理。
+`MailOutboxRetryPolicy`（`MailOutboxDispatchConfig` 的一部分）决定一次失败的投递之后怎么办，决定本身在 dispatcher 内部，不对产品公开：`error.is_permanent()`（SMTP 5yz 拒收、收件地址无法解析）时立即永久失败，不管还剩几次尝试；其余失败在 attempt count 达到 `max_attempts` 之前都按退避重试（`retry_delay_secs`，上限 30 分钟）。存下的错误是错误的固定 `Display`（类型加回复码，例如 `the SMTP server refused the mail permanently (reply 550)`），再按 `max_error_len` 截断（`truncate_error`）。邮件未配置（`MailDeliveryError::NotConfigured`）按暂时性失败处理：每一行照常重试、用完尝试次数后永久失败；产品知道邮件关闭时把 consumer 暂停（`MailOutboxHandler::concurrency()` 返回 0），行就会等着而不消耗尝试次数。
 
 ### Dispatch Loop
 
-`MailOutboxConsumer` 每 claim 到一行，按同一套规则处理（runner、`dispatch_pass` 和 `drain` 共用这段代码，crate 私有）：
+`MailOutboxConsumer` 每 claim 到一行，按同一套规则处理（runner 和 `drain`（以及测试用的 `dispatch_pass`）共用这段代码和同一组存储/产品接口，crate 私有）：
 
-- `window_left` 不够一个完整的发送超时时不投递，释放这次 claim（`attempt_count` 不变、延迟 0）；
+- 发送前重新计算的窗口剩余不够发送超时、`mark_sent` 重试延迟和一半 margin 时不投递，释放这次 claim（`attempt_count` 不变、延迟 0）；
 - 把 claim 到的 row 包成 `MailOutboxDelivery` move 给 handler 的 `deliver`（`MailOutboxDispatchContext` 也从它构造），deliver 渲染后调用 `delivery.send(...)`，只有这一行的 delivery 发送成功才算投递成功（`deliver` 没发送就返回 `Ok(())` 按失败处理）；每次 deliver 受 sender 的 `send_timeout()` 限制；
 - 发送成功后尽力标记 sent：按 `mark_sent_retry_delays_ms` 重试，每次都带同一个 fence，标记什么都没写（fence 已变）时立即结束；
 - 发送失败后按 `MailOutboxRetryPolicy` 决定 retry / failed，并带 fence 标记状态。决定依据是这次 claim 自己的发送记录里的类型化错误：`delivery.send(...)` 失败时把 `MailDeliveryError` 记进 claim 的记录槽，dispatcher 读的是它，而不是 `deliver` 返回的产品错误；没有发送就结束是 `NotSent`（产品自己的错误可能含个人信息，只转义后写进 debug 日志，不存进 `last_error`），超时是 `TimedOut`。`last_error` 和 `on_failed` 收到的都是这段固定描述，不含服务器回复原文和收件地址；
-- 日志（#100 收紧了密度）：一轮 `dispatch_pass` 在 DEBUG 级 span `mail_outbox_dispatch`（`batch_size`、`due`）里，每个 claim 到的 row 在 DEBUG 级 span `mail_outbox_delivery`（`mail_outbox_id`、`template_code`、`attempt`）里，span 内的事件不再重复这些字段。没有到期 row 的一轮只记 TRACE；每行不再记 claim、开始、成功的 DEBUG，一轮（或 consumer 的一行）结束时有活动才记一条 DEBUG 汇总 `mail outbox rows processed`（`claimed`、`sent`、`retried`、`failed`、`claims_lost`、`scope`）。投递失败先记一条 DEBUG 决策（`decision`、`max_attempts`、`error_kind`、`permanent`、`retry_delay_ms`）；安排重试时，row 的第一次失败记 WARN，之后的尝试记 DEBUG，最后一次失败按永久失败记 WARN；`mark_sent` 全部重试失败记 ERROR。错误是 Forge 的固定文本时写 `error = &e as &dyn Error`，产品错误用 `EscapedChain` 转义。WARN 和 ERROR 事件另带 `mail_outbox_id`（默认 INFO 级时 DEBUG span 是关的）。收件地址、收件人名称和主题从不作为日志字段记录（地址是个人信息，与 `ValidationError` 的约定一致）；产品错误的文本只在 DEBUG 级转义记录，Forge 不审查它，若产品错误里带了地址，DEBUG 日志里也会有。SMTP 主机记为 `endpoint_host`；
+- 日志（#100 收紧了密度）：一轮 drain 在 DEBUG 级 span `mail_outbox_dispatch`（`batch_size`、`due`）里，每个 claim 到的 row 在 DEBUG 级 span `mail_outbox_delivery`（`mail_outbox_id`、`template_code`、`attempt`）里，span 内的事件不再重复这些字段。没有到期 row 的一轮只记 TRACE；每行不再记 claim、开始、成功的 DEBUG，一轮（或 consumer 的一行）结束时有活动才记一条 DEBUG 汇总 `mail outbox rows processed`（`claimed`、`sent`、`retried`、`failed`、`claims_lost`、`scope`）。投递失败先记一条 DEBUG 决策（`decision`、`max_attempts`、`error_kind`、`permanent`、`retry_delay_ms`）；安排重试时，row 的第一次失败记 WARN，之后的尝试记 DEBUG，最后一次失败按永久失败记 WARN；`mark_sent` 全部重试失败记 ERROR。错误是 Forge 的固定文本时写 `error = &e as &dyn Error`，产品错误用 `EscapedChain` 转义。WARN 和 ERROR 事件另带 `mail_outbox_id`（默认 INFO 级时 DEBUG span 是关的）。收件地址、收件人名称和主题从不作为日志字段记录（地址是个人信息，与 `ValidationError` 的约定一致）；产品错误的文本只在 DEBUG 级转义记录，Forge 不审查它，若产品错误里带了地址，DEBUG 日志里也会有。SMTP 主机记为 `endpoint_host`；
 - 标记写入成功才计入 `sent` / `retried` / `failed`，其中 sent 标记成功后调用 `on_sent`，failed 标记成功后调用 `on_failed`，retry 标记成功只计数、不调用 callback；标记什么都没写（row 已不带这个 fence）计入 `claims_lost`，不调用 callback；
 - 返回统一的 `DispatchStats`（runner 里折算成 `TaskDispatchOutcome`）。
 
