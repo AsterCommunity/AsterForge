@@ -30,10 +30,10 @@ compile_error!(
 
 pub mod bind_limit;
 pub mod clock;
-pub mod connection;
+mod connection;
 mod driver;
 pub mod lock;
-pub mod metrics;
+mod metrics;
 pub mod pagination;
 mod pause_point;
 pub mod retry;
@@ -41,7 +41,7 @@ pub mod retry;
 pub mod schema;
 pub mod search_query;
 pub mod sort;
-pub mod sql;
+mod sql;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod transaction;
