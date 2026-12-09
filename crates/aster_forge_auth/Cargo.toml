@@ -103,12 +103,13 @@ toolchain = "msrv"
 checks = ["clippy", "doc"]
 
 # One-time verification tokens and cooldowns: the stores and their migrations on SQLite; with
-# `accounts` and `mfa` too, so the schema snapshot check sees every set of the crate.
+# `accounts` and `mfa` too, so the schema snapshot check sees every set of the crate; and the
+# account import, whose interruption tests need `test-support`'s pause points.
 [[package.metadata.aster-forge.test]]
 name = "verification"
 no-default-features = true
 features = ["accounts", "mfa", "verification", "migrations", "test-support"]
-tests = ["lib", "verification", "cooldown", "decision_events"]
+tests = ["lib", "verification", "cooldown", "decision_events", "account_import"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
@@ -139,7 +140,7 @@ checks = ["test", "doctest", "clippy", "doc"]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "accounts", "mfa", "verification", "cooldown", "canonicalize"]
+tests = ["lib", "accounts", "mfa", "verification", "cooldown", "canonicalize", "account_import"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
@@ -341,6 +342,11 @@ required-features = ["accounts", "verification", "migrations", "test-support"]
 name = "decision_events"
 path = "tests/decision_events.rs"
 required-features = ["accounts", "mfa", "verification", "migrations"]
+
+[[test]]
+name = "account_import"
+path = "tests/account_import.rs"
+required-features = ["accounts", "migrations", "test-support"]
 
 [[test]]
 name = "canonicalize"
