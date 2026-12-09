@@ -391,6 +391,7 @@ fn retry_config(max_retries: u32) -> crate::retry::RetryConfig {
         max_retries,
         base_delay_ms: 0,
         max_delay_ms: 0,
+        deadline: None,
     }
 }
 

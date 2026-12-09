@@ -197,21 +197,24 @@ tests = ["forge_store_backends"]
 checks = ["test"]
 
 # Read snapshots, row locking, commit outcomes and a `Scenario::spawn_local` task pausing inside a
-# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests), and a
-# caller dropped while it begins a transaction (`dropped_begin`).
+# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests), a
+# caller dropped while it begins a transaction (`dropped_begin`), and a transaction cut at its
+# deadline letting its locks go (`transaction_deadline`).
 [[package.metadata.aster-forge.test]]
 name = "transaction-backends"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["transaction_backends", "dropped_begin"]
+tests = ["transaction_backends", "dropped_begin", "transaction_deadline"]
 checks = ["test"]
 
-# A read-only server is `ReadOnly` (`read_only`, #457).
+# A read-only server is `ReadOnly` (`read_only`, #457), and a pool replaces its connections to a
+# server that turned read-only, one per interval, and follows the name to a new primary
+# (`read_only_failover`, #467, throwaway servers behind a test forwarder).
 [[package.metadata.aster-forge.test]]
 name = "read-only"
 features = ["database-container-tests"]
-services = ["postgres"]
-tests = ["read_only"]
+services = ["postgres", "mysql"]
+tests = ["read_only", "read_only_failover"]
 checks = ["test"]
 
 # A delete an integrity rule refuses is an integrity constraint on every backend: a `RESTRICT` or
@@ -296,7 +299,8 @@ futures.workspace = true
 serde_json.workspace = true
 # The throwaway server `tests/connection_lost.rs` shuts down (never a suite's shared one).
 testcontainers.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+# `net` and `io-util`: the forwarder of `tests/read_only_failover.rs`.
+tokio = { workspace = true, features = ["sync", "net", "io-util"] }
 uuid.workspace = true
 
 # SQLite integration targets (#293).
@@ -338,6 +342,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "dropped_begin"
 path = "tests/dropped_begin.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "transaction_deadline"
+path = "tests/transaction_deadline.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

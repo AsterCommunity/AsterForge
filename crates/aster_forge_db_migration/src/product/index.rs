@@ -2,6 +2,8 @@ use aster_forge_db::ExecuteSql as _;
 use sea_orm_migration::sea_orm::sea_query::{Alias, Index, IndexDropStatement};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement};
 
+use crate::is_plain_identifier;
+
 /// Drops an index when it exists across all supported database backends.
 ///
 /// `MySQL` does not support `DROP INDEX IF EXISTS`, so this helper checks
@@ -109,12 +111,9 @@ where
     Ok(row.is_some())
 }
 
+/// A name written unquoted into `MySQL` DDL: a plain identifier ([`is_plain_identifier`]).
 fn validate_mysql_identifier(identifier: &str) -> Result<(), DbErr> {
-    if !identifier.is_empty()
-        && identifier
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
+    if is_plain_identifier(identifier) {
         return Ok(());
     }
 
@@ -161,6 +160,10 @@ mod tests {
         assert!(validate_mysql_identifier("").is_err());
         assert!(validate_mysql_identifier("idx-example").is_err());
         assert!(validate_mysql_identifier("idx` DROP TABLE users").is_err());
+        // The one plain-identifier rule (#514): no leading digit, at most 63 bytes.
+        assert!(validate_mysql_identifier("2026_idx_example").is_err());
+        assert!(validate_mysql_identifier(&"i".repeat(63)).is_ok());
+        assert!(validate_mysql_identifier(&"i".repeat(64)).is_err());
     }
 
     #[cfg(feature = "sqlite")]

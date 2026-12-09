@@ -36,6 +36,40 @@ fn normalize_validate_name_normalizes_nfd_to_nfc() {
     assert_eq!(normalized, "caf\u{00e9}.txt");
 }
 
+/// `(name, NFC)`, through the crate's one normalizer (#513). Stored names depend on these: a
+/// changed vector is a different normalization of names already stored.
+const PINNED_NFC: &[(&str, &str)] = &[
+    // Decomposed: e U+0301 composes.
+    ("cafe\u{301}.txt", "caf\u{e9}.txt"),
+    // Already NFC: unchanged.
+    ("r\u{e9}sum\u{e9}.pdf", "r\u{e9}sum\u{e9}.pdf"),
+    // Singleton: ANGSTROM SIGN is canonically \u{c5}.
+    ("\u{212b}ngstr\u{f6}m", "\u{c5}ngstr\u{f6}m"),
+    // Canonical ordering: dot below (ccc 220) moves before the circumflex (230), then composes.
+    ("a\u{302}\u{323}", "\u{1ead}"),
+    // Hangul jamo compose into a syllable.
+    ("\u{1100}\u{1161}\u{11a8}.md", "\u{ac01}.md"),
+    // A composition exclusion stays decomposed, and its precomposed form decomposes.
+    ("\u{915}\u{93c}", "\u{915}\u{93c}"),
+    ("\u{958}", "\u{915}\u{93c}"),
+    // A CJK compatibility ideograph is canonically its unified ideograph.
+    ("\u{f900}", "\u{8c48}"),
+    // Compatibility characters are not folded (NFC, not NFKC): fullwidth A and the fi ligature.
+    ("\u{ff21}\u{fb01}", "\u{ff21}\u{fb01}"),
+];
+
+#[test]
+fn file_names_compose_as_pinned() {
+    for (name, expected) in PINNED_NFC {
+        assert_eq!(normalize_name(name), *expected, "{name:?}");
+        assert_eq!(
+            normalize_name(expected),
+            *expected,
+            "{expected:?} is stable"
+        );
+    }
+}
+
 #[test]
 fn validate_name_rejects_windows_reserved_names() {
     for name in [

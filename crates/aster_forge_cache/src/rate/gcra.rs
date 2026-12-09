@@ -1,15 +1,4 @@
 //! GCRA ("leaky bucket as a meter") budgets.
-//!
-//! A bucket admits a burst of `B` attempts, then one more every period `T`: over any interval of
-//! length `t`, at most `B + t/T` attempts are admitted, with no window-boundary exception. Each
-//! bucket holds one value, the theoretical arrival time (TAT), in whole microseconds since the
-//! Unix epoch.
-//!
-//! GCRA state is its own namespace on every backend: no byte-API key can name it (see
-//! [`CacheBackend::gcra_acquire`](crate::CacheBackend::gcra_acquire)).
-//!
-//! All arithmetic is in whole microseconds and stays below 2^53, so the Redis Lua script (whose
-//! numbers are doubles) computes exactly what the memory backend computes.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
@@ -45,6 +34,17 @@ pub(crate) const MAX_GCRA_NOW_MICROS: u64 = 1 << 52;
 pub(crate) const MAX_GCRA_TAT_MICROS: u64 = (1 << 53) - 1;
 
 /// A validated GCRA limit: a burst of `burst` attempts, then one every `period`.
+///
+/// A bucket admits a burst of `B` attempts, then one more every period `T`: over any interval of
+/// length `t`, at most `B + t/T` attempts are admitted, with no window-boundary exception. Each
+/// bucket holds one value, the theoretical arrival time (TAT), in whole microseconds since the
+/// Unix epoch.
+///
+/// GCRA state is its own namespace on every backend: no byte-API key can name it (see
+/// [`CacheBackend::gcra_acquire`](crate::CacheBackend::gcra_acquire)).
+///
+/// All arithmetic is in whole microseconds and stays below 2^53, so the Redis Lua script (whose
+/// numbers are doubles) computes exactly what the memory backend computes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GcraLimit {
     period_micros: u64,

@@ -83,9 +83,8 @@ pub fn validate_email(email: &str) -> Result<()> {
 /// ```
 #[must_use]
 pub fn fold_like_email(text: &str) -> String {
-    use unicode_normalization::UnicodeNormalization as _;
-    let composed: String = text.nfc().collect();
-    composed.to_ascii_lowercase().nfc().collect()
+    let lowered = crate::unicode::nfc(text).to_ascii_lowercase();
+    crate::unicode::nfc(&lowered).into_owned()
 }
 
 /// An email address in its one canonical form.
@@ -138,7 +137,7 @@ impl NormalizedEmail {
         }
         let folded = fold_like_email(input.trim());
         let (local, domain) = folded.rsplit_once('@').ok_or_else(malformed)?;
-        if !unicode_normalization::is_nfkc(local) {
+        if !crate::unicode::is_nfkc(local) {
             return Err(ValidationError::new(
                 ValidationErrorKind::ForbiddenChar,
                 FIELD,

@@ -120,6 +120,24 @@ db.record_pool_metrics("main");
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
   存在之前打开。重复调用返回错误。
+- PostgreSQL 和 MySQL 的池在交出空闲连接之前检查服务器是否接受写入（#467），代替原来每次取连接时的 ping，
+  代价相同（一次往返）：PostgreSQL 读 `current_setting('transaction_read_only')`，MySQL 读
+  `@@global.read_only OR @@global.innodb_read_only`（`super_read_only` 会同时置上 `read_only`）。服务器拒绝写入时，
+  整个池每 2 秒最多关掉一个连接（第一次拒绝立即关）、新建一个；新连接按主机名重新解析（sqlx 每次建连都
+  `TcpStream::connect((host, port))`），所以故障切换后主机名已指向新主库时，池在大约「连接数 × 2 秒」内全部移到新主库，
+  不用重启，也不用等 sqlx 默认 30 分钟的 `max_lifetime`。两次替换之间，拒绝写入的连接照常交出：读正常，写入照常
+  失败为 `ReadOnly`。所以只读窗口（维护时的 `super_read_only`、提升前的几秒、DNS TTL）里不会每个请求都重连，
+  被降级的服务器每个池每 2 秒只多一个新连接。第一次拒绝记一条 WARN，它的恢复记一条 INFO；同时连到可写和只读
+  服务器（切换中新旧连接并存，或轮询 DNS 混进了副本）时每次探测都会翻转，WARN 每分钟最多一条，只有记过 WARN
+  的拒绝才在恢复时记 INFO，其余是 DEBUG（只是继续用着的连接是 TRACE）。SQLite 保持 ping。
+  `tests/read_only_failover.rs` 让池经过一个测试自己的 TCP 转发器（代替主机名）连接，旧服务器变只读后把转发器指向
+  另一台可写服务器，断言替换频率和写入落到新服务器。
+  - 每个 Forge 池都是写池，都会检查。把 Forge 池指向只读副本，会每 2 秒换一个连接（不会失败，但连接持续重建）；
+    产品以后要加副本池时，再为它加一个明确的访问类型。
+  - MySQL 上拥有 `SUPER` 或 `CONNECTION_ADMIN` 的账号在只有 `read_only`（没有 `super_read_only`）时仍能写入，
+    检查照样把服务器当作只读；产品的数据库账号不要有这两个权限（这也能防止写到被降级的旧主库）。
+  - 不覆盖：前面有代理（PgBouncer、ProxySQL 等）、代理把新连接继续路由到旧主库的情况。关掉客户端连接不会让代理
+    换后端。也不设 `max_lifetime`。
 - 句柄保存打开时的 recorder：查询回调、reader 的回调和 `record_pool_metrics` 都用它。
   `DbHandles::single(connection)` 包装已有连接，没有 recorder，`attach_reader` 继续经它读。
 
@@ -282,6 +300,10 @@ db_handles.close().await?;
 - `ReadOnly`（#457）：服务器拒绝写入，例如被故障切换降级的主库。PostgreSQL `25006`、MySQL `1290`
   （`read_only`/`super_read_only`）和 `1836`、SQLite `SQLITE_READONLY` 家族。什么都没写入；是否重试由调用方
   决定，`is_retryable()` 不重试。PostgreSQL 和 SQLite 上由 `tests/read_only.rs`（测试集 `read-only`）真实触发。
+  池不会一直把连接留在这样的服务器上：见“连接与关闭”里取连接前的写入检查（#467，`tests/read_only_failover.rs`）。
+- `QueryCancelled`：服务器取消了语句：取消请求（PostgreSQL `pg_cancel_backend`、MySQL `KILL QUERY`，
+  `RetryConfig::within` 的期限就这样取消）或语句超时。PostgreSQL `57014` `query_canceled` 两者都是；MySQL
+  `1317` `ER_QUERY_INTERRUPTED` 和 `3024` `ER_QUERY_TIMEOUT`（`max_execution_time`）。连接还在；不重试。
 
 - `IntegrityConstraint`：其他完整性约束拒绝了操作，只看错误码。NOT NULL、CHECK、排斥约束，后端不按外键上报的外键
   （SQLite 用触发器代码执行 `ON DELETE RESTRICT`，报 `SQLITE_CONSTRAINT_TRIGGER` 1811 而不是 787），以及抛完整性
@@ -511,6 +533,18 @@ let file = transaction::with_transaction_retry(
 的 commit 错误在重试耗尽后仍以其原始分类返回，例如 MySQL `1213` 表示事务已回滚，不会
 被误标为结果不确定。Forge 只提供事务机械层和错误分类，具体后端、重试种类、清理策略仍
 由产品决定。
+
+**事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retry`
+和 `with_effects_retry` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
+`pg_cancel_backend`、MySQL `KILL QUERY`；取消自己用户的会话不需要额外权限），事务失败并回滚，锁立刻释放，
+返回 `DbError::PastDeadline` 且不再重试；期限之后这次尝试一律不提交，即使回调吞掉了被取消语句的错误或在库外等待后返回 `Ok`，也回滚；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
+自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
+运行器还持有这个连接，所以取消不会落到已经还回池里的连接。取消（含建连接）和之后的回滚共用 5 秒宽限，取消没送到时在客户端
+丢弃兜底，这不会释放服务器上的锁，要等语句自己结束（改写 `KILL` 的连接代理如 ProxySQL 会落到这里；PgBouncer 会转发取消）。期限落在 COMMIT 上时 `commit_in_flight` 为 true，结果未知。SQLite 没有取消：期限一到就丢弃，
+正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。`with_retry` 不看
+`deadline`，它用自己的 `attempt_timeout`。
+
+每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
 
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
 失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
