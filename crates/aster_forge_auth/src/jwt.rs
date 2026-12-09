@@ -571,5 +571,9 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
         .map_err(|_| AuthError::InvalidToken)
 }
 
+#[cfg(all(test, feature = "accounts"))]
+mod algorithm_tests;
+#[cfg(all(test, feature = "accounts"))]
+mod contract_tests;
 #[cfg(test)]
 mod tests;

@@ -21,7 +21,6 @@ same-layer-deps = []
 name = "jwt"
 no-default-features = true
 features = ["jwt"]
-examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy"]
@@ -68,7 +67,8 @@ checks = ["test", "doctest", "clippy", "doc"]
 name = "accounts"
 no-default-features = true
 features = ["accounts", "migrations"]
-tests = ["lib", "accounts", "account"]
+tests = ["lib", "accounts", "account", "sessions"]
+examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
@@ -277,25 +277,10 @@ serde_json.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
-[[test]]
-name = "algorithms"
-path = "tests/algorithms.rs"
-required-features = ["jwt"]
-
-[[test]]
-name = "contract"
-path = "tests/contract.rs"
-required-features = ["jwt"]
-
-[[test]]
-name = "refresh_contract"
-path = "tests/refresh_contract.rs"
-required-features = ["jwt"]
-
 [[example]]
 name = "session_flow"
 path = "examples/session_flow.rs"
-required-features = ["jwt"]
+required-features = ["accounts", "migrations"]
 
 [[test]]
 name = "login_backoff"
