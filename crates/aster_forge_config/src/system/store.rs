@@ -243,10 +243,11 @@ impl SystemConfigStoreConfig {
 /// registry refuses for a registered key; the request path gets either from
 /// [`ConfigRegistry::value_to_storage_for_key`] as a [`StorageValue`]. So a value a setting's type
 /// refuses never reaches the table, and the next start never refuses one a write stored. A
-/// sealed secret is checked in its sealed form (see [`ConfigRegistry::normalize_value`]). The
+/// setting stored sealed ([`SealedSecret`](crate::system::SealedSecret)) takes only an
+/// envelope, and the request path refuses it (see [`ConfigRegistry::normalize_value`]). The
 /// store writes the value's text as it is, after checking that its own registry made it: a
-/// checked value must have been checked against the very definition the store's registry holds
-/// for the key (the same `static` item, so pass the store and the writes one registry), and a
+/// checked value carries the [`RegistryId`](crate::system::RegistryId) of the registry that
+/// checked it, which must be the store's (pass the store and the writes one registry), and a
 /// custom value's key must not be one the registry declares. Anything else is refused. Write and
 /// audit in one transaction; update snapshots and publish reload hints only after it commits.
 ///
@@ -533,6 +534,9 @@ impl SystemConfigStore {
     /// legacy form ends with the registry's check ([`ConfigRegistry::normalize_value`], with a
     /// lookup over the rows of `txn`).
     ///
+    /// A repair's dependency validators read the stored rows, and a row still in its legacy form
+    /// reads as that form: repair a setting another one's validator depends on first.
+    ///
     /// `updated_at` and `updated_by` stay unchanged: a format rewrite does not change the value's
     /// meaning, so the admin UI and audit keep showing the last real editor.
     ///
@@ -723,16 +727,19 @@ async fn stamp(clock: &Clock, inserted: Inserted<'_, Entity>) -> Result<()> {
     Ok(())
 }
 
-/// The store's definition of a checked value's key, when that is the definition the value was
-/// checked against; [`SystemConfigStoreError::ForeignCheckedValue`] otherwise (another registry
-/// checked it: under a key this one does not declare, or against another definition of it).
+/// The store's definition of a checked value's key, when the store's registry checked it (the
+/// same [`RegistryId`](crate::system::RegistryId)); [`SystemConfigStoreError::ForeignCheckedValue`]
+/// when another registry did, whatever the key.
 fn own_definition(
     registry: &'static ConfigRegistry,
     value: &CheckedValue,
 ) -> Result<&'static ConfigDefinition> {
-    registry
-        .get(value.key())
-        .filter(|definition| value.checked_against(definition))
+    // Same registry id, so the same definitions: the index finds the definition the value was
+    // checked against.
+    (value.registry() == registry.id())
+        .then(|| registry.definitions().get(value.index()))
+        .flatten()
+        .filter(|definition| definition.key() == value.key())
         .ok_or_else(|| SystemConfigStoreError::ForeignCheckedValue {
             key: value.key().to_owned(),
         })

@@ -281,13 +281,15 @@ const SUPERSAMPLING: ConfigKey<Bounded<Supersampling>> =
     ConfigKey::new("supersampling", Bounded::new::<2>);
 const SCALE: ConfigKey<FiniteF32> = ConfigKey::new("scale", || FiniteF32::try_from(1.0).unwrap());
 
-static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+crate::define_config_registry! {
+    static WRITE_REGISTRY = [
     SWITCH.definition(),
     STRICT.definition(),
     INTERVAL.definition(),
     SUPERSAMPLING.definition(),
     SCALE.definition(),
-]);
+];
+}
 
 /// The write path parses the value and stores it in its type's form; a refusal names the key and
 /// the rule, never the value.

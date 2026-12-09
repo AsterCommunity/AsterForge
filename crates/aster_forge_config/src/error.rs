@@ -71,6 +71,16 @@ pub enum ConfigCoreError {
         /// The requested key.
         key: String,
     },
+    /// A setting stored sealed ([`SealedSecret`](crate::system::SealedSecret)) reached the
+    /// request path (`value_to_storage_for_key`, `value_to_normalized_storage`), which never
+    /// writes one: the product checks the plaintext, seals it and passes the envelope to
+    /// [`ConfigRegistry::normalize_value`](crate::system::ConfigRegistry::normalize_value). The
+    /// key is a field, not part of `Display`: it comes from the request.
+    #[error("a sealed config setting is written only as an envelope the product sealed")]
+    SealedSetting {
+        /// The sealed key.
+        key: String,
+    },
     /// A key the registry declares was given as a custom key
     /// ([`ConfigRegistry::custom_value`](crate::system::ConfigRegistry::custom_value)): a registered
     /// setting is written only through its write check. The key is a field, not part of

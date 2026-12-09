@@ -360,9 +360,7 @@ pub const SITE_NAME: ConfigKey<SiteName> =
 
 产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
-`define_config_registry!` 会在编译期拒绝重复或空的静态 key。直接使用
-`ConfigRegistry::new` 构造的 registry 仍然会在 `default_seed_records()` 入口做运行时校验，
-因此动态构造和数据库 `ensure_defaults` 也不会生成重复 seed。
+registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复或空的静态 key，并给 registry 盖一个 `RegistryId`（模块路径、static 名、宏调用在源码里的位置），两个 registry 永远不会同一个 id，哪怕包着同一份定义。宏既收定义列表（`static REGISTRY = [A.definition(), B.definition()];`），也收一个定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）。`default_seed_records()` 入口仍做一次运行时校验。
 
 需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
 
@@ -372,10 +370,10 @@ pub const SITE_NAME: ConfigKey<SiteName> =
 
 `normalize_value(lookup, key, value)` 是完整校验入口，按顺序执行：查找定义、输入结构校验、解析成设置类型并存它的 `Display`（拒绝时是 `ConfigCoreError::InvalidTypedValue`）、输出结构校验、dependency validator。boolean 类型的定义先去掉首尾空白再解析。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新。`value_to_normalized_storage()` 先转换已注册 key 的 API 值，`value_to_storage_for_key()` 还允许 custom scalar string；已注册 key 随后都走相同的完整校验链。
 
-**写入只收 registry 造的值**（#522）：`normalize_value` / `value_to_normalized_storage` 返回 `CheckedValue`（key 加存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。store 的每个写入都只收这些类型：`upsert` / `upsert_in` 收 `&StorageValue`，`ensure_system_value_if_missing` 收 `&CheckedValue`，`rewrite_value_in` 的闭包返回 `CheckedValue`。所以已注册设置不经写入检查的保存编译不过，设置类型拒绝的值进不了表，下次启动也不会因为写入路径存下的值而拒绝启动。
+**写入只收 registry 造的值**（#522）：`normalize_value` / `value_to_normalized_storage` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。store 的每个写入都只收这些类型：`upsert` / `upsert_in` 收 `&StorageValue`，`ensure_system_value_if_missing` 收 `&CheckedValue`，`rewrite_value_in` 的闭包返回 `CheckedValue`。所以已注册设置不经写入检查的保存编译不过，设置类型拒绝的值进不了表，下次启动也不会因为写入路径存下的值而拒绝启动。
 
-- **秘密**：以密封形式存的设置按密封形式检查，设置类型就是信封的类型。产品先按自己的规则检查明文、密封，再把信封交给 `normalize_value`。
-- **lookup**：请求路径用运行时快照；启动播种与修复用同一事务里的已存行：`SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`，不另建 lookup 类型。
+- **秘密**：以密封形式存的设置用 `SealedSecret` 类型（`SettingValue::SEALED`）：要么未设置（空文本），要么是格式正确的 secret envelope（`aster_forge_crypto::SecretEnvelope`），明文会被写入检查拒绝（`InvalidTypedValue`）。这样的定义自动是 sensitive，请求路径（`value_to_storage_for_key`、`value_to_normalized_storage`）直接拒绝它（`ConfigCoreError::SealedSetting`）。产品先按自己的规则检查明文、密封（`SecretSealer::seal`），再把信封交给 `normalize_value`。
+- **lookup**：在写入的那个事务里读 lookup 再检查：dependency validator 当下就读它，留着以后再写的 `CheckedValue` 带的是旧数据上的判断。请求路径用运行时快照；启动播种与修复用同一事务里的已存行：`SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`，不另建 lookup 类型。修复时其他还没修复的行读出来仍是旧格式：被别的设置的 validator 依赖的设置先修。
 
 校验和转换不执行数据库写入、审计、快照更新或通知。以密封形式存的配置由产品先检查明文、密封，再把信封交给 `normalize_value` 检查；不要把明文交给只接受信封的设置类型。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
 
@@ -524,7 +522,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | `KeyNotFound { key }` | `lock_key_in`、`delete_custom_in`、`delete_any`（`test-support`）；`upsert` 冲突后两次都找不到行 |
 | `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 遇到 system 行 |
 | `UnregisteredSystemKey { key }` | `rewrite_value_in` 的 key 不在 store 的 registry 里（什么都没写） |
-| `ForeignCheckedValue { key }` | `upsert*`、`ensure_system_value_if_missing`、`rewrite_value_in` 收到的 `CheckedValue` 不是按 store 的 registry 里这个 key 的那份定义检查的（别的 registry 造的，包括同名 key 的另一份定义；产品接线错误，什么都没写）。store 和写入要用同一个 `static` registry |
+| `ForeignCheckedValue { key }` | `upsert*`、`ensure_system_value_if_missing`、`rewrite_value_in` 收到的 `CheckedValue` 不是 store 的 registry 造的（它带的 `RegistryId` 不同，包括同名 key 的另一份定义；产品接线错误，什么都没写）。store 和写入要用同一个 registry |
 | `RegisteredKeyAsCustom { key }` | `upsert*` 收到 store 的 registry 声明的 key 的 `CustomValue`（什么都没写） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
 | `RewriteKeyMismatch { key }` | `rewrite_value_in` 的闭包返回了别的 key 的值（什么都没写） |

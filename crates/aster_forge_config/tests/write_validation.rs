@@ -86,7 +86,9 @@ const TTL_SETTING: ConfigKey<Ttl> = ConfigKey::new("ttl", || Ttl::Valid(Bounded:
 
 const TTL: ConfigDefinition = TTL_SETTING.definition().validated_with(validate_dependency);
 
-static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[TTL]);
+aster_forge_config::define_config_registry! {
+    static REGISTRY = [TTL];
+}
 
 /// A lookup that records every key it is asked for and has `enabled` set to `enabled`.
 fn recording_lookup(enabled: bool) -> impl Fn(&str) -> Option<String> {
@@ -283,7 +285,9 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
 /// store a value its type refuses.
 #[test]
 fn a_definition_without_a_dependency_validator_still_checks_its_type() {
-    static WITHOUT_VALIDATOR: ConfigRegistry = ConfigRegistry::new(&[TTL_SETTING.definition()]);
+    aster_forge_config::define_config_registry! {
+        static WITHOUT_VALIDATOR = [TTL_SETTING.definition()];
+    }
     let lookup = recording_lookup(false);
     assert_eq!(
         WITHOUT_VALIDATOR
@@ -303,8 +307,9 @@ fn a_definition_without_a_dependency_validator_still_checks_its_type() {
 fn array_and_boolean_structure_boundaries_match_registered_types() {
     const ARRAY: ConfigKey<StringList> = ConfigKey::new("array", StringList::default);
     const BOOLEAN: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
-    static REGISTRY: ConfigRegistry =
-        ConfigRegistry::new(&[ARRAY.definition(), BOOLEAN.definition()]);
+    aster_forge_config::define_config_registry! {
+        static REGISTRY = [ARRAY.definition(), BOOLEAN.definition()];
+    }
     for value in ["[]", r#"["", "https://example.com"]"#] {
         REGISTRY.validate_value_structure("array", value).unwrap();
     }
@@ -331,8 +336,9 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
 fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
     const SWITCH: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
     const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
-    static REGISTRY: ConfigRegistry =
-        ConfigRegistry::new(&[SWITCH.definition(), STRICT.definition()]);
+    aster_forge_config::define_config_registry! {
+        static REGISTRY = [SWITCH.definition(), STRICT.definition()];
+    }
     let lookup = |_: &str| -> Option<String> { None };
     for (key, input, stored, on) in [
         ("boolean", " true", "true", true),

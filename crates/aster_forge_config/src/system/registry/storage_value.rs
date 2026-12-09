@@ -4,48 +4,68 @@
 
 use std::fmt;
 
-use crate::system::ConfigDefinition;
+use crate::system::RegistryId;
 
 /// A value of a registered setting that passed the registry's write check
 /// ([`ConfigRegistry::normalize_value`](crate::system::ConfigRegistry::normalize_value)): the
-/// definition it was checked against and its stored text, which the setting's type reads back.
-/// Only the registry makes one, so a registered setting cannot be stored without its check:
+/// registry that checked it ([`RegistryId`]), the definition's place in it, the key, and the
+/// stored text, which the setting's type reads back. Only the registry makes one, so a
+/// registered setting cannot be stored without its check:
 ///
 /// ```compile_fail,E0451
 /// // No constructor outside the registry: an unchecked value of a registered key does not
 /// // compile.
 /// let value = aster_forge_config::system::CheckedValue {
-///     definition: todo!(),
+///     registry: todo!(),
+///     index: 0,
+///     key: "signup_open",
 ///     stored: "yes".into(),
 /// };
 /// ```
 ///
-/// The store writes it only when that definition is the one its own registry holds for the key
-/// (the same `static` item), so a value another registry checked under the same key is refused.
-/// Equality compares the definition by identity and the text. `Debug` shows the key only: the
-/// value can be a secret.
-#[derive(Clone)]
+/// The store writes it only when its own registry made it (the same [`RegistryId`]), so a value
+/// another registry checked, even under the same key, is refused. `Debug` shows the key only:
+/// the value can be a secret.
+#[derive(Clone, PartialEq, Eq)]
 pub struct CheckedValue {
-    definition: &'static ConfigDefinition,
+    registry: RegistryId,
+    index: usize,
+    key: &'static str,
     stored: String,
 }
 
 impl CheckedValue {
-    pub(crate) const fn new(definition: &'static ConfigDefinition, stored: String) -> Self {
-        Self { definition, stored }
+    pub(crate) const fn new(
+        registry: RegistryId,
+        index: usize,
+        key: &'static str,
+        stored: String,
+    ) -> Self {
+        Self {
+            registry,
+            index,
+            key,
+            stored,
+        }
     }
 
     /// The registered key.
     #[must_use]
     pub const fn key(&self) -> &'static str {
-        self.definition.key()
+        self.key
     }
 
-    /// Whether this value was checked against `definition` itself (the same item, not an equal
-    /// one). The store's check (feature `store`).
+    /// The registry that checked it.
+    #[must_use]
+    pub const fn registry(&self) -> RegistryId {
+        self.registry
+    }
+
+    /// The definition's place in its registry (feature `store`: the store finds its own
+    /// definition by it).
     #[cfg(feature = "store")]
-    pub(crate) fn checked_against(&self, definition: &ConfigDefinition) -> bool {
-        std::ptr::eq(self.definition, definition)
+    pub(crate) const fn index(&self) -> usize {
+        self.index
     }
 
     /// The stored text.
@@ -59,19 +79,11 @@ impl CheckedValue {
     }
 }
 
-impl PartialEq for CheckedValue {
-    fn eq(&self, other: &Self) -> bool {
-        std::ptr::eq(self.definition, other.definition) && self.stored == other.stored
-    }
-}
-
-impl Eq for CheckedValue {}
-
 impl fmt::Debug for CheckedValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CheckedValue")
-            .field("key", &self.key())
+            .field("key", &self.key)
             .finish_non_exhaustive()
     }
 }

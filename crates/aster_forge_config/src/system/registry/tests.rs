@@ -125,7 +125,7 @@ fn definition_takes_key_type_and_default_from_the_setting() {
 
 #[test]
 fn registry_finds_definitions_by_key() {
-    let registry = ConfigRegistry::new(&[PRIMARY]);
+    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
 
     let definition = registry.require("primary").unwrap();
 
@@ -182,7 +182,8 @@ fn static_key_validation_rejects_empty_last_key() {
 
 #[test]
 fn registry_rejects_duplicate_keys_and_unknown_categories() {
-    let duplicate_registry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
+    let duplicate_registry =
+        ConfigRegistry::__from_macro("duplicate_registry", &[PRIMARY, DUPLICATE]);
     assert!(matches!(
         duplicate_registry.validate_unique_keys(),
         Err(ConfigCoreError::InvalidDefinition {
@@ -191,7 +192,7 @@ fn registry_rejects_duplicate_keys_and_unknown_categories() {
         })
     ));
 
-    let category_registry = ConfigRegistry::new(&[PRIMARY]);
+    let category_registry = ConfigRegistry::__from_macro("category_registry", &[PRIMARY]);
     assert!(category_registry.validate_categories(&["general"]).is_ok());
     let error = category_registry
         .validate_categories(&["other"])
@@ -211,11 +212,14 @@ fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
     const TABBED: ConfigDefinition = keyed("\t\n");
 
     DEFAULT_CALLS.store(0, Ordering::Relaxed);
-    let duplicate_registry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
+    let duplicate_registry =
+        ConfigRegistry::__from_macro("duplicate_registry", &[PRIMARY, DUPLICATE]);
     assert!(duplicate_registry.default_seed_records().is_err());
 
-    let duplicate_with_counting_default =
-        ConfigRegistry::new(&[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT]);
+    let duplicate_with_counting_default = ConfigRegistry::__from_macro(
+        "duplicate_with_counting_default",
+        &[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT],
+    );
     assert!(
         duplicate_with_counting_default
             .default_seed_records()
@@ -223,19 +227,20 @@ fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
     );
     assert_eq!(DEFAULT_CALLS.load(Ordering::Relaxed), 0);
 
-    let empty_registry = ConfigRegistry::new(&[EMPTY]);
+    let empty_registry = ConfigRegistry::__from_macro("empty_registry", &[EMPTY]);
     assert!(empty_registry.default_seed_records().is_err());
 
-    let whitespace_registry = ConfigRegistry::new(&[WHITESPACE_ONLY]);
+    let whitespace_registry =
+        ConfigRegistry::__from_macro("whitespace_registry", &[WHITESPACE_ONLY]);
     assert!(whitespace_registry.default_seed_records().is_err());
 
-    let tabbed_registry = ConfigRegistry::new(&[TABBED]);
+    let tabbed_registry = ConfigRegistry::__from_macro("tabbed_registry", &[TABBED]);
     assert!(tabbed_registry.default_seed_records().is_err());
 }
 
 #[test]
 fn registry_normalizes_and_validates_known_values() {
-    let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
+    let registry = ConfigRegistry::__from_macro("registry", &[ENABLED, DEPENDENT]);
     let lookup = HashMap::from([("enabled".to_string(), "true".to_string())]);
 
     assert_eq!(
@@ -267,7 +272,7 @@ fn registry_normalizes_and_validates_known_values() {
 
 #[test]
 fn registry_dependency_validation_uses_lookup() {
-    let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
+    let registry = ConfigRegistry::__from_macro("registry", &[ENABLED, DEPENDENT]);
     let failing_lookup = HashMap::from([("enabled".to_string(), "false".to_string())]);
 
     let error = registry
@@ -291,7 +296,7 @@ fn function_lookup_can_back_runtime_readers() {
 
 #[test]
 fn registry_converts_api_values_into_normalized_storage() {
-    let registry = ConfigRegistry::new(&[PRIMARY]);
+    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
 
     assert_eq!(
         registry
@@ -304,7 +309,7 @@ fn registry_converts_api_values_into_normalized_storage() {
 
 #[test]
 fn registry_converts_registered_and_custom_values_for_storage() {
-    let registry = ConfigRegistry::new(&[PRIMARY]);
+    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
 
     assert_eq!(
         registry
@@ -343,7 +348,7 @@ fn registry_converts_registered_and_custom_values_for_storage() {
 
 #[test]
 fn registry_refuses_a_registered_key_as_custom() {
-    let registry = ConfigRegistry::new(&[PRIMARY]);
+    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
 
     let error = registry.custom_value("primary", "x").unwrap_err();
     assert!(matches!(
@@ -363,7 +368,7 @@ fn registry_refuses_a_registered_key_as_custom() {
 
 #[test]
 fn registry_applies_definition_metadata_to_system_rows() {
-    let registry = ConfigRegistry::new(&[DEPENDENT]);
+    let registry = ConfigRegistry::__from_macro("registry", &[DEPENDENT]);
     let row = SystemConfigEntry {
         id: 7,
         key: "dependent".to_string(),
@@ -391,7 +396,7 @@ fn registry_applies_definition_metadata_to_system_rows() {
 
 #[test]
 fn registry_builds_normalized_default_seed_records() {
-    let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
+    let registry = ConfigRegistry::__from_macro("registry", &[ENABLED, DEPENDENT]);
 
     assert_eq!(
         registry.default_seed_records().unwrap(),

@@ -51,13 +51,13 @@ pub use notification::{
 pub use record::{PresentedSystemConfig, SystemConfigEntry};
 pub use registry::{
     CheckedValue, ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
-    ConfigValueLookup, CustomValue, StorageValue,
+    ConfigValueLookup, CustomValue, RegistryId, StorageValue,
 };
 pub use runtime::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
     Loaded, RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
 };
-pub use setting::{ConfigKey, MultilineText, SettingValue, StringList};
+pub use setting::{ConfigKey, MultilineText, SealedSecret, SettingValue, StringList};
 #[cfg(feature = "store")]
 pub use store::{
     ConfigAudience, ConfigSensitivity, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded,

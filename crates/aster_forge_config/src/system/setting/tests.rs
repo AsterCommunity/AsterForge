@@ -31,7 +31,8 @@ const FOOTER: ConfigKey<MultilineText> = ConfigKey::new("footer", MultilineText:
 const DOMAINS: ConfigKey<StringList> =
     ConfigKey::new("domains", || StringList(vec!["example.com".to_owned()]));
 
-static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+crate::define_config_registry! {
+    static REGISTRY = [
     RETENTION.definition(),
     SIGNUP.definition(),
     STRICT.definition(),
@@ -39,7 +40,8 @@ static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
     TITLE.definition(),
     FOOTER.definition(),
     DOMAINS.definition(),
-]);
+];
+}
 
 fn stored(key: &str, value: &str) -> HashMap<String, String> {
     HashMap::from([(key.to_owned(), value.to_owned())])
@@ -329,8 +331,9 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
         ConfigKey::new("gravatar_base_url", GravatarBaseUrl::default);
     const SITE: ConfigKey<PublicSiteOrigins> =
         ConfigKey::new("public_site_url", PublicSiteOrigins::default);
-    static FORGE_TEXT: ConfigRegistry =
-        ConfigRegistry::new(&[GRAVATAR.definition(), SITE.definition()]);
+    crate::define_config_registry! {
+        static FORGE_TEXT = [GRAVATAR.definition(), SITE.definition()];
+    }
 
     assert_eq!(GRAVATAR.definition().value_type(), ConfigValueType::String);
     assert_eq!(SITE.definition().value_type(), ConfigValueType::StringArray);
@@ -396,11 +399,13 @@ fn validation_text_settings_check_and_store_their_canonical_form() {
         ConfigKey::new("branding_favicon_url", PublicAssetUrl::default);
     const ALLOW: ConfigKey<EmailPolicyList> =
         ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
-    static VALIDATION_TEXT: ConfigRegistry = ConfigRegistry::new(&[
+    crate::define_config_registry! {
+        static VALIDATION_TEXT = [
         TITLE_TEXT.definition(),
         FAVICON.definition(),
         ALLOW.definition(),
-    ]);
+    ];
+    }
 
     assert_eq!(
         ALLOW.definition().value_type(),
@@ -547,7 +552,9 @@ fn a_str_enum_type_is_a_setting() {
 
     const ENGINE: ConfigKey<PreviewEngine> =
         ConfigKey::new("texture_preview_engine", || PreviewEngine::Skin3d);
-    static ENGINE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[ENGINE.definition()]);
+    crate::define_config_registry! {
+        static ENGINE_REGISTRY = [ENGINE.definition()];
+    }
 
     let values: Vec<&str> = PreviewEngine::ALL
         .iter()

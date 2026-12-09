@@ -154,7 +154,9 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
     };
 
     const HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
-    static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[HOST.definition()]);
+    aster_forge_config::define_config_registry! {
+        static REGISTRY = [HOST.definition()];
+    }
 
     let lookup = std::collections::HashMap::<String, String>::new();
     let saved = REGISTRY

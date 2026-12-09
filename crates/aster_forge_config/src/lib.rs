@@ -189,13 +189,33 @@ pub use error::{
 };
 /// Builds a static [`ConfigRegistry`](system::ConfigRegistry) from a list of
 /// [`ConfigDefinition`](system::ConfigDefinition) items, each built from its setting's
-/// [`ConfigKey`](system::ConfigKey).
+/// [`ConfigKey`](system::ConfigKey), or from a definitions slice (`static NAME = SLICE;`). It
+/// is the only way to build a registry.
 ///
 /// Product crates normally wrap this macro in their own module that names
 /// product-specific keys and default functions. Keeping registration declarative
 /// makes it easier for services to hand the same registry to default
 /// initialization, validation, `OpenAPI` presentation, and admin UI metadata.
 /// Duplicate and empty keys in the static list are rejected at compile time.
+///
+/// Each invocation stamps its registry's [`RegistryId`](system::RegistryId) from the module
+/// path, the static's name and the invocation's place in the source, so no two registries share
+/// one, even over the same definitions. The store writes only the
+/// [`CheckedValue`](system::CheckedValue)s of its own registry (#522):
+///
+/// ```
+/// use aster_forge_config::system::{ConfigDefinition, ConfigKey};
+///
+/// const SITE_NAME: ConfigKey<String> = ConfigKey::new("site_name", String::new);
+/// static DEFINITIONS: &[ConfigDefinition] = &[SITE_NAME.definition()];
+/// aster_forge_config::define_config_registry! {
+///     static STORE_REGISTRY = DEFINITIONS;
+/// }
+/// aster_forge_config::define_config_registry! {
+///     static OTHER_REGISTRY = DEFINITIONS;
+/// }
+/// assert_ne!(STORE_REGISTRY.id(), OTHER_REGISTRY.id());
+/// ```
 ///
 /// ```
 /// use aster_forge_config::system::{ConfigKey, MultilineText};
@@ -233,20 +253,34 @@ pub use error::{
 #[macro_export]
 macro_rules! define_config_registry {
     ($vis:vis static $name:ident = [$($definition:expr),* $(,)?];) => {
-        const _: () = $crate::__assert_unique_config_definition_keys(&[
-            $($definition),*
-        ]);
-        $vis static $name: $crate::system::ConfigRegistry = $crate::system::ConfigRegistry::new(&[
-            $($definition),*
-        ]);
+        $crate::define_config_registry! {
+            $vis static $name = &[$($definition),*];
+        }
+    };
+    ($vis:vis static $name:ident = $definitions:expr;) => {
+        $vis static $name: $crate::system::ConfigRegistry = {
+            const _: () = $crate::__assert_unique_config_definition_keys($definitions);
+            $crate::system::ConfigRegistry::__from_macro(
+                ::core::concat!(
+                    ::core::module_path!(),
+                    "::",
+                    ::core::stringify!($name),
+                    " @ ",
+                    ::core::file!(),
+                    ":",
+                    ::core::line!(),
+                    ":",
+                    ::core::column!()
+                ),
+                $definitions,
+            )
+        };
     };
 }
 
 /// Compile-time validation used by [`define_config_registry!`].
 ///
 /// This is public only because exported macros expand in the caller's crate.
-/// Applications should use [`ConfigRegistry::validate_unique_keys`](system::ConfigRegistry::validate_unique_keys) when they
-/// construct a registry dynamically.
 #[doc(hidden)]
 pub const fn __assert_unique_config_definition_keys(definitions: &[system::ConfigDefinition]) {
     let mut index = 0;

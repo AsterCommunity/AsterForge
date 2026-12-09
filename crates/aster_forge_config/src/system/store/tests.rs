@@ -45,15 +45,20 @@ const ARRAY: ConfigDefinition = ARRAY_SETTING
     .described("Array config")
     .visible_to(ConfigVisibility::Public);
 
-static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, ARRAY]);
+crate::define_config_registry! {
+    static REGISTRY = [PRIMARY, ARRAY];
+}
 /// Another product's registry: the same `primary_key` (another definition of it, a boolean) and
 /// keys the store's registry does not declare.
-static OTHER_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+crate::define_config_registry! {
+    static OTHER_REGISTRY = [
     ConfigKey::<bool>::new(PRIMARY_KEY, || false).definition(),
     ConfigKey::<String>::new("unknown_config_key", String::new).definition(),
     ConfigKey::<String>::new("custom.banner", String::new).definition(),
-]);
-static DUPLICATE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, PRIMARY]);
+];
+}
+static DUPLICATE_REGISTRY: ConfigRegistry =
+    ConfigRegistry::__from_macro("DUPLICATE_REGISTRY", &[PRIMARY, PRIMARY]);
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
 
 /// A product without migrations of its own.

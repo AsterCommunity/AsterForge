@@ -2023,14 +2023,26 @@ cutover: stop old instances before the new one migrates. (#139)
     `&StorageValue`. `ensure_system_value_if_missing` takes a `&CheckedValue`, and the
     `rewrite_value_in` closure returns `Option<CheckedValue>`; a rewrite returning another key's
     value is refused with the new `SystemConfigStoreError::RewriteKeyMismatch` and writes
-    nothing. The store writes only what its own registry made: a `CheckedValue` remembers the
-    definition it was checked against, and one checked against any other definition (another
-    registry, even for the same key) is the new `SystemConfigStoreError::ForeignCheckedValue`; a
-    custom value of a key the registry declares is the new
-    `SystemConfigStoreError::RegisteredKeyAsCustom`, and a rewrite of an undeclared key is
-    `UnregisteredSystemKey`. Hand the store and the writes the same `static` registry.
-  - A secret stored sealed is checked in its sealed form (the setting type is the envelope's).
-    Startup seeding and legacy repair check against the stored rows:
+    nothing. The store writes only what its own registry made: a `CheckedValue` carries the
+    `RegistryId` of the registry that checked it, and one from any other registry (even for the
+    same key) is the new `SystemConfigStoreError::ForeignCheckedValue`; a custom value of a key
+    the registry declares is the new `SystemConfigStoreError::RegisteredKeyAsCustom`.
+    `rewrite_value_in` now refuses a key the registry does not declare with
+    `UnregisteredSystemKey`, before any statement (it used to rewrite a custom row too).
+  - `ConfigRegistry::new` is gone: a registry is built only by `define_config_registry!`, which
+    stamps its new `RegistryId` (`ConfigRegistry::id`) from the module path, the static's name
+    and the invocation's place in the source, so two registries never share one. The macro also
+    takes a definitions slice: `define_config_registry! { pub static CONFIG_REGISTRY =
+    ALL_CONFIGS; }`, with the same compile-time key checks.
+  - Secrets: the new `SealedSecret` setting type (not set, or a well-formed secret envelope)
+    and `SettingValue::SEALED`. A sealed setting is sensitive, its check accepts only an
+    envelope (plaintext is `InvalidTypedValue`), and `value_to_storage_for_key` /
+    `value_to_normalized_storage` refuse it with the new `ConfigCoreError::SealedSetting`: the
+    product checks the plaintext, seals it and passes the envelope to `normalize_value`.
+    `aster_forge_crypto` adds feature `secret-envelope-format` with `SecretEnvelope`, the
+    envelope's format checked without a key (the one parser of it; `decrypt_secret` uses it).
+  - Check against a lookup read in the writing transaction. Startup seeding and legacy repair
+    check against the stored rows (repair a setting others depend on first):
     `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.
   - There is no bypass, not even behind `test-support`: a test that needs a stored value the
     check refuses seeds the row with plain SQL.

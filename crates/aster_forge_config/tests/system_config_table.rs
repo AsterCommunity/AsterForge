@@ -107,14 +107,16 @@ const TTL: ConfigDefinition = TTL_SETTING
     .definition()
     .sensitive()
     .validated_with(require_enabled);
-static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+aster_forge_config::define_config_registry! {
+    static WRITE_REGISTRY = [
     TTL,
     RESTART_TTL_SETTING
         .definition()
         .sensitive()
         .validated_with(require_enabled)
         .restart_required(),
-]);
+];
+}
 const WRITE_CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&WRITE_REGISTRY, &[]);
 
 fn site_name() -> String {
@@ -125,7 +127,8 @@ const SITE_NAME_SETTING: ConfigKey<String> = ConfigKey::new("site_name", site_na
 const SITE_SECRET_SETTING: ConfigKey<String> = ConfigKey::new("site_secret", site_name);
 
 /// Plain seeded definitions, and a deprecated key the seeding deletes.
-static SEED_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+aster_forge_config::define_config_registry! {
+    static SEED_REGISTRY = [
     SITE_NAME_SETTING
         .definition()
         .in_category("site")
@@ -136,7 +139,8 @@ static SEED_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
         .in_category("site")
         .described("A secret")
         .sensitive(),
-]);
+];
+}
 const SEED_CONFIG: SystemConfigStoreConfig =
     SystemConfigStoreConfig::new(&SEED_REGISTRY, &["retired_key"]);
 
