@@ -169,11 +169,12 @@ impl std::error::Error for StrEnumError {}
 /// - `FromStr`, an exact, case-sensitive match (no trimming); anything else is a
 ///   [`StrEnumError`] that names the type and lists the values, never the input;
 /// - `ALL: &[Self]`, every variant in declaration order;
-/// - Serde `Serialize` and `Deserialize` as the value's string, through `as_str` and `FromStr`.
-///   A string that is not a value is refused with the [`StrEnumError`] text; a non-string input
-///   gets the deserializer's own type error, which may show it (`serde_json` writes
-///   ``invalid type: integer `1` ``). Consumers depend directly on `serde` (the `derive` feature
-///   is not needed).
+/// - Serde `Serialize` and `Deserialize`, derived, each variant renamed to its value
+///   (`#[serde(rename = "..")]`), so the value is written once and every derive that reads serde's
+///   attributes (utoipa's `ToSchema`) sees it. Any other string is refused with serde's own text
+///   (``unknown variant `skip`, expected `rename` or `overwrite` ``); a non-string input gets the
+///   deserializer's type error, which may show it (`serde_json` writes ``invalid type: integer
+///   `1` ``). Consumers depend directly on `serde` with its `derive` feature.
 ///
 /// `as_str` and `ALL` take the enum's visibility. Values are written out: there is no renaming
 /// from variant names.
@@ -225,22 +226,29 @@ impl std::error::Error for StrEnumError {}
 /// aster_forge_macros::str_enum! { enum Empty {} }
 /// ```
 ///
+/// Nor a value that is not a string literal:
+///
+/// ```compile_fail
+/// aster_forge_macros::str_enum! { enum Number { One => 1 } }
+/// ```
+///
+/// ```compile_fail
+/// const ONE: &str = "one";
+/// aster_forge_macros::str_enum! { enum Named { One => ONE } }
+/// ```
+///
 /// # Stored columns and API schemas
 ///
 /// `str_enum!` forwards the type's and the variants' attributes, so sea-orm and utoipa come from
 /// their own derives, written inside the macro, and `str_enum!` itself depends on neither (#524):
 ///
+/// - **An `OpenAPI` schema:** one line, `#[cfg_attr(feature = "openapi",
+///   derive(utoipa::ToSchema))]`. The derive reads the generated `#[serde(rename = "..")]`, so the
+///   schema's `enum` is the declared values, whatever the variant names are.
 /// - **A column:** sea-orm's `DeriveValueType` with `value_type = "String"` reads and writes the
 ///   value through `FromStr` and `Display`, so it stores exactly the declared values and refuses
 ///   any other string. It does not implement `ActiveEnum`: pass the value itself
 ///   (`Expr::value(kind)`, not `kind.to_value()`), and list the values with `ALL`.
-/// - **An `OpenAPI` schema:** utoipa's `ToSchema` derive names the values from the variants, so
-///   its naming rule must agree with the declared values: `#[schema(rename_all = "snake_case")]`
-///   on the type, and `#[schema(rename = "..")]` on each variant whose value is not its name's
-///   snake case. `str_enum!` keeps the one literal per value; a test that the schema's `enum`
-///   equals `ALL` through `as_str` catches a rename that is missing. Products gate the derive on
-///   their feature: `#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(rename_all
-///   = "snake_case"))]`, and `#[cfg_attr(feature = "openapi", schema(rename = ".."))]`.
 ///
 /// ```
 /// use sea_orm::entity::prelude::*;
@@ -251,10 +259,8 @@ impl std::error::Error for StrEnumError {}
 ///     /// How a remote node is reached.
 ///     #[derive(DeriveValueType, utoipa::ToSchema)]
 ///     #[sea_orm(value_type = "String", column_type = "String(StringLen::N(16))")]
-///     #[schema(rename_all = "snake_case")]
 ///     pub enum Transport {
 ///         Http => "http",
-///         #[schema(rename = "webdav")]
 ///         WebDav => "webdav",
 ///     }
 /// }
@@ -269,9 +275,13 @@ impl std::error::Error for StrEnumError {}
 /// ```
 #[macro_export]
 macro_rules! str_enum {
+    // `$value` is a `tt`, not a `literal` fragment: a `literal` fragment reaches a derive wrapped in
+    // an invisible group, which utoipa's derive does not look into, so its schema would miss the
+    // `#[serde(rename = ..)]` below. A value that is not a string literal fails to compile on
+    // that rename, the `is_empty` check and the `FromStr` match.
     (
         $(#[$meta:meta])* $visibility:vis enum $name:ident {
-            $($(#[$variant_meta:meta])* $variant:ident => $value:literal),+ $(,)?
+            $($(#[$variant_meta:meta])* $variant:ident => $value:tt),+ $(,)?
         }
     ) => {
         $(#[$meta])*
@@ -282,9 +292,11 @@ macro_rules! str_enum {
             ::core::cmp::PartialEq,
             ::core::cmp::Eq,
             ::core::hash::Hash,
+            ::serde::Serialize,
+            ::serde::Deserialize,
         )]
         $visibility enum $name {
-            $($(#[$variant_meta])* $variant,)+
+            $($(#[$variant_meta])* #[serde(rename = $value)] $variant,)+
         }
 
         const _: () = {
@@ -333,28 +345,6 @@ macro_rules! str_enum {
                         &[$($value),+],
                     )),
                 }
-            }
-        }
-
-        impl ::serde::Serialize for $name {
-            fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
-            where
-                S: ::serde::Serializer,
-            {
-                serializer.serialize_str(Self::as_str(*self))
-            }
-        }
-
-        impl<'de> ::serde::Deserialize<'de> for $name {
-            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
-            where
-                D: ::serde::Deserializer<'de>,
-            {
-                let value = <::std::string::String as ::serde::Deserialize<'de>>::deserialize(
-                    deserializer,
-                )?;
-                <Self as ::core::str::FromStr>::from_str(&value)
-                    .map_err(<D::Error as ::serde::de::Error>::custom)
             }
         }
     };

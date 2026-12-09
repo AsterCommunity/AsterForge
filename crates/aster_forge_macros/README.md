@@ -3,9 +3,9 @@
 Product-neutral declarative macros for string-valued enums, with one declaration syntax:
 
 - `wire_enum!`, for an **open** set (a protocol value): known-value mappings, an `Unknown(String)` variant, Serde support, and owned `String` conversions.
-- `str_enum!`, for a **closed** set (a setting, a stored column, a CLI argument): `as_str`, `Display`, `FromStr` that refuses any other string with a `StrEnumError` (it lists the allowed values, never the input), `ALL`, and Serde through `as_str`/`FromStr`.
+- `str_enum!`, for a **closed** set (a setting, a stored column, a CLI argument): `as_str`, `Display`, `FromStr` that refuses any other string with a `StrEnumError` (it lists the allowed values, never the input), `ALL`, and derived Serde with each variant renamed to its value.
 
-It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies. A `str_enum!` type that is a sea-orm column or an `OpenAPI` schema uses those crates' own derives inside the macro: sea-orm's `DeriveValueType` with `value_type = "String"`, and utoipa's `ToSchema` with `#[schema(rename_all = "snake_case")]` plus a per-variant `#[schema(rename = "..")]` where a value is not its variant's snake case (see the macro docs). Consumers must depend directly on `serde` (with its `derive` feature for `wire_enum!`).
+It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies. A `str_enum!` type that is a sea-orm column or an `OpenAPI` schema uses those crates' own derives inside the macro: sea-orm's `DeriveValueType` with `value_type = "String"`, and utoipa's `ToSchema` derive, which reads the generated serde renames (see the macro docs). Consumers must depend directly on `serde` with its `derive` feature.
 
 ```rust
 use aster_forge_macros::wire_enum;

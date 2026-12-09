@@ -72,10 +72,12 @@ fn serde_uses_the_values_and_refuses_the_rest() {
         assert_eq!(json, format!("\"{}\"", mode.as_str()));
         assert_eq!(serde_json::from_str::<Mode>(&json).unwrap(), *mode);
     }
+    // Strings that are not a value, and inputs that are not a string.
     for refused in [
         "\"slow\"",
-        "\"secret-value\"",
         "\"Fast\"",
+        "\"fast \"",
+        "\"\"",
         "null",
         "1",
         "true",
@@ -83,14 +85,14 @@ fn serde_uses_the_values_and_refuses_the_rest() {
         "{}",
         "{\"Fast\":null}",
     ] {
-        let error = serde_json::from_str::<Mode>(refused).unwrap_err();
-        assert!(!error.to_string().contains("secret"), "{error}");
+        assert!(serde_json::from_str::<Mode>(refused).is_err(), "{refused}");
     }
+    // Serde's own text for an unknown value (it names the input, unlike `FromStr`).
     let error = serde_json::from_str::<Mode>("\"slow\"").unwrap_err();
     assert!(
         error
             .to_string()
-            .starts_with("Mode must be one of: fast, high-quality, 🚀"),
+            .starts_with("unknown variant `slow`, expected one of `fast`, `high-quality`, `🚀`"),
         "{error}"
     );
 }
@@ -121,7 +123,7 @@ mod shadowed {
     #[test]
     fn generated_paths_are_hygienic() {
         uses_shadowed_traits::<String>();
-        // `Display` and `Serialize` use the inherent `as_str`, not the caller's trait.
+        // `Display` uses the inherent `as_str`, not the caller's trait; serde is derived.
         assert_eq!(AsStr::as_str(&Local::Known), "shadowed");
         assert_eq!("known".parse::<Local>(), Ok(Local::Known));
         assert_eq!(Local::ALL, [Local::Known]);
