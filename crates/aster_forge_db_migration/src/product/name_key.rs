@@ -7,7 +7,7 @@ use aster_forge_db::transaction::with_transaction;
 use sea_orm_migration::prelude::{Expr, SchemaManager};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
-use crate::plain_identifier::is_plain_identifier;
+use crate::product::plain_identifier::is_plain_identifier;
 
 mod error;
 mod plan;

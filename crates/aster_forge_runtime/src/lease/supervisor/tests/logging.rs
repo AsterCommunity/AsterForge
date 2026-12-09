@@ -12,7 +12,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use super::node;
-use crate::lease::{
+use crate::lease::supervisor::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
     RuntimeLeaseStore, run_runtime_lease_supervisor,
 };
