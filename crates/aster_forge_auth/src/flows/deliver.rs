@@ -87,7 +87,7 @@ impl<H: AccountHooks> Inner<H> {
             ),
             Err(error) => aster_forge_logging::warn!(
                 flow = flow.as_str(),
-                error = %error,
+                error = &error as &dyn std::error::Error,
                 "account flow request dropped"
             ),
         }
