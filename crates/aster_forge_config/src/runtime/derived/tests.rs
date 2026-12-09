@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier, Mutex, mpsc};
+use std::sync::{Barrier, Mutex, mpsc};
 use std::time::Duration;
 
 use aster_forge_logging::Level;
@@ -215,7 +215,7 @@ fn a_change_held_back_by_a_refused_value_is_reported() {
         .collect();
     assert_eq!(
         held,
-        [(Level::Info, Some("cors_enabled".to_owned())); 2],
+        vec![(Level::Info, Some("cors_enabled".to_owned())); 2],
         "{}",
         logs.text()
     );
