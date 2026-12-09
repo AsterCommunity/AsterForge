@@ -167,7 +167,9 @@ pub trait AccountHooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<Self::Profile>, Self::Error>> + Send;
 
     /// Whether the product admits `flow` for this account and profile (its email policy, a ban,
-    /// its own status): `false` mails nothing.
+    /// its own status): `false` mails nothing. The taken-address notice is asked for every live
+    /// account, whatever its standing or status (its owner should know): this decides alone
+    /// whether it goes.
     fn admits_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
