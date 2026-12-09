@@ -44,7 +44,7 @@ return next_value
 ///
 /// An entry is stored as `tag .. version .. kind .. value`, where `tag` is the concatenation of
 /// the level generations it was filled under and `kind` is `v` (a value) or `m` (a miss marker,
-/// no value). Replies: `{tag, version, value}` a hit, `{tag, version}` a miss, the version being a
+/// no value). Replies: `{version, value}` a hit, `{version}` a miss, the version being a
 /// live marker's (shared by concurrent misses) or the new marker's. A miss also keeps every
 /// level's generation live for the window, so the fill finds them.
 ///
@@ -70,10 +70,10 @@ if slot and #slot > head and string.sub(slot, 1, #tag) == tag then
     local version = string.sub(slot, #tag + 1, head)
     local kind = string.sub(slot, head + 1, head + 1)
     if kind == 'v' then
-        return {tag, version, string.sub(slot, head + 2)}
+        return {version, string.sub(slot, head + 2)}
     end
     if kind == 'm' then
-        return {tag, version}
+        return {version}
     end
 end
 redis.call('SET', entry, tag .. ARGV[3] .. 'm', 'PX', ARGV[2])
@@ -82,13 +82,15 @@ for i = 1, depth do
         redis.call('PEXPIRE', KEYS[i], ARGV[2])
     end
 end
-return {tag, ARGV[3]}
+return {ARGV[3]}
 ";
 
 /// A cache-group fill as one atomic compare-and-set. `KEYS` as for [`GROUP_LOOKUP_SCRIPT`];
-/// `ARGV` is the tag and the version the lookup saw, the new version, the value and the TTL in
-/// milliseconds. It stores only when every level still has the generation the lookup saw and the
-/// entry still holds the version it saw (so no invalidation, delete or other fill came between),
+/// `ARGV` is the version the lookup saw, the new version, the value and the TTL in milliseconds.
+/// It stores only when the entry still holds that version under the *current* generations of
+/// every level. Versions are random and never repeat, and the lookup wrote or read that version
+/// under the generations it saw, so this one comparison fails after any invalidation of a level
+/// (a missing or new generation changes the current tag), delete or other fill in between. It
 /// then keeps every generation live at least as long as the entry: a generation never expires
 /// under a live entry, and expires on its own once no entry needs it. A TTL of `0` removes the
 /// entry instead. Replies `1` when stored, `0` otherwise.
@@ -103,24 +105,21 @@ for i = 1, depth do
     end
     tag = tag .. generation
 end
-if tag ~= ARGV[1] then
-    return 0
-end
 local entry = KEYS[depth + 1]
-local head = #tag + #ARGV[2]
+local head = #tag + #ARGV[1]
 local slot = redis.call('GET', entry)
-if not slot or #slot <= head or string.sub(slot, 1, head) ~= tag .. ARGV[2] then
+if not slot or #slot <= head or string.sub(slot, 1, head) ~= tag .. ARGV[1] then
     return 0
 end
-local ttl = tonumber(ARGV[5])
+local ttl = tonumber(ARGV[4])
 if ttl == 0 then
     redis.call('DEL', entry)
     return 0
 end
-redis.call('SET', entry, tag .. ARGV[3] .. 'v' .. ARGV[4], 'PX', ARGV[5])
+redis.call('SET', entry, tag .. ARGV[2] .. 'v' .. ARGV[3], 'PX', ARGV[4])
 for i = 1, depth do
     if redis.call('PTTL', KEYS[i]) < ttl then
-        redis.call('PEXPIRE', KEYS[i], ARGV[5])
+        redis.call('PEXPIRE', KEYS[i], ARGV[4])
     end
 end
 return 1

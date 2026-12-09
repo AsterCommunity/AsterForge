@@ -60,8 +60,6 @@ pub(super) struct GroupLookupRequest<'a> {
 pub(super) struct GroupFillRequest<'a> {
     pub(super) levels: &'a [Vec<u8>],
     pub(super) entry: &'a [u8],
-    /// The generations the lookup saw, concatenated.
-    pub(super) tag: &'a [u8],
     /// The entry version the lookup saw.
     pub(super) version: &'a [u8],
     /// The version the stored value gets.
@@ -186,7 +184,6 @@ impl RedisClient for RedisConnectionManager {
         }
         invocation
             .key(request.entry)
-            .arg(request.tag)
             .arg(request.version)
             .arg(request.new_version)
             .arg(request.value)

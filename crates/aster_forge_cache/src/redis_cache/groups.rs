@@ -113,7 +113,7 @@ where
         match reply {
             Ok(reply) => {
                 let mut parts = reply.into_iter();
-                let (Some(tag), Some(version)) = (parts.next(), parts.next()) else {
+                let Some(version) = parts.next() else {
                     return GroupLookup::uncached();
                 };
                 let value = parts.next();
@@ -123,7 +123,6 @@ where
                     fill: GroupFill(FillGuard::Redis(RedisFill {
                         group: group.clone(),
                         leaf: Box::from(leaf),
-                        tag,
                         version,
                     })),
                 }
@@ -163,7 +162,6 @@ where
             self.redis.group_fill(GroupFillRequest {
                 levels: &levels,
                 entry: &entry,
-                tag: &fill.tag,
                 version: &fill.version,
                 new_version: &new_version,
                 value: &value,

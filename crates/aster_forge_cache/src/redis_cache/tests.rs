@@ -321,8 +321,8 @@ impl RedisClient for Arc<FakeRedisClient> {
         {
             let version = slot[tag.len()..head].to_vec();
             match slot[head] {
-                b'v' => return Ok(vec![tag, version, slot[head + 1..].to_vec()]),
-                b'm' => return Ok(vec![tag, version]),
+                b'v' => return Ok(vec![version, slot[head + 1..].to_vec()]),
+                b'm' => return Ok(vec![version]),
                 _ => {}
             }
         }
@@ -330,7 +330,7 @@ impl RedisClient for Arc<FakeRedisClient> {
         marker.extend_from_slice(request.marker_version);
         marker.push(b'm');
         keys.insert(request.entry.to_vec(), marker);
-        Ok(vec![tag, request.marker_version.to_vec()])
+        Ok(vec![request.marker_version.to_vec()])
     }
 
     async fn group_fill(&self, request: GroupFillRequest<'_>) -> redis::RedisResult<bool> {
@@ -346,9 +346,6 @@ impl RedisClient for Arc<FakeRedisClient> {
                 return Ok(false);
             };
             tag.extend_from_slice(generation);
-        }
-        if tag != request.tag {
-            return Ok(false);
         }
         let mut expected = tag.clone();
         expected.extend_from_slice(request.version);

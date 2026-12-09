@@ -197,9 +197,8 @@ pub(crate) enum FillGuard {
 pub(crate) struct RedisFill {
     pub(crate) group: CacheGroup,
     pub(crate) leaf: Box<str>,
-    /// The generations of the group's levels, concatenated, root first.
-    pub(crate) tag: Vec<u8>,
-    /// The version of the entry (or of the miss marker) the lookup saw.
+    /// The version of the entry (or of the miss marker) the lookup saw; the fill script checks
+    /// it under the current generations.
     pub(crate) version: Vec<u8>,
 }
 
