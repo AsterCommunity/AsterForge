@@ -383,7 +383,10 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
 pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    let (flows, _worker) = world.flows();
+    let (flows, worker) = world.flows();
+    // A running worker: a resend the policy let through would be accepted (`Ok`), not refused
+    // for want of a worker.
+    let running = start(worker);
     registered(&world, &flows, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     flows.set_policy(policy(PasswordSignIn::Disabled));
@@ -396,7 +399,8 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
     );
     assert_eq!(
         flows.request_activation("alice", "request"),
-        Err(RequestRefused::Disabled)
+        Err(RequestRefused::Disabled),
+        "no activation resend while password sign-in is off"
     );
     assert!(
         matches!(
@@ -410,13 +414,16 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
         Activation::ActivatedSignInAnotherWay
     ));
     assert_eq!(standing(&world, "alice").await, "proven");
+    running.drain().await;
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Registering with a taken address queues a notice to its owner, within the owner's notice
 /// allowance (one an hour): a flood mails one notice, and it never uses up the owner's own
-/// activation mail.
+/// activation mail. The flood comes after the registration link expired, so the owner's resend
+/// needs a new link: had the notices taken the account's activation slots (one new link an
+/// hour), it would be refused.
 pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
