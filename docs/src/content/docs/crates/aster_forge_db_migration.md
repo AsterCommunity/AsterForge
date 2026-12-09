@@ -506,7 +506,7 @@ MySQL 上 `FOR UPDATE` 靠间隙锁挡住插入，而间隙锁只在默认的 `R
 
 `fill` 之前不能建键的唯一索引；在那之前产品实例必须全部停止，旧实例写入的行没有键。
 
-错误：`InvalidName`、`NoTables`、`DuplicateTable`、`DuplicateColumn`（任何数据库访问之前）；`TableMissing`、`ColumnMissing`（目录）；`IdNotUnique`（id 列有重复值，在读行之前）、`Refused`（行）；`Database`。`Display` 不含名称；产品 migration 用 `?` 转成 `DbErr` 时，完整报告（每组的 id 和转义后的名称，最多 100 组、每组最多 20 行）写进 `DbErr::Migration`，只经由启动错误的 `operator_detail()` 给运维看。想给出路径而不是 id 的产品先匹配 `Refused` 自己组织报告。
+错误：`InvalidName`、`NoTables`、`DuplicateTable`、`DuplicateColumn`（任何数据库访问之前）；`TableMissing`、`ColumnMissing`（目录）；`IdNotUnique`（id 列有重复值，在读行之前）、`Refused`（行）；`Database`。`Display` 不含名称；产品 migration 用 `?` 转成 `DbErr` 时，完整报告（`RefusalReport`：每组的 id 和转义后的名称，最多 `REFUSAL_REPORT_LINES`（100）组、每组最多 20 行）写进 `DbErr::Migration`，只经由启动错误的 `operator_detail()` 给运维看。想给出路径而不是 id 的产品先匹配 `Refused` 自己组织报告。
 
 ## 搜索加速 helper
 
@@ -532,7 +532,7 @@ aster_forge_db_migration::execute_sqlite_statements(
 
 `sqlite_fts_up_statements` 以源表的 `id` 列作为 FTS `rowid`。以其他整数列为键的表（例如 `user_profiles.user_id`）改用 `sqlite_fts_up_statements_with_rowid(&config, "user_id")`，该列用于回填和三个同步 trigger，并与其他 identifier 一样校验；查询时把同一列传给 `aster_forge_db::search_query::sqlite_fts_match_condition`。down 语句与 rowid 列无关。
 
-生成 raw SQL 的 builder 会拒绝空字段列表，以及包含 ASCII 字母、数字和下划线以外字符的 identifier，避免把不受约束的字符串直接拼入 migration SQL。
+生成 raw SQL 的 builder 会拒绝空字段列表，以及不是 plain identifier 的名称（`is_plain_identifier`：ASCII 字母、数字和下划线，不以数字开头，1 到 63 字节），避免把不受约束的字符串直接拼入 migration SQL。
 
 ## 错误边界
 
@@ -573,4 +573,6 @@ uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-link
 
 ## 标识符与 SQL 语句边界
 
-extension 名称作为单个双引号 PostgreSQL identifier 输出；索引名称按目标数据库转义内嵌引号，包含公开 PostgreSQL index builders。PostgreSQL helper 允许合法带引号、连字符或非 ASCII 的名称，不把名称当作 SQL 片段。`rename_mysql_index_if_exists` 的表名和新旧索引名则仅接受非空 ASCII 字母、数字和下划线，其他名称会被 `validate_mysql_identifier` 拒绝。产品继续拥有 migration 清单和名称来源；`execute_sqlite_statements` 明确执行调用方提供的 SQL，不是参数化查询入口。
+extension 名称作为单个双引号 PostgreSQL identifier 输出；索引名称按目标数据库转义内嵌引号，包含公开 PostgreSQL index builders。PostgreSQL helper 允许合法带引号、连字符或非 ASCII 的名称，不把名称当作 SQL 片段。`rename_mysql_index_if_exists` 的表名和新旧索引名则只接受 plain identifier，其他名称会被拒绝。
+
+名称检查和拒绝报告各只有一份实现（#514）：`is_plain_identifier` 是 `ByteExactColumns`、`NameKeyColumns`、索引和搜索 helper 共用的名称规则，领域 crate 自己的导入有额外规则（比如只收小写）时写成 `is_plain_identifier(name) && 额外规则`，不另写一份检查。`RefusalReport` 是拒绝写进 `DbErr::Migration` 的报告：错误的摘要，然后每个被拒绝的项一行，最多 `REFUSAL_REPORT_LINES` 行，再写还有多少；项里的换行等控制字符会被转义，存储的值伪造不了一行。产品继续拥有 migration 清单和名称来源；`execute_sqlite_statements` 明确执行调用方提供的 SQL，不是参数化查询入口。

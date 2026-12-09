@@ -1630,6 +1630,20 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One identifier check and one refusal report in `aster_forge_db_migration` (breaking, #514)** —
+  the index and search helpers had their own name checks, looser than the plain-identifier rule
+  the byte-exact and name-key helpers share, and the name-key helper built its refusal report by
+  hand. Now:
+  - `is_plain_identifier` (new, public) is the one rule: ASCII letters, digits and underscores,
+    not starting with a digit, 1 to 63 bytes. `rename_mysql_index_if_exists`,
+    `mysql_fulltext_index_sql` and the `SQLite` FTS builders use it, so they now refuse a name
+    with a leading digit (`MySQL` took one before) or over 63 bytes; their errors are unchanged.
+    A rule of its own (lowercase only) is checked next to it, never as a second implementation.
+  - `RefusalReport` and `REFUSAL_REPORT_LINES` (new, public) write a refusal into
+    `DbErr::Migration`: the summary, one line per refused item (control characters escaped, so
+    a stored value cannot forge a line), at most 100, then how many more. `NameKeyColumnsError`
+    reports through it; its text is unchanged. `aster_forge_auth`'s account import moves onto
+    both in a follow-up.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
