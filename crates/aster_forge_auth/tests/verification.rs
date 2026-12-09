@@ -214,7 +214,7 @@ async fn issue_link(
     target: Option<&VerificationTarget>,
 ) -> IssuedLink {
     as_account!(db, account, |subject, token| mail_link(
-        &store,
+        store,
         token,
         purpose,
         &subject,

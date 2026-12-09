@@ -106,20 +106,22 @@ async fn issue_code_and_link(
     .expect("issue")
 }
 
+/// The token store under fixed keys.
+fn token_store(ready: &ForgeReady) -> VerificationTokenStore {
+    let keys = TokenKeys::new(
+        CodeHashKey::new(&[0x42; 32]).expect("key"),
+        LinkKey::new(&[0x24; 32]).expect("link key"),
+    );
+    VerificationTokenStore::connect_with(ready, keys).expect("store")
+}
+
 #[tokio::test]
 async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
     let accounts = AccountStore::connect(&ready).expect("account store");
-    let store = VerificationTokenStore::connect_with(
-        &ready,
-        TokenKeys::new(
-            CodeHashKey::new(&[0x42; 32]).expect("key"),
-            LinkKey::new(&[0x24; 32]).expect("link key"),
-        ),
-    )
-    .expect("store");
+    let store = token_store(&ready);
     let policy = CodePolicy::new(
         CodeDigits::new::<6>(),
         CodeAttempts::new::<3>(),
