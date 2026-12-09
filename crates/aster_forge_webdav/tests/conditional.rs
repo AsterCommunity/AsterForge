@@ -579,7 +579,7 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
     ))
     .expect("If grammar")
     .expect("If header");
-    let request_path = target("/file.txt");
+    let request_target = target("/file.txt");
     let invalid_http = headers(IF_MATCH, "bare-etag");
 
     let failing_resolver = FixedResolver(DavIfResourceState {
@@ -589,7 +589,7 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
     let error = futures::executor::block_on(plan_conditionals(
         Some(&if_header),
         &failing_resolver,
-        &request_path,
+        &request_target,
         "/webdav",
         "https",
         "dav.example",
@@ -617,7 +617,7 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
     let error = futures::executor::block_on(plan_conditionals(
         Some(&if_header),
         &passing_resolver,
-        &request_path,
+        &request_target,
         "/webdav",
         "https",
         "dav.example",
@@ -669,7 +669,7 @@ fn tagged_webdav_if_and_request_target_http_conditions_keep_separate_scopes() {
     ))
     .expect("If grammar")
     .expect("If header");
-    let request_path = target("/source.txt");
+    let request_target = target("/source.txt");
     let resolver = FixedResolver(DavIfResourceState {
         etag: Some("destination".to_owned()),
         lock_tokens: Vec::new(),
@@ -678,7 +678,7 @@ fn tagged_webdav_if_and_request_target_http_conditions_keep_separate_scopes() {
     let plan = futures::executor::block_on(plan_conditionals(
         Some(&if_header),
         &resolver,
-        &request_path,
+        &request_target,
         "/webdav",
         "https",
         "dav.example",
@@ -692,7 +692,7 @@ fn tagged_webdav_if_and_request_target_http_conditions_keep_separate_scopes() {
     let plan = futures::executor::block_on(plan_conditionals(
         Some(&if_header),
         &resolver,
-        &request_path,
+        &request_target,
         "/webdav",
         "https",
         "dav.example",

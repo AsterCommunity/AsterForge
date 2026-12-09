@@ -457,7 +457,7 @@ fn if_header_accepts_case_insensitive_not_and_groups_tagged_lists() {
 
 #[test]
 fn if_evaluator_uses_or_between_lists_and_and_inside_each_list() {
-    let request_path = request_target("/current.txt");
+    let target = request_target("/current.txt");
     let resolver = MockIfStateResolver {
         states: HashMap::from([(
             "/current.txt".to_string(),
@@ -473,7 +473,7 @@ fn if_evaluator_uses_or_between_lists_and_and_inside_each_list() {
     futures::executor::block_on(enforce_if_header(
         Some(&matching),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -484,7 +484,7 @@ fn if_evaluator_uses_or_between_lists_and_and_inside_each_list() {
     let error = futures::executor::block_on(enforce_if_header(
         Some(&mismatched),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -499,7 +499,7 @@ fn if_evaluator_uses_or_between_lists_and_and_inside_each_list() {
 
 #[test]
 fn if_evaluator_uses_or_between_tagged_resource_groups() {
-    let request_path = request_target("/request.txt");
+    let target = request_target("/request.txt");
     let resolver = MockIfStateResolver {
         states: HashMap::from([
             (
@@ -523,7 +523,7 @@ fn if_evaluator_uses_or_between_tagged_resource_groups() {
     futures::executor::block_on(enforce_if_header(
         Some(&matching),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -535,7 +535,7 @@ fn if_evaluator_uses_or_between_tagged_resource_groups() {
     futures::executor::block_on(enforce_if_header(
         Some(&partially_matching),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -547,7 +547,7 @@ fn if_evaluator_uses_or_between_tagged_resource_groups() {
     let error = futures::executor::block_on(enforce_if_header(
         Some(&mismatched),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -561,13 +561,13 @@ fn if_evaluator_uses_or_between_tagged_resource_groups() {
 
 #[test]
 fn if_evaluator_scopes_tagged_uris_before_calling_the_product_resolver() {
-    let request_path = request_target("/request.txt");
+    let target = request_target("/request.txt");
     let resolver = MockIfStateResolver::default();
     let outside_origin = parsed_if(r"<https://other.example/webdav/a.txt> (Not <urn:x>)");
     futures::executor::block_on(enforce_if_header(
         Some(&outside_origin),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -579,7 +579,7 @@ fn if_evaluator_scopes_tagged_uris_before_calling_the_product_resolver() {
     futures::executor::block_on(enforce_if_header(
         Some(&decoded),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -593,13 +593,13 @@ fn if_evaluator_scopes_tagged_uris_before_calling_the_product_resolver() {
 
 #[test]
 fn if_evaluator_separates_protocol_and_backend_failures() {
-    let request_path = request_target("/request.txt");
+    let target = request_target("/request.txt");
     let invalid = parsed_if(r"<https:/broken> (Not <urn:x>)");
     let resolver = MockIfStateResolver::default();
     let error = futures::executor::block_on(enforce_if_header(
         Some(&invalid),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
@@ -618,7 +618,7 @@ fn if_evaluator_separates_protocol_and_backend_failures() {
     let error = futures::executor::block_on(enforce_if_header(
         Some(&header),
         &resolver,
-        &request_path,
+        &target,
         "/webdav",
         "https",
         "dav.example",
