@@ -171,7 +171,7 @@ impl std::error::Error for StrEnumError {}
 /// - `ALL: &[Self]`, every variant in declaration order;
 /// - Serde `Serialize` and `Deserialize` as the value's string, through `as_str` and `FromStr`.
 ///   A string that is not a value is refused with the [`StrEnumError`] text; a non-string input
-///   gets the deserializer's own type error, which may show it (serde_json writes
+///   gets the deserializer's own type error, which may show it (`serde_json` writes
 ///   ``invalid type: integer `1` ``). Consumers depend directly on `serde` (the `derive` feature
 ///   is not needed).
 ///
