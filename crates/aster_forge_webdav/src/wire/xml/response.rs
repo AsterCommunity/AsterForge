@@ -5,8 +5,12 @@ use std::time::Duration;
 use aster_forge_xml::{XML_NAMESPACE_URI, is_valid_xml_local_name};
 
 use crate::{
-    DavLockScope, DavPropertyElement, DavRequestedProperty, DavTreeDepth, DavXmlElement,
-    DavXmlFragment, DavXmlNode, encode_href,
+    path::encode_href,
+    ports::backend::DavLockScope,
+    wire::headers::DavTreeDepth,
+    wire::xml::{
+        DavPropertyElement, DavRequestedProperty, DavXmlElement, DavXmlFragment, DavXmlNode,
+    },
 };
 
 /// One `<D:propstat>` group in a multistatus response.

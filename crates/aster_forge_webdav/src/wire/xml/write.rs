@@ -9,9 +9,9 @@ use aster_forge_xml::{
 };
 
 use super::{DavXmlElement, DavXmlNode};
-use crate::DavPropertyElement;
+use crate::wire::xml::DavPropertyElement;
 
-/// Limits of a response: any [`DavXmlFragment`](crate::DavXmlFragment) fits below the elements
+/// Limits of a response: any [`DavXmlFragment`](crate::wire::xml::DavXmlFragment) fits below the elements
 /// that the server puts around it, so one stored value cannot make a response fail.
 pub(crate) const fn response_write_options() -> XmlWriteOptions {
     let stored = XmlSafetyPolicy::untrusted();

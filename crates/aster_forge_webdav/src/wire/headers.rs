@@ -8,8 +8,11 @@ use http::{StatusCode, Uri};
 
 use crate::methods::lock::active_locks;
 use crate::{
-    DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem, DavPath,
-    FsError,
+    path::DavPath,
+    ports::backend::{
+        DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem,
+        FsError,
+    },
 };
 use aster_forge_utils::http_validators;
 use async_trait::async_trait;

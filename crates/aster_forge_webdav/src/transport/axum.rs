@@ -10,8 +10,9 @@ use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use http_body_util::LengthLimitError;
 
 use crate::{
-    DavBodyError, DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget,
-    DavResponse, DavResponseBody, wire::headers::DavProtocolError,
+    wire::headers::DavProtocolError,
+    wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
+    wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
 
 /// Request body prepared according to the selected `WebDAV` method contract.
@@ -103,7 +104,7 @@ pub fn into_response(response: DavResponse) -> Response {
 #[must_use]
 /// Maps a protocol error into an Axum response.
 pub fn protocol_error_response(error: &DavProtocolError) -> Response {
-    into_response(crate::protocol_error_response(error))
+    into_response(crate::wire::response::protocol_error_response(error))
 }
 
 /// Copies headers into the transport-neutral `http` map.

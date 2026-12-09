@@ -1,10 +1,13 @@
 //! Directory reads and child scheduling for the recursive mutation executor.
 
 use crate::{
-    DavBackendErrorKind, DavCancellation, DavDirectoryEntry, DavDirectoryEnumerator,
-    DavDirectoryPageState, DavDirectoryReadError, DavMetaData, DavMutationFailure, DavPath,
-    DavPathError, DavTraversalBudget, DavTraversalError, DavTraversalErrorKind,
-    read_next_directory_page,
+    methods::resource::DavMutationFailure,
+    methods::traversal::{
+        DavCancellation, DavDirectoryPageState, DavDirectoryReadError, DavTraversalBudget,
+        DavTraversalError, DavTraversalErrorKind, read_next_directory_page,
+    },
+    path::{DavPath, DavPathError},
+    ports::backend::{DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator, DavMetaData},
 };
 
 use super::executor::propagate_frame_failure;
@@ -36,15 +39,17 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
             .checked_add(page.entries.len())
             .is_none_or(|count| count > limits.maximum_directory_entries)
         {
-            return Err(DavDirectoryReadError::Backend(crate::DavBackendError::new(
-                DavBackendErrorKind::InsufficientStorage,
-            )));
+            return Err(DavDirectoryReadError::Backend(
+                crate::ports::backend::DavBackendError::new(
+                    DavBackendErrorKind::InsufficientStorage,
+                ),
+            ));
         }
         for entry in page.entries {
             let is_collection = entry.metadata().is_dir();
             let name = bytes::Bytes::copy_from_slice(entry.name());
             let child_path = path.join_child(&name, is_collection).map_err(|_| {
-                DavDirectoryReadError::Backend(crate::DavBackendError::new(
+                DavDirectoryReadError::Backend(crate::ports::backend::DavBackendError::new(
                     DavBackendErrorKind::Internal,
                 ))
             })?;

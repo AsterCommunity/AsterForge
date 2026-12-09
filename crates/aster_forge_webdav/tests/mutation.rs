@@ -8,14 +8,24 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavCancellationToken, DavDirectoryEntry,
-    DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageLimits, DavDirectoryPageRequest,
-    DavLockRefusal, DavMetaData, DavMultiStatusLimits, DavMutationCommand,
-    DavMutationExecutorLimits, DavMutationOperation, DavMutationPort, DavMutationRequest,
-    DavMutationStepError, DavMutationStepKind, DavMutationStop, DavMutationTargetRole,
-    DavNeverCancelled, DavOverwrite, DavPath, DavResourceKind, DavResponseBody, DavTraversalLimits,
-    DavTreeDepth, DavTreeTransfer, DavTreeTransferOutcome, FsError, execute_recursive_mutation,
-    mutation_outcome_response,
+    methods::mutation::{
+        DavMutationCommand, DavMutationExecutorLimits, DavMutationOperation, DavMutationPort,
+        DavMutationRequest, DavMutationStepError, DavMutationStepKind, DavMutationStop,
+        DavMutationTargetRole, DavTreeTransfer, DavTreeTransferOutcome, execute_recursive_mutation,
+        mutation_outcome_response,
+    },
+    methods::traversal::{
+        DavCancellationToken, DavDirectoryPageLimits, DavNeverCancelled, DavTraversalLimits,
+    },
+    path::DavPath,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
+        DavDirectoryPage, DavDirectoryPageRequest, DavLockRefusal, DavMetaData, DavResourceKind,
+        FsError,
+    },
+    wire::headers::{DavOverwrite, DavTreeDepth},
+    wire::multistatus::DavMultiStatusLimits,
+    wire::response::DavResponseBody,
 };
 use http::StatusCode;
 

@@ -8,10 +8,15 @@ use http::{HeaderValue, StatusCode};
 
 use crate::wire::response::{xml_document_response, xml_request_error_response};
 use crate::{
-    DavBackendError, DavErrorCondition, DavLiveProperty, DavLockXml, DavMultiStatusError,
-    DavMultiStatusItem, DavMultiStatusLimits, DavPath, DavProp, DavPropStat, DavPropertyElement,
-    DavPropfindRequest, DavResponse, DavXmlElement, DavXmlError, dav_error_element,
-    dav_multistatus_bytes,
+    discovery::extension::DavLiveProperty,
+    path::DavPath,
+    ports::backend::{DavBackendError, DavProp},
+    wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
+    wire::response::DavResponse,
+    wire::xml::response::{
+        DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_error_element,
+    },
+    wire::xml::{DavPropertyElement, DavPropfindRequest, DavXmlElement, DavXmlError},
 };
 
 mod elements;

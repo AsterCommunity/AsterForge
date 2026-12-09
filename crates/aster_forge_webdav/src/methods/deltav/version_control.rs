@@ -5,9 +5,12 @@ use http::StatusCode;
 
 use crate::wire::xml::parse_version_control_request;
 use crate::{
-    DavAutoVersion, DavCapabilitySnapshot, DavErrorCondition, DavMethod, DavResponse,
-    DavVersioningState, DavWriteError, DavXmlElement, DavXmlError, DavXmlNode, dav_element,
-    dav_error_element,
+    discovery::capability::{DavAutoVersion, DavCapabilitySnapshot, DavVersioningState},
+    ports::backend::DavWriteError,
+    wire::request::DavMethod,
+    wire::response::DavResponse,
+    wire::xml::response::{DavErrorCondition, dav_element, dav_error_element},
+    wire::xml::{DavXmlElement, DavXmlError, DavXmlNode},
 };
 
 use super::{DAV_NAMESPACE, xml_request_error_response, xml_response};
@@ -125,7 +128,7 @@ pub fn version_control_plan_error_response(
 ) -> Result<DavResponse, DavXmlError> {
     match error {
         DavVersionControlPlanError::MethodNotAllowed => {
-            Ok(crate::method_not_allowed_response(snapshot))
+            Ok(crate::wire::response::method_not_allowed_response(snapshot))
         }
         DavVersionControlPlanError::Xml(error) => xml_request_error_response(error),
     }
@@ -262,7 +265,7 @@ pub fn versioning_precondition_response(
     error: DavVersioningPrecondition,
 ) -> Result<DavResponse, DavXmlError> {
     if error == DavVersioningPrecondition::MethodNotAllowed {
-        return Ok(crate::method_not_allowed_response(snapshot));
+        return Ok(crate::wire::response::method_not_allowed_response(snapshot));
     }
     let condition = match error {
         DavVersioningPrecondition::CannotModifyVersionControlledContent => {
@@ -275,7 +278,7 @@ pub fn versioning_precondition_response(
         DavVersioningPrecondition::CannotRenameVersion => DavErrorCondition::CannotRenameVersion,
         DavVersioningPrecondition::NoVersionDelete => DavErrorCondition::NoVersionDelete,
         DavVersioningPrecondition::MethodNotAllowed => {
-            return Ok(crate::method_not_allowed_response(snapshot));
+            return Ok(crate::wire::response::method_not_allowed_response(snapshot));
         }
     };
     xml_response(StatusCode::FORBIDDEN, &dav_error_element(&condition))

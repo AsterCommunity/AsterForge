@@ -8,11 +8,16 @@ use http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
 use crate::wire::headers::DavProtocolError;
 use crate::{
-    DavBodyError, DavBodyPolicy, DavCapabilityContext, DavCapabilityProvider,
-    DavCapabilitySnapshot, DavCapabilityTarget, DavConditionalPlan, DavConditionalResource,
-    DavFileSystem, DavIfEvaluationError, DavLockSystem, DavMethod, DavParentCollectionError,
-    DavPath, DavRequestHead, DavRequestOrigin, DavRequestTarget, DavResponse, DavResponseBody,
-    IfHeader,
+    discovery::capability::{
+        DavCapabilityContext, DavCapabilityProvider, DavCapabilitySnapshot, DavCapabilityTarget,
+    },
+    methods::conditional::{DavConditionalPlan, DavConditionalResource},
+    methods::resource::DavParentCollectionError,
+    path::DavPath,
+    ports::backend::{DavFileSystem, DavLockSystem},
+    wire::headers::{DavIfEvaluationError, IfHeader},
+    wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
+    wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
 
 /// Request body prepared according to the selected `WebDAV` method contract.
@@ -93,20 +98,20 @@ pub async fn capability_snapshot<Provider: DavCapabilityProvider>(
     provider: &Provider,
     target: &DavCapabilityTarget,
     context: &DavCapabilityContext,
-) -> Result<DavCapabilitySnapshot, crate::DavCapabilityEvaluationError> {
-    crate::plan_capabilities_with_provider(provider, target, context).await
+) -> Result<DavCapabilitySnapshot, crate::discovery::capability::DavCapabilityEvaluationError> {
+    crate::discovery::capability::plan_capabilities_with_provider(provider, target, context).await
 }
 
 /// Applies the resource-aware dispatch gate to an Actix request method.
 ///
 /// # Errors
 ///
-/// Returns [`crate::DavMethodGateError`] when the snapshot does not dispatch the request method.
+/// Returns [`crate::discovery::capability::DavMethodGateError`] when the snapshot does not dispatch the request method.
 pub fn gate_request_method(
     request: &HttpRequest,
     snapshot: &DavCapabilitySnapshot,
-) -> Result<DavMethod, crate::DavMethodGateError> {
-    crate::gate_method(DavMethod::from_name(request.method().as_str()), snapshot)
+) -> Result<DavMethod, crate::discovery::capability::DavMethodGateError> {
+    crate::wire::response::gate_method(DavMethod::from_name(request.method().as_str()), snapshot)
 }
 
 /// Converts a transport-neutral response into an Actix response.
@@ -149,7 +154,7 @@ where
     reason = "The owned error signature composes directly with Result::map_err at the Actix boundary."
 )]
 pub fn protocol_error_response(error: DavProtocolError) -> HttpResponse {
-    into_response(crate::protocol_error_response(&error))
+    into_response(crate::wire::response::protocol_error_response(&error))
 }
 
 /// Copies Actix headers into the transport-neutral map.
@@ -175,7 +180,7 @@ pub async fn enforce_if_header_with_backends(
     request_scheme: &str,
     request_host: &str,
 ) -> Result<(), DavIfEvaluationError> {
-    crate::enforce_if_header_with_backends(
+    crate::wire::headers::enforce_if_header_with_backends(
         if_header,
         filesystem,
         lock_system,
@@ -196,41 +201,53 @@ pub fn plan_http_conditionals(
     headers: &actix_header::HeaderMap,
     method: DavMethod,
     resource: DavConditionalResource<'_>,
-) -> Result<DavConditionalPlan, crate::DavConditionalPlanError> {
+) -> Result<DavConditionalPlan, crate::methods::conditional::DavConditionalPlanError> {
     let headers = converted_headers(headers)?;
-    crate::plan_http_conditionals(method, &headers, resource)
+    crate::methods::conditional::plan_http_conditionals(method, &headers, resource)
 }
 
 /// Maps capability evaluation failures to Actix at the handler boundary.
 #[must_use]
-pub fn capability_error_response(error: &crate::DavCapabilityEvaluationError) -> HttpResponse {
-    into_response(crate::capability_evaluation_error_response(error))
+pub fn capability_error_response(
+    error: &crate::discovery::capability::DavCapabilityEvaluationError,
+) -> HttpResponse {
+    into_response(crate::wire::response::capability_evaluation_error_response(
+        error,
+    ))
 }
 
 /// Maps a rejected method gate to the canonical 405 Actix response.
 #[must_use]
 pub fn method_gate_error_response(snapshot: &DavCapabilitySnapshot) -> HttpResponse {
-    into_response(crate::method_not_allowed_response(snapshot))
+    into_response(crate::wire::response::method_not_allowed_response(snapshot))
 }
 
 /// Maps conditional planning failures to Actix at the handler boundary.
 #[must_use]
-pub fn conditional_plan_error_response(error: &crate::DavConditionalPlanError) -> HttpResponse {
-    into_response(crate::conditional_plan_error_response(error))
+pub fn conditional_plan_error_response(
+    error: &crate::methods::conditional::DavConditionalPlanError,
+) -> HttpResponse {
+    into_response(crate::wire::response::conditional_plan_error_response(
+        error,
+    ))
 }
 
 /// Maps parent-collection enforcement failures to Actix at the handler boundary.
 #[must_use]
 pub fn parent_collection_error_response(error: DavParentCollectionError) -> HttpResponse {
     match error {
-        DavParentCollectionError::MethodNotAllowed => into_response(
-            crate::mutation_plan_error_response(crate::DavMutationPlanError::MethodNotAllowed),
-        ),
-        DavParentCollectionError::Conflict => into_response(crate::mutation_plan_error_response(
-            crate::DavMutationPlanError::Conflict,
-        )),
+        DavParentCollectionError::MethodNotAllowed => {
+            into_response(crate::methods::resource::mutation_plan_error_response(
+                crate::methods::resource::DavMutationPlanError::MethodNotAllowed,
+            ))
+        }
+        DavParentCollectionError::Conflict => {
+            into_response(crate::methods::resource::mutation_plan_error_response(
+                crate::methods::resource::DavMutationPlanError::Conflict,
+            ))
+        }
         DavParentCollectionError::Backend(error) => {
-            into_response(crate::backend_error_response(&error))
+            into_response(crate::wire::response::backend_error_response(&error))
         }
     }
 }

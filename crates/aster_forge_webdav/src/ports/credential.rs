@@ -8,9 +8,13 @@
 use std::time::SystemTime;
 
 use crate::{
-    DavFileSystem, DavIfEvaluationError, DavLock, DavLockRefusal, DavLockScope, DavLockSystem,
-    DavPath, DavRequestHead, DavTreeDepth, IfHeader, IfStateCondition,
-    enforce_if_header_with_backends,
+    path::DavPath,
+    ports::backend::{DavFileSystem, DavLock, DavLockRefusal, DavLockScope, DavLockSystem},
+    wire::headers::{
+        DavIfEvaluationError, DavTreeDepth, IfHeader, IfStateCondition,
+        enforce_if_header_with_backends,
+    },
+    wire::request::DavRequestHead,
 };
 
 /// Opaque, stable identity of one principal.
@@ -84,7 +88,7 @@ impl DavMutationCredentials {
     /// Decides whether the locks on one target allow this request.
     ///
     /// The check in the writing transaction and the one before execution, through
-    /// [`enforce_unlocked`](crate::enforce_unlocked), both use this function, because the answer
+    /// [`enforce_unlocked`](crate::methods::lock::enforce_unlocked), both use this function, because the answer
     /// depends on the whole set of locks:
     ///
     /// 1. An expired lock counts for nothing (RFC 4918 §6.6). In a transaction, read `now` after
@@ -117,7 +121,7 @@ impl DavMutationCredentials {
     /// | MOVE | source as for DELETE; destination as for COPY |
     ///
     /// A parent is always `Zero`. An unmapped URL is no target: creating it changes only its parent.
-    /// [`DavMutationStepKind`](crate::DavMutationStepKind) lists the targets of each step.
+    /// [`DavMutationStepKind`](crate::methods::mutation::DavMutationStepKind) lists the targets of each step.
     ///
     /// The check before execution has the same targets, but a COPY or MOVE checks them all at
     /// `Zero` there. A locked member must not stop it before it starts: the 207 names that member,
@@ -201,7 +205,7 @@ impl DavMutationCredentials {
 ///
 /// `root` names the lock root as the nodes from the top of a hierarchy down to it; the top itself
 /// is the empty slice. Any hierarchy works as long as the operation's target uses the same one: the
-/// segments of URL paths ([`DavPath::segments`](crate::DavPath::segments)), or a product's own
+/// segments of URL paths ([`DavPath::segments`](crate::path::DavPath::segments)), or a product's own
 /// resource ids. A node must differ from all its siblings, so ids of different kinds need a kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavLockFacts<'a, N> {

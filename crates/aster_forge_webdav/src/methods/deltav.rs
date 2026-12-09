@@ -6,9 +6,13 @@ use http::{HeaderValue, StatusCode};
 
 use crate::wire::xml::parse_report_request;
 use crate::{
-    DavCapabilitySnapshot, DavErrorCondition, DavMultiStatusLimits, DavPropertyElement,
-    DavReportType, DavRequestedProperty, DavResponse, DavXmlElement, DavXmlError, Depth,
-    dav_error_element,
+    discovery::capability::DavCapabilitySnapshot,
+    discovery::extension::DavReportType,
+    wire::headers::Depth,
+    wire::multistatus::DavMultiStatusLimits,
+    wire::response::DavResponse,
+    wire::xml::response::{DavErrorCondition, dav_error_element},
+    wire::xml::{DavPropertyElement, DavRequestedProperty, DavXmlElement, DavXmlError},
 };
 
 mod expand;

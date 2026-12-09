@@ -14,9 +14,12 @@ use http::header::{
 use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::{
-    DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
-    DavDownloadOpenError, DavMethod, DavOpenedDownload, DavRangeEvaluation, DavRepresentation,
-    plan_http_conditionals,
+    methods::conditional::{
+        DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
+        DavRangeEvaluation, plan_http_conditionals,
+    },
+    ports::backend::{DavDownloadOpenError, DavOpenedDownload, DavRepresentation},
+    wire::request::DavMethod,
 };
 
 use super::multipart::open_multipart_download;

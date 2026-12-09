@@ -5,9 +5,12 @@ use http::{HeaderValue, StatusCode};
 
 use crate::wire::response::no_store_empty_response;
 use crate::{
-    DavBackendError, DavErrorCondition, DavFileSystem, DavMultiStatusError, DavMultiStatusItem,
-    DavMultiStatusLimits, DavOverwrite, DavPath, DavResourceKind, DavResponse, DavTreeDepth, Depth,
-    FsError, dav_multistatus_bytes, href_for_dav_path,
+    path::{DavPath, href_for_dav_path},
+    ports::backend::{DavBackendError, DavFileSystem, DavResourceKind, FsError},
+    wire::headers::{DavOverwrite, DavTreeDepth, Depth},
+    wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
+    wire::response::DavResponse,
+    wire::xml::response::{DavErrorCondition, DavMultiStatusItem},
 };
 
 /// COPY or MOVE operation selected by the request method.
@@ -23,7 +26,7 @@ pub enum DavCopyMoveMethod {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavCopyMovePlan {
     /// `Infinity` when the source is a collection whose members the operation transfers too;
-    /// pass it on as [`DavMutationRequest::depth`](crate::DavMutationRequest::depth).
+    /// pass it on as [`DavMutationRequest::depth`](crate::methods::mutation::DavMutationRequest::depth).
     pub depth: DavTreeDepth,
 }
 
@@ -189,11 +192,11 @@ pub fn validate_delete_target(
 ///
 /// Equal paths are 403 too (§9.9.4). A backend that ignores case or Unicode form may also resolve a
 /// *different* destination path to the source itself. Pass `None` as the `destination_kind` then,
-/// and `false` as [`destination_existed`](crate::DavMutationRequest::destination_existed): apart
+/// and `false` as [`destination_existed`](crate::methods::mutation::DavMutationRequest::destination_existed): apart
 /// from the source, nothing is mapped there. That lets a MOVE rename the resource with either
 /// `Overwrite` value, and answers 201, because the new URL becomes the resource's. 204 would say
 /// that the URL was already mapped, which §10.6 does not let `Overwrite: F` replace. A COPY is
-/// refused with 403 by [`DavMutationPort`](crate::DavMutationPort).
+/// refused with 403 by [`DavMutationPort`](crate::methods::mutation::DavMutationPort).
 ///
 /// # Errors
 ///

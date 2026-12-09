@@ -8,8 +8,11 @@ use std::sync::{
 };
 
 use crate::{
-    DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
-    DavDirectoryPageRequest, DavPath,
+    path::DavPath,
+    ports::backend::{
+        DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
+        DavDirectoryPageRequest,
+    },
 };
 use bytes::Bytes;
 

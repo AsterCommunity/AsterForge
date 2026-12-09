@@ -5,13 +5,22 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavFileSystem, DavIfEvaluationError, DavLock,
-    DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval,
-    DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials,
-    DavOverwrite, DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead,
-    DavRequestOrigin, DavTreeDepth, DavWriteError, FsError, FsFuture, LsFuture,
-    enforce_parent_unlocked, enforce_unlocked, member_locks, parse_if_header, refresh_lock,
-    resolve_mutation_credentials, unlock,
+    methods::lock::{
+        enforce_parent_unlocked, enforce_unlocked, member_locks, refresh_lock, unlock,
+    },
+    path::DavPath,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
+        DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval, DavLockRenewal,
+        DavLockScope, DavLockSystem, DavMetaData, DavWriteError, FsError, FsFuture, LsFuture,
+    },
+    ports::credential::{
+        DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
+    },
+    wire::headers::{
+        DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, DavTreeDepth, parse_if_header,
+    },
+    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};

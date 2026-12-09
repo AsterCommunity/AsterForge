@@ -14,8 +14,8 @@ use aster_forge_xml::{
     is_valid_xml_namespace_name,
 };
 
-use crate::DavLockScope;
 use crate::methods::deltav::{DavExpandPropertySelection, DavParsedReport};
+use crate::ports::backend::DavLockScope;
 
 mod fragment;
 pub mod response;

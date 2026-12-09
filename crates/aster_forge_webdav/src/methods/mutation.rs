@@ -4,10 +4,18 @@ use http::StatusCode;
 
 use crate::wire::response::{no_store_empty_response, xml_document_response};
 use crate::{
-    DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavLockRefusal,
-    DavMultiStatusError, DavMutationFailure, DavOverwrite, DavPath, DavResourceKind, DavResponse,
-    DavTraversalLimits, DavTreeDepth, DavXmlError, dav_error_element, delete_success_response,
-    mutation_multistatus_response_with_limits, mutation_success_response, same_resource_path,
+    methods::resource::{
+        DavMutationFailure, delete_success_response, mutation_multistatus_response_with_limits,
+        mutation_success_response, same_resource_path,
+    },
+    methods::traversal::{DavDirectoryPageLimits, DavTraversalLimits},
+    path::DavPath,
+    ports::backend::{DavBackendErrorKind, DavLockRefusal, DavResourceKind},
+    wire::headers::{DavOverwrite, DavTreeDepth},
+    wire::multistatus::DavMultiStatusError,
+    wire::response::DavResponse,
+    wire::xml::DavXmlError,
+    wire::xml::response::{DavErrorCondition, dav_error_element},
 };
 
 mod children;
@@ -31,7 +39,7 @@ pub enum DavMutationOperation {
 /// Product mutation performed by one authoritative commit.
 ///
 /// Each step checks the locks of its own targets in its transaction, with one
-/// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each, at
+/// [`blocking_lock`](crate::ports::credential::DavMutationCredentials::blocking_lock) call for each, at
 /// [`DavTreeDepth::Zero`], because members have their own steps:
 ///
 /// | Step | Targets |
@@ -154,7 +162,10 @@ impl DavMutationStepError {
 
     /// Maps one typed backend failure of the resource on the `role` side to its canonical status.
     #[must_use]
-    pub const fn from_backend(role: DavMutationTargetRole, error: &crate::DavBackendError) -> Self {
+    pub const fn from_backend(
+        role: DavMutationTargetRole,
+        error: &crate::ports::backend::DavBackendError,
+    ) -> Self {
         Self::status(role, backend_status(error.kind).as_u16())
     }
 
@@ -228,7 +239,7 @@ pub trait DavMutationPort: Send + Sync {
     ///
     /// - The resource keeps its identity, with everything attached to it. Nothing is deleted.
     /// - The destination counts as unmapped, as
-    ///   [`plan_copy_move_request`](crate::plan_copy_move_request) describes. `overwrite` does not
+    ///   [`plan_copy_move_request`](crate::methods::resource::plan_copy_move_request) describes. `overwrite` does not
     ///   matter, and the result is `Committed { replaced: false }`, 201.
     /// - The locks of the source and of its parent must be satisfied. The transfer is never
     ///   declined, because the steps would see one collection on both sides. A lock that is not
@@ -360,7 +371,7 @@ pub struct DavMutationOutcome {
     /// Terminal reason when execution stopped before draining its work queue.
     pub stop: Option<DavMutationStop>,
     /// Traversal progress observed by the budget.
-    pub progress: crate::DavTraversalProgress,
+    pub progress: crate::methods::traversal::DavTraversalProgress,
 }
 
 impl DavMutationOutcome {
@@ -446,7 +457,7 @@ struct Frame {
 pub fn mutation_outcome_response(
     prefix: &str,
     outcome: &DavMutationOutcome,
-    limits: crate::DavMultiStatusLimits,
+    limits: crate::wire::multistatus::DavMultiStatusLimits,
 ) -> Result<DavResponse, DavMutationComposeError> {
     let stop_status = outcome.stop.map(stop_status);
     let partial_execution = outcome.progress.completed_mutations != 0;
@@ -504,7 +515,7 @@ fn direct_failure_response(
         return xml_document_response(
             status,
             &dav_error_element(&DavErrorCondition::LockTokenSubmitted {
-                href: crate::href_for_dav_path(prefix, lock_path),
+                href: crate::path::href_for_dav_path(prefix, lock_path),
             }),
         )
         .map_err(Into::into);

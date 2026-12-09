@@ -153,7 +153,7 @@ fn disabled_standard_extension_name_can_still_resolve_as_a_dead_property() {
         &snapshot,
         &request,
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("dead property with disabled standard name");
     assert_eq!(property_names(&item, 200), ["quota-used-bytes"]);
@@ -169,7 +169,7 @@ fn allprop_excludes_expensive_rfc_properties_and_include_restores_them() {
         &snapshot,
         &DavPropfindRequest::AllProp { include: vec![] },
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("allprop item");
     let names = property_names(&allprop, 200);
@@ -208,7 +208,7 @@ fn allprop_excludes_expensive_rfc_properties_and_include_restores_them() {
             ],
         },
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("allprop include item");
     let ok = property_names(&included, 200);
@@ -228,7 +228,7 @@ fn allprop_excludes_expensive_rfc_properties_and_include_restores_them() {
             &snapshot,
             &DavPropfindRequest::AllProp { include: vec![] },
             &invalid_principal,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::InvalidRepresentation {
             property: DavLiveProperty::CurrentUserPrincipal,
@@ -251,7 +251,7 @@ fn propname_uses_dynamic_quota_and_metadata_definition_rules() {
         &snapshot,
         &DavPropfindRequest::PropName,
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("propname item");
     let names = property_names(&item, 200);
@@ -318,7 +318,7 @@ fn explicit_properties_group_success_and_missing_with_requested_qnames() {
             property("missing", Some("urn:test"), Some("custom")),
         ]),
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("explicit property item");
     assert_eq!(
@@ -377,7 +377,7 @@ fn explicit_properties_group_success_and_missing_with_requested_qnames() {
         &snapshot,
         &DavPropfindRequest::Prop(vec![property("comment", Some("DAV:"), None)]),
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("default-namespace live property");
     let default_namespace_xml = String::from_utf8(

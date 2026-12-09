@@ -10,12 +10,20 @@ use crate::wire::response::{
     backend_error_response, no_store_empty_response, xml_request_error_response,
 };
 use crate::{
-    DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockError, DavLockFacts,
-    DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavLockXml,
-    DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead, DavResponse,
-    DavTreeDepth, DavWriteError, DavXmlElement, DavXmlError, DavXmlFragment, dav_error_element,
-    dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path, parse_lock_request,
-    parse_lock_timeout,
+    path::{DavPath, href_for_dav_path},
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavLock, DavLockError, DavLockRefusal,
+        DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavWriteError,
+    },
+    ports::credential::{DavLockFacts, DavMutationCredentials, DavPrincipal},
+    wire::headers::{DavProtocolError, DavTreeDepth, parse_lock_timeout},
+    wire::request::DavRequestHead,
+    wire::response::DavResponse,
+    wire::xml::response::{
+        DavErrorCondition, DavLockXml, dav_error_element, dav_lock_discovery_element,
+        dav_lock_response_element,
+    },
+    wire::xml::{DavXmlElement, DavXmlError, DavXmlFragment, parse_lock_request},
 };
 
 /// Backend operation selected from a LOCK request.

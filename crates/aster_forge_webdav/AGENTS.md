@@ -5,7 +5,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Before Making Changes
 
 1. Read `Cargo.toml`, `src/lib.rs`, the target protocol module, and the corresponding `tests/*.rs` files.
-   Modules are grouped by role: `src/wire/` (request heads, headers, XML, responses), `src/methods/` (per-method planning), `src/discovery/` (capabilities, extensions, preferences), `src/ports/` (product backends, credentials, events), and `src/transport/` (the optional Actix and Axum adapters); `src/path.rs` stays at the root.
+   Modules are grouped by role: `src/wire/` (request heads, headers, XML, responses), `src/methods/` (per-method planning), `src/discovery/` (capabilities, extensions, preferences), `src/ports/` (product backends, credentials, events), and `src/transport/` (the optional Actix and Axum adapters); `src/path.rs` stays at the root. Each public item has one path, in its module; `src/lib.rs` re-exports nothing.
 2. For XML changes, first determine whether `aster_forge_xml` should provide a generic upstream primitive. Keep only DAV grammar, selection, and response composition here.
 3. Use downstream projects only to validate adapters. Authentication, permissions, workspace scope, storage, quota, persistence, and audit remain product-owned.
 

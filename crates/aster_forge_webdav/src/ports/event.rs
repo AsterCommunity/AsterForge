@@ -3,7 +3,7 @@
 use std::time::Duration;
 use std::{panic::AssertUnwindSafe, panic::catch_unwind};
 
-use crate::{DavBackendErrorKind, DavPath, DavRequestHead};
+use crate::{path::DavPath, ports::backend::DavBackendErrorKind, wire::request::DavRequestHead};
 
 /// Protocol operations exposed to event observers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -2,10 +2,15 @@
 //! budget.
 
 use crate::{
-    DavCapabilitySnapshot, DavExtensionPackage, DavLiveProperty, DavMultiStatusItem, DavPath,
-    DavProp, DavPropStat, DavPropertyElement, DavPropfindRequest, DavRequestedProperty,
-    DavResourceState, DavXmlElement, dav_element, dav_lock_discovery_element,
-    dav_property_name_element, dav_property_text_element, dav_supported_lock_element,
+    discovery::capability::{DavCapabilitySnapshot, DavResourceState},
+    discovery::extension::{DavExtensionPackage, DavLiveProperty},
+    path::DavPath,
+    ports::backend::DavProp,
+    wire::xml::response::{
+        DavMultiStatusItem, DavPropStat, dav_element, dav_lock_discovery_element,
+        dav_property_name_element, dav_property_text_element, dav_supported_lock_element,
+    },
+    wire::xml::{DavPropertyElement, DavPropfindRequest, DavRequestedProperty, DavXmlElement},
 };
 use aster_forge_logging::{FailureEdge, debug, warn};
 use aster_forge_utils::http_validators;
@@ -549,7 +554,9 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
         },
         DavLiveProperty::ResourceType => resource_type_element(snapshot, requested),
         DavLiveProperty::SupportedLock => {
-            let element = if snapshot.declaration().locking == crate::DavLockingCapability::Class2 {
+            let element = if snapshot.declaration().locking
+                == crate::discovery::capability::DavLockingCapability::Class2
+            {
                 dav_supported_lock_element()
             } else {
                 dav_element("supportedlock")

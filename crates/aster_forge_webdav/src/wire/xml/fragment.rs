@@ -3,7 +3,11 @@
 use aster_forge_xml::{ElementRef, XmlFragment, XmlSafetyPolicy, is_xml_char};
 
 use super::{DavXmlElement, DavXmlError, map_forge_xml_error};
-use crate::{DavProp, DavRequestedProperty, dav_property_name_element, dav_property_text_element};
+use crate::{
+    ports::backend::DavProp,
+    wire::xml::DavRequestedProperty,
+    wire::xml::response::{dav_property_name_element, dav_property_text_element},
+};
 
 /// One element a client sent, validated and kept as text: a LOCK owner or a dead property value.
 ///

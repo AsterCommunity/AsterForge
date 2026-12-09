@@ -6,7 +6,7 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use futures::Stream;
 
-use crate::{
+use crate::ports::backend::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDownloadOpenError,
     DavOpenedDownload, DavRepresentation,
 };

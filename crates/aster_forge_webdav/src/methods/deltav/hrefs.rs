@@ -8,8 +8,8 @@ use aster_forge_xml::{
     XmlStreamWriter,
 };
 
+use crate::wire::xml::{DavXmlElement, DavXmlFragment};
 use crate::wire::xml::{NamespaceScope, response_write_options, write_element};
-use crate::{DavXmlElement, DavXmlFragment};
 
 /// Returns every `DAV:href` below the root of `property`, in document order: its place in the text
 /// of `property`, and its own trimmed text. It does not look inside an href.

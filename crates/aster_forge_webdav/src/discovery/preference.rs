@@ -3,7 +3,12 @@
 use http::HeaderValue;
 use http::header::HeaderMap;
 
-use crate::{DavCapabilitySnapshot, DavExtensionPackage, DavMethod, DavPreferenceSet, Depth};
+use crate::{
+    discovery::capability::DavCapabilitySnapshot,
+    discovery::extension::{DavExtensionPackage, DavPreferenceSet},
+    wire::headers::Depth,
+    wire::request::DavMethod,
+};
 
 /// The `return` preference (RFC 7240 §4.2), whose two values exclude each other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

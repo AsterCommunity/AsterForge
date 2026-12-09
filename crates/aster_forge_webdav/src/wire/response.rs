@@ -5,11 +5,17 @@ use bytes::Bytes;
 use http::header::{ACCEPT_RANGES, ALLOW, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
-use crate::DavMultiStatusStream;
+use crate::wire::multistatus::DavMultiStatusStream;
 use crate::{
-    DavBackendError, DavBackendErrorKind, DavCapabilityEvaluationError, DavCapabilitySnapshot,
-    DavConditionalPlanError, DavContentStream, DavErrorCondition, DavMethod, DavMethodGateError,
-    DavProtocolError, DavProtocolErrorKind, DavXmlElement, DavXmlError, dav_error_element,
+    discovery::capability::{
+        DavCapabilityEvaluationError, DavCapabilitySnapshot, DavMethodGateError,
+    },
+    methods::conditional::DavConditionalPlanError,
+    ports::backend::{DavBackendError, DavBackendErrorKind, DavContentStream},
+    wire::headers::{DavProtocolError, DavProtocolErrorKind},
+    wire::request::DavMethod,
+    wire::xml::response::{DavErrorCondition, dav_error_element},
+    wire::xml::{DavXmlElement, DavXmlError},
 };
 
 mod download;

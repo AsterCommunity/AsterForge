@@ -7,10 +7,16 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::wire::response::no_store_empty_response;
 use crate::{
-    DavBodyPolicy, DavCapabilitySnapshot, DavConditionalOutcome, DavConditionalPlan,
-    DavConditionalPlanError, DavConditionalResource, DavMethod, DavPatchBodyPolicy, DavPatchFormat,
-    DavProtocolError, DavResponse, DavWritePrecondition, method_not_allowed_response,
-    plan_http_conditionals,
+    discovery::capability::{
+        DavCapabilitySnapshot, DavPatchBodyPolicy, DavPatchFormat, DavWritePrecondition,
+    },
+    methods::conditional::{
+        DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
+        plan_http_conditionals,
+    },
+    wire::headers::DavProtocolError,
+    wire::request::{DavBodyPolicy, DavMethod},
+    wire::response::{DavResponse, method_not_allowed_response},
 };
 
 /// Selected patch format and transport policy after capability and precondition validation.
@@ -23,7 +29,7 @@ pub struct DavPatchPlan {
     /// Whether the patched resource has a stored representation before this request.
     pub resource_existed: bool,
     /// Product must apply this versioning action atomically with the patch.
-    pub versioning: crate::DavVersioningMethodPlan,
+    pub versioning: crate::methods::deltav::DavVersioningMethodPlan,
 }
 
 /// Failure while selecting and validating an RFC 5789 PATCH request.
@@ -31,7 +37,7 @@ pub struct DavPatchPlan {
 pub enum DavPatchPlanError {
     /// The resource is version-controlled and its versioning precondition rejected the patch.
     #[error(transparent)]
-    Versioning(#[from] crate::DavVersioningPrecondition),
+    Versioning(#[from] crate::methods::deltav::DavVersioningPrecondition),
     /// The resource exists but PATCH is not among its declared capabilities.
     #[error("PATCH is not allowed for this resource")]
     MethodNotAllowed,
@@ -92,7 +98,7 @@ pub fn plan_patch_request(
         return Err(DavPatchPlanError::PreconditionFailed(conditional));
     }
 
-    let versioning = crate::plan_versioning_method(snapshot, DavMethod::Patch)?;
+    let versioning = crate::methods::deltav::plan_versioning_method(snapshot, DavMethod::Patch)?;
     let body_policy = match format.body_policy {
         DavPatchBodyPolicy::Bounded { maximum } => DavBodyPolicy::Bounded { maximum },
         DavPatchBodyPolicy::Stream => DavBodyPolicy::Stream,
@@ -113,7 +119,7 @@ pub fn patch_plan_error_response(
 ) -> DavResponse {
     match error {
         DavPatchPlanError::Versioning(error) => {
-            crate::versioning_precondition_response(snapshot, *error)
+            crate::methods::deltav::versioning_precondition_response(snapshot, *error)
                 .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR))
         }
         DavPatchPlanError::MethodNotAllowed => method_not_allowed_response(snapshot),
@@ -129,7 +135,7 @@ pub fn patch_plan_error_response(
         DavPatchPlanError::PreconditionRequired => {
             no_store_empty_response(StatusCode::PRECONDITION_REQUIRED)
         }
-        DavPatchPlanError::Protocol(error) => crate::protocol_error_response(error),
+        DavPatchPlanError::Protocol(error) => crate::wire::response::protocol_error_response(error),
         DavPatchPlanError::PreconditionFailed(plan) => {
             let mut response = DavResponse::empty(StatusCode::PRECONDITION_FAILED);
             response

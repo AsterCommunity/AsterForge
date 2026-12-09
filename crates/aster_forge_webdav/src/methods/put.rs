@@ -11,11 +11,22 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use crate::methods::patch::{DavWritePreconditionError, enforce_write_precondition};
 use crate::wire::response::no_store_empty_response;
 use crate::{
-    DavCapabilitySnapshot, DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError,
-    DavConditionalResource, DavMethod, DavPartialPutCapability, DavPath,
-    DavPrivateUpdateRangeCapability, DavProtocolError, DavResponse, DavVersioningPrecondition,
-    DavWriteMode, DavWritePrecondition, href_for_dav_path, plan_http_conditionals,
-    plan_versioning_method, versioning_precondition_response,
+    discovery::capability::{
+        DavCapabilitySnapshot, DavPartialPutCapability, DavPrivateUpdateRangeCapability,
+        DavWritePrecondition,
+    },
+    methods::conditional::{
+        DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
+        plan_http_conditionals,
+    },
+    methods::deltav::{
+        DavVersioningPrecondition, plan_versioning_method, versioning_precondition_response,
+    },
+    path::{DavPath, href_for_dav_path},
+    ports::backend::DavWriteMode,
+    wire::headers::DavProtocolError,
+    wire::request::DavMethod,
+    wire::response::DavResponse,
 };
 
 /// Resolved state of the PUT request target.
@@ -49,7 +60,7 @@ pub struct DavPartialPutPlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavPutWritePlan {
     /// Replace the complete representation using ordinary PUT semantics, with
-    /// [`DavWriteSystem::open_write`](crate::DavWriteSystem::open_write).
+    /// [`DavWriteSystem::open_write`](crate::ports::backend::DavWriteSystem::open_write).
     Replace {
         /// Whether the write may create the target, replace it, or both.
         mode: DavWriteMode,
@@ -175,9 +186,9 @@ pub fn put_plan_error_response(
 ) -> DavResponse {
     match error {
         DavPutPlanError::MethodNotAllowed | DavPutPlanError::CollectionTarget => {
-            crate::method_not_allowed_response(snapshot)
+            crate::wire::response::method_not_allowed_response(snapshot)
         }
-        DavPutPlanError::Protocol(error) => crate::protocol_error_response(error),
+        DavPutPlanError::Protocol(error) => crate::wire::response::protocol_error_response(error),
         DavPutPlanError::PreconditionFailed(plan) => {
             let mut response = DavResponse::empty(StatusCode::PRECONDITION_FAILED);
             response

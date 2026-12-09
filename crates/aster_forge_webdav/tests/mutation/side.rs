@@ -1,6 +1,9 @@
 //! Which URL a failure is reported under: the side of the step it names.
 
-use aster_forge_webdav::{DavLockRefusal, DavMutationFailure, DavMutationOutcome};
+use aster_forge_webdav::{
+    methods::mutation::DavMutationOutcome, methods::resource::DavMutationFailure,
+    ports::backend::DavLockRefusal,
+};
 
 use super::*;
 

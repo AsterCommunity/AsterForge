@@ -6,9 +6,14 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 
 use crate::{
-    DavBackendErrorKind, DavMultiStatusError, DavMultiStatusItem, DavMultiStatusLimits,
-    DavPropStat, DavPropertyElement, DavRequestedProperty, DavResponse, DavXmlNode,
-    dav_multistatus_bytes, dav_property_name_element, dav_property_text_element, dav_text_element,
+    ports::backend::DavBackendErrorKind,
+    wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
+    wire::response::DavResponse,
+    wire::xml::response::{
+        DavMultiStatusItem, DavPropStat, dav_property_name_element, dav_property_text_element,
+        dav_text_element,
+    },
+    wire::xml::{DavPropertyElement, DavRequestedProperty, DavXmlNode},
 };
 
 use super::{DAV_NAMESPACE, DavVersionTreeRequest, property_element, response_property};

@@ -10,10 +10,16 @@ use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 
 use crate::{
-    DavBackendError, DavBackendErrorKind, DavCancellation, DavMultiStatusError,
-    DavMultiStatusErrorKind, DavMultiStatusItem, DavMultiStatusProgress, DavPropStat,
-    DavPropertyElement, DavRequestedProperty, DavResponse, DavXmlElement, DavXmlError, DavXmlNode,
-    dav_element, dav_multistatus_bytes, dav_property_name_element, dav_text_element,
+    methods::traversal::DavCancellation,
+    ports::backend::{DavBackendError, DavBackendErrorKind},
+    wire::multistatus::{
+        DavMultiStatusError, DavMultiStatusErrorKind, DavMultiStatusProgress, dav_multistatus_bytes,
+    },
+    wire::response::DavResponse,
+    wire::xml::response::{
+        DavMultiStatusItem, DavPropStat, dav_element, dav_property_name_element, dav_text_element,
+    },
+    wire::xml::{DavPropertyElement, DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlNode},
 };
 
 use super::{
@@ -434,7 +440,7 @@ pub fn expand_property_error_response(
             text_response(StatusCode::INSUFFICIENT_STORAGE, "")
         }
         DavExpandPropertyError::Backend(error) => {
-            return Ok(crate::backend_error_response(error));
+            return Ok(crate::wire::response::backend_error_response(error));
         }
         DavExpandPropertyError::MultiStatus(error) => match &error.kind {
             DavMultiStatusErrorKind::ItemLimitExceeded
@@ -446,7 +452,7 @@ pub fn expand_property_error_response(
                 text_response(StatusCode::SERVICE_UNAVAILABLE, "")
             }
             DavMultiStatusErrorKind::Backend(error) => {
-                return Ok(crate::backend_error_response(error));
+                return Ok(crate::wire::response::backend_error_response(error));
             }
             DavMultiStatusErrorKind::InvalidLimits
             | DavMultiStatusErrorKind::InvalidItem

@@ -4,8 +4,10 @@ use http::StatusCode;
 
 use crate::methods::resource::is_inside;
 use crate::{
-    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavOverwrite, DavResourceKind,
-    DavTraversalBudget, DavTraversalError, DavTreeDepth,
+    methods::resource::DavMutationFailure,
+    methods::traversal::{DavCancellation, DavTraversalBudget, DavTraversalError},
+    ports::backend::{DavDirectoryEnumerator, DavResourceKind},
+    wire::headers::{DavOverwrite, DavTreeDepth},
 };
 
 use super::children::{

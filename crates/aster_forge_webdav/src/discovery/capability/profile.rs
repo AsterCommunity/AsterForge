@@ -3,8 +3,8 @@
 
 use std::marker::PhantomData;
 
-use crate::DavBackendError;
 use crate::discovery::extension::{DavExtensionPackage, DavExtensionSet};
+use crate::ports::backend::DavBackendError;
 
 use super::error::{DavCapabilityEvaluationError, DavCapabilityPlanError};
 use super::snapshot::{DavCapabilitySnapshot, plan_capabilities};
@@ -20,7 +20,7 @@ pub trait DavClass2Support: DavClass1Support {}
 /// Product implementation provides RFC 4918 class 3 revised semantics.
 ///
 /// ```compile_fail
-/// use aster_forge_webdav::DavClass3Support;
+/// use aster_forge_webdav::discovery::capability::DavClass3Support;
 /// struct MissingClassOne;
 /// impl DavClass3Support for MissingClassOne {}
 /// ```
@@ -37,7 +37,9 @@ pub trait DavVersionHistorySupport: DavVersionControlSupport {}
 /// Complete workspace support includes checkout-in-place and version-history at compile time.
 ///
 /// ```compile_fail
-/// use aster_forge_webdav::{DavClass1Support, DavVersionControlSupport, DavWorkspaceSupport};
+/// use aster_forge_webdav::discovery::capability::{
+///     DavClass1Support, DavVersionControlSupport, DavWorkspaceSupport,
+/// };
 /// struct IncompleteWorkspace;
 /// impl DavClass1Support for IncompleteWorkspace {}
 /// impl DavVersionControlSupport for IncompleteWorkspace {}
@@ -323,10 +325,11 @@ where
 /// Selecting a package without its implementation marker is a compile-time error:
 ///
 /// ```compile_fail
-/// use aster_forge_webdav::{
-///     DavBackendError, DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider,
-///     DavCapabilityTarget, DavClass1Profile, DavClass1Support, DavQuotaExtension,
-///     dav_capability_profile,
+/// use aster_forge_webdav::dav_capability_profile;
+/// use aster_forge_webdav::ports::backend::DavBackendError;
+/// use aster_forge_webdav::discovery::capability::{
+///     DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
+///     DavClass1Profile, DavClass1Support, DavQuotaExtension,
 /// };
 /// struct MissingQuotaImplementation;
 /// impl DavClass1Support for MissingQuotaImplementation {}
@@ -345,10 +348,11 @@ where
 /// An RFC package also cannot be attached to a non-Class-1 base profile:
 ///
 /// ```compile_fail
-/// use aster_forge_webdav::{
-///     DavBackendError, DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider,
-///     DavCapabilityTarget, DavClass1Support, DavNonDavProfile, DavQuotaExtension,
-///     DavQuotaSupport, dav_capability_profile,
+/// use aster_forge_webdav::dav_capability_profile;
+/// use aster_forge_webdav::ports::backend::DavBackendError;
+/// use aster_forge_webdav::discovery::capability::{
+///     DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
+///     DavClass1Support, DavNonDavProfile, DavQuotaExtension, DavQuotaSupport,
 /// };
 /// struct InvalidBase;
 /// impl DavClass1Support for InvalidBase {}
@@ -368,11 +372,11 @@ where
 macro_rules! dav_capability_profile {
     ($base:ty $(,)?) => { $base };
     ($base:ty; $extension:ty $(,)?) => {
-        $crate::DavWithExtension<$base, $extension>
+        $crate::discovery::capability::DavWithExtension<$base, $extension>
     };
     ($base:ty; $extension:ty, $($remaining:ty),+ $(,)?) => {
         $crate::dav_capability_profile!(
-            $crate::DavWithExtension<$base, $extension>;
+            $crate::discovery::capability::DavWithExtension<$base, $extension>;
             $($remaining),+
         )
     };

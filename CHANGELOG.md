@@ -1608,13 +1608,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **`aster_forge_webdav` modules grouped by role (breaking for module paths, #553)** — the 24
-  flat modules now live in five groups. Items re-exported at the crate root keep their root
-  path (`aster_forge_webdav::DavPath` and the rest); only module paths change. Pure move: no
-  behaviour change.
+- **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
+  #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
+  their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,
+  `aster_forge_webdav::plan_put_request` is `aster_forge_webdav::methods::put::plan_put_request`,
+  and so on for every item. Import each item from its module below. The macro
+  `aster_forge_webdav::dav_capability_profile!` stays at the root. Pure move: no behaviour change.
 
   | Old path | New path |
   |---|---|
+  | `aster_forge_webdav::<item>` (all root re-exports) | `aster_forge_webdav::<module>::<item>`, the module it lives in |
   | `aster_forge_webdav::{actix, axum}` | `aster_forge_webdav::transport::{actix, axum}` |
   | `aster_forge_webdav::{request, response, xml, multistatus}` | `aster_forge_webdav::wire::{request, response, xml, multistatus}` |
   | `aster_forge_webdav::protocol` | `aster_forge_webdav::wire::headers` |
@@ -1623,7 +1626,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `aster_forge_webdav::{capability, extension, preference}` | `aster_forge_webdav::discovery::{…}` |
   | `aster_forge_webdav::{backend, credential, event}` | `aster_forge_webdav::ports::{…}` |
 
-  `aster_forge_webdav::path` stays at the root: every group uses it.
+  `aster_forge_webdav::path` stays a root module: every group uses it.
 
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
@@ -2038,7 +2041,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, depth, &credentials)`; the same for `enforce_parent_unlocked` |
   | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, depth, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
   | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
-  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::methods::lock::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
   | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
   | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
   | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |

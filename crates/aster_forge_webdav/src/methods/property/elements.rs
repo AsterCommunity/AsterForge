@@ -1,9 +1,13 @@
 //! Live-property value element builders and URI validation.
 
 use crate::{
-    DavCapabilitySnapshot, DavLiveProperty, DavRequestedProperty, DavResourceState, DavXmlElement,
-    DavXmlNode, dav_element, dav_property_child_element, dav_property_name_element,
-    dav_property_text_element,
+    discovery::capability::{DavCapabilitySnapshot, DavResourceState},
+    discovery::extension::DavLiveProperty,
+    wire::xml::response::{
+        dav_element, dav_property_child_element, dav_property_name_element,
+        dav_property_text_element,
+    },
+    wire::xml::{DavRequestedProperty, DavXmlElement, DavXmlNode},
 };
 use aster_forge_utils::url::parse_url;
 
@@ -128,7 +132,7 @@ pub(super) fn required_href_element(
     validate_add_member_uri(value, property)?;
     Ok(dav_property_child_element(
         requested,
-        crate::dav_text_element("href", value),
+        crate::wire::xml::response::dav_text_element("href", value),
     ))
 }
 
@@ -142,7 +146,7 @@ pub(super) fn current_principal_element(
     let child = match value {
         DavCurrentPrincipal::Href(href) => {
             validate_current_principal_url(href)?;
-            crate::dav_text_element("href", href)
+            crate::wire::xml::response::dav_text_element("href", href)
         }
         DavCurrentPrincipal::Unauthenticated => dav_element("unauthenticated"),
     };

@@ -8,15 +8,28 @@ use std::pin::Pin;
 use actix_web::http::{Method, StatusCode};
 use actix_web::{FromRequest, web};
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavBodyError, DavCancellationToken, DavCapabilityContext,
-    DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
-    DavCompatibilityCapabilities, DavComplianceClasses, DavConditionalOutcome,
-    DavConditionalResource, DavExtensionPackage, DavExtensionSet, DavLockingCapability, DavMethod,
-    DavMethodSet, DavMultiStatusItem, DavMultiStatusLimits, DavMultiStatusSourceError,
-    DavNonDavProfile, DavPath, DavRequestedProperty, DavResourceState, DavResponse,
-    DavResponseBody, DavSearchCapabilities, DavVersionProperty, DavVersionReportItem,
-    DavVersionTreeRequest, DavWriteCapabilities, Depth, multistatus_stream_response,
-    multistatus_stream_response_with_cancellation, plan_capabilities, version_tree_response,
+    discovery::capability::{
+        DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
+        DavCompatibilityCapabilities, DavComplianceClasses, DavLockingCapability, DavNonDavProfile,
+        DavResourceState, DavSearchCapabilities, DavWriteCapabilities, plan_capabilities,
+    },
+    discovery::extension::{DavExtensionPackage, DavExtensionSet},
+    methods::conditional::{DavConditionalOutcome, DavConditionalResource},
+    methods::deltav::{
+        DavVersionProperty, DavVersionReportItem, DavVersionTreeRequest, version_tree_response,
+    },
+    methods::traversal::DavCancellationToken,
+    path::DavPath,
+    ports::backend::{DavBackendError, DavBackendErrorKind},
+    wire::headers::Depth,
+    wire::multistatus::{
+        DavMultiStatusLimits, DavMultiStatusSourceError, multistatus_stream_response,
+        multistatus_stream_response_with_cancellation,
+    },
+    wire::request::{DavMethod, DavMethodSet},
+    wire::response::{DavBodyError, DavResponse, DavResponseBody},
+    wire::xml::DavRequestedProperty,
+    wire::xml::response::DavMultiStatusItem,
 };
 use bytes::Bytes;
 use futures::StreamExt;
@@ -149,7 +162,7 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
 
     let mut bounded = payload_from_bytes(Bytes::from_static(b"patch")).await;
     let prepared = aster_forge_webdav::transport::actix::prepare_request_body(
-        aster_forge_webdav::DavBodyPolicy::Bounded { maximum: 5 },
+        aster_forge_webdav::wire::request::DavBodyPolicy::Bounded { maximum: 5 },
         &mut bounded,
     )
     .await
@@ -160,7 +173,7 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
     let mut oversized = payload_from_bytes(Bytes::from_static(b"patch!")).await;
     assert!(matches!(
         aster_forge_webdav::transport::actix::prepare_request_body(
-            aster_forge_webdav::DavBodyPolicy::Bounded { maximum: 5 },
+            aster_forge_webdav::wire::request::DavBodyPolicy::Bounded { maximum: 5 },
             &mut oversized,
         )
         .await,
@@ -330,13 +343,13 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
     assert!(aster_forge_webdav::transport::actix::request_head(&outside, "/webdav").is_err());
 }
 
-fn actix_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
+fn actix_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
     plan_capabilities(DavCapabilityDeclaration {
         resource: DavResourceState::File,
-        versioning: aster_forge_webdav::DavVersioningCapabilities::default(),
+        versioning: aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default(),
         methods: DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Get]),
         locking: DavLockingCapability::Disabled,
-        extensions: aster_forge_webdav::DavExtensionSet::empty(),
+        extensions: aster_forge_webdav::discovery::extension::DavExtensionSet::empty(),
         search: DavSearchCapabilities::default(),
         compatibility: DavCompatibilityCapabilities::default(),
         writes: DavWriteCapabilities::default(),
@@ -348,7 +361,7 @@ fn actix_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
     .expect("valid Actix capability snapshot")
 }
 
-fn body_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
+fn body_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
     let mut declaration = DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(&[
@@ -361,9 +374,9 @@ fn body_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
     );
     declaration.compliance.class1 = true;
     declaration.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::VersionControl]);
-    declaration.versioning = aster_forge_webdav::DavVersioningCapabilities {
-        state: aster_forge_webdav::DavVersioningState::CheckedIn,
-        ..aster_forge_webdav::DavVersioningCapabilities::default()
+    declaration.versioning = aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
+        state: aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn,
+        ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
     };
     plan_capabilities(declaration).expect("body capability snapshot")
 }
@@ -394,7 +407,7 @@ fn actix_dispatch_gate_uses_snapshot_allow_for_known_and_unknown_methods() {
         let response = aster_forge_webdav::transport::actix::method_gate_error_response(&snapshot);
         assert_eq!(
             error,
-            aster_forge_webdav::DavMethodGateError::MethodNotAllowed
+            aster_forge_webdav::discovery::capability::DavMethodGateError::MethodNotAllowed
         );
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(

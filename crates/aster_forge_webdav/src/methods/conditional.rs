@@ -7,9 +7,13 @@ use http::header::{ETAG, HeaderName, IF_MODIFIED_SINCE, IF_UNMODIFIED_SINCE, LAS
 use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::{
-    DavBackendError, DavFileSystem, DavIfEvaluationError, DavIfStateResolver, DavLockSystem,
-    DavMethod, DavPath, DavProtocolError, IfHeader, enforce_if_header,
-    enforce_if_header_with_backends,
+    path::DavPath,
+    ports::backend::{DavBackendError, DavFileSystem, DavIfStateResolver, DavLockSystem},
+    wire::headers::{
+        DavIfEvaluationError, DavProtocolError, IfHeader, enforce_if_header,
+        enforce_if_header_with_backends,
+    },
+    wire::request::DavMethod,
 };
 
 /// Protocol-visible metadata for the request target.

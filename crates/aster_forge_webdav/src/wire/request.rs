@@ -8,7 +8,7 @@ use crate::wire::headers::{
     parse_delete_depth, parse_if_header, parse_lock_depth, parse_move_depth, parse_overwrite,
     parse_propfind_depth, strip_mount_prefix,
 };
-use crate::{DavOverwrite, DavPath};
+use crate::{path::DavPath, wire::headers::DavOverwrite};
 
 /// `WebDAV` method recognized by the protocol layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,9 +4,11 @@
 use std::sync::{Arc, Mutex};
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavMutationCredentials, DavPrincipal,
-    DavRandomWriteHandle, DavRandomWriteSystem, DavWriteError, DavWriteHandle, DavWriteMode,
-    DavWriteOptions, DavWriteSystem, FsError,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavRandomWriteHandle, DavRandomWriteSystem,
+        DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem, FsError,
+    },
+    ports::credential::{DavMutationCredentials, DavPrincipal},
 };
 use bytes::Bytes;
 
@@ -76,7 +78,7 @@ impl DavWriteSystem for RecordingWriteSystem {
 
     fn open_write<'a>(
         &'a self,
-        _path: &'a aster_forge_webdav::DavPath,
+        _path: &'a aster_forge_webdav::path::DavPath,
         mode: DavWriteMode,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> {
@@ -150,7 +152,7 @@ impl DavRandomWriteSystem for RecordingRandomSystem {
 
     fn open_random_write<'a>(
         &'a self,
-        _path: &'a aster_forge_webdav::DavPath,
+        _path: &'a aster_forge_webdav::path::DavPath,
         _options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> {
         if let Some(kind) = self.failures.open {
@@ -167,7 +169,7 @@ impl DavRandomWriteSystem for RecordingRandomSystem {
 #[test]
 fn sequential_and_random_write_ports_have_distinct_operations() {
     futures::executor::block_on(async {
-        let path = aster_forge_webdav::DavPath::new("/file").expect("path");
+        let path = aster_forge_webdav::path::DavPath::new("/file").expect("path");
         let sequential = RecordingWriteSystem::default();
         let mut writer = sequential
             .open_write(
@@ -221,7 +223,7 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
 #[test]
 fn random_write_port_propagates_open_write_finish_and_abort_failures() {
     futures::executor::block_on(async {
-        let path = aster_forge_webdav::DavPath::new("/file").expect("path");
+        let path = aster_forge_webdav::path::DavPath::new("/file").expect("path");
 
         let open_failure = RecordingRandomSystem {
             failures: RandomWriteFailures {

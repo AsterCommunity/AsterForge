@@ -11,7 +11,12 @@ use bytes::Bytes;
 use futures::Stream;
 
 use crate::ports::credential::protects;
-use crate::{DavMutationCredentials, DavPath, DavPrincipalId, DavTreeDepth, DavXmlFragment};
+use crate::{
+    path::DavPath,
+    ports::credential::{DavMutationCredentials, DavPrincipalId},
+    wire::headers::DavTreeDepth,
+    wire::xml::DavXmlFragment,
+};
 
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
@@ -113,7 +118,7 @@ impl DavBackendError {
 
 /// Failure of a change to one resource, from the lock check before it or from the commit itself.
 ///
-/// Both answer with [`write_error_response`](crate::write_error_response), so a lock that first
+/// Both answer with [`write_error_response`](crate::methods::lock::write_error_response), so a lock that first
 /// shows up in the writing transaction gives the same response as one the earlier check saw.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavWriteError {
@@ -132,9 +137,9 @@ pub enum DavWriteError {
 
 /// Why a request may not change what a lock protects (RFC 4918 §6.4, §7.5).
 ///
-/// [`DavBlockingLock::refusal`](crate::DavBlockingLock::refusal) makes one from the lock decision.
+/// [`DavBlockingLock::refusal`](crate::ports::credential::DavBlockingLock::refusal) makes one from the lock decision.
 /// A write ([`DavWriteError::Locked`]), a step of a COPY, MOVE or DELETE
-/// ([`DavMutationStepError::Locked`](crate::DavMutationStepError::Locked)) and a LOCK that creates a
+/// ([`DavMutationStepError::Locked`](crate::methods::mutation::DavMutationStepError::Locked)) and a LOCK that creates a
 /// resource under a locked parent ([`DavLockError::ParentLocked`]) all carry it as it is.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavLockRefusal {
@@ -458,14 +463,14 @@ pub struct DavProp {
     /// Namespace URI of the property, when declared.
     pub namespace: Option<String>,
     /// The stored value: the text of a [`DavXmlFragment`], or any other text. `None` for a
-    /// property without one. [`DavPropertyElement::from_stored`](crate::DavPropertyElement::from_stored)
+    /// property without one. [`DavPropertyElement::from_stored`](crate::wire::xml::DavPropertyElement::from_stored)
     /// says how a response shows it.
     pub xml: Option<Vec<u8>>,
 }
 
 /// Resource port for metadata, MKCOL and quota.
 ///
-/// COPY, MOVE and DELETE go through [`crate::DavMutationPort`]. Dead properties have no port: a
+/// COPY, MOVE and DELETE go through [`crate::methods::mutation::DavMutationPort`]. Dead properties have no port: a
 /// product reads them by its own resource identity, in one query for each directory page, and
 /// writes them in a transaction that checks the request's credentials again.
 pub trait DavFileSystem: Send + Sync {
@@ -477,7 +482,7 @@ pub trait DavFileSystem: Send + Sync {
     /// # Errors
     ///
     /// RFC 4918 §9.3.1 gives two failures a status of their own for MKCOL, which the handler sends
-    /// instead of [`write_error_response`](crate::write_error_response): 405 for
+    /// instead of [`write_error_response`](crate::methods::lock::write_error_response): 405 for
     /// [`DavBackendErrorKind::AlreadyExists`], and 409 for [`DavBackendErrorKind::NotFound`], a
     /// missing parent.
     fn create_dir<'a>(
@@ -555,11 +560,11 @@ pub enum DavLockPreflightError {
 #[derive(Debug, Clone)]
 pub enum DavLockError {
     /// An existing lock conflicts with the requested one: 423 from
-    /// [`lock_acquire_conflict_response`](crate::lock_acquire_conflict_response).
+    /// [`lock_acquire_conflict_response`](crate::methods::lock::lock_acquire_conflict_response).
     Conflict(Box<DavLock>),
     /// The lock would create a resource, and the request does not satisfy a lock on its parent
     /// (RFC 4918 §7.4). The client lacks a token here, not a compatible lock, so the response is
-    /// [`write_error_response`](crate::write_error_response) for the refusal, as for any write.
+    /// [`write_error_response`](crate::methods::lock::write_error_response) for the refusal, as for any write.
     ParentLocked(DavLockRefusal),
     /// Parent collection required by the lock request does not exist.
     ParentMissing,
@@ -644,7 +649,7 @@ impl<'a> DavLockAcquireRequest<'a> {
     }
 }
 
-/// Permission to remove one lock, issued by [`crate::unlock`].
+/// Permission to remove one lock, issued by [`crate::methods::lock::unlock`].
 #[derive(Debug, Clone, Copy)]
 pub struct DavLockRemoval<'a> {
     pub(crate) path: &'a DavPath,
@@ -665,7 +670,7 @@ impl<'a> DavLockRemoval<'a> {
     }
 }
 
-/// Permission to refresh one lock, issued by [`crate::refresh_lock`].
+/// Permission to refresh one lock, issued by [`crate::methods::lock::refresh_lock`].
 #[derive(Debug, Clone, Copy)]
 pub struct DavLockRenewal<'a> {
     pub(crate) path: &'a DavPath,
@@ -726,10 +731,10 @@ pub trait DavLockSystem: Send + Sync {
         request: DavLockAcquireRequest<'a>,
     ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>>;
 
-    /// Removes one lock. Called through [`crate::unlock`], which decides whether it may go.
+    /// Removes one lock. Called through [`crate::methods::lock::unlock`], which decides whether it may go.
     fn unlock<'a>(&'a self, removal: DavLockRemoval<'a>) -> LsFuture<'a, Result<(), DavLockError>>;
     /// Refreshes one lock, optionally negotiating a new timeout. Called through
-    /// [`crate::refresh_lock`], which decides whether the request may refresh it.
+    /// [`crate::methods::lock::refresh_lock`], which decides whether the request may refresh it.
     ///
     /// The lock can expire between that decision and the transaction, and another principal may
     /// have changed the resource since. In its transaction, after the row locks, the backend
@@ -757,7 +762,7 @@ pub trait DavLockSystem: Send + Sync {
     /// Returns every visible lock that covers `collection` or any of its direct members, each
     /// lock once.
     ///
-    /// Called through [`crate::member_locks`]. An implementation reads the locks in a fixed number
+    /// Called through [`crate::methods::lock::member_locks`]. An implementation reads the locks in a fixed number
     /// of queries, never one per member.
     ///
     /// # Errors

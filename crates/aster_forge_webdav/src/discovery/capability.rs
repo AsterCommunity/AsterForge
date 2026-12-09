@@ -1,7 +1,7 @@
 //! Resource-aware `WebDAV` capability declarations and validated discovery snapshots.
 
-use crate::DavPath;
 use crate::discovery::extension::DavExtensionSet;
+use crate::path::DavPath;
 use crate::wire::request::DavMethodSet;
 
 mod error;

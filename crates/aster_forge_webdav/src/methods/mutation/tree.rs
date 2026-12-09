@@ -1,6 +1,10 @@
 //! The whole-tree attempt that precedes per-node execution of a COPY or MOVE.
 
-use crate::{DavCopyMoveMethod, DavOverwrite, DavPath, DavTreeDepth};
+use crate::{
+    methods::resource::DavCopyMoveMethod,
+    path::DavPath,
+    wire::headers::{DavOverwrite, DavTreeDepth},
+};
 
 use super::{DavMutationOperation, Work};
 
@@ -12,7 +16,7 @@ pub struct DavTreeTransfer<'a> {
     /// Root of the source tree, or the file that replaces a collection.
     pub source: &'a DavPath,
     /// Destination of the source itself. An error of
-    /// [`DavMutationPort::transfer_tree`](crate::DavMutationPort::transfer_tree) is reported under
+    /// [`DavMutationPort::transfer_tree`](crate::methods::mutation::DavMutationPort::transfer_tree) is reported under
     /// this path or `source`, by the side it names.
     pub destination: &'a DavPath,
     /// RFC 4918 §9.8.4 and §10.6: with [`DavOverwrite::Forbidden`] and a destination that exists

@@ -1,7 +1,7 @@
 //! Failures raised while planning, evaluating, and gating capabilities.
 
-use crate::DavBackendError;
 use crate::discovery::extension::DavExtensionPackage;
+use crate::ports::backend::DavBackendError;
 use crate::wire::request::DavMethod;
 
 use super::DavResourceState;

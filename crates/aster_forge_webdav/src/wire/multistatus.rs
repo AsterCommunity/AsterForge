@@ -14,8 +14,10 @@ use http::{HeaderValue, StatusCode};
 use crate::wire::xml::response::error_condition_parts;
 use crate::wire::xml::{NamespaceScope, response_write_options, write_property};
 use crate::{
-    DavBackendError, DavCancellationToken, DavErrorCondition, DavMultiStatusItem, DavPropStat,
-    DavResponse, DavResponseBody,
+    methods::traversal::DavCancellationToken,
+    ports::backend::DavBackendError,
+    wire::response::{DavResponse, DavResponseBody},
+    wire::xml::response::{DavErrorCondition, DavMultiStatusItem, DavPropStat},
 };
 
 const DAV_NAMESPACE: &str = "DAV:";

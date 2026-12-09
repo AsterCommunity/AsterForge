@@ -22,14 +22,16 @@ aster_forge_webdav = { git = "https://github.com/AsterCommunity/AsterForge", fea
 
 默认 feature 只包含 transport-neutral 协议内核。Actix 产品启用 `actix`，使用 `aster_forge_webdav::transport::actix` 完成请求和响应类型转换；Axum 产品启用 `axum`，使用 `aster_forge_webdav::transport::axum` 提供同一 transport contract：`request_head`/`request_target` 解析请求头和 mount-relative 目标，`prepare_request_body` 按方法的 `DavBodyPolicy` 收集有界请求体并返回 `DavPreparedBody`（`None`/`Xml`/`Bytes`），`into_response` 把 `DavResponse` 写回 Axum，`protocol_error_response` 输出协议错误响应。两个 adapter 只做类型转换和 body 边界执行，不持有产品路由、认证、workspace scope 或存储语义。
 
+每个公开项只有一个路径，按领域模块组织，crate 根不做平铺 re-export：`wire::{request, headers, response, xml, xml::response, multistatus}` 是线上格式，`methods::{put, patch, lock, mutation, property, deltav, traversal, conditional, resource}` 是各方法的规划与响应组装，`discovery::{capability, extension, preference}` 是能力发现，`ports::{backend, credential, event}` 是产品实现或提供的契约，`path` 是各组共用的规范路径，`transport::{actix, axum}` 是可选的框架适配。
+
 ## 能力声明与响应快照
 
 产品通过 `DavCapabilityProvider` 提供类型化能力声明，并由 associated profile 声明编译期能力上限。每个 RFC 扩展都有独立 support trait 和 marker；选择 marker 但遗漏对应 impl 会直接编译失败：
 
 ```rust
-use aster_forge_webdav::{
+use aster_forge_webdav::dav_capability_profile;
+use aster_forge_webdav::discovery::capability::{
     DavClass3Profile, DavCollectionSyncExtension, DavQuotaExtension,
-    dav_capability_profile,
 };
 
 type ProductWebDavProfile = dav_capability_profile!(
@@ -80,15 +82,15 @@ provider 根据 `DavCapabilityTarget` 和 `DavCapabilityContext` 投影当前请
 权限和运行时开关：
 
 ```rust
-let snapshot = aster_forge_webdav::plan_capabilities_with_provider(
+let snapshot = aster_forge_webdav::discovery::capability::plan_capabilities_with_provider(
     &provider,
     &target,
     &context,
 )
 .await?;
 
-let options = aster_forge_webdav::options_response(&snapshot);
-let rejected = aster_forge_webdav::method_not_allowed_response(&snapshot);
+let options = aster_forge_webdav::wire::response::options_response(&snapshot);
+let rejected = aster_forge_webdav::wire::response::method_not_allowed_response(&snapshot);
 ```
 
 Rust 没有运行时 trait 反射，Forge 通过显式的 `DavCapabilityProvider` 聚合产品 impl；Forge 不扫描 handler，也不从字符串推测能力。provider 可以把资源类型、mount root、principal、权限、锁配置和扩展状态合并成 `DavCapabilityDeclaration`。`plan_capabilities` 校验声明并生成不可变的 `DavCapabilitySnapshot`。
@@ -128,7 +130,7 @@ Forge 维护标准 live property 的静态 catalog，并从 capability snapshot 
 data、缺失/非法 `name`、`expand-property` 的异名子元素和零 limits 都在 backend 调用前拒绝。
 
 ```rust
-let request = aster_forge_webdav::plan_report_request_with_limits(
+let request = aster_forge_webdav::methods::deltav::plan_report_request_with_limits(
     &snapshot,
     body,
     request_head.depth,
@@ -136,12 +138,12 @@ let request = aster_forge_webdav::plan_report_request_with_limits(
 )?;
 
 match request {
-    aster_forge_webdav::DavReportRequest::VersionTree(request) => {
+    aster_forge_webdav::methods::deltav::DavReportRequest::VersionTree(request) => {
         let versions = product_history_adapter.versions(&target).await?;
-        aster_forge_webdav::version_tree_response(&request, versions)?
+        aster_forge_webdav::methods::deltav::version_tree_response(&request, versions)?
     }
-    aster_forge_webdav::DavReportRequest::ExpandProperty(request) => {
-        aster_forge_webdav::execute_expand_property(
+    aster_forge_webdav::methods::deltav::DavReportRequest::ExpandProperty(request) => {
+        aster_forge_webdav::methods::deltav::execute_expand_property(
             &product_property_adapter,
             target_href,
             &request,
@@ -149,7 +151,7 @@ match request {
             &cancellation,
         ).await?
     }
-    aster_forge_webdav::DavReportRequest::Other { .. } => product_report_adapter.execute(request).await?,
+    aster_forge_webdav::methods::deltav::DavReportRequest::Other { .. } => product_report_adapter.execute(request).await?,
 }
 ```
 
@@ -227,9 +229,10 @@ RFC 4331 quota 语义固定为：
 产品用静态 format slice 声明 PATCH，不需要运行时字符串注册表或 handler map：
 
 ```rust
-use aster_forge_webdav::{
-    DavMethod, DavMethodSet, DavPartialPutCapability, DavPatchBodyPolicy,
-    DavPatchCapability, DavPatchFormat, DavWriteCapabilities, DavWritePrecondition,
+use aster_forge_webdav::wire::request::{DavMethod, DavMethodSet};
+use aster_forge_webdav::discovery::capability::{
+    DavPartialPutCapability, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
+    DavWriteCapabilities, DavWritePrecondition,
 };
 
 static PATCH_FORMATS: [DavPatchFormat; 1] = [DavPatchFormat {
@@ -259,7 +262,7 @@ PUT handler 把同一个 capability snapshot 交给 `plan_put_request`，再按 
 PATCH handler 使用 `plan_patch_request` 按结构化 `Content-Type` 选择 `DavPatchFormat`。缺失、畸形、重复或未声明 media type 返回 `415 Unsupported Media Type`，并携带 snapshot 生成的 `Accept-Patch`。plan 返回 format 和 `DavBodyPolicy`；Actix adapter 只按这个已规划 policy 收集 bounded body，stream policy 保留 payload 流：
 
 ```rust
-let plan = aster_forge_webdav::plan_patch_request(&snapshot, &headers, resource)?;
+let plan = aster_forge_webdav::methods::patch::plan_patch_request(&snapshot, &headers, resource)?;
 let prepared = aster_forge_webdav::transport::actix::prepare_request_body(
     plan.body_policy,
     &mut payload,
@@ -295,8 +298,8 @@ GET/HEAD handler 先把请求路径解析一次，把得到的 representation �
 下载响应带 `Content-Encoding: identity`。RFC 9110 §8.4 说这个名字留给 `Accept-Encoding`，不应写在这里；保留它是因为 actix-web 的 `Compress` 和 tower-http 的 `CompressionLayer` 在默认设置下只认已有的 `Content-Encoding`，都不看 `Cache-Control: no-transform`。被压缩的响应会带着原字节的强 ETag，之后的 `Range` 请求也会指向客户端没收到过的字节。
 
 ```rust
-let aster_forge_webdav::DavDownloadPlan { response, download } =
-    aster_forge_webdav::plan_download_response(&headers, DavDownloadMethod::Get, representation)?;
+let aster_forge_webdav::wire::response::DavDownloadPlan { response, download } =
+    aster_forge_webdav::wire::response::plan_download_response(&headers, DavDownloadMethod::Get, representation)?;
 let opened = download.open().await?;
 ```
 
@@ -309,21 +312,21 @@ let opened = download.open().await?;
 `DavMultiRangePolicy`：
 
 ```rust
-let limits = aster_forge_webdav::DavMultiRangeLimits::new(
+let limits = aster_forge_webdav::wire::response::DavMultiRangeLimits::new(
     8 * 1024, // Range header bytes
     16,      // raw range specs
     8,       // final segments
     64 * 1024 * 1024, // selected representation bytes
     8,       // backend range opens
 );
-let plan = aster_forge_webdav::plan_download_response_with_multi_range(
+let plan = aster_forge_webdav::wire::response::plan_download_response_with_multi_range(
     &headers,
     DavDownloadMethod::Get,
     representation,
-    aster_forge_webdav::DavMultiRangePolicy::new(
+    aster_forge_webdav::wire::response::DavMultiRangePolicy::new(
         limits,
         80, // coalesce gaps no larger than the multipart overhead budget
-        aster_forge_webdav::DavRangeLimitBehavior::IgnoreRange,
+        aster_forge_webdav::wire::response::DavRangeLimitBehavior::IgnoreRange,
     ),
 )?;
 ```
@@ -361,7 +364,7 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 也可以是产品自己的资源 id，只要与 `target` 用同一套层级，并且同级节点互不相同。
 
 ```rust
-let credentials = aster_forge_webdav::resolve_mutation_credentials(
+let credentials = aster_forge_webdav::ports::credential::resolve_mutation_credentials(
     &request_head,
     principal, // DavPrincipal::Authenticated(id) or DavPrincipal::Anonymous
     &filesystem,
@@ -369,7 +372,7 @@ let credentials = aster_forge_webdav::resolve_mutation_credentials(
     prefix,
 )
 .await?;
-aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, DavTreeDepth::Zero, &credentials).await?;
+aster_forge_webdav::methods::lock::enforce_unlocked(&locks, &request_head.target, DavTreeDepth::Zero, &credentials).await?;
 ```
 
 - `DavPrincipalId` 是不透明的稳定标识，只用于比较，不会发给客户端。
@@ -545,13 +548,13 @@ WebDAV `If` 仍是独立的 RFC 4918 Section 10.4 条件。使用 `plan_conditio
 Actix feature 只把该 typed stream 转为 response body，不把 Actix 类型放进 core。
 
 ```rust
-let limits = aster_forge_webdav::DavMultiStatusLimits::new(
+let limits = aster_forge_webdav::wire::multistatus::DavMultiStatusLimits::new(
     16 * 1024 * 1024, // maximum output bytes
     50_000,           // maximum response items
     512,              // maximum properties in one response item
     16 * 1024,        // maximum body chunk bytes
 );
-let response = aster_forge_webdav::multistatus_stream_response(items, limits)?;
+let response = aster_forge_webdav::wire::multistatus::multistatus_stream_response(items, limits)?;
 ```
 
 `DavMultiStatusError` 保留 item/property/output limit、source backend failure、取消、XML 和
@@ -569,9 +572,9 @@ page entry 类型；metadata 随 page entry 一起返回，允许产品批量查
 逐 entry metadata N+1。
 
 ```rust
-let mut state = aster_forge_webdav::DavDirectoryPageState::new();
-let limits = aster_forge_webdav::DavDirectoryPageLimits::new(256, 10_000)?;
-let page = aster_forge_webdav::read_next_directory_page(
+let mut state = aster_forge_webdav::methods::traversal::DavDirectoryPageState::new();
+let limits = aster_forge_webdav::methods::traversal::DavDirectoryPageLimits::new(256, 10_000)?;
+let page = aster_forge_webdav::methods::traversal::read_next_directory_page(
     &enumerator,
     &directory,
     &mut state,
@@ -647,7 +650,7 @@ COPY 不复制 source lock；MOVE 不把 source rooted lock 搬到 destination�
 cache notification 在 commit 后发布，不参与协议成功判定。
 
 ```rust
-use aster_forge_webdav::{
+use aster_forge_webdav::methods::mutation::{
     DavMutationCommand, DavMutationPort, DavMutationStepError, DavTreeTransfer,
     DavTreeTransferOutcome,
 };

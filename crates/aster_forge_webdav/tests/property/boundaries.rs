@@ -27,7 +27,7 @@ fn allprop_prefers_live_values_over_duplicate_dead_properties() {
         &snapshot,
         &DavPropfindRequest::AllProp { include: vec![] },
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("allprop item");
     assert_eq!(
@@ -140,7 +140,7 @@ fn system_time_boundary_for_last_modified_is_reported_only_when_requested() {
         &snapshot,
         &DavPropfindRequest::Prop(vec![dav_property("displayname")]),
         &ExtremeTime,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("unrequested invalid date must not fail");
     assert_eq!(
@@ -149,7 +149,7 @@ fn system_time_boundary_for_last_modified_is_reported_only_when_requested() {
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("getlastmodified")]),
             &ExtremeTime,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::InvalidRepresentation {
             property: DavLiveProperty::GetLastModified,
@@ -174,7 +174,7 @@ fn explicit_propfind_deduplicates_requested_values_and_missing_names() {
         &live_snapshot(),
         &request,
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .unwrap();
     assert_eq!(
@@ -188,7 +188,9 @@ fn explicit_propfind_deduplicates_requested_values_and_missing_names() {
 
 #[test]
 fn propfind_materialization_has_exact_property_and_byte_boundaries() {
-    use aster_forge_webdav::{DavPropertyMaterializationLimits, build_live_propfind_item};
+    use aster_forge_webdav::methods::property::{
+        DavPropertyMaterializationLimits, build_live_propfind_item,
+    };
     let values = Values::default();
     let request =
         DavPropfindRequest::Prop(vec![dav_property("displayname"), dav_property("getetag")]);
@@ -217,7 +219,7 @@ fn propfind_materialization_has_exact_property_and_byte_boundaries() {
 
 #[test]
 fn property_byte_limit_has_a_stable_exact_boundary_and_no_sticky_failure() {
-    use aster_forge_webdav::DavPropertyMaterializationLimits;
+    use aster_forge_webdav::methods::property::DavPropertyMaterializationLimits;
     let values = Values::default();
     let request = DavPropfindRequest::Prop(vec![dav_property("displayname")]);
     let snapshot = live_snapshot();

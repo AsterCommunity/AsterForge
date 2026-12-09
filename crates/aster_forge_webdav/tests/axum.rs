@@ -6,8 +6,10 @@
 use std::{error::Error, fmt};
 
 use aster_forge_webdav::{
-    DavBodyError, DavBodyPolicy, body_error_response, transport::axum::DavPreparedBody,
+    transport::axum::DavPreparedBody,
     transport::axum::prepare_request_body,
+    wire::request::DavBodyPolicy,
+    wire::response::{DavBodyError, body_error_response},
 };
 use axum::{
     Router,
