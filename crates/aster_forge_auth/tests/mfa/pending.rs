@@ -80,8 +80,9 @@ async fn continued_by(
     account: AccountId,
     input: SecondFactorInput<'_>,
 ) -> &'static str {
+    // An unknown token (completed, dropped, cleaned) gets the same answer as a refused one.
     let Some(found) = store.sessions.find_pending(token).await.expect("lookup") else {
-        return "unknown";
+        return "sign_in_again";
     };
     continued_from(db, store, accounts, &found, (id, account), input).await
 }
