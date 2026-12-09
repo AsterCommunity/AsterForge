@@ -148,12 +148,14 @@ impl AccountStore {
             return Ok(ContinuedLock::SignInAgain);
         };
         let held = held.advance::<stage::Flow>();
+        let txn = held.auth().transaction();
         let aster_forge_db::lock::LockedOne::Found(row) =
-            super::pending::lock(&held.auth().transaction(), &found.id).await?
+            super::pending::lock(&txn, &found.id).await?
         else {
             return Ok(ContinuedLock::SignInAgain);
         };
         let row = row.into_row();
+        drop(txn);
         let current = row.token_hash == super::pending::hash_of(token)
             && row.account_id == held.account().id().get()
             && u64::try_from(row.session_version).ok()
