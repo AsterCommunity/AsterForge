@@ -63,6 +63,11 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`ForgeReady::missing_tables` (#530)** — which of the named tables the database has nothing
+  of that name for, whatever the proof verified: one catalog query on the verified connection,
+  resolving names as `verify` does, in the order asked, no query for no names. A table or a view
+  is present on every backend; other objects follow each catalog (`PostgreSQL` any relation,
+  `SQLite` not an index, `MySQL` not a `TEMPORARY` table). For a startup decision that depends on tables another component migrated.
 - **`Database::open` refuses MySQL servers Forge does not support (breaking for older servers,
   #536)** — once connected to `MySQL` it reads `VERSION()` and whether the Aria engine exists
   (one statement per `open`) and refuses to start, closing the pool, with a non-retryable error: `DbError::ServerTooOld { found, minimum }` below 8.0.19 (an
