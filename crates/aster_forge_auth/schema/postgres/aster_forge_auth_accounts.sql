@@ -5,18 +5,18 @@
 -- current schema
 column created_at timestamp with time zone NOT NULL
 column deleted_at timestamp with time zone
-column email character varying(254)
+column email character varying(254) COLLATE "C"
 column email_proven_at timestamp with time zone
-column email_standing character varying(32)
+column email_standing character varying(32) COLLATE "C"
 column id bigint NOT NULL IDENTITY d
 column must_change_password boolean NOT NULL
-column password_hash character varying(255)
-column pending_email character varying(254)
-column public_id character varying(36) NOT NULL
+column password_hash character varying(255) COLLATE "C"
+column pending_email character varying(254) COLLATE "C"
+column public_id character varying(36) NOT NULL COLLATE "C"
 column session_version bigint NOT NULL
-column status character varying(16) NOT NULL
+column status character varying(16) NOT NULL COLLATE "C"
 column updated_at timestamp with time zone NOT NULL
-column username character varying(64) NOT NULL
+column username character varying(64) NOT NULL COLLATE "C"
 constraint aster_forge_auth_accounts_pkey PRIMARY KEY (id)
 index CREATE INDEX idx_aster_forge_auth_accounts_created ON public.aster_forge_auth_accounts USING btree (deleted_at, created_at, id)
 index CREATE INDEX idx_aster_forge_auth_accounts_status ON public.aster_forge_auth_accounts USING btree (deleted_at, status, created_at, id)

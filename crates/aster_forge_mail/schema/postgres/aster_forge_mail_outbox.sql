@@ -5,10 +5,10 @@
 -- current schema
 column attempt_count integer NOT NULL DEFAULT 0
 column claim_stale_at timestamp with time zone
-column claimed_by character varying(40)
+column claimed_by character varying(40) COLLATE "C"
 column created_at timestamp with time zone NOT NULL
 column id bigint NOT NULL IDENTITY d
-column idempotency_key character varying(191) NOT NULL
+column idempotency_key character varying(191) NOT NULL COLLATE "C"
 column last_error text
 column next_attempt_at timestamp with time zone NOT NULL
 column payload_json text NOT NULL

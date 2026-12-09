@@ -7,7 +7,7 @@ column category character varying(64) NOT NULL
 column description character varying(512) NOT NULL
 column id bigint NOT NULL IDENTITY d
 column is_sensitive boolean NOT NULL DEFAULT false
-column key character varying(128) NOT NULL
+column key character varying(128) NOT NULL COLLATE "C"
 column namespace character varying(64) NOT NULL DEFAULT ''::character varying
 column requires_restart boolean NOT NULL DEFAULT false
 column source character varying(16) NOT NULL DEFAULT 'system'::character varying

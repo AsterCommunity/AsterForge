@@ -10,10 +10,10 @@ column created_at timestamp with time zone NOT NULL
 column display_name_snapshot character varying(255)
 column email_snapshot character varying(255)
 column id bigint NOT NULL IDENTITY d
-column identity_namespace character varying(512) NOT NULL
+column identity_namespace character varying(512) NOT NULL COLLATE "C"
 column last_login_at timestamp with time zone
 column provider_id bigint NOT NULL
-column subject character varying(255) NOT NULL
+column subject character varying(255) NOT NULL COLLATE "C"
 column updated_at timestamp with time zone NOT NULL
 constraint aster_forge_external_auth_identities_pkey PRIMARY KEY (id)
 constraint fk_aster_forge_external_auth_identities_account_id FOREIGN KEY (account_id) REFERENCES aster_forge_auth_accounts(id) ON DELETE RESTRICT

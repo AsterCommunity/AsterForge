@@ -5,7 +5,7 @@
 -- entry com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes
 -- current schema
 column account_id bigint NOT NULL
-column code_hash character varying(64) NOT NULL
+column code_hash character varying(64) NOT NULL COLLATE "C"
 column created_at timestamp with time zone NOT NULL
 column id bigint NOT NULL IDENTITY d
 column used_at timestamp with time zone
