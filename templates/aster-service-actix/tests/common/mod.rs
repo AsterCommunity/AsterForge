@@ -48,9 +48,9 @@ macro_rules! create_test_app {
         test::init_service(
             app.wrap(actix_web::middleware::Compress::default())
                 .wrap(actix_web::middleware::Logger::default())
-                .wrap(aster_forge_middleware::actix::request_id::RequestIdMiddleware)
-                .wrap(aster_forge_middleware::actix::security_headers::default_headers())
-                .wrap(aster_forge_middleware::actix::metrics::MetricsMiddleware)
+                .wrap(aster_forge_middleware::request_id::actix::RequestIdMiddleware)
+                .wrap(aster_forge_middleware::security_headers::actix::default_headers())
+                .wrap(aster_forge_middleware::metrics::actix::MetricsMiddleware)
                 .app_data(web::Data::new(state.clone()))
                 .app_data(web::Data::from(state.metrics.clone()))
                 .app_data(state.metrics_auth.clone())
