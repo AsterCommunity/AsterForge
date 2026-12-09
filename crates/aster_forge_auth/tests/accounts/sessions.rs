@@ -462,7 +462,7 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
         matches!(
             &refused,
             Err(SessionsConnectError::ExtrasNotCascading { table, .. })
-                if table == "product_pending_extras"
+                if table.as_str() == "product_pending_extras"
         ),
         "a pending sign-in's extras must cascade too: {refused:?}"
     );
