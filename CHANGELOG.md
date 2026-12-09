@@ -63,6 +63,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
+  (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
+  envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
+  write check of a sealed setting does (#522). `SecretEnvelope::parse` (also `FromStr` and
+  `Display`) accepts exactly the v1 format `encrypt_secret` writes: three parts, a 12-byte
+  nonce, a non-empty ciphertext, unpadded URL-safe base64; it authenticates nothing. It is the
+  one parser of the format: `decrypt_secret` uses it, and the private `parse_envelope` is gone.
+  The new feature pulls only `base64`; `secret-envelope` includes it. Errors and `Debug` never
+  show the envelope.
 - **Username holds and the registration window (breaking, #230)** — a registration with a taken
   address holds the name it tried, so registering the name again answers "username taken" as it
   would after a registration with a free address. `AccountStore` is built with the instance's
