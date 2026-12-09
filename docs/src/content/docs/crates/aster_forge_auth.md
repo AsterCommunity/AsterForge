@@ -355,9 +355,9 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **创建**：`create(auth, NewAccount)` 先在用户名保留表 `aster_forge_auth_username_holds` 里认领用户名（一次 upsert，锁住这一行，同名的并发 `create` 要等它；仍在保留期的用户名直接回答 `UsernameTaken`），然后不先读，直接插入账号（`insert_locked`），返回锁住的新账号（`Created::Held(NewlyCreated)`，只有创建能给出的见证），或者 `UsernameTaken`（任何账号，包括已删除的，或者保留中的用户名）、`EmailTaken(TakenAddress)`（存活账号）；两者都被占时报告用户名。被拒时除了认领留下的占位行什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只调用一次 `create`：被拒会消耗见证，事务还持有认领和占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL 或保留用户名，要尽快结束；换个候选名要开新事务。
 - **注册窗口**：`AccountStore::connect_with(&ready, RegistrationWindow)`，store 的配置是实例的注册窗口（10 分钟到 30 天）：注册等待激活的时长。用户名保留和（之后）清理从未激活的账号都读这一个值，地址空闲和被占用在整个窗口里看起来一样。
 - **登录只看能登录的账号**（47，2026-12-09）：`find_login_in` 是登录的查找，只返回能登录的账号；待激活、待认领或停用的账号在这里和不存在的名字一样：验证器跑假哈希（从不验它自己的哈希）、把失败计入退避、给同样的通用回答，所以正确的密码也不会给这种账号清零退避，登录分不出它和不存在的账号。产品在登录页常驻一句"还没激活？重新发送激活邮件"，任何情况都显示。
-- **保留用户名**：地址已被占用的注册可以用 `hold_in(taken)` 把它认领的用户名保留一个注册窗口（一次 update，返回被占用的地址，用来通知它的主人），再注册这个用户名和地址空闲时一样回答"用户名已被占用"，直到维护任务删掉过期的保留为止（过期本身不释放名字）。从未激活的账号目前不会被删除，仍占着它的用户名；按同一个窗口删除它们、并和保留在同一轮维护里释放，是后续的改动（#230）。保留不指向任何账号，也不存地址。用户名是否可用只由 `create` 判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，将来的改名或管理员建号也要同样先认领。`delete_expired_holds(limit)` 删除过期的保留和每次 `create` 留下的占位行（先无锁读候选，再按键序 `SKIP LOCKED` 锁住，按到期时间做栅栏删除），和其他维护任务一起定期跑。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
+- **保留用户名**：地址已被占用的注册可以用 `hold_in(taken)` 把它认领的用户名保留到注册窗口结束（一次 update，返回被占用的地址，用来通知它的主人），再注册这个用户名和地址空闲时一样回答"用户名已被占用"。地址空闲、待激活的新账号也由 `create` 在同一个事务里把名字保留到同一个截止时间（同一个值、同样的算法），所以两种注册释放名字的方式只有一种：`AccountFlows::delete_unactivated` 删除过期的保留，账号从未激活时在同一个事务里一起删除账号（过期本身不释放名字）。保留不指向任何账号，也不存地址。用户名是否可用只由 `create` 判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，将来的改名或管理员建号也要同样先认领（待激活账号改名时一并移动保留）。没有窗口的账号的 `create` 留下不保留任何名字的占位行，同一个维护任务另行删除。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
 - **写入**：`bump_session_version(&mut Held 或 AdminHeld)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写，返回是否写入；会话保留。
-- **删除只做标记**：账号行永不删除，`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号；`any_ever_in` 是唯一把已删除账号算进去的读，首次安装向导问它，不问存活账号数。删除本身、列表和计数在后续 PR 中加入（#230）。
+- **删除只做标记**：账号行永不删除，`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号。`any_ever_in` 回答"这里是否创建或导入过账号"，首次安装向导问它，不问存活账号数：它读 `aster_forge_auth_first_account` 的唯一一行（第一个账号的 `create` 或导入在同一个事务里写入，永不删除），不读账号行，所以删除从未激活的最后一个账号也不会重新开放首次安装。删除本身、列表和计数在后续 PR 中加入（#230）。
 - **管理员加锁**：`lock_for_admin(auth, &Actor, target, Recency)` 按 id 升序锁住操作者和目标（同一个账号只锁一次），作为事务的第一批语句（产品自己更早的锁除外）。`Actor::Session(&SessionProof)` 的会话在它自己的锁下判断，先于目标：会话结束、已不能登录，或者要求 `Recent` 而登录时间不在两把锁之后读到的时钟的 10 分钟内时是 `SignInAgain`，此时不透露目标是否存在；`Actor::Offline` 是服务器上的命令行，没有登录时间，不看 recency。目标不是存活账号时是 `NotFound`，被禁用的账号照样锁住。返回的 `AdminHeld<'t, S>` 和 `Held` 一样按值 `advance` 到后面的阶段，给出目标（`target()`，见证记下的就是它）、操作者的 id（`actor()`，仍被锁着，产品按它在同一事务里读角色）和 `auth()`。能不能做这个修改由产品在锁住的行上决定；所有管理写入都经过它，`bump_session_version` 接受 `Held` 和 `AdminHeld`（密封 trait `HoldsAccount`）。持有两个账号时，产品也按 id 升序锁它们的 profile 行，不锁别的账号的 profile 行。MySQL 上锁一个不存在的 id 会持有间隙锁、挡住新账号，拿到 `NotFound` 后要尽快结束事务。
 - **清理已删除账号**：`lock_deleted(auth, id)` 只锁已删除的账号，存活或不存在的 id 是 `NotDeleted`，所以清理永远不会作用在存活账号上。`DeletedHeld` 给出 `DeletedAccount`（id、公开 id、保留的用户名、创建和删除时间，没有地址、hash 或会话）和见证，只有 store 造得出来（compile-fail 文档测试）。已删除的行里还留着存活账号的值（地址、地址状态、hash、`active`）时是 `CorruptRow`。
 - **列表**：一边排序分页，另一边贡献一个账号 id 集合。按 Forge 的列排序（`AccountSortKey::{Id, Username, Email, Status, CreatedAt}`，id 作同方向的 tiebreak）时用 `page_in(conn, AccountPageQuery { filter, scope, order, limit, cursor })`：keyset 分页（只有游标，没有 offset），游标带着排序，换了排序是 `CursorOrderMismatch`，`limit` 取 1 到 `PAGE_LIMIT_MAX`（100），返回 `AccountPage { items, unreadable, next_cursor }`，不计数。`AccountScope::ids(select, column)` 取产品自己 entity 的查询和其中的账号 id 列（例如 `Role::find().filter(role::Column::Role.eq("admin"))` 和 `role::Column::AccountId`），只会变成 `id IN (…)`，加在存活条件和筛选旁边，不能放宽到已删除账号，也不能改排序；子查询里不要带 `LIMIT`（MySQL 拒绝）。按产品自己的列排序（例如存储用量）时，产品查自己的表，条件里加 `filter.restrict(column)`（`column IN (SELECT id FROM 账号表 WHERE 存活 AND 筛选)`），再用 `find_many_in(conn, &ids)` 补上账号字段（返回 `AccountsRead { items, unreadable }`，按 id 排序，未知和已删除的 id 省略，超过绑定参数上限时分批）。计数、分页和产品自己的读取放在同一个 `with_read_snapshot` 里，结果才一致。用户名和地址的排序在 PostgreSQL 上跟随数据库的排序规则，在 SQLite 和 MySQL 上按字节。
@@ -637,9 +637,95 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **worker**：`DeferredMailWorker::run(shutdown)` 调用时就开始接受请求，返回的 future 要立刻 spawn。两个请求并发，每个一个任务、一个事务；死锁或可重试的 hook 错误重试三次后丢弃；panic 被隔离、记录，worker 继续；收到 shutdown 后拒绝新请求、把排着的送完再结束；future 被丢弃也会停止。
 - **一个请求一个事务**：事务外按地址或用户名查账号，事务里第一条语句锁账号；确认仍叫这个名字、状态适合这个流程；`lock_profile_in`、`admits_in`；规划链接（还有效的再发一次或新签）；按 `is_repeat` 取重发或新链接的额度；寄链接，`send_mail_in`、`record_in`。要么全部提交，要么什么都没有。
 - **状态**：重置寄给待激活、未核实、已假定、已证明的账号；激活邮件只寄给待激活的账号；待认领、停用、没有 profile、不被接纳、额度用完、已经不叫这个名字的都不寄。
-- **会丢什么**：队列满时的请求、重试后被丢弃的请求、进程被杀时排着的请求。它们都没写任何东西，也没占额度，用户再申请一次即可。
-- **配置**：`FlowStores::connect(&ready, RegistrationWindow, TokenKeys, CooldownKey)` 从同一个 `ForgeReady` 连三个 store，事务和 store 不可能落在两个库上。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`；`AccountFlows::set_policy` 运行时替换，已经排队的重置在密码登录关闭后被丢弃。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`。
-- **hook**（`AccountHooks`，都在事务里，没有默认实现）：`lock_profile_in`、`admits_in`（`Account` 阶段），`send_mail_in(LinkMail)`、`record_in`（`Token` 阶段），`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
+- **会丢什么**：队列满时的请求、重试后被丢弃的请求、进程被杀时排着的请求。它们都没写任何东西，也没占额度，用户再申请一次即可。注册的邮件在注册事务提交之后才入队，丢了（worker 没在运行、队列满、投递前进程崩溃）时分两种：地址空闲时，账号停在待激活、没收到邮件，在注册窗口内用"重新发送激活邮件"恢复；地址已被占用时没有账号，只有名字的保留，给地址主人的通知就不会再寄出，"重新发送激活邮件"也找不到它（地址主人登录或重置密码不受影响）。
+- **配置**：`FlowStores::connect(&ready, RegistrationWindow, TokenKeys, CooldownKey)` 从同一个 `ForgeReady` 连三个 store，事务和 store 不可能落在两个库上。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation, address_taken_notices)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`，最后一个是地址被占用通知的额度（`Allowance`）；`AccountFlows::set_policy` 运行时替换，已经排队的重置在密码登录关闭后被丢弃。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`、`ADDRESS_TAKEN_NOTICE`。
+- **hook**（`AccountHooks`，都在事务里，没有默认实现）：`lock_profile_in`、`admits_in`（`Account` 阶段），`send_mail_in(FlowMail)`（`FlowMail::Link(LinkMail)` 或 `FlowMail::AddressTaken(&Account)`）、`record_in`（`Token` 阶段），`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
+
+### 注册与激活（`flows`）
+
+- **注册（开启激活）**：地址空闲和已被占用时回答一样，两条路径的事务形状也一样。`AccountStore::create` 先认领用户名（用户名保留表 `aster_forge_auth_username_holds` 里一次 upsert，锁住这一行：同名的并发注册要等它）；仍被保留的用户名回答 `Created::UsernameTaken`。地址空闲时插入账号，产品插入自己的 profile 行，`AccountFlows::activation_mail(&created)` 给出激活邮件；地址已被占用（`Created::EmailTaken(TakenAddress)`）时，`hold_taken_address_in(taken)` 把用户名保留一个注册窗口（一次 update），给出给地址主人的通知。事务提交后 `queue_registration_mail(mail, ctx)` 入队（不返回结果），由 worker 写链接、额度、邮件和审计，或在通知自己的额度里（`ADDRESS_TAKEN_NOTICE`，按地址，比如每小时 1 次、每天 3 次）通知主人（"有人想用你的地址注册，请登录或重置密码"），不占用主人自己的激活邮件额度。保留期内再注册这个用户名，两种情况都回答"用户名已被占用"。仍可能区分两者的只剩时间：一次小写入对另一次小写入（插入账号对更新保留）。窗口过后两者也在同一轮、同一位置释放（见下一条）。用户名被占用时照旧立即回答。
+- **从未激活的账号被删除**（47，2026-12-09；导入的账号除外，2026-12-10）：`AccountStore::create` 给待激活的新账号记一个窗口截止时间（认领时间加 `RegistrationWindow`，`Account::registration_expires_at`，账号表新增的可空列 `registration_expires_at`，新迁移条目 `m20261210_000001_registration_expiry`），名字也保留到这个时间；其他账号（包括导入的）没有截止时间，永远不会被这样删除。截止时间只表示从此可以删除：删除发生在产品定期调用的 `AccountFlows::delete_unactivated(limit)` 在它之后的下一轮，产品的 hook 也可以保留账号。`delete_unactivated(limit)` 是产品唯一的注册维护任务：先删占位行（不释放任何名字），再按 `(held_until, username)` 的顺序逐页读出本轮开始时已过期的保留，每个名字一个事务，直到释放了 `limit` 个名字或没有剩下的。所以 `limit`、积压或中断只会在这个顺序上的一个位置截断，同一个名字无论地址空闲还是被占用都在同一轮释放。一个事务里：用 `SKIP LOCKED` 锁住保留（被注册认领中就跳过），锁下再判断（仍是读到的那一行、按锁后的时钟已过期）；查这个名字的存活账号并锁住它，持有它的事务（激活、投递、管理员）要等：跳过的话，账号主人（探测者）可以用持有账号锁的办法让地址空闲的名字比地址被占用的名字晚一轮释放，等待则让两者在同一轮释放；这些事务都不碰保留，"保留→账号"的顺序和 `create` 一致，不会成环；窗口已过的账号的投递在锁账号之前就被拒绝；等待暂时没有自己的上限，由数据库的锁超时结束这一轮。锁下再判断；仍待激活且窗口已过的，经产品的 `AccountHooks::remove_unactivated_in` 删掉或解除所有指向该账号的行（返回 `false` 保留账号，事务整体回滚，保留也留下），再删它的额度槽和链接，然后彻底删除账号行；已激活的账号保留名字，只删保留；产品保留的账号仍然在顺序最前面，每一轮都会再问一次 hook，直到管理员激活或删除它；最后删除保留，用户名（和被删账号的地址）从提交起重新可用。结果是 `Removed { holds, accounts, placeholders, kept, skipped }`；`limit` 计的是释放的保留数（`holds` 加 `accounts`），`holds` 里也包括已激活账号的保留（名字仍归账号）。迁移条目 `m20261210_000002_first_account` 在已有账号行的库上（产品接入库、之前跑过的导入）按最早的账号（包括已删除的）补写那一行。**跳过、继续这一轮**（计入 `skipped`，每个记一条 WARN，下一轮重试）：产品 hook 失败，或数据库以完整性错误拒绝删除账号行（产品留下的指向账号表的键，或抛出完整性错误的产品触发器；SQLite 把 `RESTRICT` 键报成触发器错误）。**中止这一轮**（返回错误，之前已提交的释放保留）：其他所有错误，包括数据库或 Forge 自己的 store 出错（删额度槽或链接、读或锁保留和账号、时钟），以及抛出其他类别错误的触发器（PostgreSQL 的普通 `RAISE EXCEPTION`，`P0001`）。激活链接最晚在账号窗口结束时失效，窗口过后不再寄激活邮件；被保留的账号从此只能由管理员激活或删除。发布说明：升级后注册、窗口内没有激活的账号会被删除；导入的待激活账号保留，直到激活、重置密码或管理员开通。
+- **激活（D1：激活需要密码）**：`confirm_activation(link, password, source, ctx)`。链接无效时不做哈希直接拒绝；密码经产品的 `CredentialVerifier` 校验（一次哈希，带退避，按账号的用户名分桶，和登录一样）；然后在一个事务里锁账号，要求仍在等待激活、状态正常、地址仍是链接上的、会话版本和密码校验时一致，产品的 `lock_profile_in`、`admits_in` 通过，才把地址标记为已证明、清空激活额度、消费链接并记审计。回答是 `Activation::Activated(FirstFactor)`（继续走登录和第二因子）、`LinkNotValid`、`WrongPassword`、`Backoff`；被拒绝的有效链接记 `ActivationRefused`，其他什么都不写；有效链接配错误密码记 `ActivationFailed`（单独一个短事务，锁账号后记录）。验证器的用户名规则解析不了账号存储的用户名时回答 `LinkNotValid` 并记 WARN。需要更强哈希的密码不在这里重新哈希，下一次密码登录时处理。
+- **关闭密码登录时**：没有本地注册（`activation_mail` 和 `hold_taken_address_in` 返回 `FlowError::Disabled`），也不能再申请激活邮件（`RequestRefused::Disabled`）。之前寄出的链接仍然要密码才能激活，回答 `ActivatedSignInAnotherWay`（地址已证明，但不发第一因子，用户通过关联的登录方式或在重新开启密码登录后登录）。只用第三方登录的实例通过登录提供方创建账号，由提供方自己的邮件步骤证明地址，不走激活链接。
+
+## 威胁模型
+
+本节划定 auth 防什么、不防什么，是审查 auth 的边界。"依据"一列指向实现或测试；改动机制时同步更新对应的行。
+
+### 1. 保护什么
+
+| 资产 | 说明 |
+|---|---|
+| **邮箱是否注册过** | 首要保护对象：给一个邮箱，外人无法判断它在本实例有没有账号 |
+| 凭据 | 密码（argon2）、TOTP secret（密封）、恢复码、验证链接 secret（keyed hash） |
+| 会话 | access/refresh、会话撤销立即生效 |
+| 实例归属 | 首装只能发生一次（first_account），不能被重新打开 |
+| 受害者邮箱 | 不能被用来轰炸别人的邮箱（额度） |
+
+**注册路径不保护用户名是否存在**（47，2026-12-09）。这是结构决定的：用户名被占用时，"已被占用"这个答案必须交给注册者本人，否则他换不了名字；而邮箱被占用时，答案只交给邮箱主人（提醒信）。即使用户名冲突也改成"请查收邮件"，信也是寄到注册者自己的邮箱，照样会说出来。要防，只能让用户名不再唯一或不再由用户选，这属于产品语义。登录路径照样保护用户名：不存在的用户名和密码错误回答一样、耗时一样，见 O1–O3。只靠注册路径或产品公开页面（例如 Ygg 的角色名）就能得到的用户名信息不算漏洞；但通过用户名推出邮箱是否注册，仍然算。
+
+### 2. 攻击者
+
+| 编号 | 能力 | 在范围内 |
+|---|---|---|
+| A1 匿名远程 | 只能发 HTTP 请求，能精确测响应时间，能并发，受产品限流约束 | 是 |
+| A2 注册者 | A1 的能力，加上能用自己的邮箱注册，并收到发给自己的邮件 | 是 |
+| A3 已登录用户 | 有自己的会话 | 是 |
+| A4 持有泄漏物 | 拿到别人的一条链接、一个 refresh token 或 cookie | 是（限于撤销和过期） |
+| A5 数据库只读 | 拿到备份或快照 | 部分（见 §4） |
+| A6 运维 / 服务器权限 / master key / JWT key | 拿到整台机器或其上的密钥 | 否：属于运维边界，不是应用的问题（47，2026-12-09） |
+| A7 观察受害者邮箱或 SMTP 路径 | — | 否 |
+| A8 TLS 中间人 | — | 否（交给 TLS） |
+
+### 3. 探测途径：防 / 接受 / 不防
+
+"判别对象"都是"这个邮箱有没有账号"，另有注明的除外。
+
+| # | 途径 | 状态 | 机制 | 钉住它的地方 |
+|---|---|---|---|---|
+| O1 | 登录：响应内容 | 防 | 不存在、已删除、不可登录的账号一律按"不存在"回答 | verifier 测试 |
+| O2 | 登录：响应耗时 | 防 | 不存在的账号照样算一次 dummy hash，和真账号共用同一个排队许可；`verify_password` 用等待语义，不返回 Busy | `credentials/verifier.rs`，crate 文档 §verifier |
+| O2r | 登录：账号还保存着旧哈希参数 | **接受** | 已知的耗时差异，下次登录 rehash 后收敛 | crate 文档"已接受的剩余风险" |
+| O3 | 登录：退避计数 | 防 | 未知账号也计入退避 | `accounts/store.rs:291` |
+| O4 | 重置密码、重发激活：响应 | 防 | 请求路径同步入队，不查库，所有地址回答都一样 | `flows.rs` |
+| O5 | 重置密码、重发激活：耗时 | 防 | 同上，请求路径上没有数据库操作 | `flows.rs` |
+| O6 | 注册：邮箱空闲 vs 已被占用的回答 | 防 | 回答相同，两个事务形状相同（一个 upsert，再加一次写） | `flows.rs` 注册段 |
+| O6r | 注册：两种情况各自那"一次小写入"的耗时差 | **接受** | 账号 insert 和占位 update 的差异，已在文档里写明 | `flows.rs:48` |
+| O7 | 注册：之后再注册同名时的回答 | 防 | 两种情况都把名字占到窗口结束，都回答"用户名已被占用" | #585 |
+| O8 | 清理：名字被释放的时间 | 防 | 只有一条释放路径，按 (held_until, username) 排序，等锁而不是跳过 | #585 第二、三轮审查 |
+| O8r | 清理：等账号锁没有上限，MySQL 锁超时会让这一轮整体失败 | **接受（暂时）** | 等待由数据库锁超时结束 | 投递时限 PR（#230）加上限 |
+| O9 | 注册者能否把这种差别"推"出来（发起请求去占锁、制造积压） | 防 | 投递前先预检窗口；释放时等锁；`limit` 按名字计数 | #585 |
+| O10 | 邮件轰炸受害者 | 防 | 每个流程一个额度槽；"地址已被占用"提醒走独立额度，不消耗主人的激活邮件额度 | verification cooldowns |
+| O11 | 报错里回显输入 | 防 | 报错不带输入（#528），`StrEnumError` | config/macros 测试 |
+| O12 | 猜验证链接 | 防 | 高熵 secret，库里只存 keyed hash；失效链接直接拒绝，不算哈希 | `verification/secret.rs:117` |
+| O13 | TOTP 重放 / 猜码 | 防，有剩余风险 | 单调递增的 `last_used_step`；剩余风险等价于一次猜测，受尝试预算约束 | crate 文档 TOTP 段 |
+| O14 | 重新打开首装 | 防 | first_account 只写一行、永不删除，迁移时回填 | #585 |
+| O15 | 会话撤销后仍然可用 | 防 | `Sessions::live` 每次请求都读 session 行 | sessions 测试 |
+| O16 | 注册路径上用户名是否存在 | **不防** | 答案必须交给注册者本人（§1）；登录路径由 O1–O3 保护 | — |
+| O17 | 数据库容量、连接耗尽这类 DoS | **不防（交给产品限流和部署）** | auth 只保证不会因此泄漏账号信息（O2 的等待语义） | — |
+
+### 4. 数据库只读泄漏（A5）
+
+只承诺"拿到库也拿不到能用的凭据"（哈希、keyed、密封），不承诺"拿到库也看不出谁注册过"（47，2026-12-09）。库和 JWT key 一起泄漏，等同于整台机器失守，会话全部失效，不在防护范围内（A6）。
+
+| 数据 | 拿到之后 |
+|---|---|
+| 密码 | argon2，只能离线爆破 |
+| 验证链接 | keyed hash，没有 key 就无法从表里枚举出可用的链接 |
+| TOTP secret | 用 master key 密封，没有 key 打不开 |
+| 恢复码 | 加固定前缀后做无 key 的 SHA-256，原码有 80 bit 熵，无法反推（`mfa/recovery.rs:15-39, 92-104`） |
+| bearer token、待完成登录的 token | 只存 sha256（`sessions/bearer.rs:49`、`sessions/pending.rs:88`） |
+| 浏览器会话 | refresh jti **明文**存储（`accounts/entity/session.rs:39-48`）。但单靠表伪造不了：要签出 access 或 refresh token，必须有 JWT 签名密钥（`tokens/jwt.rs:118`，由产品传入，不从 master key 派生）。**真正的边界是 JWT key**，它在产品的 config.toml 里，不在库里 |
+| external_auth 登录流程 | `pkce_verifier`、`nonce` 明文存储（`external_auth/store/entity/login_flow.rs:23-26`），只在流程有效期内有用，而且还得另外截获 authorization code；state 和浏览器绑定只存哈希 |
+| 邮箱、用户名、外部身份的邮箱快照、待验证邮箱 | 明文：属于隐私泄漏，不能拿来登录 |
+| Ygg 签名私钥 | 目前是明文，Ygg #102 改成密封存储 |
+
+### 5. 审查规则
+
+1. 发现先对表：对应到 §3 里"防"的行，在本 PR 修；对应到"接受"或"不防"的行，不修，除非它说明那一行的前提已经不成立。
+2. **耗时差异的容忍粒度**（47，2026-12-09）：差异只有"一次小写入"那么大（如 O6r），接受；达到"一次哈希、一次网络往返、一轮清理"这个量级，才算漏洞。
+3. 表里没有的新探测途径，在发现里标"新途径"，先开 issue，不默认在当前 PR 修。加行、把"接受"改成"防"，由 47 拍板。
+4. 新机制的 PR 正文要写明它新增或改变了表里哪几行。改了机制，同时更新本节对应的行。
 
 ## 决策日志
 

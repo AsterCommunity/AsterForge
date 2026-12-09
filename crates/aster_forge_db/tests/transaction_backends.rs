@@ -328,8 +328,9 @@ async fn assert_local_task_pauses_inside_a_transaction(db: &DatabaseConnection) 
         .expect("cleanup");
 }
 
-/// `PostgreSQL` rejects the COMMIT through the deferred foreign key; the write
-/// is rolled back and the outcome is reported unknown.
+/// `fail_commit` ends the `PostgreSQL` session during COMMIT, also under
+/// `SET CONSTRAINTS ALL IMMEDIATE`; the write never commits and the outcome is
+/// reported unknown.
 async fn assert_injected_commit_failure_is_unknown(db: &DatabaseConnection) {
     let before = count(db).await.expect("count before");
     for _ in 0..2 {
@@ -423,7 +424,7 @@ async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConne
         .expect("cleanup");
 }
 
-/// `MySQL` has no deferred constraints, so injection refuses instead of
+/// `fail_commit` is `PostgreSQL` only, so on `MySQL` it refuses instead of
 /// letting the commit succeed.
 async fn assert_commit_failure_injection_is_unsupported(db: &DatabaseConnection) {
     let error = with_transaction(db, async |txn| fail_commit(txn).await)

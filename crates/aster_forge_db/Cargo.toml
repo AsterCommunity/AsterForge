@@ -146,6 +146,16 @@ services = ["postgres", "mysql"]
 tests = ["lock_witness"]
 checks = ["test"]
 
+# `lock::KeyOrdered` against real servers (#543): writers in opposite orders queue without a
+# deadlock, a `SKIP LOCKED` writer passes a held row, and the recheck runs under the lock
+# (`key_ordered`).
+[[package.metadata.aster-forge.test]]
+name = "key-ordered"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["key_ordered"]
+checks = ["test"]
+
 # The lock-wait probe against real servers (#270): row and table-lock waiters are seen, also one
 # that starts waiting late; a session that is not blocked never is; a contender that finishes
 # first fails with the server's evidence; short lock waits end a row and a table-lock wait with a
@@ -206,6 +216,16 @@ name = "transaction-backends"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
 tests = ["transaction_backends", "dropped_begin", "transaction_deadline"]
+checks = ["test"]
+
+# Commit outcomes on PostgreSQL (#575): a deferred key or unique constraint failing at COMMIT is a
+# known rollback; `fail_commit` is an unknown outcome that effects see, a retry never replays and
+# a reconciling read resolves (`commit_outcome`).
+[[package.metadata.aster-forge.test]]
+name = "commit-outcome"
+features = ["database-container-tests"]
+services = ["postgres"]
+tests = ["commit_outcome"]
 checks = ["test"]
 
 # `Database::open` refuses MySQL below 8.0.19, opens MySQL 8.0.19 and refuses MariaDB without its
@@ -345,6 +365,11 @@ path = "tests/forge_store_backends.rs"
 required-features = ["database-container-tests"]
 
 [[test]]
+name = "commit_outcome"
+path = "tests/commit_outcome.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
 name = "transaction_backends"
 path = "tests/transaction_backends.rs"
 required-features = ["database-container-tests"]
@@ -362,6 +387,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "connection_lost"
 path = "tests/connection_lost.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "key_ordered"
+path = "tests/key_ordered.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

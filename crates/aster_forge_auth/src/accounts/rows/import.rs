@@ -56,5 +56,9 @@ fn row(account: &ImportedAccount) -> ActiveModel {
         deleted_at: Set(None),
         created_at: Set(account.created_at),
         updated_at: Set(account.updated_at),
+        // An imported account is never removed for not activating (47, 2026-12-10): a legacy
+        // user who never proved the address keeps it until an activation, a reset or an
+        // administrator opens it.
+        registration_expires_at: Set(None),
     }
 }

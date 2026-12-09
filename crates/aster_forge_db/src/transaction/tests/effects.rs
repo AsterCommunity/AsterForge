@@ -1,6 +1,5 @@
 //! `with_effects`: effects are applied exactly once with the real outcome.
 
-use super::super::test_support::fail_commit;
 use super::super::{
     Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
 };
@@ -125,8 +124,10 @@ async fn callback_error_keeps_effects_recorded_before_it_and_reports_rollback() 
     );
 }
 
+/// A deferred key that fails at `COMMIT` is a known rollback on `SQLite` (#575): effects see
+/// `RolledBack`. An unknown outcome is in the next test and in `tests/commit_outcome.rs`.
 #[tokio::test]
-async fn unknown_commit_outcome_still_applies_effects_and_returns_the_unknown_error() {
+async fn deferred_key_failure_at_commit_finishes_effects_as_rolled_back() {
     let db = sqlite_db().await;
     db.execute_sql(
         "PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); \
@@ -147,12 +148,12 @@ async fn unknown_commit_outcome_still_applies_effects_and_returns_the_unknown_er
     .await
     .expect_err("deferred constraint must fail the commit");
 
-    assert!(error.commit_outcome_is_unknown(), "{error:?}");
+    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
     assert_eq!(
         finished(&sink),
         vec![Finished {
             items: vec![7],
-            outcome: TransactionOutcome::CommitOutcomeUnknown
+            outcome: TransactionOutcome::RolledBack
         }]
     );
 }
@@ -520,96 +521,4 @@ async fn retry_does_not_rerun_errors_the_product_did_not_select() {
     assert_eq!(error, ProductError::Validation("not retryable"));
     assert_eq!(attempts, 1);
     assert_eq!(finished(&sink).len(), 1);
-}
-
-#[tokio::test]
-async fn retry_never_replays_an_unknown_commit() {
-    let db = items_db().await;
-    let sink = Arc::new(Mutex::new(Vec::new()));
-    let mut attempts = 0;
-
-    let error = with_effects_retry(
-        &db,
-        &retry_config(3),
-        || Recorder {
-            items: Vec::new(),
-            sink: Arc::clone(&sink),
-        },
-        |Attempt { txn, effects, .. }| {
-            attempts += 1;
-            let id = attempts;
-            Box::pin(async move {
-                insert_on(txn, effects, id).await?;
-                fail_commit(txn).await
-            })
-        },
-        |_| true,
-    )
-    .await
-    .expect_err("the commit fails");
-
-    assert!(error.commit_outcome_is_unknown(), "{error:?}");
-    assert_eq!(
-        attempts, 1,
-        "a transaction that may have committed is not replayed"
-    );
-    assert_eq!(
-        finished(&sink),
-        vec![Finished {
-            items: vec![1],
-            outcome: TransactionOutcome::CommitOutcomeUnknown
-        }]
-    );
-}
-
-#[tokio::test]
-async fn injected_commit_failure_reports_an_unknown_outcome_and_can_repeat() {
-    let db = items_db().await;
-    for id in 1..=2 {
-        let (effects, sink) = Recorder::new();
-        let error = with_effects(&db, effects, async |txn, effects| {
-            insert_on(txn, effects, id).await?;
-            fail_commit(txn).await
-        })
-        .await
-        .expect_err("the injected commit failure must surface");
-
-        assert!(
-            matches!(error, DbError::CommitOutcomeUnknown(_)),
-            "{error:?}"
-        );
-        assert_eq!(
-            finished(&sink),
-            vec![Finished {
-                items: vec![id],
-                outcome: TransactionOutcome::CommitOutcomeUnknown
-            }]
-        );
-    }
-    // The server rolled back; the injection left no product rows or schema behind.
-    assert_eq!(count_rows(&db).await, 0);
-    with_effects(&db, Recorder::new().0, async |txn, effects| {
-        insert_on(txn, effects, 9).await
-    })
-    .await
-    .expect("a later transaction on the same connection commits normally");
-    assert_eq!(count_rows(&db).await, 1);
-}
-
-#[tokio::test]
-async fn injected_commit_failure_refuses_disabled_sqlite_foreign_keys() {
-    let db = items_db().await;
-    db.execute_sql("PRAGMA foreign_keys=OFF;")
-        .await
-        .expect("pragma should apply");
-
-    let error = super::super::with_transaction(&db, async |txn| fail_commit(txn).await)
-        .await
-        .expect_err("injection would silently commit without foreign keys");
-
-    assert!(
-        matches!(&error, DbError::Driver(driver) if driver.driver().to_string().contains("foreign_keys")),
-        "{error:?}"
-    );
-    assert!(!error.commit_outcome_is_unknown());
 }

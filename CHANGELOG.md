@@ -63,6 +63,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`lock::KeyOrdered`: writes to several rows in primary-key order (#543)** —
+  `KeyOrdered::rows(select)[.skip_locked()][.recheck(condition)]` then `.delete(txn)` or
+  `.update(txn, |update| …)` reads the primary keys `select` chooses without a lock, sorts them,
+  and writes one full primary key at a time in that order with the recheck condition (with
+  `skip_locked`, each row is first locked with `FOR UPDATE SKIP LOCKED` and a held row is left).
+  A statement by the full key takes a record lock only, so it never waits in a cycle with another
+  key-ordered writer, and on `MySQL` it never scans past the rows it writes. A new guard,
+  `scripts/ci/check-bulk-writes.py`, refuses sea-orm's bulk writes (`Entity::delete_many()`,
+  `update_many()`, `Delete::many`, `Update::many`, sea-query's `Query::delete`/`update`) in every
+  crate's non-test `src/` outside its `EXEMPT` table (one row by its full key under a held lock,
+  or migration time, each with a reason) and its `PENDING` table (today's 56 scopes:
+  `aster_forge_auth` in #543's second PR, the other crates in its third). Both tables only
+  shrink, checked against the PR's base. Raw SQL and macro bodies stay review items.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
   (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
   envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
@@ -116,17 +129,73 @@ cutover: stop old instances before the new one migrates. (#139)
   a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
   a hold counts until the upkeep deletes it, not until it expires),
   and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
-  witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
-  holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
-  names no account and holds no address. A refused `create` reads the taken keys with shared
-  locks. Until never-activated accounts are removed after the same window, waiting out the
-  window still tells a taken address from a free one.
+  witness of a new account. The upkeep of holds is `AccountFlows::delete_unactivated` (below);
+  there is no separate `delete_expired_holds`, so a hold is never freed apart from its
+  registration's account. A hold names no account and holds no address. A refused `create` reads
+  the taken keys with shared locks.
   - **Sign-in sees only accounts that may sign in (47, 2026-12-09):** `find_login_in`, the
     verifier's lookup, leaves out an account awaiting activation or a claim, or disabled, as it
     does an unknown name: the dummy hash runs, the failure counts toward the backoff, and the
     answer is the same, so a right password never resets the backoff for such an account.
     Products show a standing "Not activated yet? Send the activation link again" hint on the
     sign-in page.
+
+- **Accounts that never activated are removed (#230)** — feature `flows`.
+  `AccountStore::create` gives an account created awaiting activation a window end, the claim
+  plus the `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
+  `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`),
+  and holds its name until the same end, exactly as `hold_in` holds the name of a registration
+  with a taken address. Every other account, imported ones included, has no window and is never
+  removed this way (47, 2026-12-10). The end only makes an account eligible: the next run of
+  `AccountFlows::delete_unactivated(limit)` removes it. That run is the products' one registration
+  upkeep and the one way a held name is freed: it deletes the placeholders (which hold nothing),
+  then reads the holds expired at its start in the order `(held_until, username)` and releases
+  them one transaction each until `limit` names are freed. A release locks the hold
+  (`SKIP LOCKED`, judged again under the lock), then the account with the name, if any
+  (waiting for an activation, a delivery or an administrator that holds it, so its owner cannot
+  delay the release; judged again); an account still awaiting activation past its window is removed
+  (the product's rows through the new `AccountHooks::remove_unactivated_in`, which may keep it,
+  rolling everything back; then its allowance slots, its links and the row itself, for good), an
+  activated one keeps the name; then the hold is deleted. A limit, a backlog or an interruption
+  cuts the order at one place, so a name registered with a free address and one registered with a
+  taken address are freed in the same run. A release whose hook fails, or whose account row's
+  delete the database refuses with an integrity error, is skipped with a WARN; any other error
+  ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
+  link ends no later than its account's window, and none is mailed after it: a delivery for an
+  account past its window is refused before it locks the account.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
+  Release notes for the product upgrade: accounts registered after it and not activated within
+  the window are removed; imported accounts awaiting activation stay until activated, reset or
+  opened by an administrator.
+  - **First-run setup stays closed (#230):** `AccountStore::any_ever_in` reads the one row of the
+    new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
+    transaction of the first account's `create` or import and never deleted, instead of the
+    account rows, so removing the last account, one that never activated, does not offer
+    first-run setup again. The entry writes the row from the earliest account on a database
+    that already has account rows.
+
+- **Registration that doesn't reveal a taken address, and the activation with the password
+  (#230)** — feature `flows`. Both registrations have the same shape and answer alike:
+  `AccountStore::create` claims the username first; with a free address it inserts the account
+  and `AccountFlows::activation_mail(&created)` names the mail; with a taken one
+  (`Created::EmailTaken(TakenAddress)`) `hold_taken_address_in(taken)` holds the username for the
+  registration window, so registering it again answers "username taken" either way. After
+  the commit `queue_registration_mail(mail, ctx)` queues the activation mail or the owner's notice
+  (its own allowance, `ADDRESS_TAKEN_NOTICE`, by address) for the worker; a lost activation mail
+  leaves the account awaiting activation until "send the activation mail again" within the
+  window, and a lost notice is not sent again (there is no account to send it for). Residual: one small write
+  against another may differ in timing. `confirm_activation(link, password, source, ctx)`
+  activates only with the account's password (D1), checked with the product's verifier and its
+  backoff, and answers `Activation::{Activated(FirstFactor), ActivatedSignInAnotherWay,
+  LinkNotValid, WrongPassword, Backoff}`; a wrong password is audited
+  (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
+  registration and no activation mail; a link mailed before still activates.
+  - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
+    `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
+    `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;
+    `FlowPolicy::new` takes the notices' `Allowance`; `FlowError` is public.
+  - `FoundLink::target` gives what a found link carries, to compare with the account under its
+    lock.
 
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
@@ -137,6 +206,7 @@ cutover: stop old instances before the new one migrates. (#139)
   integrity error. Unique and foreign-key violations the driver names keep their kinds;
   `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
   class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
+
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
@@ -247,7 +317,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
     `GeneratedKeyTaken`).
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
-    sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
+    sees; only `any_ever_in` counts it (it reads a record of the first account, not the rows). Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
   - "Confirm it's you" in place: `reverify(auth, &SessionProof)` is `ReverifyLock::Pending` when,
     under the account's lock, the session is live; else `SignInAgain`. The second-factor step
@@ -1744,6 +1814,20 @@ cutover: stop old instances before the new one migrates. (#139)
     `consumer.drain()`, and step tests with `consumer.dispatch_pass()` (enable
     `aster_forge_mail/test-support` in dev-dependencies).
 
+- **A deferred constraint that fails at `COMMIT` is a known rollback; `fail_commit` is PostgreSQL
+  only (breaking, #575)** — `commit` (and every boundary built on it) now reports an integrity
+  constraint at `COMMIT` (`DatabaseErrorKind::is_integrity_constraint`: a `DEFERRABLE INITIALLY
+  DEFERRED` key or unique constraint) as a plain `DbError::Driver` with its kind and
+  `TransactionOutcome::RolledBack` on `PostgreSQL` (the server rolls back a failed `COMMIT`) and
+  `SQLite` (the transaction stays open and its drop queues the `ROLLBACK` ahead of any later
+  statement), instead of `CommitOutcomeUnknown`. `MySQL` has no deferred constraints and keeps
+  "unknown" for any such failure. `transaction::test_support::fail_commit` no longer uses a
+  deferred key, which is now a known rollback: it adds a deferred constraint trigger that ends the
+  session (`pg_terminate_backend(pg_backend_pid())`) during `COMMIT`, a real unknown outcome
+  (`kind()` `ConnectionLost`), and it refuses `SQLite` as well as `MySQL`. Tests of an unknown
+  outcome move to PostgreSQL containers; at the Forge adoption that is
+  AsterDrive `src/services/commit_effects/tests.rs` (`UnknownCommitOutcome` on SQLite lib tests)
+  and AsterYggdrasil `src/services/texture/asset/lifecycle_tests.rs:821`.
 - **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
   were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
   `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC

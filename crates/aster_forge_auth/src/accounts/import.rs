@@ -5,7 +5,7 @@ use aster_forge_db::transaction::with_transaction;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm_migration::prelude::SchemaManager;
 
-use crate::accounts::rows;
+use crate::accounts::{first_account, rows};
 
 mod error;
 mod fix;
@@ -272,6 +272,10 @@ impl AccountImport {
             rows::empty(txn).await?;
             aster_forge_db::pause_point!("account_import.emptied");
             rows::insert_all(txn, accounts).await?;
+            // That accounts existed outlives the rows (`AccountStore::any_ever_in`).
+            if let Some(first) = accounts.iter().map(|account| account.created_at).min() {
+                first_account::record(txn, first).await?;
+            }
             aster_forge_db::pause_point!("account_import.copied");
             let next_id = sequence::legacy_next_id(txn, self.users).await?;
             sequence::set_next_id(txn, next_id).await?;

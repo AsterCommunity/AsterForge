@@ -3,17 +3,20 @@
 
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::Inner;
 use super::error::FlowError;
-use super::hooks::{AccountHooks, LinkMail, MailFlow};
-use super::policy::{MailPolicy, purpose};
-use super::queue::Request;
-use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
+use super::hooks::{AccountEvent, AccountHooks, FlowMail, LinkMail, MailFlow};
+use super::policy::{FlowPolicy, MailPolicy, purpose};
+use super::queue::{Request, Target};
+use crate::accounts::{
+    Account, AccountLock, AccountStatus, AccountStore, AccountStoreError, EmailStanding, Held,
+};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
-    AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
+    AllowanceDecision, CooldownSubject, Lifetime, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
 
@@ -53,15 +56,20 @@ impl Outcome {
 }
 
 /// Whether an account in this state takes `flow`: a reset for an account awaiting activation,
-/// unproven or proven; an activation mail for one awaiting activation. Never for a disabled one
-/// or one awaiting a claim.
+/// unproven or proven; an activation mail for one awaiting activation; the taken-address notice
+/// for any live account (its owner should know, whatever the account's state). A reset or an
+/// activation is never for a disabled account or one awaiting a claim.
 fn eligible(flow: MailFlow, account: &Account) -> bool {
-    if account.status() != AccountStatus::Active {
-        return false;
-    }
     match flow {
-        MailFlow::PasswordReset => !matches!(account.standing(), EmailStanding::AwaitingClaim),
-        MailFlow::Activation => matches!(account.standing(), EmailStanding::AwaitingActivation),
+        MailFlow::AddressTaken => true,
+        MailFlow::PasswordReset => {
+            account.status() == AccountStatus::Active
+                && !matches!(account.standing(), EmailStanding::AwaitingClaim)
+        }
+        MailFlow::Activation => {
+            account.status() == AccountStatus::Active
+                && matches!(account.standing(), EmailStanding::AwaitingActivation)
+        }
     }
 }
 
@@ -99,20 +107,28 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::Disabled);
         }
         // Look up outside, lock first inside.
-        let Some(found) = self
-            .accounts
-            .find_any_login_in(self.db(), &request.identifier)
-            .await?
-        else {
+        let found = match &request.target {
+            Target::Account(id) => self.accounts.find_in(self.db(), *id).await?,
+            Target::Login(identifier) => self
+                .accounts
+                .find_any_login_in(self.db(), identifier)
+                .await?
+                .map(|login| login.account().clone()),
+        };
+        let Some(found) = found else {
             return Ok(Outcome::Unknown);
         };
-        let id = found.account().id();
+        // An account past its registration window awaits its removal, which waits for the
+        // account's lock: refused before the lock, so asking for its link cannot hold the removal
+        // up. Judged again under the lock below.
+        if request.flow == MailFlow::Activation && self.accounts.window_ended_unlocked(&found)? {
+            return Ok(Outcome::NotEligible);
+        }
+        let id = found.id();
         with_transaction_retry(
             &AuthConnection::new(self.db()),
             &RetryConfig::deadlock(),
-            |Attempt { txn, .. }| {
-                Box::pin(self.attempt(txn, id, request, policy.mail(request.flow)))
-            },
+            |Attempt { txn, .. }| Box::pin(self.attempt(txn, id, request, &policy)),
             |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
         )
         .await
@@ -123,17 +139,22 @@ impl<H: AccountHooks> Inner<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         id: AccountId,
         request: &Request<H::Context>,
-        mail: &MailPolicy,
+        policy: &FlowPolicy,
     ) -> Result<Outcome, FlowError<H::Error>> {
         let flow = request.flow;
         let AccountLock::Held(held) = self.accounts.lock(auth, id).await? else {
             return Ok(Outcome::Unknown);
         };
         let account = held.account().clone();
-        if !still_named(&request.identifier, &account) {
+        if let Target::Login(identifier) = &request.target
+            && !still_named(identifier, &account)
+        {
             return Ok(Outcome::Unknown);
         }
-        if !eligible(flow, &account) {
+        // An account whose registration window passed awaits its removal: no more links.
+        if !eligible(flow, &account)
+            || (flow == MailFlow::Activation && AccountStore::window_passed(&held))
+        {
             return Ok(Outcome::NotEligible);
         }
         let hooks = &self.hooks;
@@ -151,6 +172,92 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Ok(Outcome::NotAdmitted);
         }
+        let mailed = match policy.mail(flow) {
+            Some(mail) => self.mail_link_in(held, flow, mail).await?,
+            None => self
+                .notice_in(held, policy)
+                .await?
+                .map(|token| (token, false)),
+        };
+        let Some((token, repeat)) = mailed else {
+            return Ok(Outcome::AllowanceUsedUp);
+        };
+        hooks
+            .record_in(
+                token.auth(),
+                &account,
+                AccountEvent::mailed(flow),
+                &request.context,
+            )
+            .await
+            .map_err(FlowError::Hook)?;
+        Ok(Outcome::Mailed { repeat })
+    }
+
+    /// The taken-address notice: the owner's address allowance
+    /// ([`ADDRESS_TAKEN_NOTICE`](super::ADDRESS_TAKEN_NOTICE), its
+    /// own, never the account's activation mail), then the mail. `None` when it is used up.
+    async fn notice_in<'t>(
+        &self,
+        held: Held<'t>,
+        policy: &FlowPolicy,
+    ) -> Result<Option<Held<'t, Token>>, FlowError<H::Error>> {
+        let account = held.account().clone();
+        let address =
+            NormalizedEmail::parse(account.email()).map_err(|_| AccountStoreError::CorruptRow {
+                account: account.id(),
+                column: "email",
+            })?;
+        let cooling = held.advance::<Cooldown>();
+        let decision = self
+            .cooldowns
+            .try_take_in(
+                cooling.auth(),
+                purpose(MailFlow::AddressTaken),
+                &[CooldownSubject::Address(&address)],
+                policy.address_taken_notices(),
+            )
+            .await?;
+        if let AllowanceDecision::UsedUp { .. } = decision {
+            return Ok(None);
+        }
+        let token = cooling.advance::<Token>();
+        self.hooks
+            .send_mail_in(token.auth(), FlowMail::AddressTaken(&account))
+            .await
+            .map_err(FlowError::Hook)?;
+        Ok(Some(token))
+    }
+}
+
+impl<H: AccountHooks> Inner<H> {
+    /// The lifetime of `flow`'s link for `account`: the policy's, and an activation link ends no
+    /// later than the account's registration window, after which the account is removed. An
+    /// account without one (imported) keeps the policy's lifetime.
+    fn link_lifetime(flow: MailFlow, mail: &MailPolicy, account: &Account) -> Lifetime {
+        let lifetime = mail.lifetime();
+        let Some(window_ends) = account
+            .registration_expires_at()
+            .filter(|_| flow == MailFlow::Activation)
+        else {
+            return lifetime;
+        };
+        match lifetime.cap() {
+            Some(cap) if cap <= window_ends => lifetime,
+            _ => lifetime.not_after(window_ends),
+        }
+    }
+
+    /// Plans the link of `flow`, takes its allowance (a repeat's or a new link's) for the held
+    /// account, mails the link and hands it to the product. `None` when the allowance is used
+    /// up, with nothing written.
+    async fn mail_link_in<'t>(
+        &self,
+        held: Held<'t>,
+        flow: MailFlow,
+        mail: &MailPolicy,
+    ) -> Result<Option<(Held<'t, Token>, bool)>, FlowError<H::Error>> {
+        let account = held.account().clone();
         let purpose = purpose(flow);
         let subject = VerificationSubject::account_of(held.auth())?;
         let target = VerificationTarget::new(account.email())?;
@@ -169,31 +276,31 @@ impl<H: AccountHooks> Inner<H> {
             )
             .await?;
         if let AllowanceDecision::UsedUp { .. } = decision {
-            return Ok(Outcome::AllowanceUsedUp);
+            return Ok(None);
         }
         let token = cooling.advance::<Token>();
         let link = self
             .tokens
-            .mail_link_in(token.auth(), plan, mail.lifetime())
+            .mail_link_in(
+                token.auth(),
+                plan,
+                Self::link_lifetime(flow, mail, &account),
+            )
             .await?;
         let repeat = link.is_repeat();
-        hooks
+        self.hooks
             .send_mail_in(
                 token.auth(),
-                LinkMail {
+                FlowMail::Link(LinkMail {
                     flow,
                     account: &account,
                     link: link.secret(),
                     expires_at: link.expires_at(),
                     repeat,
-                },
+                }),
             )
             .await
             .map_err(FlowError::Hook)?;
-        hooks
-            .record_in(token.auth(), &account, flow, &request.context)
-            .await
-            .map_err(FlowError::Hook)?;
-        Ok(Outcome::Mailed { repeat })
+        Ok(Some((token, repeat)))
     }
 }
