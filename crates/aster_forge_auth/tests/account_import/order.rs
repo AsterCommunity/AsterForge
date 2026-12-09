@@ -107,16 +107,16 @@ pub(super) async fn many_rows_take_several_statements(backend: Backend) {
         .run(&SchemaManager::new(&db))
         .await
         .expect("import");
-    let copied = u64::try_from(count).expect("count");
+    let copied: u64 = TryFrom::try_from(count).expect("count");
     assert!(
         matches!(outcome, AccountImportOutcome::Copied { accounts, .. } if accounts == copied),
         "{outcome:?}"
     );
     assert_eq!(
         account_rows(&db).await,
-        i64::try_from(count).expect("count")
+        <i64 as TryFrom<usize>>::try_from(count).expect("count")
     );
-    let last = i64::try_from(count).expect("count");
+    let last: i64 = TryFrom::try_from(count).expect("count");
     assert_eq!(
         account(&store(&db).await, &db, last).await.username(),
         format!("u{last:06}")
@@ -126,7 +126,8 @@ pub(super) async fn many_rows_take_several_statements(backend: Backend) {
 
 /// `count` confirmed legacy users `u000001` and up, ids 1 and up, inserted 1000 to a statement.
 async fn seed_many(db: &DatabaseConnection, count: usize) {
-    let ids: Vec<i64> = (1..=i64::try_from(count).expect("count")).collect();
+    let last: i64 = TryFrom::try_from(count).expect("count");
+    let ids: Vec<i64> = (1..=last).collect();
     for chunk in ids.chunks(1000) {
         let mut insert = Query::insert();
         insert.into_table(Alias::new(USERS)).columns(
