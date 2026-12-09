@@ -1,15 +1,4 @@
 //! Runtime component registration primitives.
-//!
-//! This module ties together the reusable runtime registries that already live
-//! in this crate. It lets product crates describe subsystems once, then attach
-//! health checks and shutdown phases without duplicating central dispatch
-//! tables. Product crates still own resource construction, application state
-//! assembly, business-specific startup ordering, and how reports are exposed.
-//!
-//! Component dependencies are enforced by [`RuntimeComponentRegistry`] when it
-//! runs component-owned shutdown phases. Lower-level coordinators such as
-//! [`crate::ShutdownCoordinator`] remain simple ordered executors for callers
-//! that already have a fixed sequence.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -180,6 +169,17 @@ struct RuntimeComponentShutdownPhase {
 }
 
 /// Registry for runtime component metadata and lifecycle hooks.
+///
+/// The component registry ties together the reusable runtime registries that
+/// already live in this crate. It lets product crates describe subsystems once, then attach
+/// health checks and shutdown phases without duplicating central dispatch
+/// tables. Product crates still own resource construction, application state
+/// assembly, business-specific startup ordering, and how reports are exposed.
+///
+/// Component dependencies are enforced by the registry when it
+/// runs component-owned shutdown phases. Lower-level coordinators such as
+/// [`crate::ShutdownCoordinator`] remain simple ordered executors for callers
+/// that already have a fixed sequence.
 #[derive(Default)]
 pub struct RuntimeComponentRegistry {
     components: Vec<RuntimeComponentDescriptor>,

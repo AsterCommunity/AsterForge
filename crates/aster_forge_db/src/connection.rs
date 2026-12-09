@@ -1,9 +1,4 @@
 //! Database connection helpers and `SQLite` reader/writer pool setup.
-//!
-//! The module wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks, and
-//! SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
-//! serialization is explicit, while read-only handles can still be split out when the URL supports
-//! it.
 
 use crate::ExecuteSql as _;
 use crate::metrics::{DbMetricsRecorder, DbQueryMetric, SharedDbMetricsRecorder};
@@ -340,6 +335,11 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 }
 
 /// Entry point for opening database handles.
+///
+/// Opening wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
+/// and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
+/// serialization is explicit, while read-only handles can still be split out when the URL supports
+/// it.
 ///
 /// ```no_run
 /// # async fn example(
