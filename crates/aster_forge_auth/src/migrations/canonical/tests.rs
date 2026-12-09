@@ -418,3 +418,13 @@ fn a_failed_statement_passes_the_driver_error_through() {
     )));
     assert!(matches!(DbErr::from(unknown), DbErr::Custom(text) if text == "commit text"));
 }
+
+/// A failed statement of the byte-exact step (an `ALTER TABLE` that timed out) reaches the
+/// migration as the driver's own error, not as a refusal.
+#[test]
+fn a_failed_byte_exact_statement_passes_the_driver_error_through() {
+    let error = CanonicalColumnsError::from(aster_forge_db_migration::ByteExactColumnsError::from(
+        DbErr::Custom("alter text".to_owned()),
+    ));
+    assert!(matches!(DbErr::from(error), DbErr::Custom(text) if text == "alter text"));
+}

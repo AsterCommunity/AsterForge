@@ -17,6 +17,9 @@ const CREATE: &str = "CREATE TABLE `files` (
   `lower_name` varchar(255) GENERATED ALWAYS AS (lower(`name`)) VIRTUAL,
   `secret` varchar(16) DEFAULT NULL /*!80023 INVISIBLE */,
   `nametag` varchar(8) NOT NULL,
+  `rank` varchar(8) NOT NULL DEFAULT 'x' COMMENT 'it''s `ranked` "high", a b',
+  `code` varchar(36) NOT NULL DEFAULT (uuid()),
+  `upper_name` varchar(255) GENERATED ALWAYS AS (upper(`name`)) STORED,
   PRIMARY KEY (`id`),
   UNIQUE KEY `idx_files_name` (`name`),
   FULLTEXT KEY `idx_files_text` (`name`,`body`)
@@ -48,6 +51,21 @@ fn the_clause_replaces_only_the_character_set_and_collation() {
             "lower_name",
             "MODIFY COLUMN `lower_name` varchar(255) CHARACTER SET utf8mb4 COLLATE \
              utf8mb4_0900_bin GENERATED ALWAYS AS (lower(`name`)) VIRTUAL",
+        ),
+        (
+            "rank",
+            "MODIFY COLUMN `rank` varchar(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin \
+             NOT NULL DEFAULT 'x' COMMENT 'it''s `ranked` \"high\", a b'",
+        ),
+        (
+            "code",
+            "MODIFY COLUMN `code` varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin \
+             NOT NULL DEFAULT (uuid())",
+        ),
+        (
+            "upper_name",
+            "MODIFY COLUMN `upper_name` varchar(255) CHARACTER SET utf8mb4 COLLATE \
+             utf8mb4_0900_bin GENERATED ALWAYS AS (upper(`name`)) STORED",
         ),
         (
             "secret",

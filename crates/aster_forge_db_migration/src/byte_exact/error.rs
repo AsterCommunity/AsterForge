@@ -102,7 +102,8 @@ pub enum ByteExactProblem {
     /// every column of a `FULLTEXT` index shares one collation, so list them together.
     FulltextPartner,
     /// `SHOW CREATE TABLE` does not print the column as this helper reads it, so it cannot keep
-    /// the column's definition.
+    /// the column's definition: the session runs with `sql_mode` `ANSI_QUOTES` or with
+    /// `sql_quote_show_create` off, so names are not quoted with backticks.
     DefinitionUnreadable,
 }
 
@@ -129,7 +130,10 @@ impl fmt::Display for ByteExactProblem {
             Self::FulltextPartner => {
                 "it shares a FULLTEXT index with a column that is not listed and not byte-exact"
             }
-            Self::DefinitionUnreadable => "SHOW CREATE TABLE does not print it as expected",
+            Self::DefinitionUnreadable => {
+                "SHOW CREATE TABLE does not print it with backticks (check sql_mode ANSI_QUOTES \
+                 and sql_quote_show_create)"
+            }
         })
     }
 }

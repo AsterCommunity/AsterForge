@@ -18,8 +18,9 @@ const SUITE: &str = "aster-forge-db-migration-forge";
 
 /// A product table as an older release created it under `MySQL`'s default collation: a unique
 /// name, a column with a default and comment under `utf8mb4_bin`, a nullable unique token, a
-/// `FULLTEXT` index over name and body, a generated column, an invisible column, and one column
-/// already byte-exact.
+/// `FULLTEXT` index over name and body, virtual and stored generated columns, an invisible
+/// column, a reserved word with a comment of quotes and backticks, an expression default, and one
+/// column already byte-exact.
 const FILES: &str = "CREATE TABLE files (
     id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
     name varchar(255) NOT NULL,
@@ -29,6 +30,9 @@ const FILES: &str = "CREATE TABLE files (
     lower_name varchar(255) GENERATED ALWAYS AS (lower(name)) VIRTUAL,
     secret varchar(16) NULL DEFAULT 'x' INVISIBLE,
     tag varchar(8) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT '',
+    `rank` varchar(8) NOT NULL DEFAULT 'x' COMMENT 'it''s `ranked` \"high\", a b',
+    code varchar(36) NOT NULL DEFAULT (uuid()),
+    upper_name varchar(255) GENERATED ALWAYS AS (upper(name)) STORED,
     UNIQUE KEY idx_files_name (name),
     UNIQUE KEY idx_files_token (token),
     KEY idx_files_lower_name (lower_name),
@@ -53,6 +57,9 @@ const ALL_FILES: &[&str] = &[
     "lower_name",
     "secret",
     "tag",
+    "rank",
+    "code",
+    "upper_name",
 ];
 
 /// Every attribute of a column but its collation, and every index of the table.
@@ -183,7 +190,7 @@ async fn mysql_columns_become_byte_exact(db: &DatabaseConnection) {
         .prepare(&SchemaManager::new(db))
         .await
         .expect("prepare");
-    assert_eq!(prepared.pending_columns(), 6, "tag is byte-exact already");
+    assert_eq!(prepared.pending_columns(), 9, "tag is byte-exact already");
     assert_eq!(
         collations(db, "files").await[0].1.as_deref(),
         Some("utf8mb4_0900_ai_ci")
@@ -193,7 +200,7 @@ async fn mysql_columns_become_byte_exact(db: &DatabaseConnection) {
             .apply(&SchemaManager::new(db))
             .await
             .expect("apply"),
-        6
+        9
     );
     assert_eq!(shape(db, "files").await, before);
     for (column, collation) in collations(db, "files").await {

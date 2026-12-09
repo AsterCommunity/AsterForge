@@ -5,8 +5,7 @@ use std::collections::BTreeSet;
 
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 
-/// The collation of a byte-exact column: binary and `NO PAD`.
-const BYTE_EXACT: &str = "utf8mb4_0900_bin";
+use crate::forge::ddl::MYSQL_BYTE_EXACT as BYTE_EXACT;
 
 /// Asserts that on `MySQL` every string column of a unique index or primary key of `db`'s
 /// tables is byte-exact (`utf8mb4_0900_bin`, what `ddl::binary_key` and
@@ -35,7 +34,7 @@ pub async fn assert_byte_exact_keys(db: &DatabaseConnection, allowed: &[(&str, &
              JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = s.TABLE_SCHEMA \
              AND c.TABLE_NAME = s.TABLE_NAME AND c.COLUMN_NAME = s.COLUMN_NAME \
              WHERE s.TABLE_SCHEMA = DATABASE() AND s.NON_UNIQUE = 0 \
-             AND c.COLLATION_NAME IS NOT NULL",
+             AND c.DATA_TYPE IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext')",
         ))
         .await
         .unwrap_or_else(|error| panic!("the key columns of the catalog: {error}"));

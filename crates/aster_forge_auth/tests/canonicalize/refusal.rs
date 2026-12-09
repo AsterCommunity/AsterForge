@@ -480,6 +480,14 @@ pub(super) async fn mysql_columns_it_cannot_rewrite_are_refused(backend: Backend
             ),
             "{error:?}"
         );
+        // The operator reads the table, the column and the problem.
+        let DbErr::Migration(report) = DbErr::from(error) else {
+            panic!("a refusal becomes DbErr::Migration");
+        };
+        assert_eq!(
+            report,
+            format!("MySQL column users.{column} cannot be made byte-exact: {problem}")
+        );
     }
     assert_eq!((users(db).await, claims(db).await), snapshot);
     assert_eq!(mysql_catalogs(db).await, catalogs);

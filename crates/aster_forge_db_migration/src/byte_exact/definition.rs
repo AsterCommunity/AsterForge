@@ -2,10 +2,7 @@
 //! collation replaced: everything else the server printed (nullability, default, comment,
 //! generated expression, `INVISIBLE`) is kept as it is, so the server reads back the same column.
 
-/// The collation a byte-exact column gets: binary and `NO PAD`, the type of
-/// [`crate::ddl::binary_key`] (`utf8mb4_bin` pads trailing spaces, so `"a"` and `"a "` would
-/// collide in a unique index).
-pub(super) const BYTE_EXACT: &str = "utf8mb4_0900_bin";
+use super::BYTE_EXACT;
 
 /// The `MODIFY COLUMN` clause giving `column` the byte-exact collation, built from `create`, the
 /// table's `SHOW CREATE TABLE` text. `None` when the column's line is missing or not shaped as

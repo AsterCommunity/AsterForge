@@ -14,7 +14,11 @@ mod tests;
 
 pub use error::{ByteExactColumnsError, ByteExactProblem};
 
-use definition::{BYTE_EXACT, modify_clause};
+use definition::modify_clause;
+
+/// The collation a byte-exact column gets, the type of [`crate::ddl::binary_key`]
+/// (`utf8mb4_bin` pads trailing spaces, so `"a"` and `"a "` would collide in a unique index).
+use crate::forge::ddl::MYSQL_BYTE_EXACT as BYTE_EXACT;
 
 /// The longest name accepted: `PostgreSQL`'s identifier limit in bytes (`MySQL`'s is 64).
 const NAME_MAX_LEN: usize = 63;
@@ -59,10 +63,12 @@ const NAME_MAX_LEN: usize = 63;
 /// What changes for the product on `MySQL`: `=`, `IN`, `LIKE`, `ORDER BY` and unique indexes on
 /// these columns compare bytes, and `FULLTEXT` `MATCH` becomes case-sensitive. A
 /// case-insensitive search over them compares a folded form (`LOWER(column) LIKE ?` with a
-/// lowered pattern, or a key column such as `aster_forge_validation::name_key`). Changing the
-/// collation of an indexed column rebuilds the table (`ALGORITHM=COPY`), and writes wait for the
-/// whole copy: plan the upgrade's downtime by the size of the largest table. `MariaDB` is not
-/// supported (it has no `utf8mb4_0900_bin`).
+/// lowered pattern, or a key column such as `aster_forge_validation::name_key`). A comparison of
+/// a converted column with one still `_ai_ci` (a join, `IN (SELECT ...)`) runs under the `_bin`
+/// side without an error, so it turns byte-wise too. Changing the collation of an indexed column
+/// rebuilds the table (`ALGORITHM=COPY`), and writes wait for the whole copy; the tables are
+/// altered one after another in the same migration, so the upgrade waits for the sum of all
+/// listed tables. `MariaDB` is not supported (it has no `utf8mb4_0900_bin`).
 ///
 /// `PostgreSQL` columns are left alone: their equality is byte-wise already, and how a product
 /// column sorts (by the database's locale or by bytes) is the product's choice.

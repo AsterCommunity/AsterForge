@@ -88,8 +88,10 @@ pub enum CanonicalColumnsError {
     },
     /// A configured column is not byte-exact on `MySQL` yet, and
     /// `aster_forge_db_migration::ByteExactColumns` cannot make it so (its
-    /// `ByteExactColumnsError::Unsupported` names the column and the problem), or its `ALTER
-    /// TABLE` failed. A refusal changes nothing.
+    /// `ByteExactColumnsError::Unsupported` names the table, the column and the problem), or one
+    /// of its statements failed. A refusal changes nothing. The conversion to `DbErr` passes the
+    /// inner error on: a driver failure as the driver's own error, a refusal with its table,
+    /// column and problem.
     #[error("a column cannot be made byte-exact")]
     ByteExact(#[from] ByteExactColumnsError),
     /// A statement failed. The `DbError` carries Forge's classification; its driver text stays
@@ -113,6 +115,7 @@ impl From<CanonicalColumnsError> for DbErr {
             CanonicalColumnsError::Database(
                 DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
             ) => driver.into_driver(),
+            CanonicalColumnsError::ByteExact(inner) => inner.into(),
             other => Self::Migration(other.report()),
         }
     }
