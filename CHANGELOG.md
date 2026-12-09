@@ -1608,6 +1608,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_config` laid out by its two domains (breaking, #550)** — the root's 17 flat
+  modules are split into two public domain modules, and every item has one path:
+  - `aster_forge_config::file` is the product's `config.toml`: `config_file` becomes
+    `file::write`, `config_migrations` becomes `file::migrations` (no longer sharing a name with
+    the system-config table's migrations), and `environment` and `generated_secrets` become
+    `file::environment` and `file::generated_secrets`. The `ValidatableConfig` implementations of
+    the `database` and `logging` sections live in `file/sections/`.
+  - `aster_forge_config::system` is the runtime system configuration in the database (registry,
+    settings, values, the record, runtime snapshots, the table, its Forge migrations and reload
+    notifications). Its items are no longer re-exported from the root: `ConfigKey`,
+    `ConfigRegistry`, `SystemConfigStore`, `SystemConfigEntry`, `migrations()`, `legacy`,
+    `build_config_sync_runtime` and the rest become `aster_forge_config::system::<item>`.
+  - The root keeps what both domains share: `ValidatableConfig`, `ValidateConfig`,
+    `load_config`, `define_config_registry!`, the error types and `Result`, and `test_support`.
+  - The `config-migrations` test set filters on `file::migrations`. Pure move: no behaviour
+    change.
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
   in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
