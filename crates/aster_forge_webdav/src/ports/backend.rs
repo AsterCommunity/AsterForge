@@ -252,6 +252,18 @@ pub trait DavTarget: Send + Sync {
 
 /// Why a path could not be resolved. There is no "not found": every path in the mount resolves
 /// ([`DavResolve::resolve`]).
+///
+/// ```
+/// use aster_forge_webdav::ports::backend::DavResolveError;
+/// let _ = DavResolveError::Internal;
+/// ```
+///
+/// A backend cannot report an unmapped path as an error:
+///
+/// ```compile_fail
+/// use aster_forge_webdav::ports::backend::DavResolveError;
+/// let _ = DavResolveError::NotFound;
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum DavResolveError {
     /// The adapter may not look at the namespace for this principal.
@@ -308,6 +320,40 @@ pub trait DavResolve: Send + Sync {
 /// request: the functions that evaluate the request's `If` header take only this value, so the
 /// header and the resource cannot come from different requests. A destination, a parent or a
 /// resource named by an `If` tag is a plain [`DavResolve::Target`] and cannot stand in for it.
+///
+/// A head's target comes only from parsing the request, so a head for another path cannot be made
+/// from a parsed one:
+///
+/// ```
+/// use aster_forge_webdav::wire::request::{DavMethod, DavRequestHead, DavRequestOrigin};
+/// let origin = DavRequestOrigin { scheme: "https".to_owned(), host: "dav.example".to_owned() };
+/// let uri = "/webdav/a.txt".parse().unwrap();
+/// let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).unwrap();
+/// let mut head =
+///     DavRequestHead::parse_known_method(DavMethod::Get, &target, &http::HeaderMap::new()).unwrap();
+/// head.method = DavMethod::Put; // the parsed fields stay the caller's
+/// assert_eq!(head.target().as_str(), "/a.txt");
+/// ```
+///
+/// ```compile_fail
+/// use aster_forge_webdav::{path::DavPath, wire::request::{DavMethod, DavRequestHead, DavRequestOrigin}};
+/// let origin = DavRequestOrigin { scheme: "https".to_owned(), host: "dav.example".to_owned() };
+/// let uri = "/webdav/a.txt".parse().unwrap();
+/// let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).unwrap();
+/// let mut head =
+///     DavRequestHead::parse_known_method(DavMethod::Get, &target, &http::HeaderMap::new()).unwrap();
+/// head.target = DavPath::new("/destination.txt").unwrap();
+/// ```
+///
+/// ```compile_fail
+/// use aster_forge_webdav::{path::DavPath, wire::request::{DavRequestOrigin, DavRequestTarget}};
+/// let origin = DavRequestOrigin { scheme: "https".to_owned(), host: "dav.example".to_owned() };
+/// let forged = DavRequestTarget {
+///     target: DavPath::new("/destination.txt").unwrap(),
+///     origin,
+///     mount_path: "/webdav",
+/// };
+/// ```
 #[derive(Debug)]
 pub struct DavRequestResource<'h, T> {
     head: &'h DavRequestHead,
