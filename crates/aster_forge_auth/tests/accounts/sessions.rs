@@ -38,7 +38,7 @@ async fn listed(db: &DatabaseConnection, account: AccountId, now: i64) -> Vec<Se
 
 /// The grace window in whole seconds.
 fn grace() -> i64 {
-    i64::try_from(REFRESH_REUSE_GRACE.as_secs()).expect("seconds")
+    <i64 as TryFrom<u64>>::try_from(REFRESH_REUSE_GRACE.as_secs()).expect("seconds")
 }
 
 /// An issued session is live until its refresh expiry, a version bump, or the account's disabling

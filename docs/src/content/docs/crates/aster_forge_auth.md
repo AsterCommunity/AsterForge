@@ -62,8 +62,6 @@ auth 从产品配置接收的每个时长和数量都是一个类型，范围写
 | `TokenLifetime` | 1 秒到 365 天 | `TokenLifetimes { access, refresh }`，每次签发时传入 |
 | `JwtLeeway` | 0 到 300 秒 | `JwtVerifier::new` |
 | `TokenBytes` | 1 KiB 到 64 KiB（默认 16 KiB） | `JwtDomain::with_max_token_bytes` |
-| `ReuseWindow` | 1 到 300 秒 | `RefreshPolicy::SameClientWithin { window }` |
-| `RefreshConcurrency` | 1 到 65536（默认 1024） | `RefreshCoordinator::new` |
 | `PasswordHashConcurrency` | 1 到 64（默认 2） | `PasswordHashRuntime::new` / `with_policy` |
 | `BackoffThreshold`、`BackoffSeconds` | 1 到 16；1 秒到 30 天 | `LoginBackoffPolicy::new` |
 | `InputBytes` | 1 字节到 64 KiB | `CredentialLimits::new` |
@@ -98,70 +96,34 @@ JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求�
 
 ## 最小接入
 
-```rust
-use std::sync::Arc;
-use aster_forge_auth::{AccountPublicId, AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
-    JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetimes};
-use aster_forge_utils::time::TimeSource;
-
-// time_source：进程唯一的时间来源，启动时建一次（#443）。
-// lifetimes：产品为这次签发从运行时配置读出的时长。
-fn example(
-    signing_key_bytes: &[u8],
-    time_source: Arc<dyn TimeSource>,
-    lifetimes: TokenLifetimes,
-) -> aster_forge_auth::Result<()> {
-    let key = JwtKey::hmac(signing_key_bytes)?;
-    let domain = JwtDomain::new("aster-drive", "aster-drive-web")?;
-    let signer = JwtSigner::new(key.clone(), domain.clone(), time_source.clone(), Arc::new(RandomIdSource));
-    let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), time_source);
-    // 账号的公开 id，从产品自己的列读出；绝不是内部 id。
-    let account = AccountPublicId::generate();
-    let pair = signer.issue(account, SessionId::new("session-1")?,
-        SessionVersion::new(1), Restriction::None, lifetimes)?;
-    let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
-    assert_eq!(verified.claims().sub, account);
-    // 产品先提交会话创建，再发送 pair；鉴权还需要当前账号状态和有效授权。
-    Ok(())
-}
-```
-
-同样的 rustdoc 示例会执行 doctest。完整可编译的签发、认证、refresh、撤销和关闭 fixture 位于 `crates/aster_forge_auth/examples/session_flow.rs`：
+`jwt` feature 只做验证：`JwtVerifier` 和 claims，网关或只验 token 的 WebSocket 服务用它就够了，不带数据库。签发在 `accounts` 里：只有会话 store（`accounts::Sessions`）签 token，而且每对 token 背后都有它写的一行会话。完整流程（迁移、建账号、登录、签发、校验请求、refresh、登出）在 `crates/aster_forge_auth/examples/session_flow.rs`，跑在 SQLite 上：
 
 ```bash
-cargo run -p aster_forge_auth --example session_flow
+cargo run -p aster_forge_auth --no-default-features --features accounts,migrations --example session_flow
 ```
 
 JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。时间来源是进程唯一的 `Arc<dyn aster_forge_utils::time::TimeSource>`，`JwtSigner::new` / `JwtVerifier::new` 必须传入，与 `aster_forge_db::clock::Clock::new` 用的是同一个（生产 `SystemClock`，测试 utils `test-support` 的 `ManualClock`；#443 起没有自带 `SystemClock` 的 `with_system_clock`），在 auth 边界向下取整为整秒；时钟早于 Unix epoch 时签发和验证返回 `InvalidPolicy`。
 
 `sub` 只能是 `AccountPublicId`（#227）：签发只接受它，验证后的 `TokenClaims::sub` 也是它。它的文本形式只有一种，即小写、带连字符的规范 UUID v4（RFC 9562 变体）；`sub` 是整数 id、大写/无连字符/带花括号/URN 形式的 UUID、或别的版本的 UUID 时，token 一律返回 `InvalidToken`。升级前签发的 token（`sub` 是整数 id）因此全部失效，用户重新登录，没有兼容路径。
 
-## 运行时资源
+## 会话（`accounts::Sessions`）
 
-产品初始化一个 `RefreshCoordinator`，与 HTTP 实例一起持有，所有 request-scoped service 使用它的 clone；token 时长随每次 `refresh(token, client, lifetimes)` 传入，热更新不需要重建 signer 或 service；coordinator 的锁表不能每次重建。默认请求预算 1024，包含执行中和等待同 JTI 的请求；超限立即拒绝。正常返回、store 错误、等待取消和 future drop 都释放 permit 和 JTI entry。
+会话表 `aster_forge_auth_sessions` 归 Forge 所有，只有内核写它（47，2026-12-09）。产品把每个会话自己的附加信息（地址、user agent、最后活跃时间、设备名）放在以 `sid` 为键的自己的表里，Forge 从不读它。
 
-`close()` 停止接纳新请求并唤醒等待者。产品在 HTTP drain 后关闭 writer；已经进入 store 的事务允许完成。显式取消只在等待和进入 persistence 前生效，避免把已提交结果错误描述成未执行。如果调用方直接丢弃 future，store 必须保证未提交事务 rollback-on-drop；提交后响应丢失的旧 refresh 仍然不能再成功。
-
-## Store 与事务契约
-
-`RefreshSessionStore::Error` 是产品原始错误，通过 `RefreshError::Store(error)` 原样返回。两个 port 分工如下：
-
-| Port | 产品执行内容 | 返回条件 |
-| --- | --- | --- |
-| `rotate_refresh` | 同事务检查账号、version、restriction、sid、撤销和 session 到期；调用 `classify_refresh`；执行 CAS 或重放撤销及必要审计 | 提交后才能返回 `Rotated` / `Rejected` |
-| `resolve_conflict` | CAS 失败后新建 writer 事务，重读赢家的提交状态，重新校验并分类；必要时同事务撤销与审计 | 只返回拒绝，不能第二次旋转或发送输家的候选 token |
-
-鉴权拒绝与基础设施失败是两回事。`Ok(Rejected(ReuseDetected))` 意味着必要安全动作已经提交，HTTP 401 不能把撤销回滚；DB、audit、CAS 或 commit 失败是 `Err`，没有可用新 token，也不能宣称撤销成功。提交后的缓存/通知失败与事务失败分开处理；权限检查不能被旧缓存回填恢复。
-
-`current_refresh_valid_until` 保存验证时的 `exp + leeway`，使用宽整数防止溢出。`RefreshRotationRequest` 不带时间（#404）：store 在锁住账号行之后用自己的 `aster_forge_db::clock::Clock` 读一次（`clock.now(&locked)?.timestamp()`），把它作为 `classify_refresh(request, session, now)` 的第三个参数；数据库锁等待因此不能延长凭据有效期，已过期的凭据不会触发旋转或重放撤销。`classify_refresh` 是纯函数；`RefreshTokenService::new` 不再接收时钟（它唯一的读数就是原来请求里的 `now`）。
-
-`RefreshPolicy::Strict` 是默认。产品可以显式选择 `SameClientWithin { window }`（`ReuseWindow`）：只有同账号、同 sid、活跃且未过期 session 的立即前一枚 JTI，在非负时间窗口内、非空 UA 匹配且 IP 不冲突，才分类为 stale。stale 始终拒绝且没有新 token；窗口不是宽限授权。UA/IP 可伪造，只是产品接受风险后的拒绝分类信号。更旧的 replay 根据签名 sid 定位活跃 session 后仍分类 reuse；跨账号/会话、缺失和撤销状态不触发别的账号撤销。
+- **签发**：`sessions.issue_in(signed_in, lifetimes)` 只接受第二因子步骤给出的 `SignedIn`。它插入会话行（登录时间是账号锁之后读到的时钟，restriction 由账号决定：`must_change_password` 是 `MustChangePassword`），签第一对 token，把锁交回给产品写附加信息。`JwtSigner` 只能构造，签名方法是 crate 私有的：产品没法绕过会话签 token。
+- **每个请求**：`sessions.live(&access_token)` 验证 access token，再把会话行和账号一起读出来。会话已吊销或过期、版本变了、账号不能再登录时是 `None`。`SessionProof`、`PasswordChangeProof`、`AccessReviewProof` 只能从它的结果造出来，所以单独登出一台设备，那台设备的 token 下一个请求就失效，产品不用记得额外检查。
+- **加锁**：`lock_session`、`lock_for_admin` 的操作者和 `reverify` 在账号锁之后再读一次会话行，recency 用行里的登录时间判断。`SessionLock::Held(held, live)` 里的 `LiveSession` 是产品插入任何能给人访问权限的东西（passkey、应用密码、分享）时，仓储函数要接受的见证，只有内核能造。
+- **refresh**：`sessions.refresh(&refresh_token, lifetimes)` 在会话行上轮换：先锁账号，再锁行。现行 id 换成新的一对；刚被换掉的 id 在 `REFRESH_REUSE_GRACE`（常量，10 秒）内再来，返回同一对（同样的 claims，从行里重新签）；窗口之后再来，只吊销这个会话（这一族 token），账号的其他会话不受影响（47，2026-12-09，参照 RFC 9700）。Drive 原来的“重用即全部吊销”和 Ygg 的“直接拒绝”都不再存在。
+- **吊销**：`revoke_in(&held, &sid)`（登出一台设备）、`revoke_others_in(&held, &live)`（登出其他设备）、`sign_out_in(&held, &live)`（登出这台）。`bump_session_version`（登出所有设备、管理员结束会话、密码重置）同时吊销账号所有仍有效的会话行。
+- **设备列表**：`sessions.list_in(conn, account)` 列出仍有效的会话，产品按 `sid` 拼上自己的附加信息。
+- **清理**：`sessions.delete_expired(limit)` 只删它能锁住的已结束行（`FOR UPDATE SKIP LOCKED`，按 id 顺序，再按键删除）；吊销和版本推进只碰仍有效的行，两者互不等待。
+- **升级**：账号导入把每个账号的 `session_version` 加一，所以升级前签发的每个 token（包括只检查版本的，比如 WOPI token）都在升级时失效；版本已经是最大值的行在判定时被拒，修复方式是 `ResetSessionVersion`。
 
 ## 授权与错误边界
 
 `VerifiedToken` 只证明 JWT 验证通过，不能证明账号仍活跃或权限仍有效。产品仍须校验当前账号状态、generation、登录 restriction，以及敏感操作的实时权限/MFA。
 
-单会话立即撤销要求 `sid + 权威 session 状态检查`；只携带 sid 不足以兑现承诺。Drive 当前明确保留单会话撤销后的短期 access 到期窗口，同时账号级 generation/禁用/权限检查读取 writer，不依赖可能迟到的缓存。Gate 接入时必须保留其立即撤销和高危实时权限要求。
+单会话立即撤销由 `Sessions::live` 兑现：每个请求读会话行，证明只能从它造出来。账号级 generation、禁用和权限检查读取 writer，不依赖可能迟到的缓存。
 
 `AuthError` 只描述机制失败，产品选择状态码、文案和审计 action。token、key 和 JTI 不出现在 Debug/Display。产品审计使用稳定 session/actor 标识，不能记录 refresh 凭据或 JTI。
 
@@ -639,8 +601,10 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 | 事件 | 字段 |
 | --- | --- |
 | `credential verified`（`CredentialVerifier::verify`） | `outcome`（`accepted`、`rejected`、`backoff`、`error`）、`reason`（`CredentialRejectionReason::as_str`）、`needs_rehash`、`retry_after_ms`、`error_kind`（`lookup`、`password_work`） |
-| `refresh classified`（`classify_refresh`） | `decision`（`RefreshDecision::as_str`）、`rejection`（`RefreshRejection::as_str`） |
-| `refresh completed`（`RefreshTokenService`） | `outcome`（`rotated`、`rejected`）、`rejection`、`conflict` |
+| `session issued`（`Sessions::issue_in`） | `restriction` |
+| `session refreshed`（`Sessions::refresh`） | `decision`（`rotated`、`grace`） |
+| `session refresh refused`（`Sessions::refresh`） | `refusal`（`RefreshRefusal::as_str`）；重用（`reused`）另有一条 WARN |
+| `ended sessions deleted`（`Sessions::delete_expired`） | `table`、`deleted`、`limit` |
 | `verification token issued` / `verification token checked` | `purpose`、`token_kind`（`link`、`code`）、`verdict`（`CodeVerdict::as_str`） |
 | `verification cooldown decided` | `purpose`、`decision`（`CooldownDecision::as_str`）、冷却中时 `retry_after_ms` |
 | `second factor checked`（`confirm_totp_in`、`verify_totp_in`、`use_recovery_code_in`） | `operation`、`account_id`、`outcome`（`SecondFactorOutcome::as_str`）、限流时 `retry_after_ms` |
@@ -696,8 +660,7 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Wi
 | 原模块 | Forge 机制 | 产品保留责任 | 行为测试 |
 | --- | --- | --- | --- |
 | Drive JWT encode/decode | `JwtSigner` / `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
-| Drive 全局 JTI 锁与重复 refresh 流程 | `RefreshCoordinator` / `RefreshTokenService` / `classify_refresh` | 实例初始化、关闭、明确 stale 策略、HTTP 错误与指标 | 真正等待、多实例 CAS、取消、超限、回收、历史 replay |
-| Drive session 轮换 SQL 与 reuse 副作用 | `RefreshSessionStore` 提交契约 | writer 事务、账号状态、条件 SQL、版本递增、purge、安全审计、缓存失效 | CAS/revoke/audit/commit 故障回滚、跨账号/会话 fence、旧缓存回填 |
+| Drive/Ygg `auth_sessions` 与 refresh 流程 | `accounts::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
 | Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
 
