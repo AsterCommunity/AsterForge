@@ -4,6 +4,8 @@ use sea_orm_migration::sea_query::{
     Alias, IntoIndexColumn, PostgresQueryBuilder, extension::postgres::Extension,
 };
 
+use crate::is_plain_identifier;
+
 /// `SQLite` FTS5 virtual table and synchronization-trigger names used by one migration.
 pub struct SqliteFtsConfig<'a> {
     /// Name of the `SQLite` FTS5 virtual table to create.
@@ -100,7 +102,7 @@ pub fn sqlite_fts_up_statements_with_rowid(
     rowid_column: &str,
 ) -> Result<Vec<String>, DbErr> {
     validate_sqlite_fts_config(config)?;
-    validate_sqlite_identifier(rowid_column)?;
+    validate_identifier(rowid_column)?;
     let column_list = config.columns.join(", ");
     let new_values = config
         .columns
@@ -276,7 +278,7 @@ fn validate_sqlite_fts_config(config: &SqliteFtsConfig<'_>) -> Result<(), DbErr>
     .into_iter()
     .chain(config.columns.iter().copied())
     {
-        validate_sqlite_identifier(identifier)?;
+        validate_identifier(identifier)?;
     }
     validate_columns(config.columns)
 }
@@ -293,32 +295,15 @@ fn validate_columns(columns: &[&str]) -> Result<(), DbErr> {
     Ok(())
 }
 
-/// Unquoted identifiers: ASCII letters, digits and `_`, not all digits (an unquoted all-digit
-/// name is a number). `MySQL` accepts a leading digit otherwise.
+/// A name written unquoted into search SQL: a plain identifier ([`is_plain_identifier`]), so it
+/// never reads as a number (an all-digit `SQLite` column would be a literal in the backfill).
 fn validate_identifier(identifier: &str) -> Result<(), DbErr> {
-    if !identifier.is_empty()
-        && identifier
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        && !identifier.bytes().all(|byte| byte.is_ascii_digit())
-    {
+    if is_plain_identifier(identifier) {
         return Ok(());
     }
     Err(DbErr::Custom(format!(
         "invalid migration search identifier: {identifier:?}"
     )))
-}
-
-/// `SQLite` FTS identifiers are rendered unquoted, so they also must not start with a digit: an
-/// all-digit column would read as a numeric literal (`SELECT 123` in the backfill).
-fn validate_sqlite_identifier(identifier: &str) -> Result<(), DbErr> {
-    validate_identifier(identifier)?;
-    if identifier.as_bytes()[0].is_ascii_digit() {
-        return Err(DbErr::Custom(format!(
-            "invalid migration search identifier: {identifier:?}"
-        )));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
