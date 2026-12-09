@@ -122,15 +122,18 @@ db.record_pool_metrics("main");
   存在之前打开。重复调用返回错误。
 - PostgreSQL 和 MySQL 的池在交出空闲连接之前检查服务器是否接受写入（#467），代替原来每次取连接时的 ping，
   代价相同（一次往返）：PostgreSQL 读 `current_setting('transaction_read_only')`，MySQL 读
-  `@@global.read_only OR @@global.innodb_read_only`（`super_read_only` 会同时置上 `read_only`）。服务器拒绝写入时
-  关掉这个连接，池再取下一个或新建一个；新连接重新解析主机名，所以故障切换后主机名已指向新主库时，下一次取连接
-  就写到新主库，不用重启，也不用等 sqlx 默认 30 分钟的 `max_lifetime`。sqlx 只检查复用的空闲连接、不检查刚建好
-  的连接，所以还没有可写服务器时写入照常失败为 `ReadOnly`，下次取连接再试，不会反复重连。第一次拒绝记一条 WARN，
-  持续拒绝期间是 DEBUG，恢复写入时一条 INFO。SQLite 保持 ping。
-  - 每个 Forge 池都是写池，都会检查。把 Forge 池指向只读副本，会在每次取连接时关掉空闲连接再新建一个（不会失败，
-    但连接反复重建）；产品以后要加副本池时，再为它加一个明确的访问类型。
-  - PostgreSQL 用 `pg_reload_conf()` 重载的设置，空闲会话要等执行下一条语句后才生效，所以这种重载之后的第一次
-    取连接可能通过、它的写入失败一次。
+  `@@global.read_only OR @@global.innodb_read_only`（`super_read_only` 会同时置上 `read_only`）。服务器拒绝写入时，
+  整个池每 2 秒最多关掉一个连接（第一次拒绝立即关）、新建一个；新连接按主机名重新解析（sqlx 每次建连都
+  `TcpStream::connect((host, port))`），所以故障切换后主机名已指向新主库时，池在大约「连接数 × 2 秒」内全部移到新主库，
+  不用重启，也不用等 sqlx 默认 30 分钟的 `max_lifetime`。两次替换之间，拒绝写入的连接照常交出：读正常，写入照常
+  失败为 `ReadOnly`。所以只读窗口（维护时的 `super_read_only`、提升前的几秒、DNS TTL）里不会每个请求都重连，
+  被降级的服务器每个池每 2 秒只多一个新连接。第一次拒绝记一条 WARN，它的恢复记一条 INFO；同时连到可写和只读
+  服务器（切换中新旧连接并存，或轮询 DNS 混进了副本）时每次探测都会翻转，WARN 每分钟最多一条，只有记过 WARN
+  的拒绝才在恢复时记 INFO，其余是 DEBUG（只是继续用着的连接是 TRACE）。SQLite 保持 ping。
+  `tests/read_only_failover.rs` 让池经过一个测试自己的 TCP 转发器（代替主机名）连接，旧服务器变只读后把转发器指向
+  另一台可写服务器，断言替换频率和写入落到新服务器。
+  - 每个 Forge 池都是写池，都会检查。把 Forge 池指向只读副本，会每 2 秒换一个连接（不会失败，但连接持续重建）；
+    产品以后要加副本池时，再为它加一个明确的访问类型。
   - MySQL 上拥有 `SUPER` 或 `CONNECTION_ADMIN` 的账号在只有 `read_only`（没有 `super_read_only`）时仍能写入，
     检查照样把服务器当作只读；产品的数据库账号不要有这两个权限（这也能防止写到被降级的旧主库）。
   - 不覆盖：前面有代理（PgBouncer、ProxySQL 等）、代理把新连接继续路由到旧主库的情况。关掉客户端连接不会让代理

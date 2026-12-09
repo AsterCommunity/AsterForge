@@ -725,12 +725,18 @@ async fn connect_once(
     let is_sqlite = url.starts_with("sqlite:");
     let max_connections = max_connections(cfg, is_sqlite);
 
+    let backend = backend_from_url(&url);
+    // The backends `writable::probe_before_acquire` installs the write probe for.
+    let write_probe = matches!(
+        backend,
+        Some(DatabaseBackend::Postgres | DatabaseBackend::MySql)
+    );
     aster_forge_logging::debug!(
         backend = backend_of_url(&url),
         role = "writer",
         max_connections,
         min_connections = MIN_CONNECTIONS,
-        before_acquire = if is_sqlite { "ping" } else { "write_probe" },
+        before_acquire = if write_probe { "write_probe" } else { "ping" },
         "database pool options resolved"
     );
     let mut opt = ConnectOptions::new(&url);
@@ -740,7 +746,7 @@ async fn connect_once(
         .test_before_acquire(true);
     // A `PostgreSQL` or `MySQL` pool checks that the server accepts writes instead of pinging.
     #[cfg(any(feature = "postgres", feature = "mysql"))]
-    if let Some(backend) = backend_from_url(&url) {
+    if let Some(backend) = backend {
         writable::probe_before_acquire(&mut opt, backend);
     }
 

@@ -1,60 +1,153 @@
 //! The probe a `PostgreSQL` or `MySQL` pool runs before it hands out an idle connection (#467):
 //! whether the server still accepts writes. It replaces sqlx's ping, at the same cost (one round
-//! trip), and closes a connection to a server that refuses writes, so the pool opens a new one.
+//! trip), and closes a connection to a server that refuses writes, at most one per
+//! [`REPLACE_INTERVAL`], so the pool opens a new one.
 //!
 //! After a failover that leaves the old primary running read-only, the pool's connections to it
 //! stay alive and pass a ping, so every write on them would fail (`DatabaseErrorKind::ReadOnly`)
 //! until the connection was replaced: up to sqlx's 30-minute `max_lifetime`. With the probe the
-//! pool drops them at the next acquire, and a new connection resolves the host name again and
-//! reaches the new primary. sqlx runs the probe only on idle connections it reuses, never on one
-//! it has just opened: while no writable server exists, a write fails as `ReadOnly`, and the next
-//! acquire tries again, with no reconnect loop.
+//! pool replaces them, and each new connection resolves the host name again (sqlx connects by
+//! name, `TcpStream::connect((host, port))`) and reaches the new primary: the first at once, then
+//! one per interval, so a pool of `n` connections has moved within about `n` intervals. Between
+//! replacements a refused connection is handed out all the same: reads work on it, and a write
+//! fails as `ReadOnly`, as it did before. So while no writable server exists, nothing reconnects
+//! more than once per interval, whatever the request rate; sqlx probes only idle connections it
+//! reuses, never one it has just opened.
 //!
-//! Every Forge pool is a writer pool and probes. A pool pointed at a read replica would close an
-//! idle connection at each acquire and open a new one (churn, not failure); a product that adds a
-//! replica pool gets an explicit access type then.
+//! Every Forge pool is a writer pool and probes. A pool pointed at a read replica would replace
+//! one connection per interval (churn, not failure); a product that adds a replica pool gets an
+//! explicit access type then.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use sea_orm::sqlx::{Executor as _, Row as _};
 use sea_orm::{ConnectOptions, DatabaseBackend};
 
-/// Whether the server refused writes at the last probe, for edge-triggered logging: the first
-/// refusal is a WARN, the repeats DEBUG, the recovery an INFO.
+/// The least time between two connections a pool closes because their server refuses writes.
+/// Short enough that the pool has moved to a new primary within a few seconds per connection;
+/// long enough that a read-only window (a maintenance `super_read_only`, the seconds before a
+/// promotion, a DNS TTL) costs the demoted server one new connection per pool every 2 seconds,
+/// not one per request.
+pub(super) const REPLACE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The least time between two WARNs that the server refuses writes. A pool that reaches writable
+/// and read-only servers at once (old and new connections during a failover, or round-robin DNS
+/// that includes a replica) flips with every probe; it warns once a minute, and announces the
+/// recovery only of a refusal it warned about.
+pub(super) const WARN_INTERVAL: Duration = Duration::from_mins(1);
+
+/// What the probes of one pool have seen.
+#[derive(Debug, Default)]
+struct EdgeState {
+    /// The last probe found the server refusing writes.
+    refusing: bool,
+    /// When the pool last closed a connection because its server refused writes.
+    last_replaced: Option<Instant>,
+    /// When the last WARN was logged.
+    last_warned: Option<Instant>,
+    /// A WARN was logged whose recovery has not been announced yet.
+    warned: bool,
+}
+
+/// What one probe leads to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Logged {
+    Nothing,
+    Warn,
+    Info,
+    Debug,
+    Replace,
+    Trace,
+}
+
+/// The pool's view of whether its server accepts writes: when to replace a connection, and
+/// edge-triggered logging (the first refusal a WARN, at most one per [`WARN_INTERVAL`], its
+/// recovery an INFO, the rest DEBUG or TRACE).
 #[derive(Debug, Default)]
 pub(super) struct WritableEdge {
-    refusing: AtomicBool,
+    state: Mutex<EdgeState>,
 }
 
 impl WritableEdge {
-    /// Records one probe and returns whether the pool may hand out the connection.
-    pub(super) fn observe(&self, writable: bool, backend: &'static str) -> bool {
-        if writable {
-            if self.refusing.swap(false, Ordering::AcqRel) {
-                aster_forge_logging::info!(
-                    backend,
-                    "database server accepts writes again; pooled connections are reused"
-                );
-            }
-        } else if self.refusing.swap(true, Ordering::AcqRel) {
-            aster_forge_logging::debug!(
+    /// Records one probe at `now` and returns whether the pool may hand out the connection: always
+    /// for a writable server; for a refusing one, unless the pool closed no connection for that
+    /// reason within [`REPLACE_INTERVAL`] (then this one is closed).
+    pub(super) fn observe(&self, writable: bool, backend: &'static str, now: Instant) -> bool {
+        let (keep, logged) = self.decide(writable, now);
+        match logged {
+            Logged::Nothing => {}
+            Logged::Warn => aster_forge_logging::warn!(
                 backend,
-                "database server refuses writes; closing another pooled connection"
-            );
-        } else {
-            aster_forge_logging::warn!(
+                "database server refuses writes; replacing its pooled connections"
+            ),
+            Logged::Info => aster_forge_logging::info!(
                 backend,
-                "database server refuses writes; closing its pooled connections"
-            );
+                "database server accepts writes again; pooled connections are reused"
+            ),
+            Logged::Debug => aster_forge_logging::debug!(
+                backend,
+                "database server refuses writes again; replacing its pooled connections"
+            ),
+            Logged::Replace => aster_forge_logging::debug!(
+                backend,
+                "database server refuses writes; closing one pooled connection"
+            ),
+            Logged::Trace => aster_forge_logging::trace!(
+                backend,
+                "database server refuses writes; connection kept until the next replacement"
+            ),
         }
-        writable
+        keep
+    }
+
+    fn decide(&self, writable: bool, now: Instant) -> (bool, Logged) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if writable {
+            if !state.refusing {
+                return (true, Logged::Nothing);
+            }
+            state.refusing = false;
+            let logged = if state.warned {
+                state.warned = false;
+                Logged::Info
+            } else {
+                Logged::Debug
+            };
+            return (true, logged);
+        }
+        let edge = if state.refusing {
+            None
+        } else {
+            state.refusing = true;
+            let warn = state
+                .last_warned
+                .is_none_or(|at| now.saturating_duration_since(at) >= WARN_INTERVAL);
+            if warn {
+                state.last_warned = Some(now);
+                state.warned = true;
+            }
+            Some(if warn { Logged::Warn } else { Logged::Debug })
+        };
+        let replace = state
+            .last_replaced
+            .is_none_or(|at| now.saturating_duration_since(at) >= REPLACE_INTERVAL);
+        if replace {
+            state.last_replaced = Some(now);
+        }
+        let logged = edge.unwrap_or(if replace {
+            Logged::Replace
+        } else {
+            Logged::Trace
+        });
+        (!replace, logged)
     }
 }
 
 /// `PostgreSQL`: `on` on a hot standby and under `default_transaction_read_only`. A setting
-/// reloaded with `pg_reload_conf()` reaches an idle session only after its next statement, so the
-/// first acquire after such a reload can pass and its write fail once.
+/// reloaded with `pg_reload_conf()` already holds for the probe: a session applies a pending
+/// reload after reading its next command and before running it (`PostgresMain`), and the probe
+/// runs in a transaction of its own.
 #[cfg(feature = "postgres")]
 const POSTGRES_PROBE: &str = "SELECT current_setting('transaction_read_only')";
 
@@ -80,7 +173,7 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                     Box::pin(async move {
                         let row = (&mut *connection).fetch_one(POSTGRES_PROBE).await?;
                         let read_only: String = row.try_get(0)?;
-                        Ok(edge.observe(read_only != "on", "postgres"))
+                        Ok(edge.observe(read_only != "on", "postgres", Instant::now()))
                     })
                 });
         }
@@ -93,7 +186,7 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                     Box::pin(async move {
                         let row = (&mut *connection).fetch_one(MYSQL_PROBE).await?;
                         let read_only: i64 = row.try_get(0)?;
-                        Ok(edge.observe(read_only == 0, "mysql"))
+                        Ok(edge.observe(read_only == 0, "mysql", Instant::now()))
                     })
                 });
         }
