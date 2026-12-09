@@ -17,7 +17,7 @@ use super::*;
 
 /// What a test transaction can fail with.
 #[derive(Debug)]
-enum StepError {
+pub(super) enum StepError {
     Database(aster_forge_db::DbError),
     Accounts(AccountStoreError),
     Mfa(MfaStoreError),

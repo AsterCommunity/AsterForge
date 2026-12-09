@@ -3,6 +3,7 @@
 -- and records the released schema, which never changes.
 -- entry com.astercosm.forge.auth.accounts/m20261208_000001_accounts
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
+-- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_accounts_created" ON "aster_forge_auth_accounts" ( "deleted_at" , "created_at" , "id" )
 index CREATE INDEX "idx_aster_forge_auth_accounts_status" ON "aster_forge_auth_accounts" ( "deleted_at" , "status" , "created_at" , "id" )

@@ -14,6 +14,7 @@ use aster_forge_auth::{
     JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, PENDING_SIGN_INS_TABLE, RandomIdSource,
 };
 
+use super::sign_in::StepError;
 use super::*;
 
 /// The account store reading `clock`: it dates the pending rows and judges their expiry.
@@ -40,7 +41,7 @@ pub(super) async fn started(
             .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
             .await?
         {
-            SignInDecision::SecondFactorNeeded(token) => Ok::<_, MfaStoreError>(token),
+            SignInDecision::SecondFactorNeeded(token) => Ok::<_, StepError>(token),
             other => panic!("the code is asked for, got {}", other.as_str()),
         }
     })
@@ -81,7 +82,7 @@ async fn continued_by(
     let budget = ample().await;
     with_transaction(&AuthConnection::new(db), async |auth| {
         let ContinuedLock::Pending(pending) = accounts.continue_sign_in(auth, token).await? else {
-            return Ok::<_, MfaStoreError>("sign_in_again");
+            return Ok::<_, StepError>("sign_in_again");
         };
         assert_eq!(pending.pending_id(), id, "the token's own sign-in");
         assert_eq!(pending.account().id(), account, "the token's own account");
@@ -265,7 +266,7 @@ pub(super) async fn an_account_keeps_its_newest_pending_sign_ins(backend: Backen
     }
     assert_eq!(
         pending_rows(&db, ALICE).await,
-        i64::try_from(PENDING_SIGN_INS_KEPT).expect("count"),
+        <i64 as TryFrom<usize>>::try_from(PENDING_SIGN_INS_KEPT).expect("count"),
         "the cap"
     );
     assert_eq!(
