@@ -162,9 +162,11 @@ cutover: stop old instances before the new one migrates. (#139)
     each step judged from the catalog, so a rerun continues after a crash on `MySQL`
     (`ReshapeOutcome::{Reshaped, AlreadyReshaped}`). Refused before any change:
     `ProfilesTableExists`, `MissingAccounts`, `SequenceInUse` (`PostgreSQL`), `ForeignKeysOn`,
-    `TriggersOnUsers` and `UnsupportedOnSqlite` (what the `SQLite` rebuild would lose: `CHECK`,
-    collations, deferrable or several-column keys, generated columns, views and other tables'
-    triggers naming the table). Indexes holding a moved column go on every backend (`MySQL`
+    `TriggersOnUsers` (`SQLite`) and `ReshapeUnsupported { table, what }` (what the reshape cannot
+    carry: on `SQLite` `CHECK`, collations, `ON CONFLICT`, deferrable or several-column keys,
+    generated columns, `WITHOUT ROWID` and `STRICT` tables, views and other tables' triggers naming
+    the table; on `MySQL` a foreign key from a moved column, or an index over a moved column that a
+    kept column's foreign key needs). Indexes holding a moved column go on every backend (`MySQL`
     included, which would narrow them); unique constraints on kept columns stay.
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.

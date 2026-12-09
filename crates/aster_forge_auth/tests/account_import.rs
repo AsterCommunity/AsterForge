@@ -72,7 +72,8 @@ use reshape::{
 };
 use reshape_edges::{
     an_adoption_killed_in_the_migration_run_completes, both_postgres_id_forms_lose_their_counter,
-    only_indexes_on_kept_columns_survive, the_sqlite_rebuild_refuses_what_it_would_lose,
+    mysql_refuses_keys_it_cannot_keep, only_indexes_on_kept_columns_survive,
+    the_sqlite_rebuild_refuses_what_it_would_lose,
 };
 use reshape_killed::an_adoption_killed_at_any_step_completes;
 
@@ -314,7 +315,7 @@ async fn create_legacy_tables(db: &DatabaseConnection, shape: Shape) {
             &["status", "created_at"][..],
             false,
         ),
-        ("idx_users_email_role", &["email", "role"][..], true),
+        ("idx_users_version_id", &["session_version", "id"][..], true),
     ] {
         let mut index = Index::create();
         index.name(name).table(Alias::new(USERS));
@@ -560,6 +561,7 @@ async fn contract(backend: Backend) {
     only_indexes_on_kept_columns_survive(backend).await;
     both_postgres_id_forms_lose_their_counter(backend).await;
     the_sqlite_rebuild_refuses_what_it_would_lose(backend).await;
+    mysql_refuses_keys_it_cannot_keep(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -69,7 +69,7 @@ pub(super) async fn only_indexes_on_kept_columns_survive(backend: Backend) {
     for gone in [
         "idx_users_username",
         "idx_users_status_created",
-        "idx_users_email_role",
+        "idx_users_version_id",
     ] {
         assert!(
             !indexes.contains(&gone.to_owned()),
@@ -162,15 +162,10 @@ pub(super) async fn both_postgres_id_forms_lose_their_counter(backend: Backend) 
     }
 }
 
-/// On `SQLite` the rebuild refuses what it would lose (a `CHECK`, a view or another table's trigger
-/// naming the table), listing each, and changes nothing; a unique constraint over kept columns is
-/// carried.
-pub(super) async fn the_sqlite_rebuild_refuses_what_it_would_lose(backend: Backend) {
+/// A legacy database after the account import, with a one-connection pool to reshape on (on
+/// `SQLite` without foreign key enforcement, as a product migration runs).
+async fn imported(backend: Backend) -> (TestDatabase, DatabaseConnection, DatabaseConnection) {
     let (database, db) = open(backend, Shape::Drive).await;
-    if db.get_database_backend() != DatabaseBackend::Sqlite {
-        close(database, db).await;
-        return;
-    }
     create_children(&db).await;
     seed_family(&db).await;
     import(Shape::Drive)
@@ -178,57 +173,151 @@ pub(super) async fn the_sqlite_rebuild_refuses_what_it_would_lose(backend: Backe
         .await
         .expect("import");
     let migration = independent_connections(&database, 1).await.remove(0);
-    execute(&migration, "PRAGMA foreign_keys = OFF").await;
-    let reshape = async || {
-        import(Shape::Drive)
-            .reshape(&SchemaManager::new(&migration))
+    if backend_is_sqlite(&migration) {
+        execute(&migration, "PRAGMA foreign_keys = OFF").await;
+    }
+    (database, db, migration)
+}
+
+/// Runs `setup` on a fresh imported database, then the reshape, which must refuse with `expected`
+/// among what it lists and change nothing.
+async fn refused_with(backend: Backend, setup: &[&str], expected: &str) {
+    let (database, db, migration) = imported(backend).await;
+    for sql in setup {
+        execute(&migration, sql).await;
+    }
+    let refused = import(Shape::Drive)
+        .reshape(&SchemaManager::new(&migration))
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            Err(AccountImportError::ReshapeUnsupported { what, .. })
+                if what.iter().any(|found| found == expected)
+        ),
+        "{expected}: {refused:?}"
+    );
+    assert!(
+        SchemaManager::new(&migration)
+            .has_column(USERS, "password_hash")
             .await
-    };
-    for (setup, undo, expected) in [
+            .expect("catalog"),
+        "nothing changed"
+    );
+    migration.close().await.expect("close");
+    close(database, db).await;
+}
+
+/// A legacy table that is rebuilt with `columns` (and the copied rows), on `SQLite`.
+fn rebuilt_users(columns: &str, options: &str) -> Vec<String> {
+    vec![
+        format!("CREATE TABLE users_new ({columns}){options}"),
+        "INSERT INTO users_new (id, password_hash, role) SELECT id, password_hash, role FROM users"
+            .to_owned(),
+        "DROP TABLE users".to_owned(),
+        "ALTER TABLE users_new RENAME TO users".to_owned(),
+    ]
+}
+
+/// On `SQLite` the rebuild refuses what it would lose, each listed, and changes nothing; a unique
+/// index over kept columns is carried.
+pub(super) async fn the_sqlite_rebuild_refuses_what_it_would_lose(backend: Backend) {
+    let (database, db) = open(backend, Shape::Drive).await;
+    let sqlite = backend_is_sqlite(&db);
+    close(database, db).await;
+    if !sqlite {
+        return;
+    }
+    for (setup, expected) in [
         (
-            "CREATE VIEW admins AS SELECT id FROM users WHERE role = 'admin'",
-            "DROP VIEW admins",
+            vec!["CREATE VIEW admins AS SELECT id FROM users WHERE role = 'admin'".to_owned()],
             "view admins names users",
         ),
         (
-            "CREATE TRIGGER files_touch AFTER INSERT ON files BEGIN \
-             UPDATE users SET role = role WHERE id = NEW.owner_id; END",
-            "DROP TRIGGER files_touch",
+            vec![
+                "CREATE TRIGGER files_touch AFTER INSERT ON files BEGIN \
+                 UPDATE users SET role = role WHERE id = NEW.owner_id; END"
+                    .to_owned(),
+            ],
             "trigger files_touch names users",
         ),
         (
-            "ALTER TABLE users ADD COLUMN quota INTEGER CHECK (quota >= 0)",
-            "ALTER TABLE users DROP COLUMN quota",
+            vec!["ALTER TABLE users ADD COLUMN quota INTEGER CHECK (quota >= 0)".to_owned()],
             "a CHECK constraint",
         ),
-    ] {
-        execute(&migration, setup).await;
-        let refused = reshape().await;
-        assert!(
-            matches!(
-                &refused,
-                Err(AccountImportError::UnsupportedOnSqlite { what, .. })
-                    if what.iter().any(|found| found == expected)
+        (
+            vec!["ALTER TABLE users ADD COLUMN motto TEXT COLLATE NOCASE".to_owned()],
+            "a column collation",
+        ),
+        (
+            vec![
+                "ALTER TABLE users ADD COLUMN team INTEGER REFERENCES policy_groups (id) \
+                 DEFERRABLE INITIALLY DEFERRED"
+                    .to_owned(),
+            ],
+            "a deferrable foreign key",
+        ),
+        (
+            vec!["ALTER TABLE users ADD COLUMN next INTEGER GENERATED ALWAYS AS (id + 1)".to_owned()],
+            "a generated column",
+        ),
+        (
+            vec!["ALTER TABLE users ADD COLUMN after INTEGER AS (id + 2)".to_owned()],
+            "a generated column",
+        ),
+        (
+            vec!["ALTER TABLE users ADD COLUMN code TEXT NOT NULL ON CONFLICT REPLACE DEFAULT ''".to_owned()],
+            "an ON CONFLICT clause",
+        ),
+        (
+            [
+                vec![
+                    "CREATE TABLE pairs (a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY (a, b))"
+                        .to_owned(),
+                ],
+                rebuilt_users(
+                    "id INTEGER NOT NULL PRIMARY KEY, password_hash TEXT NOT NULL, \
+                     role TEXT NOT NULL, a INTEGER, b INTEGER, \
+                     FOREIGN KEY (a, b) REFERENCES pairs (a, b)",
+                    "",
+                ),
+            ]
+            .concat(),
+            "a foreign key over several columns (a,b)",
+        ),
+        (
+            rebuilt_users(
+                "id INTEGER NOT NULL PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL",
+                " WITHOUT ROWID",
             ),
-            "{expected}: {refused:?}"
-        );
-        assert!(
-            SchemaManager::new(&migration)
-                .has_column(USERS, "password_hash")
-                .await
-                .expect("catalog"),
-            "nothing changed"
-        );
-        execute(&migration, undo).await;
+            "a WITHOUT ROWID table",
+        ),
+        (
+            rebuilt_users(
+                "id INTEGER NOT NULL PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL",
+                " STRICT",
+            ),
+            "a STRICT table",
+        ),
+    ] {
+        let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
+        refused_with(backend, &setup, expected).await;
     }
 
     // A unique index over kept columns survives the rebuild.
+    let (database, db, migration) = imported(backend).await;
     execute(
         &migration,
         "CREATE UNIQUE INDEX idx_users_group_role ON users (policy_group_id, role)",
     )
     .await;
-    assert_eq!(reshape().await.expect("reshape"), ReshapeOutcome::Reshaped);
+    assert_eq!(
+        import(Shape::Drive)
+            .reshape(&SchemaManager::new(&migration))
+            .await
+            .expect("reshape"),
+        ReshapeOutcome::Reshaped
+    );
     migration.close().await.expect("close");
     assert!(
         profile_indexes(&db)
@@ -236,6 +325,39 @@ pub(super) async fn the_sqlite_rebuild_refuses_what_it_would_lose(backend: Backe
             .contains(&"idx_users_group_role".to_owned())
     );
     close(database, db).await;
+}
+
+/// On `MySQL` statement 1 would fail untyped on a foreign key from a moved column (error 1828), and
+/// on dropping an index a kept column's foreign key needs (error 1553): both are refused first.
+pub(super) async fn mysql_refuses_keys_it_cannot_keep(backend: Backend) {
+    let (database, db) = open(backend, Shape::Drive).await;
+    let mysql = db.get_database_backend() == DatabaseBackend::MySql;
+    close(database, db).await;
+    if !mysql {
+        return;
+    }
+    refused_with(
+        backend,
+        &[
+            "CREATE TABLE statuses (name VARCHAR(16) NOT NULL PRIMARY KEY)",
+            "INSERT INTO statuses (name) VALUES ('active'), ('disabled')",
+            "ALTER TABLE users ADD CONSTRAINT fk_users_status \
+             FOREIGN KEY (status) REFERENCES statuses (name)",
+        ],
+        "the foreign key fk_users_status on the moved column status",
+    )
+    .await;
+    refused_with(
+        backend,
+        &[
+            "ALTER TABLE users ADD COLUMN team_id BIGINT NULL, \
+             ADD INDEX idx_users_team_email (team_id, email)",
+            "ALTER TABLE users ADD CONSTRAINT fk_users_team \
+             FOREIGN KEY (team_id) REFERENCES policy_groups (id)",
+        ],
+        "the foreign key fk_users_team, whose only index holds a moved column",
+    )
+    .await;
 }
 
 /// The adoption through `run_product_migrations`, killed after the reshape dropped the columns (in

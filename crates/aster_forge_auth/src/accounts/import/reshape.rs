@@ -96,8 +96,8 @@ impl AccountImport {
     /// [`AccountImportError::MissingAccounts`] when a legacy id has no account (the copy did not
     /// run); [`AccountImportError::SequenceInUse`] on `PostgreSQL` when another column's default
     /// draws from `id`'s sequence; [`AccountImportError::ForeignKeysOn`] and
-    /// [`AccountImportError::TriggersOnUsers`] and [`AccountImportError::UnsupportedOnSqlite`]
-    /// on `SQLite`; [`AccountImportError::Database`] when
+    /// [`AccountImportError::TriggersOnUsers`] on `SQLite`;
+    /// [`AccountImportError::ReshapeUnsupported`] on `SQLite` and `MySQL`; [`AccountImportError::Database`] when
     /// a statement fails. Nothing changed after a refusal.
     pub async fn reshape(
         &self,

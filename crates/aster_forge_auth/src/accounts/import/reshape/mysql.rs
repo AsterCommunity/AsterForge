@@ -1,6 +1,9 @@
 //! The reshape on `MySQL`, where every DDL statement commits: three statements, each judged
 //! from the catalog, so a rerun continues after any of them.
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
@@ -23,11 +26,18 @@ pub(super) async fn reshape(
 ) -> Result<(), AccountImportError> {
     let table = quoted(BACKEND, pending.users);
     if !pending.moved.is_empty() {
-        let drop_indexes: String = indexes_with(conn, pending)
-            .await?
-            .iter()
-            .map(|index| format!("DROP INDEX {}, ", quoted(BACKEND, index)))
-            .collect();
+        let dropped = indexes_with(conn, pending).await?;
+        let what = unsupported(conn, pending, &dropped).await?;
+        if !what.is_empty() {
+            return Err(AccountImportError::ReshapeUnsupported {
+                table: pending.users,
+                what,
+            });
+        }
+        let mut drop_indexes = String::new();
+        for index in &dropped {
+            let _ = write!(drop_indexes, "DROP INDEX {}, ", quoted(BACKEND, index));
+        }
         execute(
             conn,
             &format!(
@@ -79,6 +89,70 @@ async fn indexes_with(
         }
     }
     Ok(indexes.into_iter().collect())
+}
+
+/// What statement 1 cannot do, refused before it runs: drop a column a foreign key of the legacy
+/// table uses (error 1828), or drop an index a kept column's foreign key needs (error 1553; `MySQL`
+/// keeps an index whose leading columns are the key's).
+async fn unsupported(
+    conn: &impl ConnectionTrait,
+    pending: &Pending,
+    dropped: &[String],
+) -> Result<Vec<String>, AccountImportError> {
+    let users = pending.users;
+    let moved = |column: &str| {
+        pending
+            .moved
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(column))
+    };
+    // Each foreign key's columns, in order.
+    let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in conn
+        .query_all_raw(Statement::from_sql_and_values(
+            BACKEND,
+            "SELECT CONSTRAINT_NAME, COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? \
+             AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION",
+            [users.into()],
+        ))
+        .await?
+    {
+        keys.entry(row.try_get_by_index(0)?)
+            .or_default()
+            .push(row.try_get_by_index(1)?);
+    }
+    // The indexes statement 1 keeps, each with its columns in order.
+    let mut kept: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in conn
+        .query_all_raw(Statement::from_sql_and_values(
+            BACKEND,
+            "SELECT INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY INDEX_NAME, SEQ_IN_INDEX",
+            [users.into()],
+        ))
+        .await?
+    {
+        let index: String = row.try_get_by_index(0)?;
+        if !dropped.contains(&index) {
+            kept.entry(index)
+                .or_default()
+                .push(row.try_get_by_index(1)?);
+        }
+    }
+    let mut what = Vec::new();
+    for (key, columns) in &keys {
+        if let Some(column) = columns.iter().find(|column| moved(column)) {
+            what.push(format!(
+                "the foreign key {key} on the moved column {column}"
+            ));
+        } else if !kept.values().any(|index| index.starts_with(columns)) {
+            what.push(format!(
+                "the foreign key {key}, whose only index holds a moved column"
+            ));
+        }
+    }
+    Ok(what)
 }
 
 /// `id`'s column type when it still has `AUTO_INCREMENT`.

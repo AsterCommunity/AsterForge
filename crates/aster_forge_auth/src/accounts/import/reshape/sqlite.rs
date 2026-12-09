@@ -64,7 +64,7 @@ pub(super) async fn reshape(
     }
     let what = preflight::unsupported(conn, users, &pending.moved).await?;
     if !what.is_empty() {
-        return Err(AccountImportError::UnsupportedOnSqlite { table: users, what });
+        return Err(AccountImportError::ReshapeUnsupported { table: users, what });
     }
     let legacy_alter = text(conn, "PRAGMA legacy_alter_table").await?;
     execute(conn, "PRAGMA legacy_alter_table = OFF").await?;

@@ -73,15 +73,18 @@ pub enum AccountImportError {
         /// The profile table.
         profiles: &'static str,
     },
-    /// On `SQLite`, the legacy table or the schema around it has what the table rebuild would
-    /// lose or break: a `CHECK`, a column collation, a deferrable or several-column foreign key, a
-    /// generated column, or a view or another table's trigger that names the table. Each is listed
-    /// in words; the product moves or drops them first. Nothing changed.
-    #[error("the rebuild of {table} would lose {what:?}; move or drop them first")]
-    UnsupportedOnSqlite {
+    /// The legacy table or the schema around it has what the reshape cannot carry. On `SQLite`
+    /// (whose reshape rebuilds the table): a `CHECK`, a column collation, an `ON CONFLICT` clause,
+    /// a deferrable or several-column foreign key, a generated column, a `WITHOUT ROWID` or
+    /// `STRICT` table, or a view or another table's trigger that names the table. On `MySQL`: a
+    /// foreign key from a moved column, or an index over a moved column that a kept column's
+    /// foreign key needs. Each is listed in words; the product moves or drops them first. Nothing
+    /// changed.
+    #[error("the reshape of {table} cannot carry {what:?}; move or drop them first")]
+    ReshapeUnsupported {
         /// The legacy users table.
         table: &'static str,
-        /// What it would lose, in words.
+        /// What it cannot carry, in words.
         what: Vec<String>,
     },
     /// Legacy ids without an account (at most 100 listed): the account import did not run, or

@@ -23,6 +23,9 @@ pub(super) async fn unsupported(
         ("COLLATE", "a column collation"),
         ("DEFERRABLE", "a deferrable foreign key"),
         ("GENERATED", "a generated column"),
+        ("CONFLICT", "an ON CONFLICT clause"),
+        ("WITHOUT", "a WITHOUT ROWID table"),
+        ("STRICT", "a STRICT table"),
     ] {
         if contains_word(&keywords, keyword) {
             found.push(what.to_owned());
@@ -105,7 +108,9 @@ pub(super) async fn autoincrement(
     ))
 }
 
-/// `sql` with every `'…'` string literal replaced by a space.
+/// `sql` with every `'…'` string literal replaced by a space. Quoted identifiers and comments stay,
+/// so a column or comment spelled like a keyword makes the preflight refuse a table it could
+/// carry: it can only refuse too much, never too little.
 fn without_literals(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut in_literal = false;
