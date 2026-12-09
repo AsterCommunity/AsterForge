@@ -150,7 +150,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `auth?`（同层）、`crypto`、`db?`、`db_migration?`、`http?`、`logging`、`tls`、`utils`、`validation` | 领域 `com.astercosm.forge.external_auth`：外部身份、登录流程、待关联流程（P11，feature `store` 和 `migrations`） |
 | `aster_forge_webdav` | WebDAV 协议引擎 | `utils`、`xml` | — |
 
-L2 已登记的同层依赖：`external_auth → auth`（`default-features = false`，P11 加入），外部身份按 `AccountId` 存储并遵守 auth 的全局加锁顺序。没有反向依赖，`auth` 也不依赖 `external_auth`，所以不会成环。`auth → mail`、`auth → audit`（feature `account-flows`，只开 `store`，#230）：账号流程在投递事务里用它们的 `create_in` 写发件箱行和审计行。`mail`、`audit` 不依赖任何 auth crate，不会成环。
+L2 已登记的同层依赖：`external_auth → auth`（`default-features = false`，P11 加入），外部身份按 `AccountId` 存储并遵守 auth 的全局加锁顺序。没有反向依赖，`auth` 也不依赖 `external_auth`，所以不会成环。`auth → mail`、`auth → audit`（feature `account-flows`，只开 `store`，#230）：账号流程在投递事务里用它们的 `create_in` 写发件箱行和审计行。`mail`、`audit` 不依赖任何 auth crate，不会成环。auth 通过 mail 只拿到 `aster_forge_tls` 这个 crate，从不经它选择 TLS 后端（RFC 0003）。
 
 ### L3 组合
 

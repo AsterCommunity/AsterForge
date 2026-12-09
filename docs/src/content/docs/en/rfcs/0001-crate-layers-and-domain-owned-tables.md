@@ -158,7 +158,7 @@ Registered L0 same-layer edges to `logging` (#295 L2), one for each L0 crate tha
 | `aster_forge_external_auth` | External auth provider drivers; the external sign-in flow kernel (#148) | `auth?` (same layer), `crypto`, `db?`, `db_migration?`, `http?`, `logging`, `tls`, `utils`, `validation` | domain `com.astercosm.forge.external_auth`: external identities, login flows, pending flows (P11, features `store` and `migrations`) |
 | `aster_forge_webdav` | WebDAV protocol engine | `utils`, `xml` | — |
 
-Registered L2 same-layer edge: `external_auth → auth` (`default-features = false`, added in P11). External identities are keyed by `AccountId` and follow auth's global lock order. Nothing points back, and `auth` doesn't depend on `external_auth`, so there is no cycle. `auth → mail` and `auth → audit` (feature `account-flows`, `store` only, #230): the account flows write the outbox row and the audit row with their `create_in` in the delivery transaction. Neither `mail` nor `audit` depends on an auth crate, so there is no cycle.
+Registered L2 same-layer edge: `external_auth → auth` (`default-features = false`, added in P11). External identities are keyed by `AccountId` and follow auth's global lock order. Nothing points back, and `auth` doesn't depend on `external_auth`, so there is no cycle. `auth → mail` and `auth → audit` (feature `account-flows`, `store` only, #230): the account flows write the outbox row and the audit row with their `create_in` in the delivery transaction. Neither `mail` nor `audit` depends on an auth crate, so there is no cycle. Through `mail`, `auth` gets the `aster_forge_tls` crate but never selects a TLS backend (RFC 0003).
 
 ### L3 compositions
 

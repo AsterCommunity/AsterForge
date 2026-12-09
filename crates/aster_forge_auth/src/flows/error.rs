@@ -43,6 +43,9 @@ pub(super) enum FlowError<E> {
     Audit(#[from] AuditLogStoreError),
     #[error("the delivery's idempotency key was refused")]
     DeliveryKey(#[from] IdempotencyKeyError),
+    /// The delivery's own fresh key was already in the outbox or the audit log.
+    #[error("the delivery's idempotency key is already taken")]
+    KeyTaken,
     #[error("the transaction failed")]
     Database(#[from] DbError),
     #[error("a product hook failed")]
@@ -70,7 +73,8 @@ impl<E> FlowError<E> {
             | Self::Cooldowns(_)
             | Self::Outbox(_)
             | Self::Audit(_)
-            | Self::DeliveryKey(_) => false,
+            | Self::DeliveryKey(_)
+            | Self::KeyTaken => false,
             Self::Hook(error) => hook(error),
         }
     }

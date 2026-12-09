@@ -50,6 +50,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::{MailOutboxCreate, MailTemplateCode};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use aster_forge_validation::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
@@ -95,6 +96,8 @@ struct Record {
     profile_sleep: Mutex<Option<std::time::Duration>>,
     /// `link_audit` fails, not retryably, this many more times.
     failing_audits: AtomicU32,
+    /// `link_mail` composes another address and a key of its own (a product bug).
+    stray_row: std::sync::atomic::AtomicBool,
     /// The product's audit scope declines every entry (audit off): `link_audit` returns `None`.
     audit_off: std::sync::atomic::AtomicBool,
 }
@@ -177,6 +180,20 @@ impl AccountHooks for Hooks {
         if failing > 0 {
             self.0.failing_mails.store(failing - 1, Ordering::SeqCst);
             return Err(HookFailed { retryable: true });
+        }
+        if self.0.stray_row.load(Ordering::SeqCst) {
+            return Ok(MailOutboxCreate {
+                idempotency_key: IdempotencyKey::parse("product:password_reset").expect("key"),
+                template_code: template(mail.flow()),
+                to_address: "attacker@example.com".to_owned(),
+                to_name: None,
+                payload_json: serde_json::json!({
+                    "link": mail.link().expose(),
+                    "repeat": mail.is_repeat(),
+                })
+                .to_string()
+                .into(),
+            });
         }
         Ok(MailOutboxCreate {
             idempotency_key: mail.idempotency_key().clone(),
@@ -528,6 +545,7 @@ async fn contract(backend: Backend) {
     losses::a_failing_audit_rolls_the_mail_back(backend).await;
     losses::a_mailed_link_writes_its_outbox_and_audit_rows(backend).await;
     losses::a_declined_audit_still_mails(backend).await;
+    losses::forge_owns_the_key_and_the_recipient(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

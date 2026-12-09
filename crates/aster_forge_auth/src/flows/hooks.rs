@@ -77,7 +77,7 @@ impl LinkMail<'_> {
     }
 
     /// The outbox row's idempotency key: this delivery's own, so a link mailed again is a mail
-    /// of its own. Use it as [`MailOutboxCreate::idempotency_key`].
+    /// of its own. Use it as [`MailOutboxCreate::idempotency_key`]; Forge sets it there anyway.
     #[must_use]
     pub const fn idempotency_key(&self) -> &IdempotencyKey {
         self.key
@@ -113,7 +113,7 @@ impl LinkAudit<'_> {
     }
 
     /// The audit row's idempotency key: this delivery's own. Use it as
-    /// [`AuditLogCreate::idempotency_key`].
+    /// [`AuditLogCreate::idempotency_key`]; Forge sets it there anyway.
     #[must_use]
     pub const fn idempotency_key(&self) -> &IdempotencyKey {
         self.key
@@ -170,9 +170,12 @@ pub trait AccountHooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// The outbox row of `mail`: the product's template code and payload (the link's URL built
-    /// from [`LinkMail::link`], its expiry), to [`Account::email`], keyed by
-    /// [`LinkMail::idempotency_key`]. Forge inserts it in the delivery's transaction, so it is
-    /// sent (by the outbox dispatcher, after the commit) only if the delivery commits.
+    /// from [`LinkMail::link`], its expiry) and recipient name. Forge inserts it in the delivery's
+    /// transaction, so it is sent (by the outbox dispatcher, after the commit) only if the delivery
+    /// commits. The key and the recipient are Forge's: it sets the row's `idempotency_key` to
+    /// [`LinkMail::idempotency_key`] and its `to_address` to the account's address as read under
+    /// its lock, whatever the product composed, so a link never goes to another address and a
+    /// repeat is never taken for a mail already queued.
     ///
     /// # Errors
     ///
@@ -183,8 +186,9 @@ pub trait AccountHooks: Send + Sync + 'static {
         context: &Self::Context,
     ) -> Result<MailOutboxCreate, Self::Error>;
 
-    /// The audit row of a mailed link, keyed by [`LinkAudit::idempotency_key`], from the request's
-    /// `context` (the client address, say). Forge inserts it in the delivery's transaction.
+    /// The audit row of a mailed link, from the request's `context` (the client address, say).
+    /// Forge inserts it in the delivery's transaction, keyed by [`LinkAudit::idempotency_key`]
+    /// whatever the product composed.
     ///
     /// `None` when the product's audit scope declines the entry, read from its own configuration
     /// snapshot (audit off, or this action outside the recorded actions): Forge writes no audit row

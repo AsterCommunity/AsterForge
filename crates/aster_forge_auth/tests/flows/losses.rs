@@ -226,6 +226,33 @@ pub(super) async fn a_declined_audit_still_mails(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A product that composes another address and a key of its own (a key derived from the action,
+/// as the outbox's general advice goes) still mails the account's address, a row per delivery:
+/// Forge sets both.
+pub(super) async fn forge_owns_the_key_and_the_recipient(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "assumed", "active").await;
+    world.hooks.0.stray_row.store(true, Ordering::SeqCst);
+    deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+    world.clock.set(at(T0 + 60));
+    deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+    let mails = world.mails().await;
+    assert_eq!(
+        mails
+            .iter()
+            .map(|sent| sent.to.as_str())
+            .collect::<Vec<_>>(),
+        ["user1@example.com", "user1@example.com"],
+        "the account's address, twice: the repeat is a mail of its own"
+    );
+    let keys = world.delivery_keys().await;
+    assert_ne!(keys[0].0, keys[1].0, "the delivery's own keys");
+    assert!(keys[0].0.starts_with("aster-forge-auth:password_reset:"));
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A delivery whose hook waits past [`DELIVERY_DEADLINE`] (a product's profile lock that waits
 /// on the network, say) is rolled back and dropped, with one WARN naming the stage, and not
 /// retried: the account is free again, and no slot, link, outbox row or audit row is left. The

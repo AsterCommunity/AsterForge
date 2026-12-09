@@ -5,8 +5,10 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
+use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_validation::login::LoginIdentifier;
 use rand::RngExt as _;
@@ -19,7 +21,7 @@ use super::queue::Request;
 use crate::account::stage::{Cooldown, NoAccount, Open, Token};
 use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
 use crate::verification::{
-    AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
+    AllowanceDecision, CooldownSubject, IssuedLink, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
 
@@ -35,8 +37,10 @@ pub const DELIVERY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The idempotency key of one delivery's outbox and audit rows: the flow and 128 random bits, so a
 /// link mailed again is a mail and an entry of its own. A deadlock retry draws a new one: the
-/// rolled-back attempt left no row. A commit whose outcome is lost is not retried. The prefix, a
-/// flow name and 32 hex digits always make a valid key; an error would end the delivery.
+/// rolled-back attempt left no row. A commit whose outcome is lost is not retried. This departs on
+/// purpose from `MailOutboxCreate::idempotency_key`'s advice (a key derived from the action):
+/// a derived key would collide on a link mailed again. The prefix, a flow name and 32 hex digits
+/// always make a valid key; an error would end the delivery.
 fn delivery_key(flow: MailFlow) -> Result<IdempotencyKey, IdempotencyKeyError> {
     let mut bytes = [0_u8; 16];
     rand::rng().fill(&mut bytes[..]);
@@ -51,6 +55,10 @@ fn delivery_key(flow: MailFlow) -> Result<IdempotencyKey, IdempotencyKeyError> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Stage {
+    /// Waiting for a connection and its `BEGIN`.
+    Begin,
+    /// A retryable failure: the retry's backoff and the next `BEGIN`.
+    Retry,
     Lock,
     Profile,
     Admission,
@@ -62,7 +70,9 @@ enum Stage {
 }
 
 impl Stage {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 10] = [
+        Self::Begin,
+        Self::Retry,
         Self::Lock,
         Self::Profile,
         Self::Admission,
@@ -75,6 +85,8 @@ impl Stage {
 
     const fn as_str(self) -> &'static str {
         match self {
+            Self::Begin => "begin",
+            Self::Retry => "retry",
             Self::Lock => "lock",
             Self::Profile => "profile",
             Self::Admission => "admission",
@@ -92,7 +104,7 @@ struct Progress(AtomicU8);
 
 impl Progress {
     const fn new() -> Self {
-        Self(AtomicU8::new(Stage::Lock as u8))
+        Self(AtomicU8::new(Stage::Begin as u8))
     }
 
     fn reach(&self, stage: Stage) {
@@ -103,7 +115,7 @@ impl Progress {
         Stage::ALL
             .get(usize::from(self.0.load(Ordering::Relaxed)))
             .copied()
-            .unwrap_or(Stage::Lock)
+            .unwrap_or(Stage::Begin)
     }
 }
 
@@ -225,9 +237,23 @@ impl<H: AccountHooks> Inner<H> {
             &connection,
             &retry,
             |Attempt { txn, .. }| {
-                Box::pin(self.attempt(txn, id, request, policy.mail(request.flow), &progress))
+                Box::pin(async {
+                    let outcome = self
+                        .attempt(txn, id, request, policy.mail(request.flow), &progress)
+                        .await;
+                    if outcome.is_ok() {
+                        progress.reach(Stage::Commit);
+                    }
+                    outcome
+                })
             },
-            |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
+            |error: &FlowError<H::Error>| {
+                let retryable = error.is_retryable(|hook| self.hooks.is_retryable(hook));
+                if retryable {
+                    progress.reach(Stage::Retry);
+                }
+                retryable
+            },
         );
         match tokio::time::timeout(DELIVERY_DEADLINE, delivery).await {
             Ok(outcome) => Ok(outcome?),
@@ -300,13 +326,29 @@ impl<H: AccountHooks> Inner<H> {
             .mail_link_in(token.auth(), plan, mail.lifetime())
             .await?;
         let repeat = link.is_repeat();
+        self.queue_mail_and_audit(token.auth(), &account, &link, request, progress)
+            .await?;
+        Ok(Outcome::Mailed { repeat })
+    }
+
+    /// The link's outbox row and audit row, composed by the product and written by Forge in the
+    /// delivery's transaction, under the delivery's own key.
+    async fn queue_mail_and_audit(
+        &self,
+        txn: &AuthTxn<'_, Token>,
+        account: &Account,
+        link: &IssuedLink,
+        request: &Request<H::Context>,
+        progress: &Progress,
+    ) -> Result<(), FlowError<H::Error>> {
+        let (flow, hooks, repeat) = (request.flow, &self.hooks, link.is_repeat());
         let key = delivery_key(flow)?;
         progress.reach(Stage::Mail);
         let outbox_row = hooks
             .link_mail(
                 &LinkMail {
                     flow,
-                    account: &account,
+                    account,
                     link: link.secret(),
                     expires_at: link.expires_at(),
                     repeat,
@@ -315,15 +357,26 @@ impl<H: AccountHooks> Inner<H> {
                 &request.context,
             )
             .map_err(FlowError::Hook)?;
-        let db = token.auth().transaction();
-        // The key is this delivery's own and new: the row is created, never already present.
-        let _ = self.outbox.create_in(&db, outbox_row).await?;
+        // Forge's, whatever the product composed: the delivery's own key, and the account's
+        // address as read under its lock.
+        let outbox_row = MailOutboxCreate {
+            idempotency_key: key.clone(),
+            to_address: account.email().to_owned(),
+            ..outbox_row
+        };
+        let db = txn.transaction();
+        // The key is this delivery's own and new: a row already present is a fault.
+        if let MailOutboxCreateOutcome::AlreadyPresent(_) =
+            self.outbox.create_in(&db, outbox_row).await?
+        {
+            return Err(FlowError::KeyTaken);
+        }
         progress.reach(Stage::Audit);
         let audit_row = hooks
             .link_audit(
                 &LinkAudit {
                     flow,
-                    account: &account,
+                    account,
                     repeat,
                     key: &key,
                 },
@@ -332,9 +385,16 @@ impl<H: AccountHooks> Inner<H> {
             .map_err(FlowError::Hook)?;
         // `None`: the product's audit scope declined the entry; the link is mailed all the same.
         if let Some(audit_row) = audit_row {
-            let _ = self.audit.create_in(&db, audit_row).await?;
+            let audit_row = AuditLogCreate {
+                idempotency_key: key,
+                ..audit_row
+            };
+            if let AuditLogCreateOutcome::AlreadyPresent(_) =
+                self.audit.create_in(&db, audit_row).await?
+            {
+                return Err(FlowError::KeyTaken);
+            }
         }
-        progress.reach(Stage::Commit);
-        Ok(Outcome::Mailed { repeat })
+        Ok(())
     }
 }
