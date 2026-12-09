@@ -54,8 +54,9 @@ pub enum LegacyImportError {
     /// have yet: the table they belong to is imported later, or the rows are orphans. Every missing
     /// parent id is listed; nothing changed.
     #[error(
-        "{} {parent_table} ids named by {legacy_table} (as {column}) are missing; import          {parent_table} first",
-        .ids.len()
+        "{count} {parent_table} ids named by {legacy_table} (as {column}) are missing; import \
+         {parent_table} first",
+        count = .ids.len()
     )]
     MissingParents {
         /// The legacy table.

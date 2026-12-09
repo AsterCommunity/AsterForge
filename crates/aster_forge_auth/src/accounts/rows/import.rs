@@ -3,14 +3,12 @@
 use std::num::NonZeroUsize;
 
 use aster_forge_db::bind_limit::items_per_statement;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, EntityTrait as _, QueryTrait as _, Set};
+use aster_forge_db_migration::legacy::insert_keeping_ids;
+use sea_orm::{ConnectionTrait, DbErr, EntityTrait as _, Iterable as _, QueryTrait as _, Set};
 
-use super::entity::{ActiveModel, Entity};
+use super::entity::{ActiveModel, Column, Entity};
 use crate::accounts::import::ImportedAccount;
 use crate::accounts::model::EmailStanding;
-
-/// The columns one row binds.
-const COLUMNS_PER_ROW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(13);
 
 /// Deletes every account row: the legacy table is the truth until it is moved, so each run copies
 /// all of it again. A row another table references refuses the delete (`RESTRICT`).
@@ -25,18 +23,15 @@ pub(in crate::accounts) async fn insert_all(
     accounts: &[ImportedAccount],
 ) -> Result<(), DbErr> {
     let backend = conn.get_database_backend();
-    let hint = if backend == DatabaseBackend::MySql {
-        aster_forge_db_migration::legacy::keep_zero_ids_hint(conn).await?
-    } else {
-        String::new()
-    };
-    let per_statement = items_per_statement(backend, COLUMNS_PER_ROW).get();
+    // Every column of the entity is bound for each row.
+    let columns = NonZeroUsize::new(Column::iter().count()).unwrap_or(NonZeroUsize::MIN);
+    let per_statement = items_per_statement(backend, columns).get();
     for chunk in accounts.chunks(per_statement) {
-        let mut statement = Entity::insert_many(chunk.iter().map(row)).build(backend);
-        statement.sql = statement
-            .sql
-            .replacen("INSERT ", &format!("INSERT {hint}"), 1);
-        conn.execute_raw(statement).await?;
+        insert_keeping_ids(
+            conn,
+            Entity::insert_many(chunk.iter().map(row)).build(backend),
+        )
+        .await?;
     }
     Ok(())
 }

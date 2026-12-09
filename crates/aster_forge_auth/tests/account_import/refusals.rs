@@ -1,9 +1,9 @@
 //! What the import refuses, and the fixes that let the rows through.
 
-use aster_forge_auth::accounts::AccountStatus;
 use aster_forge_auth::accounts::import::{
     AccountFix, AccountFixError, AccountImportError, ImportField, ImportProblem, ImportRefusal,
 };
+use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_validation::ValidationErrorKind;
 
 use super::*;
@@ -92,7 +92,7 @@ pub(super) async fn a_refusal_lists_every_value_and_changes_nothing(backend: Bac
                 ImportField::Status,
                 "frozen",
                 ImportProblem::UnknownStatus,
-                Some(AccountFix::Status(AccountStatus::Disabled)),
+                None,
             ),
             refused(
                 6,
@@ -128,8 +128,9 @@ pub(super) async fn a_refusal_lists_every_value_and_changes_nothing(backend: Bac
     close(database, db).await;
 }
 
-/// Applying the proposed fixes, and an address for the row without a proposal, makes every row
-/// importable; the import then copies them as fixed.
+/// Applying the proposed fixes, and the operator's choice where there is no proposal (an address,
+/// a status), makes every row importable; the import then copies them as fixed, with
+/// `updated_at` from the fix.
 pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend) {
     let (database, db) = open(backend, Shape::Yggdrasil).await;
     seed_refused(&db).await;
@@ -141,14 +142,20 @@ pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend
         .expect("check")
         .expect("legacy");
     for refusal in report.refused {
-        let fix = refusal
-            .proposed
-            .unwrap_or_else(|| AccountFix::Email(format!("fixed-{}@x.example", refusal.account)));
+        let fix = refusal.proposed.unwrap_or_else(|| match refusal.field {
+            ImportField::Status => AccountFix::Status(AccountStatus::Active),
+            _ => AccountFix::Email(format!("fixed-{}@x.example", refusal.account)),
+        });
         import
-            .fix(&manager, refusal.account, fix)
+            .fix(&manager, &clock(T0 + 99_000), refusal.account, fix)
             .await
             .expect("the fix applies");
     }
+    assert_eq!(
+        scalar::<DateTime<Utc>>(&db, &format!("SELECT updated_at FROM {USERS} WHERE id = 2")).await,
+        Some(at(T0 + 99_000)),
+        "a fix dates the row"
+    );
     let report = import
         .check(&manager)
         .await
@@ -162,7 +169,7 @@ pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend
     assert_eq!(account(&store, &db, 4).await.email(), "fixed-4@x.example");
     assert_eq!(
         account(&store, &db, 5).await.status(),
-        AccountStatus::Disabled
+        AccountStatus::Active
     );
     assert_eq!(account(&store, &db, 6).await.session_version().value(), 1);
     assert_ne!(
@@ -190,7 +197,9 @@ pub(super) async fn a_fix_refuses_what_the_import_would(backend: Backend) {
     let manager = SchemaManager::new(&db);
     let import = import(Shape::Drive);
     let fix = async |account: i64, fix: AccountFix| {
-        import.fix(&manager, AccountId::new(account), fix).await
+        import
+            .fix(&manager, &clock(T0), AccountId::new(account), fix)
+            .await
     };
     assert!(matches!(
         fix(2, AccountFix::Username("ANNA".to_owned())).await,
@@ -225,6 +234,16 @@ pub(super) async fn a_fix_refuses_what_the_import_would(backend: Backend) {
         scalar::<String>(&db, &format!("SELECT username FROM {USERS} WHERE id = 2")).await,
         Some("bertram".to_owned()),
         "written canonical"
+    );
+    // An administrator's change of a confirmed address: the account keeps `Assumed` (§1.3).
+    fix(1, AccountFix::Email("Anna.New@x.example".to_owned()))
+        .await
+        .expect("a free address");
+    import.run(&manager).await.expect("import");
+    let anna = account(&store(&db).await, &db, 1).await;
+    assert_eq!(
+        (anna.email(), anna.standing()),
+        ("anna.new@x.example", EmailStanding::Assumed)
     );
     manager
         .alter_table(

@@ -26,5 +26,5 @@ mod name;
 
 pub use import::{
     DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome, ParentKey,
-    keep_zero_ids_hint,
+    insert_keeping_ids,
 };

@@ -130,11 +130,14 @@ cutover: stop old instances before the new one migrates. (#139)
     `AwaitingActivation`), `pending_email` cleared, empty hashes `NULL`. While the legacy table
     has `password_hash` every `run` empties the account table and copies it again
     (`AccountImportOutcome::{Copied { accounts, next_id }, AlreadyMoved}`). Everything is judged
-    first: `AccountImportError::Refused(ImportReport)` lists every refused value
+    first: `AccountImportError::Referenced { tables }` once another table references accounts
+    (the account import is the first recorded migration of the adoption, each later import and
+    the reshape its own), and `AccountImportError::Refused(ImportReport)` lists every refused value
     (`ImportRefusal { account, field, stored, problem, proposed: Option<AccountFix> }`) and
     nothing changes. `check(manager)` returns the report, with every account without a confirmed
-    address (`UnverifiedAccount`); `fix(manager, account, AccountFix::{Username, Email, Status,
-    NewPublicId, ResetSessionVersion})` changes one legacy row, judged as the import would. New
+    address (`UnverifiedAccount`); `fix(manager, clock, account, AccountFix::{Username, Email,
+    Status, NewPublicId, ResetSessionVersion})` changes one legacy row in one transaction (row
+    locked, judged as the import would, `updated_at` set). New
     accounts continue after the legacy table's id high-water mark (sequence, `AUTO_INCREMENT`,
     `sqlite_sequence`), so a deleted user's id never names a new account. `Display` and `Debug` of
     the report types never print an address.
@@ -149,8 +152,8 @@ cutover: stop old instances before the new one migrates. (#139)
   yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
   parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
   account key, so identities imported before their accounts are named instead of failing at the
-  first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::keep_zero_ids_hint` (the
-  `MySQL` hint that keeps copied ids of `0`) is public for other imports that copy ids.
+  first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::insert_keeping_ids(db,
+  statement)` runs an `INSERT` that copies ids, keeping ids of `0` on `MySQL`, for other imports.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended

@@ -366,7 +366,7 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 账号导入（`accounts` + `migrations`）
 
-产品原来的用户表（`users`）由 `aster_forge_auth::accounts::import::AccountImport` 拷进账号表，id 不变。产品的接入 migration 先导入账号，再导入引用账号的表（外部身份、第二因子）：
+产品原来的用户表（`users`）由 `aster_forge_auth::accounts::import::AccountImport` 拷进账号表，id 不变。账号导入是产品接入的第一个、单独记录的 migration；引用账号的表（外部身份、第二因子）的导入和重整各自是后面单独记录的 migration。MySQL 上每条 DDL 都会提交，一个 migration 中途崩溃时前面的 migration 已经记录，下次启动从第一个没记录的继续；记录了旧版本不认识的 migration 之后，旧版本拒绝启动：
 
 ```rust
 use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
@@ -380,8 +380,13 @@ fn legacy_users() -> AccountImport {
 }
 // AsterYggdrasil：另加 .public_id(PublicIdSource::Column("public_uuid"))，没有 WebDAV 账号
 
+// m…_000001_import_accounts
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
     legacy_users().run(manager).await?;
+    Ok(())
+}
+// m…_000002_import_identities：单独的 migration
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
     aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
     Ok(())
 }
@@ -400,11 +405,11 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 | `must_change_password`、`created_at`、`updated_at` | 照抄 |
 | `pending_email` | 清空 |
 
-- **旧表有 `password_hash` 时它就是事实**：每次 `run` 都清空账号表、整张重新拷贝，所以升级中途停下、旧版本又启动过，再升级也不丢东西（旧版本期间的改名、删除、注册都跟着过去）。产品之后的重整删掉搬走的列；从那以后 `run` 什么都不做（`AccountImportOutcome::AlreadyMoved`），账号表成为事实。引用账号的 Forge 表只在拷贝之后填充；清空时有行引用账号会被 `RESTRICT` 拒绝。
-- **先全部检查，再改**：任何值被拒绝时 `run` 返回 `AccountImportError::Refused(report)`，什么都不写。`report.refused` 按账号 id、字段列出每个被拒的值（`ImportRefusal { account, field, stored, problem, proposed }`）。名字冲突时 id 小的保留，其余的拒绝。能提出修法时 `proposed` 是一个 `AccountFix`：用户名提一个没被占用的名字（从原名派生，必要时加数字后缀），未知状态提 `Status(Disabled)`，会话版本提 `ResetSessionVersion`，公开 id 提 `NewPublicId`；地址没有提议，只有地址的主人知道正确的值。错误转成 `DbErr::Migration` 时逐行写出问题和修法（用户名转义写出，地址从不写出），运维通过启动错误的 `operator_detail()` 看到。
+- **旧表有 `password_hash` 且没有任何行引用账号时，旧表是事实**：每次 `run` 都清空账号表、整张重新拷贝。之后的步骤一旦跑过（引用账号的表已经导入，或者重整删掉了搬走的列），账号表就是事实：还有行引用账号时 `run` 在任何修改之前返回 `AccountImportError::Referenced { tables }`（文字说明：后面的导入已经跑过，不要再跑账号导入，继续下一个 migration），旧表搬走之后返回 `AccountImportOutcome::AlreadyMoved`。
+- **先全部检查，再改**：任何值被拒绝时 `run` 返回 `AccountImportError::Refused(report)`，什么都不写。`report.refused` 按账号 id、字段列出每个被拒的值（`ImportRefusal { account, field, stored, problem, proposed }`）。名字冲突时 id 小的保留，其余的拒绝。能提出修法时 `proposed` 是一个 `AccountFix`：用户名提一个没被占用的名字（从原名派生，必要时加数字后缀），会话版本提 `ResetSessionVersion`，公开 id 提 `NewPublicId`；地址和未知状态没有提议：只有地址的主人知道正确的地址，只有运维知道产品的状态原本是什么意思（`Display` 写“choose active or disabled”）。错误转成 `DbErr::Migration` 时逐行写出问题和修法（用户名转义写出，地址从不写出），运维通过启动错误的 `operator_detail()` 看到。
 - **升级前检查**：`check(&SchemaManager::new(&db))` 什么都不改，返回同样的报告（旧表已搬走时是 `None`）。另外列出每个没有确认地址的账号（`UnverifiedAccount { account, username, email, standing, linked_identities, credentials }`，`credentials` 按 `listed_credentials` 的顺序计数）：升级之后地址的主人可以重置这些账号，所以运维先改正错误的地址。两个产品的升级说明都写“升级前先运行 `accounts check`”。
-- **修正**：`fix(&manager, account, AccountFix)` 在升级前改旧表的一行，不用手写 SQL：新用户名、新地址按导入的规则解析并存规范形式，和别的行相同时拒绝（`AccountFixError::Refused { problem }`）。命令名和参数是产品的：Forge 只给结构化数据，`ImportRefusal` 的 `Display` 用文字说明问题和修法，产品从 `AccountFix` 拼出自己的命令行（例如 Drive 的 `accounts fix --id 42 --username alice-2`）。
-- **id 的高水位**：新账号的 id 从旧表发出过的最大 id 之后开始，被删掉的最新几行也算在内（PostgreSQL 读旧表的序列，MySQL 读 `AUTO_INCREMENT`，SQLite 读 `AUTOINCREMENT` 表的 `sqlite_sequence`，都不低于 `MAX(id) + 1`），所以旧用户的 id 不会落到新账号上。PostgreSQL 和 SQLite 在拷贝事务里设置计数器；MySQL 的 `ALTER TABLE … AUTO_INCREMENT` 隐式提交，在提交之后执行，中断时重跑会再设一次。导入之后马上注册的账号拿到下一个 id，不会因为序列落后变成可重试的 `GeneratedKeyTaken`。
+- **修正**：`fix(&manager, &clock, account, AccountFix)` 在升级前改旧表的一行，不用手写 SQL。它在线上的旧表上运行，一个事务：先锁住这一行，新用户名、新地址按导入的规则解析并存规范形式，和别的行相同时拒绝（`AccountFixError::Refused { problem }`），然后写入新值和 `updated_at`（锁之后从 `clock` 读）。旧版本同时不加锁地写别的行时看不到，所以在旧版本停下或空闲时运行，之后再 `check` 一次。命令名和参数是产品的：Forge 只给结构化数据，`ImportRefusal` 的 `Display` 用文字说明问题和修法，产品从 `AccountFix` 拼出自己的命令行（例如 Drive 的 `accounts fix --id 42 --username alice-2`）。
+- **id 的高水位**：新账号的 id 从旧表发出过的最大 id 之后开始，被删掉的最新几行也算在内（PostgreSQL 读旧表的序列，MySQL 读 `AUTO_INCREMENT`（为此在同一个连接上临时把 `information_schema_stats_expiry` 设为 0，读完无论成败都恢复），SQLite 读 `AUTOINCREMENT` 表的 `sqlite_sequence`，都不低于 `MAX(id) + 1`），所以旧用户的 id 不会落到新账号上。PostgreSQL 和 SQLite 在拷贝事务里设置计数器；MySQL 的 `ALTER TABLE … AUTO_INCREMENT` 隐式提交，在提交之后执行，只往上调，中断时重跑会再设一次。导入之后马上注册的账号拿到下一个 id，不会因为序列落后变成可重试的 `GeneratedKeyTaken`。
 - **中断**：在拷贝事务的任何一步停下（进程被杀、连接断开）都什么也没留下，在提交之后停下留下完整的拷贝；两种情况重跑都完成，包括计数器。暂停点 `account_import.emptied`、`account_import.copied`、`account_import.committed` 被测试使用，改名要一起改。
 - **表名和列名**必须是小写的普通标识符（小写 ASCII 字母、数字、下划线，不以数字开头，最多 63 字节），否则在任何数据库访问之前返回 `InvalidName`。
 

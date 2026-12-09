@@ -11,12 +11,6 @@
 //! - **Reruns**: until the table is moved, every run copies it again; one interrupted at any step
 //!   leaves a state a rerun completes.
 
-// Every item of the shared support module is used here except `independent_connections`: the
-// import runs on one connection.
-#[expect(
-    dead_code,
-    reason = "independent_connections serves the race tests of other targets"
-)]
 mod database_support;
 
 use std::sync::Arc;
@@ -39,14 +33,16 @@ use aster_forge_utils::time::ManualClock;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
-use database_support::{Backend, NoProduct, lock};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use database_support::{Backend, NoProduct, independent_connections, lock};
+use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
 #[path = "account_import/copy.rs"]
 mod copy;
 #[path = "account_import/interrupted.rs"]
 mod interrupted;
+#[path = "account_import/order.rs"]
+mod order;
 #[path = "account_import/refusals.rs"]
 mod refusals;
 
@@ -56,6 +52,7 @@ use copy::{
     public_ids_come_from_the_legacy_column, unconfirmed_accounts_are_listed,
 };
 use interrupted::an_import_stopped_at_any_step_completes_on_a_rerun;
+use order::{a_later_step_makes_the_account_table_the_truth, many_rows_take_several_statements};
 use refusals::{
     a_fix_refuses_what_the_import_would, a_refusal_lists_every_value_and_changes_nothing,
     the_migration_error_lists_refusals_without_addresses,
@@ -113,6 +110,15 @@ async fn open(backend: Backend, shape: Shape) -> (TestDatabase, DatabaseConnecti
 async fn close(database: TestDatabase, db: DatabaseConnection) {
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+fn backend_is_mysql(db: &DatabaseConnection) -> bool {
+    db.get_database_backend() == sea_orm::DatabaseBackend::MySql
+}
+
+/// A clock reading `seconds`, for fixes.
+fn clock(seconds: i64) -> aster_forge_db::clock::Clock {
+    aster_forge_db::clock::Clock::new(Arc::new(ManualClock::new(at(seconds))))
 }
 
 /// The account store, for reading what the import wrote.
@@ -316,18 +322,9 @@ async fn seed(db: &DatabaseConnection, shape: Shape, rows: &[Legacy]) {
             .values_panic(values);
         // An id of 0 stays 0 on MySQL too, as the product's rows have it.
         let backend = db.get_database_backend();
-        let hint = if backend == DatabaseBackend::MySql {
-            aster_forge_db_migration::legacy::keep_zero_ids_hint(db)
-                .await
-                .expect("sql_mode")
-        } else {
-            String::new()
-        };
-        let mut statement = backend.build(&insert);
-        statement.sql = statement
-            .sql
-            .replacen("INSERT ", &format!("INSERT {hint}"), 1);
-        db.execute_raw(statement).await.expect("a legacy user");
+        aster_forge_db_migration::legacy::insert_keeping_ids(db, backend.build(&insert))
+            .await
+            .expect("a legacy user");
     }
 }
 
@@ -450,6 +447,8 @@ async fn contract(backend: Backend) {
     a_rerun_copies_the_legacy_table_again(backend).await;
     a_moved_table_is_left_alone(backend).await;
     an_import_stopped_at_any_step_completes_on_a_rerun(backend).await;
+    a_later_step_makes_the_account_table_the_truth(backend).await;
+    many_rows_take_several_statements(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

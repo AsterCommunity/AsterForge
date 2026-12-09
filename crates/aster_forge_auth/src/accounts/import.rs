@@ -3,14 +3,14 @@
 
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_validation::username::UsernamePolicy;
-use sea_orm::ConnectionTrait as _;
-use sea_orm_migration::prelude::{Alias, Expr, ExprTrait as _, Query, SchemaManager};
+use sea_orm_migration::prelude::SchemaManager;
 
-use crate::AccountId;
 use crate::accounts::rows;
 
 mod error;
+mod fix;
 mod judge;
+mod references;
 mod report;
 mod sequence;
 mod source;
@@ -60,11 +60,19 @@ pub enum AccountImportOutcome {
 
 /// A product's legacy users table (`users`) copied into `aster_forge_auth_accounts`, ids kept.
 ///
-/// While the legacy table still has `password_hash`, it is the truth: every [`Self::run`] empties
-/// the account table and copies all of it again, so an old version started in between loses
-/// nothing. The product's later reshape drops the moved columns; from then on `run` does nothing
-/// ([`AccountImportOutcome::AlreadyMoved`]). Forge tables that reference accounts (second factors,
-/// external identities) are filled only after the copy, in the same upgrade.
+/// While the legacy table still has `password_hash` and nothing references an account, it is the
+/// truth: every [`Self::run`] empties the account table and copies all of it again. Once a later
+/// step ran (an import of a table that references accounts, or the reshape, which drops the moved
+/// columns), the account table is the truth: `run` refuses while another table references accounts
+/// ([`AccountImportError::Referenced`]) and does nothing once the table was moved
+/// ([`AccountImportOutcome::AlreadyMoved`]).
+///
+/// **Order.** The account import is its own recorded product migration, the first of the
+/// adoption; each import of a table that references accounts (external identities, second
+/// factors) and the reshape ([`Self::reshape`]) follow, each in its own recorded migration. On
+/// `MySQL` every DDL statement commits, so a crash inside one migration leaves the earlier ones
+/// recorded; the next start continues with the first migration not recorded. An old version
+/// refuses to start once a migration it does not know is recorded.
 ///
 /// Each legacy row becomes an account:
 ///
@@ -94,8 +102,13 @@ pub enum AccountImportOutcome {
 ///         .listed_credentials("passkey", "passkeys", "user_id")
 ///         .listed_credentials("WebDAV account", "webdav_accounts", "user_id")
 /// }
+/// // m…_000001_import_accounts
 /// async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 ///     drive_users().run(manager).await?;
+///     Ok(())
+/// }
+/// // m…_000002_import_identities, its own migration
+/// async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 ///     aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
 ///     Ok(())
 /// }
@@ -220,10 +233,10 @@ impl AccountImport {
     ///
     /// # Errors
     ///
-    /// As [`Self::check`], plus [`AccountImportError::TargetMissing`] without the account table
-    /// and [`AccountImportError::Refused`] with the report when any value is refused; nothing
-    /// changed then. [`AccountImportError::Database`] when a statement fails; the copy rolls back,
-    /// and a row of another table that references an account refuses the emptying.
+    /// As [`Self::check`], plus [`AccountImportError::TargetMissing`] without the account table,
+    /// [`AccountImportError::Referenced`] once another table references accounts, and
+    /// [`AccountImportError::Refused`] with the report when any value is refused; nothing changed
+    /// then. [`AccountImportError::Database`] when a statement fails; the copy rolls back.
     pub async fn run(
         &self,
         manager: &SchemaManager<'_>,
@@ -238,6 +251,10 @@ impl AccountImport {
             return Err(AccountImportError::TargetMissing);
         }
         source::check_shape(self, manager).await?;
+        let tables = references::referencing(manager.get_connection()).await?;
+        if !tables.is_empty() {
+            return Err(AccountImportError::Referenced { tables });
+        }
         let judged = self.judge(manager).await?;
         if !judged.report.is_importable() {
             return Err(AccountImportError::Refused(Box::new(judged.report)));
@@ -267,101 +284,6 @@ impl AccountImport {
             accounts: copied,
             next_id,
         })
-    }
-
-    /// Changes one legacy row so the import takes it: the operator's tool for a refusal, applied
-    /// before the upgrade so nobody edits the database by hand. A new username or address is
-    /// parsed as the import would, stored in its canonical form, and refused when it is another
-    /// row's.
-    ///
-    /// # Errors
-    ///
-    /// [`AccountFixError::InvalidName`] before any database access;
-    /// [`AccountFixError::AlreadyMoved`] once the legacy table was moved;
-    /// [`AccountFixError::NotFound`] for an unknown id; [`AccountFixError::Refused`] when the new
-    /// value would be refused; [`AccountFixError::NoPublicId`] for
-    /// [`AccountFix::NewPublicId`] with generated public ids; [`AccountFixError::Database`] when a
-    /// statement fails.
-    pub async fn fix(
-        &self,
-        manager: &SchemaManager<'_>,
-        account: AccountId,
-        fix: AccountFix,
-    ) -> Result<(), AccountFixError> {
-        self.check_names()
-            .map_err(|name| AccountFixError::InvalidName { name })?;
-        if !source::not_moved(self, manager).await? {
-            return Err(AccountFixError::AlreadyMoved);
-        }
-        let db = manager.get_connection();
-        let legacy = source::rows(self, db).await?;
-        if !legacy.iter().any(|row| row.id == account.get()) {
-            return Err(AccountFixError::NotFound { account });
-        }
-        let others = || legacy.iter().filter(|row| row.id != account.get());
-        let (column, value): (&'static str, sea_orm::Value) = match fix {
-            AccountFix::Username(name) => {
-                let name = judge::username(self.policy, Some(&name))
-                    .map_err(|problem| AccountFixError::Refused { problem })?;
-                let holder = others().find(|row| {
-                    judge::username(self.policy, row.username.as_deref())
-                        .is_ok_and(|other| other.as_str() == name.as_str())
-                });
-                if let Some(by) = holder {
-                    return Err(AccountFixError::Refused {
-                        problem: ImportProblem::Taken {
-                            by: AccountId::new(by.id),
-                        },
-                    });
-                }
-                ("username", name.into_string().into())
-            }
-            AccountFix::Email(address) => {
-                let address = judge::email(Some(&address))
-                    .map_err(|problem| AccountFixError::Refused { problem })?;
-                let holder = others().find(|row| {
-                    judge::email(row.email.as_deref())
-                        .is_ok_and(|other| other.as_str() == address.as_str())
-                });
-                if let Some(by) = holder {
-                    return Err(AccountFixError::Refused {
-                        problem: ImportProblem::Taken {
-                            by: AccountId::new(by.id),
-                        },
-                    });
-                }
-                ("email", address.into_string().into())
-            }
-            AccountFix::Status(status) => ("status", status.as_str().into()),
-            AccountFix::ResetSessionVersion => ("session_version", 1_i64.into()),
-            AccountFix::NewPublicId => match self.public_id {
-                PublicIdSource::Generate => return Err(AccountFixError::NoPublicId),
-                PublicIdSource::Column(column) => (
-                    column,
-                    crate::AccountPublicId::generate()
-                        .get()
-                        .simple()
-                        .to_string()
-                        .into(),
-                ),
-            },
-        };
-        let mut update = Query::update();
-        update
-            .table(Alias::new(self.users))
-            .value(Alias::new(column), Expr::val(value))
-            .and_where(Expr::col(Alias::new("id")).eq(account.get()));
-        let changed = db.execute(&update).await?.rows_affected();
-        if changed == 0 {
-            return Err(AccountFixError::NotFound { account });
-        }
-        aster_forge_logging::info!(
-            table = self.users,
-            account = account.get(),
-            column,
-            "legacy account fixed"
-        );
-        Ok(())
     }
 
     /// Reads and judges every legacy row.

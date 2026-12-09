@@ -51,6 +51,19 @@ pub enum AccountImportError {
          with accounts::migrations()"
     )]
     TargetMissing,
+    /// Rows of other tables already reference accounts: an import that comes after the account
+    /// import (identities, second factors) or the reshape already ran, so the account table is
+    /// the truth now and copying the legacy table again would replace accounts under them. The
+    /// account import is its own recorded product migration, first; when this appears it ran
+    /// already, and the next migration continues. Nothing changed.
+    #[error(
+        "accounts are already referenced by {tables:?}: a later import already ran; do not run \
+         the account import again, continue with the next migration"
+    )]
+    Referenced {
+        /// Every table with a row referencing an account, by name.
+        tables: Vec<String>,
+    },
     /// Legacy rows hold values no account can have; every one is listed in the report, with a
     /// fix where one can be proposed. Nothing changed.
     #[error("{} legacy account values cannot be imported; nothing changed", .0.refused.len())]
@@ -80,10 +93,15 @@ impl From<AccountImportError> for DbErr {
 }
 
 impl AccountImportError {
-    /// `Display`, and for [`Self::Refused`] the refusals, one per line, at most [`REPORT_LINES`]
-    /// of them and then how many more the error holds.
+    /// `Display` and its causes, and for [`Self::Refused`] the refusals, one per line, at most
+    /// [`REPORT_LINES`] of them and then how many more the error holds.
     fn report(&self) -> String {
         let mut report = self.to_string();
+        let mut cause = std::error::Error::source(self);
+        while let Some(error) = cause {
+            let _ = write!(report, ": {error}");
+            cause = error.source();
+        }
         if let Self::Refused(found) = self {
             for refusal in found.refused.iter().take(REPORT_LINES) {
                 let _ = write!(report, "\n  {refusal}");
@@ -123,6 +141,10 @@ pub enum AccountFixError {
         /// Why.
         problem: ImportProblem,
     },
+    /// The clock gave a time no backend stores (a host clock beyond the year 9999 or before
+    /// 1970).
+    #[error("the clock gave an unstorable time: {0}")]
+    Clock(aster_forge_utils::time::TimestampProblem),
     /// [`super::AccountFix::NewPublicId`] for a product that keeps no public id (the import
     /// generates them).
     #[error("this product keeps no public id; the import generates one per account")]

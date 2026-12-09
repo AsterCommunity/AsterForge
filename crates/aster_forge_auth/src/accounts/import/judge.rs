@@ -87,10 +87,10 @@ impl Judge {
         field: ImportField,
         stored: Option<&str>,
         problem: ImportProblem,
-        fix: AccountFix,
+        fix: Option<AccountFix>,
     ) {
         self.refused.push(ImportRefusal {
-            proposed: Some(fix),
+            proposed: fix,
             ..refusal(account, field, stored, problem)
         });
     }
@@ -112,7 +112,8 @@ impl Judge {
                     ImportField::Status,
                     other,
                     ImportProblem::UnknownStatus,
-                    AccountFix::Status(AccountStatus::Disabled),
+                    // Only the operator knows what the product meant: active or disabled.
+                    None,
                 );
                 None
             }
@@ -123,7 +124,7 @@ impl Judge {
                 ImportField::SessionVersion,
                 Some(row.session_version.to_string().as_str()),
                 ImportProblem::BelowOne,
-                AccountFix::ResetSessionVersion,
+                Some(AccountFix::ResetSessionVersion),
             );
         }
         let public_id = match public_ids {
@@ -136,7 +137,7 @@ impl Judge {
                         ImportField::PublicId,
                         row.public_id.as_deref(),
                         ImportProblem::NotAPublicId,
-                        AccountFix::NewPublicId,
+                        Some(AccountFix::NewPublicId),
                     );
                 }
                 parsed

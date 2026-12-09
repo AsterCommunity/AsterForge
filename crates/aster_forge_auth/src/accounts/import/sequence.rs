@@ -3,7 +3,7 @@
 //! account.
 
 use aster_forge_db::ExecuteSql as _;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
 
 use super::error::AccountImportError;
 use crate::accounts::migrations::names;
@@ -41,21 +41,7 @@ pub(super) async fn legacy_next_id(
             )
             .await?
         }
-        DatabaseBackend::MySql => {
-            // The statistics cache would answer with a stale counter.
-            conn.execute_sql("SET SESSION information_schema_stats_expiry = 0")
-                .await?;
-            scalar(
-                conn,
-                Statement::from_sql_and_values(
-                    backend,
-                    "SELECT CAST(AUTO_INCREMENT AS SIGNED) FROM information_schema.TABLES \
-                     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-                    [users.into()],
-                ),
-            )
-            .await?
-        }
+        DatabaseBackend::MySql => mysql_counter(conn, users).await?,
         _ => {
             let has_sequence = scalar(
                 conn,
@@ -132,22 +118,67 @@ pub(super) async fn set_next_id(
     Ok(())
 }
 
-/// On `MySQL`, raises the account table's `AUTO_INCREMENT` to `next` when it is lower. `ALTER
-/// TABLE` commits implicitly, so it runs after the copy committed; the counter only moves up, and
-/// a rerun of the import sets it again.
+/// On `MySQL`, raises the account table's `AUTO_INCREMENT` to `next` when it is lower, never
+/// lowering it. `ALTER TABLE` commits implicitly, so it runs after the copy committed, on one
+/// pinned connection; a rerun of the import sets it again.
 pub(super) async fn raise_mysql_counter(
-    conn: &impl ConnectionTrait,
+    conn: &(impl ConnectionTrait + TransactionTrait),
     next: i64,
 ) -> Result<(), AccountImportError> {
     if conn.get_database_backend() != DatabaseBackend::MySql {
         return Ok(());
     }
-    conn.execute_sql(&format!(
-        "ALTER TABLE `{}` AUTO_INCREMENT = {next}",
-        names::TABLE
-    ))
-    .await?;
+    let pinned = conn.begin().await?;
+    let current = mysql_counter(&pinned, names::TABLE).await?.unwrap_or(1);
+    if next > current {
+        pinned
+            .execute_sql(&format!(
+                "ALTER TABLE `{}` AUTO_INCREMENT = {next}",
+                names::TABLE
+            ))
+            .await?;
+    }
+    pinned.commit().await?;
     Ok(())
+}
+
+/// `table`'s `AUTO_INCREMENT` on `MySQL`, read with the statistics cache off (it would answer
+/// with a stale counter) on `conn`, which must be one connection (a transaction); the session's
+/// setting is restored whatever the read did.
+async fn mysql_counter(
+    conn: &impl ConnectionTrait,
+    table: &'static str,
+) -> Result<Option<i64>, AccountImportError> {
+    let backend = DatabaseBackend::MySql;
+    let previous = scalar(
+        conn,
+        Statement::from_string(
+            backend,
+            "SELECT CAST(@@SESSION.information_schema_stats_expiry AS SIGNED)",
+        ),
+    )
+    .await?
+    .unwrap_or(0);
+    conn.execute_sql("SET SESSION information_schema_stats_expiry = 0")
+        .await?;
+    let counter = scalar(
+        conn,
+        Statement::from_sql_and_values(
+            backend,
+            "SELECT CAST(AUTO_INCREMENT AS SIGNED) FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+            [table.into()],
+        ),
+    )
+    .await;
+    let restored = conn
+        .execute_sql(&format!(
+            "SET SESSION information_schema_stats_expiry = {previous}"
+        ))
+        .await;
+    let counter = counter?;
+    restored?;
+    Ok(counter)
 }
 
 /// The first column of the first row, as an integer.
@@ -162,7 +193,7 @@ async fn scalar(
 }
 
 /// `name` quoted for `backend`; names are checked plain identifiers.
-fn quoted(backend: DatabaseBackend, name: &str) -> String {
+pub(super) fn quoted(backend: DatabaseBackend, name: &str) -> String {
     match backend {
         DatabaseBackend::MySql => format!("`{name}`"),
         _ => format!("\"{name}\""),

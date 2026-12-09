@@ -61,7 +61,7 @@ pub enum ImportProblem {
 }
 
 /// A change to one legacy row that [`super::AccountImport::fix`] applies before the upgrade, so
-/// nobody edits the database by hand. `Debug` leaves an address out.
+/// nobody edits the database by hand. `Debug` leaves the username and the address out.
 #[derive(Clone, PartialEq, Eq)]
 pub enum AccountFix {
     /// Rename the account. The name is parsed with the product's policy.
@@ -93,7 +93,7 @@ impl AccountFix {
 impl fmt::Debug for AccountFix {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Username(name) => formatter.debug_tuple("Username").field(name).finish(),
+            Self::Username(_) => formatter.write_str("Username(..)"),
             Self::Email(_) => formatter.write_str("Email(..)"),
             Self::Status(status) => formatter.debug_tuple("Status").field(status).finish(),
             Self::NewPublicId => formatter.write_str("NewPublicId"),
@@ -161,7 +161,7 @@ impl fmt::Display for ImportRefusal {
             Some(AccountFix::Email(_)) | None => match self.field {
                 ImportField::Username => formatter.write_str("; rename it"),
                 ImportField::Email => formatter.write_str("; set another address"),
-                ImportField::Status => formatter.write_str("; set active or disabled"),
+                ImportField::Status => formatter.write_str("; choose active or disabled"),
                 ImportField::SessionVersion => formatter.write_str("; reset it to 1"),
                 ImportField::PublicId => formatter.write_str("; give it a new public id"),
             },
@@ -180,7 +180,7 @@ pub struct CredentialCount {
 
 /// An account nobody confirmed the address of (`email_verified_at` is `NULL`), with what it can
 /// sign in with today. Whoever owns the address can reset it after the upgrade, so the operator
-/// corrects wrong addresses first. `Debug` leaves the address out.
+/// corrects wrong addresses first. `Debug` leaves the username and the address out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UnverifiedAccount {
     /// The account.
@@ -204,7 +204,6 @@ impl fmt::Debug for UnverifiedAccount {
         formatter
             .debug_struct("UnverifiedAccount")
             .field("account", &self.account)
-            .field("username", &self.username)
             .field("standing", &self.standing)
             .field("linked_identities", &self.linked_identities)
             .field("credentials", &self.credentials)

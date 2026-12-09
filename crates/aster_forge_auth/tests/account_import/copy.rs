@@ -179,14 +179,40 @@ pub(super) async fn public_ids_come_from_the_legacy_column(backend: Backend) {
 /// New accounts continue after the highest id the legacy table ever handed out, also when its
 /// highest rows were deleted: an old id never names a new account.
 pub(super) async fn new_ids_continue_after_the_high_water_mark(backend: Backend) {
-    let (database, db) = open(backend, Shape::Drive).await;
-    seed_counted(&db, &["anna", "bert", "carl", "dora", "emil"]).await;
+    let (database, pool) = open(backend, Shape::Drive).await;
+    // One connection, so the session the import used is the one read afterwards.
+    let db = independent_connections(&database, 1).await.remove(0);
+    seed_counted(&db, &["anna", "bert", "carl"]).await;
+    let mysql = backend_is_mysql(&db);
+    if mysql {
+        // `MySQL` caches table statistics: this reading would answer 4 to a cached read.
+        scalar::<i64>(
+            &db,
+            &format!(
+                "SELECT CAST(AUTO_INCREMENT AS SIGNED) FROM information_schema.TABLES \
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{USERS}'"
+            ),
+        )
+        .await;
+    }
+    seed_counted(&db, &["dora", "emil"]).await;
     execute(&db, &format!("DELETE FROM {USERS} WHERE id > 3")).await;
+    let expiry = || async {
+        scalar::<i64>(
+            &db,
+            "SELECT CAST(@@SESSION.information_schema_stats_expiry AS SIGNED)",
+        )
+        .await
+    };
+    let before = if mysql { expiry().await } else { None };
 
     let outcome = import(Shape::Drive)
         .run(&SchemaManager::new(&db))
         .await
         .expect("import");
+    if mysql {
+        assert_eq!(expiry().await, before, "the session's setting is restored");
+    }
     assert_eq!(
         outcome,
         AccountImportOutcome::Copied {
@@ -200,7 +226,8 @@ pub(super) async fn new_ids_continue_after_the_high_water_mark(backend: Backend)
         6,
         "the first registration after the import takes the next id, not a deleted user's"
     );
-    close(database, db).await;
+    db.close().await.expect("close");
+    close(database, pool).await;
 }
 
 /// Until the legacy table is moved it is the truth: a second run copies it again, with what the
