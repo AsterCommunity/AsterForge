@@ -835,3 +835,63 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// The release's wait for a held account ends at the policy's delivery deadline (`PostgreSQL` and
+/// `MySQL`): the wait is cancelled on the server, the run ends with `PastDeadline`, and nothing of
+/// the release committed; the next run, once the holder is gone, removes the account.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_release_waits_no_longer_than_the_deadline(backend: Backend) {
+    use aster_forge_auth::flows::FlowError;
+    use aster_forge_db::DbError;
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    world.clock.set(at(T0 + 3600));
+    let holder = independent_connections(&database, 1)
+        .await
+        .pop()
+        .expect("holder");
+    let holding = aster_forge_db::transaction::begin(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET updated_at = updated_at WHERE username = 'alice'"
+        ))
+        .await
+        .expect("hold alice");
+    let (flows, _worker) = world.flows_with(
+        policy(PasswordSignIn::Enabled).with_delivery_deadline(DeliveryDeadline::secs::<1>()),
+    );
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        flows.delete_unactivated(limit()),
+    )
+    .await
+    .expect("the release's wait ends at the deadline");
+    assert!(
+        matches!(
+            ended,
+            Err(FlowError::Database(DbError::PastDeadline { .. }))
+        ),
+        "the run ends past the deadline: {ended:?}"
+    );
+    assert!(name_taken(&world, "alice").await, "nothing was released");
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit");
+    assert_eq!(
+        flows
+            .delete_unactivated(limit())
+            .await
+            .expect("upkeep")
+            .accounts,
+        1,
+        "the next run removes her"
+    );
+    holder.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

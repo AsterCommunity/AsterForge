@@ -715,6 +715,10 @@ async fn postgres_flows() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -728,6 +732,10 @@ async fn mysql_flows() {
     activation::two_confirmations_of_one_link_activate_once(Backend::MySql).await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
+    Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
+        Backend::MySql,
+    ))
+    .await;
 }
 
 #[path = "flows/activation.rs"]
