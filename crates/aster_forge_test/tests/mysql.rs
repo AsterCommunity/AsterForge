@@ -241,6 +241,17 @@ async fn until_gone(root: &DatabaseConnection, sql: &str, name: &str) -> bool {
     false
 }
 
+/// Runs `sql`, which the prepared-statement protocol refuses (`LOCK TABLES`).
+async fn unprepared(db: &DatabaseConnection, sql: &str) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "LOCK TABLES is outside the prepared-statement protocol"
+    )]
+    db.execute_unprepared(sql)
+        .await
+        .unwrap_or_else(|error| panic!("{sql}: {error}"));
+}
+
 /// Moves `resources` from this process to one that no longer exists (no pid reaches `u32::MAX`).
 fn hand_to_an_exited_process(suite: &TestContainerSuite, resources: &[TestResource]) {
     let lock = ContainerStateLock::acquire(suite, "mysql");
@@ -303,9 +314,7 @@ async fn start_reclaims_exited_processes_resources_off_its_path_and_keeps_live_o
     let mut holder = sea_orm::ConnectOptions::new(container.root_url());
     holder.max_connections(1).min_connections(1);
     let holder = Database::connect(holder).await.expect("holder");
-    execute(&holder, &format!("LOCK TABLES `{blocked}`.t READ"))
-        .await
-        .expect("hold the table");
+    unprepared(&holder, &format!("LOCK TABLES `{blocked}`.t READ")).await;
 
     let restarted = MysqlTestContainer::start(&suite).await;
 
@@ -322,7 +331,7 @@ async fn start_reclaims_exited_processes_resources_off_its_path_and_keeps_live_o
         !registered(&suite, &TestResource::Database(never_created)),
         "a name that does not exist is forgotten at once"
     );
-    execute(&holder, "UNLOCK TABLES").await.expect("release");
+    unprepared(&holder, "UNLOCK TABLES").await;
     holder.close().await.expect("close holder");
     for (sql, name) in [
         (SCHEMATA, &blocked),

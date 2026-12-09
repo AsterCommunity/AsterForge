@@ -2,9 +2,9 @@
 //!
 //! Test binaries from several processes may share one reusable container. The state file records
 //! which process created which resources (per-test databases and users, [`TestResource`]), so a
-//! later run can clean up resources whose owner process already exited. During nextest runs, dead process
-//! entries remain associated with the current run until a later run can reclaim them without
-//! interleaving destructive cleanup with active schema provisioning.
+//! later process can clean up resources whose owner process already exited. `PostgreSQL` and `MySQL`
+//! reclaim the exited processes of the current nextest run too (`MySQL` off the test's path, #484);
+//! Redis and Mailpit leave the current run's entries to a later run.
 
 use crate::suite::TestContainerSuite;
 use fs2::FileExt;

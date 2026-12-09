@@ -1711,6 +1711,17 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **MySQL test leftovers are dropped off the test's path (#484)** — `MysqlTestContainer::start`
+  no longer drops the databases and users of exited processes one by one before returning (in
+  AsterYggdrasil one MySQL test once waited 712 s for 224 of them). One query reads which still
+  exist; the absent ones are forgotten, and the rest go to the server as one-shot events
+  (`aster_forge_test_reclaim` schema, 256 `DROP … IF EXISTS` each, continuing past a failure)
+  that run while the test goes on; a later `start` forgets them once they are gone. MySQL now
+  reclaims the current nextest run's exited processes too, as PostgreSQL does, instead of leaving
+  them all to the next run: measured on 200 schemas of 20 tables, creating them while an event
+  drops 200 others took 26.7 s against 32.1 s with no drops. The container setup turns the event
+  scheduler on (part of the endpoint identity). If the server takes no event, `start` drops them
+  itself as before and reports it on stderr.
 - **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
   were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
   `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC
