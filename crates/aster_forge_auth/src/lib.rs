@@ -1,59 +1,25 @@
 //! Product-neutral local session authentication mechanics.
 //!
-//! `aster_forge_auth` owns JWT token contracts, validation policy, token-pair issuance, and the
-//! refresh-rotation coordinator (feature `jwt`), password-hash execution (`password`), login
-//! failure backoff (`login-backoff`) and the one local-password entry point (`credentials`).
-//! Product repositories own account state, database transactions, session tables, cookies,
-//! permissions, audit events, and error presentation. Refresh sessions are accessed through
-//! `RefreshSessionStore`, so the JWT, password, backoff and credentials code does not depend on
-//! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
-//! of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction. Feature `accounts`
-//! adds the account table and its store, `accounts::AccountStore`. Feature
-//! `migrations` adds the Forge migration sets of the enabled capabilities and, with `accounts`,
-//! `accounts::import`, the one-time move of a product's users into the account table.
+//! `aster_forge_auth` owns JWT token contracts and their validation (feature `jwt`),
+//! password-hash execution (`password`), login failure backoff (`login-backoff`) and the one
+//! local-password entry point (`credentials`). Feature `store` adds [`AccountId`] stores: the
+//! lock-order witness of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction.
+//! Feature `accounts` adds the account and session tables and their stores
+//! (`accounts::AccountStore`, `accounts::Sessions`): only the session store signs tokens, each from
+//! a session row it wrote, and refreshes, revokes and lists them. Feature `migrations` adds the
+//! Forge migration sets of the enabled capabilities and, with `accounts`, `accounts::import`, the
+//! one-time move of a product's users into the account table. Products own permissions, cookies,
+//! audit events, error presentation and their per-session extras, keyed by the session's `sid`.
 //!
-//! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
-//! `JwtDomain` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
-//! used separately with default features disabled.
+//! The `jwt` feature verifies compact JWTs with Forge HMAC; a stateless verifier (a gateway, a
+//! WebSocket server) needs nothing else. The runtime `JwtDomain` selects HS256, HS384, or HS512.
+//! Password, login backoff, and credentials can be used separately with default features
+//! disabled.
 //!
 //! A duration or a count these APIs take from product configuration is an
 //! [`aster_forge_utils::setting::Bounded`] value with its range in its type (`TokenLifetime`,
 //! `PasswordHashConcurrency`, ...): a constant out of range does not compile, and a configured
 //! value is refused where it is parsed, with an `aster_forge_utils::setting::SettingError`.
-//!
-//! ```
-//! # #[cfg(feature = "jwt")]
-//! # fn main() -> aster_forge_auth::Result<()> {
-//! use std::sync::Arc;
-//! use aster_forge_auth::{AccountPublicId, AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
-//!     JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetime,
-//!     TokenLifetimes};
-//! use aster_forge_utils::time::{SystemClock, TimeSource};
-//!
-//! // The process's one time source, built once at startup: the same `Arc` goes to
-//! // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).
-//! let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
-//! let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
-//! let domain = JwtDomain::new("product", "local-web")?;
-//! let signer = JwtSigner::new(key.clone(), domain.clone(), source.clone(), Arc::new(RandomIdSource));
-//! let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source);
-//! // The account's public id, read from the product's column; never its internal id.
-//! let account = AccountPublicId::generate();
-//! // Chosen for each issuance; a product reads them from its live configuration.
-//! let lifetimes = TokenLifetimes {
-//!     access: TokenLifetime::secs::<900>(),
-//!     refresh: TokenLifetime::secs::<604_800>(),
-//! };
-//! let pair = signer.issue(account, SessionId::new("session-1")?,
-//!     SessionVersion::new(1), Restriction::None, lifetimes)?;
-//! let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
-//! assert_eq!(verified.claims().sub, account);
-//! // Product persists the session before publishing pair, and checks current authorization.
-//! # Ok(())
-//! # }
-//! # #[cfg(not(feature = "jwt"))]
-//! # fn main() {}
-//! ```
 #![deny(missing_docs)]
 #![cfg_attr(
     not(test),
@@ -68,49 +34,42 @@
 )]
 
 mod account;
-#[cfg(feature = "jwt")]
-mod coordinator;
 mod error;
 #[cfg(feature = "jwt")]
 mod ids;
 #[cfg(feature = "jwt")]
 mod jwt;
-#[cfg(feature = "jwt")]
-mod refresh;
 mod setting;
 #[cfg(any(feature = "jwt", feature = "login-backoff"))]
 mod time;
 
 #[cfg(feature = "store")]
 pub use account::{
-    ACCOUNT_PROFILES_TABLE, ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn, Precedes,
-    stage,
+    ACCOUNT_PROFILES_TABLE, ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn,
+    PENDING_SIGN_INS_TABLE, Precedes, SESSIONS_TABLE, stage,
 };
 pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
-#[cfg(feature = "jwt")]
-pub use coordinator::RefreshCoordinator;
 pub use error::{AuthError, Result};
+#[cfg(feature = "accounts")]
+pub use ids::{IdSource, RandomIdSource};
 #[cfg(feature = "jwt")]
-pub use ids::{IdSource, RandomIdSource, RefreshJti, SessionId};
+pub use ids::{RefreshJti, SessionId};
+#[cfg(feature = "accounts")]
+pub use jwt::JwtSigner;
 #[cfg(feature = "jwt")]
 pub use jwt::{
-    AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtSigner, JwtVerifier,
-    Restriction, TokenClaims, TokenLifetimes, VerifiedToken,
-};
-#[cfg(feature = "jwt")]
-pub use refresh::{
-    ClientContext, RefreshDecision, RefreshError, RefreshOutcome, RefreshPolicy, RefreshRejection,
-    RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
-    RefreshTokenService, classify_refresh,
+    AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtVerifier, Restriction,
+    TokenClaims, TokenLifetimes, VerifiedToken,
 };
 #[cfg(feature = "login-backoff")]
 pub use setting::{BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds};
+#[cfg(feature = "accounts")]
+pub use setting::{BearerSessions, BearerSessionsBounds};
 #[cfg(feature = "credentials")]
 pub use setting::{InputBytes, InputBytesBounds};
 #[cfg(feature = "jwt")]
 pub use setting::{
-    JwtLeeway, JwtLeewayBounds, RefreshConcurrency, RefreshConcurrencyBounds, ReuseWindow,
-    ReuseWindowBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
+    JwtLeeway, JwtLeewayBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
 };
 #[cfg(feature = "password")]
 pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};

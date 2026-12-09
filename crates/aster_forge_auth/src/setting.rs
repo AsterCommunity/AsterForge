@@ -99,60 +99,33 @@ impl CountBounds for TokenBytesBounds {}
 #[cfg(feature = "jwt")]
 pub type TokenBytes = Bounded<TokenBytesBounds>;
 
-/// How long after a rotation a replay of the previous refresh token counts as stale rather than
-/// reuse: 1 to 300 seconds.
-#[cfg(feature = "jwt")]
+/// The live bearer sessions (launchers) one account keeps: 1 to 100. Issuing one more revokes
+/// the oldest beyond it.
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
-pub enum ReuseWindowBounds {}
+pub enum BearerSessionsBounds {}
 
-#[cfg(feature = "jwt")]
-impl Bounds for ReuseWindowBounds {
+#[cfg(feature = "accounts")]
+impl Bounds for BearerSessionsBounds {
     const MIN: u64 = 1;
-    const MAX: u64 = 5 * 60;
-    const NAME: &'static str = "refresh reuse window (seconds)";
+    const MAX: u64 = 100;
+    const NAME: &'static str = "live bearer sessions per account";
 }
 
-#[cfg(feature = "jwt")]
-impl DurationBounds for ReuseWindowBounds {}
+#[cfg(feature = "accounts")]
+impl CountBounds for BearerSessionsBounds {}
 
-/// A value of [`ReuseWindowBounds`]. A constant out of range does not compile:
+/// A value of [`BearerSessionsBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::ReuseWindow = aster_forge_auth::ReuseWindow::secs::<301>();
+/// const TOO_LARGE: aster_forge_auth::BearerSessions = aster_forge_auth::BearerSessions::new::<101>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::ReuseWindow = aster_forge_auth::ReuseWindow::secs::<0>();
+/// const TOO_SMALL: aster_forge_auth::BearerSessions = aster_forge_auth::BearerSessions::new::<0>();
 /// ```
-#[cfg(feature = "jwt")]
-pub type ReuseWindow = Bounded<ReuseWindowBounds>;
-
-/// The refresh requests one instance runs or queues at once: 1 to 65 536.
-#[cfg(feature = "jwt")]
-#[derive(Debug)]
-pub enum RefreshConcurrencyBounds {}
-
-#[cfg(feature = "jwt")]
-impl Bounds for RefreshConcurrencyBounds {
-    const MIN: u64 = 1;
-    const MAX: u64 = 64 * 1024;
-    const NAME: &'static str = "refresh concurrency";
-}
-
-#[cfg(feature = "jwt")]
-impl CountBounds for RefreshConcurrencyBounds {}
-
-/// A value of [`RefreshConcurrencyBounds`]. A constant out of range does not compile:
-///
-/// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::RefreshConcurrency = aster_forge_auth::RefreshConcurrency::new::<65537>();
-/// ```
-///
-/// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::RefreshConcurrency = aster_forge_auth::RefreshConcurrency::new::<0>();
-/// ```
-#[cfg(feature = "jwt")]
-pub type RefreshConcurrency = Bounded<RefreshConcurrencyBounds>;
+#[cfg(feature = "accounts")]
+pub type BearerSessions = Bounded<BearerSessionsBounds>;
 
 /// The memory-hard password hash jobs one instance runs at once: 1 to 64.
 #[cfg(feature = "password")]
