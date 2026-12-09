@@ -2,6 +2,7 @@
 -- Generated: ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1. Entries marked (released) shipped; the release workflow marks them
 -- and records the released schema, which never changes.
 -- entry com.astercosm.forge.auth.accounts/m20261208_000001_accounts
+-- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- current schema
 column created_at timestamp with time zone NOT NULL
 column deleted_at timestamp with time zone
