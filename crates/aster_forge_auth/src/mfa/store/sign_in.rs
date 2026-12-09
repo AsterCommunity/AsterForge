@@ -74,7 +74,7 @@ impl MfaStore {
     /// | Any of the last two | `Totp`, `RecoveryCode` | signed in when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
     ///
     /// Forge's guarantee covers TOTP and recovery codes. A passkey is the product's word (Forge
-    /// does not verify WebAuthn assertions, #529); an instance that requires an email code at
+    /// does not verify `WebAuthn` assertions, #529); an instance that requires an email code at
     /// sign-in enforces that itself until Forge has email codes.
     ///
     /// # Errors

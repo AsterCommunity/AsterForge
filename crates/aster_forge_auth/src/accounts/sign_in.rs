@@ -110,13 +110,11 @@ impl<'t> SignedIn<'t> {
     }
 
     /// The account's lock, at the `Mfa` stage, for the session's insert.
-    #[must_use]
     pub const fn held(&self) -> &Held<'t, stage::Mfa> {
         &self.held
     }
 
     /// The account's lock, to move on to later stages.
-    #[must_use]
     pub fn into_held(self) -> Held<'t, stage::Mfa> {
         self.held
     }

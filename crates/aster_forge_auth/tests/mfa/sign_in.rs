@@ -37,7 +37,11 @@ impl From<MfaStoreError> for StepError {
 
 impl std::fmt::Display for StepError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{self:?}")
+        match self {
+            Self::Database(error) => write!(formatter, "database: {error}"),
+            Self::Accounts(error) => write!(formatter, "accounts: {error}"),
+            Self::Mfa(error) => write!(formatter, "mfa: {error}"),
+        }
     }
 }
 

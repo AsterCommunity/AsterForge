@@ -26,7 +26,7 @@ pub(crate) enum Factors {
     AwaitsSecond,
 }
 
-/// Whether the product's WebAuthn verification of a passkey assertion required user
+/// Whether the product's `WebAuthn` verification of a passkey assertion required user
 /// verification (a PIN or biometric on the authenticator), for [`FirstFactor::passkey`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasskeyVerification {
@@ -65,7 +65,7 @@ impl FirstFactor {
         Self::of(verified.account().account(), Factors::FirstOnly)
     }
 
-    /// The product verified a passkey assertion of `account`. **Forge does not verify WebAuthn
+    /// The product verified a passkey assertion of `account`. **Forge does not verify `WebAuthn`
     /// assertions** (#529): this is the product's word. With
     /// [`PasskeyVerification::UserVerified`] the passkey counts as both factors; with
     /// [`PasskeyVerification::PresenceOnly`] it is one.

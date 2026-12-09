@@ -17,7 +17,7 @@
 //!   (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors`] for a product without
 //!   second factors). An account with TOTP needs a code or a recovery code, whatever the first
 //!   factor, except a passkey asserted with user verification ([`PasskeyVerification`]), which
-//!   counts as both. Forge does not verify WebAuthn assertions (#529): the product does. An
+//!   counts as both. Forge does not verify `WebAuthn` assertions (#529): the product does. An
 //!   instance's email-code requirement is the product's to enforce until Forge has email codes.
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] is the one
@@ -79,6 +79,7 @@ pub use migrations::migrations;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
+#[cfg(feature = "mfa")]
 pub(crate) use proof::Factors;
 pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
