@@ -78,6 +78,22 @@ pub enum DatabaseErrorKind {
     UniqueConstraint,
     /// A foreign-key constraint rejected the operation.
     ForeignKeyConstraint,
+    /// Another integrity constraint rejected the operation, by the backend's code alone: a
+    /// not-null, check or exclusion constraint, a foreign key the backend does not report as one
+    /// (`SQLite` enforces `ON DELETE RESTRICT` through trigger code: `SQLITE_CONSTRAINT_TRIGGER`),
+    /// or a trigger that raises an integrity error. `PostgreSQL`: SQLSTATE class `23`. `MySQL`:
+    /// SQLSTATE class `23` not already named unique or foreign key (`1048` `ER_BAD_NULL_ERROR`, a
+    /// trigger's `SIGNAL SQLSTATE '23000'`, `1644` `ER_SIGNAL_EXCEPTION`, say) except `1052`
+    /// `ER_NON_UNIQ_ERROR`, an ambiguous column, which is a fault in the SQL; and `3819`
+    /// `ER_CHECK_CONSTRAINT_VIOLATED` and `1364` `ER_NO_DEFAULT_FOR_FIELD`, whose SQLSTATE is
+    /// `HY000` (<https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html>).
+    /// `SQLite`: primary result code `19` `SQLITE_CONSTRAINT`, every extended code of it.
+    ///
+    /// A unique or foreign-key violation the driver names keeps its own kind; see
+    /// [`Self::is_integrity_constraint`] for all three. A trigger that raises another class is not
+    /// this kind: `PostgreSQL`'s `RAISE EXCEPTION` without an `ERRCODE` is `P0001`, and `MySQL`'s
+    /// usual `SIGNAL SQLSTATE '45000'` is class `45`.
+    IntegrityConstraint,
     /// The connection to the server was lost: the socket closed or broke (`std::io::Error` kinds
     /// `UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`, `BrokenPipe`, `NotConnected`), or
     /// the server ended the session (`PostgreSQL` SQLSTATE `57P01` `admin_shutdown`, `57P02`
@@ -107,9 +123,21 @@ impl DatabaseErrorKind {
             Self::LockTimeout => "lock_timeout",
             Self::UniqueConstraint => "unique_constraint",
             Self::ForeignKeyConstraint => "foreign_key_constraint",
+            Self::IntegrityConstraint => "integrity_constraint",
             Self::ConnectionLost => "connection_lost",
             Self::ReadOnly => "read_only",
         }
+    }
+
+    /// Whether an integrity constraint rejected the operation: [`Self::UniqueConstraint`],
+    /// [`Self::ForeignKeyConstraint`] or [`Self::IntegrityConstraint`]. The database refused this
+    /// statement's rows; nothing about the connection or the server is wrong.
+    #[must_use]
+    pub const fn is_integrity_constraint(self) -> bool {
+        matches!(
+            self,
+            Self::UniqueConstraint | Self::ForeignKeyConstraint | Self::IntegrityConstraint
+        )
     }
 
     /// Returns whether the failure class is a transient locking conflict that a bounded
@@ -164,10 +192,17 @@ pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> 
         };
         let NativeSignals {
             mysql_number,
+            mysql_sqlstate,
             postgres_code,
             sqlite_code,
         } = NativeSignals::of(database_error.as_ref());
-        database_error_kind_from_signals(constraint, mysql_number, postgres_code, sqlite_code)
+        database_error_kind_from_signals(
+            constraint,
+            mysql_number,
+            mysql_sqlstate,
+            postgres_code,
+            sqlite_code,
+        )
     }
     #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
     {
@@ -181,6 +216,7 @@ pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 struct NativeSignals<'a> {
     mysql_number: Option<u16>,
+    mysql_sqlstate: Option<&'a str>,
     postgres_code: Option<&'a str>,
     sqlite_code: Option<i32>,
 }
@@ -189,11 +225,14 @@ struct NativeSignals<'a> {
 impl<'a> NativeSignals<'a> {
     fn of(database_error: &'a (dyn sea_orm::sqlx::error::DatabaseError + 'static)) -> Self {
         #[cfg(feature = "mysql")]
-        let mysql_number = database_error
-            .try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>()
-            .map(sea_orm::sqlx::mysql::MySqlDatabaseError::number);
+        let mysql = database_error.try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>();
+        #[cfg(feature = "mysql")]
+        let (mysql_number, mysql_sqlstate) = (
+            mysql.map(sea_orm::sqlx::mysql::MySqlDatabaseError::number),
+            mysql.and_then(sea_orm::sqlx::mysql::MySqlDatabaseError::code),
+        );
         #[cfg(not(feature = "mysql"))]
-        let mysql_number = None;
+        let (mysql_number, mysql_sqlstate) = (None, None);
         #[cfg(feature = "postgres")]
         let postgres_code = database_error
             .try_downcast_ref::<sea_orm::sqlx::postgres::PgDatabaseError>()
@@ -213,6 +252,7 @@ impl<'a> NativeSignals<'a> {
         let sqlite_code = None;
         Self {
             mysql_number,
+            mysql_sqlstate,
             postgres_code,
             sqlite_code,
         }
@@ -255,6 +295,7 @@ fn connection_lost(kind: std::io::ErrorKind) -> Option<DatabaseErrorKind> {
 fn database_error_kind_from_signals(
     constraint: Option<DatabaseErrorKind>,
     mysql_number: Option<u16>,
+    mysql_sqlstate: Option<&str>,
     postgres_code: Option<&str>,
     sqlite_code: Option<i32>,
 ) -> Option<DatabaseErrorKind> {
@@ -271,8 +312,21 @@ fn database_error_kind_from_signals(
             // ER_OPTION_PREVENTS_STATEMENT names the option only in its text, but `read_only` and
             // `super_read_only` are the ones that refuse writes; ER_READ_ONLY_MODE.
             1290 | 1836 => return Some(DatabaseErrorKind::ReadOnly),
+            // ER_NO_DEFAULT_FOR_FIELD and ER_CHECK_CONSTRAINT_VIOLATED: integrity errors whose
+            // SQLSTATE is HY000.
+            1364 | 3819 => return Some(DatabaseErrorKind::IntegrityConstraint),
+            // ER_NON_UNIQ_ERROR ("column is ambiguous"): a fault in the SQL that MySQL files under
+            // SQLSTATE 23000 (server error reference, 1052); never an integrity refusal.
+            1052 => return None,
             _ => {}
         }
+    }
+    // SQLSTATE class 23, integrity constraint violation (SQL standard), on both servers.
+    if mysql_sqlstate
+        .or(postgres_code)
+        .is_some_and(|code| code.starts_with("23"))
+    {
+        return Some(DatabaseErrorKind::IntegrityConstraint);
     }
     if let Some(code) = postgres_code {
         match code {
@@ -293,6 +347,9 @@ fn database_error_kind_from_signals(
         Some(5 | 6) => Some(DatabaseErrorKind::LockTimeout),
         // SQLITE_READONLY: the database or its file is read-only.
         Some(8) => Some(DatabaseErrorKind::ReadOnly),
+        // SQLITE_CONSTRAINT: every extended code, SQLITE_CONSTRAINT_TRIGGER (a `RESTRICT` key, a
+        // trigger's `RAISE`) included.
+        Some(19) => Some(DatabaseErrorKind::IntegrityConstraint),
         _ => None,
     }
 }
@@ -460,6 +517,7 @@ impl std::fmt::Display for DatabaseErrorKind {
             Self::LockTimeout => "lock timeout",
             Self::UniqueConstraint => "unique constraint",
             Self::ForeignKeyConstraint => "foreign key constraint",
+            Self::IntegrityConstraint => "integrity constraint",
             Self::ConnectionLost => "connection lost",
             Self::ReadOnly => "read only",
         })
