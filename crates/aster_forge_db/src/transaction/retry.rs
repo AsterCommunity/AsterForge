@@ -13,7 +13,6 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::panic::Location;
 use std::pin::Pin;
-use std::time::Duration;
 
 /// What a retry callback receives for one attempt. Take it apart in the parameter list:
 ///
@@ -171,7 +170,7 @@ where
         )
         .await;
     };
-    let cut = Cut::default();
+    let cut = Cut::new(deadline);
     let attempts = attempts(
         db,
         config,
@@ -185,24 +184,30 @@ where
     if let Ok(result) = tokio::time::timeout(deadline, &mut attempts).await {
         return result;
     }
-    // Not polled from here until the cancel is sent: the session is still the attempt's.
-    let grace = match (cut.fire(), db.connection().cancel_pool()) {
-        (Some(session), Some(pool)) => {
-            if let Err(error) = session.cancel(pool).await {
-                aster_forge_logging::warn!(
-                    error = &error as &dyn std::error::Error,
-                    "the cancel of a transaction past its deadline failed; it is dropped after \
-                     the grace period"
-                );
-            }
-            CANCEL_GRACE
+    // Not polled from here until the cancel is sent: the session is still the attempt's. From
+    // here the attempt never commits: it rolls back, or is dropped at the grace period's end.
+    let mut grace_end = tokio::time::Instant::now();
+    // SQLite, or a cut between attempts: nothing to cancel, and the attempt is dropped at once,
+    // which rolls it back.
+    if let (Some(session), Some(pool)) = (cut.fire(), db.connection().cancel_pool()) {
+        grace_end += CANCEL_GRACE;
+        let cancelled = tokio::time::timeout_at(grace_end, session.cancel(pool)).await;
+        let reason = match &cancelled {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(_) => Some("the cancel did not finish within the grace period".to_owned()),
+        };
+        if let Some(reason) = reason {
+            aster_forge_logging::warn!(
+                reason = reason.as_str(),
+                "the cancel of a transaction past its deadline did not reach it; it is dropped \
+                 after the grace period, and its locks stay until its statement ends"
+            );
         }
-        // SQLite, or between attempts: nothing to cancel.
-        _ => Duration::ZERO,
-    };
-    match tokio::time::timeout(grace, &mut attempts).await {
+    }
+    match tokio::time::timeout_at(grace_end, &mut attempts).await {
         Ok(result) => result,
-        Err(_) => Err(E::from(cut.past(deadline))),
+        Err(_) => Err(E::from(cut.past())),
     }
 }
 
@@ -245,6 +250,12 @@ where
                         .await
                     }
                     Err(error) => Err(E::from(error)),
+                };
+                // Past the deadline, never commit: whatever the callback made of the cancel (a
+                // swallowed error, a wait off the database), the attempt rolls back.
+                let result = match (cut, result) {
+                    (Some(cut), Ok(_)) if cut.fired() => Err(E::from(cut.past_rolled_back())),
+                    (_, result) => result,
                 };
                 if let Some(cut) = cut {
                     cut.committing(result.is_ok());

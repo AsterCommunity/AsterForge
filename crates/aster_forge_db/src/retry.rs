@@ -64,14 +64,19 @@ impl RetryConfig {
     }
 
     /// This config with a deadline on the whole transaction, retries included. When it passes,
-    /// the runner cancels the statement in flight on the server, from another pool connection
-    /// (`PostgreSQL` `pg_cancel_backend`, `MySQL` `KILL QUERY`, both allowed on the user's own
-    /// sessions without extra privileges), so the transaction rolls back and its locks go at
-    /// once, then returns [`DbError::PastDeadline`] and retries no more. The cancel reaches only
-    /// this transaction's connection: the runner holds it until the transaction ends. `SQLite`
-    /// has no cancel: the runner drops the transaction at the deadline, and the statement in
-    /// flight ends within the connection's busy timeout; a waiting `SQLite` transaction holds no
-    /// lock others wait on.
+    /// the runner cancels the statement in flight on the server from a fresh connection outside
+    /// the pool (`PostgreSQL` `pg_cancel_backend`, `MySQL` `KILL QUERY`, both allowed on the
+    /// user's own sessions without extra privileges), so the statement fails and its locks go at
+    /// once, even when every pool connection is waiting. From the deadline on the attempt never
+    /// commits: it rolls back even if its callback returns `Ok` (it swallowed the cancelled
+    /// statement's error, or it waited off the database), and the runner returns
+    /// [`DbError::PastDeadline`] and retries no more. The cancel reaches only this transaction's
+    /// session: the runner holds its connection until the transaction ends. A cancel, its
+    /// connect included, gets 5 seconds; then the transaction is dropped, which does not free its
+    /// locks on the server until its statement ends (a pooler that rewrites `KILL`, such as
+    /// `ProxySQL`, ends up here; `PgBouncer` passes the cancel on). `SQLite` has no cancel: the
+    /// runner drops the transaction at the deadline, and the statement in flight ends within the
+    /// connection's busy timeout; a waiting `SQLite` transaction holds no lock others wait on.
     #[must_use]
     pub const fn within(self, deadline: Duration) -> Self {
         Self {

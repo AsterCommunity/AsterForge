@@ -516,12 +516,12 @@ let file = transaction::with_transaction_retry(
 由产品决定。
 
 **事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retry`
-和 `with_effects_retry` 都认。期限一到，运行器从池里另一个连接取消服务器上正在执行的语句（PostgreSQL
+和 `with_effects_retry` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
 `pg_cancel_backend`、MySQL `KILL QUERY`；取消自己用户的会话不需要额外权限），事务失败并回滚，锁立刻释放，
-返回 `DbError::PastDeadline` 且不再重试；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
+返回 `DbError::PastDeadline` 且不再重试；期限之后这次尝试一律不提交，即使回调吞掉了被取消语句的错误或在库外等待后返回 `Ok`，也回滚；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
 自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
-运行器还持有这个连接，所以取消不会落到已经还回池里的连接。取消后等 5 秒让事务回滚，取消没送到时再在客户端
-丢弃（兜底）。期限落在 COMMIT 上时 `commit_in_flight` 为 true，结果未知。SQLite 没有取消：期限一到就丢弃，
+运行器还持有这个连接，所以取消不会落到已经还回池里的连接。取消（含建连接）和之后的回滚共用 5 秒宽限，取消没送到时在客户端
+丢弃兜底，这不会释放服务器上的锁，要等语句自己结束（改写 `KILL` 的连接代理如 ProxySQL 会落到这里；PgBouncer 会转发取消）。期限落在 COMMIT 上时 `commit_in_flight` 为 true，结果未知。SQLite 没有取消：期限一到就丢弃，
 正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。`with_retry` 不看
 `deadline`，它用自己的 `attempt_timeout`。
 
