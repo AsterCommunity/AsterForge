@@ -338,6 +338,21 @@ pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Back
         "a flood mails one notice an hour"
     );
     assert_eq!(world.mails().await.len(), registered_mails + 1);
+    let alice = find(&world, "alice").await.expect("alice").id();
+    assert_eq!(
+        world
+            .audits()
+            .await
+            .into_iter()
+            .filter(
+                |(event, account, context)| *event == AccountEvent::AddressTakenNoticed
+                    && *account == alice
+                    && context == "register"
+            )
+            .count(),
+        1,
+        "the notice is audited, for the owner's account, with the registration's context"
+    );
     deliver(&world, &[(MailFlow::Activation, "alice")]).await;
     assert_eq!(
         mails_of(&world, MailFlow::Activation, "alice@example.com").await,
