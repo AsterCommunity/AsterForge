@@ -37,12 +37,12 @@ use std::time::Duration;
 use aster_forge_config::config_value_audit_string;
 use aster_forge_config::{
     ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigCoreError, ConfigDefinition,
-    ConfigNotification, ConfigNotificationError, ConfigNotificationSource, ConfigRegistry,
-    ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup,
-    ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
+    ConfigKey, ConfigNotification, ConfigNotificationError, ConfigNotificationSource,
+    ConfigRegistry, ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue,
+    ConfigValueLookup, ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
     SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, SyncRuntimeConfig, SystemConfigEntry,
     SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
-    SystemConfigUpsert, migrations, normalize_parsed,
+    SystemConfigUpsert, migrations,
 };
 use aster_forge_db::DbError;
 use aster_forge_db::lock_wait::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
@@ -76,14 +76,6 @@ impl Bounds for TtlBounds {
 }
 impl DurationBounds for TtlBounds {}
 
-fn normalize_ttl(
-    lookup: &dyn ConfigValueLookup,
-    key: &str,
-    value: &str,
-) -> aster_forge_config::Result<String> {
-    normalize_parsed::<Bounded<TtlBounds>>(lookup, key, value)
-}
-
 /// The dependency validator's own refusal.
 #[derive(Debug, thiserror::Error)]
 #[error("requires enabled=true")]
@@ -100,23 +92,23 @@ fn require_enabled(
     Ok(())
 }
 
-/// A sensitive number with a normalizer and a dependency on the custom key `enabled`: the write
+const TTL_SETTING: ConfigKey<Bounded<TtlBounds>> = ConfigKey::new("ttl", Bounded::secs::<5>);
+const RESTART_TTL_SETTING: ConfigKey<Bounded<TtlBounds>> =
+    ConfigKey::new("restart_ttl", Bounded::secs::<5>);
+
+/// A sensitive bounded number with a dependency on the custom key `enabled`: the write
 /// boundary's subject. Its rows are written by the tests, never seeded.
-const TTL: ConfigDefinition = ConfigDefinition {
-    key: "ttl",
-    value_type: ConfigValueType::Number,
-    is_sensitive: true,
-    normalize_fn: Some(normalize_ttl),
-    dependency_validator_fn: Some(require_enabled),
-    ..ConfigDefinition::private_system()
-};
+const TTL: ConfigDefinition = TTL_SETTING
+    .definition()
+    .sensitive()
+    .validated_with(require_enabled);
 static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
     TTL,
-    ConfigDefinition {
-        key: "restart_ttl",
-        requires_restart: true,
-        ..TTL
-    },
+    RESTART_TTL_SETTING
+        .definition()
+        .sensitive()
+        .validated_with(require_enabled)
+        .restart_required(),
 ]);
 const WRITE_CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&WRITE_REGISTRY, &[]);
 
@@ -124,24 +116,21 @@ fn site_name() -> String {
     "Aster".to_owned()
 }
 
-const SITE_NAME: ConfigDefinition = ConfigDefinition {
-    key: "site_name",
-    default_fn: site_name,
-    category: "site",
-    description: "The site name",
-    visibility: ConfigVisibility::Public,
-    ..ConfigDefinition::private_system()
-};
+const SITE_NAME_SETTING: ConfigKey<String> = ConfigKey::new("site_name", site_name);
+const SITE_SECRET_SETTING: ConfigKey<String> = ConfigKey::new("site_secret", site_name);
+
 /// Plain seeded definitions, and a deprecated key the seeding deletes.
 static SEED_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
-    SITE_NAME,
-    ConfigDefinition {
-        key: "site_secret",
-        is_sensitive: true,
-        visibility: ConfigVisibility::Private,
-        description: "A secret",
-        ..SITE_NAME
-    },
+    SITE_NAME_SETTING
+        .definition()
+        .in_category("site")
+        .described("The site name")
+        .visible_to(ConfigVisibility::Public),
+    SITE_SECRET_SETTING
+        .definition()
+        .in_category("site")
+        .described("A secret")
+        .sensitive(),
 ]);
 const SEED_CONFIG: SystemConfigStoreConfig =
     SystemConfigStoreConfig::new(&SEED_REGISTRY, &["retired_key"]);

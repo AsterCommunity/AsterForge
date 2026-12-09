@@ -55,6 +55,8 @@ icu_properties_data = { workspace = true, optional = true }
 idna.workspace = true
 sea-orm = { workspace = true, optional = true }
 serde.workspace = true
+# `EmailPolicyList` as a setting: a JSON array of strings (#512).
+serde_json.workspace = true
 thiserror.workspace = true
 unicode-normalization = { workspace = true }
 unicode-properties = { workspace = true }

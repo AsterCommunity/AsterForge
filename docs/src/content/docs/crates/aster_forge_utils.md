@@ -29,7 +29,7 @@ title: "aster_forge_utils"
 不适合放在这里的内容：
 
 - 产品配置结构。
-- 配置值 normalizer 和运行时默认值读取，应该用 `aster_forge_config`。
+- 运行时设置的声明、写入检查和读取，应该用 `aster_forge_config::ConfigKey`。
 - 文件名校验，应该用 `aster_forge_validation`。
 - object key 校验，应该用 `aster_forge_storage_core`。
 - API pagination，应该用 `aster_forge_api`。
@@ -58,18 +58,13 @@ feature：
 - `gravatar_hash(email)`
 - `gravatar_url(email, size, base_url)`
 - `DEFAULT_GRAVATAR_BASE_URL`
-- `normalize_gravatar_base_url_config_value(value)`
-- `gravatar_base_url_or_default(value)`
+- `GravatarBaseUrl`（#512）
 
 `gravatar_hash` 会 trim、lowercase 邮箱后计算 Gravatar 使用的 MD5 hex。`gravatar_url`
 拼出 Aster 服务当前统一使用的公开 URL 形状：`{base}/{hash}?d=identicon&s={size}&r=g`。
 
-`normalize_gravatar_base_url_config_value` 是 Gravatar base URL 配置值的写入校验：空值回退
-`DEFAULT_GRAVATAR_BASE_URL`，非空值必须是没有 query/fragment 的 HTTP(S) base URL，失败返回
-`UtilsError::InvalidUrl { field: "gravatar_base_url", .. }`。`gravatar_base_url_or_default` 用于运行时读取，空值回退默认值并去掉尾部斜杠。
-Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产品在注册处把 `UtilsError` 映射成自己的
-配置错误（和 `url::normalize_public_site_origins_config_value` 的用法一样）。`aster_forge_config`
-不定义这类集成配置值规则（#183）。
+`GravatarBaseUrl` 是 Gravatar base URL 设置的类型：空值是 `DEFAULT_GRAVATAR_BASE_URL`（也是 `Default`），非空值必须是没有 query/fragment 的 HTTP(S) base URL，存储时去掉尾部斜杠，失败返回
+`UtilsError::InvalidUrl { field: "gravatar_base_url", .. }`。产品把设置声明成 `aster_forge_config::ConfigKey<GravatarBaseUrl>`（`SettingValue` 实现在 `aster_forge_config` 里，和 `Bounded` 一样），保存和读取都按这个类型；存储形式和原来的 normalizer 一样，已有的行原样能解析。原来的 `normalize_gravatar_base_url_config_value` 和宽松读取 `gravatar_base_url_or_default` 已删除（#512）：存储的值解析不了时按 #478 的规则拒绝启动，而不是退回默认值。
 
 产品侧仍然负责配置 key、用户头像来源策略、上传头像路由、缓存头、可用尺寸，以及是否启用 Gravatar。
 
@@ -81,7 +76,7 @@ Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产�
 - `FiniteF32`：有限的 `f32`，拒绝无穷大和 NaN。
 - `Switch`：开关，接受 `true`/`1`/`yes`/`on` 和 `false`/`0`/`no`/`off`（不分大小写，忽略首尾空白），写回 `true` 或 `false`。只接受 `true`/`false` 的设置直接用 `bool`。原来的 `bool_like::parse_bool_like` 已删除，用 `Switch`。
 
-运行时配置用 `aster_forge_config::read_parsed` 读这些类型，`normalize_parsed` 在保存时检查并规范化。
+运行时设置声明成 `aster_forge_config::ConfigKey<T>`，用这些类型读取，保存时按同一个类型检查并规范化（#512）。
 
 ### csv
 
@@ -348,14 +343,12 @@ let verifier = JwtVerifier::new(key, jwt_policy, time_source);
 - `is_https_or_loopback_http`
 - `normalize_http_base_url`
 - `normalize_origin`
-- `parse_public_site_origins`
-- `normalize_public_site_origins_config_value`
-- `runtime_public_site_origins_with`
+- `PublicSiteOrigins`（#512）
 - `public_site_origin_for_request`
 - `join_origin_and_path`
 - `url_with_credentials`
 
-适合 external auth callback、CORS origin、公开 base URL 等配置规范化。`public_site_*` helper 只处理产品无关的 origin 解析、去重、请求 origin 匹配和 URL 拼接；产品侧仍然保留具体 config key、runtime snapshot、日志上下文和错误映射。
+适合 external auth callback、CORS origin、公开 base URL 等配置规范化。`PublicSiteOrigins` 是公开站点 origin 列表设置的类型：JSON 字符串数组，逐项规范化、按给出顺序去重、去掉空项，拒绝通配符和带路径的值，存储为紧凑 JSON，和原来的 `normalize_public_site_origins_config_value` 写的一样；产品声明成 `ConfigKey<PublicSiteOrigins>`。原来的 `parse_public_site_origins`、`normalize_public_site_origins_config_value` 和逐项忽略非法值的宽松读取 `runtime_public_site_origins_with` 已删除（#512）。`public_site_*` helper 只处理产品无关的 origin 解析、去重、请求 origin 匹配和 URL 拼接；产品侧仍然保留具体 config key、runtime snapshot、日志上下文和错误映射。
 
 URL helper 的 `field` / `label` 参数是 `&'static str`，作为错误里的字段名；失败返回
 `UtilsError::InvalidUrl { field, problem: UrlProblem }`，`problem` 说明违反的规则（`Empty`、`NotAbsolute(UrlParseProblem)`（Forge 自己的语法规则枚举，不是 `url` crate 的 `ParseError`）、

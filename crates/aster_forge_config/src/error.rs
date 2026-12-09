@@ -41,9 +41,21 @@ pub enum ConfigCoreError {
         /// The rule the value broke.
         problem: ConfigValueProblem,
     },
-    /// A product's normalizer or dependency validator refused a runtime config value, or the
-    /// value does not parse into its type ([`normalize_parsed`](crate::normalize_parsed)). The
-    /// source is that error.
+    /// A runtime config value does not parse into its setting's type
+    /// ([`ConfigKey`](crate::ConfigKey)): a rule the value broke, like [`Self::InvalidValue`], and
+    /// classified the same way (a validation error, never a server error). The source is the
+    /// type's parse error, such as `aster_forge_utils::setting::SettingError`, which names the
+    /// rule and never the value.
+    #[error("config {key} is not a valid value of its setting type")]
+    InvalidTypedValue {
+        /// The config key.
+        key: String,
+        /// The type's parse error.
+        #[source]
+        source: BoxedError,
+    },
+    /// A product's dependency validator refused a runtime config value. The source is the
+    /// product's error.
     #[error("config {key} was rejected")]
     RejectedValue {
         /// The config key.
@@ -187,7 +199,7 @@ impl ConfigCoreError {
         }
     }
 
-    /// A product's normalizer or dependency validator refused the value of `key`.
+    /// A product's dependency validator refused the value of `key`.
     pub fn rejected_value(
         key: impl Into<String>,
         source: impl std::error::Error + Send + Sync + 'static,
@@ -250,9 +262,15 @@ pub enum ConfigValueProblem {
         found: &'static str,
     },
     /// A single-select value given as a legacy JSON array without exactly one item.
+    // TODO(1.0): only `parse_single_string_enum_selection`'s legacy single-item array refuses
+    // with this; remove when every product has rewritten its stored single-select values to
+    // scalar strings and its settings are bare `str_enum!` types (#399).
     #[error("must select exactly one value")]
     NotExactlyOne,
     /// A single-select value that is not one of the allowed values.
+    // TODO(1.0): only `parse_single_string_enum_selection` refuses with this (a bare `str_enum!`
+    // type refuses with `StrEnumError`); remove when every product has rewritten its stored
+    // single-select values to scalar strings (#399).
     #[error("must be one of: {allowed}")]
     NotAllowed {
         /// The allowed values, as the product lists them.

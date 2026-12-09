@@ -8,7 +8,10 @@ use aster_forge_utils::setting::{Bounded, Positive, Switch};
 
 use super::super::tests::config;
 use super::DerivedConfig;
-use crate::{ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig, read_parsed};
+use crate::{ConfigKey, ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig};
+
+const CORS_ENABLED: ConfigKey<Switch> = ConfigKey::new("cors_enabled", || Switch::from(false));
+const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 
 /// The stored `origins`.
 #[expect(
@@ -21,7 +24,7 @@ fn origins(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadErro
 
 /// `cors_enabled`, an on/off setting: refused when it is not one.
 fn cors_enabled(values: &SyncConfigSnapshot) -> Result<bool, ConfigReadError> {
-    Ok(read_parsed(values, "cors_enabled", Switch::from(false))?.get())
+    Ok(CORS_ENABLED.read(values)?.get())
 }
 
 /// The events of `logs` at `level`.
@@ -183,10 +186,7 @@ fn an_invalid_loaded_value_refuses_startup() {
 #[test]
 fn a_change_held_back_by_a_refused_value_is_reported() {
     fn both(values: &SyncConfigSnapshot) -> Result<(bool, bool), ConfigReadError> {
-        Ok((
-            cors_enabled(values)?,
-            read_parsed(values, "signup_open", Switch::from(false))?.get(),
-        ))
+        Ok((cors_enabled(values)?, SIGNUP_OPEN.read(values)?.get()))
     }
 
     let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());

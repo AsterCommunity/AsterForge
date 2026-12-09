@@ -46,6 +46,12 @@ mod interrupted;
 mod order;
 #[path = "account_import/refusals.rs"]
 mod refusals;
+#[path = "account_import/reshape.rs"]
+mod reshape;
+#[path = "account_import/reshape_edges.rs"]
+mod reshape_edges;
+#[path = "account_import/reshape_killed.rs"]
+mod reshape_killed;
 
 use copy::{
     a_higher_account_counter_is_kept, a_moved_table_is_left_alone,
@@ -60,11 +66,23 @@ use refusals::{
     the_migration_error_lists_refusals_without_addresses,
     the_proposed_fixes_make_the_rows_importable,
 };
+use reshape::{
+    a_reshape_refuses_what_it_cannot_carry, foreign_key_checks_come_back_after_a_failed_modify,
+    the_profile_table_keeps_every_key,
+};
+use reshape_edges::{
+    an_adoption_killed_in_the_migration_run_completes, both_postgres_id_forms_lose_their_counter,
+    mysql_refuses_keys_it_cannot_keep, only_indexes_on_kept_columns_survive,
+    the_sqlite_rebuild_refuses_what_it_would_lose,
+};
+use reshape_killed::an_adoption_killed_at_any_step_completes;
 
 /// The account table.
 const TABLE: &str = "aster_forge_auth_accounts";
 /// The legacy users table.
 const USERS: &str = "users";
+/// A product table the legacy users reference.
+const GROUPS: &str = "policy_groups";
 /// 2027-01-15T08:00:00Z.
 const T0: i64 = 1_800_000_000;
 const POLICY: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
@@ -162,9 +180,8 @@ async fn store(db: &DatabaseConnection) -> AccountStore {
     AccountStore::connect(&ready).expect("store")
 }
 
-/// The legacy tables, as the products create them (unique indexes left out).
-async fn create_legacy_tables(db: &DatabaseConnection, shape: Shape) {
-    let backend = db.get_database_backend();
+/// The legacy users table of `shape`, as the products create it.
+fn users_table(backend: sea_orm::DatabaseBackend, shape: Shape) -> TableCreateStatement {
     let id = || {
         ColumnDef::new(Alias::new("id"))
             .big_integer()
@@ -177,6 +194,24 @@ async fn create_legacy_tables(db: &DatabaseConnection, shape: Shape) {
     users
         .table(Alias::new(USERS))
         .col(id())
+        .col(
+            ColumnDef::new(Alias::new("policy_group_id"))
+                .big_integer()
+                .null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new("nickname"))
+                .string_len(32)
+                .null()
+                .unique_key(),
+        )
+        .foreign_key(
+            ForeignKey::create()
+                .name("fk_users_policy_group")
+                .from(Alias::new(USERS), Alias::new("policy_group_id"))
+                .to(Alias::new(GROUPS), Alias::new("id"))
+                .on_delete(ForeignKeyAction::Restrict),
+        )
         .col(
             ColumnDef::new(Alias::new("username"))
                 .string_len(128)
@@ -217,31 +252,17 @@ async fn create_legacy_tables(db: &DatabaseConnection, shape: Shape) {
                 .default(1),
         )
         .col(
-            aster_forge_db_migration::utc_date_time_column_for_backend(
-                backend,
-                Alias::new("email_verified_at"),
-            )
-            .null(),
-        )
-        .col(
             ColumnDef::new(Alias::new("pending_email"))
                 .string_len(255)
                 .null(),
-        )
-        .col(
-            aster_forge_db_migration::utc_date_time_column_for_backend(
-                backend,
-                Alias::new("created_at"),
-            )
-            .not_null(),
-        )
-        .col(
-            aster_forge_db_migration::utc_date_time_column_for_backend(
-                backend,
-                Alias::new("updated_at"),
-            )
-            .not_null(),
         );
+    let time = |name: &str| {
+        aster_forge_db_migration::utc_date_time_column_for_backend(backend, Alias::new(name))
+    };
+    users
+        .col(time("email_verified_at").null())
+        .col(time("created_at").not_null())
+        .col(time("updated_at").not_null());
     if shape == Shape::Yggdrasil {
         users.col(
             ColumnDef::new(Alias::new("public_uuid"))
@@ -249,7 +270,49 @@ async fn create_legacy_tables(db: &DatabaseConnection, shape: Shape) {
                 .not_null(),
         );
     }
-    db.execute(&users).await.expect("users");
+    users
+}
+
+/// The legacy tables, as the products create them (unique indexes left out).
+async fn create_legacy_tables(db: &DatabaseConnection, shape: Shape) {
+    let backend = db.get_database_backend();
+    let id = || {
+        ColumnDef::new(Alias::new("id"))
+            .big_integer()
+            .not_null()
+            .auto_increment()
+            .primary_key()
+            .to_owned()
+    };
+    // A table the users reference, which the profile table keeps referencing.
+    db.execute(Table::create().table(Alias::new(GROUPS)).col(id()))
+        .await
+        .expect("policy groups");
+    db.execute(&users_table(backend, shape))
+        .await
+        .expect("users");
+    // Indexes on a kept column, a moved column, and both (one of them unique): only the first
+    // survives the reshape, on every backend.
+    for (name, columns, unique) in [
+        ("idx_users_role", &["role"][..], false),
+        ("idx_users_username", &["username"][..], false),
+        (
+            "idx_users_status_created",
+            &["status", "created_at"][..],
+            false,
+        ),
+        ("idx_users_version_id", &["session_version", "id"][..], true),
+    ] {
+        let mut index = Index::create();
+        index.name(name).table(Alias::new(USERS));
+        for column in columns {
+            index.col(Alias::new(*column));
+        }
+        if unique {
+            index.unique();
+        }
+        db.execute(&index).await.expect("an index");
+    }
     for table in ["external_auth_identities", "passkeys"] {
         db.execute(
             Table::create().table(Alias::new(table)).col(id()).col(
@@ -478,6 +541,13 @@ async fn contract(backend: Backend) {
     a_later_step_makes_the_account_table_the_truth(backend).await;
     many_rows_take_several_statements(backend).await;
     a_higher_account_counter_is_kept(backend).await;
+    the_profile_table_keeps_every_key(backend).await;
+    a_reshape_refuses_what_it_cannot_carry(backend).await;
+    foreign_key_checks_come_back_after_a_failed_modify(backend).await;
+    only_indexes_on_kept_columns_survive(backend).await;
+    both_postgres_id_forms_lose_their_counter(backend).await;
+    the_sqlite_rebuild_refuses_what_it_would_lose(backend).await;
+    mysql_refuses_keys_it_cannot_keep(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -495,4 +565,26 @@ async fn postgres_account_import() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_account_import() {
     contract(Backend::MySql).await;
+}
+
+// The adoption's kill matrix, apart from the contract so it can be run on its own.
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_adoption_killed() {
+    an_adoption_killed_at_any_step_completes(Backend::Sqlite).await;
+    an_adoption_killed_in_the_migration_run_completes(Backend::Sqlite).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_adoption_killed() {
+    an_adoption_killed_at_any_step_completes(Backend::Postgres).await;
+    an_adoption_killed_in_the_migration_run_completes(Backend::Postgres).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mysql_adoption_killed() {
+    an_adoption_killed_at_any_step_completes(Backend::MySql).await;
+    an_adoption_killed_in_the_migration_run_completes(Backend::MySql).await;
 }

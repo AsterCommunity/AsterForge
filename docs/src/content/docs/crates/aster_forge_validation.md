@@ -48,14 +48,14 @@ feature：
 
 主要 API：
 
-- `normalize_bounded_display_text(field_name, value, max_len)`：trim 后检查最大长度和控制字符。空字符串合法，方便产品用空值表达“回退默认值”。
-- `strip_control_chars(value)`：移除控制字符，适合 runtime 读取时对旧脏数据做 fail-soft 处理。
-- `display_text_or_default(value, default, field_name, max_len)`：读取 runtime 展示文本，非法或空值时返回产品默认值。
-- `normalize_public_asset_url(field_name, value, max_len)`：trim、检查最大长度、拒绝空白字符，并要求值是 leading-slash path 或 `http(s)` 绝对 URL。
+- `TextBounds`：一个文本设置的上限和名字，标记类型给出 `MAX_BYTES`（trim 后的字节数）和 `NAME`（错误的 `field`），和 `Bounded` 的 `Bounds` 一样。
+- `DisplayText<B: TextBounds>`：展示文本设置（标题、描述）：trim 后检查最大长度和控制字符。空字符串是合法值（`is_empty()`），产品可以把它读成“用默认值”。
+- `PublicAssetUrl<B: TextBounds>`：公开资源 URL 设置（favicon、wordmark）：trim、检查最大长度、拒绝空白字符，并要求值是 leading-slash path 或 `http(s)` 绝对 URL；空字符串合法。
 - `is_public_asset_url(value)`：公开资源 URL predicate。
-- `public_asset_url_or_default(value, default)`：读取 runtime 资源 URL，非法或空值时返回产品默认值。
 
-这些 helper 只处理可复用的字符串规则。产品侧仍然负责：
+两个类型都实现 `FromStr`（错误是 `ValidationError`，`field` 是 `B::NAME`，不含取值）和 `Display`（存储形式，就是原来的 normalizer 存的 trim 后文本）。产品把设置声明成 `aster_forge_config::ConfigKey<DisplayText<BrandingTitle>>` 等（#512，`SettingValue` 实现在 `aster_forge_config`）。原来的 `normalize_bounded_display_text`、`normalize_public_asset_url` 和宽松读取 `display_text_or_default`、`public_asset_url_or_default`、`strip_control_chars` 已删除：存储的值解析不了时按 #478 的规则拒绝启动，而不是悄悄换成默认值（#501）。
+
+这些类型只处理可复用的字符串规则。产品侧仍然负责：
 
 - 配置 key，例如 `branding_favicon_url`。
 - 默认值，例如 `/favicon.svg` 或产品自己的 wordmark。
@@ -110,7 +110,7 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 - `UsernamePolicy::new(min, max, extra)` 是 `const fn`：额外字符只能是 ASCII 标点且不能含 `@`（保证与邮箱不歧义），非法策略在 `const` 中编译失败。策略只允许 ASCII，所以大小写折叠就是 ASCII 小写化。
 - `derive(hint)` 从 provider 的首选用户名或邮箱本地部分推导候选（小写、保留允许字符、`.` 与空格换成第一个额外字符、截断到上限，不足下限为 `None`）；`with_suffix(base, suffix)` 生成冲突时的下一个候选。external sign-in 用它们生成用户名，产品不再各自复制长度逻辑。
 - 错误是字段 `username` 的 `ValidationError`（`ControlChar`、`Empty`、`TooShort`、`TooLong`、`NonAscii`、`ForbiddenChar`），不包含输入。
-- 已有用户名的产品接入时，在自己的 migration 里调用一次 `aster_forge_auth::migrations::CanonicalColumns`（见 [aster_forge_auth](/crates/aster_forge_auth/) 的「已存值规范化」），保存同一批值的表放在同一次调用里：用产品的策略解析每个已存值，有解析不了、放不下或规范值冲突的行就全部列出并拒绝、什么都不改；否则 MySQL 先把列改成 `utf8mb4_0900_bin`，再在一个事务里改写不规范的行。升级里还有其他无法回滚的 DDL 时，先在预检 migration 里调用同一个 builder 的 `check`（只检查、不改动）。
+- 已有用户名的产品接入时，用户名经账号导入（`aster_forge_auth::accounts::import::AccountImport`，见 [aster_forge_auth](/crates/aster_forge_auth/) 的「账号导入」）进入账号表：用产品的策略解析每个已存值，有解析不了或规范值冲突的行就在任何修改之前全部列出并拒绝（附一个没被占用的建议名字），不自动改名；通过之后存 `Username` 的值。
 
 ## Email Policy
 
@@ -118,10 +118,10 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 
 主要 API：
 
-- `EmailPolicyList::from_items(items)`：严格解析条目，适合配置写入 normalizer。
-- `EmailPolicyList::from_items_lossy(items, on_invalid)`：跳过非法条目并回调，适合运行时读取时 fail-open。
+- `EmailPolicyList`：也是 allowlist / blocklist 设置的类型（#512）：`FromStr` 读 JSON 字符串数组（空白条目忽略，其余条目都必须合法），`Display` 把 `entries()` 写成紧凑 JSON，和原来的产品 normalizer 存的一样。产品声明成 `aster_forge_config::ConfigKey<EmailPolicyList>`。
+- `EmailPolicyList::from_items(items)`：严格解析条目。
+- `EmailPolicyList::entries()`：规范化、去重、排序后的条目。
 - `EmailPolicyList::matches(email, domain)`：检查规范化后的邮箱或域名是否精确命中。
-- `normalize_email_policy_items(items)`：规范化、去重并按稳定顺序输出配置值。
 - `parse_email_policy_item(item)`：把单条输入分类为 exact email 或 exact domain。
 - `normalize_email_policy_email(email)`
 - `normalize_email_policy_domain(domain)`
@@ -143,12 +143,11 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 - allowlist / blocklist 的优先级。
 - 命中策略后的 API 错误码和审计。
 
-典型配置 normalizer：
+原来的 `normalize_email_policy_items` 和宽松读取 `from_items_lossy` 已删除（#512）：存储的列表有非法条目时按 #478 的规则拒绝启动，不再跳过。
 
 ```rust
-let raw_items = aster_forge_config::parse_string_array_config_value(value, key)?;
-let normalized = aster_forge_validation::email_policy::normalize_email_policy_items(raw_items)?;
-let stored = serde_json::to_string(&normalized)?;
+pub const AUTH_LOCAL_EMAIL_ALLOWLIST: aster_forge_config::ConfigKey<EmailPolicyList> =
+    aster_forge_config::ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
 ```
 
 ## Filename
@@ -253,15 +252,16 @@ let hit = candidates.into_iter().find(|file| wanted.matches(&file.name));
 
 - **`Display` 默认日志安全**：`{error}`、`%error`、`to_string()` 与 `message()` 只由字段标签和固定上限组成，不嵌入被校验的输入（邮箱、域名、文件名、非法字符本身都不会出现）。`Debug` 同样不含输入。因此 `aster_forge_logging::warn!(error = &error as &dyn std::error::Error, ..)` 在输入是个人数据时也安全，产品不需要逐个调用点审查。
 - **`kind()`**：`ValidationErrorKind` 闭集，`ALL` 可枚举，serde 序列化为稳定的 snake_case 编码：`empty`、`too_short`、`too_long`、`control_char`、`whitespace`、`non_ascii`、`forbidden_char`、`reserved_name`、`malformed`。聚合、告警和错误分类以它为输入，不要匹配消息文本。
-- **`field()`**：出错字段的标签，从不包含值。内置标签：`email`、`email policy domain`、`name`、`blob key`；display helper 使用调用方传入的 `field_name`。
-- **`with_input()` / `input()`**：显式附带原始输入，仅供 UI / 管理端向提交者展示“哪一项坏了”。附带后 `Display`、`Debug` 仍然不含输入；`input()` 是唯一可能暴露个人数据的访问器，不要写进日志。`EmailPolicyList::from_items()`（配置写入路径）会把出错条目附带在错误上；`from_items_lossy()` 回调本来就单独拿到条目，不附带。
+- **`field()`**：出错字段的标签，从不包含值。内置标签：`email`、`email policy domain`、`email policy list`、`name`、`blob key`；display 类型使用标记类型的 `NAME`。
+- **`with_input()` / `input()`**：显式附带原始输入，仅供 UI / 管理端向提交者展示“哪一项坏了”。附带后 `Display`、`Debug` 仍然不含输入；`input()` 是唯一可能暴露个人数据的访问器，不要写进日志。`EmailPolicyList::from_items()` 和它的 `FromStr`（配置写入路径）会把出错条目附带在错误上。
 
 各入口的类别：
 
 | 入口 | 类别 |
 | --- | --- |
-| `normalize_bounded_display_text` | `too_long`、`control_char` |
-| `normalize_public_asset_url` | `too_long`、`whitespace`、`malformed` |
+| `DisplayText` | `too_long`、`control_char` |
+| `PublicAssetUrl` | `too_long`、`whitespace`、`malformed` |
+| `EmailPolicyList`（`FromStr`） | `malformed`（不是 JSON 字符串数组），或第一个非法条目的类别 |
 | `validate_email` | `control_char`、`too_long`、`malformed` |
 | `NormalizedEmail::parse` | `control_char`、`forbidden_char`（格式字符、本地部分兼容字符）、`too_long`、`malformed` |
 | `normalize_email_policy_domain` | `empty`、`too_long`、`non_ascii`、`control_char`、`malformed` |

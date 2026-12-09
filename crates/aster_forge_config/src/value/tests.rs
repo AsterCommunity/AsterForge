@@ -1,9 +1,9 @@
 use super::{
     ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
-    normalize_string_enum_set_selection, parse_single_string_enum_selection,
-    parse_string_array_config_value, parse_string_enum_set_selection, present_config_value,
-    validate_storage_value,
+    parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,
+    string_array, validate_storage_value,
 };
+use crate::ConfigValueProblem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestEnum {
@@ -20,14 +20,6 @@ fn parse_test_enum(value: &str) -> Option<TestEnum> {
         "balanced" => Some(TestEnum::Balanced),
         "quality" => Some(TestEnum::Quality),
         _ => None,
-    }
-}
-
-fn display_test_enum(value: TestEnum) -> &'static str {
-    match value {
-        TestEnum::Fast => "fast",
-        TestEnum::Balanced => "balanced",
-        TestEnum::Quality => "quality",
     }
 }
 
@@ -186,18 +178,11 @@ fn single_string_enum_selection_accepts_scalar_and_legacy_single_array() {
     };
 
     assert_eq!(
-        parse_single_string_enum_selection(" fast ", "preview_profile", "fast or quality", parse)
-            .unwrap(),
+        parse_single_string_enum_selection(" fast ", "fast or quality", parse).unwrap(),
         "fast"
     );
     assert_eq!(
-        parse_single_string_enum_selection(
-            r#"["quality"]"#,
-            "preview_profile",
-            "fast or quality",
-            parse,
-        )
-        .unwrap(),
+        parse_single_string_enum_selection(r#"["quality"]"#, "fast or quality", parse).unwrap(),
         "quality"
     );
 }
@@ -206,92 +191,99 @@ fn single_string_enum_selection_accepts_scalar_and_legacy_single_array() {
 fn single_string_enum_selection_rejects_invalid_legacy_arrays_and_values() {
     let parse = |value: &str| (value == "fast").then_some(value.to_string());
 
-    assert!(parse_single_string_enum_selection(r"[]", "preview_profile", "fast", parse).is_err());
-    assert!(
-        parse_single_string_enum_selection(
-            r#"["fast","quality"]"#,
-            "preview_profile",
-            "fast",
-            parse,
-        )
-        .is_err()
+    assert_eq!(
+        parse_single_string_enum_selection(r"[]", "fast", parse),
+        Err(ConfigValueProblem::NotExactlyOne)
     );
-    assert!(
-        parse_single_string_enum_selection(r#"["unknown"]"#, "preview_profile", "fast", parse,)
-            .is_err()
+    assert_eq!(
+        parse_single_string_enum_selection(r#"["fast","quality"]"#, "fast", parse),
+        Err(ConfigValueProblem::NotExactlyOne)
     );
-    assert!(
-        parse_single_string_enum_selection("unknown", "preview_profile", "fast", parse).is_err()
-    );
+    for refused in [r#"["unknown"]"#, "unknown"] {
+        assert_eq!(
+            parse_single_string_enum_selection(refused, "fast", parse),
+            Err(ConfigValueProblem::NotAllowed { allowed: "fast" }),
+            "{refused}"
+        );
+    }
 }
 
 #[test]
-fn string_array_config_value_parses_json_string_arrays() {
+fn string_array_parses_json_string_arrays() {
     assert_eq!(
-        parse_string_array_config_value(r#"["a","b"]"#, "domains").unwrap(),
+        string_array(r#" ["a","b"] "#).unwrap(),
         vec!["a".to_string(), "b".to_string()]
     );
-    assert!(parse_string_array_config_value(r#""a""#, "domains").is_err());
-    assert!(parse_string_array_config_value(r"[1]", "domains").is_err());
+    assert_eq!(
+        string_array(r#""a""#),
+        Err(ConfigValueProblem::NotStringArray { found: "string" })
+    );
+    assert_eq!(
+        string_array(r"[1]"),
+        Err(ConfigValueProblem::NonStringItem {
+            index: 0,
+            found: "number"
+        })
+    );
 }
 
 #[test]
 fn string_enum_set_selection_rejects_unknown_and_duplicate_values() {
     assert_eq!(
         parse_string_enum_set_selection(
-            r#"["quality","fast"]"#,
-            "preview_profiles",
-            "preview profile",
-            parse_test_enum,
-        )
-        .unwrap(),
-        vec![TestEnum::Quality, TestEnum::Fast]
-    );
-    assert!(
-        parse_string_enum_set_selection(
             r#"["fast","unknown"]"#,
-            "preview_profiles",
             "preview profile",
+            TEST_ENUMS,
             parse_test_enum,
-        )
-        .is_err()
+        ),
+        Err(ConfigValueProblem::UnknownItem {
+            item: "preview profile",
+            index: 1
+        })
     );
-    assert!(
+    assert_eq!(
         parse_string_enum_set_selection(
             r#"["fast","fast"]"#,
-            "preview_profiles",
             "preview profile",
+            TEST_ENUMS,
             parse_test_enum,
-        )
-        .is_err()
+        ),
+        Err(ConfigValueProblem::DuplicateItem {
+            item: "preview profile",
+            index: 1
+        })
+    );
+    // An item `parse` knows but the order leaves out is refused, not dropped.
+    assert_eq!(
+        parse_string_enum_set_selection(
+            r#"["fast","quality"]"#,
+            "preview profile",
+            &[TestEnum::Fast],
+            parse_test_enum,
+        ),
+        Err(ConfigValueProblem::UnknownItem {
+            item: "preview profile",
+            index: 1
+        })
     );
 }
 
 #[test]
-fn string_enum_set_selection_normalizes_to_authoritative_order() {
+fn string_enum_set_selection_returns_the_authoritative_order() {
     assert_eq!(
-        normalize_string_enum_set_selection(
+        parse_string_enum_set_selection(
             r#"["quality","fast"]"#,
-            "preview_profiles",
             "preview profile",
             TEST_ENUMS,
             parse_test_enum,
-            display_test_enum,
         )
         .unwrap(),
-        vec!["fast", "quality"]
+        vec![TestEnum::Fast, TestEnum::Quality]
     );
     assert_eq!(
-        normalize_string_enum_set_selection(
-            r"[]",
-            "preview_profiles",
-            "preview profile",
-            TEST_ENUMS,
-            parse_test_enum,
-            display_test_enum,
-        )
-        .unwrap(),
-        Vec::<&'static str>::new()
+        parse_string_enum_set_selection(r"[]", "preview profile", TEST_ENUMS, parse_test_enum)
+            .unwrap(),
+        Vec::<TestEnum>::new()
     );
 }
 
@@ -354,21 +346,18 @@ fn string_array_errors_describe_the_shape_without_echoing_the_value() {
         ),
     ];
     for (value, shape, fragments) in cases {
-        let error =
-            parse_string_array_config_value(value, "auth_local_email_allowlist").unwrap_err();
+        let error = string_array(value).unwrap_err();
         assert_eq!(
             error.to_string(),
-            format!(
-                "config auth_local_email_allowlist must be a JSON array of strings, but {shape}"
-            ),
+            format!("must be a JSON array of strings, but {shape}"),
             "{value}"
         );
         assert_value_free(&error, fragments);
     }
-    let error = parse_string_array_config_value(&long, "domains").unwrap_err();
+    let error = string_array(&long).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "config domains must be a JSON array of strings, but is a JSON string"
+        "must be a JSON array of strings, but is a JSON string"
     );
     assert_value_free(&error, &["alice", "secret"]);
 
@@ -382,30 +371,30 @@ fn string_array_errors_describe_the_shape_without_echoing_the_value() {
 fn enum_selection_errors_report_positions_not_values() {
     let error = parse_string_enum_set_selection(
         r#"["fast","secret-profile"]"#,
-        "preview_profiles",
         "preview profile",
+        TEST_ENUMS,
         parse_test_enum,
     )
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "config preview_profiles has an unknown preview profile at index 1"
+        "has an unknown preview profile at index 1"
     );
     let error = parse_string_enum_set_selection(
         r#"["fast","quality","fast"]"#,
-        "preview_profiles",
         "preview profile",
+        TEST_ENUMS,
         parse_test_enum,
     )
     .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "config preview_profiles has a duplicate preview profile at index 2"
+        "has a duplicate preview profile at index 2"
     );
     let error = parse_string_enum_set_selection(
         r#"[1, "secret-profile"]"#,
-        "preview_profiles",
         "preview profile",
+        TEST_ENUMS,
         parse_test_enum,
     )
     .unwrap_err();
@@ -413,7 +402,6 @@ fn enum_selection_errors_report_positions_not_values() {
 
     let error = parse_single_string_enum_selection(
         r#"["secret-profile", 3"#,
-        "preview_profile",
         "fast, balanced, quality",
         parse_test_enum,
     )
@@ -422,13 +410,15 @@ fn enum_selection_errors_report_positions_not_values() {
     assert_value_free(&error, &["secret"]);
     let error = parse_single_string_enum_selection(
         r#"[{"secret": 1}]"#,
-        "preview_profile",
         "fast, balanced, quality",
         parse_test_enum,
     )
     .unwrap_err();
     assert!(error.to_string().ends_with("has a JSON object at index 0"));
     assert_value_free(&error, &["secret"]);
+    let error = parse_single_string_enum_selection("secret", "fast, balanced", parse_test_enum)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "must be one of: fast, balanced");
 }
 
 #[test]
@@ -465,8 +455,8 @@ fn lossy_storage_reads_report_shape_without_value_fragments() {
 }
 
 #[test]
-fn storage_and_selection_errors_are_typed() {
-    use crate::{ConfigCoreError, ConfigValue, ConfigValueProblem};
+fn storage_errors_are_typed() {
+    use crate::{ConfigCoreError, ConfigValue};
 
     let error = validate_storage_value(ConfigValueType::Boolean, "yes").unwrap_err();
     assert!(matches!(
@@ -487,30 +477,4 @@ fn storage_and_selection_errors_are_typed() {
             ..
         })
     ));
-    assert!(matches!(
-        parse_single_string_enum_selection(
-            r#"["fast","quality"]"#,
-            "profile",
-            "fast",
-            parse_test_enum
-        ),
-        Err(ConfigCoreError::InvalidValue {
-            problem: ConfigValueProblem::NotExactlyOne,
-            ..
-        })
-    ));
-    let error =
-        parse_single_string_enum_selection("secret", "profile", "fast, balanced", parse_test_enum)
-            .unwrap_err();
-    assert!(matches!(
-        &error,
-        ConfigCoreError::InvalidValue {
-            key,
-            problem: ConfigValueProblem::NotAllowed { allowed: "fast, balanced" }
-        } if key == "profile"
-    ));
-    assert_eq!(
-        error.to_string(),
-        "config profile must be one of: fast, balanced"
-    );
 }

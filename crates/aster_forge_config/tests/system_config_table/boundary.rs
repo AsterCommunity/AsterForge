@@ -373,14 +373,8 @@ pub(super) async fn audit_redaction_follows_the_saved_row(
     db: &DatabaseConnection,
     store: &SystemConfigStore,
 ) {
-    fn label_default() -> String {
-        "default label".to_owned()
-    }
-    static TAKEOVER: ConfigRegistry = ConfigRegistry::new(&[ConfigDefinition {
-        key: "custom.label",
-        default_fn: label_default,
-        ..ConfigDefinition::private_system()
-    }]);
+    const LABEL: ConfigKey<String> = ConfigKey::new("custom.label", || "default label".to_owned());
+    static TAKEOVER: ConfigRegistry = ConfigRegistry::new(&[LABEL.definition()]);
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
     store

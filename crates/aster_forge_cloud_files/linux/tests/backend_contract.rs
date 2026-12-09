@@ -99,6 +99,11 @@ impl FaultBackend {
             ),
             LinuxAttributePolicy::new(1, 1, 0o444, 0o555, Duration::ZERO)
                 .expect("policy should be valid"),
+            aster_forge_cloud_files_core::ReadAhead::new(
+                aster_forge_cloud_files_core::ReadAheadPolicy::DEFAULT,
+                0,
+                aster_forge_cloud_files_linux::spawn_read_ahead,
+            ),
         )
     }
 }

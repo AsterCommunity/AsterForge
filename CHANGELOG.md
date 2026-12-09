@@ -60,6 +60,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
+  declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
+  argument, where an unknown string must be refused rather than kept. It generates `Debug`,
+  `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `as_str`, `Display`, `ALL` (declaration order),
+  `FromStr` (exact, case-sensitive; anything else is a `StrEnumError` naming the type and listing
+  the allowed values, never the input) and Serde through `as_str`/`FromStr` (consumers depend on
+  `serde`, without `derive`). Duplicate values, an empty value and an empty set do not compile. A
+  runtime setting adds one `impl aster_forge_config::SettingValue` line with
+  `ConfigValueType::StringEnum`; a setting that still accepts the legacy single-item array keeps a
+  wrapper over `parse_single_string_enum_selection` until #399.
 - **Existing MySQL string columns made byte-exact (#468)** — `aster_forge_db_migration::
   ByteExactColumns`: `prepare` checks the names, the tables and columns on every backend, and on
   `MySQL` the catalog (skipping columns already `utf8mb4_0900_bin`; refusing with
@@ -164,7 +174,19 @@ cutover: stop old instances before the new one migrates. (#139)
     locked, judged as the import would, `updated_at` set). New
     accounts continue after the legacy table's id high-water mark (sequence, `AUTO_INCREMENT`,
     `sqlite_sequence`), so a deleted user's id never names a new account. `Display` and `Debug` of
-    the report types never print an address.
+    the report types never print an address. `reshape(manager)`, its own recorded migration after
+    the import, turns the legacy table into the product's profile table
+    `aster_forge_auth::ACCOUNT_PROFILES_TABLE` (`account_profiles`): the moved columns dropped and
+    `id` made a key to the account table (one statement), `id`'s own counter removed, renamed;
+    each step judged from the catalog, so a rerun continues after a crash on `MySQL`
+    (`ReshapeOutcome::{Reshaped, AlreadyReshaped}`). Refused before any change:
+    `ProfilesTableExists`, `MissingAccounts`, `SequenceInUse` (`PostgreSQL`), `ForeignKeysOn`,
+    `TriggersOnUsers` (`SQLite`) and `ReshapeUnsupported { table, what }` (what the reshape cannot
+    carry: on `SQLite` `CHECK`, collations, `ON CONFLICT`, deferrable or several-column keys,
+    generated columns, `WITHOUT ROWID` and `STRICT` tables, views and other tables' triggers naming
+    the table; on `MySQL` a foreign key from a moved column, or an index over a moved column that a
+    kept column's foreign key needs). Indexes holding a moved column go on every backend (`MySQL`
+    included, which would narrow them); unique constraints on kept columns stay.
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
 - **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`
@@ -1155,49 +1177,6 @@ cutover: stop old instances before the new one migrates. (#139)
   input contains `@`, otherwise a username, and `canonical()` is the one key
   account lookup and login backoff share. (#157)
 
-- **Stored usernames and email addresses made canonical (#378)** —
-  `aster_forge_auth::migrations::CanonicalColumns` (feature `migrations`) is
-  the one-time rewrite a product calls from its own migration before it
-  adopts `CredentialVerifier` and the other byte-exact lookups: without it a
-  stored `Alice` never matches the canonical `alice` (`verify("Alice", ...)`
-  is `Rejected(UnknownAccount)`). `CanonicalColumns::new().table(..)` takes
-  every product table that holds the same values (AsterDrive's `users` and
-  `user_email_claims` together), each a `CanonicalTable::new(table, key)`
-  with `.unique(column, form)` for unique columns and `.column(column, form)`
-  for values that may repeat, with `CanonicalForm::Username(policy)`
-  (`UsernamePolicy::parse`) or `CanonicalForm::Email`
-  (`NormalizedEmail::parse`), never SQL `LOWER()`. `run(manager)` checks the
-  catalog (every key a single-column primary key or unique index, else
-  `KeyNotUnique`; each column's character capacity), reads every row of
-  every table and refuses with `CanonicalColumnsError::Refused`, listing
-  every value that does not parse or would not fit its column once canonical
-  and every canonical value two rows of a unique column share (table, key,
-  column, stored value, `ValidationErrorKind`), changing no table; on `MySQL`
-  it then makes every column that is not yet `utf8mb4_0900_bin` byte-exact,
-  one `ALTER TABLE` per table (keeping length, nullability, comment and
-  indexes; the columns of one `FULLTEXT` index are listed together), and
-  finally rewrites the rows that differ in one transaction that holds writers
-  off every table and checks again. A refusal of that second check on
-  `MySQL` rewrites no row but keeps the collation change; a rerun after
-  fixing the rows completes it. A rerun changes nothing. `Display` and
-  `Debug` hold no stored value; converted to `DbErr` with `?` the report (at
-  most 100 rows, then a count) reaches the operator through
-  `operator_detail()`. The adoption release must stop every old instance
-  first. `check(manager)` runs the same checks as `run` before its first
-  change (names, catalog, every stored value) and returns the same
-  `Refused` report, with no DDL and no writes; uniqueness comes from the
-  `unique`/`column` declarations, not the catalog. A product whose upgrade
-  runs other DDL first (AsterYggdrasil drops the `pending_email` unique
-  index) calls it from a preflight migration before that DDL (#393). The
-  migration calling `run` comes after every migration that changes the
-  uniqueness of a listed column. On `MySQL` the byte-exact collation also
-  makes `LIKE` and `FULLTEXT` searches on these columns case-sensitive, so
-  product searches canonicalize their query the same way. The tests run it on AsterDrive's schema (`users` with unique
-  `username`, `email` and `pending_email`, `user_email_claims`, and on `MySQL`
-  the `FULLTEXT` index over `username` and `email`); AsterYggdrasil's
-  adoption replaces its local `m20261209_000001_canonical_usernames` with
-  it.
-
 - **One credential-verification entry point** — `aster_forge_auth`'s new
   `credentials` feature (no JWT needed) adds
   `CredentialVerifier::verify(attempt, lookup)`, the single path for every
@@ -1610,13 +1589,98 @@ cutover: stop old instances before the new one migrates. (#139)
   migrated from master before this change keep the default collation (entries do not rerun, and
   the runtime schema check does not read collations): recreate them.
 
-- **`aster_forge_auth::migrations::CanonicalColumns` makes its `MySQL` columns byte-exact through
-  `ByteExactColumns` (#468), breaking:** `CanonicalColumnsError::UnsupportedMysqlColumn` and
-  `MysqlColumnProblem` are removed; a column it cannot alter is
-  `CanonicalColumnsError::ByteExact(ByteExactColumnsError::Unsupported { .. })`. Columns with a
-  default, a `text` type, a generated expression or `INVISIBLE`, refused before, are now altered
-  with those attributes kept.
-
+- **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
+  the read-only FUSE mount was one backend request (128 KiB kernel reads under
+  `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.
+  `aster_forge_cloud_files_core` adds `ContentReader` (one revision of one file, read in whole
+  chunks; from the second sequential read on, the next 1, 2, 4 chunks kept in flight),
+  `ReadAhead` (policy, one chunk cache for all readers whose bytes never exceed the budget,
+  least recently used chunks evicted first, a spawner), `ReadAheadPolicy` (default 1 MiB chunks,
+  up to 4 ahead per reader, 16 read-ahead requests in all; `within(&limits)`), `ContentReadError`
+  and `CloudFilesCoreError::InvalidReadAheadPolicy`. Read-ahead no read asked for is cancelled on
+  seek, eviction and close, and a failed read-ahead is fetched again by the read that needs it.
+  In a model of a 64 MiB read with 20 ms per request and a 100 MiB/s link, `read_file` is at
+  least ten times faster (benchmark in the Linux contract tests).
+  The Linux read-only engine reads through it. `FOPEN_DIRECT_IO` stays: the kernel page cache and
+  its file size belong to the inode, and a remote size change would cut or zero-fill an older
+  handle's reads. Writable opens still read the whole file (#509).
+  - **Migration (products):** `LinuxReadOnlyEngine::new` takes a `ReadAhead` as its fourth
+    argument (`ReadAhead::new(ReadAheadPolicy::DEFAULT, budget_bytes, spawn_read_ahead)`; a
+    budget of 0 for the engine inside a writable mount), and `open_file` returns
+    `LinuxOpenedFile` (`.handle()` for the old value).
+- **One typed declaration per runtime setting: `aster_forge_config::ConfigKey<T>` (breaking,
+  #512, #510)** — a runtime setting is declared once, as
+  `const KEY: ConfigKey<T> = ConfigKey::new("key", default)`, and its key, type, default, write
+  check and read all come from that constant. `KEY.read(lookup)` reads it (the default when
+  nothing is stored, a `ConfigReadError` naming the key when the stored value does not parse);
+  `KEY.definition()` is its registry definition: value type `T::VALUE_TYPE`, default stored as
+  `T`'s `Display`, and a write check that parses the value as `T` and stores `T`'s `Display`. So
+  every definition has a write check, the write check and the read cannot disagree, and what is
+  saved reads back.
+  - `SettingValue` (new) is what a setting holds: `FromStr` (its error never contains the input),
+    `Display` (the stored form, which `FromStr` reads back) and `VALUE_TYPE`. Forge implements it
+    for `Bounded<B>`, `FiniteF32`, `Switch`, `bool`, `String` and the new `MultilineText` and
+    `StringList` (a JSON array of strings). A setting with rules of its own is a product type
+    that implements it.
+  - `ConfigDefinition`'s fields are private. `ConfigKey::definition()` is a `const fn` on
+    `&'static self`, so a definition list stays a `static`; the metadata is set with `const`
+    builders (`i18n`, `in_category`, `described`, `restart_required`, `sensitive`,
+    `visible_to`, `validated_with`) and read with getters named like the old fields (`key()`,
+    `value_type()`, `default_storage()`, `category()`, ...). Unset metadata keeps
+    `private_system()`'s defaults.
+  - A value that does not parse as its setting's type is refused with the new
+    `ConfigCoreError::InvalidTypedValue { key, source }`: a validation error like `InvalidValue`,
+    its source the type's parse error, which names the rule and never the value. #478's
+    `normalize_parsed` refused with `RejectedValue`, whose source products classify by their own
+    error types, so a mistyped value was a server error in one product (#510). `RejectedValue`
+    is now only a dependency validator's refusal.
+  - `parse_single_string_enum_selection` and `parse_string_enum_set_selection` take no key and
+    return a `ConfigValueProblem`, for a product type's `FromStr` (the key comes from the
+    `ConfigKey`). `parse_string_enum_set_selection` takes the authoritative order and returns the
+    items in it; an item `parse` knows but the order leaves out is refused as unknown.
+  - Forge's own text settings are types too, so no product wraps Forge's normalizers:
+    `aster_forge_mail::{SmtpHost, MailFromAddress, MailFromName, MailTemplateSubject,
+    MailTemplateBody}` (`aster_forge_mail` now depends on `aster_forge_config`, default features
+    off) and `aster_forge_utils::avatar::GravatarBaseUrl` and `aster_forge_utils::url::PublicSiteOrigins`
+    (their `SettingValue` impls live in `aster_forge_config`, as `Bounded`'s do). Each stores
+    exactly the text the normalizer it replaces stored, so existing rows parse as they are and
+    nothing is rewritten on upgrade. Removed with them: the six
+    `aster_forge_mail::normalize_*_config_value` functions (the mail security setting is a
+    `ConfigKey<Switch>`), `MailConfigResult`, `MailConfigField::Security`,
+    `MailConfigProblem::NotABoolean`, `normalize_gravatar_base_url_config_value`,
+    `gravatar_base_url_or_default`, `parse_public_site_origins`,
+    `normalize_public_site_origins_config_value` and `runtime_public_site_origins_with` (the last
+    two readers skipped an invalid stored value or entry; a stored value that does not parse now
+    follows #478's rule: refused at startup, the last good value kept while running).
+    `parse_public_site_origin_entries` is private.
+  - `aster_forge_validation`'s text settings, the same way (#501): `display::DisplayText<B>` and
+    `display::PublicAssetUrl<B>`, bounded by a `TextBounds` marker (`MAX_BYTES`, `NAME`, as
+    `Bounds` does for `Bounded`), and `email_policy::EmailPolicyList` as a JSON-array setting
+    (compact JSON of its sorted entries). Their `SettingValue` impls live in `aster_forge_config`,
+    which now depends on `aster_forge_validation`; the stored forms are the ones products' normalizers
+    wrote. Removed: `normalize_bounded_display_text`, `normalize_public_asset_url`,
+    `normalize_email_policy_items` and the lenient readers `display_text_or_default`,
+    `public_asset_url_or_default`, `strip_control_chars` and `EmailPolicyList::from_items_lossy`,
+    which replaced or skipped an invalid stored value at startup too.
+  - `aster_forge_config::test_support::assert_setting_round_trips(&KEY, samples)` (feature
+    `test-support`) checks that a setting type stores what it reads: each sample parses, its
+    `Display` fits the type's `VALUE_TYPE` and parses back to an equal value that prints the
+    same text, and so does the key's default. Every Forge setting type is tested with it; call it once per product type.
+  - Removed: `ConfigDefinition`'s public fields, `ConfigDefinition::private_system()`,
+    `ConfigNormalizer` and the `normalize_fn` field, `read_parsed`, `normalize_parsed`,
+    `normalize_string_enum_set_selection` (use `parse_string_enum_set_selection`, whose result is
+    in authoritative order) and `parse_string_array_config_value` (use `StringList`).
+  - **Migration (products):** per setting, one `ConfigKey<T>` constant replaces the key constant,
+    the default function, the `ConfigDefinition` literal and the normalizer: list
+    `KEY.definition()` with its builders in `define_config_registry!`, turn each hand normalizer
+    into the `FromStr` of a type (the shared `value_normalizer!`-style macros go), and read with
+    `KEY.read(values)?` in `DerivedConfig` build functions. Map `InvalidTypedValue` to the
+    validation error. A number or boolean definition that had no normalizer now refuses a value
+    its type refuses, where it used to store any finite number or any boolean.
+  - **A plain `String` (and `MultilineText`) setting is stored as given:** no trimming, no case
+    folding. A definition whose normalizer trimmed or canonicalized its text (a site URL, CORS
+    origins, an email domain list, a mail subject) needs a type of its own that does it, or the
+    rule is silently lost. A `StringList` is stored as compact JSON (`[ "a" ]` becomes `["a"]`).
 - **Cache groups replace `invalidate_prefix` (breaking, #451)** — `CacheBackend::invalidate_prefix`
   scanned the whole keyspace (Redis `SCAN`, every memory entry), seconds on a large Redis.
   Entries that are invalidated together now belong to a `CacheGroup` (a static root, then any
@@ -1950,20 +2014,17 @@ cutover: stop old instances before the new one migrates. (#139)
   `get::<u16>()`. `parse_smtp_port` and `normalize_smtp_port_config_value` are removed with
   `MailConfigField::SmtpPort` and `MailConfigProblem::NotAPort`: the port was read leniently,
   each product deciding what a value that does not parse meant.
-  - **Migration (products):** read the stored port with
-    `aster_forge_config::read_parsed(values, KEY, DEFAULT_MAIL_SMTP_PORT)?` in the mail settings'
-    `DerivedConfig`, and give its definition `normalize_parsed::<SmtpPort>`; build
+  - **Migration (products):** declare the port as an `aster_forge_config::ConfigKey<SmtpPort>`
+    with `DEFAULT_MAIL_SMTP_PORT` as its default (#512), read it with `KEY.read(values)?` in the
+    mail settings' `DerivedConfig`, and register `KEY.definition()`; build
     `MailRuntimeSettings { smtp_port, .. }` with the `SmtpPort` itself. A stored port that does
     not parse now refuses startup, naming the key, instead of falling back. A dependency
     validator that builds the settings from a `&dyn ConfigValueLookup` (AsterDrive's
     `validate_email_code_mail_settings`) maps the read error into its result with
     `.map_err(|error| ConfigCoreError::rejected_value(error.key(), error))`. Delete the product's
     own port wrapper and its normalizer (AsterYggdrasil's `config/mail.rs` and
-    `definitions.rs`). `normalize_parsed` refuses with `ConfigCoreError::RejectedValue` whose
-    source is a `SettingError`, not the product's error: a product whose mapping of
-    `RejectedValue` treats a source it does not know as a server error (AsterYggdrasil's
-    `errors.rs`) maps `SettingError` to its validation error, or an administrator's mistyped
-    port becomes a 500.
+    `definitions.rs`). A saved port that does not parse is refused with
+    `ConfigCoreError::InvalidTypedValue` (#512), which products map to their validation error.
 - **Typed runtime settings: refused at startup, last good value kept while running (breaking,
   #478)** — every runtime setting is read into a type, and a stored value that does not parse is
   never replaced by a default.
@@ -1980,11 +2041,9 @@ cutover: stop old instances before the new one migrates. (#139)
     type with auth's markers: `AuthSetting`, auth's `SettingError`, `SettingProblem`,
     `BoundedSetting`, `DurationSetting` and `CountSetting` are removed, and `as_secs()` returns
     `u64` (was `u32`). `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
-  - `aster_forge_config::read_parsed(lookup, key, default) -> Result<T, ConfigReadError>` reads a
-    stored value as any `FromStr` type: the default when nothing is stored, a `ConfigReadError`
-    (`Display` names the key; the type's parse error is the source) when it does not parse. It
-    logs nothing. `normalize_parsed::<T>` is the write-path normalizer, in `ConfigNormalizer`'s
-    shape: it stores the type's `Display` and refuses with `ConfigCoreError::RejectedValue`.
+  - A setting is read and checked through its `aster_forge_config::ConfigKey<T>` (#512): the
+    default when nothing is stored, a `ConfigReadError` (`Display` names the key; the type's
+    parse error is the source) when it does not parse. Reading logs nothing.
   - `DerivedConfig`'s build returns `Result<D, ConfigReadError>`, and its only constructor is
     `DerivedConfig::new(&Loaded, build)`: `SyncRuntimeConfig::load_at_startup(rows)` returns
     `Loaded`, the proof that the startup rows are loaded (it cannot be made outside the crate), so
@@ -1994,7 +2053,7 @@ cutover: stop old instances before the new one migrates. (#139)
     build, with one WARN per refused stored value (the key, never the value; the escaped chain at
     DEBUG), one INFO per other change while the refused value keeps the last good one in use, and one INFO
     `runtime config accepted again` when a build succeeds again. A registry definition of type
-    boolean now trims its value before the normalizer and stores it trimmed, so the strict reader
+    boolean now trims its value before parsing it and stores it trimmed, so the strict reader
     takes what the write path accepted. A boolean row that already holds surrounding whitespace
     (only a raw edit of the table can do that) is refused at the next start by a strict `bool`
     reader.
@@ -2006,17 +2065,17 @@ cutover: stop old instances before the new one migrates. (#139)
     numbers; `ConfigValueLookup::first_refusal`; the snapshots' and `SyncRuntimeConfig`'s
     `get_bool`, `get_i64`, `get_u64`, `get_string_or`, `get_bool_or`, `get_i64_or` and
     `get_u64_or`; `ConfigValueProblem::{NotPositiveInteger, NotNonNegativeInteger, OutOfRange}`.
-    Replacements: `get_bool`/`get_bool_or` → `read_parsed::<Switch>` (or `bool`), `get_u64`/
-    `get_u64_or`/`get_i64`/`get_i64_or` → `read_parsed::<Bounded<…>>` read as `get::<u64>()` or
-    `get::<i64>()`, `get_string_or` → `read_parsed::<String>`, all in a `DerivedConfig`; the three
-    `ConfigValueProblem` variants → `SettingProblem::{OutOfRange, NotANumber}` as the source of
-    `ConfigCoreError::RejectedValue` (from `normalize_parsed`).
+    Replacements: `get_bool`/`get_bool_or` → a `ConfigKey<Switch>` (or `bool`), `get_u64`/
+    `get_u64_or`/`get_i64`/`get_i64_or` → a `ConfigKey<Bounded<…>>` read as `get::<u64>()` or
+    `get::<i64>()`, `get_string_or` → a `ConfigKey<String>`, each read in a `DerivedConfig`; the
+    three `ConfigValueProblem` variants → `SettingProblem::{OutOfRange, NotANumber}` as the source
+    of `ConfigCoreError::InvalidTypedValue`.
   - **Migration (products):** declare a range marker per bounded setting (or use `Positive`,
-    `NonNegative`, `Switch`, `FiniteF32`, `bool`, `String`), read settings with
-    `read_parsed(values, KEY, DEFAULT)?` inside `DerivedConfig` build functions, build the runtime
-    configuration from the startup load (`SyncRuntimeConfig::load_at_startup` then
-    `DerivedConfig::new(&loaded, …)?` for each value, instead of creating it empty and loading
-    later), and give definitions `normalize_parsed::<T>` as their normalizer. A per-request reader of the raw value becomes a field of a `DerivedConfig`.
+    `NonNegative`, `Switch`, `FiniteF32`, `bool`, `String`), declare each setting as a
+    `ConfigKey<T>` (#512) and read it with `KEY.read(values)?` inside `DerivedConfig` build
+    functions, and build the runtime configuration from the startup load
+    (`SyncRuntimeConfig::load_at_startup` then `DerivedConfig::new(&loaded, …)?` for each value,
+    instead of creating it empty and loading later). A per-request reader of the raw value becomes a field of a `DerivedConfig`.
 - **`aster_forge_auth`: bounded settings are checked types, and lifetimes come with each issuance
   (breaking, #475)** — every duration and count the crate takes from product configuration is a
   `aster_forge_utils::setting::Bounded<B>` with its range in its type (#478: the same type as a
@@ -2049,8 +2108,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `PasswordWorkError::InvalidConcurrency`, and the error fields `CooldownField::Period`,
     `VerificationField::{Lifetime, CodeDigits, CodeAttempts}` and `MfaField::RecoveryCodeCount`.
   - **Migration (products):** give static configuration fields these types. For runtime settings,
-    read them with `aster_forge_config::read_parsed` in a `DerivedConfig` and save them with
-    `normalize_parsed` (#478): a stored value that does not parse is refused at startup with an
+    declare them as `aster_forge_config::ConfigKey`s and read them in a `DerivedConfig` (#478,
+    #512): a stored value that does not parse is refused at startup with an
     error that names the key, and a running instance keeps the last good value. Tokens, stored
     rows and the JWT wire format are unchanged.
 - **Auth writes and commit effects in one transaction (breaking, #477, #476)** —

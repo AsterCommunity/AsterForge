@@ -91,6 +91,7 @@ aster_forge_events = { path = "crates/aster_forge_events", version = "=0.1.0-bet
 aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-beta.1", default-features = false }
 # No output through the workspace: only a product selects logging outputs (#295).
 aster_forge_logging = { path = "crates/aster_forge_logging", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_macros = { path = "crates/aster_forge_macros", version = "=0.1.0-beta.1" }
 aster_forge_metrics = { path = "crates/aster_forge_metrics", version = "=0.1.0-beta.1", default-features = false }
 aster_forge_observability = { path = "crates/aster_forge_observability", version = "=0.1.0-beta.1", default-features = false }
 aster_forge_runtime = { path = "crates/aster_forge_runtime", version = "=0.1.0-beta.1" }

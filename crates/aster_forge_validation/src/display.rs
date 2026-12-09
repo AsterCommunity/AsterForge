@@ -7,193 +7,258 @@
 //! rejecting control characters, and validating asset URL strings that are safe
 //! to place into generated frontend HTML.
 
-use crate::{Result, ValidationError, ValidationErrorKind};
+use std::fmt;
+use std::marker::PhantomData;
+use std::str::FromStr;
 
-/// Normalizes a short display text value.
+use crate::{ValidationError, ValidationErrorKind};
+
+/// The limit and the name of a text setting, as a marker type: `impl TextBounds for BrandingTitle
+/// { const MAX_BYTES: usize = 120; const NAME: &'static str = "branding_title"; }`.
+pub trait TextBounds: 'static {
+    /// The longest accepted value, in bytes, after trimming.
+    const MAX_BYTES: usize;
+    /// The setting's name, the `field` of a refusal.
+    const NAME: &'static str;
+}
+
+/// A short display text (a title, a description): trimmed, at most `B::MAX_BYTES` bytes, without
+/// control characters. Empty is a value of its own, which a product may read as "use the
+/// default".
 ///
-/// The value is trimmed, byte-length limited, and rejected when it contains
-/// control characters. Empty values are allowed so product configuration can use
-/// an empty string as a "reset to default" signal.
+/// A product declares it as an `aster_forge_config::ConfigKey<DisplayText<B>>`, which checks a
+/// saved value and reads the stored one (#512); the stored form is the trimmed text, as the
+/// earlier normalizer stored it.
 ///
-/// # Errors
+/// ```
+/// use aster_forge_validation::display::{DisplayText, TextBounds};
 ///
-/// Returns an error when the trimmed value exceeds `max_len` bytes or contains a Unicode control
-/// character.
-pub fn normalize_bounded_display_text(
-    field_name: &str,
-    value: &str,
-    max_len: usize,
-) -> Result<String> {
-    let normalized = value.trim();
-    if normalized.len() > max_len {
+/// enum BrandingTitle {}
+/// impl TextBounds for BrandingTitle {
+///     const MAX_BYTES: usize = 120;
+///     const NAME: &'static str = "branding_title";
+/// }
+///
+/// let title: DisplayText<BrandingTitle> = "  Aster  ".parse()?;
+/// assert_eq!(title.as_str(), "Aster");
+/// assert!("a\u{7}b".parse::<DisplayText<BrandingTitle>>().is_err());
+/// # Ok::<(), aster_forge_validation::ValidationError>(())
+/// ```
+pub struct DisplayText<B: TextBounds>(String, PhantomData<fn() -> B>);
+
+impl<B: TextBounds> FromStr for DisplayText<B> {
+    type Err = ValidationError;
+
+    /// # Errors
+    ///
+    /// Returns a [`ValidationError`] of kind `too_long` or `control_char`, for the field
+    /// `B::NAME`, without the value.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let text = value.trim();
+        check_length::<B>(text)?;
+        if text.chars().any(char::is_control) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::ControlChar,
+                B::NAME,
+                format!("{} cannot contain control characters", B::NAME),
+            ));
+        }
+        Ok(Self(text.to_owned(), PhantomData))
+    }
+}
+
+/// A public frontend asset URL (a favicon, a wordmark): trimmed, at most `B::MAX_BYTES` bytes,
+/// without whitespace, and either a root-relative path or an absolute `http(s)` URL
+/// ([`is_public_asset_url`]). Empty is a value of its own, which a product may read as "use the
+/// default".
+///
+/// A product declares it as an `aster_forge_config::ConfigKey<PublicAssetUrl<B>>` (#512); the
+/// stored form is the trimmed URL, as the earlier normalizer stored it.
+///
+/// ```
+/// use aster_forge_validation::display::{PublicAssetUrl, TextBounds};
+///
+/// enum FaviconUrl {}
+/// impl TextBounds for FaviconUrl {
+///     const MAX_BYTES: usize = 2048;
+///     const NAME: &'static str = "branding_favicon_url";
+/// }
+///
+/// let url: PublicAssetUrl<FaviconUrl> = " /assets/icon.svg?v=1 ".parse()?;
+/// assert_eq!(url.as_str(), "/assets/icon.svg?v=1");
+/// assert!("javascript:alert(1)".parse::<PublicAssetUrl<FaviconUrl>>().is_err());
+/// # Ok::<(), aster_forge_validation::ValidationError>(())
+/// ```
+pub struct PublicAssetUrl<B: TextBounds>(String, PhantomData<fn() -> B>);
+
+impl<B: TextBounds> FromStr for PublicAssetUrl<B> {
+    type Err = ValidationError;
+
+    /// # Errors
+    ///
+    /// Returns a [`ValidationError`] of kind `too_long`, `whitespace` or `malformed`, for the
+    /// field `B::NAME`, without the value.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let url = value.trim();
+        if url.is_empty() {
+            return Ok(Self(String::new(), PhantomData));
+        }
+        check_length::<B>(url)?;
+        if url.chars().any(char::is_whitespace) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::Whitespace,
+                B::NAME,
+                format!("{} cannot contain whitespace", B::NAME),
+            ));
+        }
+        if !is_public_asset_url(url) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::Malformed,
+                B::NAME,
+                format!(
+                    "{} must be an absolute http(s) URL or a root-relative path",
+                    B::NAME
+                ),
+            ));
+        }
+        Ok(Self(url.to_owned(), PhantomData))
+    }
+}
+
+fn check_length<B: TextBounds>(value: &str) -> Result<(), ValidationError> {
+    if value.len() > B::MAX_BYTES {
         return Err(ValidationError::new(
             ValidationErrorKind::TooLong,
-            field_name.to_owned(),
-            format!("{field_name} exceeds {max_len} bytes"),
+            B::NAME,
+            format!("{} exceeds {} bytes", B::NAME, B::MAX_BYTES),
         ));
     }
-    if normalized.chars().any(char::is_control) {
-        return Err(ValidationError::new(
-            ValidationErrorKind::ControlChar,
-            field_name.to_owned(),
-            format!("{field_name} cannot contain control characters"),
-        ));
-    }
-    Ok(normalized.to_string())
+    Ok(())
 }
 
-/// Removes Unicode control characters from a display string.
-#[must_use]
-pub fn strip_control_chars(value: &str) -> String {
-    value.chars().filter(|ch| !ch.is_control()).collect()
+/// `as_str`, `is_empty`, `Display`, `Default` (empty) and the comparisons of a bounded text type,
+/// whatever its marker.
+macro_rules! bounded_text {
+    ($name:ident) => {
+        impl<B: TextBounds> $name<B> {
+            /// The value, as it is stored.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+
+            /// Whether the value is empty.
+            #[must_use]
+            pub fn is_empty(&self) -> bool {
+                self.0.is_empty()
+            }
+        }
+
+        impl<B: TextBounds> Default for $name<B> {
+            fn default() -> Self {
+                Self(String::new(), PhantomData)
+            }
+        }
+
+        impl<B: TextBounds> Clone for $name<B> {
+            fn clone(&self) -> Self {
+                Self(self.0.clone(), PhantomData)
+            }
+        }
+
+        impl<B: TextBounds> PartialEq for $name<B> {
+            fn eq(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+
+        impl<B: TextBounds> Eq for $name<B> {}
+
+        impl<B: TextBounds> fmt::Debug for $name<B> {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter
+                    .debug_tuple(stringify!($name))
+                    .field(&self.0)
+                    .finish()
+            }
+        }
+
+        impl<B: TextBounds> fmt::Display for $name<B> {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(&self.0)
+            }
+        }
+    };
 }
 
-/// Returns a normalized display string or a product default.
-///
-/// This helper is intended for runtime reads where invalid persisted values
-/// should not break public pages. It first strips control characters, then
-/// applies the same length and trimming rules as [`normalize_bounded_display_text`].
-#[must_use]
-pub fn display_text_or_default(
-    value: Option<String>,
-    default: &str,
-    field_name: &str,
-    max_len: usize,
-) -> String {
-    value
-        .map(|value| strip_control_chars(&value))
-        .and_then(|value| normalize_bounded_display_text(field_name, &value, max_len).ok())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| default.to_string())
-}
+bounded_text!(DisplayText);
+bounded_text!(PublicAssetUrl);
 
-/// Normalizes a public frontend asset URL.
-///
-/// Empty values are allowed for optional branding assets. Non-empty values are
-/// trimmed, byte-length limited, rejected when they contain whitespace, and
-/// accepted when they are either a leading-slash path or an absolute `http(s)`
-/// URL. The predicate intentionally mirrors the historical Aster branding
-/// behavior so existing product configuration keeps the same storage semantics.
-///
-/// # Errors
-///
-/// Returns an error when the trimmed value exceeds `max_len` bytes, contains whitespace, or is
-/// neither a root-relative path nor an absolute HTTP(S) URL.
-pub fn normalize_public_asset_url(field_name: &str, value: &str, max_len: usize) -> Result<String> {
-    let normalized = value.trim();
-    if normalized.is_empty() {
-        return Ok(String::new());
-    }
-    if normalized.len() > max_len {
-        return Err(ValidationError::new(
-            ValidationErrorKind::TooLong,
-            field_name.to_owned(),
-            format!("{field_name} exceeds {max_len} bytes"),
-        ));
-    }
-    if normalized.chars().any(char::is_whitespace) {
-        return Err(ValidationError::new(
-            ValidationErrorKind::Whitespace,
-            field_name.to_owned(),
-            format!("{field_name} cannot contain whitespace"),
-        ));
-    }
-    if !is_public_asset_url(normalized) {
-        return Err(ValidationError::new(
-            ValidationErrorKind::Malformed,
-            field_name.to_owned(),
-            format!("{field_name} must be an absolute http(s) URL or a root-relative path"),
-        ));
-    }
-    Ok(normalized.to_string())
-}
-
-/// Returns whether a value is accepted by [`normalize_public_asset_url`].
+/// Whether a value is a root-relative path or an absolute `http(s)` URL, the shape
+/// [`PublicAssetUrl`] accepts.
 #[must_use]
 pub fn is_public_asset_url(value: &str) -> bool {
     value.starts_with('/') || value.starts_with("https://") || value.starts_with("http://")
 }
 
-/// Returns a public asset URL or a product default.
-#[must_use]
-pub fn public_asset_url_or_default(value: Option<String>, default: &str) -> String {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .filter(|value| is_public_asset_url(value))
-        .unwrap_or_else(|| default.to_string())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{
-        display_text_or_default, is_public_asset_url, normalize_bounded_display_text,
-        normalize_public_asset_url, public_asset_url_or_default, strip_control_chars,
-    };
+    use super::{DisplayText, PublicAssetUrl, TextBounds, is_public_asset_url};
 
-    #[test]
-    fn display_text_trims_allows_empty_and_rejects_control_characters() {
-        assert_eq!(
-            normalize_bounded_display_text("title", "  Aster  ", 20).unwrap(),
-            "Aster"
-        );
-        assert_eq!(
-            normalize_bounded_display_text("title", "  ", 20).unwrap(),
-            ""
-        );
-        assert!(normalize_bounded_display_text("title", "abc", 2).is_err());
-        assert!(normalize_bounded_display_text("title", "hello\nworld", 20).is_err());
+    enum Title {}
+    impl TextBounds for Title {
+        const MAX_BYTES: usize = 20;
+        const NAME: &'static str = "title";
+    }
+
+    enum Favicon {}
+    impl TextBounds for Favicon {
+        const MAX_BYTES: usize = 2048;
+        const NAME: &'static str = "favicon";
+    }
+
+    fn stored<T: std::str::FromStr<Err = crate::ValidationError> + std::fmt::Display>(
+        value: &str,
+    ) -> String {
+        value.parse::<T>().unwrap().to_string()
     }
 
     #[test]
-    fn display_text_default_reader_strips_control_characters_before_fallback() {
-        assert_eq!(strip_control_chars("A\u{0000}ster"), "Aster");
+    fn display_text_trims_allows_empty_and_rejects_control_characters() {
+        assert_eq!(stored::<DisplayText<Title>>("  Aster  "), "Aster");
+        assert_eq!(stored::<DisplayText<Title>>("  "), "");
         assert_eq!(
-            display_text_or_default(
-                Some("  Site\u{0000} Name  ".to_string()),
-                "Default",
-                "title",
-                20
-            ),
-            "Site Name"
+            "  ".parse::<DisplayText<Title>>().unwrap(),
+            DisplayText::default()
         );
-        assert_eq!(
-            display_text_or_default(Some("  ".to_string()), "Default", "title", 20),
-            "Default"
-        );
+        assert_eq!(stored::<DisplayText<Title>>(&"a".repeat(20)).len(), 20);
+        assert!("a".repeat(21).parse::<DisplayText<Title>>().is_err());
+        assert!("hello\nworld".parse::<DisplayText<Title>>().is_err());
+        assert_eq!(DisplayText::<Title>::default().as_str(), "");
+        // The stored form parses back unchanged.
+        assert_eq!(stored::<DisplayText<Title>>("Aster"), "Aster");
     }
 
     #[test]
     fn public_asset_url_trims_allows_empty_and_rejects_invalid_values() {
         assert_eq!(
-            normalize_public_asset_url("favicon", "  /assets/icon.svg?v=1  ", 2048).unwrap(),
+            stored::<PublicAssetUrl<Favicon>>("  /assets/icon.svg?v=1  "),
             "/assets/icon.svg?v=1"
         );
-        assert_eq!(
-            normalize_public_asset_url("favicon", "  ", 2048).unwrap(),
-            ""
-        );
-        assert!(
-            normalize_public_asset_url("favicon", "https://cdn.example.com/icon 1.svg", 2048)
-                .is_err()
-        );
-        assert!(normalize_public_asset_url("favicon", "javascript:alert(1)", 2048).is_err());
-        assert!(normalize_public_asset_url("favicon", "icons/favicon.svg", 2048).is_err());
-    }
-
-    #[test]
-    fn public_asset_default_reader_accepts_same_url_predicate() {
+        assert_eq!(stored::<PublicAssetUrl<Favicon>>("  "), "");
+        for refused in [
+            "https://cdn.example.com/icon 1.svg",
+            "javascript:alert(1)",
+            "icons/favicon.svg",
+        ] {
+            assert!(
+                refused.parse::<PublicAssetUrl<Favicon>>().is_err(),
+                "{refused}"
+            );
+        }
         assert!(is_public_asset_url("/favicon.svg"));
         assert!(is_public_asset_url("https://cdn.example.com/favicon.svg"));
         assert!(is_public_asset_url("http://cdn.example.com/favicon.svg"));
         assert!(!is_public_asset_url("favicon.svg"));
-        assert_eq!(
-            public_asset_url_or_default(Some("/custom.svg".to_string()), "/favicon.svg"),
-            "/custom.svg"
-        );
-        assert_eq!(
-            public_asset_url_or_default(Some("bad url".to_string()), "/favicon.svg"),
-            "/favicon.svg"
-        );
     }
 }

@@ -151,6 +151,8 @@ aster_forge_logging.workspace = true
 aster_forge_redis = { workspace = true, optional = true }
 # `ReverseDns` deserializes in `ConfigSyncConfig` and `ConfigReloadMessage`.
 aster_forge_utils = { workspace = true, features = ["serde"] }
+# `SettingValue` for its text settings (`DisplayText`, `PublicAssetUrl`, `EmailPolicyList`, #512).
+aster_forge_validation.workspace = true
 chrono.workspace = true
 futures.workspace = true
 redis = { workspace = true, optional = true }
@@ -165,6 +167,8 @@ toml_edit = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
+# A `str_enum!` type as a setting (#519).
+aster_forge_macros.workspace = true
 # No database TLS backend, and no Redis one beyond `redis-rustls`: the tests check what a product
 # without one gets, and the database tests connect to their containers in plaintext;
 # `test-support` arms pause points.

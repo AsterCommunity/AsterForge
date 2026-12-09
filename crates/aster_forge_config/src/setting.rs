@@ -1,0 +1,258 @@
+//! One typed declaration per runtime setting (#512): [`ConfigKey`].
+//!
+//! A setting's key, its type, its default, how a saved value is checked and how a stored value is
+//! read all come from one constant, so the write check and the read cannot disagree and no
+//! definition lacks its write check:
+//!
+//! ```
+//! use aster_forge_config::{ConfigKey, ConfigReadError, SyncConfigSnapshot, define_config_registry};
+//! use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, Switch};
+//!
+//! /// Days a deleted item stays in the trash: 1 to 3650.
+//! enum RetentionDays {}
+//! impl Bounds for RetentionDays {
+//!     const MIN: u64 = 1;
+//!     const MAX: u64 = 3650;
+//!     const NAME: &'static str = "retention (days)";
+//! }
+//! impl CountBounds for RetentionDays {}
+//!
+//! pub const TRASH_RETENTION_DAYS: ConfigKey<Bounded<RetentionDays>> =
+//!     ConfigKey::new("trash_retention_days", Bounded::new::<7>);
+//! pub const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
+//!
+//! define_config_registry! {
+//!     pub static REGISTRY = [
+//!         TRASH_RETENTION_DAYS
+//!             .definition()
+//!             .i18n("trash_retention_label", "trash_retention_desc")
+//!             .in_category("storage")
+//!             .described("Days before deleted items are purged"),
+//!         SIGNUP_OPEN.definition().in_category("auth").described("Whether visitors can sign up"),
+//!     ];
+//! }
+//!
+//! // Inside a `DerivedConfig` build function:
+//! fn trash_days(values: &SyncConfigSnapshot) -> Result<u32, ConfigReadError> {
+//!     Ok(TRASH_RETENTION_DAYS.read(values)?.get())
+//! }
+//! # assert_eq!(trash_days(&SyncConfigSnapshot::default()).unwrap(), 7);
+//! # let lookup = std::collections::HashMap::<String, String>::new();
+//! # assert_eq!(REGISTRY.normalize_value(&lookup, "trash_retention_days", " 30 ").unwrap(), "30");
+//! # assert!(REGISTRY.normalize_value(&lookup, "trash_retention_days", "-3").is_err());
+//! ```
+
+use std::error::Error;
+use std::fmt::{self, Display};
+use std::str::FromStr;
+
+use aster_forge_utils::avatar::GravatarBaseUrl;
+use aster_forge_utils::setting::{Bounded, Bounds, FiniteF32, Switch};
+use aster_forge_utils::url::PublicSiteOrigins;
+use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
+use aster_forge_validation::email_policy::EmailPolicyList;
+
+use crate::{
+    BoxedError, ConfigDefinition, ConfigReadError, ConfigValueLookup, ConfigValueProblem,
+    ConfigValueType,
+};
+
+/// A type a runtime setting holds: parsed from its stored text (`FromStr`, whose error never
+/// contains the input, in its `Display` or its `Debug`: the error is the source of
+/// [`ConfigCoreError::InvalidTypedValue`](crate::ConfigCoreError::InvalidTypedValue), whose
+/// `Debug` shows it) and stored as its `Display`, which `FromStr` reads back. The stored form
+/// must fit `VALUE_TYPE` (`true`/`false` for a boolean, a JSON array of strings for a string
+/// array); `test_support::assert_setting_round_trips` (feature `test-support`) checks both.
+/// `VALUE_TYPE` is the stored shape the registry and the admin API know it by.
+///
+/// Forge implements it for [`Bounded`] and [`FiniteF32`] (numbers), [`Switch`] and `bool`
+/// (booleans; `bool` takes only `true` and `false`), `String` and [`MultilineText`] (stored as
+/// given), [`StringList`], and Forge's own settings: [`GravatarBaseUrl`], [`PublicSiteOrigins`],
+/// [`DisplayText`], [`PublicAssetUrl`] and [`EmailPolicyList`] here, the mail settings in
+/// `aster_forge_mail`. A closed set of values is an `aster_forge_macros::str_enum!` type plus one
+/// `SettingValue` impl (`VALUE_TYPE` `StringEnum`). A setting with other rules of its own (an
+/// origin list, a trimmed text) is a type of the product's with its own `FromStr`, `Display` and
+/// `VALUE_TYPE`.
+pub trait SettingValue: FromStr<Err: Error + Send + Sync + 'static> + Display + 'static {
+    /// How the value is stored and shown.
+    const VALUE_TYPE: ConfigValueType;
+}
+
+impl<B: Bounds> SettingValue for Bounded<B> {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::Number;
+}
+
+impl SettingValue for FiniteF32 {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::Number;
+}
+
+impl SettingValue for Switch {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::Boolean;
+}
+
+impl SettingValue for bool {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::Boolean;
+}
+
+/// Stored exactly as given: no trimming. A text with rules (trimmed, lower-cased, bounded) is a
+/// type of its own.
+impl SettingValue for String {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl SettingValue for GravatarBaseUrl {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl SettingValue for PublicSiteOrigins {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
+}
+
+impl<B: TextBounds> SettingValue for DisplayText<B> {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl<B: TextBounds> SettingValue for PublicAssetUrl<B> {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl SettingValue for EmailPolicyList {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
+}
+
+/// A multi-line text, stored as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct MultilineText(pub String);
+
+impl FromStr for MultilineText {
+    type Err = std::convert::Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl Display for MultilineText {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl SettingValue for MultilineText {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::Multiline;
+}
+
+/// A list of strings, stored as a JSON array of strings. A refusal says what is wrong with the
+/// JSON ([`ConfigValueProblem`]), never quoting it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct StringList(pub Vec<String>);
+
+impl FromStr for StringList {
+    type Err = ConfigValueProblem;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        crate::value::string_array(value).map(Self)
+    }
+}
+
+impl Display for StringList {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let json = serde_json::to_string(&self.0).map_err(|_| fmt::Error)?;
+        formatter.write_str(&json)
+    }
+}
+
+impl SettingValue for StringList {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
+}
+
+/// A runtime setting: its key, its type `T` and its default. Declare one constant per setting,
+/// build its registry definition from it ([`Self::definition`]) and read it with
+/// [`Self::read`].
+pub struct ConfigKey<T> {
+    key: &'static str,
+    default: fn() -> T,
+}
+
+impl<T: SettingValue> ConfigKey<T> {
+    /// The setting stored under `key`, with the value `default` returns when none is stored.
+    #[must_use]
+    pub const fn new(key: &'static str, default: fn() -> T) -> Self {
+        Self { key, default }
+    }
+
+    /// The stored key.
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        self.key
+    }
+
+    /// The default value.
+    #[must_use]
+    pub fn default_value(&self) -> T {
+        (self.default)()
+    }
+
+    /// The setting's value in `lookup`: the default when nothing is stored, and a
+    /// [`ConfigReadError`] naming the key when the stored value does not parse. It logs nothing.
+    /// Read settings in a [`DerivedConfig`](crate::DerivedConfig) build function, which refuses
+    /// startup on such a value and keeps the last good value while running.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfigReadError`] when the stored value does not parse.
+    pub fn read<L>(&self, lookup: &L) -> Result<T, ConfigReadError>
+    where
+        L: ConfigValueLookup + ?Sized,
+    {
+        match lookup.get_config_value(self.key) {
+            None => Ok(self.default_value()),
+            Some(stored) => stored
+                .parse()
+                .map_err(|source| ConfigReadError::new(self.key, Box::new(source))),
+        }
+    }
+
+    /// The setting's registry definition: its key, value type, default and write check come from
+    /// this declaration, the rest is private system metadata to set with the definition's
+    /// builder methods ([`ConfigDefinition::i18n`], [`ConfigDefinition::in_category`], ...).
+    #[must_use]
+    pub const fn definition(&'static self) -> ConfigDefinition {
+        ConfigDefinition::of(self.key, T::VALUE_TYPE, self)
+    }
+}
+
+impl<T> fmt::Debug for ConfigKey<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ConfigKey")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the registry needs of a setting, whatever its type: its default and its write check.
+/// Implemented only by [`ConfigKey`].
+pub(crate) trait StoredSetting: Sync {
+    /// The default, as it is stored.
+    fn default_storage(&self) -> String;
+
+    /// `value` parsed as the setting's type and stored as its `Display`.
+    fn normalize(&self, value: &str) -> Result<String, BoxedError>;
+}
+
+impl<T: SettingValue> StoredSetting for ConfigKey<T> {
+    fn default_storage(&self) -> String {
+        self.default_value().to_string()
+    }
+
+    fn normalize(&self, value: &str) -> Result<String, BoxedError> {
+        value
+            .parse::<T>()
+            .map(|parsed| parsed.to_string())
+            .map_err(|error| Box::new(error) as BoxedError)
+    }
+}
+
+#[cfg(test)]
+mod tests;

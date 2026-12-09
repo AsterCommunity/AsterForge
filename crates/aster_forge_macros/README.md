@@ -1,8 +1,11 @@
 # aster_forge_macros
 
-Product-neutral declarative macros. The crate currently provides `wire_enum!`, which generates known-value mappings, an `Unknown(String)` variant, Serde support, and owned `String` conversions for string-valued protocol enums.
+Product-neutral declarative macros for string-valued enums, with one declaration syntax:
 
-It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies. Consumers must depend directly on `serde` with its `derive` feature enabled.
+- `wire_enum!`, for an **open** set (a protocol value): known-value mappings, an `Unknown(String)` variant, Serde support, and owned `String` conversions.
+- `str_enum!`, for a **closed** set (a setting, a stored column, a CLI argument): `as_str`, `Display`, `FromStr` that refuses any other string with a `StrEnumError` (it lists the allowed values, never the input), `ALL`, and Serde through `as_str`/`FromStr`.
+
+It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies. Consumers must depend directly on `serde` (with its `derive` feature for `wire_enum!`).
 
 ```rust
 use aster_forge_macros::wire_enum;

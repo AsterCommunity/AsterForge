@@ -529,6 +529,11 @@ fn fixture_readonly(backend: FixtureBackend) -> (LinuxReadOnlyEngine<FixtureBack
             ),
             LinuxAttributePolicy::new(1000, 1000, 0o644, 0o755, Duration::ZERO)
                 .expect("attribute policy should be valid"),
+            aster_forge_cloud_files_core::ReadAhead::new(
+                aster_forge_cloud_files_core::ReadAheadPolicy::DEFAULT,
+                0,
+                aster_forge_cloud_files_linux::spawn_read_ahead,
+            ),
         ),
         file_inode,
     )

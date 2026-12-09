@@ -71,7 +71,7 @@ error[E0277]: `DatabaseConfigInput` is not a validated configuration section
 
 `aster_forge_config` 提供 Aster 服务的运行时配置公共内核。它负责配置定义注册、结构化值转换、存储字符串验证、默认值 seed 记录生成、定义元数据覆盖、展示脱敏、审计字符串转换、运行时快照 reload diff，以及可选的 Redis reload pub/sub 通知。
 
-它不负责管理 API、前端配置页、翻译文案、业务 normalizer 的具体规则，也不负责把配置变更写入审计。系统配置表 `aster_forge_system_config` 也归这个 crate（feature `store` / `migrations`，见[系统配置表](#系统配置表)）；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
+它不负责管理 API、前端配置页、翻译文案、产品设置类型的具体规则，也不负责把配置变更写入审计。系统配置表 `aster_forge_system_config` 也归这个 crate（feature `store` / `migrations`，见[系统配置表](#系统配置表)）；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
 
 ## 适用场景
 
@@ -253,13 +253,15 @@ if let Some(collision) = environment.collisions().next() {
 
 主要 API 分组：
 
-- `ConfigDefinition`：一个系统配置项的静态定义。
-- `ConfigRegistry`：配置定义注册表，负责 key 查找、结构验证、normalizer 调用、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
+- `ConfigKey<T>`：一个运行时设置的唯一声明：key、类型 `T` 和默认值（#512）。读取（`read`）和注册定义（`definition()`）都从它来，见[设置声明](#设置声明-configkey)。
+- `SettingValue`：设置能持有的类型：`FromStr`（错误不含输入）、`Display`（存储形式）和 `VALUE_TYPE`。Forge 为 `Bounded<B>`、`FiniteF32`、`Switch`、`bool`、`String`、`MultilineText`、`StringList` 实现了它。
+- `ConfigDefinition`：一个系统配置项的注册定义，由 `ConfigKey::definition()` 构造，其余元数据用 builder 方法设置。
+- `ConfigRegistry`：配置定义注册表，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
 - `ConfigValue`：API-facing 配置值，当前支持 scalar string 和 string array，并提供存储转换、展示脱敏和读取容错。
 - `ConfigValueType`：存储值类型，包括 `string`、`multiline`、`string_array`、`string_enum`、`string_enum_set`、`number`、`boolean`。`number` 的结构校验要求有限数值——`NaN`/`inf`/`-inf` 字面量虽然能被 f64 解析，但会被拒绝，防止非有限值传播进读取方的算术。
-- `parse_single_string_enum_selection()`：解析 `string_enum`，并兼容历史单元素 JSON array。
-- `parse_string_enum_set_selection()` / `normalize_string_enum_set_selection()`：解析和规范化 `string_enum_set`。
-- `parse_string_array_config_value()`：解析配置存储中的 JSON string array，让产品侧继续负责后续 URL、域名、枚举等业务规范化。
+- `parse_single_string_enum_selection()`：给产品单选类型的 `FromStr` 用，解析 `string_enum`，并兼容历史单元素 JSON array。
+- `parse_string_enum_set_selection()`：给产品枚举集合类型的 `FromStr` 用，解析 `string_enum_set`，按权威顺序返回。
+- `StringList`：JSON string array 设置；产品在它之上做 URL、域名、枚举等业务规范化。
 - `ConfigSource`：`system` / `custom` 来源。
 - `ConfigVisibility`：`private` / `public` / `authenticated` 可见性。
 - `present_config_value()`：API 展示用脱敏和 lossy 读取 helper。
@@ -268,7 +270,7 @@ if let Some(collision) = environment.collisions().next() {
 - `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
 - `AsyncRuntimeConfig` / `AsyncConfigSnapshot`：基于 `tokio::sync::RwLock` 的 async 配置快照和 reload diff。
 - `SyncRuntimeConfig` / `SyncConfigSnapshot`：基于标准库 `RwLock` 的同步热读配置快照。
-- `read_parsed` / `ConfigReadError` / `normalize_parsed`：按类型读取和保存运行时配置（#478），见[类型化的运行时设置](#类型化的运行时设置)。
+- `ConfigKey::read` / `ConfigReadError`：按类型读取运行时配置（#478、#512），见[类型化的运行时设置](#类型化的运行时设置)。
 - `ConfigChangeNotifier`：reload 通知抽象。
 - `ConfigReloadMessage`：跨进程 reload 信号载荷。
 
@@ -276,86 +278,103 @@ if let Some(collision) = environment.collisions().next() {
 
 产品侧应该用 registry 作为唯一的系统配置定义来源。不要再维护一份独立的 `match key { ... }` 分发表，也不要让默认 seed、schema API、更新验证分别读取不同的定义列表。
 
-最小定义示例：
+每个设置只声明一次：一个 `ConfigKey<T>` 常量，给出 key、类型和默认值。注册定义、写入检查和读取都从这个常量来，所以三者不会不一致，也不存在没有写入检查的定义（#512）。
+
+## 设置声明 `ConfigKey`
 
 ```rust
-use aster_forge_config::{ConfigDefinition, ConfigValueType};
+use aster_forge_config::{ConfigKey, ConfigVisibility};
+use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
 
-fn default_site_name() -> String {
-    "Aster".to_string()
+/// 回收站保留天数：1 到 3650。
+pub enum RetentionDays {}
+impl Bounds for RetentionDays {
+    const MIN: u64 = 1;
+    const MAX: u64 = 3650;
+    const NAME: &'static str = "retention (days)";
 }
+impl CountBounds for RetentionDays {}
 
-pub const SITE_NAME: ConfigDefinition = ConfigDefinition {
-    key: "site_name",
-    label_i18n_key: "settings_site_name_label",
-    description_i18n_key: "settings_site_name_desc",
-    value_type: ConfigValueType::String,
-    default_fn: default_site_name,
-    category: "site.branding",
-    description: "Application name shown in public UI contexts",
-    ..ConfigDefinition::private_system()
-};
+pub const SITE_NAME: ConfigKey<String> = ConfigKey::new("site_name", || "Aster".to_owned());
+pub const TRASH_RETENTION_DAYS: ConfigKey<Bounded<RetentionDays>> =
+    ConfigKey::new("trash_retention_days", Bounded::new::<7>);
 
 aster_forge_config::define_config_registry! {
     pub static CONFIG_REGISTRY = [
-        SITE_NAME,
+        SITE_NAME
+            .definition()
+            .i18n("settings_site_name_label", "settings_site_name_desc")
+            .in_category("site.branding")
+            .described("Application name shown in public UI contexts")
+            .visible_to(ConfigVisibility::Public),
+        TRASH_RETENTION_DAYS
+            .definition()
+            .in_category("storage")
+            .described("Days before deleted items are purged"),
     ];
 }
 ```
+
+- key、值类型（`T::VALUE_TYPE`）、默认值（`T` 的 `Display`）和写入检查（解析成 `T`，存它的 `Display`）都来自 `ConfigKey`，`ConfigDefinition` 的字段是私有的，产品改不了它们。其余元数据用 builder 方法设置：`i18n(label, description)`（前端 i18n key）、`in_category`、`described`、`restart_required`、`sensitive`、`visible_to`、`validated_with`。没设置的默认是 private、系统所有、不需要重启、不敏感。
+- `definition()` 是 `const fn`，要求 `&'static self`：`const` 或 `static` 的 `ConfigKey` 都可以直接放进 `define_config_registry!` 和 `static` 列表。
+- 有自己规则的设置（origin 列表、枚举选择、长度上限）是产品自己的类型：实现 `FromStr`（错误的 `Display` 不能包含输入）、`Display`（存储形式，`FromStr` 要能读回）和 `SettingValue`（`VALUE_TYPE`）。原来挂在定义上的 `normalize_fn` 和 `ConfigNormalizer` 已删除（#512）：同一个设置不能再有两份规则。
+
+```rust
+use std::str::FromStr;
+use aster_forge_config::{ConfigKey, ConfigValueType, SettingValue};
+
+/// 站点名：去掉首尾空白，最多 80 个字符。
+pub struct SiteName(String);
+
+#[derive(Debug, thiserror::Error)]
+#[error("site name must be at most 80 characters")]
+pub struct SiteNameTooLong;
+
+impl FromStr for SiteName {
+    type Err = SiteNameTooLong;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let value = value.trim();
+        if value.chars().count() > 80 {
+            return Err(SiteNameTooLong);
+        }
+        Ok(Self(value.to_owned()))
+    }
+}
+
+impl std::fmt::Display for SiteName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl SettingValue for SiteName {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+pub const SITE_NAME: ConfigKey<SiteName> =
+    ConfigKey::new("site_name", || SiteName("Aster".to_owned()));
+```
+
+产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::test_support::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
 `define_config_registry!` 会在编译期拒绝重复或空的静态 key。直接使用
 `ConfigRegistry::new` 构造的 registry 仍然会在 `default_seed_records()` 入口做运行时校验，
 因此动态构造和数据库 `ensure_defaults` 也不会生成重复 seed。
 
-`ConfigDefinition::private_system()` 只是减少样板。每个配置项仍然应该显式声明稳定 key、值类型、默认值、category、前端 i18n key 和后端描述。
-
-## Normalizer 注册
-
-产品 normalizer 仍然放在产品仓库，因为这些规则通常包含业务语义。区别是 normalizer 应该挂在对应 `ConfigDefinition` 上，而不是集中写一个不断膨胀的大 `match`。
-
-```rust
-use aster_forge_config::{ConfigCoreError, ConfigValueLookup, Result};
-
-/// The product's own refusal; the product downcasts it back when mapping the error.
-#[derive(Debug, thiserror::Error)]
-#[error("site_name must be at most 80 characters")]
-struct SiteNameTooLong;
-
-fn normalize_site_name(
-    _lookup: &dyn ConfigValueLookup,
-    key: &str,
-    value: &str,
-) -> Result<String> {
-    let normalized = value.trim().to_string();
-    if normalized.len() > 80 {
-        return Err(ConfigCoreError::rejected_value(key, SiteNameTooLong));
-    }
-    Ok(normalized)
-}
-
-pub const SITE_NAME: ConfigDefinition = ConfigDefinition {
-    normalize_fn: Some(normalize_site_name),
-    ..ConfigDefinition::private_system()
-};
-```
-
-跨字段校验可以直接在 normalizer 里读取 `lookup`，也可以放进 `dependency_validator_fn`。推荐规则：
-
-- 单字段清洗和枚举校验放 `normalize_fn`。
-- 需要当前快照中其他 key 的约束放 `dependency_validator_fn`。
-- 默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
+需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
 
 ### 结构校验与完整校验
 
-`ConfigRegistry::validate_value_structure(key, value)` 只检查 key 已注册及其逻辑存储结构，例如有限数值、严格布尔值或 JSON string array。它不执行 normalizer 和 dependency validator；TTL `61` 可以通过 number 结构校验，仍然违反产品定义的 `1..=60` 范围。
+`ConfigRegistry::validate_value_structure(key, value)` 只检查 key 已注册及其逻辑存储结构，例如有限数值、严格布尔值或 JSON string array。它不解析设置类型，也不执行 dependency validator；TTL `61` 可以通过 number 结构校验，仍然违反设置类型的 `1..=60` 范围。
 
-`normalize_value(lookup, key, value)` 是完整校验入口，按顺序执行：查找定义、输入结构校验、normalizer、输出结构校验、dependency validator。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新。`value_to_normalized_storage()` 先转换已注册 key 的 API 值，`value_to_storage_for_key()` 还允许 custom scalar string；已注册 key 随后都走相同的完整校验链。
+`normalize_value(lookup, key, value)` 是完整校验入口，按顺序执行：查找定义、输入结构校验、解析成设置类型并存它的 `Display`（拒绝时是 `ConfigCoreError::InvalidTypedValue`）、输出结构校验、dependency validator。boolean 类型的定义先去掉首尾空白再解析。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新。`value_to_normalized_storage()` 先转换已注册 key 的 API 值，`value_to_storage_for_key()` 还允许 custom scalar string；已注册 key 随后都走相同的完整校验链。
 
-校验和转换不执行数据库写入、审计、快照更新或通知。需要加密的配置先对明文执行完整校验，再由产品编码为 storage envelope；不要把密文再次送进明文 normalizer。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
+校验和转换不执行数据库写入、审计、快照更新或通知。需要加密的配置先对明文执行完整校验，再由产品编码为 storage envelope；不要把密文再次送进明文的写入检查。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
 
 ## 默认值 seed
 
-`ConfigRegistry::default_seed_records()` 会按 registry 顺序生成 `ConfigSeedRecord`，并对每个默认值执行结构验证、normalizer 和 dependency validator。使用 Forge 表的产品直接调用 `SystemConfigStore::ensure_defaults()`：它在一个事务里删除 deprecated key、插入缺失的默认行，并按 registry 修复已有 system row 的类型、敏感标记、可见性、category 和 description，保留已有 value，返回 `SeedReport { inserted, deprecated_deleted }`。
+`ConfigRegistry::default_seed_records()` 会按 registry 顺序生成 `ConfigSeedRecord`，并对每个默认值执行结构验证、设置类型的写入检查和 dependency validator。使用 Forge 表的产品直接调用 `SystemConfigStore::ensure_defaults()`：它在一个事务里删除 deprecated key、插入缺失的默认行，并按 registry 修复已有 system row 的类型、敏感标记、可见性、category 和 description，保留已有 value，返回 `SeedReport { inserted, deprecated_deleted }`。
 
 ## 更新流水线
 
@@ -408,7 +427,7 @@ runtime_config.apply(decode_runtime_row(saved.clone())?);
 config_sync.publish_reload([saved.key], aster_forge_config::ConfigNotificationSource::Api).await?;
 ```
 
-值已经校验是调用方前置条件，不是由类型系统证明的标记：`upsert_in` / `upsert` 原样保存传入字符串，不做结构校验、normalizer 或依赖校验；registry 只提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
+值已经校验是调用方前置条件，不是由类型系统证明的标记：`upsert_in` / `upsert` 原样保存传入字符串，不做结构校验、设置类型检查或依赖校验；registry 只提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
 
 提交后的解码、派生状态更新或通知失败不能撤销数据库提交。产品应区分“写入已提交但传播失败”与“写入失败”，记录并恢复传播，不能把通知失败当成事务回滚。针对会拒绝旧值的编码规则，提交前也应确认编码后的记录可解码。完整可执行边界测试见 [`system_config_table.rs`](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_config/tests/system_config_table.rs)（三种数据库）。
 
@@ -493,7 +512,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 遇到 system 行 |
 | `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` 的 key 不在 registry 里（产品接线错误） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
-| `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过 normalizer 或依赖校验 |
+| `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过设置类型的写入检查或依赖校验 |
 | `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 
 ```rust
@@ -544,7 +563,7 @@ let value = ConfigValue::from_storage(ConfigValueType::StringArray, r#"["a","b"]
 assert_eq!(value.to_storage_for_type(ConfigValueType::StringArray)?, r#"["a","b"]"#);
 ```
 
-写入路径优先使用 `ConfigRegistry::value_to_storage_for_key()`，它会把 `ConfigValue` 按注册定义转成 storage string，并执行结构校验、normalizer 和 dependency validator：
+写入路径优先使用 `ConfigRegistry::value_to_storage_for_key()`，它会把 `ConfigValue` 按注册定义转成 storage string，并执行结构校验、设置类型的写入检查和 dependency validator：
 
 ```rust
 let normalized_storage = CONFIG_REGISTRY.value_to_storage_for_key(
@@ -589,99 +608,126 @@ let audit_value = aster_forge_config::config_value_audit_string(
 
 使用 Forge 表的产品通过 `SystemConfigStore` 读写，产品 repository 只绑定 `CONFIG_REGISTRY`、deprecated keys、产品错误映射和权限语义，不复制 SeaORM entity 或等价 CRUD。管理 API 展示一条记录用 `SystemConfigEntry::present(on_invalid)`，得到已脱敏的 `PresentedSystemConfig`，产品 DTO 只负责 API schema 和字段裁剪。
 
+### 单选枚举设置
+
+单选的 `string_enum` 设置用 `aster_forge_macros::str_enum!` 声明（#519）：值逐个写出，其他字符串一律拒绝（`StrEnumError` 列出允许的值，不含输入），再加一行 `SettingValue`：
+
+```rust
+aster_forge_macros::str_enum! {
+    /// Which renderer draws texture previews.
+    pub enum TexturePreviewEngine {
+        /// The 3D renderer.
+        Skin3d => "skin-3d",
+        /// The 2D renderer.
+        Skin2d => "skin-2d",
+    }
+}
+
+impl aster_forge_config::SettingValue for TexturePreviewEngine {
+    const VALUE_TYPE: aster_forge_config::ConfigValueType =
+        aster_forge_config::ConfigValueType::StringEnum;
+}
+
+/// The texture preview renderer.
+pub const TEXTURE_PREVIEW_ENGINE: aster_forge_config::ConfigKey<TexturePreviewEngine> =
+    aster_forge_config::ConfigKey::new("texture_preview_engine", || TexturePreviewEngine::Skin3d);
+```
+
+`str_enum!` 的 `FromStr` 只认精确的值：不 trim（`" skin-2d"` 被拒绝），也不接受下面的历史单元素数组。需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`（见下一节），直到 #399 的 TODO(1.0) 迁移改写了旧值。注意两者的差别：包装类型会先 trim，拒绝时返回 `ConfigValueProblem::NotAllowed`；去掉包装后改由 `str_enum!` 解析，不再 trim，拒绝时返回 `StrEnumError`，产品的错误映射要一并调整。
+
 ### String Enum 兼容解析
 
 新的 `string_enum` 配置值应该存成普通字符串，例如 `"quality"`。早期部分 Aster 配置页曾把单选枚举按
-enum set 写成 `["quality"]`，产品 normalizer 如果要兼容这类历史值，可以用
+enum set 写成 `["quality"]`，产品的单选类型如果要兼容这类历史值，在 `FromStr` 里用
 `parse_single_string_enum_selection()`：
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewProfile {
-    Fast,
-    Quality,
-}
+use aster_forge_config::ConfigValueProblem;
 
-fn parse_profile(value: &str) -> Option<PreviewProfile> {
-    match value {
-        "fast" => Some(PreviewProfile::Fast),
-        "quality" => Some(PreviewProfile::Quality),
-        _ => None,
+aster_forge_macros::str_enum! {
+    /// A preview quality profile.
+    pub enum PreviewProfile {
+        /// Faster, lower quality.
+        Fast => "fast",
+        /// Slower, higher quality.
+        Quality => "quality",
     }
 }
 
-let profile = aster_forge_config::parse_single_string_enum_selection(
-    r#"["quality"]"#,
-    "preview_profile",
-    "fast or quality",
-    parse_profile,
-)?;
-assert_eq!(profile, PreviewProfile::Quality);
+/// The stored setting: a `PreviewProfile`, or a legacy single-item array of one (#399).
+pub struct StoredPreviewProfile(pub PreviewProfile);
+
+impl std::str::FromStr for StoredPreviewProfile {
+    type Err = ConfigValueProblem;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        aster_forge_config::parse_single_string_enum_selection(value, "fast or quality", |item| {
+            item.parse().ok()
+        })
+        .map(Self)
+    }
+}
+
+// Display 写回 self.0.as_str()；SettingValue::VALUE_TYPE 是 ConfigValueType::StringEnum。
+assert_eq!(
+    r#"["quality"]"#.parse::<StoredPreviewProfile>().unwrap().0,
+    PreviewProfile::Quality
+);
 ```
 
-Forge 只处理“标量字符串或单元素字符串数组”这层兼容格式。具体枚举值、默认值、错误映射和业务含义仍然留在产品 normalizer。
+Forge 只处理“标量字符串或单元素字符串数组”这层兼容格式。具体枚举值、默认值、错误映射和业务含义仍然留在产品类型。
 
 ### String Enum Set 解析
 
-`string_enum_set` 配置值应该存成 JSON string array。产品侧仍然拥有具体 enum、默认集合和业务含义，Forge 只统一解析、unknown 检查、duplicate 检查，以及按权威 enum 顺序生成稳定存储值。
+`string_enum_set` 配置值应该存成 JSON string array。产品侧仍然拥有具体 enum、默认集合和业务含义，Forge 只统一解析、unknown 检查、duplicate 检查，并按权威 enum 顺序返回，产品类型的 `Display` 就按这个顺序写回，API 输入顺序不会造成无意义 diff。
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuditAction {
-    ConfigUpdate,
-    UserLogin,
-}
-
-const ALL_ACTIONS: &[AuditAction] = &[AuditAction::ConfigUpdate, AuditAction::UserLogin];
-
-fn parse_action(value: &str) -> Option<AuditAction> {
-    match value {
-        "config_update" => Some(AuditAction::ConfigUpdate),
-        "user_login" => Some(AuditAction::UserLogin),
-        _ => None,
+aster_forge_macros::str_enum! {
+    /// An audited action.
+    pub enum AuditAction {
+        /// A configuration change.
+        ConfigUpdate => "config_update",
+        /// A sign-in.
+        UserLogin => "user_login",
     }
 }
 
-fn action_name(action: AuditAction) -> &'static str {
-    match action {
-        AuditAction::ConfigUpdate => "config_update",
-        AuditAction::UserLogin => "user_login",
-    }
-}
-
-let normalized = aster_forge_config::normalize_string_enum_set_selection(
+// 在产品 `RecordedActions(Vec<AuditAction>)` 的 FromStr 里：
+let actions = aster_forge_config::parse_string_enum_set_selection(
     r#"["user_login","config_update"]"#,
-    "audit_log_recorded_actions",
     "audit action",
-    ALL_ACTIONS,
-    parse_action,
-    action_name,
-)?;
+    AuditAction::ALL,
+    |item| item.parse().ok(),
+)
+.unwrap();
 
-assert_eq!(normalized, vec!["config_update", "user_login"]);
+assert_eq!(actions, vec![AuditAction::ConfigUpdate, AuditAction::UserLogin]);
 ```
 
-如果产品运行时需要保留请求顺序，例如构建诊断信息，可以使用 `parse_string_enum_set_selection()`。如果产品要写回配置存储，优先使用 `normalize_string_enum_set_selection()`，保证 API 输入顺序不会造成无意义 diff。
+`parse` 认识、但不在权威顺序里的项也按 unknown 拒绝，不会被悄悄丢掉。
 
 ### String Array 解析
 
-`string_array` 和 `string_enum_set` 的结构化校验由 `validate_storage_value()` 统一处理。如果产品 normalizer 需要先解析数组，再对每一项做 URL、域名、枚举或路径规范化，可以直接使用 `parse_string_array_config_value()`：
+`string_array` 和 `string_enum_set` 的结构化校验由 `validate_storage_value()` 统一处理。字符串列表设置用 `ConfigKey<StringList>`；需要对每一项做 URL、域名、枚举或路径规范化时，产品类型在 `FromStr` 里先解析成 `StringList`，再逐项处理：
 
 ```rust
-let values = aster_forge_config::parse_string_array_config_value(
-    r#"["https://example.com/api", "https://mirror.example.com/api"]"#,
-    "public_base_urls",
-)?;
+impl std::str::FromStr for PublicBaseUrls {
+    type Err = PublicBaseUrlsError;
 
-let normalized = values
-    .into_iter()
-    .map(|value| normalize_product_url(&value))
-    .collect::<Result<Vec<_>>>()?;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let aster_forge_config::StringList(items) = value.parse()?;
+        items
+            .iter()
+            .map(|item| normalize_product_url(item))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+}
 ```
 
-Forge 只保证输入必须是 JSON string array。数组项是否允许为空、是否去重、是否要求 HTTPS、是否支持 wildcard，都应该继续由产品 normalizer 决定。
+Forge 只保证输入必须是 JSON string array。数组项是否允许为空、是否去重、是否要求 HTTPS、是否支持 wildcard，都应该继续由产品类型决定。
 
-解析失败的错误文本只描述 key 和结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身：`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()` / `from_storage_lossy()`（读取、展示与审计路径，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
+解析失败的错误（`ConfigValueProblem`）只描述结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身；key 由读取或检查它的 `ConfigKey` 加上。`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()` / `from_storage_lossy()`（读取、展示与审计路径，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
 
 ## Runtime Config
 
@@ -700,26 +746,32 @@ Forge 提供两条 runtime cache 路径：
 
 ### 类型化的运行时设置
 
-每个运行时设置都按一个类型读（#478）：`aster_forge_utils::setting` 的 `Bounded<B>`（范围内的整数，范围由标记类型给出；Forge 自带 `Positive`、`NonNegative`）、`Switch`（`true/1/yes/on`、`false/0/no/off`）、`FiniteF32`，Forge 自己的设置类型（`aster_forge_auth::TokenLifetime` 等，同一个 `Bounded`），只接受 `true`/`false` 的 `bool`，`String`，或产品自己实现 `FromStr` 的类型（错误的 `Display` 不能包含输入）。原来按数字类型分的 `read_*`、`parse_*`、`normalize_*_config_value` 和 `ConfigValueLookup::first_refusal` 已删除：它们对非法值静默退回默认值，启动时也一样。
+每个运行时设置都按一个类型读写（#478、#512）：`aster_forge_utils::setting` 的 `Bounded<B>`（范围内的整数，范围由标记类型给出；Forge 自带 `Positive`、`NonNegative`）、`Switch`（`true/1/yes/on`、`false/0/no/off`）、`FiniteF32`，Forge 自己的设置类型（`aster_forge_auth::TokenLifetime`、`aster_forge_mail::SmtpPort` 等，同一个 `Bounded`），只接受 `true`/`false` 的 `bool`，`String`，`MultilineText`，`StringList`，或产品自己实现 `SettingValue` 的类型。原来按数字类型分的 `read_*`、`parse_*`、`normalize_*_config_value` 和 `ConfigValueLookup::first_refusal` 已删除：它们对非法值静默退回默认值，启动时也一样。#478 的 `read_parsed` / `normalize_parsed` 也已删除（#512）：key、类型和默认值每次调用各写一遍，读和写可能不一致。
 
-- **读取**：`read_parsed(lookup, key, default) -> Result<T, ConfigReadError>`。没有存储值时返回默认值；存储值解析不了时返回 `ConfigReadError`，`Display` 只写 key（`the stored value of <key> is invalid`），类型的解析错误是 `source()`（例如 `SettingError`：哪个设置、允许的范围），从不包含存储的文本。它不记日志。打印给运维时要打印整条错误链，只有 key 看不出该怎么改。
-- **保存**：`normalize_parsed::<T>(lookup, key, value)` 解析后按类型的 `Display` 存储（` 30 ` → `30`；string 类型定义上的 `Switch` 把 `yes` 存成 `true`），形状就是 `ConfigNormalizer`，定义里直接写 `normalize_fn: Some(normalize_parsed::<Bounded<Positive>>)`。解析不了时返回 `ConfigCoreError::RejectedValue`，带 key，解析错误是 source。registry 先按定义声明的类型做结构检查，再运行 normalizer：boolean 类型的定义只接受 `true` / `false`（去掉首尾空白后存储，`bool` 和 `Switch` 都能读），`Switch` 的 `yes`、`on`、`1` 只能来自 string 类型的定义。
+- **读取**：`KEY.read(lookup) -> Result<T, ConfigReadError>`。没有存储值时返回默认值；存储值解析不了时返回 `ConfigReadError`，`Display` 只写 key（`the stored value of <key> is invalid`），类型的解析错误是 `source()`（例如 `SettingError`：哪个设置、允许的范围），从不包含存储的文本。它不记日志。打印给运维时要打印整条错误链，只有 key 看不出该怎么改。
+- **保存**：registry 的写入检查（`normalize_value` 等）把值解析成 `T`，存 `T` 的 `Display`（` 30 ` → `30`，`["a", "b"]` → `["a","b"]`），存下的值总能被 `read` 读回。解析不了时返回 `ConfigCoreError::InvalidTypedValue`，带 key，解析错误是 source。registry 先按定义的类型做结构检查：boolean 类型的定义只接受 `true` / `false`（去掉首尾空白后解析，`bool` 和 `Switch` 都能读），所以 `Switch` 设置也只会存 `true` / `false`。
 - **规则**：存储的值解析不了时，**启动时拒绝启动**，错误写明 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN，恢复后记一次 INFO。这由下面的 `DerivedConfig` 实现，产品不再自己写。
 
 ```rust
-use aster_forge_config::{ConfigReadError, DerivedConfig, SyncConfigSnapshot, read_parsed};
+use aster_forge_auth::TokenLifetime;
+use aster_forge_config::{ConfigKey, ConfigReadError, SyncConfigSnapshot};
+
+pub const AUTH_ACCESS_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
+    ConfigKey::new("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
+pub const AUTH_REFRESH_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
+    ConfigKey::new("auth_refresh_token_ttl_secs", || DEFAULT_REFRESH);
 
 fn token_lifetimes(values: &SyncConfigSnapshot) -> Result<TokenLifetimes, ConfigReadError> {
     Ok(TokenLifetimes {
-        access: read_parsed(values, AUTH_ACCESS_TOKEN_TTL_SECS_KEY, DEFAULT_ACCESS)?,
-        refresh: read_parsed(values, AUTH_REFRESH_TOKEN_TTL_SECS_KEY, DEFAULT_REFRESH)?,
+        access: AUTH_ACCESS_TOKEN_TTL_SECS.read(values)?,
+        refresh: AUTH_REFRESH_TOKEN_TTL_SECS.read(values)?,
     })
 }
 ```
 
 ### 派生值 `DerivedConfig`
 
-每个请求都要用、又要从几个 key 解析出来的值（认证 policy、CORS policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建。构建函数是 `fn(&SyncConfigSnapshot) -> Result<D, ConfigReadError>`，用 `read_parsed` 读设置；不会失败的构建直接返回 `Ok`。
+每个请求都要用、又要从几个 key 解析出来的值（认证 policy、CORS policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建。构建函数是 `fn(&SyncConfigSnapshot) -> Result<D, ConfigReadError>`，用 `ConfigKey::read` 读设置；不会失败的构建直接返回 `Ok`。
 
 ```rust
 struct RuntimeConfig {
@@ -758,7 +810,7 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 
 `replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
-`read_parsed` 接收 `ConfigValueLookup`，所以产品可以传 `SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。快照只提供 `get(key)`（存储的字符串）和 `get_model(key)`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 已删除，按类型读用 `read_parsed`。
+`ConfigKey::read` 接收 `ConfigValueLookup`，所以产品可以传 `SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。快照只提供 `get(key)`（存储的字符串）和 `get_model(key)`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 已删除，按类型读用 `ConfigKey::read`。
 
 产品侧仍然保留：
 
@@ -942,7 +994,8 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 
 - `InvalidValue { key, problem: ConfigValueProblem }`：运行时配置值违反 Forge 的值规则（正整数、范围、布尔、JSON 字符串数组、枚举选择等），通常映射为 400 validation error。`problem` 是可匹配的枚举，可用于本地化文案。
 - `InvalidStorageValue { value_type, problem }`：在不知道 key 的层级（`validate_storage_value`、`ConfigValue::to_storage_for_type`）按声明类型拒绝；经 registry 时同样的拒绝会带上 key 报成 `InvalidValue`。
-- `RejectedValue { key, source }`：产品 normalizer 或依赖校验器拒绝了值，source 是产品自己的错误（用 `ConfigCoreError::rejected_value(key, error)` 构造），映射时 `downcast_ref` 取回产品错误和它的文案。
+- `InvalidTypedValue { key, source }`：值解析不成设置的类型（#512，#510）。和 `InvalidValue` 一样是 validation error（通常 400），不是服务端错误；source 是类型的解析错误（`SettingError`、`ConfigValueProblem` 或产品类型自己的错误），只写规则不写值，产品不需要认识 Forge 的设置错误类型就能分类。
+- `RejectedValue { key, source }`：产品的依赖校验器拒绝了值，source 是产品自己的错误（用 `ConfigCoreError::rejected_value(key, error)` 构造），映射时 `downcast_ref` 取回产品错误和它的文案。
 - `UnknownKey { key }` 可以映射为 404 或 400，取决于产品 API 语义；key 来自请求，只在字段里，不进 `Display`。
 - `InvalidDefinition { key, problem }`：registry 定义本身有问题（空 key、重复 key、未允许的 category），是产品接线错误。
 - `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbError`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
@@ -958,7 +1011,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - registry key 唯一。
 - 每个 category 都在产品允许列表中。
 - deprecated key 不与 active definition 重叠。
-- default seed 会经过 normalizer。
+- default seed 会经过设置类型的写入检查（`ensure_defaults` 不报 `InvalidRegistry`）。
 - system row metadata repair 不覆盖已有 value。
 - 依赖配置值的决策在同一个事务里先 `lock_key_in`，并按它返回的值决策。
 - API value 到 storage 的类型转换。

@@ -150,6 +150,9 @@ where
         let engine = self.engine.clone();
         reservation.spawn(async move {
             match engine.open_file(inode).await {
+                // Direct I/O stays: the page cache and its `i_size` belong to the inode, while
+                // every handle reads the revision (and size) it opened. A remote size change
+                // would cut or zero-fill an older handle's reads through the cache.
                 Ok(handle) => reply.opened(
                     FileHandle(handle.get()),
                     FopenFlags::FOPEN_DIRECT_IO | FopenFlags::FOPEN_NOFLUSH,

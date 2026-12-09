@@ -7,8 +7,8 @@
 use std::future::Future;
 
 use aster_forge_config::{
-    ConfigDefinition, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport,
-    SystemConfigStore, SystemConfigStoreConfig, SystemConfigUpsert,
+    ConfigKey, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
+    SystemConfigStoreConfig, SystemConfigUpsert,
 };
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
@@ -32,14 +32,8 @@ pub(super) async fn interleavings(backend: Backend) {
 /// A store whose registry declares [`LOCKED_KEY`], so its seeding promotes a custom row of that
 /// key to a system row.
 fn promoting_config() -> SystemConfigStoreConfig {
-    fn limit_default() -> String {
-        "4".to_owned()
-    }
-    static PROMOTING: ConfigRegistry = ConfigRegistry::new(&[ConfigDefinition {
-        key: LOCKED_KEY,
-        default_fn: limit_default,
-        ..ConfigDefinition::private_system()
-    }]);
+    const LIMIT: ConfigKey<String> = ConfigKey::new(LOCKED_KEY, || "4".to_owned());
+    static PROMOTING: ConfigRegistry = ConfigRegistry::new(&[LIMIT.definition()]);
     SystemConfigStoreConfig::new(&PROMOTING, &[])
 }
 

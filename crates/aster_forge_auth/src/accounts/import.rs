@@ -12,6 +12,7 @@ mod fix;
 mod judge;
 mod references;
 mod report;
+mod reshape;
 mod sequence;
 mod source;
 
@@ -21,6 +22,7 @@ pub use report::{
     AccountFix, CredentialCount, ImportField, ImportProblem, ImportRefusal, ImportReport,
     UnverifiedAccount,
 };
+pub use reshape::ReshapeOutcome;
 
 /// The longest table or column name accepted: `PostgreSQL`'s identifier limit in bytes.
 const NAME_MAX_LEN: usize = 63;

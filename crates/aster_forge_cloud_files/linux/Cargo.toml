@@ -39,7 +39,8 @@ fuser.workspace = true
 aster_forge_utils = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+# `test-util`: the read-ahead benchmark runs in paused (virtual) time.
+tokio = { workspace = true, features = ["sync", "test-util"] }
 
 [[example]]
 name = "linux_memory_cloud_drive"

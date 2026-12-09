@@ -1,11 +1,11 @@
 mod input_limit;
 
 use super::*;
-use crate::display::{normalize_bounded_display_text, normalize_public_asset_url};
+use crate::display::{DisplayText, PublicAssetUrl, TextBounds};
 use crate::email::{NormalizedEmail, validate_email};
 use crate::email_policy::{
     EmailPolicyList, normalize_email_policy_domain, normalize_email_policy_email,
-    normalize_email_policy_items, normalized_email_and_domain, parse_email_policy_item,
+    normalized_email_and_domain, parse_email_policy_item,
 };
 use crate::filename::{storage_path_from_blob_key, validate_name};
 
@@ -171,33 +171,30 @@ fn policy_list_write_path_attaches_the_item_for_the_ui_only() {
     assert_eq!(error.input(), Some("secret-host"));
     assert_log_safe(&error, "secret-host");
 
-    let error = normalize_email_policy_items(["alice@secret"]).unwrap_err();
+    let error = r#"["alice@secret"]"#.parse::<EmailPolicyList>().unwrap_err();
     assert_eq!(error.input(), Some("alice@secret"));
     assert_log_safe(&error, "alice@secret");
 
-    // The lossy runtime reader hands the item and a structured error to the caller separately.
-    let mut seen = Vec::new();
-    let list = EmailPolicyList::from_items_lossy(
-        ["ok.example", "用户.中国", "secret-host"],
-        |item, error| {
-            assert_eq!(error.input(), None);
-            assert_log_safe(error, item);
-            seen.push((error.field().to_owned(), error.kind()));
-        },
-    );
-    assert!(list.matches("a@ok.example", "ok.example"));
+    let error = r#"{"secret-host": 1}"#.parse::<EmailPolicyList>().unwrap_err();
+    assert_eq!(error.kind(), ValidationErrorKind::Malformed);
+    assert_eq!(error.field(), "email policy list");
+    assert_log_safe(&error, "secret-host");
+}
+
+/// The setting's stored form is compact JSON of the sorted, de-duplicated entries, which parses
+/// back unchanged: an existing row is never rewritten.
+#[test]
+fn policy_list_setting_stores_its_entries_and_reads_them_back() {
+    let list: EmailPolicyList = r#"[" Ops@Example.com ", "@Corp.Example", "", "ops@example.com"]"#
+        .parse()
+        .unwrap();
+    let stored = list.to_string();
+    assert_eq!(stored, r#"["corp.example","ops@example.com"]"#);
+    assert_eq!(stored.parse::<EmailPolicyList>().unwrap(), list);
+    assert_eq!(EmailPolicyList::default().to_string(), "[]");
     assert_eq!(
-        seen,
-        [
-            (
-                "email policy domain".to_owned(),
-                ValidationErrorKind::NonAscii
-            ),
-            (
-                "email policy domain".to_owned(),
-                ValidationErrorKind::Malformed
-            ),
-        ]
+        "[]".parse::<EmailPolicyList>().unwrap(),
+        EmailPolicyList::default()
     );
 }
 
@@ -263,16 +260,34 @@ fn blob_key_errors_are_classified_without_echoing_the_key() {
     }
 }
 
+enum BrandingTitle {}
+impl TextBounds for BrandingTitle {
+    const MAX_BYTES: usize = 4;
+    const NAME: &'static str = "branding_title";
+}
+
+enum LongTitle {}
+impl TextBounds for LongTitle {
+    const MAX_BYTES: usize = 64;
+    const NAME: &'static str = "branding_title";
+}
+
+enum FaviconUrl {}
+impl TextBounds for FaviconUrl {
+    const MAX_BYTES: usize = 512;
+    const NAME: &'static str = "branding_favicon_url";
+}
+
 #[test]
-fn display_helpers_report_only_the_field_label_and_limit() {
+fn display_settings_report_only_the_field_label_and_limit() {
     let secret = "secret-title-text";
-    let error = normalize_bounded_display_text("branding_title", secret, 4).unwrap_err();
+    let error = secret.parse::<DisplayText<BrandingTitle>>().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::TooLong);
     assert_eq!(error.field(), "branding_title");
     assert_eq!(error.to_string(), "branding_title exceeds 4 bytes");
     assert_log_safe(&error, secret);
 
-    let error = normalize_bounded_display_text("branding_title", "sec\u{7}ret", 64).unwrap_err();
+    let error = "sec\u{7}ret".parse::<DisplayText<LongTitle>>().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::ControlChar);
     assert_log_safe(&error, "sec\u{7}ret");
 
@@ -284,13 +299,13 @@ fn display_helpers_report_only_the_field_label_and_limit() {
             ValidationErrorKind::Malformed,
         ),
     ] {
-        let error = normalize_public_asset_url("branding_favicon_url", input, 512).unwrap_err();
+        let error = input.parse::<PublicAssetUrl<FaviconUrl>>().unwrap_err();
         assert_eq!(error.kind(), kind, "{input:?}");
         assert_eq!(error.field(), "branding_favicon_url");
         assert_log_safe(&error, input);
     }
     let long = format!("/{}", "secret".repeat(2000));
-    let error = normalize_public_asset_url("branding_favicon_url", &long, 512).unwrap_err();
+    let error = long.parse::<PublicAssetUrl<FaviconUrl>>().unwrap_err();
     assert_eq!(error.kind(), ValidationErrorKind::TooLong);
     assert_eq!(error.to_string(), "branding_favicon_url exceeds 512 bytes");
 }

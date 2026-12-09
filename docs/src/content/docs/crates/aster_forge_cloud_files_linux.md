@@ -31,7 +31,7 @@ title: "aster_forge_cloud_files_linux"
 - `LinuxRemoteEntry`/`LinuxRemoteChange` 把产品已提交的 remote upsert/delete 恢复到 engine overlay；
 - `spawn_mount_read_only`/`spawn_mount_writable` 返回 background session，`LinuxKernelNotifier` 应用 engine 产生的 entry/inode/delete invalidation plan。
 
-当前不包含：kernel writeback cache、`mmap`/大文件实机矩阵、Linux engine 内建 transport/worker、产品 metadata 数据库、change cursor policy、冲突策略、retry/backoff、daemon/service packaging 或桌面 UX。`fuser 0.19` dispatcher 对 `FUSE_INTERRUPT` 返回 `ENOSYS`，因此当前没有 request-unique 级精确 native cancellation；产品仍可使用 core hydration/upload/mutation cancellation 和 generation fence。Linux crate 不选择 operation/idempotency/item/inode identity，不持有 endpoint、认证、DTO 或产品错误文案。
+当前不包含：kernel page cache 与 writeback cache（所有句柄都是 `FOPEN_DIRECT_IO`，原因见“分块读取与预读”）、`mmap`/大文件实机矩阵、Linux engine 内建 transport/worker、产品 metadata 数据库、change cursor policy、冲突策略、retry/backoff、daemon/service packaging 或桌面 UX。`fuser 0.19` dispatcher 对 `FUSE_INTERRUPT` 返回 `ENOSYS`，因此当前没有 request-unique 级精确 native cancellation；产品仍可使用 core hydration/upload/mutation cancellation 和 generation fence。Linux crate 不选择 operation/idempotency/item/inode identity，不持有 endpoint、认证、DTO 或产品错误文案。
 
 ## Cargo 集成
 
@@ -78,7 +78,12 @@ let attributes = LinuxAttributePolicy::new(
     0o555,
     std::time::Duration::from_secs(1),
 )?;
-let engine = LinuxReadOnlyEngine::new(backend, restored_inode_table, attributes);
+use aster_forge_cloud_files_core::{ReadAhead, ReadAheadPolicy};
+use aster_forge_cloud_files_linux::spawn_read_ahead;
+
+// 每个读者 1 MiB 块、预读 4 块；整个 provider 的预读块合计不超过 64 MiB。
+let read_ahead = ReadAhead::new(ReadAheadPolicy::DEFAULT, 64 << 20, spawn_read_ahead);
+let engine = LinuxReadOnlyEngine::new(backend, restored_inode_table, attributes, read_ahead);
 let filesystem = LinuxReadOnlyFilesystem::new(engine, runtime.handle().clone(), 64)?;
 ```
 
@@ -86,9 +91,17 @@ let filesystem = LinuxReadOnlyFilesystem::new(engine, runtime.handle().clone(), 
 
 `open` 拒绝非只读 access mode，mount 使用 `RO`、`DefaultPermissions`、`NoDev`、`NoSuid`、`NoExec`。成功 open 会捕获当前 `ContentRevision` 和 size；随后的 `read` 必须返回这个 revision 的 exact range bytes，revision drift 映射为 `ESTALE`，而不是混合不同版本的内容。
 
+### 分块读取与预读（#453）
+
+每个打开的文件句柄有一个 core `ContentReader`：kernel 的小块 `read`（默认最大 128 KiB）不再各自变成一次远端请求，而是按整块（`ReadAheadPolicy`，默认 1 MiB）向 backend 取；同一句柄第二次连续的读起（允许乱序到达的相邻几段），再让后面的块（1、2、4，默认最多 4 块）在途，让一次请求的延迟和其他块的传输重叠。所有句柄缓冲的字节合计不超过 `ReadAhead` 的预算，空闲句柄的块最先被淘汰；预读请求合计不超过 `max_prefetches`；句柄关闭、跳读或 mount 卸载时未被读过的预读会被取消。详见 core 文档的“分块读取与预读”。
+
+只读 mount 仍对每个文件句柄设置 `FOPEN_DIRECT_IO`。kernel page cache 和它的文件大小（`i_size`）属于 inode，而每个句柄读的是它 open 时的 revision 和大小：远端文件大小变化、属性刷新后，经 page cache 的旧句柄读取会在新大小处截断，或在 kernel 处理短读时被补零并缩小 `i_size`。直接 I/O 下每次读都由句柄自己的 `ContentReader` 回答，不受共享 `i_size` 影响。吞吐来自预读，不依赖 page cache；重复读同一文件会再次请求远端，这是保持每个句柄 revision 一致的代价。
+
 ## Writable Existing-File Engine
 
 `LinuxWritableEngine` 包装只读 engine，并要求调用方注入 `LinuxWritebackStore`。首次打开文件时会读取完整、revision-bound 的远端内容；store 可以从该内容建立 staging，也可以重新打开同一 item 已存在的 dirty staging。所有 writable mount 文件句柄都经过 store，因此文件关闭后再次只读打开仍会看到当前 dirty bytes，而不是旧远端 revision。
+
+**当前限制：** writable mount 打开一个干净文件时（只读 open 也一样）会把整个远端 revision 读进一个 `Bytes` 再交给 `LinuxWritebackStore::open_existing`，内存占用等于文件大小，open 要等整个文件读完。分块读取需要改 store port（分块写入 base、"base 完成"步骤、半完成的 base 永远不被当作 dirty snapshot 恢复），将和第一个实现 `LinuxWritebackStore` 的产品一起按真实调用点设计（#509）。writable mount 内部的只读 engine 不读文件内容，传入预算为 0 的 `ReadAhead` 即可（预算低于两块时每次读只取请求的范围）。
 
 ```rust
 use std::sync::Arc;
@@ -99,7 +112,8 @@ use aster_forge_cloud_files_linux::{
 use aster_forge_cloud_files_core::SessionGeneration;
 
 let product_store = Arc::new(product_store);
-let readonly = LinuxReadOnlyEngine::new(backend, restored_inode_table, attributes);
+let no_read_ahead = ReadAhead::new(ReadAheadPolicy::DEFAULT, 0, spawn_read_ahead);
+let readonly = LinuxReadOnlyEngine::new(backend, restored_inode_table, attributes, no_read_ahead);
 let engine = LinuxWritableEngine::activate_with_namespace(
     readonly,
     Arc::clone(&product_store),

@@ -87,7 +87,8 @@ pub enum SystemConfigStoreError {
         /// The sensitive key.
         key: String,
     },
-    /// The registry's defaults are invalid (a normalizer or dependency validator rejected one).
+    /// The registry's defaults are invalid (a setting's write check or a dependency validator
+    /// rejected one).
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
     /// The clock, read under the row's lock for an update, reads a time no backend stores
@@ -733,26 +734,27 @@ async fn ensure_defaults_in(
         };
         // Each seed reads the clock after its own insert: a seed that waited for another
         // transaction's insert of its key is dated after that wait.
-        let existing = match insert_or_lock(txn, || seed_row(seed.clone()), definition.key).await? {
-            InsertOrLock::Inserted(row) => {
-                stamp(clock, row).await?;
-                inserted += 1;
-                continue;
-            }
-            InsertOrLock::Locked(existing) => existing.into_row(),
-        };
+        let existing =
+            match insert_or_lock(txn, || seed_row(seed.clone()), definition.key()).await? {
+                InsertOrLock::Inserted(row) => {
+                    stamp(clock, row).await?;
+                    inserted += 1;
+                    continue;
+                }
+                InsertOrLock::Locked(existing) => existing.into_row(),
+            };
         // Only the registry's metadata changes; the stored value stays. Sensitivity is only ever
         // added: a sensitive row (a custom row the registry took over, on this run or an earlier
         // one) stays sensitive, so a redacted value never starts showing.
-        let is_sensitive = definition.is_sensitive || existing.is_sensitive;
+        let is_sensitive = definition.is_sensitive() || existing.is_sensitive;
         let mut active: ActiveModel = existing.into();
         active.source = Set(ConfigSource::System);
-        active.value_type = Set(definition.value_type);
-        active.requires_restart = Set(definition.requires_restart);
+        active.value_type = Set(definition.value_type());
+        active.requires_restart = Set(definition.requires_restart());
         active.is_sensitive = Set(is_sensitive);
-        active.visibility = Set(definition.visibility);
-        active.category = Set(definition.category.to_owned());
-        active.description = Set(definition.description.to_owned());
+        active.visibility = Set(definition.visibility());
+        active.category = Set(definition.category().to_owned());
+        active.description = Set(definition.description().to_owned());
         active.update(txn).await.map_err(database)?;
     }
     Ok((
@@ -778,16 +780,16 @@ fn system_row(
     updated_by: Option<i64>,
 ) -> ActiveModel {
     ActiveModel {
-        key: Set(definition.key.to_owned()),
+        key: Set(definition.key().to_owned()),
         value: Set(value),
-        value_type: Set(definition.value_type),
-        requires_restart: Set(definition.requires_restart),
-        is_sensitive: Set(definition.is_sensitive),
+        value_type: Set(definition.value_type()),
+        requires_restart: Set(definition.requires_restart()),
+        is_sensitive: Set(definition.is_sensitive()),
         source: Set(ConfigSource::System),
-        visibility: Set(definition.visibility),
+        visibility: Set(definition.visibility()),
         namespace: Set(String::new()),
-        category: Set(definition.category.to_owned()),
-        description: Set(definition.description.to_owned()),
+        category: Set(definition.category().to_owned()),
+        description: Set(definition.description().to_owned()),
         updated_at: Set(now),
         updated_by: Set(updated_by),
         ..Default::default()
