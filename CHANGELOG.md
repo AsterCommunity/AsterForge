@@ -122,11 +122,34 @@ cutover: stop old instances before the new one migrates. (#139)
     row's sort value as stored (`AccountSortValue::Status(String)`, `Email(Option<String>)`, a row
     without an address sorting last ascending), so even a page of only such rows has a position.
     Single reads and locks still refuse it (`CorruptRow`).
+  - Import (`accounts::import`, with `migrations`): `AccountImport::new(users, policy)` with
+    `.public_id(PublicIdSource::{Generate, Column(name)})`, `.linked_identities(table, column)` and
+    `.listed_credentials(label, table, column)` copies a product's legacy users table into the
+    account table, ids kept: names and addresses parsed and stored canonical, the standing from
+    `email_verified_at` and the linked identities (`Assumed`; `Unchecked` without a password hash;
+    `AwaitingActivation`), `pending_email` cleared, empty hashes `NULL`. While the legacy table
+    has `password_hash` every `run` empties the account table and copies it again
+    (`AccountImportOutcome::{Copied { accounts, next_id }, AlreadyMoved}`). Everything is judged
+    first: `AccountImportError::Refused(ImportReport)` lists every refused value
+    (`ImportRefusal { account, field, stored, problem, proposed: Option<AccountFix> }`) and
+    nothing changes. `check(manager)` returns the report, with every account without a confirmed
+    address (`UnverifiedAccount`); `fix(manager, account, AccountFix::{Username, Email, Status,
+    NewPublicId, ResetSessionVersion})` changes one legacy row, judged as the import would. New
+    accounts continue after the legacy table's id high-water mark (sequence, `AUTO_INCREMENT`,
+    `sqlite_sequence`), so a deleted user's id never names a new account. `Display` and `Debug` of
+    the report types never print an address.
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
 - **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`
   applies to an address (composed, ASCII letters lowercased, other letters as they are), for text
   that is compared with stored addresses but is not an address, such as a search term.
+- **Legacy imports refuse rows whose parent is missing (#230)** —
+  `aster_forge_db_migration::legacy::LegacyImport::parents(&[ParentKey { column, table,
+  parent_column }])` refuses, before anything changes, legacy rows whose parent row is not there
+  yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
+  parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
+  account key, so identities imported before their accounts are named instead of failing at the
+  first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`).
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended

@@ -280,7 +280,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 ```
 
-`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()`、`aster_forge_runtime::legacy::import()` 和 `aster_forge_config::legacy::import()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)`、`.derived_columns(..)` 描述自己的映射。
+`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()`、`aster_forge_runtime::legacy::import()` 和 `aster_forge_config::legacy::import()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)`、`.derived_columns(..)`、`.parents(..)` 描述自己的映射。
 
 Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，导入在拷贝中从旧行算出它们，**从不修改旧表**：
 
@@ -296,7 +296,8 @@ Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，
    - `TargetMissing`：Forge 没有先运行；
    - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列（`missing` 用配置的拼写，`unexpected` 用旧表自己的拼写）；
    - `DuplicateKeys { key, values }`：旧表里有按字节比较重复的唯一键（Forge 的 key 列按字节比较；旧表丢了唯一索引或用了不按字节比较的 collation 时可能出现；`PrefixedText` 派生列按派生出的值比较），列出每个重复的值；
-   - `Conflicts { key, rows }`：旧行在唯一键上（包括 `PrefixedText` 派生列）与 Forge 表中另一行冲突，或主键相同而内容（含派生的文本）不同。
+   - `Conflicts { key, rows }`：旧行在唯一键上（包括 `PrefixedText` 派生列）与 Forge 表中另一行冲突，或主键相同而内容（含派生的文本）不同；
+   - `MissingParents { legacy_table, column, parent_table, ids }`：Forge 表的外键（`ParentKey { column, table, parent_column }`，`column` 可以是 `DerivedValue::Column` 派生列，只支持整数键）指向的父行还不存在，按升序列出每个缺失的父 id（父表不存在时全部缺失）。导入顺序错了（例如外部身份先于账号导入）时在任何修改之前点名，而不是在 PostgreSQL、MySQL 上插到第一行才报原始的外键错误，或在 SQLite 上等到产品 migration 全部跑完检查外键时才失败。
 2. **一个事务内、服务端** `INSERT … SELECT`（行不经过应用；只有 `ComputedBytes` 要读的列经过）：先算好 `ComputedBytes` 的值，插入主键还不在 Forge 表里的旧行，再写入算好的值。同一事务内核对插入数 = 应缺数、且每条旧行都已存在，否则回滚（`CountMismatch` / `Incomplete`）。PostgreSQL 上把主键序列推到导入的 id 之后。
 3. **最后才删除旧表**。MySQL 上这是非事务 DDL，所以只在全部核对通过之后执行。
 4. **幂等**：

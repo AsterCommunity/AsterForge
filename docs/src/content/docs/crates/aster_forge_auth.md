@@ -364,6 +364,50 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **表**：`aster_forge_auth_accounts`：`id`（自增）、`public_id`、`username`、`email`（已删除时为 NULL）、`email_standing`、`email_proven_at`、`pending_email`、`password_hash`、`status`、`must_change_password`、`session_version`、`deleted_at`、`created_at`、`updated_at`。`public_id`、`username`、`email` 各有唯一索引，另有 `(deleted_at, created_at, id)` 和 `(deleted_at, status, created_at, id)` 两个列表索引；比较和唯一的列在 MySQL 上按字节比较（`ddl::binary_key`）。`accounts::migrations()` 的条目是 `com.astercosm.forge.auth.accounts/m20261208_000001_accounts`。没有 extend 这个 domain 时 `AccountStore::connect` 在启动时失败，列出缺失的表和要 extend 的 domain。
 - **失败模型**：找不到账号、名字被占、会话结束都是结果，不是错误。错误是 `AccountStoreError::{CorruptRow { account, column }, SessionVersionExhausted, GeneratedKeyTaken, Clock, AfterInsert, Database}`：一行里出现 store 从不写入的值时只拒绝那个账号，不猜测；`AfterInsert` 表示已经插入了一行，要把错误从事务回调返回让事务回滚。`is_retryable()` 是 `aster_forge_db` 重试边界的判断函数。`Display` 不带用户名、地址、hash 或驱动文本，`Account` 和 `LoginAccount` 的 `Debug` 也不显示它们。
 
+## 账号导入（`accounts` + `migrations`）
+
+产品原来的用户表（`users`）由 `aster_forge_auth::accounts::import::AccountImport` 拷进账号表，id 不变。产品的接入 migration 先导入账号，再导入引用账号的表（外部身份、第二因子）：
+
+```rust
+use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
+
+// AsterDrive
+fn legacy_users() -> AccountImport {
+    AccountImport::new("users", UsernamePolicy::ASCII_4_TO_16)
+        .linked_identities("external_auth_identities", "user_id")
+        .listed_credentials("passkey", "passkeys", "user_id")
+        .listed_credentials("WebDAV account", "webdav_accounts", "user_id")
+}
+// AsterYggdrasil：另加 .public_id(PublicIdSource::Column("public_uuid"))，没有 WebDAV 账号
+
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    legacy_users().run(manager).await?;
+    aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
+    Ok(())
+}
+```
+
+| 列 | 规则 |
+|---|---|
+| `id` | 照抄；新账号从旧表发出过的最大 id 之后继续（见下） |
+| `public_id` | `PublicIdSource::Generate` 每个账号新生成；`Column(name)` 取旧列，必须是 32 位小写十六进制的 v4 UUID，否则拒绝 |
+| `username` | 用产品的策略解析，存规范形式；解析不了或和别的行的规范形式相同就拒绝 |
+| `email` | 按地址解析，存规范形式；解析不了或相同就拒绝 |
+| 邮箱状态 | `email_verified_at` 有值：`Assumed`；为 `NULL` 且有关联的外部身份：`Unchecked`，**不带密码 hash**（今天没有密码能登录这种账号）；为 `NULL` 且没有：`AwaitingActivation`，保留 hash（激活、重置密码或管理员打开它） |
+| `password_hash` | 照抄；空串变成 `NULL` |
+| `status` | `active` 或 `disabled`，其他值拒绝 |
+| `session_version` | 照抄；小于 1 拒绝 |
+| `must_change_password`、`created_at`、`updated_at` | 照抄 |
+| `pending_email` | 清空 |
+
+- **旧表有 `password_hash` 时它就是事实**：每次 `run` 都清空账号表、整张重新拷贝，所以升级中途停下、旧版本又启动过，再升级也不丢东西（旧版本期间的改名、删除、注册都跟着过去）。产品之后的重整删掉搬走的列；从那以后 `run` 什么都不做（`AccountImportOutcome::AlreadyMoved`），账号表成为事实。引用账号的 Forge 表只在拷贝之后填充；清空时有行引用账号会被 `RESTRICT` 拒绝。
+- **先全部检查，再改**：任何值被拒绝时 `run` 返回 `AccountImportError::Refused(report)`，什么都不写。`report.refused` 按账号 id、字段列出每个被拒的值（`ImportRefusal { account, field, stored, problem, proposed }`）。名字冲突时 id 小的保留，其余的拒绝。能提出修法时 `proposed` 是一个 `AccountFix`：用户名提一个没被占用的名字（从原名派生，必要时加数字后缀），未知状态提 `Status(Disabled)`，会话版本提 `ResetSessionVersion`，公开 id 提 `NewPublicId`；地址没有提议，只有地址的主人知道正确的值。错误转成 `DbErr::Migration` 时逐行写出问题和修法（用户名转义写出，地址从不写出），运维通过启动错误的 `operator_detail()` 看到。
+- **升级前检查**：`check(&SchemaManager::new(&db))` 什么都不改，返回同样的报告（旧表已搬走时是 `None`）。另外列出每个没有确认地址的账号（`UnverifiedAccount { account, username, email, standing, linked_identities, credentials }`，`credentials` 按 `listed_credentials` 的顺序计数）：升级之后地址的主人可以重置这些账号，所以运维先改正错误的地址。两个产品的升级说明都写“升级前先运行 `accounts check`”。
+- **修正**：`fix(&manager, account, AccountFix)` 在升级前改旧表的一行，不用手写 SQL：新用户名、新地址按导入的规则解析并存规范形式，和别的行相同时拒绝（`AccountFixError::Refused { problem }`）。命令名和参数是产品的：Forge 只给结构化数据，`ImportRefusal` 的 `Display` 用文字说明问题和修法，产品从 `AccountFix` 拼出自己的命令行（例如 Drive 的 `accounts fix --id 42 --username alice-2`）。
+- **id 的高水位**：新账号的 id 从旧表发出过的最大 id 之后开始，被删掉的最新几行也算在内（PostgreSQL 读旧表的序列，MySQL 读 `AUTO_INCREMENT`，SQLite 读 `AUTOINCREMENT` 表的 `sqlite_sequence`，都不低于 `MAX(id) + 1`），所以旧用户的 id 不会落到新账号上。PostgreSQL 和 SQLite 在拷贝事务里设置计数器；MySQL 的 `ALTER TABLE … AUTO_INCREMENT` 隐式提交，在提交之后执行，中断时重跑会再设一次。导入之后马上注册的账号拿到下一个 id，不会因为序列落后变成可重试的 `GeneratedKeyTaken`。
+- **中断**：在拷贝事务的任何一步停下（进程被杀、连接断开）都什么也没留下，在提交之后停下留下完整的拷贝；两种情况重跑都完成，包括计数器。暂停点 `account_import.emptied`、`account_import.copied`、`account_import.committed` 被测试使用，改名要一起改。
+- **表名和列名**必须是小写的普通标识符（小写 ASCII 字母、数字、下划线，不以数字开头，最多 63 字节），否则在任何数据库访问之前返回 `InvalidName`。
+
 ## 第二因子（`mfa`）
 
 `mfa` feature（隐含 `accounts`：每个写入都要账号存储锁住的账号）提供 TOTP 和恢复码，表归 Forge，所在 domain 是 `MFA_DOMAIN`（`com.astercosm.forge.auth.mfa`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`。两张表的 `account_id` 对账号表有 `ON DELETE RESTRICT` 外键，集合 `requires(ACCOUNTS_DOMAIN)`：用 MFA 的产品同时 extend `accounts::migrations()`（只 extend MFA 会在访问数据库之前被拒绝），加锁也要 `accounts` feature 的 `AccountStore`；导入旧数据时先导入账号，再导入因子。只用到 MFA 的产品才 extend 它：
