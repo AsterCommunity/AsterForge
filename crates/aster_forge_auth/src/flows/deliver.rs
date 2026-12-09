@@ -106,20 +106,25 @@ impl<H: AccountHooks> Inner<H> {
         if !policy.takes(request.flow) {
             return Ok(Outcome::Disabled);
         }
-        let id = match &request.target {
-            Target::Account(id) => *id,
-            // Look up outside, lock first inside.
-            Target::Login(identifier) => {
-                let Some(found) = self
-                    .accounts
-                    .find_any_login_in(self.db(), identifier)
-                    .await?
-                else {
-                    return Ok(Outcome::Unknown);
-                };
-                found.account().id()
-            }
+        // Look up outside, lock first inside.
+        let found = match &request.target {
+            Target::Account(id) => self.accounts.find_in(self.db(), *id).await?,
+            Target::Login(identifier) => self
+                .accounts
+                .find_any_login_in(self.db(), identifier)
+                .await?
+                .map(|login| login.account().clone()),
         };
+        let Some(found) = found else {
+            return Ok(Outcome::Unknown);
+        };
+        // An account past its registration window awaits its removal, which waits for the
+        // account's lock: refused before the lock, so asking for its link cannot hold the removal
+        // up. Judged again under the lock below.
+        if request.flow == MailFlow::Activation && self.accounts.window_ended_unlocked(&found)? {
+            return Ok(Outcome::NotEligible);
+        }
+        let id = found.id();
         with_transaction_retry(
             &AuthConnection::new(self.db()),
             &RetryConfig::deadlock(),

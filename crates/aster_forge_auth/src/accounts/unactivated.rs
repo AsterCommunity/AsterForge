@@ -1,6 +1,6 @@
 //! The account store's part of removing registrations that never activated (feature
-//! `account-flows`): the expired holds in their order, the hold's lock and delete, the lock that
-//! skips an account another transaction holds, and the account's removal.
+//! `account-flows`): the expired holds in their order, the hold's lock and delete, the check a
+//! delivery makes before it locks an account, and the account's removal.
 //! `AccountFlows::delete_unactivated` runs them, with the product's hook in between.
 
 use std::num::NonZeroU32;
@@ -9,9 +9,9 @@ use aster_forge_db::clock::WaitBound;
 use chrono::{DateTime, Utc};
 
 use super::error::{AccountStoreError, Result};
-use super::held::{AccountLock, Held};
+use super::held::Held;
 use super::holds::upkeep::{self, ExpiredHold};
-use super::model::EmailStanding;
+use super::model::{Account, EmailStanding};
 use super::rows;
 use super::store::AccountStore;
 use crate::stage::{NoAccount, Open, Token};
@@ -26,6 +26,26 @@ impl AccountStore {
                 "a registration that claims the name, or an activation that holds the account",
             ))
             .map_err(AccountStoreError::Clock)
+    }
+
+    /// Whether `account`, as read without a lock, awaits activation past its registration window
+    /// by a clock reading without a lock: a delivery of its activation link refuses it before it
+    /// locks the account, so asking for the link never holds up the removal, which waits for the
+    /// account's lock. A window that ends between this reading and the lock is judged under the
+    /// lock.
+    pub(crate) fn window_ended_unlocked(&self, account: &Account) -> Result<bool> {
+        let now = self
+            .clock()
+            .now_unlocked(WaitBound::RowLocksOf(
+                "a delivery that would lock an account past its registration window",
+            ))
+            .map_err(AccountStoreError::Clock)?;
+        Ok(
+            matches!(account.standing(), EmailStanding::AwaitingActivation)
+                && account
+                    .registration_expires_at()
+                    .is_some_and(|end| end <= now),
+        )
     }
 
     /// Deletes up to `limit` placeholders (rows that hold no name), batch after batch.
@@ -68,26 +88,6 @@ impl AccountStore {
         username: &str,
     ) -> Result<()> {
         upkeep::delete(&auth.transaction(), username).await
-    }
-
-    /// Locks the live account `id` unless another transaction holds it (`SKIP LOCKED`; `SQLite`
-    /// holds the writer lock), and reads the clock after the lock: `None` when it is held, gone
-    /// or deleted.
-    pub(crate) async fn lock_unless_held<'t>(
-        &self,
-        auth: AuthTxn<'t, Open, NoAccount>,
-        id: AccountId,
-    ) -> Result<Option<Held<'t>>> {
-        if rows::lock_unheld(&auth.transaction(), [id.get()])
-            .await?
-            .is_empty()
-        {
-            return Ok(None);
-        }
-        Ok(match self.lock(auth, id).await? {
-            AccountLock::Held(held) => Some(held),
-            AccountLock::NotFound => None,
-        })
     }
 
     /// Whether the held account still awaits its activation with a registration window

@@ -99,7 +99,8 @@ cutover: stop old instances before the new one migrates. (#139)
   then reads the holds expired at its start in the order `(held_until, username)` and releases
   them one transaction each until `limit` names are freed. A release locks the hold
   (`SKIP LOCKED`, judged again under the lock), then the account with the name, if any
-  (`SKIP LOCKED`, judged again); an account still awaiting activation past its window is removed
+  (waiting for an activation, a delivery or an administrator that holds it, so its owner cannot
+  delay the release; judged again); an account still awaiting activation past its window is removed
   (the product's rows through the new `AccountHooks::remove_unactivated_in`, which may keep it,
   rolling everything back; then its allowance slots, its links and the row itself, for good), an
   activated one keeps the name; then the hold is deleted. A limit, a backlog or an interruption
@@ -107,7 +108,8 @@ cutover: stop old instances before the new one migrates. (#139)
   taken address are freed in the same run. A release whose hook fails, or whose account row's
   delete the database refuses with an integrity error, is skipped with a WARN; any other error
   ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
-  link ends no later than its account's window, and none is mailed after it.
+  link ends no later than its account's window, and none is mailed after it: a delivery for an
+  account past its window is refused before it locks the account.
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
   Release notes for the product upgrade: accounts registered after it and not activated within
   the window are removed; imported accounts awaiting activation stay until activated, reset or
@@ -116,7 +118,8 @@ cutover: stop old instances before the new one migrates. (#139)
     new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
     transaction of the first account's `create` or import and never deleted, instead of the
     account rows, so removing the last account, one that never activated, does not offer
-    first-run setup again.
+    first-run setup again. The entry writes the row from the earliest account on a database
+    that already has account rows.
 
 - **Registration that doesn't reveal a taken address, and the activation with the password
   (#230)** — feature `flows`. Both registrations have the same shape and answer alike:

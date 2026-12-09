@@ -110,6 +110,7 @@ async fn on_a_server(backend: Backend) {
     a_deletion_that_commits_while_the_purge_waits_is_held(backend).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(backend).await;
     the_administrator_reads_the_clock_after_both_locks(backend).await;
+    Box::pin(concurrent_first_accounts_record_once(backend)).await;
 }
 
 /// The username holds and the sign-in rule (K5b-1), on every backend, in test functions of their
@@ -198,6 +199,8 @@ use admin::{
     a_purge_locks_deleted_accounts_only, an_administrator_ends_another_accounts_sessions,
     an_administrator_is_judged_and_the_target_held, an_administrator_may_need_a_recent_sign_in,
 };
+#[cfg(feature = "database-container-tests")]
+use create::concurrent_first_accounts_record_once;
 use create::{
     a_lagging_id_sequence_is_retried, a_new_account_is_returned_locked,
     a_refused_create_leaves_the_transaction_usable,

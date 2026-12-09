@@ -12,7 +12,7 @@ use aster_forge_db_migration::{
 use aster_forge_test::database::TestDatabase;
 use sea_orm_migration::prelude::*;
 
-use super::entity::Entity;
+use super::entity::{ActiveModel, Entity};
 use super::{Insert, insert, insert_with_ids};
 use crate::AccountPublicId;
 use crate::accounts::ACCOUNTS_DOMAIN;
@@ -25,6 +25,7 @@ use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use crate::accounts::{first_account, holds};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
+use sea_orm::Set;
 
 /// Every column, in table order.
 const COLUMNS: &[&str] = &[
@@ -133,7 +134,11 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
         "m20261210_000002_first_account"
     );
     assert_eq!(
-        m20261210_000002_first_account::ENTRY.table(),
+        m20261210_000002_first_account::TABLE.name(),
+        m20261210_000002_first_account::ENTRY.name()
+    );
+    assert_eq!(
+        m20261210_000002_first_account::TABLE.table(),
         names::FIRST_ACCOUNT_TABLE
     );
 }
@@ -150,7 +155,7 @@ fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
     assert_forge_identifiers(&m20261210_000001_registration_expiry::ENTRY);
-    assert_forge_identifiers(&m20261210_000002_first_account::ENTRY);
+    assert_forge_identifiers(&m20261210_000002_first_account::TABLE);
     assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
     assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
 }
@@ -465,4 +470,129 @@ async fn postgres_a_taken_public_id_is_replaced_once() {
 async fn mysql_a_taken_public_id_is_replaced_once() {
     a_taken_public_id_is_replaced_once(TestDatabase::mysql(suite(), "accounts_public_id").await)
         .await;
+}
+
+/// An account row written before the first-account entry ran, as master's `create` or the import
+/// wrote one.
+fn earlier_row(
+    username: &str,
+    created_at: chrono::DateTime<chrono::Utc>,
+    deleted: bool,
+) -> ActiveModel {
+    ActiveModel {
+        public_id: Set(AccountPublicId::generate().to_string()),
+        username: Set(username.to_owned()),
+        email: Set((!deleted).then(|| format!("{username}@example.com"))),
+        email_standing: Set((!deleted).then(|| "assumed".to_owned())),
+        email_proven_at: Set(None),
+        pending_email: Set(None),
+        password_hash: Set(None),
+        status: Set(if deleted { "disabled" } else { "active" }.to_owned()),
+        must_change_password: Set(false),
+        session_version: Set(1),
+        deleted_at: Set(deleted.then_some(created_at)),
+        created_at: Set(created_at),
+        updated_at: Set(created_at),
+        registration_expires_at: Set(None),
+        ..Default::default()
+    }
+}
+
+/// A database whose accounts predate the first-account entry (the products' adoption databases,
+/// an import that ran before it): the entry writes the row from the earliest account, a deleted
+/// one included, so `any_ever_in` reads true after the upgrade and first-run setup stays closed.
+async fn accounts_from_before_the_entry_are_recorded(database: TestDatabase) {
+    use aster_forge_db_migration::ForgeMigrationSet;
+    use sea_orm::{ActiveModelTrait as _, ConnectionTrait as _, Statement};
+
+    let db = database.connect().await;
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    let mut tables = super::tables();
+    tables.extend(holds::tables());
+    let before = ForgeMigrationSet::new(ACCOUNTS_DOMAIN, tables)
+        .entry(m20261208_000001_accounts::ENTRY)
+        .entry(m20261209_000001_sessions::ENTRY)
+        .entry(m20261209_000002_pending_sign_ins::ENTRY)
+        .entry(m20261209_000003_username_holds::ENTRY)
+        .entry(m20261210_000001_registration_expiry::ENTRY);
+    run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(before),
+        &MigrationLockOptions::new("aster-forge-auth-accounts-backfill-test"),
+        clock.clone(),
+    )
+    .await
+    .expect("the entries before the first account's");
+    let (earliest, later) = (
+        chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("time"),
+        chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
+    );
+    for row in [
+        earlier_row("bobby", later, false),
+        earlier_row("alice", earliest, true),
+    ] {
+        row.insert(&db).await.expect("an earlier account");
+    }
+
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(migrations()),
+        &MigrationLockOptions::new("aster-forge-auth-accounts-backfill-test"),
+        clock,
+    )
+    .await
+    .expect("the rest");
+    let store =
+        AccountStore::connect_with(&ready, crate::accounts::RegistrationWindow::secs::<3600>())
+            .expect("store");
+    assert!(
+        store.any_ever_in(&db).await.expect("any"),
+        "accounts existed before the entry: first-run setup stays closed"
+    );
+    let recorded: chrono::DateTime<chrono::Utc> = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!(
+                "SELECT {} FROM {}",
+                names::FIRST_ACCOUNT_CREATED_AT,
+                names::FIRST_ACCOUNT_TABLE
+            ),
+        ))
+        .await
+        .expect("query")
+        .expect("the row")
+        .try_get_by_index(0)
+        .expect("created_at");
+    assert_eq!(
+        recorded, earliest,
+        "the earliest account, a deleted one included"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn sqlite_accounts_from_before_the_entry_are_recorded() {
+    accounts_from_before_the_entry_are_recorded(TestDatabase::sqlite("auth-accounts-backfill"))
+        .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_accounts_from_before_the_entry_are_recorded() {
+    accounts_from_before_the_entry_are_recorded(
+        TestDatabase::postgres(suite(), "accounts_backfill").await,
+    )
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_accounts_from_before_the_entry_are_recorded() {
+    accounts_from_before_the_entry_are_recorded(
+        TestDatabase::mysql(suite(), "accounts_backfill").await,
+    )
+    .await;
 }

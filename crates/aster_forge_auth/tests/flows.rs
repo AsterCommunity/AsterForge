@@ -555,7 +555,8 @@ async fn postgres_flows() {
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
     activation::two_confirmations_of_one_link_activate_once(Backend::Postgres).await;
-    Box::pin(unactivated::a_held_account_is_skipped(Backend::Postgres)).await;
+    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
+        .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
         Backend::Postgres,
     ))
@@ -570,7 +571,7 @@ async fn mysql_flows() {
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
     activation::two_confirmations_of_one_link_activate_once(Backend::MySql).await;
-    Box::pin(unactivated::a_held_account_is_skipped(Backend::MySql)).await;
+    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
 }
 

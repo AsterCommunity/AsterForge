@@ -411,20 +411,28 @@ pub(super) async fn a_refusing_trigger_is_skipped() {
     database.cleanup().await;
 }
 
-/// An account another transaction holds is skipped, not waited for (`PostgreSQL` and `MySQL`): an
-/// activation or an administrator that holds it wins, and the next run removes it.
+/// An account another transaction holds delays the release, never skips it (`PostgreSQL` and
+/// `MySQL`): with alice's account held, a resend for her after the window is refused without
+/// waiting for the lock, and the removal waits for it, then releases her name and carol's (a
+/// taken address, the same position in the order) in the same run. Skipping would let alice's
+/// owner hold her name back past carol's, which tells a free address from a taken one.
 #[cfg(feature = "database-container-tests")]
-pub(super) async fn a_held_account_is_skipped(backend: Backend) {
+pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: Backend) {
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
     let (database, db) = backend.open().await;
     let world = world(db).await;
     registered(&world, "alice").await;
+    assert_eq!(
+        answer(&world, "carol", "alice@example.com").await,
+        Answer::CheckYourMail,
+        "carol is held: alice's address is taken"
+    );
     world.clock.set(at(T0 + 3600));
-    let holder = independent_connections(&database, 1)
-        .await
-        .pop()
-        .expect("holder");
+    let mut connections = independent_connections(&database, 2).await;
+    let removal_db = connections.pop().expect("removal");
+    let holder = connections.pop().expect("holder");
     let holding = aster_forge_db::transaction::begin(&holder)
         .await
         .expect("begin");
@@ -434,28 +442,45 @@ pub(super) async fn a_held_account_is_skipped(backend: Backend) {
         ))
         .await
         .expect("hold alice");
-    let (flows, _worker) = world.flows();
-    let removed = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        flows.delete_unactivated(limit()),
+    let (resending, worker) = world.flows();
+    let running = start(worker);
+    resending
+        .request_activation("alice", "request")
+        .expect("queued");
+    tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
+        .await
+        .expect("a resend after the window does not wait for the account's lock");
+
+    let ready = ready_on(&removal_db, &world.clock).await;
+    let (removing, _worker) = AccountFlows::new(
+        flow_stores(&ready),
+        world.credentials.clone(),
+        world.hooks.clone(),
+        policy(PasswordSignIn::Enabled),
+    );
+    let session = Session::of(&removal_db).await.unwrap().expect("not SQLite");
+    let mut task = tokio::spawn(async move { removing.delete_unactivated(limit()).await });
+    wait_for_lock_waiter(
+        &world.db,
+        &[session],
+        &mut task,
+        "the removal waits for alice's account",
     )
-    .await
-    .expect("the removal does not wait for the holder")
-    .expect("upkeep");
-    assert_eq!(removed.accounts, 0, "alice is held: skipped");
+    .await;
     aster_forge_db::transaction::commit(holding)
         .await
         .expect("commit");
+    let removed = task.await.expect("task").expect("upkeep");
     assert_eq!(
-        flows
-            .delete_unactivated(limit())
-            .await
-            .expect("upkeep")
-            .accounts,
-        1,
-        "the next run removes her"
+        (removed.accounts, removed.holds),
+        (1, 1),
+        "alice and carol in the same run: the held account was waited for, not skipped"
     );
+    for name in ["alice", "carol"] {
+        assert!(!name_taken(&world, name).await, "{name} is free");
+    }
     holder.close().await.expect("close");
+    removal_db.close().await.expect("close");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

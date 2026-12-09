@@ -10,7 +10,7 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 use super::error::FlowError;
 use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner};
-use crate::accounts::{AccountStore, AccountStoreError, ExpiredHold};
+use crate::accounts::{AccountLock, AccountStore, AccountStoreError, ExpiredHold};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::{AccountId, AuthConnection, AuthTxn};
 
@@ -20,8 +20,9 @@ const PLACEHOLDER_PASSES: u32 = 64;
 /// What [`AccountFlows::delete_unactivated`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Removed {
-    /// Names freed without an account to remove: expired holds of registrations with a taken
-    /// address, and of accounts activated since (their account keeps the name).
+    /// Expired holds released without an account to remove: those of registrations with a
+    /// taken address (their name is free), and those of accounts activated since (the account
+    /// keeps the name). `limit` counts these and [`Self::accounts`] together.
     pub holds: u64,
     /// Accounts that never activated within their registration window, removed with their
     /// name's hold.
@@ -29,6 +30,8 @@ pub struct Removed {
     /// Placeholders deleted: rows that held no name.
     pub placeholders: u64,
     /// Accounts the product's hook kept (something was granted to them), with their name's hold.
+    /// A kept account stays at the front of the order and is asked about again on every run, as
+    /// long as it awaits activation; an administrator activates or deletes it.
     pub kept: u64,
     /// Accounts whose removal failed and was skipped, with their name's hold: the product's hook
     /// failed, or the database refused the account row's delete with an integrity error. Each is
@@ -37,7 +40,7 @@ pub struct Removed {
 }
 
 impl Removed {
-    /// The names the run freed: the count `limit` bounds.
+    /// The holds the run released, with or without an account: the count `limit` bounds.
     const fn freed(&self) -> u64 {
         self.holds + self.accounts
     }
@@ -49,8 +52,8 @@ enum Outcome {
     Released,
     /// The account that never activated is removed, and its name's hold deleted.
     Removed,
-    /// Another transaction holds the hold or the account, or the hold changed since it was read:
-    /// left for a later run, and nothing was written.
+    /// A registration holds the hold's row (`SKIP LOCKED`), the hold changed since it was read,
+    /// or the account went: left for a later run, and nothing was written.
     Skipped,
 }
 
@@ -111,12 +114,17 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// Releasing one name, in one transaction:
     ///
-    /// 1. The hold is locked unless another transaction holds it (`SKIP LOCKED`), and judged
-    ///    again under the lock (still as read, expired by the clock read after the lock).
-    /// 2. The live account with the name, if any, is locked unless another transaction holds it
-    ///    (`SKIP LOCKED`: an activation, a resend or an administrator wins, and the name is left
-    ///    for the next run; a prober asking for its own activation mail at that moment delays it
-    ///    by one run), and judged again under the lock.
+    /// 1. The hold is locked unless another transaction holds it (`SKIP LOCKED`: only a
+    ///    registration claiming the name does, and it answers "username taken" either way), and
+    ///    judged again under the lock (still as read, expired by the clock read after the lock).
+    /// 2. The live account with the name, if any, is locked, waiting for a transaction that holds
+    ///    it (an activation, a delivery, an administrator). Skipping it would let the account's
+    ///    owner, a prober, delay the release of a free address's name past that of a taken one
+    ///    by holding the account; waiting releases both in the same run. None of those
+    ///    transactions takes a hold, so the order hold, then account (as in `create`) has no
+    ///    cycle; a delivery for an account whose window has passed is refused before it locks the
+    ///    account. The wait has no bound of its own yet: the database's lock timeout ends the run.
+    ///    The account is judged again under the lock.
     /// 3. An account still awaiting activation whose window has ended is removed: the product
     ///    removes its rows ([`AccountHooks::remove_unactivated_in`], which may keep the account:
     ///    the transaction then rolls back, hold included), then Forge deletes its allowance slots,
@@ -268,12 +276,12 @@ impl<H: AccountHooks> Inner<H> {
                 .map_err(accounts)?;
             return Ok(Outcome::Released);
         };
-        let Some(locked) = self
-            .accounts
-            .lock_unless_held(auth, id)
-            .await
-            .map_err(accounts)?
+        // Waits for an activation, a delivery or an administrator that holds the account: none
+        // of them takes a hold, so the order hold -> account (as in `create`) has no cycle, and
+        // the name is released in this run, never later than a taken address's would be.
+        let AccountLock::Held(locked) = self.accounts.lock(auth, id).await.map_err(accounts)?
         else {
+            // Deleted since the read: its row keeps the name; the next run releases the hold.
             return Ok(Outcome::Skipped);
         };
         aster_forge_db::pause_point!("unactivated.locked");
