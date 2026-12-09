@@ -13,7 +13,7 @@ use sea_orm::{
     QueryOrder as _, QuerySelect as _,
 };
 
-use super::types::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
+use super::identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
 use super::{DOMAIN, Result, database, identity};
 
 pub(crate) mod link;
@@ -138,7 +138,7 @@ pub struct IdentityPage {
 /// the kernel refuses every step of a flow whose provider the product no longer resolves.
 ///
 /// It is a `ForgeStore` of the external auth domain: built only from a `ForgeReady` whose verified
-/// set contains its table (`aster_forge_external_auth::migrations()` extended). Every `*_in` call
+/// set contains its table (`aster_forge_external_auth::store::migrations()` extended). Every `*_in` call
 /// must get an [`AuthTxn`] from a transaction on that same database: the writes go to the
 /// transaction's database while the reads use the verified one.
 ///
@@ -147,7 +147,7 @@ pub struct IdentityPage {
 ///
 /// ```compile_fail,E0308
 /// # use aster_forge_auth::shared::{AuthTxn, stage::Flow};
-/// # use aster_forge_external_auth::{ExternalIdentityStore, IdentityId};
+/// # use aster_forge_external_auth::store::{ExternalIdentityStore, IdentityId};
 /// # async fn wrong_stage(store: &ExternalIdentityStore, flow: AuthTxn<'_, Flow>) {
 /// let _ = store.unlink_in(&flow, IdentityId::new(1)).await;
 /// # }
@@ -158,7 +158,7 @@ pub struct IdentityPage {
 ///
 /// ```compile_fail,E0308
 /// # use aster_forge_auth::shared::{AuthTxn, stage::{Identity, NoAccount}};
-/// # use aster_forge_external_auth::ExternalIdentityStore;
+/// # use aster_forge_external_auth::store::ExternalIdentityStore;
 /// # async fn anonymous(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity, NoAccount>) {
 /// let _ = store.delete_account_in(&identity).await;
 /// # }

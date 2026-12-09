@@ -51,7 +51,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities`,
   `…/m20261203_000002_external_auth_login_flows` and
   `…/m20261203_000003_external_auth_pending_flows`
-  (`aster_forge_external_auth::migrations()`, feature `migrations`) — the external identity,
+  (`aster_forge_external_auth::store::migrations()`, feature `migrations`) — the external identity,
   login flow and pending flow tables (#148). The identities' `account_id` references the
   account table (`ON DELETE RESTRICT`), so the set requires `com.astercosm.forge.auth.accounts`:
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
@@ -242,7 +242,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db_migration::legacy::LegacyImport::parents(&[ParentKey { column, table,
   parent_column }])` refuses, before anything changes, legacy rows whose parent row is not there
   yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
-  parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
+  parent_table, ids }`). `aster_forge_external_auth::store::legacy::identities()` declares its
   account key, so identities imported before their accounts are named instead of failing at the
   first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::insert_keeping_ids(db,
   statement)` runs an `INSERT` that copies ids, keeping ids of `0` on `MySQL`, for other imports.
@@ -1621,6 +1621,90 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_cloud_files_*` same-named modules untangled; core items have one path (breaking
+  for core module paths, #556)** — `aster_forge_cloud_files_core` has one domain, so its items
+  are public at the root only: its 17 modules are now private, and module paths such as
+  `aster_forge_cloud_files_core::backend::CloudBackend` or
+  `aster_forge_cloud_files_core::backend_error::CloudBackendError` are gone; import
+  `aster_forge_cloud_files_core::CloudBackend` and the rest from the root, which re-exports every
+  item as before. Inside the crates (no other public path changes):
+  - core: `backend_error` becomes `backend/error`, apart from the crate's own `error`; the upload
+    runner tests move from `#[path = "upload_runner_tests.rs"]` to `upload/runner_tests.rs`.
+  - windows: the CFAPI FFI is grouped under `native/`: `native.rs` becomes `native/calls.rs` and
+    `native_connection` becomes `native/connection`, so its `snapshot.rs` no longer sits beside
+    the portable `connection/snapshot.rs` under the same parent name. The inline tests of
+    `waiter_registry` move to `waiter_registry/tests.rs`.
+  - linux: the root `namespace` and `remote` (acceptance of namespace changes) move to
+    `acceptance/{namespace, remote}`, apart from `writeback/{namespace, remote}` (applying them).
+
+  Pure move: no behaviour change.
+
+- **`aster_forge_middleware` laid out by concern, one path per item (breaking for every import,
+  #554)** — each concern is one module: its framework-neutral core at the module root and its
+  adapters in `actix` and `axum` submodules behind the features of the same names. The
+  framework-first `actix`, `axum` and `shared` modules are gone, and an adapter module no longer
+  re-exports its concern's core items, so each item has one path. Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_middleware::shared::{cors, csrf, rate_limit, security_headers}::<item>` | `aster_forge_middleware::{cors, csrf, rate_limit, security_headers}::<item>` |
+  | `aster_forge_middleware::actix::<concern>::<item>` | `aster_forge_middleware::<concern>::actix::<item>` (`client_ip`, `cors`, `csrf`, `metrics`, `rate_limit`, `request_id`, `security_headers`) |
+  | `aster_forge_middleware::axum::<concern>::<item>` | `aster_forge_middleware::<concern>::axum::<item>` |
+  | `aster_forge_middleware::actix::metrics_auth::<item>` | `aster_forge_middleware::metrics_auth::actix::<item>` |
+  | `aster_forge_middleware::axum::{request_id, security_headers, metrics}` (functions) | `aster_forge_middleware::{request_id, security_headers, metrics}::axum::{request_id, security_headers, metrics}` |
+  | core items re-exported by an adapter (`actix::cors::CorsAllowedOrigins`, `axum::rate_limit::RateLimitTier`, `actix::csrf::CSRF_COOKIE`, `actix::security_headers::X_FRAME_OPTIONS_VALUE`, …) | the concern root only: `cors::CorsAllowedOrigins`, `rate_limit::RateLimitTier`, `csrf::CSRF_COOKIE`, `security_headers::X_FRAME_OPTIONS_VALUE` |
+
+  There are still two `CsrfTokenNames` types: the core `csrf::CsrfTokenNames` (HTTP 1 headers,
+  which the Axum adapter uses; it was `axum::csrf::CsrfTokenNames` too) and the Actix
+  `csrf::actix::CsrfTokenNames` (HTTP 0.2 headers).
+
+- **`aster_forge_config` laid out by its two domains (breaking, #550)** — the root's 17 flat
+  modules are split into two public domain modules, and every item has one path:
+  - `aster_forge_config::file` is the product's `config.toml`: `config_file` becomes
+    `file::write`, `config_migrations` becomes `file::migrations` (no longer sharing a name with
+    the system-config table's migrations), and `environment` and `generated_secrets` become
+    `file::environment` and `file::generated_secrets`. The `ValidatableConfig` implementations of
+    the `database` and `logging` sections live in `file/sections/`.
+  - `aster_forge_config::system` is the runtime system configuration in the database (registry,
+    settings, values, the record, runtime snapshots, the table, its Forge migrations and reload
+    notifications). Its items are no longer re-exported from the root: `ConfigKey`,
+    `ConfigRegistry`, `SystemConfigStore`, `SystemConfigEntry`, `migrations()`, `legacy`,
+    `build_config_sync_runtime` and the rest become `aster_forge_config::system::<item>`.
+  - The root keeps what both domains share: `ValidatableConfig`, `ValidateConfig`,
+    `load_config`, `define_config_registry!`, the error types and `Result`. The test helpers
+    module `test_support` is renamed `testing` (`testing::assert_setting_round_trips`, RFC 0004).
+  - The `config-migrations` test set filters on `file::migrations`. Pure move: no behaviour
+    change.
+- **`aster_forge_tasks` laid out by domain (#551)** — the 21 private root modules are grouped by
+  domain: `queue` (the durable task queue: `consumer`, `dispatch`, `ensure`, `execution`,
+  `heartbeat`, `lease`, `registry`, `retry`, `spec`, `steps`), `scheduled` (scheduled runtime
+  tasks: `dedupe`, `key`, `metadata`, `schedule`, `store`, `migrations`) and `runtime` (`loops`,
+  `component`, `wakeup`, `temp`); `schedule.rs` is split into its types, the leased group and
+  the runner. The modules stay private and every item keeps its one path at the crate root, so no
+  public path changes. Pure move: no behaviour change.
+- **`aster_forge_external_auth` laid out by domain, one path per item (breaking, #552)** — the
+  public paths are the domain modules `provider`, `flow` and `store`, and the root re-exports
+  only the crate-wide error types (`ExternalAuthError`, `ExternalAuthFieldProblem`,
+  `OAuth2ErrorCode`, `ProviderFailure`, `ProviderFailureClass`, `ProviderProblem`,
+  `ProviderReply`, `ProviderStep`, `Result`). The built-in drivers are the feature-gated
+  submodules of `provider` (RFC 0004 rules 3 and 4: no `provider`/`providers` siblings).
+
+  | Before | After |
+  | --- | --- |
+  | `ExternalAuthProviderKind`, `ExternalAuthProtocol`, `ExternalAuthProviderOptions`, `MicrosoftExternalAuthProviderOptions`, `EXTERNAL_AUTH_TYPE_STORAGE_LEN`, `parse_external_auth_provider_options`, `serialize_external_auth_provider_options` (root or `types::`) | `provider::<item>` |
+  | `ExternalAuthProviderDriver`, `ExternalAuthProviderDescriptor`, `ExternalAuthProviderConfig`, `ExternalAuthProviderTestCheck`, `ExternalAuthProviderTestResult` (root or `driver::`) | `provider::<item>` |
+  | `ExternalAuthProviderRegistry`, `default_registry` (root or `registry::`) | `provider::<item>` |
+  | `normalize::<item>` | `provider::normalize::<item>` |
+  | `providers::{oidc, oauth2, github, google, microsoft, qq}::<item>` | `provider::{oidc, oauth2, github, google, microsoft, qq}::<item>` (same features) |
+  | `ExternalAuthAuthorizationStart`, `ExternalAuthCallback`, `ExternalAuthProfile` (root or `driver::`) | `flow::<item>` |
+  | `ExternalIdentityStore`, `ExternalIdentity`, `ExternalAuthField`, `ExternalAuthStoreError`, `IdentityCursor`, `IdentityPage`, `IdentityId`, `IdentityNamespace`, `IdentitySubject`, `ProviderId`, `MAX_IDENTITY_PAGE`, `DOMAIN` | `store::<item>` |
+  | `migrations()`, `legacy::<item>` | `store::migrations()`, `store::legacy::<item>` |
+
+  In the source, `types.rs` is `provider/kind.rs`, the flow values left `driver.rs` for `flow.rs`,
+  `store/types.rs` is `store/identifiers.rs`, the migrations moved under `store/`, `mod.rs` files
+  and `#[path]` are gone, the test support module is `testing`, and the long inline tests
+  (`provider/microsoft.rs`, `provider/registry.rs`) and test files (`store/migrations/tests.rs`,
+  `store/tests/identities.rs`) are split by group. Pure move: no behaviour change.
 - **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
   #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
   their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,
@@ -2649,7 +2733,7 @@ cutover: stop old instances before the new one migrates. (#139)
     from that function's warnings.
 
 - **`MetricsBasicAuth::new` is infallible; the realm is a const-validated `MetricsRealm`
-  (breaking, #428)** — `aster_forge_middleware::actix::metrics_auth::MetricsRealm::new` is a
+  (breaking, #428)** — `aster_forge_middleware::metrics_auth::actix::MetricsRealm::new` is a
   `const fn` that accepts non-empty printable ASCII without `"` or `\`, so an invalid realm in a
   `const` item fails to compile. `MetricsBasicAuth::new(config, realm: MetricsRealm) -> Self`
   replaces the fallible `new(config, &str)`, and `MetricsBasicAuthError` (whose only variant was

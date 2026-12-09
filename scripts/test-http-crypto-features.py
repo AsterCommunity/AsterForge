@@ -394,7 +394,7 @@ aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, de
 aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))}, features = ["store"] }}
 """)
     (database / "src/main.rs").write_text("""fn main() {
-    let _ = std::any::type_name::<aster_forge_config::SystemConfigStore>();
+    let _ = std::any::type_name::<aster_forge_config::system::SystemConfigStore>();
 }
 """)
     for features, expected, forbidden in [

@@ -27,12 +27,12 @@ use super::super::flows::{
     NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
 };
 use super::super::{login_flow, pending_flow};
-use crate::test_database::{
-    Backend, SecondsClock, independent_connections, racing_connections, stores,
-};
+use crate::testing::{Backend, SecondsClock, independent_connections, racing_connections, stores};
 use crate::{
-    ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, IdentityNamespace,
-    IdentitySubject, ProviderId,
+    ExternalAuthFieldProblem,
+    store::{
+        ExternalAuthField, ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
+    },
 };
 use aster_forge_db::clock::LockAwareClock;
 
@@ -324,11 +324,8 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
 }
 
-#[path = "flows/cleanup.rs"]
 mod cleanup;
-#[path = "flows/login.rs"]
 mod login;
-#[path = "flows/pending.rs"]
 mod pending;
 
 use cleanup::{

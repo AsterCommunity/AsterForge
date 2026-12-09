@@ -24,8 +24,8 @@ use sea_orm::{
     QueryOrder as _, QuerySelect as _, Set,
 };
 
+use super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::identities::link::SNAPSHOT_MAX_BYTES;
-use super::types::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::{
     DOMAIN, ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, login_flow,
     pending_flow,

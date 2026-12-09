@@ -29,7 +29,7 @@ title: "aster_forge_utils"
 不适合放在这里的内容：
 
 - 产品配置结构。
-- 运行时设置的声明、写入检查和读取，应该用 `aster_forge_config::ConfigKey`。
+- 运行时设置的声明、写入检查和读取，应该用 `aster_forge_config::system::ConfigKey`。
 - 文件名校验，应该用 `aster_forge_validation`。
 - object key 校验，应该用 `aster_forge_storage_core`。
 - API pagination，应该用 `aster_forge_api`。
@@ -64,7 +64,7 @@ feature：
 拼出 Aster 服务当前统一使用的公开 URL 形状：`{base}/{hash}?d=identicon&s={size}&r=g`。
 
 `GravatarBaseUrl` 是 Gravatar base URL 设置的类型：空值是 `DEFAULT_GRAVATAR_BASE_URL`（也是 `Default`），非空值必须是没有 query/fragment 的 HTTP(S) base URL，存储时去掉尾部斜杠，失败返回
-`UtilsError::InvalidUrl { field: "gravatar_base_url", .. }`。产品把设置声明成 `aster_forge_config::ConfigKey<GravatarBaseUrl>`（`SettingValue` 实现在 `aster_forge_config` 里，和 `Bounded` 一样），保存和读取都按这个类型；存储形式和原来的 normalizer 一样，已有的行原样能解析。原来的 `normalize_gravatar_base_url_config_value` 和宽松读取 `gravatar_base_url_or_default` 已删除（#512）：存储的值解析不了时按 #478 的规则拒绝启动，而不是退回默认值。
+`UtilsError::InvalidUrl { field: "gravatar_base_url", .. }`。产品把设置声明成 `aster_forge_config::system::ConfigKey<GravatarBaseUrl>`（`SettingValue` 实现在 `aster_forge_config` 里，和 `Bounded` 一样），保存和读取都按这个类型；存储形式和原来的 normalizer 一样，已有的行原样能解析。原来的 `normalize_gravatar_base_url_config_value` 和宽松读取 `gravatar_base_url_or_default` 已删除（#512）：存储的值解析不了时按 #478 的规则拒绝启动，而不是退回默认值。
 
 产品侧仍然负责配置 key、用户头像来源策略、上传头像路由、缓存头、可用尺寸，以及是否启用 Gravatar。
 
@@ -76,7 +76,7 @@ feature：
 - `FiniteF32`：有限的 `f32`，拒绝无穷大和 NaN。
 - `Switch`：开关，接受 `true`/`1`/`yes`/`on` 和 `false`/`0`/`no`/`off`（不分大小写，忽略首尾空白），写回 `true` 或 `false`。只接受 `true`/`false` 的设置直接用 `bool`。原来的 `bool_like::parse_bool_like` 已删除，用 `Switch`。
 
-运行时设置声明成 `aster_forge_config::ConfigKey<T>`，用这些类型读取，保存时按同一个类型检查并规范化（#512）。
+运行时设置声明成 `aster_forge_config::system::ConfigKey<T>`，用这些类型读取，保存时按同一个类型检查并规范化（#512）。
 
 ### csv
 

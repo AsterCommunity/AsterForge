@@ -127,8 +127,8 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 ```
 
 ```rust
-use aster_forge_config::environment::EnvironmentKeys;
-use aster_forge_config::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
+use aster_forge_config::file::environment::EnvironmentKeys;
+use aster_forge_config::file::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
 
 let generate_key = || aster_forge_crypto::MasterKey::generate().expose_secret().to_string();
 // 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
@@ -170,7 +170,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(n
 - 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
 - 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。给运维的说明放进调用方的 `aster_forge_logging::StartupNotes`（只有 key 和文件，从不含值）：INFO 是创建了文件（`created <file> with the default configuration`）、每个生成的 key（`generated auth.mfa_secret_key and saved it in <file>`）、收紧了权限；WARN 是权限改不了、使用前目录 fsync 失败。`Logging::init` 必须接收这个收集器，装好 subscriber 后按级别输出，所以调用方忘不掉；没到达日志的说明在收集器 drop 时打印到 stderr。返回的 `GeneratedSecretsReport` 只剩调用方真正要用的：`content()`（要加载的内容）、`created()`、`written()`。
-- 错误类型是 `GeneratedSecretsError`：`Template(TemplateError)`，以及 `File(ConfigFileError)`。上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
+- 错误类型是 `GeneratedSecretsError`：`Template(TemplateError)`，以及 `File(ConfigFileError)`。上面的写入规则属于 `file::write` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
 
 - `config-migrations`：启动时把运维的 `config.toml` 迁移到改名、改形或删除后的 key，而不是拒绝启动、让每个实例手工改文件（#415）。产品按顺序声明迁移，在加载和校验配置之前、`ensure_generated_secrets` 之前调用 `migrate_config`（这样改名的密钥是被搬走，而不是重新生成）：
 
@@ -179,10 +179,10 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", fea
 ```
 
 ```rust
-use aster_forge_config::config_migrations::{
+use aster_forge_config::file::migrations::{
     ConfigMigration, ConfigMigrations, LEGACY_LOGGING_OUTPUTS, migrate_config,
 };
-use aster_forge_config::environment::EnvironmentKeys;
+use aster_forge_config::file::environment::EnvironmentKeys;
 
 // TODO(1.0): config.toml keys of releases before the Forge adoption; remove when every supported
 // upgrade starts from a release that writes the new keys (#399).
@@ -213,7 +213,7 @@ migrate_config(
 - 声明都是 `'static` 的（产品的 `const` 列表）：`ConfigMigration`、`SectionTransform`、`TransformRefusal` 只持有 `&'static` 数据，所以拒绝错误用类型化字段（`ConfigKeyPath`、`EnvironmentFix`、`&'static str`）指明 key，不复制文本。
 - 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除，启动说明里给出原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
 - 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
-- 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `config_file` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
+- 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `file::write` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
 - 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行，返回 `()`。给运维的说明放进调用方的 `StartupNotes`：INFO 是每条生效的迁移（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`，key 路径和原因，从不含值）和备份（`saved the previous <file> as <backup>`），WARN 是读取路径上目录 fsync 失败。
 - 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_read_only(path, plan, env_sets_key, &mut notes) -> Result<Option<String>, _>`：读文件，按同样规则在内存里迁移并返回内容，下次启动会生效的迁移逐条作为 INFO 说明放进 notes，不备份、不写文件、不取锁；文件不存在返回 `None`，是否算错误由产品决定；目录等非普通文件是 `ConfigFileError::NotARegularFile`，读失败是 `Io`。产品不再自己读文件、自己处理 `NotFound`。
 
@@ -251,6 +251,8 @@ if let Some(collision) = environment.collisions().next() {
 
 ## 模块地图
 
+两个领域：`config.toml` 文件领域在公开模块 `aster_forge_config::file` 下（`write` 唯一写入路径、`migrations` 键迁移、`generated_secrets` 生成密钥、`environment` 环境变量键）；数据库里的运行时系统配置都从 crate 根导出。
+
 主要 API 分组：
 
 - `ConfigKey<T>`：一个运行时设置的唯一声明：key、类型 `T` 和默认值（#512）。读取（`read`）和注册定义（`definition()`）都从它来，见[设置声明](#设置声明-configkey)。
@@ -283,7 +285,7 @@ if let Some(collision) = environment.collisions().next() {
 ## 设置声明 `ConfigKey`
 
 ```rust
-use aster_forge_config::{ConfigKey, ConfigVisibility};
+use aster_forge_config::system::{ConfigKey, ConfigVisibility};
 use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
 
 /// 回收站保留天数：1 到 3650。
@@ -321,7 +323,7 @@ aster_forge_config::define_config_registry! {
 
 ```rust
 use std::str::FromStr;
-use aster_forge_config::{ConfigKey, ConfigValueType, SettingValue};
+use aster_forge_config::system::{ConfigKey, ConfigValueType, SettingValue};
 
 /// 站点名：去掉首尾空白，最多 80 个字符。
 pub struct SiteName(String);
@@ -356,7 +358,7 @@ pub const SITE_NAME: ConfigKey<SiteName> =
     ConfigKey::new("site_name", || SiteName("Aster".to_owned()));
 ```
 
-产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::test_support::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
+产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
 `define_config_registry!` 会在编译期拒绝重复或空的静态 key。直接使用
 `ConfigRegistry::new` 构造的 registry 仍然会在 `default_seed_records()` 入口做运行时校验，
@@ -399,9 +401,9 @@ let normalized = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?
 let storage = encode_config_storage(key, &normalized)?;
 let saved = aster_forge_db::transaction::with_transaction(
     writer_db,
-    async |txn| -> Result<aster_forge_config::SystemConfigEntry, ProductError> {
+    async |txn| -> Result<aster_forge_config::system::SystemConfigEntry, ProductError> {
         let saved = system_config_store
-            .upsert_in(txn, aster_forge_config::SystemConfigUpsert {
+            .upsert_in(txn, aster_forge_config::system::SystemConfigUpsert {
                 key,
                 value: &storage,
                 visibility,
@@ -412,7 +414,7 @@ let saved = aster_forge_db::transaction::with_transaction(
         // Redact from the saved row, not from the registry: a custom row that is already
         // sensitive stays sensitive under `sensitivity: None`, and so does a sensitive custom
         // row a registry key took over.
-        let audit_value = aster_forge_config::config_value_audit_string(
+        let audit_value = aster_forge_config::system::config_value_audit_string(
             saved.value_type,
             normalized.clone(),
             saved.is_sensitive,
@@ -424,7 +426,7 @@ let saved = aster_forge_db::transaction::with_transaction(
 ).await?;
 // with_transaction 返回成功时，写入与审计已经提交。
 runtime_config.apply(decode_runtime_row(saved.clone())?);
-config_sync.publish_reload([saved.key], aster_forge_config::ConfigNotificationSource::Api).await?;
+config_sync.publish_reload([saved.key], aster_forge_config::system::ConfigNotificationSource::Api).await?;
 ```
 
 值已经校验是调用方前置条件，不是由类型系统证明的标记：`upsert_in` / `upsert` 原样保存传入字符串，不做结构校验、设置类型检查或依赖校验；registry 只提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
@@ -453,14 +455,14 @@ API 迁移：原 `ConfigRegistry::validate_value()` 改为 `validate_value_struc
 
 ### 启动
 
-运行迁移的组件开 `migrations`，把 `aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`，条目 `com.astercosm.forge.config/m20261204_000001_system_config`）extend 进 `ForgeMigrations`；只读写的组件开 `store`，用 `SchemaPreflight::new(&db, clock.clone()).require::<SystemConfigStore>()` 拿到同样的 `ForgeReady`。store 在启动时构造一次，之后 clone（clone 共享连接池）：
+运行迁移的组件开 `migrations`，把 `aster_forge_config::system::migrations()`（领域 `com.astercosm.forge.config`，条目 `com.astercosm.forge.config/m20261204_000001_system_config`）extend 进 `ForgeMigrations`；只读写的组件开 `store`，用 `SchemaPreflight::new(&db, clock.clone()).require::<SystemConfigStore>()` 拿到同样的 `ForgeReady`。store 在启动时构造一次，之后 clone（clone 共享连接池）：
 
 ```rust
-use aster_forge_config::{SystemConfigStore, SystemConfigStoreConfig};
+use aster_forge_config::system::{SystemConfigStore, SystemConfigStoreConfig};
 use aster_forge_db::schema::ForgeStore;
 
 let forge = aster_forge_db_migration::ForgeMigrations::new()
-    .extend(aster_forge_config::migrations());
+    .extend(aster_forge_config::system::migrations());
 let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
 let system_config_store = SystemConfigStore::connect_with(
     &ready,
@@ -516,8 +518,8 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 
 ```rust
-fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> ProductError {
-    use aster_forge_config::SystemConfigStoreError as E;
+fn map_store_error(error: aster_forge_config::system::SystemConfigStoreError) -> ProductError {
+    use aster_forge_config::system::SystemConfigStoreError as E;
     match error {
         E::KeyNotFound { key } => ProductError::not_found(format!("config key '{key}'")),
         E::SystemKeyDeletionForbidden { .. } => ProductError::forbidden("cannot delete system configuration"),
@@ -528,7 +530,7 @@ fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> Product
 
 ### 采用旧表
 
-用 Forge 导出的 builder 建过旧表 `system_config` 的产品，旧 migration 改用 `aster_forge_config::legacy` 的冻结 builder（`create_system_config_table`、`create_system_config_key_unique_index`），再加一个产品 migration 调 `aster_forge_config::legacy::import().run(manager)`，把行原样搬进 `aster_forge_system_config` 并删掉旧表（见 `aster_forge_db_migration` 文档“采用 Forge 表”）。
+用 Forge 导出的 builder 建过旧表 `system_config` 的产品，旧 migration 改用 `aster_forge_config::system::legacy` 的冻结 builder（`create_system_config_table`、`create_system_config_key_unique_index`），再加一个产品 migration 调 `aster_forge_config::system::legacy::import().run(manager)`，把行原样搬进 `aster_forge_system_config` 并删掉旧表（见 `aster_forge_db_migration` 文档“采用 Forge 表”）。
 
 ### 从 `aster_forge_db::system_config` 迁移
 
@@ -536,8 +538,8 @@ fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> Product
 | --- | --- |
 | `aster_forge_db` feature `system-config`、`aster_forge_db_migration` feature `system-config` | `aster_forge_config` feature `store` / `migrations` |
 | `aster_forge_config` feature `sea-orm` / `sea-orm-native-tls` | 删除（D7） |
-| `system_config_migrations()` | `aster_forge_config::migrations()`（条目改名为 `m20261204_000001_system_config`，未发布过） |
-| `LegacyImport::system_config()`、`legacy::create_system_config_*` | `aster_forge_config::legacy::{import, create_system_config_table, create_system_config_key_unique_index}` |
+| `system_config_migrations()` | `aster_forge_config::system::migrations()`（条目改名为 `m20261204_000001_system_config`，未发布过） |
+| `LegacyImport::system_config()`、`legacy::create_system_config_*` | `aster_forge_config::system::legacy::{import, create_system_config_table, create_system_config_key_unique_index}` |
 | `system_config::{Model, Entity, ActiveModel, Column}`、`StoredConfig` | `SystemConfigEntry`（多了 `namespace`、`updated_at`、`updated_by`）；entity 不再公开 |
 | `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect_with(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
 | `find_all` / `find_by_key` / `find_cursor`（`SystemConfigCursorSlice`） | `list_all` / `find` / `list_page`（`aster_forge_api::CursorSlice<SystemConfigEntry>`） |
@@ -557,7 +559,7 @@ fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> Product
 `ConfigValue` 是产品管理 API 可以直接复用的配置值类型：
 
 ```rust
-use aster_forge_config::{ConfigValue, ConfigValueType};
+use aster_forge_config::system::{ConfigValue, ConfigValueType};
 
 let value = ConfigValue::from_storage(ConfigValueType::StringArray, r#"["a","b"]"#.to_string())?;
 assert_eq!(value.to_storage_for_type(ConfigValueType::StringArray)?, r#"["a","b"]"#);
@@ -578,7 +580,7 @@ let normalized_storage = CONFIG_REGISTRY.value_to_storage_for_key(
 读取和列表展示路径可以使用 `present_config_value()`：
 
 ```rust
-let value = aster_forge_config::present_config_value(
+let value = aster_forge_config::system::present_config_value(
     value_type,
     stored_value,
     is_sensitive,
@@ -598,7 +600,7 @@ let value = aster_forge_config::present_config_value(
 审计详情里需要记录配置值时，使用同一套脱敏规则：
 
 ```rust
-let audit_value = aster_forge_config::config_value_audit_string(
+let audit_value = aster_forge_config::system::config_value_audit_string(
     value_type,
     stored_value,
     is_sensitive,
@@ -623,14 +625,14 @@ aster_forge_macros::str_enum! {
     }
 }
 
-impl aster_forge_config::SettingValue for TexturePreviewEngine {
-    const VALUE_TYPE: aster_forge_config::ConfigValueType =
-        aster_forge_config::ConfigValueType::StringEnum;
+impl aster_forge_config::system::SettingValue for TexturePreviewEngine {
+    const VALUE_TYPE: aster_forge_config::system::ConfigValueType =
+        aster_forge_config::system::ConfigValueType::StringEnum;
 }
 
 /// The texture preview renderer.
-pub const TEXTURE_PREVIEW_ENGINE: aster_forge_config::ConfigKey<TexturePreviewEngine> =
-    aster_forge_config::ConfigKey::new("texture_preview_engine", || TexturePreviewEngine::Skin3d);
+pub const TEXTURE_PREVIEW_ENGINE: aster_forge_config::system::ConfigKey<TexturePreviewEngine> =
+    aster_forge_config::system::ConfigKey::new("texture_preview_engine", || TexturePreviewEngine::Skin3d);
 ```
 
 `str_enum!` 的 `FromStr` 只认精确的值：不 trim（`" skin-2d"` 被拒绝），也不接受下面的历史单元素数组。需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`（见下一节），直到 #399 的 TODO(1.0) 迁移改写了旧值。注意两者的差别：包装类型会先 trim，拒绝时返回 `ConfigValueProblem::NotAllowed`；去掉包装后改由 `str_enum!` 解析，不再 trim，拒绝时返回 `StrEnumError`，产品的错误映射要一并调整。
@@ -661,7 +663,7 @@ impl std::str::FromStr for StoredPreviewProfile {
     type Err = ConfigValueProblem;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        aster_forge_config::parse_single_string_enum_selection(value, "fast or quality", |item| {
+        aster_forge_config::system::parse_single_string_enum_selection(value, "fast or quality", |item| {
             item.parse().ok()
         })
         .map(Self)
@@ -693,7 +695,7 @@ aster_forge_macros::str_enum! {
 }
 
 // 在产品 `RecordedActions(Vec<AuditAction>)` 的 FromStr 里：
-let actions = aster_forge_config::parse_string_enum_set_selection(
+let actions = aster_forge_config::system::parse_string_enum_set_selection(
     r#"["user_login","config_update"]"#,
     "audit action",
     AuditAction::ALL,
@@ -715,7 +717,7 @@ impl std::str::FromStr for PublicBaseUrls {
     type Err = PublicBaseUrlsError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let aster_forge_config::StringList(items) = value.parse()?;
+        let aster_forge_config::system::StringList(items) = value.parse()?;
         items
             .iter()
             .map(|item| normalize_product_url(item))
@@ -754,7 +756,7 @@ Forge 提供两条 runtime cache 路径：
 
 ```rust
 use aster_forge_auth::tokens::TokenLifetime;
-use aster_forge_config::{ConfigKey, ConfigReadError, SyncConfigSnapshot};
+use aster_forge_config::system::{ConfigKey, ConfigReadError, SyncConfigSnapshot};
 
 pub const AUTH_ACCESS_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
     ConfigKey::new("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
@@ -942,7 +944,7 @@ Forge 不直接依赖 `aster_forge_metrics`，避免 config crate 反向绑定�
 
 ```rust
 let metrics = state.metrics().clone();
-let reload_observer = move |observation: aster_forge_config::ConfigReloadObservation| {
+let reload_observer = move |observation: aster_forge_config::system::ConfigReloadObservation| {
     metrics.record_config_reload(
         observation.source,
         observation.decision.as_label(),
@@ -953,7 +955,7 @@ let reload_observer = move |observation: aster_forge_config::ConfigReloadObserva
 };
 let connection_metrics = state.metrics().clone();
 let connection_observer =
-    move |observation: aster_forge_config::ConfigSyncConnectionObservation| {
+    move |observation: aster_forge_config::system::ConfigSyncConnectionObservation| {
         connection_metrics.record_config_sync_connection(
             observation.state.as_label(),
             observation.reconnect_attempt,

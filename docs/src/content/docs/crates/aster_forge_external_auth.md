@@ -39,7 +39,7 @@ title: "aster_forge_external_auth"
 - `openapi`
 - `sea-orm`
 - `store`：本 crate 拥有的外部身份表和登录流程表（见下文），依赖 `aster_forge_auth` 的 `accounts`（同层依赖，`default-features = false`），不选数据库 TLS 后端。
-- `migrations`（包含 `store`）：领域迁移集 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件用。
+- `migrations`（包含 `store`）：领域迁移集 `store::migrations()` 和旧表导入 `store::legacy`，给运行迁移的组件用。
 
 示例：
 
@@ -75,7 +75,7 @@ aster_forge_external_auth = {
 // 身份表的 `account_id` 对账号表有 `ON DELETE RESTRICT` 外键，集合 `requires` 账号的 domain。
 let forge = ForgeMigrations::new()
     .extend(aster_forge_auth::accounts::migrations())
-    .extend(aster_forge_external_auth::migrations());
+    .extend(aster_forge_external_auth::store::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let identities = ExternalIdentityStore::connect(&ready)?;
 
@@ -92,10 +92,12 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 旧表迁移（产品追加一个普通迁移，排在 Forge 迁移之后）：
 
 - 身份引用账号，所以产品的迁移先导入账号，再导入身份。顺序反了的话，PostgreSQL 和 MySQL 在插入第一条找不到账号的身份时就拒绝，迁移失败；SQLite 在产品迁移结束时检查外键，同样失败。
-- `legacy::identities().run(manager)` 把 `external_auth_identities` 的行带 id 复制过来（`user_id` 变成 `account_id`，PostgreSQL 的序列跟着前移），然后删除旧表。目标表里已有不同的行占用了同一个唯一键时，在任何修改之前拒绝。
-- `legacy::login_flows().discard(manager)` 和 `legacy::pending_flows().discard(manager)` 直接删除短期流程表，升级时进行中的登录需要重新开始。
+- `store::legacy::identities().run(manager)` 把 `external_auth_identities` 的行带 id 复制过来（`user_id` 变成 `account_id`，PostgreSQL 的序列跟着前移），然后删除旧表。目标表里已有不同的行占用了同一个唯一键时，在任何修改之前拒绝。
+- `store::legacy::login_flows().discard(manager)` 和 `store::legacy::pending_flows().discard(manager)` 直接删除短期流程表，升级时进行中的登录需要重新开始。
 
 ## 核心类型
+
+公开路径是各领域模块（RFC 0004）：`provider`（kind、协议、选项、driver trait、registry、`provider::normalize`，以及按 feature 编译的内置 driver 子模块 `provider::{oidc, oauth2, github, google, microsoft, qq}`）、`flow`（一次登录在产品和 driver 之间传递的值：`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`）、`store`（表、`store::migrations()`、`store::legacy`）。根上只保留整个 crate 共用的错误类型。
 
 驱动层：
 
@@ -171,8 +173,8 @@ Forge 到第 5 步结束。第 6 步必须留在产品仓库。
 ```rust
 fn runtime_provider_config(
     provider: &external_auth_provider::Model,
-) -> aster_forge_external_auth::ExternalAuthProviderConfig {
-    aster_forge_external_auth::ExternalAuthProviderConfig {
+) -> aster_forge_external_auth::provider::ExternalAuthProviderConfig {
+    aster_forge_external_auth::provider::ExternalAuthProviderConfig {
         id: provider.id,
         key: provider.key.clone(),
         provider_kind: provider.provider_kind,
@@ -209,12 +211,12 @@ fn runtime_provider_config(
 
 ## 规范化规则
 
-模块：`aster_forge_external_auth::normalize`
+模块：`aster_forge_external_auth::provider::normalize`
 
 这个模块收纳 Drive / Yggdrasil 已经重复的 provider 配置规范化规则。它们属于外部认证协议或管理端表单的机械边界，不依赖产品数据库：
 
 ```rust
-use aster_forge_external_auth::{ExternalAuthProtocol, normalize};
+use aster_forge_external_auth::provider::{ExternalAuthProtocol, normalize};
 
 let key = normalize::normalize_provider_key(" GitHub ")?;
 let scopes = normalize::normalize_scopes(Some("email profile"), ExternalAuthProtocol::Oidc)?;
@@ -253,7 +255,7 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 外部系统如果要注册自定义连接器，产品可以创建自己的 `ExternalAuthProviderRegistry`：
 
 ```rust
-let mut registry = aster_forge_external_auth::ExternalAuthProviderRegistry::new();
+let mut registry = aster_forge_external_auth::provider::ExternalAuthProviderRegistry::new();
 registry.register(driver)?;
 ```
 

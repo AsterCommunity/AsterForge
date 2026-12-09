@@ -6,11 +6,13 @@
 //! provider configs must be gated before a runtime driver is used.
 
 use aster_forge_external_auth::{
-    ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthError, ExternalAuthProfile,
-    ExternalAuthProtocol, ExternalAuthProviderConfig, ExternalAuthProviderDescriptor,
-    ExternalAuthProviderDriver, ExternalAuthProviderKind, ExternalAuthProviderOptions,
-    ExternalAuthProviderRegistry, ExternalAuthProviderTestResult, ProviderFailure, ProviderProblem,
-    ProviderStep, Result, default_registry,
+    ExternalAuthError, ProviderFailure, ProviderProblem, ProviderStep, Result,
+    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    provider::{
+        ExternalAuthProtocol, ExternalAuthProviderConfig, ExternalAuthProviderDescriptor,
+        ExternalAuthProviderDriver, ExternalAuthProviderKind, ExternalAuthProviderOptions,
+        ExternalAuthProviderRegistry, ExternalAuthProviderTestResult, default_registry,
+    },
 };
 use async_trait::async_trait;
 

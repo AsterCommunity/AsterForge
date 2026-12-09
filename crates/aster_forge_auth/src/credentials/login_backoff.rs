@@ -18,7 +18,7 @@
 //! # Product responsibilities
 //!
 //! - Resolve the source with the same trusted-proxy rules as the IP rate limiter
-//!   (`aster_forge_middleware::actix::client_ip`), so an untrusted peer cannot choose its bucket
+//!   (`aster_forge_middleware::client_ip::actix`), so an untrusted peer cannot choose its bucket
 //!   with a spoofed `X-Forwarded-For`.
 //! - Call [`LoginBackoff::check`] before any account lookup or password hash, and skip recording
 //!   while it reports a backoff: blocked attempts are neither counted nor extend the delay.

@@ -2,7 +2,7 @@
 use aster_forge_metrics::{
     InfrastructureMetricsRecorder, MetricsProvider, ObservabilityConfig, SharedMetricsRecorder,
 };
-use aster_forge_middleware::actix::metrics_auth::{MetricsBasicAuth, MetricsRealm};
+use aster_forge_middleware::metrics_auth::actix::{MetricsBasicAuth, MetricsRealm};
 use std::sync::Arc;
 
 /// Builds the shared recorder; the Prometheus reader exists only when the `metrics` feature is

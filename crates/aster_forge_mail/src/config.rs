@@ -2,7 +2,7 @@
 //!
 //! Product crates still own the concrete configuration keys, default values and API error
 //! mapping. This module keeps the mail settings' types (each the rule and the stored form of one
-//! setting, declared by a product as an `aster_forge_config::ConfigKey`), plus the product-neutral
+//! setting, declared by a product as an `aster_forge_config::system::ConfigKey`), plus the product-neutral
 //! runtime settings model used by shared sender implementations.
 
 use std::fmt;
@@ -107,7 +107,7 @@ impl fmt::Debug for MailRuntimeSettings {
 }
 
 /// A mail setting's refusal, the parse error of its type. `Display` names the setting and the rule
-/// broken, never the value; the `aster_forge_config::ConfigKey` reading or checking the setting
+/// broken, never the value; the `aster_forge_config::system::ConfigKey` reading or checking the setting
 /// names the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("invalid mail setting {field}: {problem}")]
@@ -196,7 +196,7 @@ impl Bounds for SmtpPortBounds {
 impl CountBounds for SmtpPortBounds {}
 
 /// An SMTP port: 1 to 65535, used as a `u16` with `get::<u16>()`. A product declares its port
-/// setting as an `aster_forge_config::ConfigKey<SmtpPort>`, which reads the stored value and
+/// setting as an `aster_forge_config::system::ConfigKey<SmtpPort>`, which reads the stored value and
 /// checks a saved one, like any typed setting (#478, #505, #512); a value that does not parse
 /// refuses startup instead of falling back to a default.
 ///
