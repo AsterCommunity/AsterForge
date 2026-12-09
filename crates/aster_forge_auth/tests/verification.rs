@@ -6,6 +6,10 @@
 //!   store refuses to connect naming the table.
 //! - **Issue**: no secret in any column, codes keyed (not a plain SHA-256), supersession, re-issue
 //!   after consumption, purpose and subject binding, the account witness.
+//! - **Mailing again**: a live link is mailed again until half its lifetime; a new target, binding
+//!   or link key, a revoked or expired link gives a new link; the mail judges the locked row, not
+//!   the plan (also two concurrent resends paused between plan and lock, `PostgreSQL` and
+//!   `MySQL`).
 //! - **Expiry and attempts**: `expires_at - 1` live and `expires_at` dead, the lifetime cap,
 //!   attempt counting, malformed codes, a rollback restoring an attempt.
 //! - **Concurrency**: one winner among concurrent consumers; concurrent issues all complete; the
@@ -24,18 +28,19 @@ use std::sync::Arc;
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Token;
+use aster_forge_auth::verification::VERIFICATION_DOMAIN;
 use aster_forge_auth::verification::{
     CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink,
-    Lifetime, LinkSecret, TokenTtl, VerificationField, VerificationFieldProblem, VerificationKind,
-    VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTarget,
-    VerificationTokenStore,
+    Lifetime, LinkKey, LinkSecret, TokenKeys, TokenTtl, VerificationField,
+    VerificationFieldProblem, VerificationKind, VerificationPurpose, VerificationStoreError,
+    VerificationSubject, VerificationTarget, VerificationTokenStore,
 };
-use aster_forge_auth::{AccountId, AuthConnection, DOMAIN};
+use aster_forge_auth::{AccountId, AuthConnection};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-use aster_forge_db::interleave::Scenario;
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
+use aster_forge_db::testing::interleave::Scenario;
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::TimeSource;
@@ -106,8 +111,27 @@ fn policy(attempts: u32) -> CodePolicy {
 
 const KEY: [u8; 32] = [0x42; 32];
 
-fn key() -> CodeHashKey {
-    CodeHashKey::new(&KEY).expect("key")
+fn key() -> TokenKeys {
+    TokenKeys::new(
+        CodeHashKey::new(&KEY).expect("key"),
+        LinkKey::new(&LINK_KEY).expect("link key"),
+    )
+}
+
+const LINK_KEY: [u8; 32] = [0x24; 32];
+
+/// Mails a link as a product does: plan it under the account's lock, then mail it at the `Token`
+/// stage (the live link again, or a new one).
+async fn mail_link<H: aster_forge_auth::stage::Holder>(
+    store: &VerificationTokenStore,
+    token: &aster_forge_auth::AuthTxn<'_, Token, H>,
+    purpose: &VerificationPurpose,
+    subject: &VerificationSubject,
+    target: Option<&VerificationTarget>,
+    lifetime: Lifetime,
+) -> Result<IssuedLink, VerificationStoreError> {
+    let plan = store.plan_link_in(token, purpose, subject, target).await?;
+    store.mail_link_in(token, plan, lifetime).await
 }
 
 /// The product startup with the auth domain extended, its stores reading `clock`.
@@ -192,7 +216,8 @@ async fn issue_link(
     purpose: &VerificationPurpose,
     target: Option<&VerificationTarget>,
 ) -> IssuedLink {
-    as_account!(db, account, |subject, token| store.issue_link_in(
+    as_account!(db, account, |subject, token| mail_link(
+        store,
         token,
         purpose,
         &subject,
@@ -345,6 +370,14 @@ async fn contract(backend: Backend) {
     codes_are_keyed_and_single_use(backend).await;
     issuing_again_supersedes(backend).await;
     a_consumed_token_is_issued_again(backend).await;
+    // Before the half-life test: its repeat with an equal lifetime would otherwise be the first
+    // check a repeat that extends its expiry meets.
+    a_repeat_only_ever_shortens_the_expiry(backend).await;
+    a_live_link_is_mailed_again_until_half_its_lifetime(backend).await;
+    a_changed_target_issues_a_new_link(backend).await;
+    a_key_change_issues_a_new_link(backend).await;
+    a_dead_link_is_never_mailed_again(backend).await;
+    a_stale_plan_mails_the_link_on_the_row(backend).await;
     purpose_and_subject_bind_tokens(backend).await;
     account_subjects_need_their_account_held(backend).await;
     tokens_expire_exactly_at_expires_at(backend).await;
@@ -374,6 +407,7 @@ async fn sqlite_verification() {
 async fn postgres_verification() {
     contract(Backend::Postgres).await;
     the_clock_is_read_after_the_lock(Backend::Postgres).await;
+    concurrent_resends_share_one_link(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -381,6 +415,7 @@ async fn postgres_verification() {
 async fn mysql_verification() {
     contract(Backend::MySql).await;
     the_clock_is_read_after_the_lock(Backend::MySql).await;
+    concurrent_resends_share_one_link(Backend::MySql).await;
 }
 
 // --- Schema snapshots ---------------------------------------------------------------------------
@@ -393,7 +428,7 @@ async fn mysql_verification() {
 async fn schema_snapshot(backend: Backend) {
     let (current, current_db) = backend.open().await;
     let (released, released_db) = backend.open().await;
-    aster_forge_db_migration::test_support::assert_schema_snapshot(
+    aster_forge_db_migration::testing::assert_schema_snapshot(
         &current_db,
         &released_db,
         aster_forge_db_migration::ForgeMigrations::new(),
@@ -437,6 +472,8 @@ mod concurrency;
 mod expiry;
 #[path = "verification/issuing.rs"]
 mod issuing;
+#[path = "verification/remailing.rs"]
+mod remailing;
 #[path = "verification/snapshots.rs"]
 mod snapshots;
 
@@ -460,5 +497,12 @@ use issuing::{
     a_consumed_token_is_issued_again, codes_are_keyed_and_single_use, issuing_again_supersedes,
     links_are_single_use_and_never_stored, purpose_and_subject_bind_tokens,
     the_set_makes_the_store_ready,
+};
+#[cfg(feature = "database-container-tests")]
+use remailing::concurrent_resends_share_one_link;
+use remailing::{
+    a_changed_target_issues_a_new_link, a_dead_link_is_never_mailed_again,
+    a_key_change_issues_a_new_link, a_live_link_is_mailed_again_until_half_its_lifetime,
+    a_repeat_only_ever_shortens_the_expiry, a_stale_plan_mails_the_link_on_the_row,
 };
 use snapshots::list_reads_every_token_of_a_purpose;

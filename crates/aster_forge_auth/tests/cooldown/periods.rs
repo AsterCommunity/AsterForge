@@ -17,7 +17,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     .await
     .expect("no domain");
     let error = CooldownStore::connect_with(&ready, key()).expect_err("not extended");
-    assert_eq!(error.domain(), &DOMAIN);
+    assert_eq!(error.domain(), &VERIFICATION_DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(
         error
@@ -36,16 +36,22 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
-        [TOKEN_TABLE, TABLE, aster_forge_auth::ACCOUNTS_TABLE],
-        "the account table, which cooldown tests lock accounts in, comes along"
+        [
+            TOKEN_TABLE,
+            TABLE,
+            aster_forge_auth::ACCOUNTS_TABLE,
+            aster_forge_auth::SESSIONS_TABLE,
+            aster_forge_auth::PENDING_SIGN_INS_TABLE
+        ],
+        "the account tables, which cooldown tests lock accounts in, come along"
     );
-    assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, DOMAIN);
+    assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, VERIFICATION_DOMAIN);
     let store = CooldownStore::connect_with(&ready, key()).expect("store");
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     let rerun = migrate(&db, clock).await.expect("rerun");
     let store = CooldownStore::connect_with(&rerun, key()).expect("store again");
@@ -71,13 +77,13 @@ pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
         clock.set(at);
         start(&db, &store, &RESET, &subjects, period(60)).await
     };
-    assert_eq!(decide(T0).await, CooldownDecision::Started);
+    assert_eq!(decide(T0).await, AllowanceDecision::Taken);
     assert_eq!(decide(T0).await, cooling(60));
     assert_eq!(decide(T0 + 1).await, cooling(59));
     assert_eq!(decide(T0 + 59).await, cooling(1), "t0 + period - 1");
     assert_eq!(
         decide(T0 + 60).await,
-        CooldownDecision::Started,
+        AllowanceDecision::Taken,
         "t0 + period"
     );
     assert_eq!(decide(T0 + 90).await, cooling(30));
@@ -86,15 +92,16 @@ pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
         cooling(1),
         "the refusals did not extend it"
     );
-    assert_eq!(decide(T0 + 120).await, CooldownDecision::Started);
+    assert_eq!(decide(T0 + 120).await, AllowanceDecision::Taken);
     assert_eq!(row_count(&db).await, 1);
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// `retry_after` never exceeds the caller's period: after the period shrinks (a configuration
-/// change) the answer is capped at the new period, while the stored end stays.
-pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
+/// A window is named by its period: a changed period (a configuration change) is another
+/// window, whose slots start free, while the old window's taken slot stays until its period
+/// ends and counts again for a take that names that period.
+pub(super) async fn a_changed_period_is_another_window(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
@@ -102,22 +109,23 @@ pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(600)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(T0 + 1);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(10)).await,
-        cooling(10)
+        AllowanceDecision::Taken,
+        "another period: another window, free"
     );
-    clock.set(T0 + 599);
+    clock.set(T0 + 2);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(10)).await,
-        cooling(1)
+        cooling(9)
     );
-    clock.set(T0 + 600);
     assert_eq!(
-        start(&db, &store, &RESET, &subjects, period(10)).await,
-        CooldownDecision::Started
+        start(&db, &store, &RESET, &subjects, period(600)).await,
+        cooling(598),
+        "the old window's slot still counts"
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -135,7 +143,7 @@ pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend)
     clock.advance_micros(500_000);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.advance_micros(59_400_000);
     assert_eq!(
@@ -152,7 +160,7 @@ pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend)
     clock.advance_micros(1);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started,
+        AllowanceDecision::Taken,
         "exactly at the end"
     );
     db.close().await.expect("close");
@@ -170,7 +178,7 @@ pub(super) async fn a_clock_stepping_back_waits_at_most_the_period(backend: Back
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.advance(-3_600);
     assert_eq!(
@@ -186,7 +194,7 @@ pub(super) async fn a_clock_stepping_back_waits_at_most_the_period(backend: Back
     clock.set(T0 + 60);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -203,10 +211,10 @@ pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
         with_transaction(&AuthConnection::new(&db), async |auth| {
             let cooling = auth.advance::<Cooldown>();
             let decision = store
-                .try_start_in(&cooling, &RESET, &subjects, period(60))
+                .try_take_in(&cooling, &RESET, &subjects, &Allowance::one_per(period(60)))
                 .await
                 .expect("start");
-            assert_eq!(decision, CooldownDecision::Started);
+            assert_eq!(decision, AllowanceDecision::Taken);
             Err(DbErr::Custom("the send failed".into()).into())
         })
         .await;
@@ -214,7 +222,7 @@ pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
     assert_eq!(row_count(&db).await, 0);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     db.close().await.expect("close");
     database.cleanup().await;

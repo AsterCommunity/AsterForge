@@ -3,16 +3,18 @@
 
 use super::*;
 
-fn versioning_snapshot(state: aster_forge_webdav::DavVersioningState) -> DavCapabilitySnapshot {
+fn versioning_snapshot(
+    state: aster_forge_webdav::discovery::capability::DavVersioningState,
+) -> DavCapabilitySnapshot {
     let mut declaration = DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Propfind]),
     );
     declaration.compliance.class1 = true;
     declaration.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::VersionControl]);
-    declaration.versioning = aster_forge_webdav::DavVersioningCapabilities {
+    declaration.versioning = aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
         state,
-        ..aster_forge_webdav::DavVersioningCapabilities::default()
+        ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
     };
     plan_capabilities(declaration).expect("versioning snapshot")
 }
@@ -24,7 +26,7 @@ fn advertised_names(snapshot: &DavCapabilitySnapshot, property: &str) -> Vec<Str
         snapshot,
         &DavPropfindRequest::Prop(vec![dav_property(property)]),
         &DefaultValues,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("discovery item");
     let element = property_element(&item, 200, property);
@@ -48,7 +50,7 @@ fn advertised_names(snapshot: &DavCapabilitySnapshot, property: &str) -> Vec<Str
 /// resource, so it lists exactly the reports the snapshot's REPORT gate admits.
 #[test]
 fn rfc3253_3_1_5_supported_report_set_lists_only_reports_the_snapshot_allows() {
-    use aster_forge_webdav::DavVersioningState::{CheckedIn, Versionable};
+    use aster_forge_webdav::discovery::capability::DavVersioningState::{CheckedIn, Versionable};
 
     for state in [Versionable, CheckedIn] {
         let snapshot = versioning_snapshot(state);
@@ -94,7 +96,9 @@ const BASE_LIVE_PROPERTIES: [&str; 10] = [
 /// the same set PROPFIND resolves as live.
 #[test]
 fn rfc3253_3_1_4_supported_live_property_set_lists_only_properties_the_snapshot_allows() {
-    use aster_forge_webdav::DavVersioningState::{CheckedIn, CheckedOut, Version, Versionable};
+    use aster_forge_webdav::discovery::capability::DavVersioningState::{
+        CheckedIn, CheckedOut, Version, Versionable,
+    };
 
     for state in [Versionable, CheckedIn, CheckedOut, Version] {
         let snapshot = versioning_snapshot(state);

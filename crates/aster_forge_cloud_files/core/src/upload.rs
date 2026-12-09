@@ -843,5 +843,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "upload_runner_tests.rs"]
 mod runner_tests;

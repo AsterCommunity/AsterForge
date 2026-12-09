@@ -4,7 +4,7 @@
 //! `tests/mfa.rs`.
 
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{
@@ -33,13 +33,13 @@ fn the_entities_use_the_migration_names() {
 #[test]
 fn the_set_is_the_mfa_domain_with_its_entries() {
     let set = migrations();
-    assert_eq!(set.domain(), &crate::MFA_DOMAIN);
+    assert_eq!(set.domain(), &crate::mfa::MFA_DOMAIN);
     assert_eq!(set.domain().to_string(), "com.astercosm.forge.auth.mfa");
     assert!(
         set.domain()
             .is_within(&ReverseDns::new("com.astercosm.forge.auth"))
     );
-    assert_eq!(<MfaStore as ForgeStore>::DOMAIN, crate::MFA_DOMAIN);
+    assert_eq!(<MfaStore as ForgeStore>::DOMAIN, crate::mfa::MFA_DOMAIN);
     assert_eq!(
         m20261203_000001_totp_factors::ENTRY.name(),
         "m20261203_000001_totp_factors"

@@ -1,56 +1,26 @@
 //! Accounts in a Forge-owned table (feature `accounts`): who may sign in, with which address and
 //! password, and the first lock of every auth write.
 //!
-//! [`AccountStore`] owns `aster_forge_auth_accounts` (domain [`ACCOUNTS_DOMAIN`](crate::ACCOUNTS_DOMAIN)). Products keep
-//! everything else about a user (role, quota, display name) in a profile table of their own whose
-//! key references the account's `id`.
+//! [`AccountStore`] owns `aster_forge_auth_accounts` (domain [`ACCOUNTS_DOMAIN`]), whose
+//! migrations (`migrations()`) also create the session and pending sign-in tables that
+//! [`crate::sessions`] and [`crate::sign_in`] write. Products keep everything else about a user
+//! (role, quota, display name) in a profile table of their own whose key references the account's
+//! `id`.
 //!
 //! - **Look up outside, lock first inside.** Find an account (`find_*_in`) before the transaction;
 //!   inside it, the store's lock is the first statement, and the decision is made on the row it
 //!   returns ([`Held::account`]). On `MySQL` an earlier plain read would fix the transaction's
 //!   snapshot, and later plain reads would not see what committed while it waited for the lock.
-//! - **A first factor is not a session.** [`FirstFactor`] (password, passkey) starts a sign-in
-//!   only; everything a signed-in user does takes a [`SessionProof`], which a refresh token or a
-//!   restricted session never gives.
-//! - **The second factor is the kernel's.** The account's lock gives a [`PendingSignIn`] that signs
-//!   nobody in; only the second-factor step under the same lock makes a [`SignedIn`]
-//!   (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors`] for a product without
-//!   second factors). An account with TOTP needs a code or a recovery code, whatever the first
-//!   factor, except a passkey asserted with user verification ([`PasskeyVerification`]), which
-//!   counts as both. Forge does not verify `WebAuthn` assertions (#529): the product does. An
-//!   instance's email-code requirement is the product's to enforce until Forge has email codes.
+//!   The sign-in locks ([`crate::sign_in`]) and the session locks ([`crate::sessions`]) are
+//!   methods of [`AccountStore`] too, so every auth write starts here.
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] is the one
 //!   read that counts the others.
 //!
 //! Every transaction that writes runs on `aster_forge_db`'s retrying boundaries over an
-//! [`AuthConnection`](crate::AuthConnection). Issuing a session:
-//!
-//! ```ignore
-//! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
-//!     return Ok(SignIn::Refused);
-//! };
-//! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
-//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
-//!     SignInDecision::SignedIn(signed_in) => signed_in,
-//!     SignInDecision::SecondFactorNeeded => return Ok(SignIn::AskForTheCode),
-//!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
-//!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
-//! };
-//! let held = signed_in.held();
-//! insert_session(&held.auth().transaction(), held.account().id(), ..).await?;
-//! ```
-//!
-//! Anything that gives access (a passkey, an app password, a share) is inserted under the
-//! account's lock as well, or an insert authorised before a password reset lands after it:
-//!
-//! ```ignore
-//! let SessionLock::Held(held) = accounts.lock_session(txn, &session, Recency::Recent).await? else {
-//!     return Ok(AddPasskey::SignInAgain);
-//! };
-//! insert_passkey(&held.auth().transaction(), held.account().id(), ..).await?;
-//! ```
+//! [`AuthConnection`](crate::AuthConnection).
 
+pub(crate) mod entity;
 mod error;
 mod held;
 #[cfg(feature = "migrations")]
@@ -59,16 +29,15 @@ mod list;
 #[cfg(feature = "migrations")]
 mod migrations;
 mod model;
-mod proof;
-mod rows;
-mod sign_in;
+pub(crate) mod rows;
 mod store;
 
+#[cfg(all(feature = "mfa", feature = "migrations"))]
+pub(crate) use rows::live_ids;
+
 pub use error::AccountStoreError;
-pub use held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
-};
+pub(crate) use error::Result;
+pub use held::{AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,
@@ -79,11 +48,4 @@ pub use migrations::migrations;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
-#[cfg(feature = "mfa")]
-pub(crate) use proof::Factors;
-pub use proof::{
-    AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
-    Recency, SessionKind, SessionProof, SessionProofError,
-};
-pub use sign_in::{NoSecondFactors, NoSecondFactorsError, PendingSignIn, SignedIn};
-pub use store::AccountStore;
+pub use store::{ACCOUNTS_DOMAIN, AccountStore};

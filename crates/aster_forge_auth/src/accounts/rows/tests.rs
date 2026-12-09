@@ -3,21 +3,26 @@
 //! store and the startup contract are tested through the public API in `tests/accounts.rs`.
 
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
-use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_db_migration::{
+    ForgeForeignKey, ForgeMigrations, ForgeTableName, MigrationLockOptions, run_product_migrations,
+};
 use aster_forge_test::database::TestDatabase;
 use sea_orm_migration::prelude::*;
 
 use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
-use crate::ACCOUNTS_DOMAIN;
 use crate::AccountPublicId;
-use crate::accounts::migrations::{m20261208_000001_accounts, migrations, names};
+use crate::accounts::ACCOUNTS_DOMAIN;
+use crate::accounts::migrations::{
+    m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
+    migrations, names,
+};
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::Username;
+use aster_forge_validation::identity::username::Username;
 
 /// Every column, in table order.
 const COLUMNS: &[&str] = &[
@@ -65,18 +70,86 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [names::TABLE]
+        [names::TABLE, names::SESSIONS_TABLE, names::PENDING_TABLE]
     );
     assert_eq!(
         m20261208_000001_accounts::ENTRY.name(),
         "m20261208_000001_accounts"
     );
     assert_eq!(m20261208_000001_accounts::ENTRY.table(), names::TABLE);
+    assert_eq!(
+        m20261209_000001_sessions::ENTRY.name(),
+        "m20261209_000001_sessions"
+    );
+    assert_eq!(
+        m20261209_000001_sessions::ENTRY.table(),
+        names::SESSIONS_TABLE
+    );
+    assert_eq!(
+        m20261209_000002_pending_sign_ins::ENTRY.name(),
+        "m20261209_000002_pending_sign_ins"
+    );
+    assert_eq!(
+        m20261209_000002_pending_sign_ins::ENTRY.table(),
+        names::PENDING_TABLE
+    );
 }
 
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
+    assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
+    assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
+}
+
+fn pending_table() -> EntityTable {
+    EntityTable::of::<crate::accounts::entity::pending_sign_in::Entity>()
+        .unique_index(
+            names::PENDING_TOKEN_HASH_INDEX,
+            &[names::PENDING_TOKEN_HASH],
+        )
+        .index(
+            names::PENDING_ACCOUNT_INDEX,
+            &[names::PENDING_ACCOUNT_ID, names::PENDING_CREATED_AT],
+        )
+        .index(names::PENDING_EXPIRY_INDEX, &[names::PENDING_EXPIRES_AT])
+        .binary_key(names::PENDING_ID)
+        .binary_key(names::PENDING_TOKEN_HASH)
+        .foreign_key(ForgeForeignKey::new(
+            names::PENDING_ACCOUNT_KEY,
+            names::PENDING_ACCOUNT_ID,
+            ForgeTableName::new(crate::ACCOUNTS_TABLE),
+            "id",
+        ))
+}
+
+fn session_table() -> EntityTable {
+    EntityTable::of::<crate::accounts::entity::session::Entity>()
+        .index(
+            names::SESSIONS_ACCOUNT_INDEX,
+            &[names::SESSION_ACCOUNT_ID, names::SESSION_REVOKED_AT],
+        )
+        .index(
+            names::SESSIONS_EXPIRY_INDEX,
+            &[names::SESSION_REFRESH_EXPIRES_AT],
+        )
+        .unique_index(
+            names::SESSIONS_TOKEN_HASH_INDEX,
+            &[names::SESSION_TOKEN_HASH],
+        )
+        .check(m20261209_000001_sessions::kind_check())
+        .binary_key(names::SESSION_ID)
+        .binary_key(names::SESSION_RESTRICTION)
+        .binary_key(names::SESSION_KIND)
+        .binary_key(names::SESSION_TOKEN_HASH)
+        .binary_key(names::SESSION_CURRENT_REFRESH_JTI)
+        .binary_key(names::SESSION_PREVIOUS_REFRESH_JTI)
+        .foreign_key(ForgeForeignKey::new(
+            names::SESSIONS_ACCOUNT_KEY,
+            names::SESSION_ACCOUNT_ID,
+            ForgeTableName::new(crate::ACCOUNTS_TABLE),
+            "id",
+        ))
 }
 
 fn account_table() -> EntityTable {
@@ -131,7 +204,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
         &migrated_db,
         &expected_db,
         ForgeMigrations::new(),
-        [account_table()],
+        [account_table(), session_table(), pending_table()],
     )
     .await;
     migrated_db.close().await.expect("close");
@@ -179,7 +252,7 @@ async fn mysql_schema_equals_entities() {
 fn new_account<'a>(
     username: &'a Username,
     email: &'a NormalizedEmail,
-    password: &'a crate::PasswordHash,
+    password: &'a crate::credentials::PasswordHash,
 ) -> NewAccount<'a> {
     NewAccount {
         username,
@@ -197,7 +270,7 @@ async fn migrated_with_hash(
 ) -> (
     sea_orm::DatabaseConnection,
     aster_forge_db::clock::Clock,
-    crate::PasswordHash,
+    crate::credentials::PasswordHash,
 ) {
     let db = database.connect().await;
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -211,8 +284,8 @@ async fn migrated_with_hash(
     )
     .await
     .expect("accounts migrations");
-    let password = crate::PasswordHashRuntime::with_policy(
-        crate::PasswordHashConcurrency::new::<1>(),
+    let password = crate::credentials::PasswordHashRuntime::with_policy(
+        crate::credentials::PasswordHashConcurrency::new::<1>(),
         aster_forge_crypto::PasswordHashPolicy::new(
             aster_forge_crypto::PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
             aster_forge_crypto::PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),
@@ -230,7 +303,7 @@ async fn migrated_with_hash(
 /// `GeneratedKeyTaken` (retryable), never a taken name or address, and write nothing.
 async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     let (db, clock, password) = migrated_with_hash(&database).await;
-    let policy = aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16;
+    let policy = aster_forge_validation::identity::username::UsernamePolicy::ASCII_4_TO_16;
     let (alice, bobby) = (
         policy.parse("alice").expect("name"),
         policy.parse("bobby").expect("name"),

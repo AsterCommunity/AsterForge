@@ -26,7 +26,7 @@ exclusive-features = [["rustls-aws-lc-rs", "native-tls"]]
 # CI test sets (RFC 0002). Every test that starts PostgreSQL or MySQL sits behind the test-only
 # `database-container-tests`: the import's derived columns, the schema-equals-entity check,
 # migration-lock coordination, the PostgreSQL schema resolution of Forge's tables and
-# `test_support`'s own container cases. The default-feature run keeps the SQLite-only lib and
+# `testing`'s own container cases. The default-feature run keeps the SQLite-only lib and
 # legacy tests. The runner's suite with a real Forge table,
 # `forge_migrations`, runs in `aster_forge_runtime`'s `containers` set: a dev-dependency on that
 # crate here would be a cycle that a release of both cannot publish.
@@ -90,6 +90,7 @@ features = ["database-container-tests"]
 services = ["postgres", "mysql"]
 tests = [
     "lib",
+    "binary_key_order",
     "byte_exact_columns",
     "coordination_containers",
     "schema_cases",
@@ -198,7 +199,7 @@ mysql = ["aster_forge_db/mysql", "sea-orm-migration/sqlx-mysql"]
 # Forwarded to `aster_forge_db`, which selects sqlx's TLS backend for both crates.
 rustls-aws-lc-rs = ["aster_forge_db/rustls-aws-lc-rs"]
 native-tls = ["aster_forge_db/native-tls"]
-# Test support (`test_support`): the identifier and schema-equals-entity checks for crates that
+# Test support (`testing`): the identifier and schema-equals-entity checks for crates that
 # own Forge tables, and `run_product_migrations_until` for products' upgrade tests.
 # Dev-dependencies only: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
@@ -229,7 +230,7 @@ aster_forge_validation = { workspace = true, optional = true }
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
-# The entity derives of `test_support`'s own tests expand to `sea_orm::` paths.
+# The entity derives of `testing`'s own tests expand to `sea_orm::` paths.
 sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The schema-case manifest (tests/fixtures/schema_cases/cases.toml).
@@ -297,6 +298,11 @@ required-features = ["database-container-tests"]
 name = "name_key_columns"
 path = "tests/name_key_columns.rs"
 required-features = ["database-container-tests", "name-key"]
+
+[[test]]
+name = "binary_key_order"
+path = "tests/binary_key_order.rs"
+required-features = ["database-container-tests"]
 
 [[test]]
 name = "postgres_schemas"

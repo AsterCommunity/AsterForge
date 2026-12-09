@@ -214,6 +214,15 @@ services = ["postgres"]
 tests = ["read_only"]
 checks = ["test"]
 
+# A delete an integrity rule refuses is an integrity constraint on every backend: a `RESTRICT` or
+# `NO ACTION` key and a trigger raising class 23 (`integrity_constraint`).
+[[package.metadata.aster-forge.test]]
+name = "integrity-constraint"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["integrity_constraint"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
@@ -271,13 +280,13 @@ native-tls = ["sqlx?/tls-native-tls"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
 database-container-tests = ["test-support", "postgres", "mysql"]
 # Product test support: commit failure injection (`transaction::test_support`),
-# live `pause_point!`s with the `interleave` scenario API, the lock-wait probe
-# (`lock_wait`), the statement counter (`statement_log`) and `clock::LockAwareClock`. Without it,
-# `pause_point!` expands to nothing.
+# live `pause_point!`s with the `testing::interleave` scenario API, the lock-wait probe
+# (`testing::lock_wait`), the statement counter (`testing::statement_log`) and
+# `clock::LockAwareClock`. Without it, `pause_point!` expands to nothing.
 test-support = ["tokio/sync"]
 
 [dev-dependencies]
-# `interleave` tests drive `Scenario::spawn_local` on the runtime of an actix test.
+# `testing::interleave` tests drive `Scenario::spawn_local` on the runtime of an actix test.
 actix-rt.workspace = true
 tokio-util.workspace = true
 aster_forge_logging = { workspace = true, features = ["test-support"] }

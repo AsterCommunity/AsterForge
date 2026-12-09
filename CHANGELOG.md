@@ -34,8 +34,11 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `aster_forge_auth`) — `aster_forge_auth_accounts`, with unique byte-wise `public_id`,
   `username` and `email` and two list indexes (#230). Products move their own account rows into
   it in a later adoption step; nothing is imported yet.
+- `com.astercosm.forge.auth.accounts/m20261209_000001_sessions` (the same set) —
+  `aster_forge_auth_sessions`: every session of an account, keyed by its `sid`, with a foreign key
+  to the account table, and indexes by account and by expiry.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
-  (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
+  (`aster_forge_config::system::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 - `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
   (`aster_forge_auth::verification::migrations()`, features `verification` and
   `migrations` of `aster_forge_auth`) — `aster_forge_auth_verification_tokens`.
@@ -48,7 +51,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities`,
   `…/m20261203_000002_external_auth_login_flows` and
   `…/m20261203_000003_external_auth_pending_flows`
-  (`aster_forge_external_auth::migrations()`, feature `migrations`) — the external identity,
+  (`aster_forge_external_auth::store::migrations()`, feature `migrations`) — the external identity,
   login flow and pending flow tables (#148). The identities' `account_id` references the
   account table (`ON DELETE RESTRICT`), so the set requires `com.astercosm.forge.auth.accounts`:
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
@@ -59,6 +62,28 @@ Products adopting it add one import migration per legacy table (see
 cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
+
+- **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
+  other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
+  (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE
+  `HY000`), and every `SQLite` `SQLITE_CONSTRAINT` (19) code. It
+  covers a `SQLite` `ON DELETE RESTRICT` key, which `SQLite` reports as
+  `SQLITE_CONSTRAINT_TRIGGER` (1811) rather than its foreign-key code, and a trigger that raises an
+  integrity error. Unique and foreign-key violations the driver names keep their kinds;
+  `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
+  class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
+- **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
+  `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
+  parse, queue and return without database work, the same for every address;
+  `DeferredMailWorker::run` delivers each request in one transaction (the account locked first,
+  the product's profile and admission through `AccountHooks`, the allowance of a new link or the
+  live one again, the link, the mail and the audit), two at a time, retrying a deadlock three
+  times, isolating a panic and draining on shutdown. `FlowStores::connect` takes the three stores
+  from one `ForgeReady`; `FlowPolicy` holds the lifetimes, the allowances and `PasswordSignIn`
+  (with it off, a reset is refused on the request path, and a queued one dropped), and
+  `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
+  dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
+  again.
 
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
@@ -122,7 +147,7 @@ cutover: stop old instances before the new one migrates. (#139)
     nobody in (`must_use`, not `Clone`; no transaction before the `Flow` stage, where the product
     locks its own flow row). Only the second-factor step under the same account lock turns it
     into a `SignedIn`: `MfaStore::second_factor_in(pending, SecondFactorInput, &budget)`
-    (`SignInDecision`: `SignedIn`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
+    (`SignInDecision`: `Completed`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
     `NoSecondFactors::sign_in` in a product without second factors (`NoSecondFactors::connect`
     asks the database catalog and refuses when Forge's second-factor tables exist, whatever set
     the component verified; it decides at startup, so turning on second factors means restarting
@@ -143,6 +168,19 @@ cutover: stop old instances before the new one migrates. (#139)
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
+  - "Confirm it's you" in place: `reverify(auth, &SessionProof)` is `ReverifyLock::Pending` when,
+    under the account's lock, the session is live; else `SignInAgain`. The second-factor step
+    completes it with a `ReverifyInput` (`PendingSignIn<'t, S, P>` with the sealed `SignInPurpose`:
+    `NewSession` takes a `SecondFactorInput` and completes into `SignedIn`, `InPlace` takes a
+    `ReverifyInput` and completes into `Reverified`; `SecondFactorInput` moves to `accounts`). The
+    live session counts as one factor: an account with TOTP confirms with a code alone (one
+    attempt of the budget first) or a passkey with user verification, never with a password alone
+    (`SecondFactorNeeded`) or a recovery code; one without confirms with a password or a passkey,
+    never with a code. `Reverified` (not
+    `Clone`, `must_use`) gives the lock, the session (the token's `sid`, which `SessionProof` now
+    keeps; the proofs are `Clone`, no longer `Copy`) and its new sign-in time, the clock read under
+    the lock, for the product's update of exactly that one live session row in the same
+    transaction. The session version does not move: nobody is signed out.
   - Administration: `lock_for_admin(auth, &Actor, target, Recency)` locks the acting account and
     the target in ascending id order (once when they are the same) and judges the actor's session
     under its lock first, recency on the clock read after both locks (`Actor::Offline` has no
@@ -213,7 +251,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db_migration::legacy::LegacyImport::parents(&[ParentKey { column, table,
   parent_column }])` refuses, before anything changes, legacy rows whose parent row is not there
   yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
-  parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
+  parent_table, ids }`). `aster_forge_external_auth::store::legacy::identities()` declares its
   account key, so identities imported before their accounts are named instead of failing at the
   first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::insert_keeping_ids(db,
   statement)` runs an `INSERT` that copies ids, keeping ids of `0` on `MySQL`, for other imports.
@@ -249,7 +287,7 @@ cutover: stop old instances before the new one migrates. (#139)
   one-second lease. `LeaseTtl::from_secs(NonZeroU32)` stays for a lease known only at run time
   (a deserialized setting). Forge's own examples, tests and docs use `secs::<N>()`.
 
-- **Statement counter for tests (#449)** — `aster_forge_db::statement_log::StatementLog` (feature
+- **Statement counter for tests (#449)** — `aster_forge_db::testing::statement_log::StatementLog` (feature
   `test-support`) is a metrics recorder that keeps the kind and outcome of every statement its
   handles run, so a test can assert what a store call sends. It counts statements, not round
   trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are not in it.
@@ -517,7 +555,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
   `DatabaseErrorKind` is exhaustive add the arm.
-- **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
+- **One lock-wait probe for tests: `aster_forge_db::testing::lock_wait` (`test-support`, #270)** —
   `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
   `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
   contender, and panics with `LockEvidence` if the contender finishes first or never waits),
@@ -1438,7 +1476,7 @@ cutover: stop old instances before the new one migrates. (#139)
   marks a step in async production code where a race test can stop an
   operation. Without the `test-support` feature it expands to a compile-time
   name check only, so release builds contain no code and gain no dependency.
-  With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
+  With the feature, `testing::interleave::Scenario` arms points, spawns labelled tasks, waits until a task
   is paused at a point (`PausePoint::reached`), lets other hits through
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
   A writes" instead of relying on sleeps. `Scenario::spawn` takes a `Send`
@@ -1592,11 +1630,389 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
+  targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
+  db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
+  db_migration, cache, metrics, http and validation. Filters on the old targets (`RUST_LOG`, log
+  queries) need the new paths, for example:
+  - `aster_forge_cache::redis_cache` → `aster_forge_cache::backend::redis`;
+  - `aster_forge_runtime::lease` → `aster_forge_runtime::lease::supervisor`;
+  - `aster_forge_tasks::consumer` → `aster_forge_tasks::queue::consumer`;
+  - `aster_forge_tasks::schedule` → `aster_forge_tasks::scheduled::schedule::run`.
+
+  A filter on a crate (`aster_forge_tasks=debug`) is unchanged.
+- **`aster_forge_validation` identity and `aster_forge_db_migration` test support moved (breaking,
+  #557)** — `aster_forge_validation::login` → `aster_forge_validation::identity::login` and
+  `aster_forge_validation::username` → `aster_forge_validation::identity::username`;
+  `aster_forge_db_migration::test_support` → `aster_forge_db_migration::testing` (RFC 0004: test
+  support lives under `testing`). The items keep their names. Pure move: no behaviour change.
+- **`aster_forge_auth` laid out by domain, one path per item, its features named after the domains
+  (breaking for every import and every feature list, #548)** — `src/` is grouped into
+  `credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification` and `flows`,
+  and the crate root no longer re-exports their items: import each item from its domain module.
+  What every domain shares stays at the root (`AccountId`, `AccountPublicId`, `SessionVersion`,
+  `SessionId`, `RefreshJti`, `AuthError`, `AuthTxn`, `AuthConnection`, `stage`, the table names),
+  from a private `shared` module.
+  `accounts/` no longer holds the sessions, pending sign-ins and sign-in, and `account/` is gone.
+  Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_auth::ACCOUNTS_DOMAIN` | `aster_forge_auth::accounts::ACCOUNTS_DOMAIN` |
+  | `aster_forge_auth::MFA_DOMAIN` | `aster_forge_auth::mfa::MFA_DOMAIN` |
+  | `aster_forge_auth::DOMAIN`, `aster_forge_auth::verification::DOMAIN` | `aster_forge_auth::verification::VERIFICATION_DOMAIN` |
+  | `aster_forge_auth::{JwtVerifier, JwtSigner, JwtDomain, JwtKey, JwtAlgorithm, TokenClaims, VerifiedToken, AuthTokenPair, AuthTokenType, Restriction, TokenLifetimes, IdSource, RandomIdSource}` | `aster_forge_auth::tokens::{…}` |
+  | `aster_forge_auth::{TokenLifetime, JwtLeeway, TokenBytes}` (and their `…Bounds`) | `aster_forge_auth::tokens::{…}` |
+  | `aster_forge_auth::{PasswordHashRuntime, PasswordHash, PasswordWorkError, DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHashConcurrency}` | `aster_forge_auth::credentials::{…}` |
+  | `aster_forge_auth::{CredentialVerifier, CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome, CredentialRejection, CredentialRejectionReason, IdentifierParser, VerifiedCredential, DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, InputBytes}` | `aster_forge_auth::credentials::{…}` |
+  | `aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy, MAX_LOGIN_BACKOFF_DOUBLINGS, login_backoff_source, CredentialIdentifier, ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES, BackoffThreshold, BackoffSeconds}` | `aster_forge_auth::credentials::{…}` |
+  | `aster_forge_auth::{BearerSessions, BearerSessionsBounds}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{Sessions, SessionTokens, SessionTokensError, SessionsConnectError, IssuedSession, LiveRequest, SessionCredential, SessionInfo, CatalogName, ForeignKeyAction, Refresh, RefreshRefusal, REFRESH_REUSE_GRACE, BearerIssue, BearerRequest, BearerToken, IssuedBearer}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{SessionProof, PasswordChangeProof, AccessReviewProof, SessionKind, SessionProofError, Recency, RECENT_SIGN_IN, SessionLock, HeldSession, SignedIn, Actor, AdminLock}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{PendingLookup, PendingToken, PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{FirstFactor, PasskeyVerification, PendingSignIn, SignInPurpose, NewSession, Continued, InPlace, Reverified, ReverifyInput, SecondFactorInput, NoSecondFactors, NoSecondFactorsError, SignInLock, ContinuedLock, ReverifyLock}` | `aster_forge_auth::sign_in::{…}` |
+  | `aster_forge_auth::mfa::SignInDecision` | `aster_forge_auth::sign_in::SignInDecision` |
+
+  The sign-in locks of `AccountStore` (`lock_first_factor`, `continue_sign_in`, `reverify`), its
+  session locks (`lock_session`, `lock_for_admin`) and `bump_session_version` are defined in
+  `sign_in` and `sessions` now; they are still `AccountStore` methods, so the call sites stay.
+  The features follow the domains: `jwt` is `tokens`, `account-flows` is `flows`, `store` is part
+  of `accounts` and `login-backoff` is part of `credentials`. **No feature is on by default**:
+  name what you use (`features = ["tokens"]` for what `jwt` gave by default; `password` alone
+  stays for a consumer that only hashes). The test targets `account` and the sessions part of
+  `accounts` are now `txn` and `sessions`.
+- **`aster_forge_cache`, `aster_forge_metrics`, `aster_forge_http`, `aster_forge_validation`,
+  `aster_forge_observability`, `aster_forge_process` and `aster_forge_storage_core` laid out
+  (breaking for two module paths, #557)**:
+  - `aster_forge_validation::email_policy` → `aster_forge_validation::email::policy`. The crate's
+    `src/tests.rs` is split into each module's `tests.rs`.
+  - `aster_forge_storage_core`'s modules `object_key` and `s3_config` become private; their items
+    keep their root paths (`aster_forge_storage_core::object_key::normalize_object_key` →
+    `aster_forge_storage_core::normalize_object_key`).
+  - Private modules only, no public path changes:
+    - `aster_forge_cache`: `backend/{memory, redis, reservation}` and `rate/{gcra, limiter}`.
+      The `CacheBackend` trait, `CacheExt` and `create_cache` move out of `lib.rs` into
+      `backend.rs`.
+    - `aster_forge_metrics`: `shared.rs` → `infrastructure.rs`, and the inline tests of `lib.rs`
+      and `otlp.rs` move to files.
+    - `aster_forge_http`: `reqwest_client.rs` → `buffered.rs`.
+    - `aster_forge_observability` and `aster_forge_process`: no `mod.rs`.
+  - Pure move: no behaviour change.
+- **`aster_forge_cloud_files_*` same-named modules untangled; core items have one path (breaking
+  for core module paths, #556)** — `aster_forge_cloud_files_core` has one domain, so its items
+  are public at the root only: its 17 modules are now private, and module paths such as
+  `aster_forge_cloud_files_core::backend::CloudBackend` or
+  `aster_forge_cloud_files_core::backend_error::CloudBackendError` are gone; import
+  `aster_forge_cloud_files_core::CloudBackend` and the rest from the root, which re-exports every
+  item as before. Inside the crates (no other public path changes):
+  - core: `backend_error` becomes `backend/error`, apart from the crate's own `error`; the upload
+    runner tests move from `#[path = "upload_runner_tests.rs"]` to `upload/runner_tests.rs`.
+  - windows: the CFAPI FFI is grouped under `native/`: `native.rs` becomes `native/calls.rs` and
+    `native_connection` becomes `native/connection`, so its `snapshot.rs` no longer sits beside
+    the portable `connection/snapshot.rs` under the same parent name. The inline tests of
+    `waiter_registry` move to `waiter_registry/tests.rs`.
+  - linux: the root `namespace` and `remote` (acceptance of namespace changes) move to
+    `acceptance/{namespace, remote}`, apart from `writeback/{namespace, remote}` (applying them).
+
+  Pure move: no behaviour change.
+
+- **`aster_forge_runtime`, `aster_forge_mail`, `aster_forge_audit` and `aster_forge_db_migration`
+  laid out by domain (breaking, #557)** — every public item has one path, at the crate root:
+  - `aster_forge_runtime`: the public modules `buffered`, `component`, `health`, `lease`,
+    `lifecycle`, `phase`, `shutdown` and `startup` become private, so
+    `aster_forge_runtime::health::HealthStatus` → `aster_forge_runtime::HealthStatus`,
+    `aster_forge_runtime::startup::StartupCoordinator` → `aster_forge_runtime::StartupCoordinator`
+    and so on (every item was already re-exported at the root). The lease table's store and
+    migrations move under `lease/` (`lease/{supervisor, store, migrations}`), and `health.rs` is
+    split into `health/{report, registry}`.
+  - `aster_forge_mail`: the public modules `config`, `message`, `outbox`, `sender` and `template`
+    become private; their items keep their root paths (`aster_forge_mail::outbox::MailOutboxStatus`
+    → `aster_forge_mail::MailOutboxStatus`). `aster_forge_mail::outbox::retry_delay_secs`, the one
+    item that had no root path, becomes `aster_forge_mail::retry_delay_secs`. The outbox table's
+    store and migrations move under `outbox/`, and `template.rs` is split into
+    `template/{catalog, render, text}`.
+  - `aster_forge_audit` (`recovery_file` becomes `recovery/publish`) and `aster_forge_db_migration`
+    (the product migration helpers move under `product/`, `schema.rs` is renamed `columns.rs`,
+    and `legacy/import.rs` is split by phase into `check`, `copy`, `derive` and `sql`) keep their
+    public paths.
+  - No `mod.rs` is left in these crates, and inline test modules of 200 lines or more moved to
+    `x/tests.rs`. Pure move: no behaviour change.
+- **`aster_forge_middleware` laid out by concern, one path per item (breaking for every import,
+  #554)** — each concern is one module: its framework-neutral core at the module root and its
+  adapters in `actix` and `axum` submodules behind the features of the same names. The
+  framework-first `actix`, `axum` and `shared` modules are gone, and an adapter module no longer
+  re-exports its concern's core items, so each item has one path. Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_middleware::shared::{cors, csrf, rate_limit, security_headers}::<item>` | `aster_forge_middleware::{cors, csrf, rate_limit, security_headers}::<item>` |
+  | `aster_forge_middleware::actix::<concern>::<item>` | `aster_forge_middleware::<concern>::actix::<item>` (`client_ip`, `cors`, `csrf`, `metrics`, `rate_limit`, `request_id`, `security_headers`) |
+  | `aster_forge_middleware::axum::<concern>::<item>` | `aster_forge_middleware::<concern>::axum::<item>` |
+  | `aster_forge_middleware::actix::metrics_auth::<item>` | `aster_forge_middleware::metrics_auth::actix::<item>` |
+  | `aster_forge_middleware::axum::{request_id, security_headers, metrics}` (functions) | `aster_forge_middleware::{request_id, security_headers, metrics}::axum::{request_id, security_headers, metrics}` |
+  | core items re-exported by an adapter (`actix::cors::CorsAllowedOrigins`, `axum::rate_limit::RateLimitTier`, `actix::csrf::CSRF_COOKIE`, `actix::security_headers::X_FRAME_OPTIONS_VALUE`, …) | the concern root only: `cors::CorsAllowedOrigins`, `rate_limit::RateLimitTier`, `csrf::CSRF_COOKIE`, `security_headers::X_FRAME_OPTIONS_VALUE` |
+
+  There are still two `CsrfTokenNames` types: the core `csrf::CsrfTokenNames` (HTTP 1 headers,
+  which the Axum adapter uses; it was `axum::csrf::CsrfTokenNames` too) and the Actix
+  `csrf::actix::CsrfTokenNames` (HTTP 0.2 headers).
+
+- **`aster_forge_config` laid out by its two domains (breaking, #550)** — the root's 17 flat
+  modules are split into two public domain modules, and every item has one path:
+  - `aster_forge_config::file` is the product's `config.toml`: `config_file` becomes
+    `file::write`, `config_migrations` becomes `file::migrations` (no longer sharing a name with
+    the system-config table's migrations), and `environment` and `generated_secrets` become
+    `file::environment` and `file::generated_secrets`. The `ValidatableConfig` implementations of
+    the `database` and `logging` sections live in `file/sections/`.
+  - `aster_forge_config::system` is the runtime system configuration in the database (registry,
+    settings, values, the record, runtime snapshots, the table, its Forge migrations and reload
+    notifications). Its items are no longer re-exported from the root: `ConfigKey`,
+    `ConfigRegistry`, `SystemConfigStore`, `SystemConfigEntry`, `migrations()`, `legacy`,
+    `build_config_sync_runtime` and the rest become `aster_forge_config::system::<item>`.
+  - The root keeps what both domains share: `ValidatableConfig`, `ValidateConfig`,
+    `load_config`, `define_config_registry!`, the error types and `Result`. The test helpers
+    module `test_support` is renamed `testing` (`testing::assert_setting_round_trips`, RFC 0004).
+  - The `config-migrations` test set filters on `file::migrations`. Pure move: no behaviour
+    change.
+- **`aster_forge_tasks` laid out by domain (#551)** — the 21 private root modules are grouped by
+  domain: `queue` (the durable task queue: `consumer`, `dispatch`, `ensure`, `execution`,
+  `heartbeat`, `lease`, `registry`, `retry`, `spec`, `steps`), `scheduled` (scheduled runtime
+  tasks: `dedupe`, `key`, `metadata`, `schedule`, `store`, `migrations`) and `runtime` (`loops`,
+  `component`, `wakeup`, `temp`); `schedule.rs` is split into its types, the leased group and
+  the runner. The modules stay private and every item keeps its one path at the crate root, so no
+  public path changes. Pure move: no behaviour change.
+- **`aster_forge_external_auth` laid out by domain, one path per item (breaking, #552)** — the
+  public paths are the domain modules `provider`, `flow` and `store`, and the root re-exports
+  only the crate-wide error types (`ExternalAuthError`, `ExternalAuthFieldProblem`,
+  `OAuth2ErrorCode`, `ProviderFailure`, `ProviderFailureClass`, `ProviderProblem`,
+  `ProviderReply`, `ProviderStep`, `Result`). The built-in drivers are the feature-gated
+  submodules of `provider` (RFC 0004 rules 3 and 4: no `provider`/`providers` siblings).
+
+  | Before | After |
+  | --- | --- |
+  | `ExternalAuthProviderKind`, `ExternalAuthProtocol`, `ExternalAuthProviderOptions`, `MicrosoftExternalAuthProviderOptions`, `EXTERNAL_AUTH_TYPE_STORAGE_LEN`, `parse_external_auth_provider_options`, `serialize_external_auth_provider_options` (root or `types::`) | `provider::<item>` |
+  | `ExternalAuthProviderDriver`, `ExternalAuthProviderDescriptor`, `ExternalAuthProviderConfig`, `ExternalAuthProviderTestCheck`, `ExternalAuthProviderTestResult` (root or `driver::`) | `provider::<item>` |
+  | `ExternalAuthProviderRegistry`, `default_registry` (root or `registry::`) | `provider::<item>` |
+  | `normalize::<item>` | `provider::normalize::<item>` |
+  | `providers::{oidc, oauth2, github, google, microsoft, qq}::<item>` | `provider::{oidc, oauth2, github, google, microsoft, qq}::<item>` (same features) |
+  | `ExternalAuthAuthorizationStart`, `ExternalAuthCallback`, `ExternalAuthProfile` (root or `driver::`) | `flow::<item>` |
+  | `ExternalIdentityStore`, `ExternalIdentity`, `ExternalAuthField`, `ExternalAuthStoreError`, `IdentityCursor`, `IdentityPage`, `IdentityId`, `IdentityNamespace`, `IdentitySubject`, `ProviderId`, `MAX_IDENTITY_PAGE`, `DOMAIN` | `store::<item>` |
+  | `migrations()`, `legacy::<item>` | `store::migrations()`, `store::legacy::<item>` |
+
+  In the source, `types.rs` is `provider/kind.rs`, the flow values left `driver.rs` for `flow.rs`,
+  `store/types.rs` is `store/identifiers.rs`, the migrations moved under `store/`, `mod.rs` files
+  and `#[path]` are gone, the test support module is `testing`, and the long inline tests
+  (`provider/microsoft.rs`, `provider/registry.rs`) and test files (`store/migrations/tests.rs`,
+  `store/tests/identities.rs`) are split by group. Pure move: no behaviour change.
+- **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
+  #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
+  their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,
+  `aster_forge_webdav::plan_put_request` is `aster_forge_webdav::methods::put::plan_put_request`,
+  and so on for every item. Import each item from its module below. The macro
+  `aster_forge_webdav::dav_capability_profile!` stays at the root. Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_webdav::<item>` (all root re-exports) | `aster_forge_webdav::<module>::<item>`, the module it lives in |
+  | `aster_forge_webdav::{actix, axum}` | `aster_forge_webdav::transport::{actix, axum}` |
+  | `aster_forge_webdav::{request, response, xml, multistatus}` | `aster_forge_webdav::wire::{request, response, xml, multistatus}` |
+  | `aster_forge_webdav::protocol` | `aster_forge_webdav::wire::headers` |
+  | `aster_forge_webdav::xml_response` | `aster_forge_webdav::wire::xml::response` |
+  | `aster_forge_webdav::{put, patch, lock, mutation, property, deltav, traversal, conditional, resource}` | `aster_forge_webdav::methods::{…}` |
+  | `aster_forge_webdav::{capability, extension, preference}` | `aster_forge_webdav::discovery::{…}` |
+  | `aster_forge_webdav::{backend, credential, event}` | `aster_forge_webdav::ports::{…}` |
+
+  `aster_forge_webdav::path` stays a root module: every group uses it.
+
+- **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
+  `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
+  (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
+  `aster_forge_crypto::hash` and `aster_forge_crypto::secret_envelope` are removed, so every item
+  has one path, from the crate root: `hash::{sha256_hex, bytes_to_hex, hash_password, …}` and
+  `secret_envelope::{encrypt_secret, decrypt_secret}` become `aster_forge_crypto::sha256_hex` and
+  so on. Pure move: no behaviour change.
+- **`aster_forge_db`'s test support moves under `testing` (breaking, #549)** — the three
+  `test-support` modules leave the crate root, where `lock_wait` sat beside the production `lock`:
+  `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
+  → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
+  `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
+  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
+  The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
+  crate root they were already re-exported at (`aster_forge_db::connection::Database` →
+  `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →
+  `aster_forge_db::DbMetricsRecorder`, `aster_forge_db::sql::ExecuteSql` →
+  `aster_forge_db::ExecuteSql`, and so on). Pure move: no behaviour change.
+- **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
+  link again used to issue a new one, so anyone who knew an address could end the link already
+  in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
+  is replaced by `plan_link_in` (read under the account lock, before the product's mail
+  allowance; `LinkPlan::is_repeat` tells the allowance which it is) and `mail_link_in` (the
+  `Token` stage), which decides on the row it locked, whatever the plan read: the live link is
+  mailed again while more than half its lifetime is left and its target, binding and key are
+  unchanged, its expiry only ever moving earlier (`min(stored, now + lifetime, not_after)`,
+  written under the lock); otherwise a new link is issued. `IssuedLink::is_repeat` says
+  which it was. Two concurrent requests therefore share one link instead of one ending the
+  other's; the allowance counts every mail once (a plan and its mail differ only when another
+  request wrote the row in between, or the link crossed half its lifetime), so the links mailed
+  stay within the new-link and repeat limits together. A link's secret is now HMAC-SHA-256 under a
+  `LinkKey` over the purpose, subject and the issue's random id, so the store can derive it again;
+  the table still holds only its SHA-256, and without the key nothing in it gives a link.
+  - **Migration (products):** `connect_with` takes `TokenKeys` (`TokenKeys::derive(&master_key)`
+    gives both the `CodeHashKey` and the `LinkKey`). Call `plan_link_in` where `issue_link_in`
+    was, before the cooldown, and `mail_link_in(token, plan, lifetime)` at the `Token` stage. A
+    repeat has the same `IssueId`, so give every link mail an idempotency key of its own.
+    `MIN_CODE_HASH_KEY_BYTES` and `MAX_CODE_HASH_KEY_BYTES` are renamed `MIN_TOKEN_KEY_BYTES` and
+    `MAX_TOKEN_KEY_BYTES` (both keys share them). Links issued before the update still verify;
+    they are not mailed again.
+  - `aster_forge_crypto::HmacSha256Key::mac` gives the raw 32-byte tag (zeroed on drop) beside
+    `mac_hex`.
+- **TOTP import judged before writing (breaking, #230)** — `mfa::TotpImport` (features `mfa` and
+  `migrations`) is the one way a product imports its own TOTP factors, in its adoption migration
+  after the account import. The product decrypts its rows with its own key and hands over
+  `ImportedTotp` records (account, `TotpImportSecret`, `enabled_at`, the latest step it
+  accepted); `TotpImportSecret` has no `Debug` or `Display` of its value and is zeroed on drop.
+  Every record is judged before anything is written (`TotpImportProblem::{Duplicate,
+  UnknownAccount, FactorExists, SecretSize, EnabledAt, StepAfterTheWindow}`, refusals carry the
+  account and the problem, never a secret), then all are written in one transaction; a rerun after
+  they were written is `AlreadyImported`. The import deletes nothing of the product's. It imports
+  no recovery codes: a product's are stored with another hash (`AsterDrive`: Argon2) and can't
+  become Forge's.
+  `MfaStore::adopt_totp_secret_in` is removed, with `MfaField::{AdoptedSecret,
+  AdoptedEnabledAt}`, `MfaFieldProblem::{Timestamp, OutOfRange}` and
+  `MfaStoreError::AdoptedStepAfterTheWindow`.
+
+- **Mail allowances of several windows (breaking, #230)** — a cooldown allowed one send per
+  period; the design's limits are several at once (one a minute and four new links an hour;
+  three a day to the same address). `CooldownStore::try_start_in` and `CooldownDecision` are
+  replaced by `try_take_in(txn, purpose, subjects, &Allowance) -> AllowanceDecision { Taken,
+  UsedUp { retry_after } }`. An `Allowance` is one to four `AllowanceWindow`s (`count` 1 to 16
+  per `CooldownPeriod`, distinct periods), built from configuration; a plain cooldown is
+  `Allowance::one_per(period)`. Each take is a stored slot: a take needs a free slot in every
+  window of every subject, takes the earliest of each, and otherwise moves nothing. Windows are
+  named by their period, so windows of one purpose with the same period share their slots
+  across allowances (the minute shared by a new link and the same link again).
+  `CooldownSubject::Pair(subject, address)` limits one requester's mail to one address, and
+  `clear_in(txn, purpose, subjects)` frees a purpose's slots (a used link, a changed address).
+  `delete_expired` deletes slot rows that are free again, the placeholders a take leaves
+  included; it and `clear_in` lock rows one primary key at a time in key order, as a take does
+  (the upkeep skipping rows a take holds), and delete by primary key, so neither deadlocks with
+  a take. `VerificationFieldProblem::Duplicate` and `CooldownField::Windows` are new.
+  - **Migration (products):** build an `Allowance` where a `CooldownPeriod` was passed, call
+    `try_take_in` where `try_start_in` was, and match `AllowanceDecision`. The test-support read
+    `find` is replaced by `slots` (`AllowanceSlotSnapshot` per taken slot). The log event is
+    `verification allowance decided` (`decision` `taken` or `used_up`).
+  - **Schema:** the unreleased entry `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns`
+    changes in place: one row per slot, primary key `(subject_digest, purpose, period_secs,
+    slot)`. It is in no published version; databases migrated from master before this change
+    must be recreated.
+
+- **Mail allowances of several windows (breaking, #230)** — a cooldown allowed one send per
+  period; the design's limits are several at once (one a minute and four new links an hour;
+  three a day to the same address). `CooldownStore::try_start_in` and `CooldownDecision` are
+  replaced by `try_take_in(txn, purpose, subjects, &Allowance) -> AllowanceDecision { Taken,
+  UsedUp { retry_after } }`. An `Allowance` is one to four `AllowanceWindow`s (`count` 1 to 16
+  per `CooldownPeriod`, distinct periods), built from configuration; a plain cooldown is
+  `Allowance::one_per(period)`. Each take is a stored slot: a take needs a free slot in every
+  window of every subject, takes the earliest of each, and otherwise moves nothing. Windows are
+  named by their period, so windows of one purpose with the same period share their slots
+  across allowances (the minute shared by a new link and the same link again).
+  `CooldownSubject::Pair(subject, address)` limits one requester's mail to one address, and
+  `clear_in(txn, purpose, subjects)` frees a purpose's slots (a used link, a changed address).
+  `delete_expired` deletes slot rows that are free again, the placeholders a take leaves
+  included; it and `clear_in` lock rows one primary key at a time in key order, as a take does
+  (the upkeep skipping rows a take holds), and delete by primary key, so neither deadlocks with
+  a take. `VerificationFieldProblem::Duplicate` and `CooldownField::Windows` are new.
+  - **Migration (products):** build an `Allowance` where a `CooldownPeriod` was passed, call
+    `try_take_in` where `try_start_in` was, and match `AllowanceDecision`. The test-support read
+    `find` is replaced by `slots` (`AllowanceSlotSnapshot` per taken slot). The log event is
+    `verification allowance decided` (`decision` `taken` or `used_up`).
+  - **Schema:** the unreleased entry `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns`
+    changes in place: one row per slot, primary key `(subject_digest, purpose, period_secs,
+    slot)`. It is in no published version; databases migrated from master before this change
+    must be recreated.
+
+- **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
+  there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
+  comparisons on these columns give the same order on all three backends (prefix queries use the
+  range form, `k >= 'ab' AND k < 'ac'`). The unreleased Forge entries that use it change in
+  place, and the PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects
+  the collation on PostgreSQL.
+  Comparing such a column with a default-collation column needs nothing (the non-default
+  implicit collation wins); only a column declared with another non-default collation needs
+  `COLLATE "C"` on one side. On PostgreSQL, `LOWER`, `ILIKE` and `~*` fold ASCII only on these
+  columns. `binary_key` is a frozen `ddl` helper changed in place: allowed because no entry using
+  it has been released; after the first release a new shape is a new helper. PostgreSQL databases
+  migrated from master before this change keep the default collation (entries do not rerun, and
+  the runtime schema check does not read collations): recreate them.
+
+- **Forge-owned sessions (breaking, #230)** — sessions move from product tables into
+  `aster_forge_auth_sessions` (accounts domain, a new migration entry), written only by the kernel
+  (47, 2026-12-09):
+  - `accounts::Sessions`, built with `Sessions::connect(&ready, tokens).await`. It refuses to
+    start when a foreign key into the sessions table (a product's per-session extras) is not
+    `ON DELETE CASCADE` (`SessionsConnectError::ExtrasNotCascading`, naming the table and the
+    constraint as `CatalogName`s and the action as a `ForeignKeyAction`). `SessionTokens::new(signer, verifier)` signs and verifies a probe pair and
+    refuses a signer and verifier that disagree (`SessionTokensError::{DomainMismatch, Signing,
+    KeyMismatch}`):
+    - `issue_in(SignedIn, lifetimes)` inserts the session row and signs its first pair; the
+      restriction comes from the account.
+    - `live(access_token) -> Option<LiveRequest>` reads the session row and its account per
+      request. `SessionProof`, `PasswordChangeProof` and `AccessReviewProof` are built only from
+      a `LiveRequest` (`::new(&live)`), so a session signed out on its own stops at its next
+      request. `SessionProofError` keeps only `Restricted`.
+    - `refresh(refresh_token, lifetimes)` rotates on the row under the account lock. Within
+      `REFRESH_REUSE_GRACE` (10 s) the replaced token gets the same pair again; after it, reuse
+      revokes this session only (`RefreshRefusal::Reused`). A refresh read on a clock behind the
+      rotation's counts as inside the window, which grows by that skew.
+    - `revoke_in`, `revoke_others_in(&HeldSession)`, `sign_out_in(&HeldSession)`, `list_in`
+      (device list) and `delete_expired`: candidates read without a lock, their accounts locked
+      `SKIP LOCKED` one primary key at a time, the candidates still present deleted by key with
+      the ended condition checked again, so it waits for no one and locks no live row, no other
+      account and no range (MySQL).
+  - `lock_session`, `lock_for_admin` (the actor) and `reverify` lock the session row under the
+    account lock and judge recency on its sign-in time. `SessionLock::Held(HeldSession)` is the
+    lock and its live session as one value, the witness products' inserts of anything that gives
+    access take.
+  - `reverify` writes the session's sign-in time itself: `Reverified` has `held()`, `session()`,
+    `signed_in_at()` and `into_held()`, no `into_parts`. `NoSecondFactors::sign_in` is async.
+  - `bump_session_version` revokes every live session row of the account.
+  - Pending sign-ins in `aster_forge_auth_pending_sign_ins` (a new migration entry,
+    `m20261209_000002_pending_sign_ins`): `MfaStore::second_factor_in` answers
+    `SignInDecision::SecondFactorNeeded(PendingToken)` after starting one, and
+    `Sessions::find_pending(&token)` looks it up before the transaction and
+    `AccountStore::continue_sign_in(auth, &lookup)` locks the account first, then the row, at the
+    `Flow` stage (`ContinuedLock`). A code of the account's active TOTP completes it and deletes
+    the row; without TOTP by then the step answers `SignInDecision::SignInAgain`, spending
+    nothing. It ends with the account's sessions or its disabling, at
+    `PENDING_SIGN_IN_LIFETIME` (5 minutes), and beyond `PENDING_SIGN_INS_KEPT` (5) per account. `FirstFactor::from_mfa_flow` is removed. The startup
+    cascade check and `delete_expired` cover the table.
+  - Bearer sessions for launchers (`SessionCredential::Bearer`, in the same table):
+    `issue_bearer_in(signed_in, lifetime, keep)` stores only the token's SHA-256 and revokes the
+    account's oldest live bearer sessions beyond `keep` (`BearerSessions`, 1 to 100), and refuses
+    an account that must change its password (`BearerIssue::Restricted`); `bearer(&token)` checks
+    one on every request and makes no session proof; `rotate_bearer_in(&held, &token, lifetime)`
+    replaces the token on the same `sid`, once, locking only the held account's row;
+    `revoke_bearer_in(&held, &token)` invalidates one, fenced on the token; `revoke_bearers_in(&held)`
+    signs the launchers out and leaves browser sessions and the version alone. A check constraint
+    keeps the two kinds' columns apart, so MySQL 8.0.19 or later is required (check constraints
+    are enforced from 8.0.16; the documented minimum, not yet checked at startup, #536). `revoke_others_in` ends other browser sessions only; `list_in` lists both kinds.
+  - The account import moves every `session_version` on by one, so every token issued before
+    the upgrade ends (also those checking only the version); the largest version is refused
+    (`ImportProblem::AtTheLargest`, fix `ResetSessionVersion`).
+  - Removed: `RefreshTokenService`, `RefreshSessionStore`, `RefreshCoordinator`,
+    `classify_refresh`, `RefreshPolicy`, `RefreshRotationRequest`, `RefreshSession`,
+    `RefreshDecision`, `RefreshRejection`, `RefreshStoreOutcome`, `RefreshError`,
+    `RefreshOutcome`, `ClientContext`, `ReuseWindow`, `RefreshConcurrency`,
+    `AuthError::{ResourceLimit, Cancelled}`, and `JwtSigner::issue`. `JwtSigner::new(key, domain, ids)` takes no clock, and signing is
+    crate-private: only `Sessions` signs, from a row it wrote.
+  - `jwt` is verification only (`JwtVerifier`, claims); `JwtSigner`, `IdSource` and
+    `RandomIdSource` need `accounts`. The JWT contract tests moved in-crate, and the
+    `session_flow` example runs the whole path on SQLite.
+
 - **The config store takes only values the registry made (breaking, #522)** — a registered
   setting could still be saved without its write check (`upsert` took a string), so a value its
   type refuses could reach the table and refuse the next start. Every store write now takes a
   value only `ConfigRegistry` makes, so an unchecked save of a registered key does not compile.
-  - New in `aster_forge_config`: `CheckedValue` (a registered setting's value that passed
+  - New in `aster_forge_config::system`: `CheckedValue` (a registered setting's value that passed
     `normalize_value`), `CustomValue` (a custom key's value) and
     `StorageValue::{Registered, Custom}`. Their fields are private and only the registry builds
     them. `normalize_value` and `value_to_normalized_storage` return `CheckedValue`,
@@ -1913,7 +2329,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, depth, &credentials)`; the same for `enforce_parent_unlocked` |
   | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, depth, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
   | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
-  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::methods::lock::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
   | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
   | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
   | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
@@ -2440,7 +2856,7 @@ cutover: stop old instances before the new one migrates. (#139)
     from that function's warnings.
 
 - **`MetricsBasicAuth::new` is infallible; the realm is a const-validated `MetricsRealm`
-  (breaking, #428)** — `aster_forge_middleware::actix::metrics_auth::MetricsRealm::new` is a
+  (breaking, #428)** — `aster_forge_middleware::metrics_auth::actix::MetricsRealm::new` is a
   `const fn` that accepts non-empty printable ASCII without `"` or `\`, so an invalid realm in a
   `const` item fails to compile. `MetricsBasicAuth::new(config, realm: MetricsRealm) -> Self`
   replaces the fallible `new(config, &str)`, and `MetricsBasicAuthError` (whose only variant was
@@ -3786,7 +4202,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `Cycle { cycle: Vec<&'static str> }`, the component names in order (same `Display`).
   - `aster_forge_db_migration::ForgeMigrationsAssemblyError::DuplicateEntry(String)` →
     `DuplicateEntry { domain, entry }`, like `InvalidEntryName`.
-  - `aster_forge_db::interleave::InterleaveError::TaskPanicked` drops `message`: the panic hook
+  - `aster_forge_db::testing::interleave::InterleaveError::TaskPanicked` drops `message`: the panic hook
     already prints the message and location, as `aster_forge_runtime::PhasePanicked` does.
   - No longer `#[non_exhaustive]` (R7): `AuditRecordError`, `AuditLogFieldProblem`,
     `AuditLogStoreError`, `GcraLimitError`, `GcraError`, `InterleaveError`,
@@ -5228,7 +5644,7 @@ cutover: stop old instances before the new one migrates. (#139)
   address. (#157)
 
 - **Axum WebDAV body limits classified by type (breaking for `axum` users)** —
-  `aster_forge_webdav::axum::prepare_request_body` no longer decides between
+  `aster_forge_webdav::transport::axum::prepare_request_body` no longer decides between
   `BodyTooLarge` and `ReadFailed` by searching the read error's text for
   "length limit", so a reworded axum or http-body-util message can no longer
   turn an oversized body (413) into a read failure (400), and a read error

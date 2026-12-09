@@ -4,11 +4,16 @@ use std::io::{self, Write};
 use std::task::Poll;
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavCancellationToken, DavErrorCondition,
-    DavMultiStatusErrorKind, DavMultiStatusItem, DavMultiStatusLimits, DavMultiStatusSourceError,
-    DavMultiStatusWriter, DavPropStat, DavResponseBody, DavXmlNode, dav_element,
-    dav_multistatus_bytes, multistatus_stream_response,
-    multistatus_stream_response_with_cancellation,
+    methods::traversal::DavCancellationToken,
+    ports::backend::{DavBackendError, DavBackendErrorKind},
+    wire::multistatus::{
+        DavMultiStatusErrorKind, DavMultiStatusLimits, DavMultiStatusSourceError,
+        DavMultiStatusWriter, dav_multistatus_bytes, multistatus_stream_response,
+        multistatus_stream_response_with_cancellation,
+    },
+    wire::response::DavResponseBody,
+    wire::xml::DavXmlNode,
+    wire::xml::response::{DavErrorCondition, DavMultiStatusItem, DavPropStat, dav_element},
 };
 use aster_forge_xml::BorrowedDocument;
 use bytes::Bytes;

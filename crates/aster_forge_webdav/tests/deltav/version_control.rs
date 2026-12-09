@@ -131,7 +131,7 @@ fn version_control_executor_passes_the_plan_once_and_preserves_its_error() {
     let result = block_on(execute_version_control(&port, plan)).expect("transaction result");
     assert_eq!(
         result.response_extensions,
-        [] as [aster_forge_webdav::DavXmlElement; 0]
+        [] as [aster_forge_webdav::wire::xml::DavXmlElement; 0]
     );
     assert_eq!(*port.seen.lock().expect("recorded plan"), vec![plan]);
 

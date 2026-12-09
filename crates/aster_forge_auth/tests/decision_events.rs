@@ -14,12 +14,15 @@ use std::sync::Arc;
 
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
+use aster_forge_auth::mfa::{
+    ImportedTotp, MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome, TotpImport,
+    TotpImportSecret,
+};
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
-    CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, CooldownDecision, CooldownKey,
-    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenTtl, VerificationPurpose,
-    VerificationSubject, VerificationTokenStore,
+    Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict,
+    CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, LinkKey, TokenKeys,
+    TokenTtl, VerificationPurpose, VerificationSubject, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
@@ -96,19 +99,23 @@ async fn issue_code_and_link(
         let code = store
             .issue_code_in(token, &EMAIL_CODE, &subject, None, policy)
             .await?;
+        let plan = store.plan_link_in(token, &RESET, &subject, None).await?;
         let link = store
-            .issue_link_in(
-                token,
-                &RESET,
-                &subject,
-                None,
-                Lifetime::new(TokenTtl::secs::<60>()),
-            )
+            .mail_link_in(token, plan, Lifetime::new(TokenTtl::secs::<60>()))
             .await?;
         Ok::<_, aster_forge_auth::verification::VerificationStoreError>((code, link))
     })
     .await
     .expect("issue")
+}
+
+/// The token store under fixed keys.
+fn token_store(ready: &ForgeReady) -> VerificationTokenStore {
+    let keys = TokenKeys::new(
+        CodeHashKey::new(&[0x42; 32]).expect("key"),
+        LinkKey::new(&[0x24; 32]).expect("link key"),
+    );
+    VerificationTokenStore::connect_with(ready, keys).expect("store")
 }
 
 #[tokio::test]
@@ -117,9 +124,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
     let accounts = AccountStore::connect(&ready).expect("account store");
-    let store =
-        VerificationTokenStore::connect_with(&ready, CodeHashKey::new(&[0x42; 32]).expect("key"))
-            .expect("store");
+    let store = token_store(&ready);
     let policy = CodePolicy::new(
         CodeDigits::new::<6>(),
         CodeAttempts::new::<3>(),
@@ -227,18 +232,18 @@ async fn cooldowns_log_each_decision_with_the_wait() {
 
     logs.capture_future(async {
         for expected in [
-            CooldownDecision::Started,
-            CooldownDecision::CoolingDown {
+            AllowanceDecision::Taken,
+            AllowanceDecision::UsedUp {
                 retry_after: std::time::Duration::from_mins(1),
             },
         ] {
             let decision = with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
-                    .try_start_in(
+                    .try_take_in(
                         &auth.advance::<Cooldown>(),
                         &RESET,
                         &[CooldownSubject::Address(&address)],
-                        period,
+                        &Allowance::one_per(period),
                     )
                     .await
             })
@@ -250,11 +255,11 @@ async fn cooldowns_log_each_decision_with_the_wait() {
     .await;
 
     let events = logs.events();
-    let decided = named(&events, "verification cooldown decided");
+    let decided = named(&events, "verification allowance decided");
     assert_eq!(decided.len(), 2);
-    assert_eq!(decided[0].field("decision"), Some("started"));
+    assert_eq!(decided[0].field("decision"), Some("taken"));
     assert_eq!(decided[0].field("retry_after_ms"), None);
-    assert_eq!(decided[1].field("decision"), Some("cooling_down"));
+    assert_eq!(decided[1].field("decision"), Some("used_up"));
     assert_eq!(decided[1].field("retry_after_ms"), Some("60000"));
     assert!(
         decided
@@ -272,8 +277,9 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
     let accounts = AccountStore::connect(&ready).expect("account store");
-    let store =
-        MfaStore::connect_with(&ready, MfaSecretKeys::new(MasterKey::generate())).expect("store");
+    let keys = MfaSecretKeys::new(MasterKey::generate());
+    let store = MfaStore::connect_with(&ready, keys.clone()).expect("store");
+    let totp_import = TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock.clone()));
     let limiter = GcraLimiter::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
         RedisEvictionPolicy::RequireNoEviction,
@@ -295,18 +301,18 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let logs = CapturedLogs::new();
 
     logs.capture_future(async {
-        with_transaction(&AuthConnection::new(&db), async |auth| {
-            store
-                .adopt_totp_secret_in(
-                    hold(&accounts, auth, ALICE).await.advance::<Mfa>().auth(),
-                    FIXED,
+        totp_import
+            .run(
+                &sea_orm_migration::SchemaManager::new(&db),
+                vec![ImportedTotp::new(
+                    ALICE,
+                    TotpImportSecret::new(FIXED.to_vec()),
                     at(T0),
                     None,
-                )
-                .await
-        })
-        .await
-        .expect("adopt");
+                )],
+            )
+            .await
+            .expect("import");
         for expected in [SecondFactorOutcome::Rejected.as_str(), "limited"] {
             let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
                 store

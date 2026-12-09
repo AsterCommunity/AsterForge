@@ -18,3 +18,4 @@ RFCs record design decisions that affect more than one crate: crate boundaries, 
 | [0001](./0001-crate-layers-and-domain-owned-tables/) | Crate layers and domain-owned tables | Accepted | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | [0002](./0002-crate-test-plans/) | Crate test plans declared in Cargo metadata | Accepted | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | [0003](./0003-tls-backends-and-crypto-provider/) | TLS backends and the rustls crypto provider | Accepted | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
+| [0004](./0004-public-paths-and-module-layout/) | One public path per item, and module files that match the module tree | Accepted | [#561](https://github.com/AsterCommunity/AsterForge/issues/561) |

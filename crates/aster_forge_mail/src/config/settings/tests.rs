@@ -1,7 +1,7 @@
 use std::fmt::Display;
 use std::str::FromStr;
 
-use aster_forge_config::{ConfigValueType, SettingValue};
+use aster_forge_config::system::{ConfigValueType, SettingValue};
 
 use super::{MailFromAddress, MailFromName, MailTemplateBody, MailTemplateSubject, SmtpHost};
 use crate::{MailConfigError, MailConfigField, MailConfigProblem};
@@ -148,7 +148,10 @@ fn value_types_match_the_settings() {
 
 #[test]
 fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
-    use aster_forge_config::{ConfigCoreError, ConfigKey, ConfigRegistry};
+    use aster_forge_config::{
+        ConfigCoreError,
+        system::{ConfigKey, ConfigRegistry},
+    };
 
     const HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
     static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[HOST.definition()]);
@@ -179,8 +182,8 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
 /// Every mail setting type stores what it reads, the port and the encryption switch included.
 #[test]
 fn mail_setting_types_store_what_they_read() {
-    use aster_forge_config::ConfigKey;
-    use aster_forge_config::test_support::assert_setting_round_trips;
+    use aster_forge_config::system::ConfigKey;
+    use aster_forge_config::testing::assert_setting_round_trips;
     use aster_forge_utils::setting::Switch;
 
     use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, SmtpPort};

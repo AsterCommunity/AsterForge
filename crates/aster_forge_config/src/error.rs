@@ -6,7 +6,7 @@
 
 use aster_forge_utils::json::JsonCodecError;
 
-use crate::{ConfigValueType, ValidatableConfig};
+use crate::{ValidatableConfig, system::ConfigValueType};
 
 /// Result type returned by configuration-core operations.
 pub type Result<T> = std::result::Result<T, ConfigCoreError>;
@@ -31,8 +31,8 @@ pub enum ConfigCoreError {
         problem: ConfigValueProblem,
     },
     /// A value broke the storage rules of its declared type, checked where no key is known
-    /// ([`validate_storage_value`](crate::validate_storage_value),
-    /// [`ConfigValue::to_storage_for_type`](crate::ConfigValue::to_storage_for_type)). The
+    /// ([`validate_storage_value`](crate::system::validate_storage_value),
+    /// [`ConfigValue::to_storage_for_type`](crate::system::ConfigValue::to_storage_for_type)). The
     /// registry reports the same refusal as [`Self::InvalidValue`] with the key.
     #[error("{value_type} config value {problem}")]
     InvalidStorageValue {
@@ -42,7 +42,7 @@ pub enum ConfigCoreError {
         problem: ConfigValueProblem,
     },
     /// A runtime config value does not parse into its setting's type
-    /// ([`ConfigKey`](crate::ConfigKey)): a rule the value broke, like [`Self::InvalidValue`], and
+    /// ([`ConfigKey`](crate::system::ConfigKey)): a rule the value broke, like [`Self::InvalidValue`], and
     /// classified the same way (a validation error, never a server error). The source is the
     /// type's parse error, such as `aster_forge_utils::setting::SettingError`, which names the
     /// rule and never the value.
@@ -72,7 +72,7 @@ pub enum ConfigCoreError {
         key: String,
     },
     /// A key the registry declares was given as a custom key
-    /// ([`ConfigRegistry::custom_value`](crate::ConfigRegistry::custom_value)): a registered
+    /// ([`ConfigRegistry::custom_value`](crate::system::ConfigRegistry::custom_value)): a registered
     /// setting is written only through its write check. The key is a field, not part of
     /// `Display`: it comes from the request.
     #[error("a registered config key cannot be written as a custom key")]

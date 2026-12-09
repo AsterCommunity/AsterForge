@@ -6,7 +6,9 @@
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_verification_cooldowns_available_at" ON "aster_forge_auth_verification_cooldowns" ( "available_at" )
 table def "available_at" "timestamp_with_timezone_text" NOT NULL
+table def "period_secs" "integer" NOT NULL
 table def "purpose" "varchar" ( 128 ) NOT NULL
+table def "slot" "smallint" NOT NULL
 table def "subject_digest" "varchar" ( 64 ) NOT NULL
-table def CONSTRAINT "pk-aster_forge_auth_verification_cooldowns" PRIMARY KEY ( "subject_digest" , "purpose" )
+table def CONSTRAINT "pk-aster_forge_auth_verification_cooldowns" PRIMARY KEY ( "subject_digest" , "purpose" , "period_secs" , "slot" )
 table options 

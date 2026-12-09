@@ -5,8 +5,11 @@ use std::fmt;
 use std::str::FromStr;
 
 use aster_forge_config::{
-    ConfigCoreError, ConfigDefinition, ConfigKey, ConfigRegistry, ConfigValue, ConfigValueLookup,
-    ConfigValueType, Result, SettingValue, StorageValue, StringList,
+    ConfigCoreError, Result,
+    system::{
+        ConfigDefinition, ConfigKey, ConfigRegistry, ConfigValue, ConfigValueLookup,
+        ConfigValueType, SettingValue, StorageValue, StringList,
+    },
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, SettingError, Switch};
 

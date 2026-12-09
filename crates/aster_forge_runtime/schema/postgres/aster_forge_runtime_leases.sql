@@ -7,8 +7,8 @@ column created_at timestamp with time zone NOT NULL
 column expires_at timestamp with time zone NOT NULL
 column generation bigint NOT NULL DEFAULT 0
 column last_renewed_at timestamp with time zone NOT NULL
-column lease_id character varying(191) NOT NULL
-column owner_id character varying(191) NOT NULL
+column lease_id character varying(191) NOT NULL COLLATE "C"
+column owner_id character varying(191) NOT NULL COLLATE "C"
 column updated_at timestamp with time zone NOT NULL
 constraint aster_forge_runtime_leases_pkey PRIMARY KEY (lease_id)
 table r p 

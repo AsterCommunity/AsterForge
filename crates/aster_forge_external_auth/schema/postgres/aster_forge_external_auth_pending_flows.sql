@@ -5,12 +5,12 @@
 -- entry com.astercosm.forge.external_auth/m20261203_000002_external_auth_login_flows
 -- entry com.astercosm.forge.external_auth/m20261203_000003_external_auth_pending_flows
 -- current schema
-column browser_binding_hash character varying(64) NOT NULL
+column browser_binding_hash character varying(64) NOT NULL COLLATE "C"
 column consumed_at timestamp with time zone
 column created_at timestamp with time zone NOT NULL
 column display_name character varying(255)
 column expires_at timestamp with time zone NOT NULL
-column flow_hash character varying(64) NOT NULL
+column flow_hash character varying(64) NOT NULL COLLATE "C"
 column identity_namespace character varying(512) NOT NULL
 column offer_account_id bigint
 column offer_basis character varying(16)

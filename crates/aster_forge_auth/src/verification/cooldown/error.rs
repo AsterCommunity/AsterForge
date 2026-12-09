@@ -8,14 +8,17 @@ use crate::verification::VerificationFieldProblem;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum CooldownField {
-    /// The subjects of one start.
+    /// The subjects of one take.
     Subjects,
+    /// The windows of an allowance.
+    Windows,
 }
 
 impl std::fmt::Display for CooldownField {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Subjects => "cooldown subjects",
+            Self::Windows => "allowance windows",
         })
     }
 }
@@ -23,7 +26,7 @@ impl std::fmt::Display for CooldownField {
 /// Errors of the [`super::CooldownStore`]. `Display` never shows a subject, a digest or driver
 /// text: the sources carry the details.
 ///
-/// A running cooldown is never an error: it is [`super::CooldownDecision::CoolingDown`].
+/// A used-up allowance is never an error: it is [`super::AllowanceDecision::UsedUp`].
 #[derive(Debug, thiserror::Error)]
 pub enum CooldownStoreError {
     /// A request value was refused; nothing was written.
@@ -40,7 +43,7 @@ pub enum CooldownStoreError {
     AccountNotHeld,
     /// The clock reads a time the store cannot use (a `Clock` reading:
     /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
-    /// second); or the end of a cooldown started now would pass that.
+    /// second); or the end of a slot taken now would pass that.
     #[error("the clock is outside the range cooldowns can use")]
     Clock,
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's

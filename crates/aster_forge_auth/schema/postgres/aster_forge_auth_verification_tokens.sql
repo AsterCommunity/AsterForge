@@ -8,13 +8,13 @@ column attempts_left smallint NOT NULL
 column binding character varying(320)
 column consumed_at timestamp with time zone
 column expires_at timestamp with time zone NOT NULL
-column issue_id character varying(32) NOT NULL
+column issue_id character varying(32) NOT NULL COLLATE "C"
 column issued_at timestamp with time zone NOT NULL
-column kind character varying(8) NOT NULL
-column purpose character varying(128) NOT NULL
-column subject character varying(191) NOT NULL
+column kind character varying(8) NOT NULL COLLATE "C"
+column purpose character varying(128) NOT NULL COLLATE "C"
+column subject character varying(191) NOT NULL COLLATE "C"
 column target character varying(320)
-column token_hash character varying(64) NOT NULL
+column token_hash character varying(64) NOT NULL COLLATE "C"
 constraint "pk-aster_forge_auth_verification_tokens" PRIMARY KEY (subject, purpose)
 index CREATE INDEX idx_aster_forge_auth_verification_tokens_expires_at ON public.aster_forge_auth_verification_tokens USING btree (expires_at)
 index CREATE UNIQUE INDEX idx_aster_forge_auth_verification_tokens_token_hash ON public.aster_forge_auth_verification_tokens USING btree (token_hash)

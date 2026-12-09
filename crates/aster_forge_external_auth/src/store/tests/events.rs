@@ -14,8 +14,8 @@ use super::super::flows::{
     BrowserBinding, FlowHash, FlowLifetime, NewLoginFlow, PendingIdentity, StateHash,
 };
 use super::super::identities::link::{NewIdentity, ProfileSnapshot};
-use crate::test_database::{Backend, SecondsClock, accounts_of, hold, stores};
-use crate::{ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId};
+use crate::store::{ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId};
+use crate::testing::{Backend, SecondsClock, accounts_of, hold, stores};
 
 const T0: i64 = 1_800_000_000;
 const GITHUB: ProviderId = ProviderId::new(1);

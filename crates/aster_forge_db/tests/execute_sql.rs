@@ -13,7 +13,6 @@ use aster_forge_db::{
 };
 use sea_orm::{ConnectionTrait, DbErr, RuntimeErr};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 #[derive(Default)]
 struct Capture {
@@ -31,7 +30,9 @@ impl Capture {
             .collect()
     }
 
-    fn elapsed(&self) -> Vec<Duration> {
+    // Only the SQLite cases time a statement.
+    #[cfg(feature = "sqlite")]
+    fn elapsed(&self) -> Vec<std::time::Duration> {
         self.queries
             .lock()
             .unwrap()

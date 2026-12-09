@@ -34,7 +34,7 @@ pub(super) async fn concurrent_starts_have_one_winner(backend: Backend) {
     let mut started = 0;
     for task in tasks {
         let decision = task.await.expect("task").expect("no contender fails");
-        if decision == CooldownDecision::Started {
+        if decision == AllowanceDecision::Taken {
             started += 1;
         } else {
             assert_eq!(decision, cooling(60));
@@ -91,7 +91,7 @@ pub(super) async fn overlapping_starts_in_opposite_orders_queue(backend: Backend
     first_holds.release();
     assert_eq!(
         first.join().await.expect("first").expect("no deadlock"),
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     assert_eq!(
         second.await.unwrap().expect("second").expect("no deadlock"),
@@ -108,18 +108,18 @@ async fn start_in_two_calls(
     store: CooldownStore,
     first: u16,
     second: u16,
-) -> Outcome<[CooldownDecision; 2]> {
+) -> Outcome<[AllowanceDecision; 2]> {
     let (first, second) = (flow(first), flow(second));
     let decided = with_transaction(&AuthConnection::new(&db), async |auth| {
         let cooling = auth.advance::<Cooldown>();
-        let mut decisions = [CooldownDecision::Started; 2];
+        let mut decisions = [AllowanceDecision::Taken; 2];
         for (decision, subject) in decisions.iter_mut().zip([&first, &second]) {
             *decision = store
-                .try_start_in(
+                .try_take_in(
                     &cooling,
                     &RESET,
                     &[CooldownSubject::Subject(subject)],
-                    period(60),
+                    &Allowance::one_per(period(60)),
                 )
                 .await?;
         }
@@ -158,7 +158,7 @@ pub(super) async fn separate_starts_in_one_order_queue(backend: Backend) {
     first_holds.release();
     assert_eq!(
         first.join().await.expect("first").expect("no deadlock"),
-        [CooldownDecision::Started; 2]
+        [AllowanceDecision::Taken; 2]
     );
     assert_eq!(
         second.await.unwrap().expect("second").expect("no deadlock"),
@@ -214,7 +214,7 @@ pub(super) async fn separate_starts_in_opposite_orders_can_deadlock(backend: Bac
     assert!(
         outcomes
             .iter()
-            .any(|outcome| matches!(outcome, Ok(decisions) if *decisions == [CooldownDecision::Started; 2])),
+            .any(|outcome| matches!(outcome, Ok(decisions) if *decisions == [AllowanceDecision::Taken; 2])),
         "the other finished: {outcomes:?}"
     );
     db.close().await.expect("close");
@@ -244,7 +244,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
             period(60)
         )
         .await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
@@ -286,7 +286,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
     );
     assert_eq!(
         decision,
-        CooldownDecision::Started,
+        AllowanceDecision::Taken,
         "the clock is read after the lock wait"
     );
     manual.set(T0 + 67 + 59);

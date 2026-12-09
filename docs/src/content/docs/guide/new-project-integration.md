@@ -99,7 +99,7 @@ aster_forge_xml = { git = "https://github.com/AsterCommunity/AsterForge", packag
 
 按需开启 feature：
 
-- 本地 JWT：`aster_forge_auth` 默认启用 `jwt`，产品通过 `JwtDomain::with_algorithm` 选择算法。见 [auth 的 Cargo features](/crates/aster_forge_auth/#cargo-与-features)。
+- 本地 JWT：`aster_forge_auth` 没有默认 feature，产品启用 `tokens`，通过 `JwtDomain::with_algorithm` 选择算法。见 [auth 的 Cargo features](/crates/aster_forge_auth/#cargo-与-features)。
 - cache 后端：`aster_forge_cache` 默认只启用 `memory`；需要 Redis 时显式启用 `redis`，需要 runtime health 组件时显式启用 `runtime-component`。
 - config 同步：`aster_forge_config` 的 `redis-pubsub`。
 - task runtime：只用 retry、dedupe、steps、spec 时不需要 feature；需要 worker、scheduled task 或 runtime component 时启用 `aster_forge_tasks` 的 `runtime-component`。
@@ -112,7 +112,7 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 
 | crate | 默认 feature | 常见显式 feature | 说明 |
 | --- | --- | --- | --- |
-| `aster_forge_auth` | `jwt` | `password`, `login-backoff`, `credentials`, `store` | 只需非 JWT 功能时关闭默认 features。 |
+| `aster_forge_auth` | 无 | `tokens`, `password`, `credentials`, `accounts`, `migrations`, `mfa`, `verification`, `flows` | feature 按领域划分，公开路径是同名模块（`aster_forge_auth::tokens::JwtVerifier` 等）。 |
 | `aster_forge_middleware` | `actix` | `metrics`、`axum` | 共享 HTTP middleware；框架适配位于显式 `actix` / `axum` 模块。 |
 | `aster_forge_observability` | `actix` | `prometheus`、`axum` | 显式注入的 exposition resource/Router；未编译 Prometheus 时无端点 API。 |
 | `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
@@ -196,7 +196,7 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品启用用到的领域 crate 的 `migrations` feature 并显式 extend 这些领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_config::migrations()).extend(aster_forge_audit::migrations())…`），自己的 Migrator 只列产品 migration：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品启用用到的领域 crate 的 `migrations` feature 并显式 extend 这些领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_config::system::migrations()).extend(aster_forge_audit::migrations())…`），自己的 Migrator 只列产品 migration：
 
 ```toml
 aster_forge_audit = { workspace = true, features = ["migrations"] }
@@ -360,10 +360,10 @@ aster_forge_config::define_config_registry! {
 
 use aster_forge_db::schema::ForgeStore;
 
-// `ready` comes from run_product_migrations with aster_forge_config::migrations() extended.
-let system_config_store = aster_forge_config::SystemConfigStore::connect_with(
+// `ready` comes from run_product_migrations with aster_forge_config::system::migrations() extended.
+let system_config_store = aster_forge_config::system::SystemConfigStore::connect_with(
     &ready,
-    aster_forge_config::SystemConfigStoreConfig::new(
+    aster_forge_config::system::SystemConfigStoreConfig::new(
         &CONFIG_REGISTRY,
         DEPRECATED_SYSTEM_CONFIG_KEYS,
     ),
@@ -392,7 +392,7 @@ let presented = entry.map(|entry| {
 // The product's reverse-DNS namespace; the reload channel derives from it and the Redis database.
 const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.product");
 
-let config_sync = aster_forge_config::build_config_sync_runtime(
+let config_sync = aster_forge_config::system::build_config_sync_runtime(
     &config.config_sync,
     PRODUCT_NAMESPACE,
 )?;
@@ -404,7 +404,7 @@ let config_sync = aster_forge_config::build_config_sync_runtime(
 config_sync
     .publish_reload(
         [saved.key.clone()],
-        aster_forge_config::ConfigNotificationSource::Api,
+        aster_forge_config::system::ConfigNotificationSource::Api,
     )
     .await?;
 ```

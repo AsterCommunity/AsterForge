@@ -58,7 +58,7 @@ manual.advance(chrono::TimeDelta::seconds(30));
 let expected = clock.now_unlocked(WaitBound::NoLock)?; // 期望值也经同一个句柄读
 ```
 
-拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）、`aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`）、`aster_forge_auth::verification::migrations()`（领域 `com.astercosm.forge.auth`）、`aster_forge_auth::accounts::migrations()`（领域 `com.astercosm.forge.auth.accounts`）、`aster_forge_auth::mfa::migrations()`（领域 `com.astercosm.forge.auth.mfa`）和 `aster_forge_external_auth::migrations()`（领域 `com.astercosm.forge.external_auth`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：
+拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）、`aster_forge_config::system::migrations()`（领域 `com.astercosm.forge.config`）、`aster_forge_auth::verification::migrations()`（领域 `com.astercosm.forge.auth`）、`aster_forge_auth::accounts::migrations()`（领域 `com.astercosm.forge.auth.accounts`）、`aster_forge_auth::mfa::migrations()`（领域 `com.astercosm.forge.auth.mfa`）和 `aster_forge_external_auth::store::migrations()`（领域 `com.astercosm.forge.external_auth`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：
 
 ```text
 src/store/        pub const DOMAIN、store（impl ForgeStore）、crate 私有的 entity   ← feature `store`
@@ -103,6 +103,9 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 
 - 表规格直接取 store 的 `ForgeStore::tables()`，所以集合声明的表和 store 需要的表不会对不上；这些就是执行后要校验的表。
 - 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key}` helper。
+- `ddl::binary_key` 是按字节比较、按字节排序的 `varchar`，三个后端一致（#503）：MySQL 是 `utf8mb4_0900_bin`（二进制、`NO PAD`；不用 `PAD SPACE` 的 `utf8mb4_bin`）；PostgreSQL 是 `COLLATE "C"`（默认排序规则的等值比较本来就按字节，但 `ORDER BY` 和行值比较跟随数据库的 locale；`C` 按字节排序）；SQLite 是默认的 `BINARY`。所以同一个 keyset 列表在三个后端上返回同样的顺序。前缀查询用范围（`k >= 'ab' AND k < 'ac'`）：SQLite 的 `LIKE` 不管排序规则都忽略 ASCII 大小写，而 PostgreSQL 的 `"C"` 索引虽然能用于字面量模式的前缀 `LIKE`，预编译语句的通用计划（`LIKE $1`）却用不上，范围在三个后端上都一致、都能走索引。
+  - **和其他列比较**：PostgreSQL 上 `"C"` 列和默认排序规则的列（产品表的普通 `varchar`）直接比较没有问题：两个隐式排序规则里，非默认的那个优先，所以比较按 `"C"` 进行，`LegacyImport` 拿 Forge 表的键和产品旧表比较也因此不用改。只有和定义里声明了另一个非默认排序规则的列（`COLLATE "en_US"` 之类）比较时，PostgreSQL 才报 “could not determine which collation”，这时在表达式的一侧写 `COLLATE "C"`。
+  - **大小写折叠只管 ASCII**：PostgreSQL 的 `LOWER()`、`UPPER()`、`ILIKE`、`~*` 按操作数的排序规则折叠，`"C"` 下只折叠 ASCII 字母（SQLite 的 `lower()` 也一样；MySQL 的 `utf8mb4_0900_bin` 上 `LOWER` 折叠 Unicode）。`aster_forge_db::search_query::lower_like_condition` 用 Unicode 规则把模式转小写，在 PostgreSQL 的 `binary_key` 列上就找不到非 ASCII 字母的大小写变体。需要不区分大小写的搜索时，比较一个折叠后的键列，不要靠 `LOWER`。`aster_forge_auth` 的账号搜索（`AccountSearch`）不受影响：它用不带 `LOWER` 的 `LIKE`，存储的地址和搜索词都按 `fold_like_email` 折叠（只把 ASCII 字母转小写），本来就按字节比较。
 - 表名和索引名**在编译期检查**：条目的表名是 `ForgeTableName::new(names::TABLE)`，索引是 `ForgeIndex::new(名, 列)`（唯一索引加 `.unique()`），两者的构造函数都是 `const fn`，断言 `aster_forge_` / `idx_aster_forge_` 前缀和 PostgreSQL 的 63 字节上限（表名连同 PostgreSQL 生成的 `<表>_pkey` 计算，所以表名最长 58 字节；索引至少一列，每个列名也不超过 63 字节）。`ENTRY` 是 `const`，名称不合规就是编译错误；条目的索引是 `&'static [ForgeIndex]`，只能在常量表达式里写出来，所以每个索引名也在编译期检查。没有接受 `&str` 的旧写法。
 - 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引是 `ForgeIndex::new(名, 列)`，`.unique()` 的索引在编译期被 `AddForgeColumns::new` 拒绝（已有数据或旧版本的写入可能违反唯一约束）；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
 - 其他 DDL 的条目直接实现 `MigrationTrait`。
@@ -117,7 +120,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 - **entity 是当前状态**：entity、store 和查询描述当前 schema。entity 的列类型、长度和默认值与最新条目一致。
 - **一次 schema 变更 = entity 变更 + 新条目，同一个 PR**。以下测试保证迁移出的 schema 与 entity 一致，发布快照保证已发布的条目不再改变：
   - 领域 crate 的单元测试调用 `test_support::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，再在同一后端的另一个空库上按 entity 建出期望的表，两边都用 `capture_schema` 取数据库**自己**对这张表的描述后逐行比较：PostgreSQL 用服务端的反解析函数（`format_type`、`pg_get_expr`、`pg_get_constraintdef`、`pg_get_indexdef`、`pg_get_triggerdef`，加上自增列拥有的序列参数），MySQL 用 `SHOW CREATE TABLE`（加触发器），SQLite 用 `sqlite_master` 里保存的 `CREATE` 文本（分词后比较，字符串字面量逐字节保留）。只去掉噪声：顺序、拼写（大小写、引号、空白、注释、`IF NOT EXISTS`、SQLite 默认的裸 `NULL` 约束）、MySQL 的 `AUTO_INCREMENT=N` 计数器。精度、排序规则、部分索引和表达式索引、生成列、默认值、触发器、表选项因此都按数据库实际存储的样子比较，不再靠手写的目录读取器逐项建模（旧读取器看不到 MySQL 的排序规则）。
-  - entity 表达不了的部分用 `EntityTable` 显式声明，作用在期望侧的建表语句上（从不改抓取到的文本）：`.index` / `.unique_index`（具名索引；entity 的唯一列必须声明成单列 `unique_index`，期望侧去掉列约束、改建该索引）；`.binary_key(col)`（与 `ddl::binary_key` 同名，MySQL 上加 `utf8mb4_0900_bin`）；MySQL 上 entity 的 `DateTimeUtc` 自动按 `datetime(6)` 期望（迁移侧的普通 `timestamp` 会失败）。没声明的差异一律报错；迁移库里没被声明的 `aster_forge_*` 表也报错。
+  - entity 表达不了的部分用 `EntityTable` 显式声明，作用在期望侧的建表语句上（从不改抓取到的文本）：`.index` / `.unique_index`（具名索引；entity 的唯一列必须声明成单列 `unique_index`，期望侧去掉列约束、改建该索引）；`.binary_key(col)`（与 `ddl::binary_key` 同名，MySQL 上加 `utf8mb4_0900_bin`，PostgreSQL 上加 `COLLATE "C"`）；MySQL 上 entity 的 `DateTimeUtc` 自动按 `datetime(6)` 期望（迁移侧的普通 `timestamp` 会失败）。没声明的差异一律报错；迁移库里没被声明的 `aster_forge_*` 表也报错。
   - **产品也用同一个检查**（#403）：`assert_schema_equals_entities(&migrated, &expected, forge, tables)` 的 `forge` 是一组 Forge 领域集合。产品传入它交给 `run_product_migrations` 的同一组集合，`tables` 只放产品自己的 `EntityTable`。Forge 的 entity 仍然私有：检查先在 `expected` 上用 `run_product_migrations` 跑这些集合，再逐表比较迁移库里的 Forge 表，所以产品迁移改动了 Forge 表也会报错。领域 crate 检查自己的表时传它的集合所依赖的其他领域集合（没有就传 `ForgeMigrations::new()`），用 entity 声明自己的表。同一张表不能既由 `EntityTable` 又由集合声明。SQLite 的 `expected` 用单连接的池打开。
   - 检查自己有回归套件：`tests/schema_cases.rs` 和 `tests/fixtures/schema_cases/`（`cases.toml` 列出每个用例及其来源，`<后端>/<id>/` 下有 `expected.sql`、必须抓取相等的 `equal-<n>.sql`、必须抓取不同的 `wrong-<n>.sql`）。SQLite 部分始终运行，PostgreSQL、MySQL 部分在 RFC 0002 的 `containers` 测试集中运行。检查的任何漏洞都先作为一个失败的用例加入，修复让它变绿。
   - 同一测试经公开 store 每表写一行（微秒时间戳、最大长度、只差大小写的 id），读回逐字段比较。
@@ -134,7 +137,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 5. 产品的升级测试（迁移到某个数据迁移之前，写入旧形状的行，再跑完剩下的迁移并断言结果）用 `test_support::run_product_migrations_until::<Migrator>(&db, forge, &options, ProductMigrationStop::Before(name) | Through(name), clock)`（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）。它就是 `run_product_migrations` 本身，不是第二条路径：同一个锁、Forge 条目先全部运行、锁内的历史校验和之后的 schema 校验，只是产品 migrator 停在指定 migration 之前（`Before`）或之后（`Through`）。按名字而不是按步数停，后来插入的 migration 不会悄悄改变测试的位置。名字不存在时在访问数据库之前返回 `MigrateUntilError::UnknownProductMigration`；这个 migration 已经运行过时返回 `AlreadyApplied`（Forge 条目已运行，产品 migration 一个都没运行）。之后用 `run_product_migrations` 跑完剩下的。没有回滚 API：产品自己 `down` 的测试不经过它。
 
 ```rust
-use aster_forge_db_migration::test_support::{ProductMigrationStop, run_product_migrations_until};
+use aster_forge_db_migration::testing::{ProductMigrationStop, run_product_migrations_until};
 
 run_product_migrations_until::<Migrator>(&db, forge(), &lock(), ProductMigrationStop::Before(
     "m20261208_000001_import_forge_system_config",
@@ -267,9 +270,9 @@ let product = inspect_product_history::<Migrator, _>(db, &lock_options())
 
 ### 采用：从旧的无前缀表导入（`legacy`）
 
-采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。外部认证的旧表（`external_auth_identities`、`external_auth_login_flows`、`external_auth_email_verification_flows`）是产品自己建的，没有冻结的 builder，只有导入：`aster_forge_external_auth::legacy::identities().run(manager)` 导入身份，两张流程表用 `login_flows()` / `pending_flows()` 的 `discard(manager)` 删除，见 [aster_forge_external_auth](/crates/aster_forge_external_auth/)。验证 token、冷却和 MFA 表没有导入路径：产品的旧 token 在接入时丢弃，MFA 用 `MfaStore::adopt_totp_secret_in` 导入，见 [aster_forge_auth](/crates/aster_forge_auth/)。这些 migration 已经发布，不能修改行为。
+采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。外部认证的旧表（`external_auth_identities`、`external_auth_login_flows`、`external_auth_email_verification_flows`）是产品自己建的，没有冻结的 builder，只有导入：`aster_forge_external_auth::store::legacy::identities().run(manager)` 导入身份，两张流程表用 `login_flows()` / `pending_flows()` 的 `discard(manager)` 删除，见 [aster_forge_external_auth](/crates/aster_forge_external_auth/)。验证 token、冷却和 MFA 表没有导入路径：产品的旧 token 在接入时丢弃，TOTP 因子用 `aster_forge_auth::mfa::TotpImport` 导入，见 [aster_forge_auth](/crates/aster_forge_auth/)。这些 migration 已经发布，不能修改行为。
 
-- **冻结的旧 builder**：拥有每张表的领域 crate 的 `legacy` 模块（`aster_forge_audit::legacy`、`aster_forge_mail::legacy`、`aster_forge_tasks::legacy`、`aster_forge_runtime::legacy`、`aster_forge_config::legacy`）原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成该表的 `legacy` 模块，如 `aster_forge_config::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。本 crate 的 `legacy` 只留共用的导入机制 `LegacyImport`。
+- **冻结的旧 builder**：拥有每张表的领域 crate 的 `legacy` 模块（`aster_forge_audit::legacy`、`aster_forge_mail::legacy`、`aster_forge_tasks::legacy`、`aster_forge_runtime::legacy`、`aster_forge_config::system::legacy`）原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成该表的 `legacy` 模块，如 `aster_forge_config::system::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。本 crate 的 `legacy` 只留共用的导入机制 `LegacyImport`。
 - **TODO(1.0) 删除**：产品把 migration 历史压成 baseline（AsterDrive 在 0.9.0 或 1.0.0，AsterYggdrasil 在 0.1.0）之后，没有已发布 migration 再引用旧形状，`legacy` 模块随之删除。
 - **导入 migration**：每张旧表一条普通的产品 migration，追加在产品自己的列表末尾（它在 Forge migration 之后运行）：
 
@@ -280,7 +283,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 ```
 
-`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()`、`aster_forge_runtime::legacy::import()` 和 `aster_forge_config::legacy::import()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)`、`.derived_columns(..)`、`.parents(..)` 描述自己的映射。
+`aster_forge_audit::legacy::import()`、`aster_forge_mail::legacy::import()`、`aster_forge_tasks::legacy::import()`、`aster_forge_runtime::legacy::import()` 和 `aster_forge_config::system::legacy::import()` 给出每张表的列映射（`from_table(...)` 可改源表名）。领域 crate 用 `LegacyImport::new(legacy_table, target, columns, key)` 加 `.optional_columns(..)`、`.unique_keys(..)`、`.serial(..)`、`.derived_columns(..)`、`.parents(..)` 描述自己的映射。
 
 Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，导入在拷贝中从旧行算出它们，**从不修改旧表**：
 

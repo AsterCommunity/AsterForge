@@ -162,7 +162,7 @@ cargo run --features metrics
 The service then exposes `/health/metrics` through `aster_forge_observability::actix` once
 `observability.prometheus.enabled = true` is configured (off by default, like Aster products). Setting
 `[observability.prometheus.basic_auth]` protects the route with
-`aster_forge_middleware::actix::metrics_auth::MetricsBasicAuthMiddleware`; the checker is built
+`aster_forge_middleware::metrics_auth::actix::MetricsBasicAuthMiddleware`; the checker is built
 once per process in `runtime::metrics::create_metrics_auth`, registered as app data by the HTTP
 component, and health probes stay unauthenticated. Forge records
 low-cardinality HTTP, database, health, background task, external-operation, allocator heap,

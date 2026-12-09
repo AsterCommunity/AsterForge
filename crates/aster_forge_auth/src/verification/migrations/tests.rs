@@ -4,7 +4,7 @@
 //! `tests/verification.rs` and `tests/cooldown.rs`.
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
@@ -35,13 +35,16 @@ fn the_entities_use_the_migration_names() {
 #[test]
 fn the_set_is_the_auth_domain_with_its_entries() {
     let set = migrations();
-    assert_eq!(set.domain(), &crate::DOMAIN);
+    assert_eq!(set.domain(), &crate::verification::VERIFICATION_DOMAIN);
     assert_eq!(set.domain().to_string(), "com.astercosm.forge.auth");
     assert_eq!(
         <VerificationTokenStore as ForgeStore>::DOMAIN,
-        crate::DOMAIN
+        crate::verification::VERIFICATION_DOMAIN
     );
-    assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, crate::DOMAIN);
+    assert_eq!(
+        <CooldownStore as ForgeStore>::DOMAIN,
+        crate::verification::VERIFICATION_DOMAIN
+    );
     assert_eq!(
         m20261203_000001_verification_tokens::ENTRY.name(),
         "m20261203_000001_verification_tokens"

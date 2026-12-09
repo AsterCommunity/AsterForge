@@ -17,7 +17,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     .await
     .expect("no domain");
     let error = VerificationTokenStore::connect_with(&ready, key()).expect_err("not extended");
-    assert_eq!(error.domain(), &DOMAIN);
+    assert_eq!(error.domain(), &VERIFICATION_DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(
         error
@@ -38,7 +38,10 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     for table in [TABLE, "aster_forge_auth_verification_cooldowns"] {
         assert!(tables.contains(&table), "{table} in {tables:?}");
     }
-    assert_eq!(<VerificationTokenStore as ForgeStore>::DOMAIN, DOMAIN);
+    assert_eq!(
+        <VerificationTokenStore as ForgeStore>::DOMAIN,
+        VERIFICATION_DOMAIN
+    );
     let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");
     seed_accounts(&db, &[ALICE]).await;
     issue_link(&db, &store, ALICE, &RESET, None).await;
@@ -156,8 +159,9 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Issuing again supersedes at once: the old link and code stop verifying, a link found before
-/// the re-issue consumes nothing, and a token of the other kind replaces either.
+/// A new issue supersedes at once (a link once more than half its lifetime has gone, a code
+/// always): the old link and code stop verifying, a link found before the re-issue consumes
+/// nothing, and a token of the other kind replaces either.
 pub(super) async fn issuing_again_supersedes(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -170,8 +174,11 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
         .await
         .expect("find")
         .expect("live");
+    // More than half of the first link's lifetime has gone: a new link supersedes it.
+    clock.advance(301);
     let second = issue_link(&db, &store, ALICE, &RESET, None).await;
     assert_ne!(first.issue_id(), second.issue_id());
+    assert!(!second.is_repeat(), "a new issue");
     assert!(
         store
             .find_link(&RESET, &first_secret)
@@ -209,7 +216,8 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
     ));
 
     // A link and a code of one purpose and subject replace each other.
-    let link = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
+    let link = as_account!(&db, ALICE, |subject, token| mail_link(
+        &store,
         token,
         &EMAIL_CODE,
         &subject,
@@ -226,7 +234,8 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
             .is_none(),
         "a code replaced the link"
     );
-    as_account!(&db, ALICE, |subject, token| store.issue_link_in(
+    as_account!(&db, ALICE, |subject, token| mail_link(
+        &store,
         token,
         &EMAIL_CODE,
         &subject,
@@ -256,6 +265,7 @@ pub(super) async fn a_consumed_token_is_issued_again(backend: Backend) {
     );
     clock.advance(1);
     let again = issue_link(&db, &store, ALICE, &RESET, None).await;
+    assert!(!again.is_repeat(), "a consumed link is never mailed again");
     let record = confirm_link(&db, &store, &RESET, again.secret().expose())
         .await
         .expect("the new link works");
