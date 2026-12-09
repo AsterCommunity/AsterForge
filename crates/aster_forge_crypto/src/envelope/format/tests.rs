@@ -3,7 +3,7 @@ use crate::CryptoError;
 
 #[test]
 fn well_formed_envelopes_parse_and_print_as_given() {
-    for text in ["v1:AAECAwQFBgcICQoL:c2VhbGVk", "v1:____________________:AA"] {
+    for text in ["v1:AAECAwQFBgcICQoL:c2VhbGVk", "v1:________________:AA"] {
         let parsed = SecretEnvelope::parse(text).expect("a well-formed envelope");
         assert_eq!(parsed.as_str(), text);
         assert_eq!(parsed.to_string(), text);
