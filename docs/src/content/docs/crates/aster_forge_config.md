@@ -523,7 +523,8 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | --- | --- |
 | `KeyNotFound { key }` | `lock_key_in`、`delete_custom_in`、`delete_any`（`test-support`）；`upsert` 冲突后两次都找不到行 |
 | `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 遇到 system 行 |
-| `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` 的 key 不在 registry 里（产品接线错误） |
+| `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing`、`upsert*` 收到 store 的 registry 不声明的 key 的 `CheckedValue`，或 `rewrite_value_in` 的 key 不在 registry 里（别的 registry 造的值，产品接线错误；什么都没写） |
+| `RegisteredKeyAsCustom { key }` | `upsert*` 收到 store 的 registry 声明的 key 的 `CustomValue`（什么都没写） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
 | `RewriteKeyMismatch { key }` | `rewrite_value_in` 的闭包返回了别的 key 的值（什么都没写） |
 | `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过设置类型的写入检查或依赖校验 |

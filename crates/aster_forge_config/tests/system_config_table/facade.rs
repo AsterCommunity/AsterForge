@@ -337,9 +337,6 @@ pub(super) async fn transactional_writes(backend: Backend) {
 /// only in case or accent are distinct rows, each written, seeded, locked, rewritten and deleted
 /// on its own.
 pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
-    // A registry declaring `Foo`, whose checked value the rewrite below writes.
-    const CASED: ConfigKey<String> = ConfigKey::new("Foo", String::new);
-    static CASED_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[CASED.definition()]);
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     let upper = store
@@ -382,19 +379,13 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
             Some(row)
         );
     }
-    // The rewrite matches the checked value's key byte for byte.
-    let rewritten = CASED_REGISTRY
-        .normalize_value(
-            &std::collections::HashMap::<String, String>::new(),
-            "Foo",
-            "rewritten",
-        )
-        .expect("the write check takes the value");
+    // The rewrite of the registered `site_name` leaves the custom `SITE_NAME` alone.
+    let rewritten = seed_checked("site_name", "rewritten");
     with_transaction(&db, async |txn| {
         assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
         assert!(
             store
-                .rewrite_value_in(txn, "Foo", |_| Some(rewritten))
+                .rewrite_value_in(txn, "site_name", |_| Some(rewritten))
                 .await?
         );
         store.delete_custom_in(txn, "FOO").await
@@ -405,7 +396,8 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
         let store = store.clone();
         async move { store.find(key).await.expect("find").map(|row| row.value) }
     };
-    assert_eq!(values("Foo").await.as_deref(), Some("rewritten"));
+    assert_eq!(values("site_name").await.as_deref(), Some("rewritten"));
+    assert_eq!(values("Foo").await.as_deref(), Some("Foo"));
     assert_eq!(values("foo").await.as_deref(), Some("foo"));
     assert_eq!(values("FOO").await, None);
     assert_eq!(values("föo").await.as_deref(), Some("föo"));

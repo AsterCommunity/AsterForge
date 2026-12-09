@@ -2023,7 +2023,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `&StorageValue`. `ensure_system_value_if_missing` takes a `&CheckedValue`, and the
     `rewrite_value_in` closure returns `Option<CheckedValue>`; a rewrite returning another key's
     value is refused with the new `SystemConfigStoreError::RewriteKeyMismatch` and writes
-    nothing.
+    nothing. The store checks a value's kind against its own registry: a checked value of a key
+    it does not declare is `UnregisteredSystemKey` (also a rewrite of such a key), a custom value
+    of a key it declares the new `SystemConfigStoreError::RegisteredKeyAsCustom`.
   - A secret stored sealed is checked in its sealed form (the setting type is the envelope's).
     Startup seeding and legacy repair check against the stored rows:
     `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.

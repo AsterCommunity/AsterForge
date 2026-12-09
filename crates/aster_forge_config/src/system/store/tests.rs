@@ -20,7 +20,8 @@ use super::{
 };
 use crate::system::{
     CheckedValue, ConfigDefinition, ConfigKey, ConfigRegistry, ConfigSource, ConfigValue,
-    ConfigValueType, ConfigVisibility, StorageValue, StringList, config_value_audit_string,
+    ConfigValueType, ConfigVisibility, CustomValue, StorageValue, StringList,
+    config_value_audit_string,
 };
 
 const PRIMARY_KEY: &str = "primary_key";
@@ -569,7 +570,7 @@ async fn rewrites_keep_the_last_editor() {
         "the same value is not a write"
     );
     assert!(!rewrite(ARRAY_KEY, None).await, "no rewrite");
-    assert!(!rewrite("missing", Some("[]")).await, "no row");
+    assert!(!rewrite(PRIMARY_KEY, Some("[]")).await, "no row");
 }
 
 /// A rewrite returning the checked value of another key is refused and writes nothing: the
@@ -599,6 +600,64 @@ async fn a_rewrite_with_another_keys_value_is_refused() {
     assert_eq!(
         store.find(PRIMARY_KEY).await.expect("find"),
         Some(before),
+        "nothing was written"
+    );
+}
+
+/// A value whose kind disagrees with the store's registry was made by another registry: a
+/// checked value of a key this registry does not declare, a custom value of one it declares, a
+/// rewrite of a key it does not declare. Each is refused and nothing is written.
+#[tokio::test]
+async fn a_value_another_registry_made_is_refused() {
+    let store = sqlite_store().await;
+    store
+        .upsert(upsert(&value("custom.banner", "custom")))
+        .await
+        .expect("a custom row");
+    let before = store.list_all().await.expect("list");
+
+    let foreign =
+        StorageValue::Registered(CheckedValue::new("custom.banner", "checked".to_owned()));
+    let error = store
+        .upsert(upsert(&foreign))
+        .await
+        .expect_err("foreign check");
+    assert!(
+        matches!(&error, SystemConfigStoreError::UnregisteredSystemKey { key } if key == "custom.banner"),
+        "{error:?}"
+    );
+
+    let custom = StorageValue::Custom(CustomValue::new(PRIMARY_KEY.to_owned(), "raw".to_owned()));
+    let error = store
+        .upsert(upsert(&custom))
+        .await
+        .expect_err("unchecked registered");
+    assert!(
+        matches!(&error, SystemConfigStoreError::RegisteredKeyAsCustom { key } if key == PRIMARY_KEY),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("config '{PRIMARY_KEY}' is registered and cannot be written as a custom key")
+    );
+
+    let error = transaction::with_transaction(&store.db, async |txn| {
+        store
+            .rewrite_value_in(txn, "custom.banner", |_| {
+                Some(CheckedValue::new("custom.banner", "rewritten".to_owned()))
+            })
+            .await
+    })
+    .await
+    .expect_err("a rewrite of an unregistered key");
+    assert!(
+        matches!(&error, SystemConfigStoreError::UnregisteredSystemKey { key } if key == "custom.banner"),
+        "{error:?}"
+    );
+
+    assert_eq!(
+        store.list_all().await.expect("list"),
+        before,
         "nothing was written"
     );
 }
