@@ -1621,6 +1621,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_cache`, `aster_forge_metrics`, `aster_forge_http`, `aster_forge_validation`,
+  `aster_forge_observability`, `aster_forge_process` and `aster_forge_storage_core` laid out
+  (breaking for two module paths, #557)**:
+  - `aster_forge_validation::email_policy` → `aster_forge_validation::email::policy`. The crate's
+    `src/tests.rs` is split into each module's `tests.rs`.
+  - `aster_forge_storage_core`'s modules `object_key` and `s3_config` become private; their items
+    keep their root paths (`aster_forge_storage_core::object_key::normalize_object_key` →
+    `aster_forge_storage_core::normalize_object_key`).
+  - Private modules only, no public path changes:
+    - `aster_forge_cache`: `backend/{memory, redis, reservation}` and `rate/{gcra, limiter}`.
+      The `CacheBackend` trait, `CacheExt` and `create_cache` move out of `lib.rs` into
+      `backend.rs`.
+    - `aster_forge_metrics`: `shared.rs` → `infrastructure.rs`, and the inline tests of `lib.rs`
+      and `otlp.rs` move to files.
+    - `aster_forge_http`: `reqwest_client.rs` → `buffered.rs`.
+    - `aster_forge_observability` and `aster_forge_process`: no `mod.rs`.
+  - Pure move: no behaviour change.
 - **`aster_forge_cloud_files_*` same-named modules untangled; core items have one path (breaking
   for core module paths, #556)** — `aster_forge_cloud_files_core` has one domain, so its items
   are public at the root only: its 17 modules are now private, and module paths such as
