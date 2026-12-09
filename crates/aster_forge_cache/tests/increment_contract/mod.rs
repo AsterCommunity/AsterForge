@@ -215,9 +215,12 @@ pub async fn concurrent_increments_lose_no_update(cache: Arc<dyn CacheBackend>, 
     );
 }
 
-/// Counters are ordinary keys: `delete`, `take_bytes` and `invalidate_prefix` remove them, and the
-/// next increment starts over.
-pub async fn delete_take_and_invalidate_reset_counters(cache: Arc<dyn CacheBackend>, prefix: &str) {
+/// Counters are ordinary keys: `delete`, `take_bytes` and `delete_many` remove them, and the next
+/// increment starts over.
+pub async fn delete_take_and_delete_many_reset_counters(
+    cache: Arc<dyn CacheBackend>,
+    prefix: &str,
+) {
     let deleted = format!("{prefix}:deleted");
     cache.increment(&deleted, 3, LONG_TTL).await;
     cache.delete(&deleted).await;
@@ -237,7 +240,9 @@ pub async fn delete_take_and_invalidate_reset_counters(cache: Arc<dyn CacheBacke
     }
     let survivor = format!("{prefix}:survivor");
     cache.increment(&survivor, 2, LONG_TTL).await;
-    cache.invalidate_prefix(&scoped).await;
+    cache
+        .delete_many(&[format!("{scoped}a"), format!("{scoped}b")])
+        .await;
     for name in ["a", "b"] {
         assert_eq!(cache.get_bytes(&format!("{scoped}{name}")).await, None);
         assert_eq!(
@@ -391,7 +396,7 @@ where
     missing_ttl_uses_the_backend_default(default_ttl_cache().await, &format!("{prefix}:default"))
         .await;
     concurrent_increments_lose_no_update(cache().await, &format!("{prefix}:concurrency")).await;
-    delete_take_and_invalidate_reset_counters(cache().await, &format!("{prefix}:interaction"))
+    delete_take_and_delete_many_reset_counters(cache().await, &format!("{prefix}:interaction"))
         .await;
     set_if_absent_and_increment_are_linearizable(cache().await, &format!("{prefix}:linear")).await;
     writes_and_increment_are_linearizable(cache().await, &format!("{prefix}:writes")).await;

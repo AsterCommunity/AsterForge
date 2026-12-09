@@ -626,6 +626,7 @@ dependencies = [
  "futures",
  "moka",
  "parking_lot 0.13.0",
+ "rand 0.10.4",
  "redis",
  "serde",
  "serde_json",

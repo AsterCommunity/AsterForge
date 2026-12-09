@@ -1560,6 +1560,33 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Cache groups replace `invalidate_prefix` (breaking, #451)** — `CacheBackend::invalidate_prefix`
+  scanned the whole keyspace (Redis `SCAN`, every memory entry), seconds on a large Redis.
+  Entries that are invalidated together now belong to a `CacheGroup` (a static root, then any
+  number of child segments, so groups nest), and `invalidate_group` drops the group's generation:
+  one `DEL`, one memory operation, whatever the group holds. A read is one script call.
+  - **New trait methods** (no defaults; wrappers forward them): `lookup_in_group(&group, leaf)`
+    returns a `GroupLookup { value, fill }`; `fill_in_group(fill, value, ttl)` stores a fresh
+    value as a compare-and-set that refuses when the entry's groups were invalidated or the entry
+    deleted since the lookup, so a value loaded before a change is never cached after the
+    change's invalidation; `delete_in_group(&group, &leaves)`; `invalidate_group(&group)`.
+    `CacheExt` adds the JSON forms `lookup::<T>` and `fill`. A backend that keeps nothing answers
+    `GroupLookup::uncached()`.
+  - **Guarantees:** a lookup that starts after `invalidate_group` returns never sees an entry
+    filled before it, on both backends. Generations never repeat (Redis: 128 random bits; memory:
+    a counter), so an expired or evicted generation only costs misses. A fill keeps every
+    generation of its group live as long as the entry. On Redis outages groups use the local
+    fallback, which is voided when Redis recovers; deletes Redis did not confirm are kept and
+    repeated before this instance reads groups from Redis again, collapsing into their root
+    groups past 1,024 keys (`CacheEvent::GroupDeletesCollapsed`,
+    `aster.cache.group.delete.collapses`).
+  - **Migration (products):** give each prefix a group (`"team_access:{id}:"` becomes
+    `CacheGroup::new("team_access").child(id)`), read with `lookup` and store with its `fill`
+    instead of `get`/`set`, delete single entries with `delete_in_group`, and call
+    `invalidate_group` where `invalidate_prefix` was called. Coalescing around prefix
+    invalidation (AsterDrive#851) is no longer needed. The Redis operation labels
+    `invalidate_prefix_scan` and `invalidate_prefix_delete` are replaced by `group_lookup`,
+    `group_fill` and `group_delete`.
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.
 - **Only `AccountStore` locks an account into an auth transaction (breaking, #230)** —

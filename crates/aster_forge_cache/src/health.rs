@@ -226,7 +226,23 @@ mod tests {
 
         async fn delete(&self, _key: &str) {}
 
-        async fn invalidate_prefix(&self, _prefix: &str) {}
+        async fn lookup_in_group(
+            &self,
+            _group: &crate::CacheGroup,
+            _leaf: &str,
+        ) -> crate::GroupLookup {
+            crate::GroupLookup::uncached()
+        }
+        async fn fill_in_group(
+            &self,
+            _fill: crate::GroupFill,
+            _value: Vec<u8>,
+            _ttl_secs: Option<u64>,
+        ) -> bool {
+            false
+        }
+        async fn delete_in_group(&self, _group: &crate::CacheGroup, _leaves: &[&str]) {}
+        async fn invalidate_group(&self, _group: &crate::CacheGroup) {}
     }
 
     #[tokio::test]
