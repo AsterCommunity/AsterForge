@@ -294,7 +294,7 @@ cache.delete_in_group(&team_access(team_id), &[&user_id.to_string()]).await; // 
 - **fill 是 compare-and-set**。`lookup_in_group` 返回值和一个 `GroupFill`：未命中时留下一个标记（约一分钟），并发未命中共享同一个标记，第一个 fill 成功。`fill_in_group` 只在 lookup 之后既没有失效这个条目的任何一层组、也没有 `delete_in_group` 这个条目、也没有别的 fill 写过时才写入。因此"lookup 之后读数据源"的值，不可能在变更的失效之后被写回（读后回填竞争）。命中时的 fill 也一样，可以用来刷新。
 - 保证：**`invalidate_group` 返回之后开始的 lookup，永远看不到它之前 fill 的值**，两种 backend 都成立（`tests/group_contract` 的线性一致性测试）。
 - 段按长度前缀编码，`"a:b"/"c"` 和 `"a"/"b:c"` 是不同的组；组与字节 API 的 key 互不可见。`CacheGroup` 的 `Debug` 只显示根和深度，不显示子段。
-- `fill_in_group` 的 TTL 语义同 `set_bytes`：`None` 用默认 TTL，`Some(0)` 删除条目并返回 `false`。别的 backend 发出的 fill（或 `GroupLookup::uncached()` 的 fill）什么都不写。
+- `fill_in_group` 的 TTL 语义同 `set_bytes`：`None` 用默认 TTL，`Some(0)` 删除条目并返回 `false`。另一种 backend 或另一个 memory 存储发出的 fill（以及 `GroupLookup::uncached()` 的 fill）什么都不写；Redis 发出的 fill 可以由连到同一个 Redis 的任何实例使用。
 
 Redis 的特殊情况：
 
@@ -391,10 +391,10 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
 - Redis 错误分类：WRONGTYPE 等命令错误不触发 fallback circuit。
 - `increment` 契约（`tests/increment_contract`，memory 与真实 Redis 跑同一套）：创建与累加、零 delta、大值与 `i64::MAX` 溢出、非整数值、零 TTL、TTL 只在创建时设置且过期后重新计数、默认 TTL、8 任务 × 50 次并发无丢失且返回值唯一、与 delete/take/delete_many 的交互、300 轮 set_if_absent 与 increment 竞争的线性一致性；Redis 专项：服务端 TTL 不被刷新、已存在无过期 key 保持无过期、WRONGTYPE 不降级；fake driver 单元测试覆盖 circuit 打开、IO 故障、命令错误回退、拒绝值不回退、超限 delta 不访问 Redis。
 - 缓存组：
-  - 契约（`tests/group_contract`，memory、转发包装器与真实 Redis 跑同一套）：填充与命中、JSON 形式、段编码不冲突且与字节 key 隔离、嵌套失效与兄弟隔离、读后回填（组失效、父组失效、单条删除之后 fill 都被拒绝）、命中 fill 刷新、并发未命中共享标记、零 TTL fill、2,000 个条目一次失效、8 个读者与 200 次失效的线性一致性（失效 `k` 返回后开始的读不会看到早于 `k` 的值）。
-  - Redis 专项（`tests/redis_groups`）：lookup 创建的 generation 有填充窗口、fill 把 generation 延长到条目 TTL 且不缩短、被淘汰的 generation 是未命中且换成新值、10 与 10,000 个条目时失效都只让 keyspace 少一个 key；`--ignored` 的计时探针对比旧的 `SCAN` 失效。
+  - 契约（`tests/group_contract`，memory、转发包装器与真实 Redis 跑同一套）：填充与命中、JSON 形式、段编码不冲突且与字节 key 隔离、嵌套失效与兄弟隔离、读后回填（组失效、父组失效、单条删除之后 fill 都被拒绝）、命中 fill 刷新、并发未命中共享标记（串行，以及 8 个 barrier 同时启动的 fill 恰好一个成功、存储的是胜者的值）、读后回填在组的 generation 被另一次 lookup 重建之后仍被拒绝、零 TTL fill、2,000 个条目一次失效、8 个读者与 200 次失效的线性一致性（失效 `k` 返回后开始的读不会看到早于 `k` 的值）。
+  - Redis 专项（`tests/redis_groups`）：lookup 创建的 generation 有填充窗口、fill 把 generation 延长到条目 TTL 且不缩短、被淘汰的 generation 是未命中且换成新值、10 与 10,000 个条目时失效都只让 keyspace 少一个 key；`--ignored` 的计时探针对比旧的 `SCAN` 失效；ACL 拒绝 `PEXPIRE` 时 fill 什么都不发布（同一受限连接上不需要延长的 fill 成功作为对照）。所有键名带随机运行 id，不依赖共享容器里的其他数据。
   - memory 单元测试：失效不碰任何条目、被淘汰的 generation、旧 tag 写入的条目不可见、`clear` 作废条目与 fill、别的存储的 fill、默认 TTL 与过期、generation 延长。
-  - fake driver：lookup/fill 各一次脚本调用、失效一次 `DEL`（1 与 500 个条目）、故障期间的本地组在恢复后作废、未确认的失效在下一次 Redis 读之前补删、被拒绝的删除让 lookup 变成不缓存的未命中、超过上限收拢到根并计数、别的 backend 与 detached 的 fill。
+  - fake driver：lookup/fill 各一次脚本调用、失效一次 `DEL`（1 与 500 个条目）、故障期间的本地组在恢复后作废、未确认的失效在下一次 Redis 读之前补删、被拒绝的删除让 lookup 变成不缓存的未命中、超过上限收拢到根并计数、另一种 backend 与 detached 的 fill、跨越恢复的 fallback lookup（Redis 失败后、回退前 circuit 被别的操作关闭）的 fill 被拒绝。
 - `gcra_acquire`：
   - 契约（`tests/gcra_contract`，memory 与转发包装器，经 `GcraLimiter` 调用，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行且 `retry_after` 不超过一个周期、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
   - 桶表单元测试：恰好在 TAT 过期（TAT−1 仍存活、TAT 已空出）、恰好在容量时放行、容量 + 1 时拒绝（warn 不含 key，并计数）、按过期顺序只清理已过期的桶、表与索引大小一致、时钟在拿到锁之后读取、48 个线程恰好放行 `B`。

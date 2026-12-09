@@ -532,7 +532,8 @@ pub trait CacheBackend: Send + Sync {
     /// invalidated, the entry was deleted or filled by another fill, or about a minute passed
     /// (the miss marker expired). So load the value *after* the lookup: a change committed
     /// before the load is in the value, and a change committed after it is followed by its
-    /// invalidation, which voids the fill. A fill issued by another backend stores nothing.
+    /// invalidation, which voids the fill. A fill issued by another kind of backend, or by another memory store,
+    /// stores nothing; a Redis fill may be used by any instance on the same Redis.
     async fn fill_in_group(&self, fill: GroupFill, value: Vec<u8>, ttl_secs: Option<u64>) -> bool;
     /// Removes the entries `leaves` of `group`, and voids the fills of lookups that read them.
     async fn delete_in_group(&self, group: &CacheGroup, leaves: &[&str]);

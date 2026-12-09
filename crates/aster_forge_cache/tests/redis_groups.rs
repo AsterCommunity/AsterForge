@@ -111,9 +111,11 @@ async fn generations_outlive_their_entries() {
 async fn an_evicted_generation_is_a_miss_never_a_stale_hit() {
     let container = RedisTestContainer::start(test_suite()).await;
     let (cache, mut conn) = connect(container.url()).await;
-    let child = unique("evicted");
-    let group = CacheGroup::new("evicted").child(&child);
-    let child_key = generation_key(&["evicted", &child]);
+    // The root is deleted below, so it is this run's own: a `&'static str` made from a unique name.
+    let root: &'static str = Box::leak(unique("evicted").into_boxed_str());
+    let child = unique("evicted-child");
+    let group = CacheGroup::new(root).child(&child);
+    let child_key = generation_key(&[root, &child]);
     fill(&cache, &group, "a", b"old", 600).await;
     let before: Vec<u8> = conn.get(&child_key).await.expect("GET");
 
@@ -124,7 +126,7 @@ async fn an_evicted_generation_is_a_miss_never_a_stale_hit() {
 
     // The same for the root: every child misses.
     fill(&cache, &group, "b", b"old", 600).await;
-    conn.del::<_, ()>(generation_key(&["evicted"]))
+    conn.del::<_, ()>(generation_key(&[root]))
         .await
         .expect("DEL");
     assert_eq!(cache.lookup_in_group(&group, "b").await.value, None);
@@ -136,27 +138,26 @@ async fn an_evicted_generation_is_a_miss_never_a_stale_hit() {
 #[tokio::test]
 async fn invalidation_deletes_one_key_whatever_the_group_holds() {
     let container = RedisTestContainer::start(test_suite()).await;
-    let url = own_database(container.url(), 13);
-    let (cache, mut conn) = connect(&url).await;
-    redis::cmd("FLUSHDB")
-        .query_async::<()>(&mut conn)
-        .await
-        .expect("FLUSHDB");
+    let (cache, mut conn) = connect(container.url()).await;
     for entries in [10_usize, 10_000] {
-        let group = CacheGroup::new("many").child(unique("size"));
+        // Only this run's keys carry this segment, so counting them ignores every other test.
+        let segment = unique("size");
+        let group = CacheGroup::new("many").child(&segment);
         for index in 0..entries {
             fill(&cache, &group, &index.to_string(), b"value", 600).await;
         }
-        let before: usize = redis::cmd("DBSIZE")
-            .query_async(&mut conn)
-            .await
-            .expect("DBSIZE");
+        let before = keys_containing(&mut conn, &segment).await;
+        assert_eq!(
+            before,
+            entries + 1,
+            "the entries and the child's generation"
+        );
         cache.invalidate_group(&group).await;
-        let after: usize = redis::cmd("DBSIZE")
-            .query_async(&mut conn)
-            .await
-            .expect("DBSIZE");
-        assert_eq!(before - after, 1, "{entries} entries");
+        let after = keys_containing(&mut conn, &segment).await;
+        assert_eq!(
+            after, entries,
+            "only the generation went: {entries} entries"
+        );
         for index in (0..entries).step_by(1_000) {
             assert_eq!(
                 cache
@@ -165,6 +166,29 @@ async fn invalidation_deletes_one_key_whatever_the_group_holds() {
                     .value,
                 None
             );
+        }
+    }
+}
+
+/// How many keys contain `segment` (a run-unique name without glob characters).
+async fn keys_containing(conn: &mut redis::aio::MultiplexedConnection, segment: &str) -> usize {
+    let pattern = format!("*{segment}*");
+    let mut cursor = 0_u64;
+    let mut count = 0;
+    loop {
+        let (next, keys): (u64, Vec<Vec<u8>>) = redis::cmd("SCAN")
+            .arg(cursor)
+            .arg("MATCH")
+            .arg(&pattern)
+            .arg("COUNT")
+            .arg(1_000)
+            .query_async(conn)
+            .await
+            .expect("SCAN");
+        count += keys.len();
+        cursor = next;
+        if cursor == 0 {
+            return count;
         }
     }
 }
@@ -272,6 +296,18 @@ async fn a_refused_generation_extension_publishes_nothing() {
         .health_check()
         .await
         .expect("a refused command is not an outage");
+    // Control: a fill the generation already outlives needs no PEXPIRE, and lands through the
+    // same restricted connection. So the refusal above is the ACL's, not the second instance's.
+    let lookup = restricted.lookup_in_group(&group, "b").await;
+    assert!(
+        restricted
+            .fill_in_group(lookup.fill, b"published".to_vec(), Some(5))
+            .await
+    );
+    assert_eq!(
+        cache.lookup_in_group(&group, "b").await.value,
+        Some(b"published".to_vec())
+    );
 
     redis::cmd("ACL")
         .arg("DELUSER")

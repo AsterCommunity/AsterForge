@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 async fn filled(store: &GroupStore, group: &CacheGroup, leaf: &str, value: &[u8]) {
-    let lookup = store.lookup(group, leaf).await;
+    let lookup = store.lookup(group, leaf, store.epoch()).await;
     assert!(store.fill(lookup.fill, value.to_vec(), Some(600)).await);
 }
 
@@ -27,7 +27,13 @@ async fn invalidation_touches_no_entry() {
     store.invalidate(&group).await;
     assert_eq!(slot_count(&store).await, 1_000);
     for index in (0..1_000).step_by(111) {
-        assert_eq!(store.lookup(&group, &index.to_string()).await.value, None);
+        assert_eq!(
+            store
+                .lookup(&group, &index.to_string(), store.epoch())
+                .await
+                .value,
+            None
+        );
     }
 }
 
@@ -41,7 +47,7 @@ async fn an_evicted_generation_is_a_miss() {
     let level: Box<[u8]> = Box::from(group.own_level());
     let before = store.generations.get(&level).await.unwrap().value;
     store.generations.invalidate(&level).await;
-    assert_eq!(store.lookup(&group, "x").await.value, None);
+    assert_eq!(store.lookup(&group, "x", store.epoch()).await.value, None);
     let after = store.generations.get(&level).await.unwrap().value;
     assert!(after > before);
 }
@@ -52,7 +58,7 @@ async fn an_evicted_generation_is_a_miss() {
 async fn a_slot_written_under_an_old_tag_is_invisible() {
     let store = GroupStore::new(600);
     let group = CacheGroup::new("race");
-    let lookup = store.lookup(&group, "x").await;
+    let lookup = store.lookup(&group, "x", store.epoch()).await;
     let FillGuard::Memory(fill) = lookup.fill.0 else {
         panic!("a memory fill");
     };
@@ -69,7 +75,7 @@ async fn a_slot_written_under_an_old_tag_is_invisible() {
             },
         )
         .await;
-    assert_eq!(store.lookup(&group, "x").await.value, None);
+    assert_eq!(store.lookup(&group, "x", store.epoch()).await.value, None);
 }
 
 /// After a clear nothing written before is visible, and no fill issued before lands.
@@ -79,13 +85,16 @@ async fn a_clear_voids_entries_and_fills() {
     let store = GroupStore::new(600);
     let group = CacheGroup::new("clear");
     filled(&store, &group, "x", b"old").await;
-    let pending = store.lookup(&group, "y").await;
+    let pending = store.lookup(&group, "y", store.epoch()).await;
     store.clear();
     assert!(!store.fill(pending.fill, b"late".to_vec(), Some(600)).await);
-    assert_eq!(store.lookup(&group, "x").await.value, None);
-    assert_eq!(store.lookup(&group, "y").await.value, None);
+    assert_eq!(store.lookup(&group, "x", store.epoch()).await.value, None);
+    assert_eq!(store.lookup(&group, "y", store.epoch()).await.value, None);
     filled(&store, &group, "x", b"new").await;
-    assert_eq!(store.lookup(&group, "x").await.value, Some(b"new".to_vec()));
+    assert_eq!(
+        store.lookup(&group, "x", store.epoch()).await.value,
+        Some(b"new".to_vec())
+    );
 }
 
 /// A fill lands only in the store that issued it; a detached fill lands nowhere.
@@ -95,8 +104,8 @@ async fn fills_from_elsewhere_store_nothing() {
     let right = GroupStore::new(600);
     let group = CacheGroup::new("stores");
     // Same counters on both sides, so only the store id tells the fills apart.
-    let from_left = left.lookup(&group, "x").await;
-    let on_right = right.lookup(&group, "x").await;
+    let from_left = left.lookup(&group, "x", left.epoch()).await;
+    let on_right = right.lookup(&group, "x", right.epoch()).await;
     assert!(
         !right
             .fill(from_left.fill, b"left".to_vec(), Some(600))
@@ -112,7 +121,7 @@ async fn fills_from_elsewhere_store_nothing() {
             .fill(on_right.fill, b"right".to_vec(), Some(600))
             .await
     );
-    assert_eq!(left.lookup(&group, "x").await.value, None);
+    assert_eq!(left.lookup(&group, "x", left.epoch()).await.value, None);
 }
 
 /// The default TTL applies to a fill without one, and an entry expires with its TTL while its
@@ -121,15 +130,15 @@ async fn fills_from_elsewhere_store_nothing() {
 async fn fills_take_the_default_ttl_and_expire() {
     let store = GroupStore::new(1);
     let group = CacheGroup::new("ttl");
-    let lookup = store.lookup(&group, "x").await;
+    let lookup = store.lookup(&group, "x", store.epoch()).await;
     assert!(store.fill(lookup.fill, b"short".to_vec(), None).await);
     assert_eq!(
-        store.lookup(&group, "x").await.value,
+        store.lookup(&group, "x", store.epoch()).await.value,
         Some(b"short".to_vec())
     );
     // moka's expiration clock is real time, so this test must really wait.
     tokio::time::sleep(Duration::from_millis(1_100)).await;
-    let lookup = store.lookup(&group, "x").await;
+    let lookup = store.lookup(&group, "x", store.epoch()).await;
     assert_eq!(lookup.value, None);
     assert!(store.fill(lookup.fill, b"again".to_vec(), Some(600)).await);
 }
@@ -147,7 +156,7 @@ async fn generations_outlive_their_entries() {
             .saturating_duration_since(std::time::Instant::now());
         assert!(remaining > Duration::from_secs(590), "{remaining:?}");
     }
-    let lookup = store.lookup(&group, "y").await;
+    let lookup = store.lookup(&group, "y", store.epoch()).await;
     assert!(store.fill(lookup.fill, b"short".to_vec(), Some(5)).await);
     let generation = store.generations.get(group.own_level()).await.unwrap();
     assert!(

@@ -36,6 +36,8 @@ struct FakeRedisClient {
     fail_command_errors: AtomicBool,
     /// `DEL` answers with a permission error (a command error), every other command works.
     refuse_deletes: AtomicBool,
+    /// Runs inside a group lookup, before the fake answers: a test's interleaving point.
+    group_lookup_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     get_calls: AtomicUsize,
     take_calls: AtomicUsize,
     set_calls: AtomicUsize,
@@ -302,6 +304,14 @@ impl RedisClient for Arc<FakeRedisClient> {
         request: GroupLookupRequest<'_>,
     ) -> redis::RedisResult<Vec<Vec<u8>>> {
         self.group_lookup_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(hook) = self
+            .group_lookup_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            hook();
+        }
         self.maybe_fail()?;
         let mut keys = self
             .group_keys

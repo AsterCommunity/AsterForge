@@ -94,6 +94,9 @@ where
         let entry = entry_key(group, leaf);
         let fresh_generation = random_version();
         let marker_version = random_version();
+        // Read before Redis is tried: if Redis recovers between its failure and the fallback
+        // lookup, the recovery's clear advances the epoch and voids this lookup's fill.
+        let fallback_epoch = self.local.group_epoch();
         let reply = match self.settle_pending().await {
             Ok(()) => {
                 self.redis_operation(
@@ -127,7 +130,11 @@ where
                     })),
                 }
             }
-            Err(RedisFailure::Unavailable) => self.local.lookup_in_group(group, leaf).await,
+            Err(RedisFailure::Unavailable) => {
+                self.local
+                    .fallback_group_lookup(group, leaf, fallback_epoch)
+                    .await
+            }
             Err(RedisFailure::Command) => GroupLookup::uncached(),
         }
     }

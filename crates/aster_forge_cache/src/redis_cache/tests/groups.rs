@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::CacheGroup;
+use crate::redis_cache::RedisOperation;
 use crate::redis_cache::pending::PENDING_DELETES_CAP;
 
 async fn fill<R: RedisClient>(
@@ -198,4 +199,42 @@ async fn foreign_and_detached_fills_store_nothing() {
             .await
     );
     assert_eq!(redis.group_fill_call_count(), 0);
+}
+
+/// A fallback lookup that straddles a recovery: Redis fails the lookup, and before the backend
+/// falls back, another operation's success closes the circuit and voids the fallback groups. The
+/// lookup was tagged with the epoch read before Redis was tried, so its fill stores nothing and
+/// no value outlives the outage.
+#[tokio::test]
+async fn a_fallback_lookup_that_straddles_a_recovery_stores_nothing() {
+    let redis = Arc::new(FakeRedisClient::default());
+    let cache = Arc::new(RedisCacheInner::new(
+        redis.clone(),
+        60,
+        crate::CacheMetrics::disabled(),
+    ));
+    let group = CacheGroup::new("straddle");
+    // An outage whose cooldown has passed: the next operation probes Redis.
+    expire_cooldown(&*cache);
+    redis.set_fail_operations(true);
+    let weak = Arc::downgrade(&cache);
+    *redis.group_lookup_hook.lock().unwrap() = Some(Box::new(move || {
+        // Another operation's success closes the circuit while this lookup is in flight.
+        if let Some(cache) = weak.upgrade() {
+            cache.mark_redis_success(RedisOperation::Get, cache.availability.epoch());
+        }
+    }));
+
+    let lookup = cache.lookup_in_group(&group, "x").await;
+    assert_eq!(lookup.value, None);
+    assert!(
+        !cache
+            .fill_in_group(lookup.fill, b"from-the-outage".to_vec(), Some(60))
+            .await,
+        "the recovery voided the lookup"
+    );
+    *redis.group_lookup_hook.lock().unwrap() = None;
+    // The failed probe reopened the circuit: this read is the fallback's, and it is empty.
+    assert!(cache.redis_unavailable_for().is_some());
+    assert_eq!(read(&*cache, &group, "x").await, None);
 }

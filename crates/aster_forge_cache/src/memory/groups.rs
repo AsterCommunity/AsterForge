@@ -172,10 +172,18 @@ impl GroupStore {
             .await;
     }
 
-    pub(crate) async fn lookup(&self, group: &CacheGroup, leaf: &str) -> GroupLookup {
+    /// The current epoch: what [`clear`](Self::clear) advances.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    /// A lookup tagged with `epoch`, which the caller read before deciding to use this store: a
+    /// [`clear`](Self::clear) in between makes its slot invisible and its fill refuse, so a
+    /// lookup that straddles the clear cannot leave a value behind it.
+    pub(crate) async fn lookup(&self, group: &CacheGroup, leaf: &str, epoch: u64) -> GroupLookup {
         let levels: Box<[Box<[u8]>]> = group.levels().map(Box::from).collect();
         let mut tag = Vec::with_capacity(levels.len() + 1);
-        tag.push(self.epoch.load(Ordering::Acquire));
+        tag.push(epoch);
         for level in &levels {
             tag.push(self.generation(level).await);
         }
@@ -236,7 +244,7 @@ impl GroupStore {
         let FillGuard::Memory(fill) = fill.0 else {
             return false;
         };
-        if fill.store != self.id {
+        if fill.store != self.id || fill.tag.first() != Some(&self.epoch()) {
             return false;
         }
         for (level, expected) in fill.levels.iter().zip(fill.tag.iter().skip(1)) {

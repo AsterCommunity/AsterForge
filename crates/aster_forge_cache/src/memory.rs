@@ -156,6 +156,27 @@ impl MemoryCache {
         self.groups.clear();
     }
 
+    /// The group epoch [`clear_groups`](Self::clear_groups) advances. The Redis backend reads it
+    /// before trying Redis and passes it to [`fallback_group_lookup`](Self::fallback_group_lookup),
+    /// so a fallback lookup that straddles a recovery is voided by it.
+    #[cfg(feature = "redis")]
+    pub(crate) fn group_epoch(&self) -> u64 {
+        self.groups.epoch()
+    }
+
+    /// A group lookup in the fallback store, tagged with an epoch read before Redis was tried.
+    #[cfg(feature = "redis")]
+    pub(crate) async fn fallback_group_lookup(
+        &self,
+        group: &CacheGroup,
+        leaf: &str,
+        epoch: u64,
+    ) -> GroupLookup {
+        let lookup = self.groups.lookup(group, leaf, epoch).await;
+        self.trace_lookup("group_lookup", lookup.value.is_some());
+        lookup
+    }
+
     /// One acquisition from the bucket map, without the trait's outcome wrapping.
     pub(crate) fn gcra_decide(
         &self,
@@ -382,7 +403,7 @@ impl CacheBackend for MemoryCache {
     }
 
     async fn lookup_in_group(&self, group: &CacheGroup, leaf: &str) -> GroupLookup {
-        let lookup = self.groups.lookup(group, leaf).await;
+        let lookup = self.groups.lookup(group, leaf, self.groups.epoch()).await;
         self.trace_lookup("group_lookup", lookup.value.is_some());
         lookup
     }
