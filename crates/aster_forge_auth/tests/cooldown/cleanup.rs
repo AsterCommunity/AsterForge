@@ -20,7 +20,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
                 period(10)
             )
             .await,
-            CooldownDecision::Started
+            AllowanceDecision::Taken
         );
         clock.advance(1);
     }
@@ -28,7 +28,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
     let running = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &running, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(T0 + 259 + 10);
     let limit = |n| NonZeroU32::new(n).expect("limit");
@@ -68,7 +68,7 @@ pub(super) async fn a_restart_during_cleanup_survives_clock_skew(backend: Backen
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(10)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     let scenario = Scenario::new();
     let selected = scenario
@@ -88,7 +88,7 @@ pub(super) async fn a_restart_during_cleanup_survives_clock_skew(backend: Backen
     clock.set(T0 + 50);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(10)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     cleanup_paused.release();
     assert_eq!(
@@ -156,7 +156,7 @@ pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) 
         for purpose in [&RESET, &EMAIL_CHANGE] {
             let started =
                 start_holding(&db, &store, Some(account), purpose, &subjects, period(60)).await;
-            assert_eq!(started.expect("start"), CooldownDecision::Started);
+            assert_eq!(started.expect("start"), AllowanceDecision::Taken);
         }
     }
     let others = [
@@ -164,7 +164,7 @@ pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) 
         CooldownSubject::Subject(&flow),
     ];
     let started = start(&db, &store, &RESET, &others, period(60)).await;
-    assert_eq!(started, CooldownDecision::Started);
+    assert_eq!(started, AllowanceDecision::Taken);
     assert_eq!(row_count(&db).await, 6);
 
     let accounts = accounts_of(&db).await;
@@ -186,7 +186,7 @@ pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) 
     assert_eq!(delete(false).await.expect("delete again"), 0);
 
     // A later account with the same id starts fresh; the others still cool down.
-    for (account, expected) in [(deleted, CooldownDecision::Started), (kept, cooling(60))] {
+    for (account, expected) in [(deleted, AllowanceDecision::Taken), (kept, cooling(60))] {
         let subject = account_subject(&db, account).await;
         let subjects = [CooldownSubject::Subject(&subject)];
         let decision =

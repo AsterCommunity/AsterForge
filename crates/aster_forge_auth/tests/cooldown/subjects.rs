@@ -16,11 +16,11 @@ pub(super) async fn purposes_and_subjects_are_independent(backend: Backend) {
     let alice_address = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &alice_address, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     assert_eq!(
         start(&db, &store, &EMAIL_CHANGE, &alice_address, period(60)).await,
-        CooldownDecision::Started,
+        AllowanceDecision::Taken,
         "another purpose"
     );
     for subject in [
@@ -29,7 +29,7 @@ pub(super) async fn purposes_and_subjects_are_independent(backend: Backend) {
     ] {
         assert_eq!(
             start(&db, &store, &RESET, &[subject], period(60)).await,
-            CooldownDecision::Started,
+            AllowanceDecision::Taken,
             "{subject:?}"
         );
     }
@@ -45,7 +45,7 @@ pub(super) async fn purposes_and_subjects_are_independent(backend: Backend) {
             )
             .await
             .expect("start"),
-            CooldownDecision::Started
+            AllowanceDecision::Taken
         );
     }
     assert_eq!(
@@ -75,7 +75,7 @@ pub(super) async fn addresses_cool_down_without_an_account_and_are_never_stored(
             period(60)
         )
         .await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     assert_eq!(
         start(
@@ -147,7 +147,7 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
         )
         .await
         .expect("start"),
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -170,7 +170,7 @@ pub(super) async fn several_subjects_start_all_or_nothing(backend: Backend) {
     ];
     assert_eq!(
         start(&db, &store, &RESET, &a_and_flow, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(T0 + 20);
     assert_eq!(
@@ -182,7 +182,7 @@ pub(super) async fn several_subjects_start_all_or_nothing(backend: Backend) {
             period(60)
         )
         .await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(T0 + 30);
     assert_eq!(
@@ -221,13 +221,13 @@ pub(super) async fn several_subjects_start_all_or_nothing(backend: Backend) {
             period(60)
         )
         .await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(T0 + 60);
     let twice = [CooldownSubject::Address(&a), CooldownSubject::Address(&a)];
     assert_eq!(
         start(&db, &store, &RESET, &twice, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(T0 + 61);
     assert_eq!(
@@ -281,7 +281,7 @@ pub(super) async fn the_clock_stays_within_what_backends_store(backend: Backend)
             period(60)
         )
         .await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(STORED_MAX - 59);
     let refused = start_holding(
