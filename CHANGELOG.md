@@ -1599,7 +1599,8 @@ cutover: stop old instances before the new one migrates. (#139)
   allowance; `LinkPlan::is_repeat` tells the allowance which it is) and `mail_link_in` (the
   `Token` stage), which decides on the row it locked, whatever the plan read: the live link is
   mailed again while more than half its lifetime is left and its target, binding and key are
-  unchanged, with the same expiry; otherwise a new link is issued. `IssuedLink::is_repeat` says
+  unchanged, its expiry only ever moving earlier (`min(stored, now + lifetime, not_after)`,
+  written under the lock); otherwise a new link is issued. `IssuedLink::is_repeat` says
   which it was. Two concurrent requests therefore share one link instead of one ending the
   other's; the allowance counts every mail once (a plan and its mail differ only when another
   request wrote the row in between, or the link crossed half its lifetime), so the links mailed

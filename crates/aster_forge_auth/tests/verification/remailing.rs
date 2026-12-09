@@ -65,6 +65,74 @@ pub(super) async fn a_live_link_is_mailed_again_until_half_its_lifetime(backend:
     database.cleanup().await;
 }
 
+/// A repeat's expiry only ever moves earlier: a request with an earlier cap or a shorter
+/// lifetime binds the link already out (stored, under the lock), and a longer one leaves it.
+pub(super) async fn a_repeat_only_ever_shortens_the_expiry(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    let first = issue_link(&db, &store, ALICE, &RESET, None).await;
+    let alice = account_subject(&db, ALICE).await;
+    let mail = |lifetime: Lifetime| {
+        let store = store.clone();
+        let db = db.clone();
+        async move {
+            as_account!(&db, ALICE, |subject, token| mail_link(
+                &store, token, &RESET, &subject, None, lifetime
+            ))
+            .expect("mail")
+        }
+    };
+    let stored = async || {
+        store
+            .find_pending(&RESET, &alice)
+            .await
+            .expect("pending")
+            .expect("live")
+            .expires_at()
+    };
+
+    clock.set(T0 + 100);
+    let capped = mail(ttl(600).not_after(at(T0 + 400))).await;
+    assert!(capped.is_repeat());
+    assert_eq!(capped.issue_id(), first.issue_id());
+    assert_eq!(
+        capped.expires_at(),
+        at(T0 + 400),
+        "an earlier cap binds the repeat"
+    );
+    assert_eq!(stored().await, at(T0 + 400), "and is stored");
+
+    clock.set(T0 + 150);
+    let longer = mail(ttl(600)).await;
+    assert!(longer.is_repeat());
+    assert_eq!(
+        longer.expires_at(),
+        at(T0 + 400),
+        "a longer lifetime never extends it"
+    );
+    assert_eq!(stored().await, at(T0 + 400));
+
+    clock.set(T0 + 160);
+    let shorter = mail(ttl(100)).await;
+    assert!(shorter.is_repeat());
+    assert_eq!(
+        shorter.expires_at(),
+        at(T0 + 260),
+        "a shorter lifetime binds it too"
+    );
+    assert_eq!(stored().await, at(T0 + 260));
+    clock.set(T0 + 260);
+    assert!(
+        confirm_link(&db, &store, &RESET, first.secret().expose())
+            .await
+            .is_none(),
+        "the link already out stops at the shortened expiry"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A change of the target, or of its binding alone, always issues a new link, even with the
 /// whole lifetime left: a link mailed again carries what it was issued with.
 pub(super) async fn a_changed_target_issues_a_new_link(backend: Backend) {

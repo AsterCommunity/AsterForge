@@ -3,6 +3,7 @@
 
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::LockedOne;
+use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
@@ -13,8 +14,8 @@ use super::super::secret::{IssueId, LinkSecret};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
     FoundLink, Issue, IssuedLink, LINK, LinkPlan, VerificationRecord, VerificationTokenStore,
-    check_holder, clock_error, database, ensure_locked, key, live, lock_existing, log_consumed,
-    record, token, write_issue,
+    check_holder, clock_error, database, ensure_locked, expiry, key, live, lock_existing,
+    log_consumed, record, token, write_issue,
 };
 use crate::AuthTxn;
 use crate::account::stage::{Holder, Token};
@@ -74,9 +75,12 @@ impl VerificationTokenStore {
     /// - derives from the store's [`LinkKey`](crate::verification::LinkKey): after a key change
     ///   it no longer does.
     ///
-    /// A repeat changes nothing stored: the same secret, issue and expiry. Otherwise a new link
-    /// supersedes any token there; it expires at `min(now + lifetime, lifetime's not_after)`
-    /// (microseconds, [`Lifetime::not_after`] truncated to them). [`IssuedLink::is_repeat`] tells
+    /// A repeat keeps the secret and the issue, and its expiry only ever moves earlier: to
+    /// `min(stored expiry, now + lifetime, lifetime's not_after)`, written under the lock, so a
+    /// shorter lifetime or an earlier cap (a flow ending sooner, the limit after a password
+    /// change) binds the link already out, and a longer one never extends it. Otherwise a new
+    /// link supersedes any token there; it expires at `min(now + lifetime, lifetime's
+    /// not_after)` (microseconds, [`Lifetime::not_after`] truncated to them). [`IssuedLink::is_repeat`] tells
     /// which it was. So a request never ends a link another request just mailed, whoever planned
     /// what.
     ///
@@ -126,10 +130,11 @@ impl VerificationTokenStore {
                 "verification link mailed again"
             );
             let issue_id = IssueId::stored(ensured.issue_id.clone());
+            let expires_at = shorten_expiry(db, purpose, subject, &ensured, now, lifetime).await?;
             return Ok(IssuedLink {
                 secret: LinkSecret::derive(&self.link_key, purpose, subject, &issue_id),
                 issue_id,
-                expires_at: ensured.expires_at,
+                expires_at,
                 repeat: true,
             });
         }
@@ -244,4 +249,28 @@ impl VerificationTokenStore {
         log_consumed(&found.purpose, LINK, "accepted");
         Ok(Some(record(found.purpose, row)))
     }
+}
+
+/// The expiry of a link mailed again: `min(row's, now + lifetime, lifetime's not_after)`, written
+/// when it is earlier than the row's, never later. `lifetime`'s bound is refused as for a new
+/// link (a cap not after `now`).
+async fn shorten_expiry(
+    db: &impl InTransaction,
+    purpose: &VerificationPurpose,
+    subject: &VerificationSubject,
+    row: &token::Model,
+    now: DateTime<Utc>,
+    lifetime: Lifetime,
+) -> Result<DateTime<Utc>> {
+    let latest = expiry(now, lifetime)?;
+    if latest >= row.expires_at {
+        return Ok(row.expires_at);
+    }
+    token::Entity::update_many()
+        .col_expr(token::Column::ExpiresAt, Expr::value(latest))
+        .filter(key(subject, purpose))
+        .exec(db)
+        .await
+        .map_err(database)?;
+    Ok(latest)
 }

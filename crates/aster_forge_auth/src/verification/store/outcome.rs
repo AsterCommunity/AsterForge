@@ -40,7 +40,8 @@ impl IssuedLink {
         &self.issue_id
     }
 
-    /// When the link stops verifying. Mailing a link again never moves it.
+    /// When the link stops verifying. Mailing a link again never moves it later; a shorter
+    /// lifetime or an earlier cap moves it earlier.
     #[must_use]
     pub const fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
