@@ -1,14 +1,4 @@
 //! Database metrics hook.
-//!
-//! Handles opened with [`Database::connect(..).metrics(recorder)`](crate::DatabaseOpen::metrics)
-//! report every query, and native pool snapshots on request, to a [`DbMetricsRecorder`]. The
-//! recorder decides labels and instruments: `aster_forge_metrics::DbClientMetrics` (feature
-//! `db`) records the shared `db.client.*` instruments, and a product can implement the trait
-//! itself. This crate never depends on a metrics backend.
-//!
-//! The callback sees every statement `SeaORM` prepares. SQL written as text runs through
-//! [`ExecuteSql`](crate::ExecuteSql), which keeps it on that path, or records it here itself when
-//! it must run unprepared.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,6 +129,16 @@ pub struct DbPoolMetric<'a> {
 }
 
 /// Receives database metrics from the connection helpers.
+///
+/// Handles opened with [`Database::connect(..).metrics(recorder)`](crate::DatabaseOpen::metrics)
+/// report every query, and native pool snapshots on request, to a `DbMetricsRecorder`. The
+/// recorder decides labels and instruments: `aster_forge_metrics::DbClientMetrics` (feature
+/// `db`) records the shared `db.client.*` instruments, and a product can implement the trait
+/// itself. This crate never depends on a metrics backend.
+///
+/// The callback sees every statement `SeaORM` prepares. SQL written as text runs through
+/// [`ExecuteSql`](crate::ExecuteSql), which keeps it on that path, or records it on the recorder
+/// itself when it must run unprepared.
 pub trait DbMetricsRecorder: Send + Sync {
     /// Returns whether queries are recorded. When `false` at open time, the connection installs
     /// no per-query callback at all.

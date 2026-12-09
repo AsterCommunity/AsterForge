@@ -1,15 +1,5 @@
 //! The GCRA limiter: the one way to reach [`CacheBackend::gcra_acquire`], and the startup checks
 //! GCRA needs.
-//!
-//! Cache construction knows nothing about GCRA. A product that uses GCRA builds one
-//! [`GcraLimiter`] at startup from its cache and its rate-limit configuration
-//! ([`RedisEvictionPolicy`]); [`GcraLimiter::new`] runs the backend's checks once and refuses to
-//! start when they fail. The [`GcraReady`] proof it holds is the only way to call
-//! [`CacheBackend::gcra_acquire`], so no caller can skip the checks by calling the backend.
-//!
-//! Limits come from configuration as [`GcraLimitConfig`] (seconds per request and burst, the
-//! same parameters as the middleware's in-process rate limits), validated when the configuration
-//! loads.
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
@@ -253,6 +243,16 @@ impl GcraReady {
 
 /// Takes GCRA attempts from a cache whose startup checks passed. Build it once at startup and
 /// share clones.
+///
+/// Cache construction knows nothing about GCRA. A product that uses GCRA builds one
+/// [`GcraLimiter`] at startup from its cache and its rate-limit configuration
+/// ([`RedisEvictionPolicy`]); [`GcraLimiter::new`] runs the backend's checks once and refuses to
+/// start when they fail. The [`GcraReady`] proof it holds is the only way to call
+/// [`CacheBackend::gcra_acquire`], so no caller can skip the checks by calling the backend.
+///
+/// Limits come from configuration as [`GcraLimitConfig`] (seconds per request and burst, the
+/// same parameters as the middleware's in-process rate limits), validated when the configuration
+/// loads.
 ///
 /// ```
 /// # #[cfg(feature = "memory")]

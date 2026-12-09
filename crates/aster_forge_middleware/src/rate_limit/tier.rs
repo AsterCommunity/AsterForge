@@ -1,18 +1,5 @@
 //! Rate-limit tiers: one limit, enforced in process or across the deployment depending on the
 //! cache the product constructed.
-//!
-//! A tier is built from the product's [`GcraLimiter`], which holds the cache. The mode follows
-//! [`GcraLimiter::scope`], the scope of the cache actually constructed:
-//!
-//! - [`CacheScope::Process`] (the memory cache, including a Redis configuration that fell back to
-//!   memory at startup): `governor`'s in-process keyed limiter, exactly as before. Every instance
-//!   enforces the limit on its own.
-//! - [`CacheScope::Shared`] (Redis): one acquisition of the cache's GCRA per request, with no
-//!   local pre-check, so the limit holds once across every instance. While Redis is unavailable
-//!   the tier's [`GcraFallback`] decides.
-//!
-//! Both modes run the same algorithm ("leaky bucket as a meter") on the same
-//! [`GcraLimitConfig`], so a tier means the same in both.
 
 use std::borrow::Cow;
 use std::hash::Hash;
@@ -41,6 +28,19 @@ use super::{RateLimitRejection, RateLimitRejectionReason, SweepingKeyedLimiter, 
 ///   bucket, so `N` instances admit up to `N × burst` at once), tiers that guard credentials
 ///   choose [`GcraFallback::Refuse`] (every request gets a 429 until Redis is back).
 /// - `metrics` receives every decision ([`RateLimitMetrics::disabled`] to count nothing).
+///
+/// A tier is built from the product's [`GcraLimiter`], which holds the cache. The mode follows
+/// [`GcraLimiter::scope`], the scope of the cache actually constructed:
+///
+/// - [`CacheScope::Process`] (the memory cache, including a Redis configuration that fell back to
+///   memory at startup): `governor`'s in-process keyed limiter, exactly as before. Every instance
+///   enforces the limit on its own.
+/// - [`CacheScope::Shared`] (Redis): one acquisition of the cache's GCRA per request, with no
+///   local pre-check, so the limit holds once across every instance. While Redis is unavailable
+///   the tier's [`GcraFallback`] decides.
+///
+/// Both modes run the same algorithm ("leaky bucket as a meter") on the same
+/// [`GcraLimitConfig`], so a tier means the same in both.
 #[derive(Debug, Clone)]
 pub struct RateLimitTier {
     id: ReverseDns,

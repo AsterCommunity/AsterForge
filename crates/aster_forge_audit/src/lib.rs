@@ -34,6 +34,33 @@
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
+//!
+//! # CSV export
+//!
+//! Forge owns what two products would otherwise get subtly different: the rows (the filters of
+//! [`AuditLogFilter`], a total [`AuditLogOrder`], a snapshot bound and keyset pages, see
+//! [`AuditLogStore::export_csv`]), the cell encoding (RFC 4180 quoting and formula neutralization
+//! through [`aster_forge_utils::csv`], applied to every text cell, product cells included), the
+//! value format of the Forge-owned columns ([`AuditLogColumn`]) and the chunking. Products own
+//! the HTTP route, permissions, the row limit, the file name, which columns to export and their
+//! labels (i18n included), and every product column ([`AuditCsvProductColumns`]): actor names,
+//! the details payload and its redaction.
+//!
+//! ## Streaming
+//!
+//! [`AuditCsvExport::next_chunk`] returns the header (after the byte order mark the layout
+//! chose), then one chunk per page of at most [`AUDIT_CSV_BATCH_SIZE`] rows, then `None`. The
+//! export holds one page at a time and only the last row between pages, so its memory does not
+//! grow with the number of rows exported. It is a plain async pull, with no stream or HTTP type;
+//! a product adapts it to its response body, for example with `futures::stream::try_unfold`.
+//!
+//! ## Redaction
+//!
+//! The Forge-owned columns are exported as stored, apart from formula neutralization: they hold
+//! the metadata the product recorded, and an export of an audit log is meant to show it. The
+//! idempotency key and the request digest are never exported. The details payload is not a
+//! Forge column at all: its schema, and which of its keys are secret, belong to the product, so
+//! a product that exports details supplies that column and redacts it there.
 #![cfg_attr(
     not(test),
     deny(

@@ -3,6 +3,25 @@
 //! the `aster_forge_system_config` table (feature `store`) and its Forge migrations (feature
 //! `migrations`), and cross-process reload notifications. Its items are reached here,
 //! as `aster_forge_config::system::<item>`; the submodules only group the source.
+//!
+//! # Reload notifications
+//!
+//! A running service can apply a local configuration change immediately, but
+//! other processes need a lightweight signal telling them to reload from their
+//! authoritative store. [`ConfigNotification`] is that signal, with an in-memory notifier
+//! ([`InMemoryConfigNotifier`]) for tests and single-process deployments and an optional Redis
+//! pub/sub transport for multi-process deployments.
+//!
+//! Subscription loops are supervised: subscribe failures, transport stream
+//! endings, and local broadcast lag all trigger a bounded backoff, a fresh
+//! subscription, and one authoritative reconcile, so a Redis hiccup or a slow
+//! reload handler cannot permanently kill cross-process synchronization. The
+//! loop only exits when its shutdown token is cancelled.
+//!
+//! A notification can also be lost while the subscriber stays connected: the publisher died
+//! after its commit, or every publish failed. Every subscription therefore
+//! compares the stored rows with the process's cache after waits of at most
+//! [`CONFIG_CHECK_INTERVAL`] and reloads the keys that differ.
 
 #[cfg(feature = "migrations")]
 mod migrations;
