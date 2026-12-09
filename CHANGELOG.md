@@ -1952,6 +1952,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(principal, fs, locks, &resource, prefix)` |
   | `read_next_directory_page(&enumerator, &path, …)` | `read_next_directory_page(&enumerator, &collection, …)`, `collection: &E::Collection` |
   | `DavLockAcquireRequest::new(&path, …)`, `request.path` | `DavLockAcquireRequest::new(&resource, …)`, `request.target()` |
+  | in `DavLockSystem::lock`: re-resolving `request.path` in the transaction | re-resolve `request.target().path()` in the transaction; the target read before it only saves work |
 
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`

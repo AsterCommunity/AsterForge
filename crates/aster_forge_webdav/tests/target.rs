@@ -301,6 +301,7 @@ impl<T: DavTarget> DavLockSystem for Locks<T> {
             depth: request.depth,
         };
         Box::pin(async move {
+            // The fake counts reads and doesn't model existence; no assertion here reads this.
             Ok(DavLockAcquireResult {
                 lock,
                 resource_existed: true,

@@ -635,10 +635,12 @@ pub struct DavLockAcquireResult {
 /// Product backend input for acquiring a new `WebDAV` lock.
 ///
 /// A LOCK always locks the request's own resource, so the request carries the
-/// [`DavRequestResource`] the request resolved once, not a path. The backend reads what it needs
-/// from that target before its transaction (does the resource exist, and where would a lock-null
-/// resource go), and checks it again in the transaction, where the resource may have appeared or
-/// gone since.
+/// [`DavRequestResource`] the request resolved once, not a path. The target read before the
+/// transaction only saves work: in its transaction the backend resolves `target().path()` again,
+/// because since the pre-read the resource may have appeared, gone, or moved (a concurrent MOVE
+/// leaves an id-keyed resource at another path), and the lock is always recorded for the path.
+/// [`DavLockAcquireResult::resource_existed`] and a lock-null resource's parent come from that
+/// in-transaction resolution, never from the pre-read target.
 #[derive(Debug)]
 pub struct DavLockAcquireRequest<'a, T> {
     resource: &'a DavRequestResource<'a, T>,
@@ -790,6 +792,11 @@ pub trait DavLockSystem: Send + Sync {
     }
 
     /// Acquires a new lock atomically after preflight succeeded.
+    ///
+    /// Re-resolve `request.target().path()` in the transaction: the pre-read target only saves
+    /// work, and the resource may have appeared, gone or moved since (see
+    /// [`DavLockAcquireRequest`]). Whether the resource existed, and a lock-null resource's parent,
+    /// come from that resolution.
     ///
     /// In its transaction the backend ignores expired locks, whose time it compares after the row
     /// locks (RFC 4918 §6.6).
