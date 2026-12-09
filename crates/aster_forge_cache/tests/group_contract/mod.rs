@@ -176,6 +176,7 @@ pub async fn backfill_after_invalidation_is_refused(cache: Arc<dyn CacheBackend>
 /// Concurrent misses share one marker: the first fill lands, every later one is refused, and
 /// a fill is good for one write.
 pub async fn concurrent_misses_share_one_fill(cache: Arc<dyn CacheBackend>, prefix: &str) {
+    const RACERS: usize = 8;
     let group = scenario(prefix, "shared");
     let first = cache.lookup_in_group(&group, "a").await;
     let second = cache.lookup_in_group(&group, "a").await;
@@ -194,7 +195,6 @@ pub async fn concurrent_misses_share_one_fill(cache: Arc<dyn CacheBackend>, pref
 
     // The same race run concurrently: of eight fills sharing one marker, exactly one lands, and
     // the stored value is the winner's.
-    const RACERS: usize = 8;
     let group = scenario(prefix, "shared-concurrent");
     let mut fills = Vec::with_capacity(RACERS);
     for _ in 0..RACERS {
