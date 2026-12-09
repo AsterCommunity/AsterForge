@@ -296,9 +296,11 @@ async fn a_refused_generation_extension_publishes_nothing() {
         .health_check()
         .await
         .expect("a refused command is not an outage");
-    // Control: a fill the generation already outlives needs no PEXPIRE, and lands through the
-    // same restricted connection. So the refusal above is the ACL's, not the second instance's.
-    let lookup = restricted.lookup_in_group(&group, "b").await;
+    // Control: the same pairing (lookup on the unrestricted instance, fill on the restricted
+    // one) with a TTL the generations already outlive needs no PEXPIRE, and lands. So the refusal
+    // above is the ACL's, not the second instance's. (The lookup cannot run on the restricted
+    // instance: a miss keeps the generations live for the fill window with PEXPIRE.)
+    let lookup = cache.lookup_in_group(&group, "b").await;
     assert!(
         restricted
             .fill_in_group(lookup.fill, b"published".to_vec(), Some(5))
