@@ -306,6 +306,25 @@ async fn many_idle_readers_stay_within_the_budget() {
     assert_eq!(read_ahead.budget_used(), 0);
 }
 
+/// Read-ahead never evicts the chunks the same read is using: with room for two chunks, a
+/// reader inside chunk 0 keeps chunk 0 and reads chunk 1 ahead, and does not trade chunk 0 for a
+/// third chunk it would have to fetch back at once.
+#[tokio::test]
+async fn read_ahead_never_evicts_the_chunks_of_its_own_read() {
+    let backend = Backend::new(16 * KIB);
+    let read_ahead = ReadAhead::new(policy(KIB, 4), 2 * KIB, spawn);
+    let reader = reader(&backend, &read_ahead);
+    for offset in [0, 10, 20, 30, 40] {
+        assert_eq!(
+            reader.read(offset, 10).await.unwrap().as_ref(),
+            content(offset, 10).as_slice()
+        );
+        settle().await;
+    }
+    assert_eq!(backend.requests(), [(0, KIB), (KIB, KIB)]);
+    assert_eq!(read_ahead.budget_used(), 2 * KIB);
+}
+
 /// Idle readers do not starve a new sequential reader: their chunks are the least recently used
 /// and make room for its read-ahead.
 #[tokio::test]
