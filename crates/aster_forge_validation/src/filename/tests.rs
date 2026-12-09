@@ -232,21 +232,3 @@ fn blob_key_errors_are_classified_without_echoing_the_key() {
         assert_log_safe(&error, input);
     }
 }
-
-enum BrandingTitle {}
-impl TextBounds for BrandingTitle {
-    const MAX_BYTES: usize = 4;
-    const NAME: &'static str = "branding_title";
-}
-
-enum LongTitle {}
-impl TextBounds for LongTitle {
-    const MAX_BYTES: usize = 64;
-    const NAME: &'static str = "branding_title";
-}
-
-enum FaviconUrl {}
-impl TextBounds for FaviconUrl {
-    const MAX_BYTES: usize = 512;
-    const NAME: &'static str = "branding_favicon_url";
-}

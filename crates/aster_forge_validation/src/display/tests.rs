@@ -57,7 +57,26 @@ fn public_asset_url_trims_allows_empty_and_rejects_invalid_values() {
     assert!(!is_public_asset_url("favicon.svg"));
 }
 
+use crate::ValidationErrorKind;
 use crate::tests::assert_log_safe;
+
+enum BrandingTitle {}
+impl TextBounds for BrandingTitle {
+    const MAX_BYTES: usize = 4;
+    const NAME: &'static str = "branding_title";
+}
+
+enum LongTitle {}
+impl TextBounds for LongTitle {
+    const MAX_BYTES: usize = 64;
+    const NAME: &'static str = "branding_title";
+}
+
+enum FaviconUrl {}
+impl TextBounds for FaviconUrl {
+    const MAX_BYTES: usize = 512;
+    const NAME: &'static str = "branding_favicon_url";
+}
 
 #[test]
 fn display_settings_report_only_the_field_label_and_limit() {

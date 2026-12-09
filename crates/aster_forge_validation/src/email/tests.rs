@@ -2,7 +2,6 @@
 //! issue's example table; every other test covers a boundary of one pipeline step), and email
 //! errors that never echo the address.
 
-use crate::ValidationError;
 use crate::ValidationErrorKind::{self, ControlChar, ForbiddenChar, Malformed, TooLong};
 use crate::email::validate_email;
 use crate::email::{NormalizedEmail, ascii_domain};

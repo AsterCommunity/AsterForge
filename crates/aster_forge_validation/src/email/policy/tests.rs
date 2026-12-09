@@ -100,6 +100,8 @@ fn unicode_domains_and_address_spellings_match_their_policy_entries() {
     assert!(parse_email_policy_item("\u{FF41}lice@corp.example").is_err());
 }
 
+use super::normalize_email_policy_email;
+use crate::ValidationErrorKind;
 use crate::tests::assert_log_safe;
 
 #[test]
