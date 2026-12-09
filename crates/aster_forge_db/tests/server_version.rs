@@ -1,11 +1,12 @@
-//! `Database::open` refuses a `MySQL` server older than 8.0.19 and opens one at 8.0.19 (#536),
-//! each on a real server of that version. The test changes nothing on either server, so both are
-//! reusable containers of this suite.
+//! `Database::open` refuses a `MySQL` server older than 8.0.19, opens one at 8.0.19, and refuses
+//! `MariaDB` that hides its `-MariaDB` suffix (#536), each on a real server. The test changes
+//! nothing on any server, so all are reusable containers of this suite.
 
 #![cfg(feature = "database-container-tests")]
 
 use std::time::{Duration, Instant};
 
+use aster_forge_db::UnsupportedServer;
 use aster_forge_db::{Database, DatabaseConfig, DbError, ExecuteSql as _, ServerVersion};
 use aster_forge_test::reap::reap_orphaned_containers;
 use aster_forge_test::suite::TestContainerSuite;
@@ -90,4 +91,42 @@ async fn mysql_at_the_minimum_opens() {
         .await
         .expect("a statement");
     handles.close().await.expect("close");
+}
+
+/// `MariaDB` 11.4 started with `--version=11.4.2`: `VERSION()` has no `-MariaDB` suffix and its
+/// numbers pass the `MySQL` minimum, and `open` refuses it all the same.
+#[tokio::test]
+async fn mariadb_without_its_suffix_is_refused_at_open() {
+    let suite = TestContainerSuite::new("asterforge-db-server-version");
+    reap_orphaned_containers(&suite).await;
+    let image = GenericImage::new("mariadb", "11.4")
+        .with_exposed_port(3306.tcp())
+        .with_wait_for(WaitFor::message_on_stderr("ready for connections"));
+    let container = suite
+        .reusable_container(image, "mariadb-11.4")
+        .with_env_var("MARIADB_ROOT_PASSWORD", "rootpass")
+        .with_cmd(["--version=11.4.2"])
+        .start()
+        .await
+        .unwrap_or_else(|error| panic!("a MariaDB server: {error}"));
+    let port = container
+        .get_host_port_ipv4(3306.tcp())
+        .await
+        .expect("port");
+    let url = format!("mysql://root:rootpass@127.0.0.1:{port}/mysql");
+    wait_for_statements(&url).await;
+    let refused = Box::pin(Database::connect(&DatabaseConfig::new(&url)).open())
+        .await
+        .expect_err("MariaDB is refused");
+    assert!(
+        matches!(
+            refused,
+            DbError::ServerUnsupported {
+                server: UnsupportedServer::MariaDb,
+                minimum,
+            } if minimum == ServerVersion::new(8, 0, 19)
+        ),
+        "{refused:?}"
+    );
+    assert!(!refused.is_retryable());
 }

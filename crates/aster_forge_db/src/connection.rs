@@ -419,8 +419,8 @@ impl DatabaseOpen {
             Box::pin(connect_once(&config, &url, metrics.clone()))
         })
         .await?;
-        // Once per process, before anything runs on the server: a dedicated connection reaches
-        // the same server.
+        // Before anything runs on the server, once per `open`: a dedicated connection reaches
+        // the same server and is not checked again.
         if let Err(refusal) = server::check(&writer).await {
             // The refusal is returned; the pool it opened is not kept.
             let _closed = writer.close().await;

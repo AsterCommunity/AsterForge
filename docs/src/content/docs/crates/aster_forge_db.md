@@ -116,11 +116,12 @@ db.record_pool_metrics("main");
   non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。URL 只接受 `sqlite:`、`postgres://`、
   `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
   #174），在连接前返回 `DbError::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
-- 连上 MySQL 之后，`open()` 读一次 `SELECT VERSION()`（每个进程一次，`open_dedicated` 不再读），拒绝 Forge
-  不支持的服务器（#536），关掉刚建的池，返回不重试的错误：低于 8.0.19 是
-  `DbError::ServerTooOld { found, minimum }`（`ServerVersion`，只有三个数字，不带服务器原文）；
-  `VERSION()` 带 `-MariaDB` 后缀（MariaDB 文档规定的格式）是 `DbError::ServerUnsupported { server:
-  UnsupportedServer::MariaDb, minimum }`，任何版本的 MariaDB 都拒绝（#174）；读不出开头的
+- 连上 MySQL 之后，每次 `open()` 用一条语句读 `VERSION()` 和有没有 Aria 存储引擎（`open_dedicated` 不再读），
+  拒绝 Forge 不支持的服务器（#536），关掉刚建的池，返回不重试的错误：低于 8.0.19 是
+  `DbError::ServerTooOld { found, minimum }`（`ServerVersion`，只有三个数字，不带服务器原文）；MariaDB 是
+  `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }`，任何版本都拒绝（#174）：
+  `VERSION()` 带 `-MariaDB` 后缀（MariaDB 文档规定的格式），或者服务器有 Aria 引擎（每个 MariaDB 都有，MySQL
+  没有；用 `--version=…` 去掉了后缀的 MariaDB 也认得出）；读不出开头的
   `major.minor.patch` 是 `DbError::ServerVersionUnreadable { minimum }`。版本号后面跟非数字后缀
   （`8.0.36-0ubuntu0.22.04.1`、Percona 的 `8.0.36-28`）照常识别。PostgreSQL 还没有写下最低版本，不检查；
   SQLite 用内置的 libsqlite3。
@@ -1043,7 +1044,7 @@ let others = OtherDbStore::connect(&ready)?;
   （测试集 `connection-lost`）里断言下一条语句和随后的提交。
 - MySQL 服务器版本检查（#536）：`connection::server` 的单元测试覆盖版本解析（带后缀、缺段、溢出）、最低版本两侧、
   MariaDB 和读不出版本；`tests/server_version.rs`（测试集 `server-version`）在真实的 MySQL 8.0.18 上断言
-  `open` 拒绝、在 8.0.19 上断言能打开。
+  `open` 拒绝、在 8.0.19 上断言能打开，在用 `--version` 去掉了后缀的 MariaDB 11.4 上断言拒绝。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。

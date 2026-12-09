@@ -206,8 +206,8 @@ services = ["postgres", "mysql"]
 tests = ["transaction_backends", "dropped_begin"]
 checks = ["test"]
 
-# `Database::open` refuses MySQL below 8.0.19 and opens MySQL 8.0.19 (`server_version`, #536),
-# each on a server of that version.
+# `Database::open` refuses MySQL below 8.0.19, opens MySQL 8.0.19 and refuses MariaDB without its
+# version suffix (`server_version`, #536), each on a real server.
 [[package.metadata.aster-forge.test]]
 name = "server-version"
 features = ["database-container-tests"]

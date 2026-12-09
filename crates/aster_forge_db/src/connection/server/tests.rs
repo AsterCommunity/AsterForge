@@ -64,7 +64,7 @@ fn the_minimum_and_later_are_supported() {
         "8.4.0",
         "9.0.1",
     ] {
-        assert!(mysql_refusal(Some(text)).is_none(), "{text}");
+        assert!(mysql_refusal(Some(text), false).is_none(), "{text}");
     }
 }
 
@@ -76,7 +76,7 @@ fn a_server_one_step_below_the_minimum_is_too_old() {
         ("5.7.44", ServerVersion::new(5, 7, 44)),
         ("7.99.99", ServerVersion::new(7, 99, 99)),
     ] {
-        let refusal = mysql_refusal(Some(text));
+        let refusal = mysql_refusal(Some(text), false);
         assert!(
             matches!(
                 refusal,
@@ -94,7 +94,7 @@ fn mariadb_is_refused_whatever_its_version() {
         "11.4.2-MariaDB",
         "5.5.5-10.6.12-MariaDB-log",
     ] {
-        let refusal = mysql_refusal(Some(text));
+        let refusal = mysql_refusal(Some(text), false);
         assert!(
             matches!(
                 refusal,
@@ -109,9 +109,26 @@ fn mariadb_is_refused_whatever_its_version() {
 }
 
 #[test]
+fn mariadb_without_its_suffix_is_known_by_its_aria_engine() {
+    for version in [Some("11.4.2"), Some("8.0.19"), Some("garbage"), None] {
+        let refusal = mysql_refusal(version, true);
+        assert!(
+            matches!(
+                refusal,
+                Some(DbError::ServerUnsupported {
+                    server: UnsupportedServer::MariaDb,
+                    minimum: MYSQL_MINIMUM,
+                })
+            ),
+            "{version:?}: {refusal:?}"
+        );
+    }
+}
+
+#[test]
 fn an_unreadable_or_missing_version_is_refused() {
     for version in [None, Some(""), Some("8.0"), Some("unknown")] {
-        let refusal = mysql_refusal(version);
+        let refusal = mysql_refusal(version, false);
         assert!(
             matches!(
                 refusal,
@@ -126,19 +143,19 @@ fn an_unreadable_or_missing_version_is_refused() {
 
 #[test]
 fn the_refusals_are_not_retryable_and_name_the_versions() {
-    let too_old = mysql_refusal(Some("8.0.18")).expect("refused");
+    let too_old = mysql_refusal(Some("8.0.18"), false).expect("refused");
     assert!(!too_old.is_retryable());
     assert_eq!(
         too_old.to_string(),
         "the MySQL server is version 8.0.18, and Forge requires MySQL 8.0.19 or later: upgrade the server"
     );
-    let mariadb = mysql_refusal(Some("11.4.2-MariaDB")).expect("refused");
+    let mariadb = mysql_refusal(Some("11.4.2-MariaDB"), false).expect("refused");
     assert!(!mariadb.is_retryable());
     assert_eq!(
         mariadb.to_string(),
         "the server behind the mysql:// URL is MariaDB, which Forge does not support (#174): use MySQL 8.0.19 or later"
     );
-    let unreadable = mysql_refusal(None).expect("refused");
+    let unreadable = mysql_refusal(None, false).expect("refused");
     assert!(!unreadable.is_retryable());
     assert_eq!(
         unreadable.to_string(),

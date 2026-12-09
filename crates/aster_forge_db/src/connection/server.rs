@@ -96,23 +96,29 @@ impl std::fmt::Display for UnsupportedServer {
     }
 }
 
-/// The refusal of a `MySQL` server whose `VERSION()` is `version` (`None` when it returned no
-/// value), or `None` for a supported one.
-pub(super) fn mysql_refusal(version: Option<&str>) -> Option<DbError> {
-    let Some(version) = version else {
-        return Some(DbError::ServerVersionUnreadable {
-            minimum: MYSQL_MINIMUM,
-        });
-    };
-    // MariaDB's VERSION() always carries `-MariaDB` after the version
+/// What the server behind a `mysql://` URL reports about itself: [`check`]'s one query.
+const MYSQL_SERVER_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
+     information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED)";
+
+/// The refusal of a server behind a `mysql://` URL whose `VERSION()` is `version` (`None` when it
+/// returned no value) and that has the Aria storage engine or not, or `None` for a supported one.
+pub(super) fn mysql_refusal(version: Option<&str>, aria: bool) -> Option<DbError> {
+    // MariaDB's VERSION() carries `-MariaDB` after the version
     // (https://mariadb.com/kb/en/version/), and its numbers (10.x, 11.x) would pass the MySQL
-    // minimum.
-    if version.contains("-MariaDB") {
+    // minimum. A server started with `--version=…` drops the suffix, so the Aria engine, which
+    // every MariaDB has (it holds MariaDB's own internal temporary tables) and MySQL lacks, is
+    // the second signal (https://mariadb.com/kb/en/aria/).
+    if aria || version.is_some_and(|version| version.contains("-MariaDB")) {
         return Some(DbError::ServerUnsupported {
             server: UnsupportedServer::MariaDb,
             minimum: MYSQL_MINIMUM,
         });
     }
+    let Some(version) = version else {
+        return Some(DbError::ServerVersionUnreadable {
+            minimum: MYSQL_MINIMUM,
+        });
+    };
     match ServerVersion::parse_mysql(version) {
         None => Some(DbError::ServerVersionUnreadable {
             minimum: MYSQL_MINIMUM,
@@ -125,23 +131,27 @@ pub(super) fn mysql_refusal(version: Option<&str>) -> Option<DbError> {
     }
 }
 
-/// Refuses a `MySQL` server Forge does not support; other backends pass without a query.
+/// Refuses a server behind a `mysql://` URL that Forge does not support; other backends pass
+/// without a query. One statement on each call: [`DatabaseOpen::open`](super::DatabaseOpen::open)
+/// calls it once per pool it opens.
 ///
 /// # Errors
 ///
 /// [`DbError::ServerTooOld`], [`DbError::ServerUnsupported`] or
-/// [`DbError::ServerVersionUnreadable`]; or the driver error of `SELECT VERSION()`.
+/// [`DbError::ServerVersionUnreadable`]; or the driver error of the query.
 pub(super) async fn check(db: &DatabaseConnection) -> Result<()> {
     let backend = db.get_database_backend();
     if backend != DatabaseBackend::MySql {
         return Ok(());
     }
-    let version: Option<String> = db
-        .query_one_raw(Statement::from_string(backend, "SELECT VERSION()"))
-        .await?
-        .map(|row| row.try_get_by_index(0))
-        .transpose()?;
-    mysql_refusal(version.as_deref()).map_or(Ok(()), Err)
+    let row = db
+        .query_one_raw(Statement::from_string(backend, MYSQL_SERVER_QUERY))
+        .await?;
+    let (version, aria): (Option<String>, i64) = match row {
+        Some(row) => (row.try_get_by_index(0)?, row.try_get_by_index(1)?),
+        None => (None, 0),
+    };
+    mysql_refusal(version.as_deref(), aria > 0).map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

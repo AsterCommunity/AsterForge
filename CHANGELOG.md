@@ -64,11 +64,12 @@ cutover: stop old instances before the new one migrates. (#139)
 ### Added
 
 - **`Database::open` refuses MySQL servers Forge does not support (breaking for older servers,
-  #536)** — once connected to `MySQL` it reads `VERSION()` once and refuses to start, closing the
-  pool, with a non-retryable error: `DbError::ServerTooOld { found, minimum }` below 8.0.19 (an
+  #536)** — once connected to `MySQL` it reads `VERSION()` and whether the Aria engine exists
+  (one statement per `open`) and refuses to start, closing the pool, with a non-retryable error: `DbError::ServerTooOld { found, minimum }` below 8.0.19 (an
   older server ignores `CHECK` constraints or fails the name-key fill partway),
   `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }` for `MariaDB` at
-  any version (#174), and `DbError::ServerVersionUnreadable { minimum }` when the version has no
+  any version (#174), known by its `-MariaDB` suffix or, under `--version=…`, by its Aria engine,
+  and `DbError::ServerVersionUnreadable { minimum }` when the version has no
   `major.minor.patch`. Versions are the new `ServerVersion` (three numbers, never the server's
   text). New `DbError` variants break exhaustive matches. `PostgreSQL` is not checked until a
   minimum is written down.
