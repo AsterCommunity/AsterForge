@@ -422,10 +422,11 @@ pub struct DavRequestOrigin {
 }
 
 /// Parsed request target shared by known and unknown method handling.
+///
+/// Only [`DavRequestHead::parse_target`] builds one, so its path is the request's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavRequestTarget<'a> {
-    /// Mount-relative `WebDAV` path decoded from the request URI.
-    pub target: DavPath,
+    target: DavPath,
     /// Origin used for same-origin validation of absolute targets and destinations.
     pub origin: DavRequestOrigin,
     /// Mount prefix the target was stripped of, for rebuilding external hrefs.
@@ -433,12 +434,14 @@ pub struct DavRequestTarget<'a> {
 }
 
 /// Parsed, body-independent `WebDAV` request data.
+///
+/// Only [`Self::parse_known_method`] builds one, so its target is the request's own path, which a
+/// [`DavRequestResource`](crate::ports::backend::DavRequestResource) is resolved from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavRequestHead {
     /// Recognized method driving dispatch and body policy selection.
     pub method: DavMethod,
-    /// Mount-relative request path.
-    pub target: DavPath,
+    target: DavPath,
     /// Origin used for same-origin validation.
     pub origin: DavRequestOrigin,
     /// Parsed `Depth` header, when the method contract accepts one.
@@ -453,7 +456,21 @@ pub struct DavRequestHead {
     pub if_header: Option<IfHeader>,
 }
 
+impl DavRequestTarget<'_> {
+    /// Mount-relative `WebDAV` path decoded from the request URI.
+    #[must_use]
+    pub const fn target(&self) -> &DavPath {
+        &self.target
+    }
+}
+
 impl DavRequestHead {
+    /// Mount-relative request path.
+    #[must_use]
+    pub const fn target(&self) -> &DavPath {
+        &self.target
+    }
+
     /// Parses a mount-relative target before method dispatch or product code runs.
     ///
     /// # Errors

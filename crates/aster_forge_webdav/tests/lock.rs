@@ -13,9 +13,7 @@ use aster_forge_webdav::{
     path::DavPath,
     ports::backend::{DavBackendError, DavBackendErrorKind, DavLock, DavLockRefusal, DavLockScope},
     ports::credential::{DavPrincipal, DavPrincipalId},
-    wire::headers::{
-        DavOverwrite, DavProtocolErrorKind, DavTreeDepth, Depth, IfHeader, parse_if_header,
-    },
+    wire::headers::{DavProtocolErrorKind, DavTreeDepth, Depth, IfHeader, parse_if_header},
     wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
     wire::response::DavResponseBody,
 };
@@ -76,19 +74,19 @@ fn refused_lock_operations_have_their_own_responses() {
     assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
 }
 
+/// A LOCK head for `/a.txt`, parsed as a transport does; the test sets its depth and `If`.
 fn request_head(depth: Depth, if_header: Option<IfHeader>) -> DavRequestHead {
-    DavRequestHead {
-        method: DavMethod::Lock,
-        target: DavPath::new("/a.txt").expect("path"),
-        origin: DavRequestOrigin {
-            scheme: "https".to_owned(),
-            host: "dav.example".to_owned(),
-        },
-        depth: Some(depth),
-        overwrite: DavOverwrite::Allowed,
-        destination: None,
-        if_header,
-    }
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let uri: http::Uri = "/webdav/a.txt".parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    let mut head = DavRequestHead::parse_known_method(DavMethod::Lock, &target, &HeaderMap::new())
+        .expect("request head");
+    head.depth = Some(depth);
+    head.if_header = if_header;
+    head
 }
 
 #[test]

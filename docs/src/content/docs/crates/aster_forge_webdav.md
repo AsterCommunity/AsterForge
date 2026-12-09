@@ -349,6 +349,51 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 
 这一版直接移除了混合 `DavFile` 与 `OpenOptions`。下游迁移时把原 `open` 拆为 download、sequential write 和可选 random write impl；不保留只返回 unsupported/forbidden 的旧 read/seek facade。
 
+## 每个请求只解析一次 target
+
+读端口不接受 `DavPath`，而是接受产品自己的已解析值：`DavResolve::Target`。`DavResolve` 是唯一的解析端口，
+`DavFileSystem` 和 `DavIfStateResolver` 都以它为父 trait。产品在请求开始时调用一次
+`DavRequestResource::resolve(&filesystem, &request_head)`，之后 `metadata`、`DavLockSystem` 的 `discover`、
+`discover_members`、`conflicting_locks`、`prepare_lock`，以及 `unlock` / `refresh` 收到的
+`DavLockRemoval` / `DavLockRenewal`，都拿这个值。按 id 存资源的产品因此每个请求只把路径转成资源一次；
+第二次解析同一个 target 没有输入可用，由编译器保证。
+
+- target 实现 `DavTarget`，Forge 只通过 `DavTarget::path` 读它的路径，所以路径和解析结果不会不一致。
+- 类型归产品所有，只由产品的 `resolve` 构造。Forge 不要求 `Clone` 或 `'static`，也不跨调用保存它。
+- `DavLockSystem::Target` 必须与 `DavFileSystem::Target` 相同：引擎函数写成
+  `&dyn DavFileSystem<Target = T>` 和 `&dyn DavLockSystem<Target = T>`，两个 backend 不一致时无法编译。
+- 请求自己的资源是 `DavRequestResource<'h, T>`，只能由 `DavRequestResource::resolve` 从解析好的 `DavRequestHead` 构造，
+  并持有这个 head。`DavRequestHead` 和 `DavRequestTarget` 的路径字段是私有的（读用 `target()`），只来自对请求的解析，
+  所以不能为别的路径造一个 head。`enforce_if_header`、`enforce_if_header_with_backends`、`plan_conditionals*` 和
+  `resolve_mutation_credentials` 只收这个资源，`If` header、origin 和 method 都从它的 head 读，资源和 header 不会来自两个请求；
+  目的地、父级或 `If` 标签资源都是普通的 `T`，传不进去。
+- mount 内每个路径都能解析。不存在的路径，**包括祖先集合不存在的路径**，解析为未映射的 target，它的 `metadata` 是
+  `FsError::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
+  （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 的错误是 `DavResolveError`
+  （`Forbidden`、`InvalidInput`、`Internal`），没有 “not found”，返回它的 adapter 编译不过。
+- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`）仍收路径，在自己的事务里复核。
+- LOCK 总是锁请求自己的资源：`DavLockAcquireRequest::new` 收 `&DavRequestResource<T>`，`DavLockSystem::lock` 通过
+  `request.target()` 拿到同一个解析结果。backend 在事务前从它判断资源是否存在、lock-null 资源建在哪里，不再解析路径；
+  事务里仍要复核，因为资源可能已经出现或消失。
+- `If` header：无标签的列表和标签等于请求资源的列表读请求的 target，不再解析；集合带不带结尾 `/` 算同一个资源。
+  其他标签资源每个资源解析一次、读一次状态，不论有几个列表提到它。
+- 修改还要检查父集合：`resolve_parent` 解析一次父级，得到 `DavParent<T>`，再传给 `enforce_parent_collection` 和
+  `enforce_parent_unlocked`。这两个函数只收 `DavParent`，不能传入别的资源。
+- 列目录时，`DavDirectoryEnumerator::Collection` 决定 page request 怎样指明集合，通常就是产品的已解析值，分页不再解析路径。
+  递归 COPY/MOVE/DELETE 执行器只知道根以下集合的路径，对每个要列的集合调用一次 `collection_at`，同一个枚举器两边都能用。
+
+```rust
+// 每个请求一次。
+let resource = aster_forge_webdav::ports::backend::DavRequestResource::resolve(&filesystem, &request_head).await?;
+// MOVE：目的地和两个父级各解析一次。
+let destination = filesystem.resolve(&destination_path).await?;
+let source_parent =
+    aster_forge_webdav::methods::resource::resolve_parent(&filesystem, resource.target()).await?;
+let destination_parent =
+    aster_forge_webdav::methods::resource::resolve_parent(&filesystem, &destination).await?;
+aster_forge_webdav::methods::resource::enforce_parent_collection(&filesystem, &destination_parent).await?;
+```
+
 ## 锁凭据与锁创建者
 
 修改资源或锁的每个方法都先调用一次 `resolve_mutation_credentials`，再把得到的 `DavMutationCredentials` 用于所有锁检查。
@@ -365,14 +410,15 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 
 ```rust
 let credentials = aster_forge_webdav::ports::credential::resolve_mutation_credentials(
-    &request_head,
     principal, // DavPrincipal::Authenticated(id) or DavPrincipal::Anonymous
     &filesystem,
     &locks,
+    &resource, // DavRequestResource: the request's own resource, resolved once
     prefix,
 )
 .await?;
-aster_forge_webdav::methods::lock::enforce_unlocked(&locks, &request_head.target, DavTreeDepth::Zero, &credentials).await?;
+aster_forge_webdav::methods::lock::enforce_unlocked(&locks, resource.target(), DavTreeDepth::Zero, &credentials).await?;
+aster_forge_webdav::methods::lock::enforce_parent_unlocked(&locks, &source_parent, &credentials).await?;
 ```
 
 - `DavPrincipalId` 是不透明的稳定标识，只用于比较，不会发给客户端。
@@ -569,14 +615,15 @@ sink write failure 分类，并携带 `DavMultiStatusProgress`。stream 在取�
 目录遍历使用独立的 `DavDirectoryEnumerator`，不再通过 `DavFileSystem::read_dir` 返回一个可能
 在创建 stream 前已经全量收集的伪流。产品 adapter 定义自己的 opaque associated cursor 和
 page entry 类型；metadata 随 page entry 一起返回，允许产品批量查询，避免协议 contract 强制
-逐 entry metadata N+1。
+逐 entry metadata N+1。page request 用 associated `Collection` 指明集合，通常是产品的已解析值；递归执行器
+对每个要列的集合调用一次 `collection_at(path)` 得到它，不是每页一次。
 
 ```rust
 let mut state = aster_forge_webdav::methods::traversal::DavDirectoryPageState::new();
 let limits = aster_forge_webdav::methods::traversal::DavDirectoryPageLimits::new(256, 10_000)?;
 let page = aster_forge_webdav::methods::traversal::read_next_directory_page(
     &enumerator,
-    &directory,
+    &collection, // E::Collection, e.g. the request's resolved target
     &mut state,
     256,
     limits,

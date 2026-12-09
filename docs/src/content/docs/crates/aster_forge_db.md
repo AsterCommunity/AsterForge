@@ -45,7 +45,7 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 | --- | --- |
 | `sqlite` | SQLite 驱动（sea-orm 的 `sqlx-sqlite`，含内置的 libsqlite3），并开启 `sqlite-use-returning-for-3_35` |
 | `postgres` | PostgreSQL 驱动（sea-orm 的 `sqlx-postgres`） |
-| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。启动时还不检查服务器版本（#536） |
+| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。`Database::open` 连上后读一次 `VERSION()`，低于 8.0.19、MariaDB 或读不出版本都拒绝启动（#536） |
 | 都不开 | 能编译。所有数据库 URL 都在 `DatabaseConfig::validate()`（配置加载时）和 `Database::open` 里、连接之前被拒绝，返回不重试的 `DbError::BackendNotCompiled { backend, feature }`，写明要开启的 feature |
 
 - **在哪里选**：产品依赖 `aster_forge_db_migration` 时在它上面选（它把同名 feature 转发给这个 crate），否则在这里选。反过来只在这里开了某个后端、`aster_forge_db_migration` 却没开，构建会失败：这个 crate 声明 `links = "aster_forge_db"`，build script 把编进的后端写进 Cargo 的 `links` 元数据，`aster_forge_db_migration` 的 build script 读到自己缺的后端就报 `cargo::error`，写明要在它上面开哪个 feature。
@@ -116,6 +116,15 @@ db.record_pool_metrics("main");
   non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。URL 只接受 `sqlite:`、`postgres://`、
   `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
   #174），在连接前返回 `DbError::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
+- 连上 MySQL 之后，每次 `open()` 用一条语句读 `VERSION()` 和有没有 Aria 存储引擎（`open_dedicated` 不再读），
+  拒绝 Forge 不支持的服务器（#536），关掉刚建的池，返回不重试的错误：低于 8.0.19 是
+  `DbError::ServerTooOld { found, minimum }`（`ServerVersion`，只有三个数字，不带服务器原文）；MariaDB 是
+  `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }`，任何版本都拒绝（#174）：
+  `VERSION()` 带 `-MariaDB` 后缀（MariaDB 文档规定的格式），或者服务器有 Aria 引擎（每个 MariaDB 都有，MySQL
+  没有；用 `--version=…` 去掉了后缀的 MariaDB 也认得出）；读不出开头的
+  `major.minor.patch` 是 `DbError::ServerVersionUnreadable { minimum }`。版本号后面跟非数字后缀
+  （`8.0.36-0ubuntu0.22.04.1`、Percona 的 `8.0.36-28`）照常识别。PostgreSQL 还没有写下最低版本，不检查；
+  SQLite 用内置的 libsqlite3。
 - 打开后 reader 就是 writer。产品跑完 migration 后调用 `attach_reader()`：文件型 SQLite 打开独立的
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
@@ -301,6 +310,9 @@ db_handles.close().await?;
   （`read_only`/`super_read_only`）和 `1836`、SQLite `SQLITE_READONLY` 家族。什么都没写入；是否重试由调用方
   决定，`is_retryable()` 不重试。PostgreSQL 和 SQLite 上由 `tests/read_only.rs`（测试集 `read-only`）真实触发。
   池不会一直把连接留在这样的服务器上：见“连接与关闭”里取连接前的写入检查（#467，`tests/read_only_failover.rs`）。
+- `QueryCancelled`：服务器取消了语句：取消请求（PostgreSQL `pg_cancel_backend`、MySQL `KILL QUERY`，
+  `RetryConfig::within` 的期限就这样取消）或语句超时。PostgreSQL `57014` `query_canceled` 两者都是；MySQL
+  `1317` `ER_QUERY_INTERRUPTED` 和 `3024` `ER_QUERY_TIMEOUT`（`max_execution_time`）。连接还在；不重试。
 
 - `IntegrityConstraint`：其他完整性约束拒绝了操作，只看错误码。NOT NULL、CHECK、排斥约束，后端不按外键上报的外键
   （SQLite 用触发器代码执行 `ON DELETE RESTRICT`，报 `SQLITE_CONSTRAINT_TRIGGER` 1811 而不是 787），以及抛完整性
@@ -346,6 +358,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 | `Config(DbConfigProblem)` | 连接前拒绝的配置 | 否 |
 | `ReaderAlreadyAttached` | `attach_reader` 调了两次 | 否 |
 | `Tls(TlsNotCompiled)`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }` | 连接前拒绝的 URL | 否 |
+| `ServerTooOld { found, minimum }`、`ServerUnsupported { server, minimum }`、`ServerVersionUnreadable { minimum }` | `open` 连上后拒绝的 MySQL 服务器（#536） | 否 |
 
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
@@ -530,6 +543,18 @@ let file = transaction::with_transaction_retry(
 的 commit 错误在重试耗尽后仍以其原始分类返回，例如 MySQL `1213` 表示事务已回滚，不会
 被误标为结果不确定。Forge 只提供事务机械层和错误分类，具体后端、重试种类、清理策略仍
 由产品决定。
+
+**事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retry`
+和 `with_effects_retry` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
+`pg_cancel_backend`、MySQL `KILL QUERY`；取消自己用户的会话不需要额外权限），事务失败并回滚，锁立刻释放，
+返回 `DbError::PastDeadline` 且不再重试；期限之后这次尝试一律不提交，即使回调吞掉了被取消语句的错误或在库外等待后返回 `Ok`，也回滚；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
+自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
+运行器还持有这个连接，所以取消不会落到已经还回池里的连接。取消（含建连接）和之后的回滚共用 5 秒宽限，取消没送到时在客户端
+丢弃兜底，这不会释放服务器上的锁，要等语句自己结束（改写 `KILL` 的连接代理如 ProxySQL 会落到这里；PgBouncer 会转发取消）。期限落在 COMMIT 上时 `commit_in_flight` 为 true，结果未知。SQLite 没有取消：期限一到就丢弃，
+正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。`with_retry` 不看
+`deadline`，它用自己的 `attempt_timeout`。
+
+每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
 
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
 失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
@@ -1037,7 +1062,7 @@ let others = OtherDbStore::connect(&ready)?;
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
 - 数据库 URL 写的后端没有编进来时，`DbError::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::system::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
-- 产品的 `From<DbError>` 按变体映射：`Driver` / `CommitOutcomeUnknown` / `Timeout` / `Inferred` 是内部错误（`is_retryable()`、`database_error_kind()` 决定重试和冲突语义），`Config`、`Tls`、`UnsupportedUrlScheme`、`BackendNotCompiled` 是启动配置错误，`ReaderAlreadyAttached` 是产品 bug。不要调用 `DriverError::driver()` 拼文案。
+- 产品的 `From<DbError>` 按变体映射：`Driver` / `CommitOutcomeUnknown` / `Timeout` / `Inferred` 是内部错误（`is_retryable()`、`database_error_kind()` 决定重试和冲突语义），`Config`、`Tls`、`UnsupportedUrlScheme`、`BackendNotCompiled` 是启动配置错误，`ServerTooOld`、`ServerUnsupported`、`ServerVersionUnreadable` 是部署错误（换服务器），都直接拒绝启动，`ReaderAlreadyAttached` 是产品 bug。不要调用 `DriverError::driver()` 拼文案。
 
 ## 测试要求
 
@@ -1051,6 +1076,9 @@ let others = OtherDbStore::connect(&ready)?;
   错误种类、`57P01`–`57P03`、`1053`/`4031` 在单元测试里覆盖，真实断连（`pg_terminate_backend`、
   `KILL CONNECTION`、`wait_timeout`、对一次性 MySQL 容器执行 `SHUTDOWN`）在 `tests/connection_lost.rs`
   （测试集 `connection-lost`）里断言下一条语句和随后的提交。
+- MySQL 服务器版本检查（#536）：`connection::server` 的单元测试覆盖版本解析（带后缀、缺段、溢出）、最低版本两侧、
+  MariaDB 和读不出版本；`tests/server_version.rs`（测试集 `server-version`）在真实的 MySQL 8.0.18 上断言
+  `open` 拒绝、在 8.0.19 上断言能打开，在用 `--version` 去掉了后缀的 MariaDB 11.4 上断言拒绝。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
