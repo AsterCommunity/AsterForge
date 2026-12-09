@@ -13,13 +13,17 @@ use crate::{CryptoError, Result};
 pub(crate) const ENVELOPE_VERSION: &str = "v1";
 /// The AES-GCM nonce length in bytes.
 pub(crate) const NONCE_LEN: usize = 12;
+/// The AES-GCM tag length in bytes: every ciphertext `encrypt_secret` writes is at least this long
+/// (the empty plaintext's is exactly this long).
+pub(crate) const TAG_LEN: usize = 16;
 
 /// The nonce and the ciphertext of `envelope`.
 ///
 /// # Errors
 ///
 /// [`CryptoError::InvalidSecretEnvelope`] for a malformed envelope (not three `:`-separated
-/// parts, a nonce that is not 12 bytes of unpadded URL-safe base64, an empty ciphertext) and
+/// parts, a nonce that is not 12 bytes of unpadded URL-safe base64, a ciphertext shorter than the
+/// 16-byte tag) and
 /// [`CryptoError::UnsupportedSecretEnvelopeVersion`] for another version.
 pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
     let mut parts = envelope.split(':');
@@ -42,7 +46,7 @@ pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
     let ciphertext = URL_SAFE_NO_PAD
         .decode(ciphertext)
         .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
-    if ciphertext.is_empty() {
+    if ciphertext.len() < TAG_LEN {
         return Err(CryptoError::InvalidSecretEnvelope);
     }
     Ok((nonce, ciphertext))
@@ -56,8 +60,8 @@ pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
 /// ```
 /// use aster_forge_crypto::{CryptoError, SecretEnvelope};
 ///
-/// let envelope: SecretEnvelope = "v1:AAECAwQFBgcICQoL:c2VhbGVk".parse()?;
-/// assert_eq!(envelope.as_str(), "v1:AAECAwQFBgcICQoL:c2VhbGVk");
+/// let envelope: SecretEnvelope = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw".parse()?;
+/// assert_eq!(envelope.as_str(), "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw");
 /// assert!(matches!(
 ///     "a plaintext secret".parse::<SecretEnvelope>(),
 ///     Err(CryptoError::InvalidSecretEnvelope)

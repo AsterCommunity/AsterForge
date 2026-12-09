@@ -79,6 +79,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             aster_forge_crypto::HmacSha256Key::derive(&key, "fixture:v1").mac_hex(&[b"x"])
         );
     }
+    #[cfg(feature = "secret-envelope-format")]
+    {
+        use aster_forge_crypto::{CryptoError, SecretEnvelope};
+        let text = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw";
+        let envelope: SecretEnvelope = text.parse()?;
+        assert_eq!(envelope.as_str(), text);
+        assert_eq!(SecretEnvelope::parse(text)?.to_string(), text);
+        assert!(matches!(
+            SecretEnvelope::parse("plain"),
+            Err(CryptoError::InvalidSecretEnvelope)
+        ));
+    }
     #[cfg(feature = "secret-envelope")]
     {
         use aster_forge_crypto::{MasterKey, SecretContext, SecretSealer};
