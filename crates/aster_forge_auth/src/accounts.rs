@@ -67,7 +67,7 @@ mod store;
 pub use error::AccountStoreError;
 pub use held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
+    HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
@@ -85,5 +85,8 @@ pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
 };
-pub use sign_in::{NoSecondFactors, NoSecondFactorsError, PendingSignIn, SignedIn};
+pub use sign_in::{
+    InPlace, NewSession, NoSecondFactors, NoSecondFactorsError, PendingSignIn, Reverified,
+    SignInPurpose, SignedIn,
+};
 pub use store::AccountStore;

@@ -1,5 +1,6 @@
-//! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] once
-//! the second-factor step completed it, and [`NoSecondFactors`] for a product without them.
+//! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] (a new
+//! session) or [`Reverified`] (in place) once the second-factor step completed it, and
+//! [`NoSecondFactors`] for a product without second factors.
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaCheckError, SchemaGap};
@@ -8,6 +9,7 @@ use chrono::{DateTime, Utc};
 use super::held::Held;
 use super::model::Account;
 use super::proof::Factors;
+use crate::SessionId;
 use crate::account::{AuthTxn, Precedes, stage};
 
 mod probe;
@@ -37,14 +39,19 @@ mod tests;
 /// ```
 #[derive(Debug)]
 #[must_use = "a pending sign-in completes only through the second-factor step"]
-pub struct PendingSignIn<'t, S = stage::Account> {
+pub struct PendingSignIn<'t, S = stage::Account, P = NewSession> {
     held: Held<'t, S>,
     factors: Factors,
+    purpose: P,
 }
 
-impl<'t, S> PendingSignIn<'t, S> {
-    pub(super) const fn new(held: Held<'t, S>, factors: Factors) -> Self {
-        Self { held, factors }
+impl<'t, S, P> PendingSignIn<'t, S, P> {
+    pub(super) const fn new(held: Held<'t, S>, factors: Factors, purpose: P) -> Self {
+        Self {
+            held,
+            factors,
+            purpose,
+        }
     }
 
     /// The account, as read under the lock.
@@ -61,28 +68,108 @@ impl<'t, S> PendingSignIn<'t, S> {
 
     /// Moves forward to stage `Next` of the lock order: `Flow` for the product's flow row,
     /// `Mfa` for the second-factor step.
-    pub fn advance<Next>(self) -> PendingSignIn<'t, Next>
+    pub fn advance<Next>(self) -> PendingSignIn<'t, Next, P>
     where
         S: Precedes<Next>,
     {
         PendingSignIn {
             held: self.held.advance(),
             factors: self.factors,
+            purpose: self.purpose,
         }
-    }
-
-    /// The lock and what the first factor proves, for the second-factor step.
-    pub(crate) fn into_parts(self) -> (Held<'t, S>, Factors) {
-        (self.held, self.factors)
     }
 }
 
-impl<'t> PendingSignIn<'t, stage::Flow> {
+impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
+    /// What the first factor proves, for the second-factor step.
+    pub(crate) const fn factors(&self) -> Factors {
+        self.factors
+    }
+
+    /// The witness, for the second-factor step's own reads and writes.
+    pub(crate) const fn auth(&self) -> &AuthTxn<'t, stage::Mfa> {
+        self.held.auth()
+    }
+
+    /// Completes the sign-in: only the second-factor step calls it, once the second factor
+    /// passed or the account needs none.
+    pub(crate) fn complete(self) -> P::Done<'t> {
+        purpose::Complete::complete(self.purpose, self.held)
+    }
+}
+
+impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
     /// The witness at the `Flow` stage, for the product's own flow row
     /// ([`AuthTxn::transaction`]).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, stage::Flow> {
         self.held.auth()
+    }
+}
+
+/// What a pending sign-in completes into: [`NewSession`] or [`InPlace`]. Sealed.
+pub trait SignInPurpose: purpose::Complete {}
+
+/// The seal of [`SignInPurpose`] and the completion only the second-factor step calls.
+pub(crate) mod purpose {
+    use super::{Held, stage};
+
+    /// What a completed sign-in gives.
+    pub trait Complete {
+        /// [`super::SignedIn`] or [`super::Reverified`].
+        type Done<'t>: std::fmt::Debug;
+
+        /// Completes the sign-in on `held`.
+        fn complete(self, held: Held<'_, stage::Mfa>) -> Self::Done<'_>;
+    }
+}
+
+/// A sign-in that issues a new session ([`super::AccountStore::lock_first_factor`]): it completes
+/// into a [`SignedIn`].
+#[derive(Debug)]
+pub struct NewSession(());
+
+impl NewSession {
+    pub(super) const fn new() -> Self {
+        Self(())
+    }
+}
+
+impl SignInPurpose for NewSession {}
+
+impl purpose::Complete for NewSession {
+    type Done<'t> = SignedIn<'t>;
+
+    fn complete(self, held: Held<'_, stage::Mfa>) -> SignedIn<'_> {
+        SignedIn { held }
+    }
+}
+
+/// A signed-in user confirming in place who they are ([`super::AccountStore::reverify`]): it
+/// completes into a [`Reverified`] for their session.
+#[derive(Debug)]
+pub struct InPlace {
+    session: SessionId,
+}
+
+impl InPlace {
+    pub(super) const fn new(session: SessionId) -> Self {
+        Self { session }
+    }
+}
+
+impl SignInPurpose for InPlace {}
+
+impl purpose::Complete for InPlace {
+    type Done<'t> = Reverified<'t>;
+
+    fn complete(self, held: Held<'_, stage::Mfa>) -> Reverified<'_> {
+        let signed_in_at = held.locked_at();
+        Reverified {
+            held,
+            session: self.session,
+            signed_in_at,
+        }
     }
 }
 
@@ -103,10 +190,6 @@ pub struct SignedIn<'t> {
 }
 
 impl<'t> SignedIn<'t> {
-    pub(crate) const fn new(held: Held<'t, stage::Mfa>) -> Self {
-        Self { held }
-    }
-
     /// The account's lock, at the `Mfa` stage, for the session's insert.
     #[must_use = "insert the session through the lock's transaction"]
     pub const fn held(&self) -> &Held<'t, stage::Mfa> {
@@ -116,6 +199,39 @@ impl<'t> SignedIn<'t> {
     /// The account's lock, to move on to later stages.
     pub fn into_held(self) -> Held<'t, stage::Mfa> {
         self.held
+    }
+}
+
+/// A signed-in user confirmed in place who they are: the first factor and, where the account
+/// needs one, the second passed under the account's lock in this transaction, for the session it
+/// names. The session version did not move, so no session ends.
+///
+/// Move only this session's sign-in time, in this transaction, with what [`Self::into_parts`]
+/// gives: `UPDATE <sessions> SET signed_in_at = <signed_in_at> WHERE id = <session> AND
+/// account_id = <account> AND <not revoked>`, and roll back unless exactly one row changed (a
+/// session revoked on its own is gone). Only the second-factor step makes one; it can't leave the
+/// transaction's callback.
+///
+/// ```compile_fail,E0277
+/// # fn copied<T: Clone>(_: &T) {}
+/// # fn reverified(reverified: aster_forge_auth::accounts::Reverified<'_>) {
+/// copied(&reverified);
+/// # }
+/// ```
+#[derive(Debug)]
+#[must_use = "move the session's sign-in time in this transaction"]
+pub struct Reverified<'t> {
+    held: Held<'t, stage::Mfa>,
+    session: SessionId,
+    signed_in_at: DateTime<Utc>,
+}
+
+impl<'t> Reverified<'t> {
+    /// The account's lock, the session and its new sign-in time (the clock read after the
+    /// account's lock), for the product's update of that one session row.
+    #[must_use]
+    pub fn into_parts(self) -> (Held<'t, stage::Mfa>, SessionId, DateTime<Utc>) {
+        (self.held, self.session, self.signed_in_at)
     }
 }
 
@@ -168,14 +284,17 @@ impl NoSecondFactors {
         }
     }
 
-    /// Completes `pending`: a password or a passkey signs in. A first factor recorded for a
-    /// second-factor step ([`FirstFactor::from_mfa_flow`](super::FirstFactor::from_mfa_flow))
-    /// does not: there is no second factor to pass. Nothing is written either way.
+    /// Completes `pending` (a new session or a confirmation in place): a password or a passkey
+    /// does. A first factor recorded for a second-factor step
+    /// ([`FirstFactor::from_mfa_flow`](super::FirstFactor::from_mfa_flow)) does not: there is no
+    /// second factor to pass. Nothing is written either way.
     #[must_use]
-    pub fn sign_in<'t>(&self, pending: PendingSignIn<'t, stage::Mfa>) -> Option<SignedIn<'t>> {
-        let (held, factors) = pending.into_parts();
-        match factors {
-            Factors::FirstOnly | Factors::Both => Some(SignedIn::new(held)),
+    pub fn sign_in<'t, P: SignInPurpose>(
+        &self,
+        pending: PendingSignIn<'t, stage::Mfa, P>,
+    ) -> Option<P::Done<'t>> {
+        match pending.factors() {
+            Factors::FirstOnly | Factors::Both => Some(pending.complete()),
             Factors::AwaitsSecond => None,
         }
     }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::{MfaStore, Result, SecondFactorOutcome, lock_factor};
 use crate::account::stage::Mfa;
-use crate::accounts::{Factors, PendingSignIn, SignedIn};
+use crate::accounts::{Factors, NewSession, PendingSignIn, SignInPurpose};
 use crate::mfa::SecondFactorBudget;
 use aster_forge_db::lock::LockedOne;
 
@@ -32,9 +32,11 @@ impl std::fmt::Debug for SecondFactorInput<'_> {
 /// What [`MfaStore::second_factor_in`] decided.
 #[derive(Debug)]
 #[must_use]
-pub enum SignInDecision<'t> {
-    /// Signed in: issue the session in this transaction.
-    SignedIn(SignedIn<'t>),
+pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
+    /// Signed in: a [`SignedIn`](crate::accounts::SignedIn) to issue the session from, or a
+    /// [`Reverified`](crate::accounts::Reverified) to move the session's sign-in time, in this
+    /// transaction.
+    SignedIn(P::Done<'t>),
     /// The account has a second factor and none was given (or the first factor was recorded for
     /// a second-factor step): ask for it. Nothing was written or spent.
     SecondFactorNeeded,
@@ -49,7 +51,7 @@ pub enum SignInDecision<'t> {
     },
 }
 
-impl SignInDecision<'_> {
+impl<P: SignInPurpose> SignInDecision<'_, P> {
     /// A stable `snake_case` name for logs and metrics labels.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
@@ -64,7 +66,8 @@ impl SignInDecision<'_> {
 
 impl MfaStore {
     /// The second-factor step of a sign-in, under the account's lock `pending` holds: the only way
-    /// a first factor becomes a [`SignedIn`] in a product with second factors.
+    /// a first factor becomes a [`SignedIn`](crate::accounts::SignedIn) (or, confirming in place,
+    /// a [`Reverified`](crate::accounts::Reverified)) in a product with second factors.
     ///
     /// | First factor | `input` | Decision |
     /// |---|---|---|
@@ -81,24 +84,24 @@ impl MfaStore {
     ///
     /// As [`Self::verify_totp_in`] and [`Self::use_recovery_code_in`]; [`super::MfaStoreError::Database`]
     /// for the factor row's lock. Return the error from the callback so the transaction rolls back.
-    pub async fn second_factor_in<'t>(
+    pub async fn second_factor_in<'t, P: SignInPurpose>(
         &self,
-        pending: PendingSignIn<'t, Mfa>,
+        pending: PendingSignIn<'t, Mfa, P>,
         input: SecondFactorInput<'_>,
         budget: &SecondFactorBudget,
-    ) -> Result<SignInDecision<'t>> {
-        let (held, factors) = pending.into_parts();
-        let checked = match (factors, input) {
+    ) -> Result<SignInDecision<'t, P>> {
+        let auth = pending.auth();
+        let checked = match (pending.factors(), input) {
             (Factors::Both, _) => SecondFactorOutcome::Accepted,
             (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::Totp(code)) => {
-                self.verify_totp_in(held.auth(), budget, code).await?
+                self.verify_totp_in(auth, budget, code).await?
             }
             (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::RecoveryCode(code)) => {
-                self.use_recovery_code_in(held.auth(), budget, code).await?
+                self.use_recovery_code_in(auth, budget, code).await?
             }
             (Factors::FirstOnly, SecondFactorInput::None) => {
-                let db = &held.auth().transaction();
-                let has_totp = match lock_factor(db, held.auth().account()).await? {
+                let db = &auth.transaction();
+                let has_totp = match lock_factor(db, auth.account()).await? {
                     LockedOne::Found(row) => row.into_row().secret_envelope.is_some(),
                     LockedOne::Absent => false,
                 };
@@ -112,7 +115,7 @@ impl MfaStore {
             }
         };
         Ok(decided(match checked {
-            SecondFactorOutcome::Accepted => SignInDecision::SignedIn(SignedIn::new(held)),
+            SecondFactorOutcome::Accepted => SignInDecision::SignedIn(pending.complete()),
             SecondFactorOutcome::Rejected => SignInDecision::Rejected,
             SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
         }))
@@ -120,7 +123,7 @@ impl MfaStore {
 }
 
 /// Logs the decision at DEBUG, never the code.
-fn decided(decision: SignInDecision<'_>) -> SignInDecision<'_> {
+fn decided<P: SignInPurpose>(decision: SignInDecision<'_, P>) -> SignInDecision<'_, P> {
     aster_forge_logging::debug!(decision = decision.as_str(), "second-factor step decided");
     decision
 }

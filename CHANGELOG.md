@@ -143,6 +143,16 @@ cutover: stop old instances before the new one migrates. (#139)
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
+  - "Confirm it's you" in place: `reverify(auth, &SessionProof, &FirstFactor)` is
+    `ReverifyLock::Pending` when, under the account's lock, the factor and the session are the same
+    account, the session is live and the factor passed at the current session version; else
+    `SignInAgain`. The same second-factor step as a sign-in completes it
+    (`PendingSignIn<'t, S, P>` with the sealed `SignInPurpose`: `NewSession` into `SignedIn`,
+    `InPlace` into `Reverified`), so an account with TOTP needs its code. `Reverified` (not
+    `Clone`, `must_use`) gives the lock, the session (the token's `sid`, which `SessionProof` now
+    keeps; the proofs are `Clone`, no longer `Copy`) and its new sign-in time, the clock read under
+    the lock, for the product's update of exactly that one live session row in the same
+    transaction. The session version does not move: nobody is signed out.
   - Administration: `lock_for_admin(auth, &Actor, target, Recency)` locks the acting account and
     the target in ascending id order (once when they are the same) and judges the actor's session
     under its lock first, recency on the clock read after both locks (`Actor::Offline` has no

@@ -2,10 +2,14 @@
 //! needs on an account with and without TOTP, under the account's lock.
 
 use aster_forge_auth::accounts::{
-    Account, AccountStoreError, FirstFactor, NoSecondFactors, NoSecondFactorsError,
-    PasskeyVerification, SignInLock,
+    Account, AccountStoreError, FirstFactor, InPlace, NoSecondFactors, NoSecondFactorsError,
+    PasskeyVerification, ReverifyLock, SessionProof, SignInLock,
 };
 use aster_forge_auth::mfa::{SecondFactorInput, SignInDecision};
+use aster_forge_auth::{
+    AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
+    Restriction, SessionId, TokenLifetime, TokenLifetimes,
+};
 
 use super::*;
 
@@ -377,6 +381,117 @@ pub(super) async fn no_second_factors_is_refused_with_the_mfa_tables(backend: Ba
             Err(NoSecondFactorsError::SecondFactorsMigrated)
         ),
         "a role that verified only the account table, on a database with TOTP"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An unrestricted session of `account`, signed in at [`T0`].
+fn session_of(account: &Account) -> SessionProof {
+    const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let domain = || JwtDomain::new("issuer", "local-web").expect("domain");
+    let clock = || Arc::new(ManualClock::new(unix(T0)));
+    let pair = JwtSigner::new(
+        JwtKey::hmac(KEY).expect("key"),
+        domain(),
+        clock(),
+        Arc::new(RandomIdSource),
+    )
+    .issue(
+        account.public_id(),
+        SessionId::new("session-1").expect("session id"),
+        account.session_version(),
+        Restriction::None,
+        TokenLifetimes {
+            access: TokenLifetime::secs::<60>(),
+            refresh: TokenLifetime::secs::<600>(),
+        },
+    )
+    .expect("issue");
+    let token = JwtVerifier::new(
+        JwtKey::hmac(KEY).expect("key"),
+        domain(),
+        JwtLeeway::secs::<0>(),
+        clock(),
+    )
+    .verify(&pair.access_token, AuthTokenType::Access)
+    .expect("verify");
+    SessionProof::new(&token, account, unix(T0)).expect("a session proof")
+}
+
+/// A confirmation in place by `first` with `input`, in one committed transaction: the decision's
+/// name, or `refused` when the account's lock refused it.
+async fn reverify(
+    db: &DatabaseConnection,
+    store: &Stores,
+    session: &SessionProof,
+    first: &FirstFactor,
+    input: SecondFactorInput<'_>,
+) -> &'static str {
+    let budget = ample().await;
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let ReverifyLock::Pending(pending) = store.accounts.reverify(auth, session, first).await?
+        else {
+            return Ok::<_, StepError>("refused");
+        };
+        let decision: SignInDecision<'_, InPlace> = store
+            .mfa
+            .second_factor_in(pending.advance::<Mfa>(), input, &budget)
+            .await?;
+        Ok(match decision {
+            SignInDecision::SignedIn(reverified) => {
+                let (held, confirmed, _) = reverified.into_parts();
+                assert_eq!(held.account().id(), first.account(), "the account locked");
+                assert_eq!(confirmed.as_str(), "session-1", "the proof's session");
+                "reverified"
+            }
+            other => other.as_str(),
+        })
+    })
+    .await
+    .expect("reverify")
+}
+
+/// Confirming in place on an account with TOTP needs the code, as a sign-in does: a first factor
+/// alone gives no `Reverified`, and a passkey with user verification counts as both.
+pub(super) async fn reverify_needs_the_second_factor(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let alice = account(&store, &db, ALICE).await;
+    let session = session_of(&alice);
+    let one_factor = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+
+    assert_eq!(
+        reverify(&db, &store, &session, &one_factor, SecondFactorInput::None).await,
+        "second_factor_needed",
+        "a first factor alone does not confirm a TOTP account"
+    );
+    let right = raw_code_at(FIXED, T0);
+    assert_eq!(
+        reverify(
+            &db,
+            &store,
+            &session,
+            &one_factor,
+            SecondFactorInput::Totp(&right)
+        )
+        .await,
+        "reverified",
+        "with the code it does"
+    );
+    assert_eq!(
+        reverify(
+            &db,
+            &store,
+            &session,
+            &FirstFactor::passkey(&alice, PasskeyVerification::UserVerified),
+            SecondFactorInput::None
+        )
+        .await,
+        "reverified",
+        "a passkey with user verification counts as both"
     );
     db.close().await.expect("close");
     database.cleanup().await;

@@ -9,7 +9,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 use super::error::{AccountStoreError, Result};
 use super::held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
+    HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
@@ -17,9 +17,9 @@ use super::list::{
 };
 use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
-use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
+use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
-use super::sign_in::PendingSignIn;
+use super::sign_in::{InPlace, NewSession, PendingSignIn};
 use crate::ACCOUNTS_DOMAIN;
 use crate::account::stage::{NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
@@ -101,7 +101,9 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => SignInLock::Pending(PendingSignIn::new(held, by.factors)),
+                Some(held) => {
+                    SignInLock::Pending(PendingSignIn::new(held, by.factors, NewSession::new()))
+                }
                 None => SignInLock::Refused,
             },
         )
@@ -141,6 +143,56 @@ impl AccountStore {
                     SessionLock::Held(held)
                 }
                 _ => SessionLock::SignInAgain,
+            },
+        )
+    }
+
+    /// "Confirm it's you" in a live session: the user passes a first factor again, and the
+    /// session is to count as just signed in. It is [`ReverifyLock::Pending`] when, under the
+    /// account's lock, the factor and the session are the same account, the session is live, and
+    /// the factor passed at the account's current session version; else
+    /// [`ReverifyLock::SignInAgain`], with nothing written.
+    ///
+    /// The pending confirmation needs the same second-factor step as a sign-in, in this
+    /// transaction (`MfaStore::second_factor_in`, or
+    /// [`NoSecondFactors::sign_in`](super::NoSecondFactors::sign_in)): an account
+    /// with TOTP needs its code after a password. Only that step gives the
+    /// [`Reverified`](super::Reverified) the
+    /// product moves this session's sign-in time with; the session version does not move, so no
+    /// session ends. Then the product repeats the action that asked for a recent sign-in.
+    ///
+    /// `by` is the factor the product's sign-in flow gives: a password through the
+    /// [`CredentialVerifier`](crate::CredentialVerifier), with its backoff, or a passkey, as for
+    /// [`Self::lock_first_factor`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn reverify<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        session: &SessionProof,
+        by: &FirstFactor,
+    ) -> Result<ReverifyLock<'t>> {
+        let session = session.proven();
+        if by.account != session.account || by.session_version != session.session_version {
+            aster_forge_logging::debug!(reason = "factor", "reverify refused");
+            return Ok(ReverifyLock::SignInAgain);
+        }
+        Ok(
+            match self
+                .hold_signed_in(auth, session.account, session.session_version)
+                .await?
+            {
+                Some(held) => ReverifyLock::Pending(PendingSignIn::new(
+                    held,
+                    by.factors,
+                    InPlace::new(session.session.clone()),
+                )),
+                None => {
+                    aster_forge_logging::debug!(reason = "session", "reverify refused");
+                    ReverifyLock::SignInAgain
+                }
             },
         )
     }

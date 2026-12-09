@@ -7,7 +7,8 @@ use chrono::{DateTime, Utc};
 
 use super::model::{Account, LoginAccount};
 use crate::{
-    AccountId, AuthTokenType, Restriction, SessionVersion, VerifiedCredential, VerifiedToken,
+    AccountId, AuthTokenType, Restriction, SessionId, SessionVersion, VerifiedCredential,
+    VerifiedToken,
 };
 
 /// How long after signing in a session counts as recent ([`Recency::Recent`]).
@@ -148,9 +149,10 @@ pub enum SessionProofError {
 
 /// What every proof of a session holds. Checked again under the account's lock. Not reachable
 /// outside the crate: [`SessionKind`] is sealed through it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvenSession {
     pub(super) account: AccountId,
+    pub(super) session: SessionId,
     pub(super) session_version: SessionVersion,
     pub(super) signed_in_at: DateTime<Utc>,
 }
@@ -177,6 +179,7 @@ impl ProvenSession {
         }
         Ok(Self {
             account: account.id(),
+            session: claims.sid.clone(),
             session_version: account.session_version(),
             signed_in_at,
         })
@@ -197,8 +200,8 @@ pub trait SessionKind: sealed::Proven {}
 pub(super) mod sealed {
     /// The session a proof holds.
     pub trait Proven {
-        /// The account, version and sign-in time the proof was made with.
-        fn proven(&self) -> super::ProvenSession;
+        /// The account, session, version and sign-in time the proof was made with.
+        fn proven(&self) -> &super::ProvenSession;
     }
 }
 
@@ -207,20 +210,20 @@ impl SessionKind for PasswordChangeProof {}
 impl SessionKind for AccessReviewProof {}
 
 impl sealed::Proven for SessionProof {
-    fn proven(&self) -> ProvenSession {
-        self.0
+    fn proven(&self) -> &ProvenSession {
+        &self.0
     }
 }
 
 impl sealed::Proven for PasswordChangeProof {
-    fn proven(&self) -> ProvenSession {
-        self.0
+    fn proven(&self) -> &ProvenSession {
+        &self.0
     }
 }
 
 impl sealed::Proven for AccessReviewProof {
-    fn proven(&self) -> ProvenSession {
-        self.0
+    fn proven(&self) -> &ProvenSession {
+        &self.0
     }
 }
 
@@ -233,7 +236,7 @@ impl sealed::Proven for AccessReviewProof {
 /// let _ = aster_forge_auth::accounts::SessionProof(inner);
 /// # }
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionProof(ProvenSession);
 
 impl SessionProof {
@@ -264,11 +267,17 @@ impl SessionProof {
     pub const fn account(&self) -> AccountId {
         self.0.account
     }
+
+    /// The session: the token's `sid`, the key of the product's session row.
+    #[must_use]
+    pub const fn session(&self) -> &SessionId {
+        &self.0.session
+    }
 }
 
 /// A session that may change its own password: a full one, or one restricted to
 /// [`Restriction::MustChangePassword`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasswordChangeProof(ProvenSession);
 
 impl PasswordChangeProof {
@@ -300,7 +309,7 @@ impl PasswordChangeProof {
 
 /// A session that may review what keeps access to the account: a full one, or one restricted to
 /// [`Restriction::ReviewAccess`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessReviewProof(ProvenSession);
 
 impl AccessReviewProof {

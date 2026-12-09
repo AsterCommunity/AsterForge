@@ -227,7 +227,7 @@ pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
 
 /// Holds the row lock on account `id` on `holder`: `FOR UPDATE` in an open transaction.
 #[cfg(feature = "database-container-tests")]
-async fn hold_the_account(
+pub(super) async fn hold_the_account(
     holder: &DatabaseConnection,
     id: AccountId,
 ) -> sea_orm::DatabaseTransaction {
