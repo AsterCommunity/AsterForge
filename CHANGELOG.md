@@ -1621,6 +1621,26 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
+  #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
+  their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,
+  `aster_forge_webdav::plan_put_request` is `aster_forge_webdav::methods::put::plan_put_request`,
+  and so on for every item. Import each item from its module below. The macro
+  `aster_forge_webdav::dav_capability_profile!` stays at the root. Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_webdav::<item>` (all root re-exports) | `aster_forge_webdav::<module>::<item>`, the module it lives in |
+  | `aster_forge_webdav::{actix, axum}` | `aster_forge_webdav::transport::{actix, axum}` |
+  | `aster_forge_webdav::{request, response, xml, multistatus}` | `aster_forge_webdav::wire::{request, response, xml, multistatus}` |
+  | `aster_forge_webdav::protocol` | `aster_forge_webdav::wire::headers` |
+  | `aster_forge_webdav::xml_response` | `aster_forge_webdav::wire::xml::response` |
+  | `aster_forge_webdav::{put, patch, lock, mutation, property, deltav, traversal, conditional, resource}` | `aster_forge_webdav::methods::{…}` |
+  | `aster_forge_webdav::{capability, extension, preference}` | `aster_forge_webdav::discovery::{…}` |
+  | `aster_forge_webdav::{backend, credential, event}` | `aster_forge_webdav::ports::{…}` |
+
+  `aster_forge_webdav::path` stays a root module: every group uses it.
+
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
   (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
@@ -2091,7 +2111,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, depth, &credentials)`; the same for `enforce_parent_unlocked` |
   | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, depth, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
   | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
-  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::methods::lock::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
   | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
   | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
   | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
@@ -5406,7 +5426,7 @@ cutover: stop old instances before the new one migrates. (#139)
   address. (#157)
 
 - **Axum WebDAV body limits classified by type (breaking for `axum` users)** —
-  `aster_forge_webdav::axum::prepare_request_body` no longer decides between
+  `aster_forge_webdav::transport::axum::prepare_request_body` no longer decides between
   `BodyTooLarge` and `ReadFailed` by searching the read error's text for
   "length limit", so a reworded axum or http-body-util message can no longer
   turn an oversized body (413) into a read failure (400), and a read error

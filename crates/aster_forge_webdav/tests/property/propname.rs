@@ -8,7 +8,7 @@ use super::*;
 /// would vanish from the response and break the golden bodies below.
 struct GatedValues {
     values: Values,
-    locks: Vec<aster_forge_webdav::DavLockXml>,
+    locks: Vec<aster_forge_webdav::wire::xml::response::DavLockXml>,
     requirements: DavLivePropertyRequirements,
 }
 
@@ -21,7 +21,7 @@ impl DavLivePropertyValueSnapshot for GatedValues {
         }
     }
 
-    fn active_locks(&self) -> &[aster_forge_webdav::DavLockXml] {
+    fn active_locks(&self) -> &[aster_forge_webdav::wire::xml::response::DavLockXml] {
         if self.requirements.locks {
             &self.locks
         } else {
@@ -96,7 +96,7 @@ impl DavLivePropertyProvider for GatedProvider {
 
     fn live_property_values(
         &self,
-        _path: &aster_forge_webdav::DavPath,
+        _path: &aster_forge_webdav::path::DavPath,
         requirements: DavLivePropertyRequirements,
     ) -> impl std::future::Future<Output = Result<Self::Values, DavBackendError>> {
         self.calls.lock().expect("calls").push(requirements);
@@ -108,8 +108,8 @@ impl DavLivePropertyProvider for GatedProvider {
     }
 }
 
-fn sample_lock() -> aster_forge_webdav::DavLockXml {
-    aster_forge_webdav::DavLockXml {
+fn sample_lock() -> aster_forge_webdav::wire::xml::response::DavLockXml {
+    aster_forge_webdav::wire::xml::response::DavLockXml {
         token: "urn:uuid:propname-lock".to_owned(),
         owner: None,
         timeout: Some(Duration::from_mins(2)),
@@ -122,15 +122,15 @@ fn sample_lock() -> aster_forge_webdav::DavLockXml {
 fn propname_item(
     provider: &GatedProvider,
     snapshot: &DavCapabilitySnapshot,
-) -> aster_forge_webdav::DavMultiStatusItem {
-    let path = aster_forge_webdav::DavPath::new("/documents/").expect("path");
+) -> aster_forge_webdav::wire::xml::response::DavMultiStatusItem {
+    let path = aster_forge_webdav::path::DavPath::new("/documents/").expect("path");
     futures::executor::block_on(build_live_propfind_item_with_provider(
         provider,
         &path,
         "/documents/".to_owned(),
         snapshot,
         &DavPropfindRequest::PropName,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     ))
     .expect("propname item")
 }
@@ -151,7 +151,7 @@ fn gated_names(
         snapshot,
         &DavPropfindRequest::PropName,
         &gated,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("propname item");
     property_names(&item, 200)
@@ -498,7 +498,7 @@ fn dead_properties_with_names_that_xml_cannot_express_are_left_out() {
                     &live_snapshot(),
                     &request,
                     &values,
-                    aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+                    aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
                 )
             })
             .expect("PROPFIND item");
