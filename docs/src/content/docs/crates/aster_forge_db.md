@@ -850,7 +850,7 @@ let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
 
 ### 加锁读取与锁见证
 
-模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`）
+模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
 
 写入的前置条件（存在性、归属、状态、唯一性）要在写事务内加锁读取并复查。`LockingSelect` 按后端选择写法，
 调用点不再 `match` 后端；它只接受 `&impl InTransaction`（#256），在连接池上调用编译不过：
@@ -905,6 +905,52 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 **行已经写入**，调用方必须回滚；被提交的行
 保留插入时的占位时间（Unix epoch），已过期。领域错误把它包成一个变体（`ExternalAuthStoreError::AfterInsert`、
 `SystemConfigStoreError::AfterInsert`），不能冒充「什么也没写」的变体。
+
+#### 按主键顺序写多行：`KeyOrdered`
+
+一条多行 `DELETE` / `UPDATE` 按执行计划访问行的顺序加锁；MySQL 上小表的谓词还可能变成整表扫描，把扫过的行
+（包括别的主体的行）都锁住。别处按主键顺序加锁的写者会和它死锁（#543）。`lock::KeyOrdered` 改成：
+
+1. 在事务里不加锁读出 `rows(select)` 选中的主键（`select` 的过滤、排序和 `limit` 决定选哪些行，写入不按这个顺序）；
+2. 排序、去重；
+3. 按主键顺序逐行写，每条语句按完整主键加上 `recheck` 条件：按完整主键的语句只加记录锁，不管优化器怎么看表的大小。
+   `skip_locked()` 时每行先按完整主键和 `recheck` 条件 `FOR UPDATE SKIP LOCKED`，别的事务持有的行、或已不匹配的行原样留下。
+
+```rust
+use aster_forge_db::lock::KeyOrdered;
+
+// 最旧的 256 行已过期、没人持有的行，在锁下仍是过期的才删。
+let deleted = KeyOrdered::rows(
+    token::Entity::find().filter(token::Column::ExpiresAt.lte(now)).order_by_asc(token::Column::ExpiresAt).limit(256),
+)
+.skip_locked()
+.recheck(Condition::all().add(token::Column::ExpiresAt.lte(now)))
+.delete(txn)
+.await?;
+
+// 一个账号的所有会话：等待别人持有的行，逐行更新。
+KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(account)))
+    .update(txn, |update| update.col_expr(session::Column::RevokedAt, Expr::value(now)))
+    .await?;
+```
+
+- `select` 的过滤是不加锁读的，不会在锁下再查：读出之后可能被别的事务改掉的条件（过期时间、状态）写进 `recheck`，
+  多次调用会叠加。
+- 语句数：读主键 1 条，每行 1 条（`skip_locked` 时 PostgreSQL/MySQL 每行 2 条）。不用加锁之后的一条 `IN` 列表写：
+  MySQL 上那条语句仍可能扫过别人持有的行。
+- 读出之后被删掉的行不再写；MySQL（可重复读）上这样的主键会在那个位置加间隙锁，直到事务结束。
+- SQLite 上事务从 `BEGIN IMMEDIATE` 起持有写锁，各步之间没有别的写者，`skip_locked` 什么也不会跳过。
+- 主键顺序是 Rust 对键值的 `Ord`。别的写者用 SQL `ORDER BY` 锁同样的行时，只有数据库的排序和 Rust 一致才同序：
+  整数、UUID、逐字节比较的字符串（`binary_key`、`"C"` 排序规则）；按区域或 `_ci` 排序规则比较的文本键可能不一致。
+- PostgreSQL 的重新判断依赖 `READ COMMITTED`（Forge 写事务的隔离级别）；MySQL 上等待模式里没通过 `recheck` 的行也
+  一直锁到事务结束（PostgreSQL 不锁），都不改变加锁顺序。
+- 所有 crate 的 `src/` 里 sea-orm 的批量写（`Entity::delete_many()`、`update_many()`、`Delete::many`、`Update::many`、
+  sea-query 的 `Query::delete`/`update`）由 `scripts/ci/check-bulk-writes.py` 拦下：多行写用 `KeyOrdered`；
+  按完整主键、在调用方已持有的锁下写一行的（或迁移期的写）放进一个具名 helper，列进脚本的 `EXEMPT` 并写明原因；
+  尚未改写的列在 `PENDING`（`aster_forge_auth` 在 #543 第二个 PR，其他 crate 在第三个）。两张表只减不增，
+  CI 和 PR 的 base 比对。裸 SQL 和宏里的调用不在扫描范围内，留给 review。
+- `tests/key_ordered.rs`（测试集 `key-ordered`）在 PostgreSQL 和 MySQL 上钉住：两个写者以相反顺序选中同样的行时
+  排队而不死锁、等待中的写者不持有别的行；`SKIP LOCKED` 写者越过被持有的行不等待；`recheck` 在锁下判断。
 
 ### 读时钟：`Clock`
 

@@ -36,6 +36,11 @@
 //! refuses `TransactionTrait::begin`), or lock with [`touch_one_for_update`] where a caller's
 //! transaction may have begun `DEFERRED`.
 //!
+//! A write to several rows goes through [`KeyOrdered`], which writes them one full primary key at
+//! a time, in key order, so it never waits in a cycle with another writer that does the same.
+//! `scripts/ci/check-bulk-writes.py` refuses sea-orm's bulk writes elsewhere in every crate's
+//! `src/` outside its EXEMPT and PENDING tables.
+//!
 //! # Witnesses
 //!
 //! What a statement locked is returned as a witness that borrows the transaction, so it can
@@ -90,8 +95,10 @@ use sea_orm::{
 use crate::transaction::InTransaction;
 
 mod insert;
+mod key_ordered;
 
 pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
+pub use key_ordered::KeyOrdered;
 
 /// A lock this transaction holds: what [`Clock::now`](crate::clock::Clock::now) needs
 /// before it reads the clock.
@@ -207,6 +214,8 @@ enum LockMode {
     Insert,
     /// [`ensure_locked`]: the upsert, then the locking read.
     Ensure,
+    /// A [`KeyOrdered`] write: the keys, then one statement (two with `SKIP LOCKED`) per key.
+    KeyOrdered,
 }
 
 impl LockMode {
@@ -216,6 +225,7 @@ impl LockMode {
             Self::Touch => "touch",
             Self::Insert => "insert",
             Self::Ensure => "ensure",
+            Self::KeyOrdered => "key_ordered",
         }
     }
 }

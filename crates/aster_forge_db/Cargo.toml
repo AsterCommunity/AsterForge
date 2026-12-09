@@ -146,6 +146,16 @@ services = ["postgres", "mysql"]
 tests = ["lock_witness"]
 checks = ["test"]
 
+# `lock::KeyOrdered` against real servers (#543): writers in opposite orders queue without a
+# deadlock, a `SKIP LOCKED` writer passes a held row, and the recheck runs under the lock
+# (`key_ordered`).
+[[package.metadata.aster-forge.test]]
+name = "key-ordered"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["key_ordered"]
+checks = ["test"]
+
 # The lock-wait probe against real servers (#270): row and table-lock waiters are seen, also one
 # that starts waiting late; a session that is not blocked never is; a contender that finishes
 # first fails with the server's evidence; short lock waits end a row and a table-lock wait with a
@@ -362,6 +372,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "connection_lost"
 path = "tests/connection_lost.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "key_ordered"
+path = "tests/key_ordered.rs"
 required-features = ["database-container-tests"]
 
 [[test]]
