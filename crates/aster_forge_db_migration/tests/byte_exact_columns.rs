@@ -19,8 +19,9 @@ const SUITE: &str = "aster-forge-db-migration-forge";
 /// A product table as an older release created it under `MySQL`'s default collation: a unique
 /// name, a column with a default and comment under `utf8mb4_bin`, a nullable unique token, a
 /// `FULLTEXT` index over name and body, virtual and stored generated columns, an invisible
-/// column, a reserved word with a comment of quotes and backticks, an expression default, and one
-/// column already byte-exact.
+/// column, a reserved word with a comment of quotes and backticks, an expression default, one
+/// column already byte-exact, and an `enum` in a unique key (not a string column, so
+/// `assert_byte_exact_keys` leaves it alone).
 const FILES: &str = "CREATE TABLE files (
     id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY,
     name varchar(255) NOT NULL,
@@ -33,8 +34,10 @@ const FILES: &str = "CREATE TABLE files (
     `rank` varchar(8) NOT NULL DEFAULT 'x' COMMENT 'it''s `ranked` \"high\", a b',
     code varchar(36) NOT NULL DEFAULT (uuid()),
     upper_name varchar(255) GENERATED ALWAYS AS (upper(name)) STORED,
+    status enum('open', 'closed') NOT NULL DEFAULT 'open',
     UNIQUE KEY idx_files_name (name),
     UNIQUE KEY idx_files_token (token),
+    UNIQUE KEY idx_files_status_id (status, id),
     KEY idx_files_lower_name (lower_name),
     FULLTEXT KEY idx_files_text (name, body)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci";
