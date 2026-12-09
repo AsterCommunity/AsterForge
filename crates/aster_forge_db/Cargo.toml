@@ -197,13 +197,23 @@ tests = ["forge_store_backends"]
 checks = ["test"]
 
 # Read snapshots, row locking, commit outcomes and a `Scenario::spawn_local` task pausing inside a
-# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests), and a
-# caller dropped while it begins a transaction (`dropped_begin`).
+# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests), a
+# caller dropped while it begins a transaction (`dropped_begin`), and a transaction cut at its
+# deadline letting its locks go (`transaction_deadline`).
 [[package.metadata.aster-forge.test]]
 name = "transaction-backends"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["transaction_backends", "dropped_begin"]
+tests = ["transaction_backends", "dropped_begin", "transaction_deadline"]
+checks = ["test"]
+
+# `Database::open` refuses MySQL below 8.0.19, opens MySQL 8.0.19 and refuses MariaDB without its
+# version suffix (`server_version`, #536), each on a real server.
+[[package.metadata.aster-forge.test]]
+name = "server-version"
+features = ["database-container-tests"]
+services = ["mysql"]
+tests = ["server_version"]
 checks = ["test"]
 
 # A read-only server is `ReadOnly` (`read_only`, #457), and a pool replaces its connections to a
@@ -341,6 +351,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "dropped_begin"
 path = "tests/dropped_begin.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "transaction_deadline"
+path = "tests/transaction_deadline.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

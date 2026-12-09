@@ -234,7 +234,7 @@ impl DavEvent {
         Self {
             request_id: None,
             operation: request_head.method.operation(),
-            source: request_head.target.clone(),
+            source: request_head.target().clone(),
             destination: request_head
                 .destination
                 .as_ref()

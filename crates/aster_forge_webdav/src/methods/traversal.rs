@@ -7,12 +7,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use crate::{
-    path::DavPath,
-    ports::backend::{
-        DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
-        DavDirectoryPageRequest,
-    },
+use crate::ports::backend::{
+    DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
+    DavDirectoryPageRequest,
 };
 use bytes::Bytes;
 
@@ -281,7 +278,7 @@ pub enum DavDirectoryReadError {
 /// Returns an error on cancellation, backend failure, exhausted limits, or an invalid page.
 pub async fn read_next_directory_page<E, C>(
     enumerator: &E,
-    path: &DavPath,
+    collection: &E::Collection,
     state: &mut DavDirectoryPageState<E::Cursor>,
     requested_entries: usize,
     limits: DavDirectoryPageLimits,
@@ -309,7 +306,7 @@ where
     let maximum_entries = requested_entries.min(limits.maximum_entries);
     let page = enumerator
         .read_directory_page(DavDirectoryPageRequest {
-            path,
+            collection,
             cursor: state.current_cursor.as_ref(),
             maximum_entries,
         })

@@ -211,9 +211,13 @@ fn database_error_kind_classifies_sessions_the_server_ended() {
             "{code}"
         );
     }
-    // 57014 (query_canceled) and 57P04 (database_dropped) leave the session alone or are not a
-    // lost connection to retry.
-    for code in ["57014", "57P04", "57000"] {
+    // 57014 (query_canceled) leaves the session alone: QueryCancelled, not a lost connection.
+    assert_eq!(
+        database_error_kind_from_signals(None, None, None, Some("57014"), None),
+        Some(DatabaseErrorKind::QueryCancelled)
+    );
+    // 57P04 (database_dropped) is not a lost connection to retry.
+    for code in ["57P04", "57000"] {
         assert_eq!(
             database_error_kind_from_signals(None, None, None, Some(code), None),
             None,
@@ -228,8 +232,18 @@ fn database_error_kind_classifies_sessions_the_server_ended() {
             "{number}"
         );
     }
-    // ER_QUERY_INTERRUPTED (KILL QUERY) keeps the connection, and 3169 is never triggered here.
-    for number in [1317, 3169, 2013] {
+    // ER_QUERY_INTERRUPTED (KILL QUERY) and ER_QUERY_TIMEOUT keep the connection:
+    // QueryCancelled.
+    for number in [1317, 3024] {
+        assert_eq!(
+            database_error_kind_from_signals(None, Some(number), None, None, None),
+            Some(DatabaseErrorKind::QueryCancelled),
+            "{number}"
+        );
+    }
+    assert!(!DatabaseErrorKind::QueryCancelled.is_transient_locking());
+    // 3169 is never triggered here.
+    for number in [3169, 2013] {
         assert_eq!(
             database_error_kind_from_signals(None, Some(number), None, None, None),
             None,
