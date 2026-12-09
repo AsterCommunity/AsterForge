@@ -110,7 +110,7 @@ fn database(error: sea_orm::DbErr) -> MailOutboxStoreError {
     MailOutboxStoreError::Database(DbError::from(error))
 }
 
-/// What a claim of `dispatch_due` holds: the row and the `state_version` the claim set. Sent,
+/// What a dispatcher's claim holds: the row and the `state_version` the claim set. Sent,
 /// retry and failed marks match both and move the version on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ClaimFence {
@@ -161,8 +161,8 @@ const CLAIM_WAIT: WaitBound =
 /// Built once at startup with [`ForgeStore::connect_with`] (the process's runtime id, recorded
 /// in `claimed_by`) and cloned where mail is enqueued or dispatched (clones share the pool).
 /// Products enqueue with [`Self::create_in`] (in a transaction: their own, or one opened for the
-/// mail alone), dispatch with [`Self::dispatch_due`], and read the backlog with
-/// [`Self::count_active`]; claiming and marking rows stay inside [`Self::dispatch_due`]. Product
+/// mail alone), dispatch with [`MailOutboxConsumer`](crate::MailOutboxConsumer), and read the
+/// backlog with [`Self::count_active`]; claiming and marking rows stay inside the dispatcher. Product
 /// tests inspect rows with `find` and `find_latest` (feature `test-support`, dev-dependencies
 /// only).
 ///

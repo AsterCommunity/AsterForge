@@ -169,7 +169,8 @@ pub struct DispatchStats {
     pub retried: usize,
     /// Rows permanently failed.
     pub failed: usize,
-    /// Rows whose sent, retry or failed mark returned [`MailOutboxMark::ClaimLost`]: usually
+    /// Rows whose sent, retry or failed mark wrote nothing (the row no longer carried the claim's
+    /// fence): usually
     /// another dispatcher took the row over, but a `mark_sent` retry after a commit whose result
     /// was lost counts here too. Not a count of takeovers or of failed deliveries.
     pub claims_lost: usize,
@@ -316,7 +317,7 @@ pub const MAIL_OUTBOX_TAKEOVER_MARGIN: Duration = Duration::from_mins(1);
 /// Configuration for the shared mail outbox dispatcher.
 ///
 /// It configures no time value of its own. The sender's send timeout
-/// ([`MailSender::send_timeout`]) bounds each delivery, and the window after which another
+/// ([`MailSender::send_timeout`](crate::MailSender::send_timeout)) bounds each delivery, and the window after which another
 /// dispatcher may take over a processing row ([`Self::processing_stale`]) is derived from it, so
 /// a takeover only ever happens after the first dispatcher has given up on the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
