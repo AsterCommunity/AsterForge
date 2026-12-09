@@ -15,7 +15,7 @@ fn discovery_properties_are_generated_from_the_same_snapshot() {
             dav_property("supported-query-grammar-set"),
         ]),
         &Values::default(),
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("discovery item");
 
@@ -80,7 +80,7 @@ fn report_discovery_covers_every_typed_report_once() {
         &snapshot,
         &DavPropfindRequest::Prop(vec![dav_property("supported-report-set")]),
         &DefaultValues,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("complete report catalog");
     let property = property_element(&item, 200, "supported-report-set");
@@ -133,7 +133,7 @@ fn resource_type_and_optional_standard_values_follow_resource_state() {
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("resourcetype")]),
             &DefaultValues,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
         )
         .expect("resource type");
         assert_eq!(property_names(&item, status), ["resourcetype"]);
@@ -161,7 +161,7 @@ fn resource_type_and_optional_standard_values_follow_resource_state() {
             dav_property("getlastmodified"),
         ]),
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("optional file values");
     assert_eq!(property_names(&item, 404), ["quota-used-bytes"]);
@@ -171,7 +171,7 @@ fn resource_type_and_optional_standard_values_follow_resource_state() {
         &snapshot_for(DavResourceState::File, &[]),
         &DavPropfindRequest::Prop(vec![dav_property("getlastmodified")]),
         &DefaultValues,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("missing last-modified");
     assert_eq!(property_names(&empty, 404), ["getlastmodified"]);
@@ -201,7 +201,7 @@ fn class_two_supported_lock_and_empty_namespace_search_grammar_are_rendered() {
         &class2,
         &DavPropfindRequest::Prop(vec![dav_property("supportedlock")]),
         &DefaultValues,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("supported lock");
     let xml = String::from_utf8(
@@ -227,7 +227,7 @@ fn class_two_supported_lock_and_empty_namespace_search_grammar_are_rendered() {
         &search,
         &DavPropfindRequest::Prop(vec![dav_property("supported-query-grammar-set")]),
         &DefaultValues,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("query grammar discovery");
     let xml = String::from_utf8(
@@ -252,10 +252,13 @@ fn propname_omits_an_empty_success_group() {
         &snapshot,
         &DavPropfindRequest::PropName,
         &DefaultValues,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("empty propname item");
-    assert_eq!(item.propstats, [] as [aster_forge_webdav::DavPropStat; 0]);
+    assert_eq!(
+        item.propstats,
+        [] as [aster_forge_webdav::wire::xml::response::DavPropStat; 0]
+    );
 }
 
 #[test]
@@ -286,7 +289,7 @@ fn metadata_is_read_once_per_propfind_item() {
             dav_property("getcontenttype"),
         ]),
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("metadata-backed properties");
     assert_eq!(values.calls.load(Ordering::Relaxed), 1);
@@ -304,7 +307,7 @@ impl DavLivePropertyProvider for FailingProvider {
 
     fn live_property_values(
         &self,
-        _path: &aster_forge_webdav::DavPath,
+        _path: &aster_forge_webdav::path::DavPath,
         _requirements: DavLivePropertyRequirements,
     ) -> impl std::future::Future<Output = Result<Self::Values, DavBackendError>> {
         std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Internal)))
@@ -316,7 +319,7 @@ impl DavLivePropertyProvider for RecordingProvider {
 
     fn live_property_values(
         &self,
-        _path: &aster_forge_webdav::DavPath,
+        _path: &aster_forge_webdav::path::DavPath,
         requirements: DavLivePropertyRequirements,
     ) -> impl std::future::Future<Output = Result<Self::Values, DavBackendError>> {
         self.calls.lock().expect("calls").push(requirements);
@@ -331,7 +334,7 @@ fn canonical_provider_entrypoint_fetches_one_snapshot_per_resource() {
         calls: Mutex::new(Vec::new()),
         values: Values::default(),
     };
-    let path = aster_forge_webdav::DavPath::new("/documents/").expect("path");
+    let path = aster_forge_webdav::path::DavPath::new("/documents/").expect("path");
     let item = futures::executor::block_on(build_live_propfind_item_with_provider(
         &provider,
         &path,
@@ -341,7 +344,7 @@ fn canonical_provider_entrypoint_fetches_one_snapshot_per_resource() {
             dav_property("quota-used-bytes"),
             dav_property("quota-available-bytes"),
         ]),
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     ))
     .expect("provider item");
     assert_eq!(property_names(&item, 200).len(), 2);
@@ -359,7 +362,7 @@ fn canonical_provider_entrypoint_fetches_one_snapshot_per_resource() {
         "/documents/".to_owned(),
         &snapshot,
         &DavPropfindRequest::PropName,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     ))
     .expect_err("backend failure");
     assert_eq!(

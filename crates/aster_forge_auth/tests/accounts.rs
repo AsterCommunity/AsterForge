@@ -40,9 +40,9 @@ use aster_forge_crypto::{
 };
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-#[cfg(feature = "database-container-tests")]
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaGap, TableSpec};
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_test::database::TestDatabase;

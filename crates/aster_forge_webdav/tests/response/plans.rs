@@ -159,7 +159,7 @@ fn bounded_multi_range_plan_preserves_order_and_rfc_header_contract() {
         multipart
             .segments()
             .iter()
-            .map(aster_forge_webdav::DavMultipartSegmentPlan::range)
+            .map(aster_forge_webdav::wire::response::DavMultipartSegmentPlan::range)
             .collect::<Vec<_>>(),
         vec![
             aster_forge_utils::http_range::HttpByteRange::new(10, 12, 20).unwrap(),

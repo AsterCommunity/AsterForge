@@ -4,10 +4,15 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use aster_forge_webdav::{
-    DavBackendError, DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalPlanError,
-    DavConditionalResource, DavIfResourceState, DavIfStateResolver, DavMethod, DavPath,
-    DavProtocolErrorKind, DavRangeEvaluation, plan_conditionals, plan_http_conditionals,
-    protocol_error_response,
+    methods::conditional::{
+        DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalPlanError,
+        DavConditionalResource, DavRangeEvaluation, plan_conditionals, plan_http_conditionals,
+    },
+    path::DavPath,
+    ports::backend::{DavBackendError, DavIfResourceState, DavIfStateResolver},
+    wire::headers::DavProtocolErrorKind,
+    wire::request::DavMethod,
+    wire::response::protocol_error_response,
 };
 use async_trait::async_trait;
 use http::header::{
@@ -536,14 +541,14 @@ impl DavIfStateResolver for FailingResolver {
         _path: &DavPath,
     ) -> Result<DavIfResourceState, DavBackendError> {
         Err(DavBackendError::new(
-            aster_forge_webdav::DavBackendErrorKind::Internal,
+            aster_forge_webdav::ports::backend::DavBackendErrorKind::Internal,
         ))
     }
 }
 
 #[test]
 fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
-    let if_header = aster_forge_webdav::parse_if_header(&headers(
+    let if_header = aster_forge_webdav::wire::headers::parse_if_header(&headers(
         HeaderName::from_static("if"),
         "([\"required\"])",
     ))
@@ -605,7 +610,7 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
 
 #[test]
 fn combined_entrypoint_preserves_backend_errors() {
-    let if_header = aster_forge_webdav::parse_if_header(&headers(
+    let if_header = aster_forge_webdav::wire::headers::parse_if_header(&headers(
         HeaderName::from_static("if"),
         "([\"required\"])",
     ))
@@ -626,14 +631,14 @@ fn combined_entrypoint_preserves_backend_errors() {
     assert!(matches!(
         error,
         DavConditionalEvaluationError::Backend(DavBackendError {
-            kind: aster_forge_webdav::DavBackendErrorKind::Internal
+            kind: aster_forge_webdav::ports::backend::DavBackendErrorKind::Internal
         })
     ));
 }
 
 #[test]
 fn tagged_webdav_if_and_request_target_http_conditions_keep_separate_scopes() {
-    let if_header = aster_forge_webdav::parse_if_header(&headers(
+    let if_header = aster_forge_webdav::wire::headers::parse_if_header(&headers(
         HeaderName::from_static("if"),
         "</webdav/destination.txt> ([\"destination\"])",
     ))

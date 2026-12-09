@@ -123,7 +123,7 @@ fn planned_download_rejects_backend_failures_and_length_drift_without_opening_em
             range: Err(DavBackendErrorKind::Internal),
             calls: AtomicUsize::new(0),
         };
-        let head = aster_forge_webdav::plan_download_response(
+        let head = aster_forge_webdav::wire::response::plan_download_response(
             &HeaderMap::new(),
             DavDownloadMethod::Head,
             &empty,

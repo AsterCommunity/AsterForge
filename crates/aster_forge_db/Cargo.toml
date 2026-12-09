@@ -271,13 +271,13 @@ native-tls = ["sqlx?/tls-native-tls"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
 database-container-tests = ["test-support", "postgres", "mysql"]
 # Product test support: commit failure injection (`transaction::test_support`),
-# live `pause_point!`s with the `interleave` scenario API, the lock-wait probe
-# (`lock_wait`), the statement counter (`statement_log`) and `clock::LockAwareClock`. Without it,
-# `pause_point!` expands to nothing.
+# live `pause_point!`s with the `testing::interleave` scenario API, the lock-wait probe
+# (`testing::lock_wait`), the statement counter (`testing::statement_log`) and
+# `clock::LockAwareClock`. Without it, `pause_point!` expands to nothing.
 test-support = ["tokio/sync"]
 
 [dev-dependencies]
-# `interleave` tests drive `Scenario::spawn_local` on the runtime of an actix test.
+# `testing::interleave` tests drive `Scenario::spawn_local` on the runtime of an actix test.
 actix-rt.workspace = true
 tokio-util.workspace = true
 aster_forge_logging = { workspace = true, features = ["test-support"] }

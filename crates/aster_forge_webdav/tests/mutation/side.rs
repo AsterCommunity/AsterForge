@@ -1,6 +1,9 @@
 //! Which URL a failure is reported under: the side of the step it names.
 
-use aster_forge_webdav::{DavLockRefusal, DavMutationFailure, DavMutationOutcome};
+use aster_forge_webdav::{
+    methods::mutation::DavMutationOutcome, methods::resource::DavMutationFailure,
+    ports::backend::DavLockRefusal,
+};
 
 use super::*;
 
@@ -189,4 +192,47 @@ fn rfc4918_9_9_4_a_tree_transfer_error_is_reported_under_the_root_of_its_side() 
             assert_eq!(response(&outcome).0, StatusCode::LOCKED);
         }
     }
+}
+
+#[test]
+fn root_lock_failure_is_direct_423_with_lock_root() {
+    futures::executor::block_on(async {
+        let destination = DavPath::new("/to.txt").unwrap();
+        let port = Port::default().failing(
+            destination.as_str(),
+            DavMutationStepError::locked(
+                DavMutationTargetRole::Destination,
+                DavLockRefusal::TokenNotSubmitted {
+                    lock_root: DavPath::new("/locked-root/").unwrap(),
+                },
+            ),
+        );
+        let outcome = execute_recursive_mutation(
+            DavMutationRequest {
+                operation: DavMutationOperation::Copy,
+                source: DavPath::new("/from.txt").unwrap(),
+                source_kind: DavResourceKind::File,
+                destination: Some(destination),
+                destination_kind: Some(DavResourceKind::File),
+                destination_existed: true,
+                overwrite: DavOverwrite::Allowed,
+                depth: DavTreeDepth::Zero,
+            },
+            &Enumerator::default(),
+            &port,
+            &DavNeverCancelled,
+            limits(1, 1, 1, 0, 1),
+        )
+        .await;
+        let response =
+            mutation_outcome_response("/webdav", &outcome, DavMultiStatusLimits::default())
+                .unwrap();
+        assert_eq!(response.status, StatusCode::LOCKED);
+        let DavResponseBody::Bytes(body) = response.body else {
+            panic!("locked request failure should contain DAV:error XML");
+        };
+        let xml = String::from_utf8(body.to_vec()).unwrap();
+        assert!(xml.contains("/webdav/locked-root/"), "{xml}");
+        assert!(xml.contains("lock-token-submitted"), "{xml}");
+    });
 }

@@ -1,25 +1,31 @@
 //! Contract tests for DAV preference parsing: `Brief`, `Return`, and apply-to snapshot behavior.
 
 use aster_forge_webdav::{
-    DavCapabilityDeclaration, DavExtensionPackage, DavExtensionSet, DavLockingCapability,
-    DavMethod, DavMethodSet, DavPreferenceSet, DavResourceState, DavReturnPreference, Depth,
-    plan_capabilities, plan_preferences,
+    discovery::capability::{
+        DavCapabilityDeclaration, DavLockingCapability, DavResourceState, plan_capabilities,
+    },
+    discovery::extension::{DavExtensionPackage, DavExtensionSet, DavPreferenceSet},
+    discovery::preference::{DavReturnPreference, plan_preferences},
+    wire::headers::Depth,
+    wire::request::{DavMethod, DavMethodSet},
 };
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
 
-static PATCH_FORMATS: [aster_forge_webdav::DavPatchFormat; 1] =
-    [aster_forge_webdav::DavPatchFormat {
+static PATCH_FORMATS: [aster_forge_webdav::discovery::capability::DavPatchFormat; 1] =
+    [aster_forge_webdav::discovery::capability::DavPatchFormat {
         media_type: "application/example-patch",
-        body_policy: aster_forge_webdav::DavPatchBodyPolicy::Bounded { maximum: 64 },
-        precondition: aster_forge_webdav::DavWritePrecondition::Optional,
+        body_policy: aster_forge_webdav::discovery::capability::DavPatchBodyPolicy::Bounded {
+            maximum: 64,
+        },
+        precondition: aster_forge_webdav::discovery::capability::DavWritePrecondition::Optional,
     }];
 
 fn snapshot(
     resource: DavResourceState,
     methods: &[DavMethod],
     packages: &[DavExtensionPackage],
-) -> aster_forge_webdav::DavCapabilitySnapshot {
+) -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
     let mut declaration =
         DavCapabilityDeclaration::new(resource, DavMethodSet::from_methods(methods));
     declaration.compliance.class1 = true;
@@ -31,14 +37,15 @@ fn snapshot(
         .extensions
         .contains(DavExtensionPackage::VersionControl)
     {
-        declaration.versioning = aster_forge_webdav::DavVersioningCapabilities {
-            state: if methods.contains(&DavMethod::VersionControl) {
-                aster_forge_webdav::DavVersioningState::Versionable
-            } else {
-                aster_forge_webdav::DavVersioningState::CheckedIn
-            },
-            ..aster_forge_webdav::DavVersioningCapabilities::default()
-        };
+        declaration.versioning =
+            aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
+                state: if methods.contains(&DavMethod::VersionControl) {
+                    aster_forge_webdav::discovery::capability::DavVersioningState::Versionable
+                } else {
+                    aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn
+                },
+                ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
+            };
     }
     plan_capabilities(declaration).expect("preference snapshot")
 }
@@ -53,7 +60,9 @@ fn prefer(value: &'static str) -> HeaderMap {
     clippy::too_many_lines,
     reason = "The fixture maps every extension-only method through the canonical descriptor catalog."
 )]
-fn snapshot_allowing(method: DavMethod) -> aster_forge_webdav::DavCapabilitySnapshot {
+fn snapshot_allowing(
+    method: DavMethod,
+) -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
     let resources = [
         DavResourceState::Collection,
         DavResourceState::File,
@@ -139,25 +148,27 @@ fn snapshot_allowing(method: DavMethod) -> aster_forge_webdav::DavCapabilitySnap
         .extensions
         .contains(DavExtensionPackage::VersionControl)
     {
-        declaration.versioning = aster_forge_webdav::DavVersioningCapabilities {
-            state: if method == DavMethod::VersionControl {
-                aster_forge_webdav::DavVersioningState::Versionable
-            } else {
-                aster_forge_webdav::DavVersioningState::CheckedIn
-            },
-            ..aster_forge_webdav::DavVersioningCapabilities::default()
-        };
+        declaration.versioning =
+            aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
+                state: if method == DavMethod::VersionControl {
+                    aster_forge_webdav::discovery::capability::DavVersioningState::Versionable
+                } else {
+                    aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn
+                },
+                ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
+            };
     }
     if declaration.extensions.contains(DavExtensionPackage::Search) {
-        declaration.search = aster_forge_webdav::DavSearchCapabilities {
-            grammars: &[aster_forge_webdav::DavSearchGrammar::BASICSEARCH],
+        declaration.search = aster_forge_webdav::discovery::capability::DavSearchCapabilities {
+            grammars: &[aster_forge_webdav::discovery::capability::DavSearchGrammar::BASICSEARCH],
         };
     }
     if matches!(method, DavMethod::Lock | DavMethod::Unlock) {
         declaration.locking = DavLockingCapability::Class2;
     }
     if method == DavMethod::Patch {
-        declaration.writes.patch = aster_forge_webdav::DavPatchCapability::Formats(&PATCH_FORMATS);
+        declaration.writes.patch =
+            aster_forge_webdav::discovery::capability::DavPatchCapability::Formats(&PATCH_FORMATS);
     }
     plan_capabilities(declaration)
         .unwrap_or_else(|error| panic!("snapshot allowing {method:?}: {error}"))
@@ -176,7 +187,10 @@ fn prefer_is_inert_until_the_typed_package_is_enabled() {
         DavMethod::Propfind,
         Some(Depth::Infinity),
     );
-    assert_eq!(plan, aster_forge_webdav::DavPreferencePlan::default());
+    assert_eq!(
+        plan,
+        aster_forge_webdav::discovery::preference::DavPreferencePlan::default()
+    );
 }
 
 #[test]
@@ -417,7 +431,7 @@ fn depth_noroot_requires_depth_one_or_infinity_and_renders_canonically() {
             DavMethod::Put,
             None,
         ),
-        aster_forge_webdav::DavPreferencePlan::default(),
+        aster_forge_webdav::discovery::preference::DavPreferencePlan::default(),
         "preferences are inert for a method rejected by the snapshot"
     );
 }
@@ -552,7 +566,7 @@ fn preference_applied_uses_every_fixed_canonical_combination() {
         ),
         (None, false, DavPreferenceSet::all(), None),
     ] {
-        let plan = aster_forge_webdav::DavPreferencePlan {
+        let plan = aster_forge_webdav::discovery::preference::DavPreferencePlan {
             return_preference,
             depth_no_root,
         };
