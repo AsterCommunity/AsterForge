@@ -361,12 +361,12 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
     assert_eq!(
         reverified(&db, &store, &session, &old_factor).await,
         None,
-        "a session that ended, with a factor from the same version: only the lock sees it"
+        "a session that ended, with a factor from its own version"
     );
     assert_eq!(
         reverified(&db, &store, &session, &passkey_of(&moved)).await,
         None,
-        "a session that ended, with a newer factor"
+        "a session that ended, with a current factor: only the lock sees it"
     );
 
     execute(
