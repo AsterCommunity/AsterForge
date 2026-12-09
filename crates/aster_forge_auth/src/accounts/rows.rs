@@ -23,6 +23,8 @@ use super::model::{
 use crate::{AccountId, AccountPublicId, PasswordHash, SessionVersion};
 
 mod entity;
+#[cfg(feature = "migrations")]
+mod import;
 
 use entity::{ActiveModel, Column, Entity, Model};
 
@@ -372,6 +374,8 @@ impl TryFrom<Model> for DeletedAccount {
 
 mod list;
 
+#[cfg(feature = "migrations")]
+pub(super) use import::{empty, insert_all};
 pub(super) use list::{count, find_many, labels, page, page_deleted, restrict};
 
 #[cfg(all(test, feature = "migrations"))]

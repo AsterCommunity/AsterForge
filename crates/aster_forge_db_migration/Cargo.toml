@@ -94,6 +94,7 @@ tests = [
     "schema_cases",
     "add_columns",
     "legacy_derived_columns",
+    "legacy_parents",
     "postgres_schemas",
     "migrate_until",
     "product_schema",
@@ -277,6 +278,13 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "legacy_derived_columns"
 path = "tests/legacy_derived_columns.rs"
+required-features = ["database-container-tests"]
+
+# TODO(1.0): the parent keys of `aster_forge_db_migration::legacy` on every backend; remove when
+# every product has squashed its migration history (#399).
+[[test]]
+name = "legacy_parents"
+path = "tests/legacy_parents.rs"
 required-features = ["database-container-tests"]
 
 [[test]]
