@@ -27,6 +27,16 @@ pub(super) async fn a_live_link_is_mailed_again_until_half_its_lifetime(backend:
         at(T0 + 600),
         "a repeat keeps the expiry"
     );
+    let pending = store
+        .find_pending(&RESET, &account_subject(&db, ALICE).await)
+        .await
+        .expect("pending")
+        .expect("live");
+    assert_eq!(
+        (pending.issued_at(), pending.expires_at()),
+        (at(T0), at(T0 + 600)),
+        "the stored issue is untouched"
+    );
     assert_eq!(row_count(&db).await, 1);
 
     // 300 of 600 seconds left: no longer more than half.
