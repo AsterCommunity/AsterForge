@@ -310,6 +310,9 @@ db_handles.close().await?;
   （`read_only`/`super_read_only`）和 `1836`、SQLite `SQLITE_READONLY` 家族。什么都没写入；是否重试由调用方
   决定，`is_retryable()` 不重试。PostgreSQL 和 SQLite 上由 `tests/read_only.rs`（测试集 `read-only`）真实触发。
   池不会一直把连接留在这样的服务器上：见“连接与关闭”里取连接前的写入检查（#467，`tests/read_only_failover.rs`）。
+- `QueryCancelled`：服务器取消了语句：取消请求（PostgreSQL `pg_cancel_backend`、MySQL `KILL QUERY`，
+  `RetryConfig::within` 的期限就这样取消）或语句超时。PostgreSQL `57014` `query_canceled` 两者都是；MySQL
+  `1317` `ER_QUERY_INTERRUPTED` 和 `3024` `ER_QUERY_TIMEOUT`（`max_execution_time`）。连接还在；不重试。
 
 - `IntegrityConstraint`：其他完整性约束拒绝了操作，只看错误码。NOT NULL、CHECK、排斥约束，后端不按外键上报的外键
   （SQLite 用触发器代码执行 `ON DELETE RESTRICT`，报 `SQLITE_CONSTRAINT_TRIGGER` 1811 而不是 787），以及抛完整性
@@ -540,6 +543,18 @@ let file = transaction::with_transaction_retry(
 的 commit 错误在重试耗尽后仍以其原始分类返回，例如 MySQL `1213` 表示事务已回滚，不会
 被误标为结果不确定。Forge 只提供事务机械层和错误分类，具体后端、重试种类、清理策略仍
 由产品决定。
+
+**事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retry`
+和 `with_effects_retry` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
+`pg_cancel_backend`、MySQL `KILL QUERY`；取消自己用户的会话不需要额外权限），事务失败并回滚，锁立刻释放，
+返回 `DbError::PastDeadline` 且不再重试；期限之后这次尝试一律不提交，即使回调吞掉了被取消语句的错误或在库外等待后返回 `Ok`，也回滚；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
+自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
+运行器还持有这个连接，所以取消不会落到已经还回池里的连接。取消（含建连接）和之后的回滚共用 5 秒宽限，取消没送到时在客户端
+丢弃兜底，这不会释放服务器上的锁，要等语句自己结束（改写 `KILL` 的连接代理如 ProxySQL 会落到这里；PgBouncer 会转发取消）。期限落在 COMMIT 上时 `commit_in_flight` 为 true，结果未知。SQLite 没有取消：期限一到就丢弃，
+正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。`with_retry` 不看
+`deadline`，它用自己的 `attempt_timeout`。
+
+每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
 
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
 失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通

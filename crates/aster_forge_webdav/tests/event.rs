@@ -46,20 +46,15 @@ fn event_outcome_exposes_its_transport_neutral_status() {
 
 #[test]
 fn completed_event_copies_only_protocol_routing_data() {
-    let request_head = DavRequestHead {
-        method: DavMethod::Copy,
-        target: DavPath::new("/source.txt").expect("source path"),
-        origin: DavRequestOrigin {
-            scheme: "https".to_owned(),
-            host: "dav.example".to_owned(),
-        },
-        depth: None,
-        overwrite: DavOverwrite::Allowed,
-        destination: Some(Destination {
+    let request_head = {
+        let mut head = parsed_head(DavMethod::Copy, "/source.txt");
+        head.depth = None;
+        head.overwrite = DavOverwrite::Allowed;
+        head.destination = Some(Destination {
             path: DavPath::new("/destination.txt").expect("destination path"),
             relative: "/destination.txt".to_owned(),
-        }),
-        if_header: Some(IfHeader {
+        });
+        head.if_header = Some(IfHeader {
             groups: vec![IfResourceGroup {
                 tagged_path: None,
                 lists: vec![IfStateList {
@@ -69,7 +64,8 @@ fn completed_event_copies_only_protocol_routing_data() {
                     }],
                 }],
             }],
-        }),
+        });
+        head
     };
 
     let event = DavEvent::completed(
@@ -105,17 +101,13 @@ fn completed_event_copies_only_protocol_routing_data() {
 
 #[test]
 fn completed_event_preserves_every_typed_observation_without_string_payloads() {
-    let request_head = DavRequestHead {
-        method: DavMethod::Get,
-        target: DavPath::new("/video.mp4").expect("source path"),
-        origin: DavRequestOrigin {
-            scheme: "https".to_owned(),
-            host: "dav.example".to_owned(),
-        },
-        depth: None,
-        overwrite: DavOverwrite::Allowed,
-        destination: None,
-        if_header: None,
+    let request_head = {
+        let mut head = parsed_head(DavMethod::Get, "/video.mp4");
+        head.depth = None;
+        head.overwrite = DavOverwrite::Allowed;
+        head.destination = None;
+        head.if_header = None;
+        head
     };
     let observations = DavOperationObservations {
         bytes_received: Some(0),
@@ -204,17 +196,13 @@ impl DavEventSink for PanickingSink {
 
 #[test]
 fn absent_and_failing_observers_do_not_change_authoritative_completion() {
-    let request_head = DavRequestHead {
-        method: DavMethod::Put,
-        target: DavPath::new("/file.txt").expect("source path"),
-        origin: DavRequestOrigin {
-            scheme: "https".to_owned(),
-            host: "dav.example".to_owned(),
-        },
-        depth: None,
-        overwrite: DavOverwrite::Allowed,
-        destination: None,
-        if_header: None,
+    let request_head = {
+        let mut head = parsed_head(DavMethod::Put, "/file.txt");
+        head.depth = None;
+        head.overwrite = DavOverwrite::Allowed;
+        head.destination = None;
+        head.if_header = None;
+        head
     };
     let event = DavEvent::completed(&request_head, 204, Duration::ZERO, None);
     publish_non_authoritative(None, &event);
@@ -227,4 +215,24 @@ fn absent_and_failing_observers_do_not_change_authoritative_completion() {
     publish_non_authoritative(Some(&PanickingSink), &event);
     assert_eq!(event.outcome, DavEventOutcome::Succeeded { status: 204 });
     assert_eq!(NoopDavEventSink.publish(&event), Ok(()));
+}
+
+/// Parses a request head for `target` as a transport does; a head's target only comes from
+/// parsing. The test then sets the parsed fields it controls.
+fn parsed_head(method: DavMethod, target: &str) -> DavRequestHead {
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let uri: http::Uri = format!("/webdav{target}").parse().expect("request URI");
+    let request_target =
+        DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    let mut head = DavRequestHead::parse_known_method(
+        DavMethod::Get,
+        &request_target,
+        &http::HeaderMap::new(),
+    )
+    .expect("request head");
+    head.method = method;
+    head
 }

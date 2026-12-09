@@ -1,5 +1,7 @@
 //! The runners that repeat a transaction: [`with_transaction_retry`] and [`with_effects_retry`].
 
+use super::deadline::{self, CANCEL_GRACE, Cut};
+use super::sealed::Sealed as _;
 use super::{
     BoundaryKind, OpenBoundary, RootConnection, TransactionEffects, TransactionOutcome,
     TransactionSource, boundary_span, effects::PendingEffects, retry_decision,
@@ -143,10 +145,80 @@ impl TransactionEffects for () {
 async fn run_attempts<'env, S, X, M, F, T, E, P>(
     db: &'env S,
     config: &RetryConfig,
+    make_effects: M,
+    pending_effects: fn() -> PendingEffects,
+    operation: F,
+    should_retry: P,
+) -> Result<T, E>
+where
+    S: TransactionSource<Connection: RootConnection>,
+    X: TransactionEffects,
+    M: FnMut() -> X,
+    F: for<'t> FnMut(Attempt<'t, 'env, S, X>) -> AttemptFuture<'t, Result<T, E>>,
+    E: From<DbError>,
+    P: Fn(&E) -> bool,
+{
+    let Some(deadline) = config.deadline else {
+        return attempts(
+            db,
+            config,
+            make_effects,
+            pending_effects,
+            operation,
+            should_retry,
+            None,
+        )
+        .await;
+    };
+    let cut = Cut::new(deadline);
+    let attempts = attempts(
+        db,
+        config,
+        make_effects,
+        pending_effects,
+        operation,
+        should_retry,
+        Some(&cut),
+    );
+    let mut attempts = std::pin::pin!(attempts);
+    if let Ok(result) = tokio::time::timeout(deadline, &mut attempts).await {
+        return result;
+    }
+    // Not polled from here until the cancel is sent: the session is still the attempt's. From
+    // here the attempt never commits: it rolls back, or is dropped at the grace period's end.
+    let mut grace_end = tokio::time::Instant::now();
+    // SQLite, or a cut between attempts: nothing to cancel, and the attempt is dropped at once,
+    // which rolls it back.
+    if let (Some(session), Some(pool)) = (cut.fire(), db.connection().cancel_pool()) {
+        grace_end += CANCEL_GRACE;
+        let cancelled = tokio::time::timeout_at(grace_end, session.cancel(pool)).await;
+        let reason = match &cancelled {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error.to_string()),
+            Err(_) => Some("the cancel did not finish within the grace period".to_owned()),
+        };
+        if let Some(reason) = reason {
+            aster_forge_logging::warn!(
+                reason = reason.as_str(),
+                "the cancel of a transaction past its deadline did not reach it; it is dropped \
+                 after the grace period, and its locks stay until its statement ends"
+            );
+        }
+    }
+    match tokio::time::timeout_at(grace_end, &mut attempts).await {
+        Ok(result) => result,
+        Err(_) => Err(E::from(cut.past())),
+    }
+}
+
+async fn attempts<'env, S, X, M, F, T, E, P>(
+    db: &'env S,
+    config: &RetryConfig,
     mut make_effects: M,
     pending_effects: fn() -> PendingEffects,
     mut operation: F,
     should_retry: P,
+    cut: Option<&Cut>,
 ) -> Result<T, E>
 where
     S: TransactionSource<Connection: RootConnection>,
@@ -162,13 +234,38 @@ where
         let mut pending = pending_effects();
         let (result, outcome) = match OpenBoundary::begin(db.connection(), attempt).await {
             Ok(boundary) => {
-                let result = operation(Attempt {
-                    txn: boundary.open::<S>(),
-                    effects: &mut effects,
-                    env: PhantomData,
-                })
-                .await;
-                boundary.end(result).await
+                let watched = match cut {
+                    Some(cut) => deadline::Session::of(&boundary.txn)
+                        .await
+                        .map(|session| cut.attempt_on(session)),
+                    None => Ok(()),
+                };
+                let result = match watched {
+                    Ok(()) => {
+                        operation(Attempt {
+                            txn: boundary.open::<S>(),
+                            effects: &mut effects,
+                            env: PhantomData,
+                        })
+                        .await
+                    }
+                    Err(error) => Err(E::from(error)),
+                };
+                // Past the deadline, never commit: whatever the callback made of the cancel (a
+                // swallowed error, a wait off the database), the attempt rolls back.
+                let result = match (cut, result) {
+                    (Some(cut), Ok(_)) if cut.fired() => Err(E::from(cut.past_rolled_back())),
+                    (_, result) => result,
+                };
+                if let Some(cut) = cut {
+                    cut.committing(result.is_ok());
+                }
+                let ended = boundary.end(result).await;
+                if let Some(cut) = cut {
+                    cut.attempt_on(None);
+                    cut.committing(false);
+                }
+                ended
             }
             Err(error) => (Err(E::from(error)), TransactionOutcome::RolledBack),
         };
@@ -177,6 +274,14 @@ where
         pending.done();
         match result {
             Ok(value) => return Ok(value),
+            // The deadline cancelled the statement: whatever the callback made of it, the
+            // transaction is past its deadline, and not retried.
+            Err(_) if cut.is_some_and(Cut::fired) => {
+                return Err(E::from(DbError::PastDeadline {
+                    deadline: config.deadline.unwrap_or_default(),
+                    commit_in_flight: outcome == TransactionOutcome::CommitOutcomeUnknown,
+                }));
+            }
             Err(error) => {
                 let Some(delay) = retry_decision(config, attempt, outcome, || should_retry(&error))
                 else {
