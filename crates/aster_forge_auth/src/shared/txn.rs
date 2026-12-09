@@ -1,4 +1,15 @@
 //! The lock-order witness [`AuthTxn`] and [`AuthConnection`], which opens it (feature `store`).
+//!
+//! [`AuthTxn`] is the witness of the global lock order of auth writes:
+//!
+//! **(open →) account → flow → mfa → cooldown → token → identity**
+//!
+//! Only a transaction boundary over an [`AuthConnection`] makes one, at the start of the
+//! transaction, and the witness only moves forward (an `accounts::AccountStore` lock, then
+//! [`AuthTxn::advance`]). Each store's methods take the stage whose locks they take. So Forge's stores cannot lock an earlier stage
+//! after a later one: building a witness, moving backwards, keeping an earlier stage or
+//! controlling the transaction through the witness does not compile. The product's own SQL
+//! (through [`AuthTxn::transaction`]) must keep the order itself.
 
 use super::AccountId;
 use aster_forge_db::transaction::{Fresh, TransactionRef, TransactionSource};

@@ -1,9 +1,52 @@
-//! Validated identifiers and injectable refresh ID generation.
+//! The identifiers of auth: [`AccountId`] is the account (user) id, the `id` of Forge's account
+//! table (`ACCOUNTS_TABLE`, feature `accounts`). Every Forge-owned auth row carries it; the MFA and
+//! external identity tables reference it with `ON DELETE RESTRICT` keys. [`AccountPublicId`] is the
+//! account's public identity, a UUID v4 in the product's own column, and the only JWT subject: the
+//! internal id never reaches a client. [`SessionVersion`] is the account-wide session generation;
+//! [`SessionId`] and [`RefreshJti`] (feature `jwt`) name a session and its single-use refresh.
 
-use crate::{AuthError, Result};
+#[cfg(feature = "jwt")]
+use super::error::{AuthError, Result};
+#[cfg(feature = "jwt")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "jwt")]
 use std::fmt;
 
+pub use public_id::{AccountPublicId, AccountPublicIdError};
+pub use session_version::SessionVersion;
+
+mod public_id;
+mod session_version;
+
+#[cfg(test)]
+mod tests;
+
+/// An account (user) id: the `id` of Forge's account table, which products' profile rows and
+/// Forge's MFA and external identity rows reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AccountId(i64);
+
+impl AccountId {
+    /// The account with the product's id `id`.
+    #[must_use]
+    pub const fn new(id: i64) -> Self {
+        Self(id)
+    }
+
+    /// The product's id.
+    #[must_use]
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for AccountId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+#[cfg(feature = "jwt")]
 macro_rules! identifier {
     ($name:ident, $doc:literal, $redact:expr) => {
         #[doc = $doc]
@@ -48,39 +91,20 @@ macro_rules! identifier {
     };
 }
 
+#[cfg(feature = "jwt")]
 identifier!(
     SessionId,
     "Server-side session identity, distinct from its single-use refresh JTI.",
     false
 );
+#[cfg(feature = "jwt")]
 identifier!(
     RefreshJti,
     "Single-use refresh identity. Debug output is always redacted.",
     true
 );
 
-/// Supplies unpredictable refresh IDs in production and deterministic IDs in tests.
-#[cfg(feature = "accounts")]
-pub trait IdSource: Send + Sync {
-    /// Generates the next refresh identifier.
-    ///
-    /// # Errors
-    /// Returns a mechanism error when generation fails. Production sources must supply unique,
-    /// unpredictable values; stores must also enforce JTI uniqueness.
-    fn next_id(&self) -> Result<RefreshJti>;
-}
-
-/// Production ID source using the upstream UUID v4 implementation.
-#[cfg(feature = "accounts")]
-#[derive(Debug, Default, Clone, Copy)]
-pub struct RandomIdSource;
-#[cfg(feature = "accounts")]
-impl IdSource for RandomIdSource {
-    fn next_id(&self) -> Result<RefreshJti> {
-        RefreshJti::new(uuid::Uuid::new_v4().to_string())
-    }
-}
-
+#[cfg(feature = "jwt")]
 pub(crate) fn validate_identifier(value: &str) -> Result<()> {
     if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
         return Err(AuthError::InvalidPolicy);
