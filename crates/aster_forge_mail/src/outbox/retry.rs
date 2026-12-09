@@ -13,7 +13,7 @@ pub struct MailOutboxRetryPolicy {
     /// Maximum number of delivery attempts before permanent failure.
     pub max_attempts: i32,
     /// Maximum stored error string length, counted in Unicode scalar values. The stored error
-    /// is the failure's fixed `Display` ([`MailDeliveryError`]), which is already short.
+    /// is the failure's fixed `Display` ([`MailDeliveryError`](crate::MailDeliveryError)), which is already short.
     pub max_error_len: usize,
 }
 
