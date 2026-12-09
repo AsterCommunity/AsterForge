@@ -61,9 +61,9 @@ async fn register(
 }
 
 /// The probe "register (name, an address), then the name again" answers alike whether the address
-/// was free (an account has the name) or taken (a hold has it). A claim alone holds nothing. Once
-/// the hold expired, the upkeep deletes it and the placeholders every `create` leaves, keeps a live
-/// hold, and the name registers again.
+/// was free (an account has the name) or taken (a hold has it). A claim alone holds nothing. The
+/// hold ends at its lifetime, and the upkeep deletes it and the placeholders every `create` leaves,
+/// keeping a live hold.
 pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let _alice = alice(&db, &store).await;
@@ -108,6 +108,11 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
     );
     hours(1);
     assert_eq!(
+        register(&db, &store, "bobby", "bobby@example.com", true).await,
+        Registered::Account,
+        "the hold ends at its lifetime"
+    );
+    assert_eq!(
         register(&db, &store, "erin", "alice@example.com", true).await,
         Registered::NameHeld,
         "a hold taken now"
@@ -126,9 +131,8 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
         "a live hold survives the upkeep"
     );
     assert_eq!(
-        register(&db, &store, "bobby", "bobby@example.com", true).await,
-        Registered::Account,
-        "an expired hold frees the name"
+        register(&db, &store, "frank", "frank@example.com", true).await,
+        Registered::Account
     );
     hours(2);
     assert_eq!(
@@ -137,7 +141,7 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
             .await
             .expect("upkeep"),
         1,
-        "the limit bounds a run"
+        "the limit bounds a run: frank's placeholder and erin's expired hold wait"
     );
     close(database, db).await;
 }
