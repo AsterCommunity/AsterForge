@@ -1661,7 +1661,8 @@ cutover: stop old instances before the new one migrates. (#139)
     replaces the token on the same `sid`, once, locking only the held account's row;
     `revoke_bearer_in(&held, &token)` invalidates one, fenced on the token; `revoke_bearers_in(&held)`
     signs the launchers out and leaves browser sessions and the version alone. A check constraint
-    keeps the two kinds' columns apart. `revoke_others_in` ends other browser sessions only; `list_in` lists both kinds.
+    keeps the two kinds' columns apart, so MySQL 8.0.19 or later is required (check constraints
+    are enforced from 8.0.16; the documented minimum, not yet checked at startup, #536). `revoke_others_in` ends other browser sessions only; `list_in` lists both kinds.
   - The account import moves every `session_version` on by one, so every token issued before
     the upgrade ends (also those checking only the version); the largest version is refused
     (`ImportProblem::AtTheLargest`, fix `ResetSessionVersion`).
