@@ -1,4 +1,4 @@
-//! A session's life on a SQLite database, the path every product takes: migrate, create an
+//! A session's life on a `SQLite` database, the path every product takes: migrate, create an
 //! account, sign in (a first factor, then the second-factor step), issue the session, check a
 //! request against it, refresh it, sign it out.
 

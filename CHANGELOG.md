@@ -38,7 +38,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `aster_forge_auth_sessions`: every session of an account, keyed by its `sid`, with a foreign key
   to the account table, and indexes by account and by expiry.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
-  (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
+  (`aster_forge_config::system::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 - `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
   (`aster_forge_auth::verification::migrations()`, features `verification` and
   `migrations` of `aster_forge_auth`) — `aster_forge_auth_verification_tokens`.
