@@ -1,11 +1,11 @@
 //! The sign-in locks of [`AccountStore`]: a first factor, a pending sign-in continued from its
 //! token, and a confirmation in place, each under the account's lock.
 
+use crate::AuthTxn;
 use crate::accounts::{AccountStore, Result};
 use crate::sessions::proof::sealed::Proven as _;
 use crate::sessions::{PendingLookup, SessionProof, live_row};
-use crate::shared::AuthTxn;
-use crate::shared::stage::{self, NoAccount, Open};
+use crate::stage::{self, NoAccount, Open};
 
 use super::{Continued, FirstFactor, InPlace, NewSession, PendingSignIn};
 

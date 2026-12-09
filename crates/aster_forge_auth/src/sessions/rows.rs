@@ -10,8 +10,8 @@ use super::SessionCredential;
 use super::entity::{self as session, Column};
 use crate::accounts::Account;
 use crate::accounts::Result;
-use crate::shared::{AccountId, RefreshJti, SessionId};
 use crate::tokens::Restriction;
+use crate::{AccountId, RefreshJti, SessionId};
 
 /// The stored name of `restriction`.
 pub(super) const fn restriction_name(restriction: Restriction) -> &'static str {

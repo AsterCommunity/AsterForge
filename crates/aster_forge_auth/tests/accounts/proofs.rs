@@ -24,7 +24,7 @@ async fn restrict(db: &DatabaseConnection, account: AccountId, name: &str) {
         db,
         &format!(
             "UPDATE {} SET restriction = '{name}' WHERE account_id = {account}",
-            aster_forge_auth::shared::SESSIONS_TABLE
+            aster_forge_auth::SESSIONS_TABLE
         ),
     )
     .await;

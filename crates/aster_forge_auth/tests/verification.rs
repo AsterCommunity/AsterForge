@@ -27,8 +27,7 @@ use std::sync::Arc;
 
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_auth::shared::stage::Token;
-use aster_forge_auth::shared::{AccountId, AuthConnection};
+use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::VERIFICATION_DOMAIN;
 use aster_forge_auth::verification::{
     CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink,
@@ -36,6 +35,7 @@ use aster_forge_auth::verification::{
     VerificationFieldProblem, VerificationKind, VerificationPurpose, VerificationStoreError,
     VerificationSubject, VerificationTarget, VerificationTokenStore,
 };
+use aster_forge_auth::{AccountId, AuthConnection};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
@@ -122,9 +122,9 @@ const LINK_KEY: [u8; 32] = [0x24; 32];
 
 /// Mails a link as a product does: plan it under the account's lock, then mail it at the `Token`
 /// stage (the live link again, or a new one).
-async fn mail_link<H: aster_forge_auth::shared::stage::Holder>(
+async fn mail_link<H: aster_forge_auth::stage::Holder>(
     store: &VerificationTokenStore,
-    token: &aster_forge_auth::shared::AuthTxn<'_, Token, H>,
+    token: &aster_forge_auth::AuthTxn<'_, Token, H>,
     purpose: &VerificationPurpose,
     subject: &VerificationSubject,
     target: Option<&VerificationTarget>,

@@ -31,8 +31,8 @@ use aster_forge_auth::mfa::{
     SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpImport, TotpImportError,
     TotpImportOutcome, TotpImportProblem, TotpImportSecret, TotpStep,
 };
-use aster_forge_auth::shared::stage::Mfa;
-use aster_forge_auth::shared::{ACCOUNTS_TABLE, AccountId, AuthConnection};
+use aster_forge_auth::stage::Mfa;
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,

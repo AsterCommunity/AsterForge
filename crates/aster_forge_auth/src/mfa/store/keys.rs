@@ -3,8 +3,8 @@
 
 use aster_forge_crypto::{MasterKey, SecretContext, SecretSealer};
 
+use crate::AccountId;
 use crate::mfa::totp::TotpSecret;
-use crate::shared::AccountId;
 
 use super::{MfaStore, MfaStoreError, Result};
 

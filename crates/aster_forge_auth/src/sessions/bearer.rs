@@ -14,9 +14,9 @@ use crate::accounts::Account;
 use crate::accounts::{AccountStoreError, Result};
 use crate::accounts::{Held, HoldsAccount};
 use crate::sessions::BearerSessions;
-use crate::shared::stage;
-use crate::shared::{AccountId, SessionId};
+use crate::stage;
 use crate::tokens::{Restriction, TokenLifetime};
+use crate::{AccountId, SessionId};
 
 /// A bearer session's token, shown to the client once: 32 lowercase hex characters (122 random
 /// bits). The store keeps only its SHA-256. Its `Debug` hides it.

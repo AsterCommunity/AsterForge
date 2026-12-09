@@ -16,7 +16,7 @@ use super::secret::{
 use super::store::expiry;
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{CodeAttempts, CodeDigits, TokenTtl, VerificationField, VerificationFieldProblem};
-use crate::shared::{AccountId, AuthConnection};
+use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 

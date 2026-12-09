@@ -10,7 +10,7 @@
 //! With feature `migrations`, the tables' Forge migration set is `migrations()` and the imports of
 //! the products' legacy tables are in `legacy`.
 //!
-//! Every write takes auth's [`AuthTxn`](aster_forge_auth::shared::AuthTxn) witness at its stage of the
+//! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
 //! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
 //! The stores hold the product's clock as an [`aster_forge_db::clock::Clock`], which reads

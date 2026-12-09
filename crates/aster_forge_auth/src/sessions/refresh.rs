@@ -11,9 +11,9 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 use super::entity::{self as session, Column};
 use super::{IssuedSession, SessionCredential, Sessions, after, rows, whole_seconds};
 use crate::accounts::{AccountStoreError, Result};
-use crate::shared::{AccountId, AuthConnection, RefreshJti};
 use crate::tokens::PairClaims;
 use crate::tokens::{AuthTokenType, TokenClaims, TokenLifetimes};
+use crate::{AccountId, AuthConnection, RefreshJti};
 
 /// How long after a rotation a refresh with the token it replaced gets the same new pair: two
 /// tabs, or a retry after a lost response, refreshing at once (47, 2026-12-09, following RFC
@@ -263,7 +263,7 @@ fn judge(
 /// What every pair of one session carries.
 struct PairOf<'a> {
     account: &'a crate::accounts::Account,
-    session: &'a crate::shared::SessionId,
+    session: &'a crate::SessionId,
     restriction: crate::tokens::Restriction,
 }
 

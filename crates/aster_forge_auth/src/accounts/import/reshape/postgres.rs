@@ -5,9 +5,9 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use sea_orm_migration::SchemaManagerConnection;
 
 use super::{Pending, add_account_key, drop_columns, execute};
+use crate::ACCOUNT_PROFILES_TABLE;
 use crate::accounts::import::error::AccountImportError;
 use crate::accounts::import::sequence::quoted;
-use crate::shared::ACCOUNT_PROFILES_TABLE;
 
 const BACKEND: DatabaseBackend = DatabaseBackend::Postgres;
 

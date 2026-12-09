@@ -1,6 +1,6 @@
 //! [`SessionVersion`], the account-wide session generation.
 
-use crate::shared::{AuthError, Result};
+use crate::{AuthError, Result};
 
 /// The account-wide session generation: every session token carries the version it was issued
 /// at, and the product refuses a token whose version is not the account's current one. Advancing

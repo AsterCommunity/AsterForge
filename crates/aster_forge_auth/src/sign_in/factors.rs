@@ -4,7 +4,7 @@ use aster_forge_validation::login::LoginIdentifier;
 
 use crate::accounts::{Account, LoginAccount};
 use crate::credentials::VerifiedCredential;
-use crate::shared::{AccountId, SessionVersion};
+use crate::{AccountId, SessionVersion};
 
 /// What a [`FirstFactor`] proves on its own, which the second-factor step reads under the
 /// account's lock ([`PendingSignIn`](super::PendingSignIn)).

@@ -3,8 +3,8 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::shared::stage::Identity;
-use aster_forge_auth::shared::{AccountId, AuthTxn};
+use aster_forge_auth::stage::Identity;
+use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use chrono::{DateTime, Utc};
@@ -146,7 +146,7 @@ pub struct IdentityPage {
 /// them; earlier stages don't compile:
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::shared::{AuthTxn, stage::Flow};
+/// # use aster_forge_auth::{AuthTxn, stage::Flow};
 /// # use aster_forge_external_auth::store::{ExternalIdentityStore, IdentityId};
 /// # async fn wrong_stage(store: &ExternalIdentityStore, flow: AuthTxn<'_, Flow>) {
 /// let _ = store.unlink_in(&flow, IdentityId::new(1)).await;
@@ -157,7 +157,7 @@ pub struct IdentityPage {
 /// product locked:
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::shared::{AuthTxn, stage::{Identity, NoAccount}};
+/// # use aster_forge_auth::{AuthTxn, stage::{Identity, NoAccount}};
 /// # use aster_forge_external_auth::store::ExternalIdentityStore;
 /// # async fn anonymous(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity, NoAccount>) {
 /// let _ = store.delete_account_in(&identity).await;

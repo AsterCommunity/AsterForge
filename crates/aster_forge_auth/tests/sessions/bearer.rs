@@ -445,7 +445,7 @@ pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
     let sessions = sessions_at(&db, T0).await;
     let lock_now = format!(
         "SELECT id FROM {} WHERE id = '{}' FOR UPDATE NOWAIT",
-        aster_forge_auth::shared::SESSIONS_TABLE,
+        aster_forge_auth::SESSIONS_TABLE,
         session.as_str()
     );
     // Decide inside bob's transaction, assert after it ended: a panic with the transaction open

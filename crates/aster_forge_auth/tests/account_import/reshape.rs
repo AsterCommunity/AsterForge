@@ -1,10 +1,10 @@
 //! The reshape: the legacy users table becomes the profile table, keyed by the account, and every
 //! key around it still holds.
 
+use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::{
     AccountImportError, AccountImportOutcome, ReshapeOutcome,
 };
-use aster_forge_auth::shared::ACCOUNT_PROFILES_TABLE;
 
 use aster_forge_db::testing::interleave::Scenario;
 use sea_orm::DatabaseBackend;

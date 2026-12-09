@@ -4,9 +4,9 @@
 //! - [`MfaStore`] owns `aster_forge_auth_totp_factors` and `aster_forge_auth_recovery_codes`
 //!   (domain [`MFA_DOMAIN`], `com.astercosm.forge.auth.mfa`). It stages, confirms and verifies
 //!   TOTP secrets, replaces and consumes recovery codes, and removes an account's factors. Every
-//!   write runs in the product's transaction through an [`AuthTxn`](crate::shared::AuthTxn) at the
-//!   [`Mfa`](crate::shared::stage::Mfa) stage of the lock order, in a transaction of an
-//!   [`AuthConnection`](crate::shared::AuthConnection): its writes commit or roll back with the
+//!   write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at the
+//!   [`Mfa`](crate::stage::Mfa) stage of the lock order, in a transaction of an
+//!   [`AuthConnection`](crate::AuthConnection): its writes commit or roll back with the
 //!   callback's result.
 //! - [`SecondFactorBudget`] is the attempt budget, one GCRA tier per account on the cache's
 //!   `GcraLimiter`: every check spends one attempt before any other work.

@@ -5,7 +5,7 @@ use std::time::Duration;
 use aster_forge_cache::{GcraDecision, GcraError, GcraFallback, GcraLimitConfig, GcraLimiter};
 use aster_forge_db::schema::ReverseDns;
 
-use crate::shared::AccountId;
+use crate::AccountId;
 
 /// The attempt budget of one kind of second-factor check (login, a sensitive action), per
 /// account.

@@ -116,7 +116,7 @@ fn entity_tables() -> [EntityTable; 3] {
             .foreign_key(ForgeForeignKey::new(
                 i::ACCOUNT_KEY,
                 i::ACCOUNT_ID,
-                ForgeTableName::new(aster_forge_auth::shared::ACCOUNTS_TABLE),
+                ForgeTableName::new(aster_forge_auth::ACCOUNTS_TABLE),
                 "id",
             )),
         EntityTable::of::<login_flow::Entity>()

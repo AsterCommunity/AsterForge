@@ -41,7 +41,7 @@ enum Table {
 }
 
 impl Ended for session::Entity {
-    const TABLE: &'static str = crate::shared::SESSIONS_TABLE;
+    const TABLE: &'static str = crate::SESSIONS_TABLE;
     const KIND: Table = Table::Sessions;
 
     fn id() -> session::Column {
@@ -62,7 +62,7 @@ impl Ended for session::Entity {
 }
 
 impl Ended for pending::Entity {
-    const TABLE: &'static str = crate::shared::PENDING_SIGN_INS_TABLE;
+    const TABLE: &'static str = crate::PENDING_SIGN_INS_TABLE;
     const KIND: Table = Table::Pending;
 
     fn id() -> pending::Column {

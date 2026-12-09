@@ -13,8 +13,8 @@ use super::{
     CODE, CodeVerdict, Issue, IssuedCode, VerificationTokenStore, check_holder, clock_error,
     database, ensure_locked, key, live, lock_existing, log_consumed, record, token, write_issue,
 };
-use crate::shared::AuthTxn;
-use crate::shared::stage::{Holder, Token};
+use crate::AuthTxn;
+use crate::stage::{Holder, Token};
 
 impl VerificationTokenStore {
     /// Issues a code of `policy` for `purpose` and `subject`, superseding any token there. It

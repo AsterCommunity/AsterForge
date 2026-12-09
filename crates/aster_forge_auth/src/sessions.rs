@@ -39,12 +39,12 @@ use sea_orm::{
 
 use crate::accounts::entity::session as entity;
 use crate::accounts::{Account, AccountStoreError, Held, Result};
-use crate::shared::stage;
-use crate::shared::{AccountId, AccountPublicId, AuthError, RefreshJti, SessionId, SessionVersion};
+use crate::stage;
 use crate::tokens::PairClaims;
 use crate::tokens::{
     AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier, Restriction, TokenLifetimes,
 };
+use crate::{AccountId, AccountPublicId, AuthError, RefreshJti, SessionId, SessionVersion};
 
 mod admin;
 mod bearer;

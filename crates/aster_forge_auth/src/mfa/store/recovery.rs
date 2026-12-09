@@ -4,11 +4,11 @@ use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, Set};
 
+use crate::AuthTxn;
 use crate::mfa::budget::SecondFactorBudget;
 use crate::mfa::recovery::{RecoveryCodeHash, RecoveryCodes};
-use crate::shared::AuthTxn;
 use crate::shared::setting::RecoveryCodeCount;
-use crate::shared::stage::Mfa;
+use crate::stage::Mfa;
 
 #[cfg(doc)]
 use super::MfaStoreError;

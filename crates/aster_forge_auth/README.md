@@ -11,12 +11,12 @@ schema.
 The `tokens` feature uses Forge HMAC for compact JWT signing and verification.
 `JwtDomain` selects HS256, HS384, or HS512 at runtime. No feature is on by default: consumers
 name what they use, and consumers that only need password hashing or credential verification
-enable `password` or `credentials` alone. The public paths are the domain modules (`shared`,
-`credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification`, `flows`).
+enable `password` or `credentials` alone. The crate-wide items (ids, `AuthError`, the lock-order witness, the table names) are at the
+root; everything else is public from its domain module (`credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification`, `flows`).
 
 ```
 use std::sync::Arc;
-use aster_forge_auth::shared::{AccountPublicId, SessionId, SessionVersion};
+use aster_forge_auth::{AccountPublicId, SessionId, SessionVersion};
 use aster_forge_auth::tokens::{
     AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
     Restriction, TokenLifetime, TokenLifetimes,

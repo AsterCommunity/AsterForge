@@ -1,7 +1,7 @@
 //! Injectable refresh ID generation: [`RandomIdSource`] in production, deterministic sources in
 //! tests.
 
-use crate::shared::{RefreshJti, Result};
+use crate::{RefreshJti, Result};
 
 /// Supplies unpredictable refresh IDs in production and deterministic IDs in tests.
 #[cfg(feature = "accounts")]

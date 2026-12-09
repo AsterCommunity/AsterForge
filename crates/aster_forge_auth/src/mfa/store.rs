@@ -16,8 +16,8 @@ use sea_orm::{
 };
 
 use super::budget::{Admission, SecondFactorBudget};
-use crate::shared::stage::Mfa;
-use crate::shared::{AccountId, AuthTxn};
+use crate::stage::Mfa;
+use crate::{AccountId, AuthTxn};
 
 #[cfg(feature = "migrations")]
 pub(super) mod adopt;
@@ -126,7 +126,7 @@ pub struct MfaRemoval {
 ///
 /// Every write takes an [`AuthTxn`] at the `Mfa` stage of the lock order (account → flow →
 /// **mfa** → cooldown → token → identity) and runs in the transaction of the product's
-/// transaction of an [`AuthConnection`](crate::shared::AuthConnection), so the product's flow and the
+/// transaction of an [`AuthConnection`](crate::AuthConnection), so the product's flow and the
 /// spent code commit together, and an error the callback returns rolls both back. The clock is
 /// read after the MFA row lock, and one reading is used for the step and every timestamp of the
 /// operation. The lock is the account's factor row: a write that needs the time and finds no row

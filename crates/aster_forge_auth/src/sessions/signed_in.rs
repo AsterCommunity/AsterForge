@@ -1,7 +1,7 @@
 //! [`SignedIn`]: the permit to issue a session, which only the sign-in's second-factor step makes.
 
 use crate::accounts::Held;
-use crate::shared::stage;
+use crate::stage;
 
 /// A completed sign-in: the first factor and, where the account needs one, the second passed
 /// under the account's lock in this transaction. Issue the session from [`Self::held`] in this

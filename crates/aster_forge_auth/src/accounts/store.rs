@@ -16,8 +16,8 @@ use super::list::{
 use super::model::{Account, LoginAccount, NewAccount};
 use super::rows;
 use crate::credentials::PasswordHash;
-use crate::shared::stage::{NoAccount, Open};
-use crate::shared::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
+use crate::stage::{NoAccount, Open};
+use crate::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
 
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with

@@ -9,8 +9,8 @@ use std::sync::Mutex;
 
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_auth::shared::stage::{Flow, Mfa, Token};
-use aster_forge_auth::shared::{AccountId, AuthConnection, AuthTxn};
+use aster_forge_auth::stage::{Flow, Mfa, Token};
+use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;

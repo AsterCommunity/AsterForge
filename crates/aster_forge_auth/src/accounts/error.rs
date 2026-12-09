@@ -5,7 +5,7 @@ use aster_forge_db::lock::StampError;
 use aster_forge_utils::time::TimestampProblem;
 
 use super::list::AccountOrder;
-use crate::shared::AccountId;
+use crate::AccountId;
 
 /// Errors of [`AccountStore`](super::AccountStore). `Display` never shows a username, an address,
 /// a hash or driver text: the sources carry the details.
@@ -55,7 +55,7 @@ pub enum AccountStoreError {
     /// Signing a session's tokens failed (a key of the wrong size, a token over the domain's
     /// budget). Nothing was written: return it so the transaction rolls back.
     #[error("the session's tokens could not be signed")]
-    Signing(#[source] crate::shared::AuthError),
+    Signing(#[source] crate::AuthError),
 }
 
 impl AccountStoreError {

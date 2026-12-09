@@ -25,13 +25,13 @@ use aster_forge_auth::accounts::{
 };
 use aster_forge_auth::sessions::SessionLock;
 use aster_forge_auth::sessions::{LiveRequest, Recency, SessionProof};
-use aster_forge_auth::shared::stage::Mfa;
-use aster_forge_auth::shared::{AccountId, AuthConnection, SessionId};
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
+use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::Restriction;
+use aster_forge_auth::{AccountId, AuthConnection, SessionId};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::schema::{ForgeStore as _, SchemaGap, TableSpec};

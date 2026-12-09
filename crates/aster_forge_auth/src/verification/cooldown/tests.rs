@@ -11,8 +11,8 @@ use super::{
     Allowance, AllowanceCount, AllowanceWindow, COOLDOWN_KEY_LABEL, CooldownField, CooldownKey,
     CooldownPeriod, CooldownStoreError, CooldownSubject,
 };
-use crate::shared::{AccountId, AuthConnection};
 use crate::verification::{VerificationFieldProblem, VerificationSubject};
+use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 
 fn master() -> MasterKey {

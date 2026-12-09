@@ -32,16 +32,16 @@ use aster_forge_auth::accounts::{
 };
 use aster_forge_auth::sessions::SessionLock;
 use aster_forge_auth::sessions::{Recency, SessionProof, SessionTokens, Sessions};
-use aster_forge_auth::shared::stage::Mfa;
-use aster_forge_auth::shared::{AccountId, AuthConnection, SessionId};
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
+use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
     JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, Restriction,
     TokenLifetime,
 };
+use aster_forge_auth::{AccountId, AuthConnection, SessionId};
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::ManualClock;

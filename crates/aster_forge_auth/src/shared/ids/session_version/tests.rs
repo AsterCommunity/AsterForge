@@ -1,5 +1,5 @@
 use super::SessionVersion;
-use crate::shared::AuthError;
+use crate::AuthError;
 
 /// Runs in every feature set: the type needs no `tokens`.
 #[test]

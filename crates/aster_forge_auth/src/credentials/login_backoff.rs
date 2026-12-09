@@ -59,7 +59,7 @@ use aster_forge_cache::CacheBackend;
 use aster_forge_utils::time::TimeSource;
 
 use crate::credentials::{BackoffSeconds, BackoffThreshold, CredentialIdentifier};
-use crate::shared::{AuthError, Result};
+use crate::{AuthError, Result};
 
 /// Upper bound for the doublings between a policy's initial delay and its cap: the cap may be at
 /// most `initial_delay × 2^16`, so the schedule reaches its cap by the `threshold + 16`-th

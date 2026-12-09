@@ -148,14 +148,14 @@ impl Precedes<Identity> for Token {}
 /// Only this crate builds a witness:
 ///
 /// ```compile_fail,E0451
-/// # use aster_forge_auth::shared::{AuthTxn, stage::{NoAccount, Open}};
+/// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open}};
 /// # fn build(txn: &sea_orm::DatabaseTransaction) {
 /// let _forged = AuthTxn::<Open, NoAccount> { txn, holder: NoAccount, stage: std::marker::PhantomData };
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0624
-/// # use aster_forge_auth::shared::AuthTxn;
+/// # use aster_forge_auth::AuthTxn;
 /// # fn build(txn: &sea_orm::DatabaseTransaction) {
 /// let _forged = AuthTxn::open(txn);
 /// # }
@@ -165,28 +165,28 @@ impl Precedes<Identity> for Token {}
 /// `Account`, and an earlier stage cannot be kept as a copy:
 ///
 /// ```compile_fail,E0277
-/// # fn order(txn: aster_forge_auth::shared::AuthTxn<'_, aster_forge_auth::shared::stage::Token>) {
-/// let _flow = txn.advance::<aster_forge_auth::shared::stage::Flow>();
+/// # fn order(txn: aster_forge_auth::AuthTxn<'_, aster_forge_auth::stage::Token>) {
+/// let _flow = txn.advance::<aster_forge_auth::stage::Flow>();
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0277
-/// # fn order(txn: aster_forge_auth::shared::AuthTxn<'_, aster_forge_auth::shared::stage::Token>) {
-/// let _mfa = txn.advance::<aster_forge_auth::shared::stage::Mfa>();
+/// # fn order(txn: aster_forge_auth::AuthTxn<'_, aster_forge_auth::stage::Token>) {
+/// let _mfa = txn.advance::<aster_forge_auth::stage::Mfa>();
 /// # }
 /// ```
 ///
 /// Only `AccountStore`'s locks record a held account; the product cannot name one:
 ///
 /// ```compile_fail,E0624
-/// # use aster_forge_auth::shared::{AccountId, AuthTxn, stage::{NoAccount, Open}};
+/// # use aster_forge_auth::{AccountId, AuthTxn, stage::{NoAccount, Open}};
 /// # fn claim(txn: AuthTxn<'_, Open, NoAccount>) {
 /// let _account = txn.account_locked(AccountId::new(7));
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::shared::{AuthTxn, stage::Account};
+/// # use aster_forge_auth::{AuthTxn, stage::Account};
 /// # fn order(account: AuthTxn<'_, Account>) {
 /// let _kept: AuthTxn<'_, Account> = account.clone();
 /// # }
@@ -196,7 +196,7 @@ impl Precedes<Identity> for Token {}
 /// commit or rollback) and is not the raw `DatabaseTransaction`:
 ///
 /// ```compile_fail,E0599
-/// # use aster_forge_auth::shared::{AuthTxn, stage::Token};
+/// # use aster_forge_auth::{AuthTxn, stage::Token};
 /// # use sea_orm::TransactionTrait as _;
 /// # async fn control(token: AuthTxn<'_, Token>) {
 /// let _savepoint = token.transaction().begin().await;
@@ -204,21 +204,21 @@ impl Precedes<Identity> for Token {}
 /// ```
 ///
 /// ```compile_fail,E0277
-/// # use aster_forge_auth::shared::{AuthTxn, stage::Token};
+/// # use aster_forge_auth::{AuthTxn, stage::Token};
 /// # async fn control(token: AuthTxn<'_, Token>) {
 /// let _ = aster_forge_db::transaction::rollback(token.transaction()).await;
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::shared::{AuthTxn, stage::Token};
+/// # use aster_forge_auth::{AuthTxn, stage::Token};
 /// # fn raw(token: AuthTxn<'_, Token>) {
 /// let _raw: &sea_orm::DatabaseTransaction = token.transaction();
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0616
-/// # use aster_forge_auth::shared::{AuthTxn, stage::Token};
+/// # use aster_forge_auth::{AuthTxn, stage::Token};
 /// # fn raw(token: AuthTxn<'_, Token>) {
 /// let _raw = token.txn;
 /// # }
@@ -227,7 +227,7 @@ impl Precedes<Identity> for Token {}
 /// It is an `InTransaction`, so other domains' `_in` methods run in the same transaction:
 ///
 /// ```
-/// # use aster_forge_auth::shared::{AuthTxn, stage::Token};
+/// # use aster_forge_auth::{AuthTxn, stage::Token};
 /// # use aster_forge_db::transaction::InTransaction;
 /// # async fn create_in(_txn: &impl InTransaction) {}
 /// # async fn compose(token: AuthTxn<'_, Token>) {
@@ -240,7 +240,7 @@ impl Precedes<Identity> for Token {}
 /// its clock after its own row lock with it (#404):
 ///
 /// ```
-/// # use aster_forge_auth::shared::{AuthTxn, stage::{NoAccount, Open, Token}};
+/// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open, Token}};
 /// # use aster_forge_db::{clock::Clock, lock::{LockedOne, LockingSelect as _}};
 /// # async fn lock<E: sea_orm::EntityTrait>(auth: AuthTxn<'_, Open, NoAccount>, clock: &Clock) {
 /// let txn = auth.transaction();
@@ -256,7 +256,7 @@ impl Precedes<Identity> for Token {}
 /// The witness does not outlive its callback:
 ///
 /// ```compile_fail
-/// # use aster_forge_auth::shared::{AuthConnection, AuthTxn, stage::{NoAccount, Open}};
+/// # use aster_forge_auth::{AuthConnection, AuthTxn, stage::{NoAccount, Open}};
 /// # use aster_forge_db::transaction::with_transaction;
 /// # async fn escape(db: &sea_orm::DatabaseConnection) {
 /// let mut kept: Option<AuthTxn<'_, Open, NoAccount>> = None;
@@ -374,14 +374,14 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 /// Only a connection begins one; a savepoint does not:
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::shared::AuthConnection;
+/// # use aster_forge_auth::AuthConnection;
 /// # fn nested(txn: &sea_orm::DatabaseTransaction) {
 /// let _ = AuthConnection::new(txn);
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::shared::AuthConnection;
+/// # use aster_forge_auth::AuthConnection;
 /// # use aster_forge_db::transaction::{Fresh, TransactionSource as _};
 /// # fn nested(savepoint: Fresh<'_, sea_orm::DatabaseTransaction>) {
 /// let _ = AuthConnection::open(savepoint);

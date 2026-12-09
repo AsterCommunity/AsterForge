@@ -18,8 +18,8 @@ use super::{
     CODE, PendingVerification, VerificationKind, VerificationTokenStore, check_holder, clock_error,
     database, key, live, lock_existing, token,
 };
-use crate::shared::AuthTxn;
-use crate::shared::stage::{Holder, Token};
+use crate::AuthTxn;
+use crate::stage::{Holder, Token};
 
 impl VerificationTokenStore {
     /// The live token of `purpose` and `subject`, without its secret, read outside any

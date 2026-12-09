@@ -15,9 +15,9 @@
 //!   only as keyed digests ([`CooldownKey`]).
 //! - The stores read the clock set on the `ForgeReady` they were connected from, only after the
 //!   row lock (`aster_forge_db::clock::Clock`, #286).
-//! - Every write runs in the product's transaction through an [`AuthTxn`](crate::shared::AuthTxn) at
-//!   the [`Cooldown`](crate::shared::stage::Cooldown) or [`Token`](crate::shared::stage::Token) stage of the
-//!   lock order, in a transaction of an [`AuthConnection`](crate::shared::AuthConnection), so the
+//! - Every write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at
+//!   the [`Cooldown`](crate::stage::Cooldown) or [`Token`](crate::stage::Token) stage of the
+//!   lock order, in a transaction of an [`AuthConnection`](crate::AuthConnection), so the
 //!   product's own writes and the token's commit or roll back together. An account subject is built only from a
 //!   transaction that holds the account ([`VerificationSubject::account_of`]), which only the account
 //!   store's locks give (feature `accounts`, which `verification` implies).
@@ -32,14 +32,14 @@
 //! over its allowance may answer exactly as a sent one).
 //!
 //! ```no_run
-//! # use aster_forge_auth::shared::stage::{Cooldown, Token};
+//! # use aster_forge_auth::stage::{Cooldown, Token};
 //! # use aster_forge_auth::verification::{
 //! #     Allowance, AllowanceDecision, CooldownKey, CooldownStore,
 //! #     CooldownStoreError, CooldownSubject, Lifetime, LinkSecret, TokenKeys, TokenTtl,
 //! #     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
 //! # use aster_forge_auth::accounts::{AccountLock, AccountStore, AccountStoreError};
-//! # use aster_forge_auth::shared::{AccountId, AuthConnection};
+//! # use aster_forge_auth::{AccountId, AuthConnection};
 //! # use aster_forge_db::transaction::with_transaction;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;

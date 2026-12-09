@@ -18,7 +18,7 @@
 //!   read that counts the others.
 //!
 //! Every transaction that writes runs on `aster_forge_db`'s retrying boundaries over an
-//! [`AuthConnection`](crate::shared::AuthConnection).
+//! [`AuthConnection`](crate::AuthConnection).
 
 pub(crate) mod entity;
 mod error;

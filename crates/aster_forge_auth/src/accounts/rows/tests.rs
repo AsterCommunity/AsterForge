@@ -14,13 +14,13 @@ use sea_orm_migration::prelude::*;
 
 use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
+use crate::AccountPublicId;
 use crate::accounts::ACCOUNTS_DOMAIN;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
     migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
-use crate::shared::AccountPublicId;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::Username;
 
@@ -118,7 +118,7 @@ fn pending_table() -> EntityTable {
         .foreign_key(ForgeForeignKey::new(
             names::PENDING_ACCOUNT_KEY,
             names::PENDING_ACCOUNT_ID,
-            ForgeTableName::new(crate::shared::ACCOUNTS_TABLE),
+            ForgeTableName::new(crate::ACCOUNTS_TABLE),
             "id",
         ))
 }
@@ -147,7 +147,7 @@ fn session_table() -> EntityTable {
         .foreign_key(ForgeForeignKey::new(
             names::SESSIONS_ACCOUNT_KEY,
             names::SESSION_ACCOUNT_ID,
-            ForgeTableName::new(crate::shared::ACCOUNTS_TABLE),
+            ForgeTableName::new(crate::ACCOUNTS_TABLE),
             "id",
         ))
 }

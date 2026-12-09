@@ -1,10 +1,10 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::shared::time::unix_seconds;
-use crate::shared::{AccountPublicId, AuthError, RefreshJti, Result, SessionId, SessionVersion};
 #[cfg(feature = "accounts")]
 use crate::tokens::IdSource;
 use crate::tokens::{JwtLeeway, TokenBytes, TokenLifetime};
+use crate::{AccountPublicId, AuthError, RefreshJti, Result, SessionId, SessionVersion};
 #[cfg(feature = "accounts")]
 use aster_forge_crypto::hmac_sign;
 use aster_forge_crypto::{HmacAlgorithm, hmac_verify};
@@ -41,7 +41,7 @@ pub enum Restriction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenClaims {
-    /// The account's public id; never the internal [`AccountId`](crate::shared::AccountId). A token whose
+    /// The account's public id; never the internal [`AccountId`](crate::AccountId). A token whose
     /// `sub` is not a canonical UUID v4 (an integer id, say) fails verification.
     pub sub: AccountPublicId,
     /// Server-side session identity, shared by access and refresh credentials.

@@ -9,7 +9,7 @@ use super::error::AccountFixError;
 use super::report::{AccountFix, ImportProblem};
 use super::source::SourceRow;
 use super::{AccountImport, PublicIdSource, judge, source};
-use crate::shared::{AccountId, AccountPublicId};
+use crate::{AccountId, AccountPublicId};
 
 impl AccountImport {
     /// Changes one legacy row so the import takes it: the operator's tool for a refusal, applied

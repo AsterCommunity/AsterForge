@@ -39,14 +39,12 @@ use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, DeferredMailWorker, FlowPolicy, FlowStores, LinkMail, MailFlow,
     MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
 };
-use aster_forge_auth::shared::stage::{Account as AccountStage, Token};
-use aster_forge_auth::shared::{
-    ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn,
-};
+use aster_forge_auth::stage::{Account as AccountStage, Token};
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, CooldownStore,
     CooldownSubject, Lifetime, TokenKeys, TokenTtl, VerificationSubject,
 };
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
 use aster_forge_crypto::MasterKey;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;

@@ -14,6 +14,7 @@ use sea_orm::{
 
 use super::entity::{Column, Entity, Model};
 use super::live;
+use crate::AccountId;
 use crate::accounts::error::{AccountStoreError, Result};
 use crate::accounts::list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
@@ -21,7 +22,6 @@ use crate::accounts::list::{
     PAGE_LIMIT_MAX, SearchFields, UnreadableAccount,
 };
 use crate::accounts::model::{Account, DeletedAccount};
-use crate::shared::AccountId;
 
 /// The deleted accounts: the start of their page, and of nothing else.
 fn deleted() -> Select<Entity> {

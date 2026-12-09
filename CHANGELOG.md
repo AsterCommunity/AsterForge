@@ -1622,16 +1622,17 @@ cutover: stop old instances before the new one migrates. (#139)
 ### Changed
 
 - **`aster_forge_auth` laid out by domain, one path per item, its features named after the domains
-  (breaking for every import and every feature list, #548)** — `src/` is grouped into `shared`,
+  (breaking for every import and every feature list, #548)** — `src/` is grouped into
   `credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification` and `flows`,
   and the crate root no longer re-exports their items: import each item from its domain module.
+  What every domain shares stays at the root (`AccountId`, `AccountPublicId`, `SessionVersion`,
+  `SessionId`, `RefreshJti`, `AuthError`, `AuthTxn`, `AuthConnection`, `stage`, the table names),
+  from a private `shared` module.
   `accounts/` no longer holds the sessions, pending sign-ins and sign-in, and `account/` is gone.
   Pure move: no behaviour change.
 
   | Old path | New path |
   |---|---|
-  | `aster_forge_auth::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion, SessionId, RefreshJti, AuthError, Result}` | `aster_forge_auth::shared::{…}` |
-  | `aster_forge_auth::{AuthTxn, AuthConnection, Precedes, stage, ACCOUNTS_TABLE, SESSIONS_TABLE, PENDING_SIGN_INS_TABLE, ACCOUNT_PROFILES_TABLE}` | `aster_forge_auth::shared::{…}` |
   | `aster_forge_auth::ACCOUNTS_DOMAIN` | `aster_forge_auth::accounts::ACCOUNTS_DOMAIN` |
   | `aster_forge_auth::MFA_DOMAIN` | `aster_forge_auth::mfa::MFA_DOMAIN` |
   | `aster_forge_auth::DOMAIN`, `aster_forge_auth::verification::DOMAIN` | `aster_forge_auth::verification::VERIFICATION_DOMAIN` |

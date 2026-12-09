@@ -25,11 +25,11 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", featu
 aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-没有默认 feature（#548）：消费者写明自己用到的。feature 和公开模块按领域对应，每个条目只有一条公开路径，crate 根上没有平铺的 re-export：
+没有默认 feature（#548）：消费者写明自己用到的。feature 和公开模块按领域对应，每个条目只有一条公开路径：全 crate 共用的条目在 crate 根上，其余从各自的领域模块导入：
 
 | 模块 | feature | 内容 |
 | --- | --- | --- |
-| `shared` | 无（锁序见证和表名要 `accounts`） | `AccountId`、`AccountPublicId`、`SessionVersion`、`SessionId`/`RefreshJti`（`tokens`）、`AuthError`、`AuthTxn`、`AuthConnection`、`stage`、`ACCOUNTS_TABLE` 等表名 |
+| crate 根 | 无（锁序见证和表名要 `accounts`） | `AccountId`、`AccountPublicId`、`SessionVersion`、`SessionId`/`RefreshJti`（`tokens`）、`AuthError`、`AuthTxn`、`AuthConnection`、`stage`、`ACCOUNTS_TABLE` 等表名 |
 | `credentials` | `password`、`credentials` | `PasswordHashRuntime`（`password` 只有它）、`LoginBackoff`、`CredentialVerifier` |
 | `tokens` | `tokens` | `JwtVerifier`、`JwtDomain`、claims；`JwtSigner`、`IdSource`（`accounts`） |
 | `accounts` | `accounts` | `AccountStore`、`ACCOUNTS_DOMAIN`、账号模型和列表；`migrations()`、`import`（`migrations`） |
@@ -256,13 +256,13 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 - **接入前提**：不符合当前 `UsernamePolicy` 的历史用户名无法再用用户名登录（解析失败即拒绝），产品接入前要先迁移这类用户名或让用户改用邮箱登录。
 - **产品保留**：用户名策略的取值、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
-## 账号与锁序（`shared`）
+## 账号与锁序
 
-`shared::AccountId(i64)` 是账号的 id（不带 feature），即 Forge 账号表（`shared::ACCOUNTS_TABLE`，`accounts` feature，见下一节）的 `id`。Forge 拥有的 auth 表都存这个 id；MFA 和外部身份表对它有 `ON DELETE RESTRICT` 外键，它们的迁移集合因此 `requires(ACCOUNTS_DOMAIN)`。`accounts::ACCOUNTS_DOMAIN` 和 `shared::ACCOUNTS_TABLE` 都要 `accounts` feature（原来的 `store` 已并入 `accounts`）。
+`AccountId(i64)` 是账号的 id（不带 feature），即 Forge 账号表（`ACCOUNTS_TABLE`，`accounts` feature，见下一节）的 `id`。Forge 拥有的 auth 表都存这个 id；MFA 和外部身份表对它有 `ON DELETE RESTRICT` 外键，它们的迁移集合因此 `requires(ACCOUNTS_DOMAIN)`。`accounts::ACCOUNTS_DOMAIN` 和 `ACCOUNTS_TABLE` 都要 `accounts` feature（原来的 `store` 已并入 `accounts`）。
 
 `AccountPublicId` 是账号的公开身份，也是唯一的 JWT subject（不带 feature）：随机 UUID v4，存在产品 `users` 表自己的列里（服务端用 `AccountPublicId::generate()` 生成、唯一、不再修改），产品把它解析回自己的 `AccountId`。两者之间没有任何转换，公开 id 也不从内部 id 推导。它是身份而不是凭据，知道它不授予任何权限。从字符串只接受规范形式（`FromStr`），从产品的 UUID 列读出时用 `TryFrom<Uuid>`，两者都只接受 v4，错误是 `AccountPublicIdError::{NotCanonical, NotVersion4}`。账号表之后移入 Forge 时（#230 第 2 阶段），这一列原样导入。
 
-`shared::AuthTxn<'t, Stage, Holder = AccountHeld>`（feature `accounts`）是 auth 写入全局锁序的见证：
+`AuthTxn<'t, Stage, Holder = AccountHeld>`（feature `accounts`）是 auth 写入全局锁序的见证：
 
 **（open →）account → flow → mfa → cooldown → token → identity**
 
@@ -274,8 +274,8 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", featu
 `accounts` 不选数据库 TLS 后端，由产品在 `aster_forge_db` 上选一次。
 
 ```rust
-use aster_forge_auth::shared::stage::Flow;
-use aster_forge_auth::shared::AuthConnection;
+use aster_forge_auth::stage::Flow;
+use aster_forge_auth::AuthConnection;
 use aster_forge_db::transaction::with_transaction;
 
 let value = with_transaction(&AuthConnection::new(&db), async |auth| {
@@ -412,7 +412,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 - **修正**：`fix(&manager, &clock, account, AccountFix)` 在升级前改旧表的一行，不用手写 SQL。它在线上的旧表上运行，一个事务：先锁住这一行，新用户名、新地址按导入的规则解析并存规范形式，和别的行相同时拒绝（`AccountFixError::Refused { problem }`），然后写入新值和 `updated_at`（锁之后从 `clock` 读）。旧版本同时不加锁地写别的行时看不到，所以在旧版本停下或空闲时运行，之后再 `check` 一次。命令名和参数是产品的：Forge 只给结构化数据，`ImportRefusal` 的 `Display` 用文字说明问题和修法，产品从 `AccountFix` 拼出自己的命令行（例如 Drive 的 `accounts fix --id 42 --username alice-2`）。
 - **id 的高水位**：新账号的 id 从旧表发出过的最大 id 之后开始，被删掉的最新几行也算在内（PostgreSQL 读旧表的序列，MySQL 读 `AUTO_INCREMENT`（为此在同一个连接上临时把 `information_schema_stats_expiry` 设为 0，读完无论成败都恢复），SQLite 读 `AUTOINCREMENT` 表的 `sqlite_sequence`，都不低于 `MAX(id) + 1`），所以旧用户的 id 不会落到新账号上。PostgreSQL 和 SQLite 在拷贝事务里设置计数器；MySQL 的 `ALTER TABLE … AUTO_INCREMENT` 隐式提交，在提交之后执行，只往上调，中断时重跑会再设一次。导入之后马上注册的账号拿到下一个 id，不会因为序列落后变成可重试的 `GeneratedKeyTaken`。
 - **中断**：在拷贝事务的任何一步停下（进程被杀、连接断开）都什么也没留下，在提交之后停下留下完整的拷贝；两种情况重跑都完成，包括计数器。暂停点 `account_import.emptied`、`account_import.copied`、`account_import.committed` 被测试使用，改名要一起改。
-- **重整**：`reshape(manager)` 在账号导入之后、在它自己记录的 migration 里把旧表变成产品的资料表 `ACCOUNT_PROFILES_TABLE`（`account_profiles`，`shared::ACCOUNT_PROFILES_TABLE`，feature `accounts`，产品的 entity 和 migration 都从这里取名字）。产品先把自己旧资料表的列加到旧表（可空）并填好，重整之后再删掉旧资料表。三步，每一步都按目录判断，所以 MySQL 上在两条语句之间崩溃后重跑会接着做：
+- **重整**：`reshape(manager)` 在账号导入之后、在它自己记录的 migration 里把旧表变成产品的资料表 `ACCOUNT_PROFILES_TABLE`（`account_profiles`，crate 根上的常量，feature `accounts`，产品的 entity 和 migration 都从这里取名字）。产品先把自己旧资料表的列加到旧表（可空）并填好，重整之后再删掉旧资料表。三步，每一步都按目录判断，所以 MySQL 上在两条语句之间崩溃后重跑会接着做：
   1. 删掉搬走的列（`username`、`email`、`password_hash`、`status`、`must_change_password`、`session_version`、`email_verified_at`、`pending_email`，以及公开 id 列；`created_at`、`updated_at` 留给资料行），同一条语句加上 `id` 指向账号表 `id` 的外键（`ON DELETE RESTRICT`）。`password_hash` 删掉之前旧表都是事实；
   2. 去掉 `id` 自己的计数器（PostgreSQL 的 identity 或序列，MySQL 的 `AUTO_INCREMENT`，SQLite 的 `AUTOINCREMENT`）：资料行的 id 就是账号的 id；
   3. 改名为 `account_profiles`，产品其他表指向它的外键跟着走。
@@ -441,8 +441,8 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", featu
 ```rust
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
 use aster_forge_db::schema::ForgeStore as _; // MfaStore::connect_with
-use aster_forge_auth::shared::stage::{Flow, Mfa};
-use aster_forge_auth::shared::AuthConnection;
+use aster_forge_auth::stage::{Flow, Mfa};
+use aster_forge_auth::AuthConnection;
 use aster_forge_db::transaction::with_transaction;
 
 // 启动时
@@ -507,12 +507,12 @@ match outcome {
 `verification` feature（隐含 `accounts`）提供一次性链接和验证码，表 `aster_forge_auth_verification_tokens` 归 Forge，domain 是 `verification::VERIFICATION_DOMAIN`（`com.astercosm.forge.auth`，原来的根常量 `DOMAIN`），迁移集合是 `verification::migrations()`（需要 `migrations`），条目 `com.astercosm.forge.auth/m20261203_000001_verification_tokens`。用于账号激活、密码重置、邮箱变更和邮件验证码；用途（purpose）、确认后改什么、邮件、URL 和错误回答都归产品。
 
 ```rust
-use aster_forge_auth::shared::stage::Token;
+use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::{
     Lifetime, LinkSecret, TokenKeys, TokenTtl, VerificationPurpose, VerificationSubject,
     VerificationTokenStore,
 };
-use aster_forge_auth::shared::AuthConnection;
+use aster_forge_auth::AuthConnection;
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db::schema::ForgeStore as _; // VerificationTokenStore::connect_with
 
@@ -577,7 +577,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 额度（`Allowance`）是 1 到 4 个窗口（`AllowanceWindow::new(count, period)`：每 `period` 最多 `count` 次，`count` 1 到 16，`period` 1 秒到 1 天），在加载配置时构造（没有窗口、超过 4 个、两个窗口周期相同都返回 `InvalidEntry { Windows, … }`，启动失败）。普通冷却是 `Allowance::one_per(period)`。
 
 ```rust
-use aster_forge_auth::shared::stage::{Cooldown, Token};
+use aster_forge_auth::stage::{Cooldown, Token};
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownKey, CooldownPeriod,
     CooldownStore, CooldownSubject, VerificationSubject,

@@ -4,8 +4,8 @@
 use chrono::{DateTime, Utc};
 
 use crate::accounts::{Account, AccountStore, Held, Result};
-use crate::shared::stage::{NoAccount, Open};
-use crate::shared::{AuthTxn, SessionId};
+use crate::stage::{NoAccount, Open};
+use crate::{AuthTxn, SessionId};
 
 use super::{RECENT_SIGN_IN, Recency, SessionKind};
 

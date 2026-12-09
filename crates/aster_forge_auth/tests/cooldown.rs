@@ -31,14 +31,14 @@ use std::time::Duration;
 
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_auth::shared::stage::Cooldown;
-use aster_forge_auth::shared::{AccountId, AuthConnection};
+use aster_forge_auth::stage::Cooldown;
 use aster_forge_auth::verification::VERIFICATION_DOMAIN;
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownField, CooldownKey,
     CooldownPeriod, CooldownStore, CooldownStoreError, CooldownSubject, VerificationFieldProblem,
     VerificationPurpose, VerificationSubject,
 };
+use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::DatabaseErrorKind;

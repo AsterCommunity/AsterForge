@@ -15,16 +15,16 @@ use aster_forge_auth::sessions::SessionLock;
 use aster_forge_auth::sessions::{
     LiveRequest, Recency, SessionKind, SessionProof, SessionTokens, Sessions,
 };
-use aster_forge_auth::shared::stage::Mfa;
-use aster_forge_auth::shared::{AccountId, AuthConnection};
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
+use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
     AuthTokenPair, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
     TokenLifetime, TokenLifetimes,
 };
+use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };

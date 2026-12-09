@@ -20,8 +20,8 @@ use super::error::{
 use super::policy::Lifetime;
 use super::secret::{CodeHashKey, IssueId, LinkKey, TokenKeys, random_hash};
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
-use crate::shared::AuthTxn;
-use crate::shared::stage::Holder;
+use crate::AuthTxn;
+use crate::stage::Holder;
 
 mod code;
 pub(crate) mod entity;
@@ -77,7 +77,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 ///
 /// Every write takes an [`AuthTxn`] at the `Token` stage of the lock order (account → flow →
 /// mfa → cooldown → **token** → identity) inside the product's
-/// transaction of an [`AuthConnection`](crate::shared::AuthConnection); anonymous flows (a `flow:`
+/// transaction of an [`AuthConnection`](crate::AuthConnection); anonymous flows (a `flow:`
 /// subject) use it without an account. Each write locks its row first and reads the clock after
 /// the lock, so a write that waited records the time it ran at: the store holds the product's
 /// clock as an [`aster_forge_db::clock::Clock`], which reads only with a lock witness

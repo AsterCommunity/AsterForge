@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use super::list::StandingKind;
 use crate::credentials::{CredentialAccount, PasswordHash};
-use crate::shared::{AccountId, AccountPublicId, SessionVersion};
+use crate::{AccountId, AccountPublicId, SessionVersion};
 
 /// Whether an administrator lets the account be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -126,7 +126,7 @@ pub struct NewAccount<'a> {
 ///
 /// ```compile_fail,E0451
 /// # use aster_forge_auth::accounts::Account;
-/// fn raise(account: Account, session_version: aster_forge_auth::shared::SessionVersion) -> Account {
+/// fn raise(account: Account, session_version: aster_forge_auth::SessionVersion) -> Account {
 ///     Account { session_version, ..account }
 /// }
 /// ```

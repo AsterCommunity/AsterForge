@@ -17,8 +17,8 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [
             TABLE,
-            aster_forge_auth::shared::SESSIONS_TABLE,
-            aster_forge_auth::shared::PENDING_SIGN_INS_TABLE
+            aster_forge_auth::SESSIONS_TABLE,
+            aster_forge_auth::PENDING_SIGN_INS_TABLE
         ]
     );
     let store = AccountStore::connect(&ready).expect("store");
@@ -47,8 +47,8 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
         error.unverified(),
         [
             SchemaGap::Table(TABLE),
-            SchemaGap::Table(aster_forge_auth::shared::SESSIONS_TABLE),
-            SchemaGap::Table(aster_forge_auth::shared::PENDING_SIGN_INS_TABLE)
+            SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE),
+            SchemaGap::Table(aster_forge_auth::PENDING_SIGN_INS_TABLE)
         ]
     );
     assert!(
@@ -72,7 +72,7 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
         (2_i64, "Alice", "Alice@example.com"),
         (3, "alice ", "alice@example.com "),
     ] {
-        let public_id = aster_forge_auth::shared::AccountPublicId::generate();
+        let public_id = aster_forge_auth::AccountPublicId::generate();
         execute(
             &db,
             &format!(

@@ -15,13 +15,13 @@ mod database_support;
 
 use std::sync::Arc;
 
+use aster_forge_auth::AccountId;
+use aster_forge_auth::AuthConnection;
 use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
 use aster_forge_auth::accounts::{
     Account, AccountStore, AccountStoreError, Created, NewAccount, NewStanding,
 };
 use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
-use aster_forge_auth::shared::AccountId;
-use aster_forge_auth::shared::AuthConnection;
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };

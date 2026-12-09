@@ -1,8 +1,8 @@
 //! [`AccountStore::bump_session_version`]: "sign out everywhere", every live session of the held
 //! account revoked with its session version.
 
+use crate::SessionVersion;
 use crate::accounts::{AccountStore, AccountStoreError, HoldsAccount, Result};
-use crate::shared::SessionVersion;
 
 impl AccountStore {
     /// Ends every session of the held account ("sign out everywhere": every live session row is

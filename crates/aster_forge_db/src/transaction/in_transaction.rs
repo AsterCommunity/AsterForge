@@ -133,7 +133,7 @@ mod sealed {
 /// ends.
 ///
 /// Lend one where a callee must take part in a transaction without controlling it, as
-/// `aster_forge_auth::shared::AuthTxn::transaction` does. Building one from a `DatabaseTransaction` only
+/// `aster_forge_auth::AuthTxn::transaction` does. Building one from a `DatabaseTransaction` only
 /// takes capabilities away; it cannot be built from a pool.
 ///
 /// No savepoint, commit or rollback, and no raw transaction:

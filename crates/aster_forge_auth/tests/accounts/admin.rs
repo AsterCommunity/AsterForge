@@ -304,7 +304,7 @@ pub(super) async fn an_administrator_ends_another_accounts_sessions(backend: Bac
             else {
                 panic!("held");
             };
-            let mut token = held.advance::<aster_forge_auth::shared::stage::Token>();
+            let mut token = held.advance::<aster_forge_auth::stage::Token>();
             let version = store.bump_session_version(&mut token).await?;
             assert_eq!(
                 token.target().session_version(),

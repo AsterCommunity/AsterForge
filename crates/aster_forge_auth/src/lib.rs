@@ -1,9 +1,9 @@
 //! Product-neutral local session authentication mechanics, one public module per domain. No
 //! feature is on by default: a consumer names what it uses.
 //!
-//! - [`shared`]: what every domain uses: the identifiers (`AccountId`, `AccountPublicId`,
-//!   `SessionVersion`, ...), `AuthError`, and with `accounts` the lock-order witness of auth writes
-//!   (`AuthTxn`, `AuthConnection`) and the table names.
+//! - At the root, what every domain uses: the identifiers ([`AccountId`], [`AccountPublicId`],
+//!   [`SessionVersion`], ...), [`AuthError`], and with `accounts` the lock-order witness of auth
+//!   writes (`AuthTxn`, `AuthConnection`, `stage`) and the table names.
 //! - `credentials` (features `password` and `credentials`): password-hash execution
 //!   (`PasswordHashRuntime`, all a consumer that only hashes needs), the login failure backoff and
 //!   the one local-password entry point (`CredentialVerifier`).
@@ -40,7 +40,18 @@
     )
 )]
 
-pub mod shared;
+mod shared;
+
+#[cfg(feature = "accounts")]
+pub use shared::{
+    ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE, AuthConnection, AuthTxn, PENDING_SIGN_INS_TABLE,
+    Precedes, SESSIONS_TABLE, stage,
+};
+pub use shared::{
+    AccountId, AccountPublicId, AccountPublicIdError, AuthError, Result, SessionVersion,
+};
+#[cfg(feature = "tokens")]
+pub use shared::{RefreshJti, SessionId};
 
 #[cfg(feature = "password")]
 pub mod credentials;

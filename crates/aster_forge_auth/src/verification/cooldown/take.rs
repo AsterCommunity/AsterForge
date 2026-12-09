@@ -14,8 +14,8 @@ use super::{
     SlotKey, WhenHeld, cooldown, database, delete_rows, digests_of, ensure_locked, key_of,
     lock_rows, slot_row, wait_secs,
 };
-use crate::shared::AuthTxn;
-use crate::shared::stage::{Cooldown, Holder};
+use crate::AuthTxn;
+use crate::stage::{Cooldown, Holder};
 use crate::verification::{VerificationFieldProblem, VerificationPurpose};
 
 /// One window of one subject, as read under its slots' locks: its period, and its slot that is

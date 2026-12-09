@@ -9,7 +9,7 @@ use sea_orm::TransactionTrait;
 /// boundary of its own.
 ///
 /// - Every connection is one: the callback receives `&C::Transaction`.
-/// - `aster_forge_auth::shared::AuthConnection` is one over a `DatabaseConnection`: the callback receives
+/// - `aster_forge_auth::AuthConnection` is one over a `DatabaseConnection`: the callback receives
 ///   the lock-order witness `AuthTxn`.
 ///
 /// A function generic over the connection asks for `C: ConnectionTrait + BeginTransaction`, so its
@@ -45,7 +45,7 @@ impl<C: BeginTransaction> TransactionSource for C {
 ///
 /// Only the boundaries build one, one per transaction, and using it consumes it: it becomes one
 /// handle, never two. A type whose guarantee needs "no statement ran before it" or "this is no
-/// savepoint" (`aster_forge_auth::shared::AuthTxn`) is opened only from a `Fresh<'_, DatabaseConnection>`.
+/// savepoint" (`aster_forge_auth::AuthTxn`) is opened only from a `Fresh<'_, DatabaseConnection>`.
 ///
 /// A transaction the caller holds does not become one:
 ///

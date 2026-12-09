@@ -8,7 +8,7 @@
 
 use aster_forge_utils::time::TimeSource;
 
-use crate::shared::{AuthError, Result};
+use crate::{AuthError, Result};
 
 /// The clock's reading in whole Unix seconds (rounded down).
 ///

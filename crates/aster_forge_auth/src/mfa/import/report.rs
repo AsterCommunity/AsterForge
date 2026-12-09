@@ -2,7 +2,7 @@
 
 use aster_forge_utils::time::TimestampProblem;
 
-use crate::shared::AccountId;
+use crate::AccountId;
 
 /// Why one factor was refused, and what the operator does about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

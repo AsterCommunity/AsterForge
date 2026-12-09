@@ -7,8 +7,8 @@ use aster_forge_db::ExecuteSql as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use aster_forge_auth::shared::stage::Flow;
-use aster_forge_auth::shared::{AccountId, AuthConnection};
+use aster_forge_auth::stage::Flow;
+use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_db::lock::StampError;
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{

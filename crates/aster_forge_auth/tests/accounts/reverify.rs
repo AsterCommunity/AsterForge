@@ -206,7 +206,7 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
         &format!(
             "UPDATE {} SET restriction = 'must_change_password' WHERE account_id = {} \
              AND restriction = 'none' AND id <> '{}'",
-            aster_forge_auth::shared::SESSIONS_TABLE,
+            aster_forge_auth::SESSIONS_TABLE,
             alice.id(),
             session.session().as_str()
         ),

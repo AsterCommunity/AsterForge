@@ -4,8 +4,8 @@
 //! passwords and changes one), then a second upgrade runs the migrations not recorded and ends
 //! where an uninterrupted adoption ends.
 
+use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::ReshapeOutcome;
-use aster_forge_auth::shared::ACCOUNT_PROFILES_TABLE;
 
 use super::reshape::{create_children, seed_family};
 use super::reshape_edges::adopted_schema;

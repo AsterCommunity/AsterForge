@@ -81,7 +81,7 @@ pub fn identities() -> LegacyImport {
     ])
     .parents(&[ParentKey {
         column: identities::ACCOUNT_ID,
-        table: aster_forge_auth::shared::ACCOUNTS_TABLE,
+        table: aster_forge_auth::ACCOUNTS_TABLE,
         parent_column: "id",
     }])
     .serial(identities::ID)

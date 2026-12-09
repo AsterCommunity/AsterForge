@@ -2,8 +2,8 @@
 //! with the ids a test names, and the lock a product's transaction takes first.
 
 use aster_forge_auth::accounts::{AccountLock, AccountStore, Held};
-use aster_forge_auth::shared::stage::{NoAccount, Open};
-use aster_forge_auth::shared::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
+use aster_forge_auth::stage::{NoAccount, Open};
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
 
 /// A live account that may sign in for each of `ids` that has no row yet, written with its id as

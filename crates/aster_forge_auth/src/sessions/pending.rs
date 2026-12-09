@@ -71,7 +71,7 @@ impl std::fmt::Debug for PendingToken {
 /// again.
 pub struct PendingLookup {
     pub(crate) id: String,
-    pub(crate) account: crate::shared::AccountId,
+    pub(crate) account: crate::AccountId,
     pub(crate) token_hash: String,
 }
 
@@ -159,7 +159,7 @@ pub(crate) async fn find(
     };
     Ok(Some(PendingLookup {
         id: row.id,
-        account: crate::shared::AccountId::new(row.account_id),
+        account: crate::AccountId::new(row.account_id),
         token_hash,
     }))
 }

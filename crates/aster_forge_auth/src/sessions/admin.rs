@@ -2,8 +2,8 @@
 //! on it, locked in ascending id order, the actor's session judged under its lock.
 
 use crate::accounts::{AccountStore, AdminHeld, Held, Result};
-use crate::shared::stage::{NoAccount, Open};
-use crate::shared::{AccountId, AuthTxn};
+use crate::stage::{NoAccount, Open};
+use crate::{AccountId, AuthTxn};
 
 use super::lock::{is_recent, live_row};
 use super::proof::sealed::Proven as _;

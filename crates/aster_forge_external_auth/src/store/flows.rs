@@ -10,8 +10,8 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::shared::stage::Flow;
-use aster_forge_auth::shared::{AccountId, AuthTxn};
+use aster_forge_auth::stage::Flow;
+use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};

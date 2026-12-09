@@ -69,7 +69,7 @@ const fn account_key(name: &'static str) -> ForgeForeignKey {
     ForgeForeignKey::new(
         name,
         names::ACCOUNT_ID,
-        ForgeTableName::new(crate::shared::ACCOUNTS_TABLE),
+        ForgeTableName::new(crate::ACCOUNTS_TABLE),
         "id",
     )
 }
