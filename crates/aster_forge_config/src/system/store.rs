@@ -467,9 +467,9 @@ impl SystemConfigStore {
     /// Writes one value in the product's transaction and returns the row.
     ///
     /// A registered key gets the registry's metadata on insert; any other key is a custom
-    /// `string` row. `request.value` is a value the registry made (see [`SystemConfigStore`]'s
-    /// write boundary) made by the store's own registry. Neither commits nor
-    /// updates snapshots: do that after the commit.
+    /// `string` row. `request.value` is a value the store's own registry made (see
+    /// [`SystemConfigStore`]'s write boundary). Neither commits nor updates snapshots: do that
+    /// after the commit.
     ///
     /// # Errors
     ///
