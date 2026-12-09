@@ -1,9 +1,10 @@
+use super::client::{GroupFillRequest, GroupLookupRequest};
 use super::scripts::GCRA_BODY;
 use super::startup::check_redis_eviction;
 use super::{
     CacheBackend, GCRA_KEY_PREFIX, MemoryCache, REDIS_CACHE_FALLBACK_COOLDOWN, RedisAvailability,
     RedisCache, RedisCacheInner, RedisClient, RedisDriverError, check_redis_version,
-    escape_scan_glob_literal, gcra_decision_from_reply, gcra_redis_key,
+    gcra_decision_from_reply, gcra_redis_key,
 };
 use async_trait::async_trait;
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ use tokio::time::sleep;
 mod circuit;
 mod fallback;
 mod gcra;
+mod groups;
 mod startup;
 
 #[derive(Default)]
@@ -27,17 +29,23 @@ struct FakeRedisClient {
     /// The fake server clock, in microseconds since the epoch.
     server_now: AtomicU64,
     gcra_calls: AtomicUsize,
-    scan_pages: Mutex<HashMap<u64, Vec<String>>>,
+    /// Group generation and entry keys, raw: the fake runs the group scripts in Rust, without
+    /// TTLs.
+    group_keys: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
     fail_operations: AtomicBool,
     fail_command_errors: AtomicBool,
-    next_scan_cursor: AtomicU64,
+    /// `DEL` answers with a permission error (a command error), every other command works.
+    refuse_deletes: AtomicBool,
+    /// Runs inside a group lookup, before the fake answers: a test's interleaving point.
+    group_lookup_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     get_calls: AtomicUsize,
     take_calls: AtomicUsize,
     set_calls: AtomicUsize,
     set_nx_calls: AtomicUsize,
     increment_calls: AtomicUsize,
     delete_calls: AtomicUsize,
-    scan_calls: AtomicUsize,
+    group_lookup_calls: AtomicUsize,
+    group_fill_calls: AtomicUsize,
     delete_keys_calls: AtomicUsize,
     ping_calls: AtomicUsize,
     /// `PING` answers only after the operation timeout.
@@ -117,8 +125,20 @@ impl FakeRedisClient {
         self.delete_calls.load(Ordering::SeqCst)
     }
 
-    fn scan_call_count(&self) -> usize {
-        self.scan_calls.load(Ordering::SeqCst)
+    fn group_lookup_call_count(&self) -> usize {
+        self.group_lookup_calls.load(Ordering::SeqCst)
+    }
+
+    fn group_fill_call_count(&self) -> usize {
+        self.group_fill_calls.load(Ordering::SeqCst)
+    }
+
+    /// How many group keys (generations and entries) the fake holds.
+    fn group_key_count(&self) -> usize {
+        self.group_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     fn delete_keys_call_count(&self) -> usize {
@@ -279,67 +299,107 @@ impl RedisClient for Arc<FakeRedisClient> {
         Ok(())
     }
 
-    async fn scan_prefix(
+    async fn group_lookup(
         &self,
-        cursor: u64,
-        pattern: &str,
-    ) -> redis::RedisResult<(u64, Vec<Vec<u8>>)> {
-        const PAGE_SIZE: usize = 2;
-
-        self.scan_calls.fetch_add(1, Ordering::SeqCst);
-        self.maybe_fail()?;
-        let prefix = pattern
-            .strip_suffix('*')
-            .expect("prefix invalidation should scan a trailing-star pattern");
-        let mut keys = if cursor == 0 {
-            let mut keys: Vec<String> = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .keys()
-                .filter(|key| key.starts_with(prefix))
-                .cloned()
-                .collect();
-            keys.sort();
-            keys
-        } else {
-            self.scan_pages
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&cursor)
-                .unwrap_or_default()
-        };
-        if keys.is_empty() {
-            return Ok((0, Vec::new()));
+        request: GroupLookupRequest<'_>,
+    ) -> redis::RedisResult<Vec<Vec<u8>>> {
+        self.group_lookup_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(hook) = self
+            .group_lookup_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            hook();
         }
-        let page_len = PAGE_SIZE.min(keys.len());
-        let remaining = keys.split_off(page_len);
-        let page = keys;
-        let next_cursor = if remaining.is_empty() {
-            0
-        } else {
-            let next_cursor = self.next_scan_cursor.fetch_add(1, Ordering::SeqCst) + 1;
-            self.scan_pages
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(next_cursor, remaining);
-            next_cursor
-        };
-        Ok((
-            next_cursor,
-            page.into_iter().map(String::into_bytes).collect(),
-        ))
+        self.maybe_fail()?;
+        let mut keys = self
+            .group_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut tag = Vec::new();
+        for level in request.levels {
+            let generation = keys
+                .entry(level.clone())
+                .or_insert_with(|| request.fresh_generation.to_vec());
+            tag.extend_from_slice(generation);
+        }
+        let head = tag.len() + request.marker_version.len();
+        if let Some(slot) = keys.get(request.entry)
+            && slot.len() > head
+            && slot.starts_with(&tag)
+        {
+            let version = slot[tag.len()..head].to_vec();
+            match slot[head] {
+                b'v' => return Ok(vec![version, slot[head + 1..].to_vec()]),
+                b'm' => return Ok(vec![version]),
+                _ => {}
+            }
+        }
+        let mut marker = tag.clone();
+        marker.extend_from_slice(request.marker_version);
+        marker.push(b'm');
+        keys.insert(request.entry.to_vec(), marker);
+        Ok(vec![request.marker_version.to_vec()])
     }
 
-    async fn delete_keys(&self, keys: &[String]) -> redis::RedisResult<()> {
+    async fn group_fill(&self, request: GroupFillRequest<'_>) -> redis::RedisResult<bool> {
+        self.group_fill_calls.fetch_add(1, Ordering::SeqCst);
+        self.maybe_fail()?;
+        let mut keys = self
+            .group_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut tag = Vec::new();
+        for level in request.levels {
+            let Some(generation) = keys.get(level) else {
+                return Ok(false);
+            };
+            tag.extend_from_slice(generation);
+        }
+        let mut expected = tag.clone();
+        expected.extend_from_slice(request.version);
+        let unchanged = keys
+            .get(request.entry)
+            .is_some_and(|slot| slot.len() > expected.len() && slot.starts_with(&expected));
+        if !unchanged {
+            return Ok(false);
+        }
+        if request.ttl_ms == 0 {
+            keys.remove(request.entry);
+            return Ok(false);
+        }
+        let mut slot = tag;
+        slot.extend_from_slice(request.new_version);
+        slot.push(b'v');
+        slot.extend_from_slice(request.value);
+        keys.insert(request.entry.to_vec(), slot);
+        Ok(true)
+    }
+
+    async fn delete_keys(&self, keys: &[&[u8]]) -> redis::RedisResult<()> {
         self.delete_keys_calls.fetch_add(1, Ordering::SeqCst);
         self.maybe_fail()?;
+        if self.refuse_deletes.load(Ordering::SeqCst) {
+            return Err(redis::RedisError::from((
+                redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm),
+                "NOPERM",
+                "User cache has no permissions to run the 'del' command".to_string(),
+            )));
+        }
         let mut entries = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut group_keys = self
+            .group_keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for key in keys {
-            entries.remove(key);
+            if let Ok(key) = std::str::from_utf8(key) {
+                entries.remove(key);
+            }
+            group_keys.remove(*key);
         }
         Ok(())
     }

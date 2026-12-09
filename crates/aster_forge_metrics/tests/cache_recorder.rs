@@ -53,6 +53,7 @@ fn it_registers_once_per_provider() {
         "aster.cache.redis.circuit.transitions",
         "aster.cache.redis.command.failures",
         "aster.cache.startup.fallbacks",
+        "aster.cache.group.delete.collapses",
         "aster.cache.gcra.events",
     ] {
         assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
@@ -81,6 +82,7 @@ async fn every_event_maps_to_its_instrument_and_labels() {
             operation: "gcra_acquire",
         },
         CacheEvent::StartupFellBackToMemory,
+        CacheEvent::GroupDeletesCollapsed,
         CacheEvent::Gcra(GcraEvent::RedisUnavailable),
         CacheEvent::Gcra(GcraEvent::FallbackUsed),
         CacheEvent::Gcra(GcraEvent::FallbackUsed),
@@ -126,6 +128,10 @@ async fn every_event_maps_to_its_instrument_and_labels() {
     );
     assert_eq!(
         sample(&raw, "aster_cache_startup_fallbacks_total", &[]),
+        [1.0]
+    );
+    assert_eq!(
+        sample(&raw, "aster_cache_group_delete_collapses_total", &[]),
         [1.0]
     );
     let gcra = "aster_cache_gcra_events_total";

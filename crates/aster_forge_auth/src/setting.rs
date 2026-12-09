@@ -7,6 +7,8 @@
 //! [`SettingError`](aster_forge_utils::setting::SettingError) that names the setting.
 //! [`SettingError::is_for`](aster_forge_utils::setting::SettingError::is_for) says which one.
 
+#[cfg(any(feature = "jwt", feature = "login-backoff", feature = "verification"))]
+use aster_forge_utils::setting::DurationBounds;
 #[cfg(any(
     feature = "jwt",
     feature = "password",
@@ -15,7 +17,7 @@
     feature = "verification",
     feature = "mfa"
 ))]
-use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, DurationBounds};
+use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
 
 // The settings. Each marker is uninhabited: it only names a setting and its range.
 

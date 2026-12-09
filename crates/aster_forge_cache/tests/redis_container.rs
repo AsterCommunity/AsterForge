@@ -179,31 +179,6 @@ async fn one_second_ttl_expires_on_the_server() {
     assert_eq!(cache.get_bytes(&key).await, None);
 }
 
-#[tokio::test]
-async fn invalidate_prefix_treats_glob_metacharacters_as_literal() {
-    let (_container, cache) = redis_cache().await;
-    let base = unique_key("glob");
-    // `[ab]` is a glob character class: unescaped, the pattern would also match the
-    // decoy keys and delete them while the literal-bracket target survives.
-    let prefix = format!("{base}:[ab]");
-    let target = format!("{prefix}:target");
-    let decoy_a = format!("{base}:a:decoy");
-    let decoy_b = format!("{base}:b:decoy");
-
-    for key in [&target, &decoy_a, &decoy_b] {
-        cache.set_bytes(key, b"value".to_vec(), Some(60)).await;
-    }
-
-    cache.invalidate_prefix(&prefix).await;
-
-    assert_eq!(cache.get_bytes(&target).await, None);
-    assert_eq!(cache.get_bytes(&decoy_a).await, Some(b"value".to_vec()));
-    assert_eq!(cache.get_bytes(&decoy_b).await, Some(b"value".to_vec()));
-
-    cache.delete(&decoy_a).await;
-    cache.delete(&decoy_b).await;
-}
-
 mod increment_contract;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -382,7 +357,7 @@ async fn redis_is_shared_scope_and_so_is_its_limiter() {
     assert_eq!(limiter.backend_name(), "redis");
 }
 
-/// A URL for a database of its own, so `invalidate_prefix("")` cannot touch other tests' keys.
+/// A URL for a database of its own, so raw key checks cannot meet other tests' keys.
 fn own_database(url: &str, database: u8) -> String {
     let base = url.rsplit_once('/').map_or(url, |(base, _)| base);
     format!("{base}/{database}")
@@ -428,7 +403,9 @@ async fn gcra_decides_with_the_redis_server_clock() {
     assert_eq!(cache.get_bytes(&key).await, None);
     cache.set_bytes(&key, b"0".to_vec(), Some(60)).await;
     cache.delete(&key).await;
-    cache.invalidate_prefix("").await;
+    cache
+        .invalidate_group(&aster_forge_cache::CacheGroup::new("bucket"))
+        .await;
     assert!(
         !limiter
             .acquire(&key, limit, GcraFallback::Refuse)
@@ -546,7 +523,7 @@ async fn gcra_burst_over_several_connections_admits_exactly_the_burst() {
 }
 
 /// A key of another type at a bucket's place is corrupt state, never a fallback, and does not
-/// degrade the backend; `invalidate_prefix("")` neither fails on nor removes reserved keys.
+/// degrade the backend; a group invalidation neither fails on nor removes reserved keys.
 #[tokio::test]
 async fn gcra_corrupt_state_and_invalidation_leave_buckets_alone() {
     use aster_forge_cache::{GcraError, GcraFallback};
@@ -587,13 +564,18 @@ async fn gcra_corrupt_state_and_invalidation_leave_buckets_alone() {
             .unwrap()
             .is_allowed()
     );
-    let byte_key = unique_key("gcra-neighbour");
-    cache.set_bytes(&byte_key, b"x".to_vec(), Some(60)).await;
-    cache.invalidate_prefix("").await;
+    let group = aster_forge_cache::CacheGroup::new("gcra-neighbour").child(unique_key("group"));
+    let lookup = cache.lookup_in_group(&group, "entry").await;
+    assert!(
+        cache
+            .fill_in_group(lookup.fill, b"x".to_vec(), Some(60))
+            .await
+    );
+    cache.invalidate_group(&group).await;
     assert_eq!(
-        cache.get_bytes(&byte_key).await,
+        cache.lookup_in_group(&group, "entry").await.value,
         None,
-        "byte keys are invalidated"
+        "group entries are invalidated"
     );
     let exists: bool = conn.exists(gcra_key(&live)).await.expect("EXISTS");
     assert!(exists, "buckets are not");

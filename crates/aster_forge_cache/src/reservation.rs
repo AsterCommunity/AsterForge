@@ -97,19 +97,6 @@ impl ReservationSet {
         self.state().remove(key);
     }
 
-    pub fn invalidate_prefix(&self, prefix: &str) {
-        let mut state = self.state();
-        let keys: Vec<_> = state
-            .entries
-            .keys()
-            .filter(|key| key.starts_with(prefix))
-            .cloned()
-            .collect();
-        for key in keys {
-            state.remove(&key);
-        }
-    }
-
     fn expires_at(&self, now: Instant, ttl_secs: Option<u64>) -> Instant {
         // A reservation lives exactly as long as the value it protects: once the value has
         // expired, a later caller must be able to re-reserve and re-insert the key. For a
@@ -221,7 +208,7 @@ mod tests {
         assert!(reservations.reserve_guarded("nonce", Some(60)).is_none());
     }
     #[test]
-    fn saturation_rejection_and_prefix_removal_preserve_capacity() {
+    fn saturation_rejection_and_removal_preserve_capacity() {
         let reservations = ReservationSet::new(60);
         for i in 0..super::RESERVATION_MAX_ENTRIES {
             assert!(reservations.reserve(&format!("live:{i}"), None));
@@ -232,7 +219,7 @@ mod tests {
         assert!(!reservations.reserve("live:0", None));
         reservations.remove("live:0");
         assert!(reservations.reserve("replacement", None));
-        reservations.invalidate_prefix("live:");
+        reservations.remove("live:1");
         assert!(reservations.reserve("live:1", None));
         assert!(!reservations.reserve("replacement", None));
     }
@@ -246,7 +233,7 @@ mod tests {
         }
         assert!(reservations.reserve("zero", None));
         assert!(!reservations.reserve("zero", None));
-        reservations.invalidate_prefix("zero");
+        reservations.remove("zero");
         assert!(reservations.reserve("zero", None));
     }
     #[test]

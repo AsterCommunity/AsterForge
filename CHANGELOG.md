@@ -60,6 +60,30 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Existing MySQL string columns made byte-exact (#468)** — `aster_forge_db_migration::
+  ByteExactColumns`: `prepare` checks the names, the tables and columns on every backend, and on
+  `MySQL` the catalog (skipping columns already `utf8mb4_0900_bin`; refusing with
+  `ByteExactColumnsError::Unsupported` and a `ByteExactProblem` a column that is not a `utf8mb4`
+  string, is in a foreign key, or shares a `FULLTEXT` index with an unlisted column); `apply`
+  runs one `ALTER TABLE` per table that keeps every other attribute (from `SHOW CREATE TABLE`).
+  `test_support::assert_byte_exact_keys` fails a product schema test on `MySQL` while a unique or
+  primary key string column is not byte-exact and not explicitly allowed.
+
+- **Case- and form-insensitive name keys (#474)** — `aster_forge_validation::name_key` (feature
+  `name-key`): `FoldedName::new(name)` folds a name (NFD, Unicode full case folding, dotless `ı`
+  to `i` as Windows compares, NFC: Unicode's canonical caseless match) and gives its 16-byte
+  `NameKey` (SHA-256 of a versioned tag and the folded name, through `aster_forge_crypto`, cut to
+  16 bytes); `FoldedName::matches` confirms a row found by key. `NameKey` carries the sea-orm
+  value traits (column type `Binary(16)`) and serde (32 lowercase hex characters), so an entity
+  field is `name_key: NameKey`; `Debug` prints neither names nor keys. The folding is pinned:
+  `icu_normalizer`, `icu_casemap` and their data crates at exactly 2.4.0 (Unicode 18.0.0), with
+  fixed vectors.
+  `aster_forge_db_migration` gains `ddl::name_key` (the 16-byte column) and, with feature
+  `name-key`, `NameKeyColumns`: `check` refuses before any schema change and lists every group of
+  rows sharing a key within its scope, `fill` writes the keys in one locked transaction; both read
+  in pages and keep about `32 + 8 × scope` bytes per row.
+  New same-layer edges `validation → crypto` and `db_migration → validation` (RFC 0001).
+
 - **Accounts in a Forge-owned table: `aster_forge_auth::accounts` (#230)** — feature `accounts`
   (implies `store`, `credentials` and `jwt`), its own domain `ACCOUNTS_DOMAIN`
   (`com.astercosm.forge.auth.accounts`), apart from `com.astercosm.forge.auth`: a product that
@@ -122,11 +146,38 @@ cutover: stop old instances before the new one migrates. (#139)
     row's sort value as stored (`AccountSortValue::Status(String)`, `Email(Option<String>)`, a row
     without an address sorting last ascending), so even a page of only such rows has a position.
     Single reads and locks still refuse it (`CorruptRow`).
+  - Import (`accounts::import`, with `migrations`): `AccountImport::new(users, policy)` with
+    `.public_id(PublicIdSource::{Generate, Column(name)})`, `.linked_identities(table, column)` and
+    `.listed_credentials(label, table, column)` copies a product's legacy users table into the
+    account table, ids kept: names and addresses parsed and stored canonical, the standing from
+    `email_verified_at` and the linked identities (`Assumed`; `Unchecked` without a password hash;
+    `AwaitingActivation`), `pending_email` cleared, empty hashes `NULL`. While the legacy table
+    has `password_hash` every `run` empties the account table and copies it again
+    (`AccountImportOutcome::{Copied { accounts, next_id }, AlreadyMoved}`). Everything is judged
+    first: `AccountImportError::Referenced { tables }` once another table references accounts
+    (the account import is the first recorded migration of the adoption, each later import and
+    the reshape its own), and `AccountImportError::Refused(ImportReport)` lists every refused value
+    (`ImportRefusal { account, field, stored, problem, proposed: Option<AccountFix> }`) and
+    nothing changes. `check(manager)` returns the report, with every account without a confirmed
+    address (`UnverifiedAccount`); `fix(manager, clock, account, AccountFix::{Username, Email,
+    Status, NewPublicId, ResetSessionVersion})` changes one legacy row in one transaction (row
+    locked, judged as the import would, `updated_at` set). New
+    accounts continue after the legacy table's id high-water mark (sequence, `AUTO_INCREMENT`,
+    `sqlite_sequence`), so a deleted user's id never names a new account. `Display` and `Debug` of
+    the report types never print an address.
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
 - **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`
   applies to an address (composed, ASCII letters lowercased, other letters as they are), for text
   that is compared with stored addresses but is not an address, such as a search term.
+- **Legacy imports refuse rows whose parent is missing (#230)** —
+  `aster_forge_db_migration::legacy::LegacyImport::parents(&[ParentKey { column, table,
+  parent_column }])` refuses, before anything changes, legacy rows whose parent row is not there
+  yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
+  parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
+  account key, so identities imported before their accounts are named instead of failing at the
+  first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::insert_keeping_ids(db,
+  statement)` runs an `INSERT` that copies ids, keeping ids of `0` on `MySQL`, for other imports.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended
@@ -1618,6 +1669,40 @@ cutover: stop old instances before the new one migrates. (#139)
     folding. A definition whose normalizer trimmed or canonicalized its text (a site URL, CORS
     origins, an email domain list, a mail subject) needs a type of its own that does it, or the
     rule is silently lost. A `StringList` is stored as compact JSON (`[ "a" ]` becomes `["a"]`).
+- **`aster_forge_auth::migrations::CanonicalColumns` makes its `MySQL` columns byte-exact through
+  `ByteExactColumns` (#468), breaking:** `CanonicalColumnsError::UnsupportedMysqlColumn` and
+  `MysqlColumnProblem` are removed; a column it cannot alter is
+  `CanonicalColumnsError::ByteExact(ByteExactColumnsError::Unsupported { .. })`. Columns with a
+  default, a `text` type, a generated expression or `INVISIBLE`, refused before, are now altered
+  with those attributes kept.
+
+- **Cache groups replace `invalidate_prefix` (breaking, #451)** — `CacheBackend::invalidate_prefix`
+  scanned the whole keyspace (Redis `SCAN`, every memory entry), seconds on a large Redis.
+  Entries that are invalidated together now belong to a `CacheGroup` (a static root, then any
+  number of child segments, so groups nest), and `invalidate_group` drops the group's generation:
+  one `DEL`, one memory operation, whatever the group holds. A read is one script call.
+  - **New trait methods** (no defaults; wrappers forward them): `lookup_in_group(&group, leaf)`
+    returns a `GroupLookup { value, fill }`; `fill_in_group(fill, value, ttl)` stores a fresh
+    value as a compare-and-set that refuses when the entry's groups were invalidated or the entry
+    deleted since the lookup, so a value loaded before a change is never cached after the
+    change's invalidation; `delete_in_group(&group, &leaves)`; `invalidate_group(&group)`.
+    `CacheExt` adds the JSON forms `lookup::<T>` and `fill`. A backend that keeps nothing answers
+    `GroupLookup::uncached()`.
+  - **Guarantees:** a lookup that starts after `invalidate_group` returns never sees an entry
+    filled before it, on both backends. Generations never repeat (Redis: 128 random bits; memory:
+    a counter), so an expired or evicted generation only costs misses. A fill keeps every
+    generation of its group live as long as the entry. On Redis outages groups use the local
+    fallback, which is voided when Redis recovers; deletes Redis did not confirm are kept and
+    repeated before this instance reads groups from Redis again, collapsing into their root
+    groups past 1,024 keys (`CacheEvent::GroupDeletesCollapsed`,
+    `aster.cache.group.delete.collapses`).
+  - **Migration (products):** give each prefix a group (`"team_access:{id}:"` becomes
+    `CacheGroup::new("team_access").child(id)`), read with `lookup` and store with its `fill`
+    instead of `get`/`set`, delete single entries with `delete_in_group`, and call
+    `invalidate_group` where `invalidate_prefix` was called. Coalescing around prefix
+    invalidation (AsterDrive#851) is no longer needed. The Redis operation labels
+    `invalidate_prefix_scan` and `invalidate_prefix_delete` are replaced by `group_lookup`,
+    `group_fill` and `group_delete`.
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.
 - **Only `AccountStore` locks an account into an auth transaction (breaking, #230)** —

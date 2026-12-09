@@ -1,7 +1,7 @@
 //! Refusals: every offender listed, nothing changed in either table; typed schema errors.
 
 #[cfg(feature = "database-container-tests")]
-use aster_forge_auth::migrations::MysqlColumnProblem;
+use aster_forge_db_migration::{ByteExactColumnsError, ByteExactProblem};
 use aster_forge_validation::ValidationErrorKind;
 
 use super::*;
@@ -442,15 +442,15 @@ pub(super) async fn a_value_too_long_once_canonical_is_refused(backend: Backend)
     database.cleanup().await;
 }
 
-/// A `MySQL` column whose definition the rewrite would lose (here a default) is refused, before
-/// anything changes; so is one that is not a `varchar`.
+/// A `MySQL` column `ByteExactColumns` cannot alter (here not `utf8mb4`, or not a string) is
+/// refused before anything changes.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn mysql_columns_it_cannot_rewrite_are_refused(backend: Backend) {
     let database = new_drive_database(backend).await;
     let db = &database.db;
     for sql in [
-        "ALTER TABLE users ADD COLUMN nickname varchar(64) NOT NULL DEFAULT 'anon'",
-        "ALTER TABLE users ADD COLUMN handle text NULL",
+        "ALTER TABLE users ADD COLUMN nickname varchar(64) CHARACTER SET latin1 NULL",
+        "ALTER TABLE users ADD COLUMN handle int NULL",
     ] {
         db.execute_sql(sql).await.expect("add a column");
     }
@@ -458,22 +458,35 @@ pub(super) async fn mysql_columns_it_cannot_rewrite_are_refused(backend: Backend
     let snapshot = (users(db).await, claims(db).await);
     let catalogs = mysql_catalogs(db).await;
     for (column, problem) in [
-        ("nickname", MysqlColumnProblem::HasDefault),
-        ("handle", MysqlColumnProblem::NotVarchar),
+        ("nickname", ByteExactProblem::NotUtf8mb4),
+        ("handle", ByteExactProblem::NotAString),
     ] {
         let columns = CanonicalColumns::new().table(
+            // `username` and `email` share the FULLTEXT index, so they are listed together.
             CanonicalTable::new("users", "id")
                 .unique("username", USERNAME)
+                .unique("email", CanonicalForm::Email)
                 .column(column, USERNAME),
         );
         let error = run(db, &columns).await.expect_err("refused");
         assert!(
             matches!(
                 error,
-                CanonicalColumnsError::UnsupportedMysqlColumn { table: "users", column: refused, problem: found }
-                    if refused == column && found == problem
+                CanonicalColumnsError::ByteExact(ByteExactColumnsError::Unsupported {
+                    table: "users",
+                    column: refused,
+                    problem: found,
+                }) if refused == column && found == problem
             ),
             "{error:?}"
+        );
+        // The operator reads the table, the column and the problem.
+        let DbErr::Migration(report) = DbErr::from(error) else {
+            panic!("a refusal becomes DbErr::Migration");
+        };
+        assert_eq!(
+            report,
+            format!("MySQL column users.{column} cannot be made byte-exact: {problem}")
         );
     }
     assert_eq!((users(db).await, claims(db).await), snapshot);

@@ -15,13 +15,14 @@ pub(super) enum RedisOperation {
     GcraAcquire,
     Delete,
     DeleteMany,
-    InvalidatePrefixScan,
-    InvalidatePrefixDelete,
+    GroupLookup,
+    GroupFill,
+    GroupDelete,
 }
 
 impl RedisOperation {
     /// One past the last variant: the variants are numbered from zero in declaration order.
-    const COUNT: usize = Self::InvalidatePrefixDelete as usize + 1;
+    const COUNT: usize = Self::GroupDelete as usize + 1;
 
     pub(super) const fn as_str(self) -> &'static str {
         match self {
@@ -34,8 +35,9 @@ impl RedisOperation {
             Self::GcraAcquire => "gcra_acquire",
             Self::Delete => "delete",
             Self::DeleteMany => "delete_many",
-            Self::InvalidatePrefixScan => "invalidate_prefix_scan",
-            Self::InvalidatePrefixDelete => "invalidate_prefix_delete",
+            Self::GroupLookup => "group_lookup",
+            Self::GroupFill => "group_fill",
+            Self::GroupDelete => "group_delete",
         }
     }
 }

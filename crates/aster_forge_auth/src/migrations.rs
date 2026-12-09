@@ -12,5 +12,5 @@ mod canonical;
 
 pub use canonical::{
     CanonicalCollision, CanonicalColumns, CanonicalColumnsError, CanonicalForm, CanonicalTable,
-    CanonicalizeOutcome, MysqlColumnProblem, StoredValue, UnparsableValue,
+    CanonicalizeOutcome, StoredValue, UnparsableValue,
 };
