@@ -17,7 +17,7 @@ const CREATE: &str = "CREATE TABLE `files` (
   `lower_name` varchar(255) GENERATED ALWAYS AS (lower(`name`)) VIRTUAL,
   `secret` varchar(16) DEFAULT NULL /*!80023 INVISIBLE */,
   `nametag` varchar(8) NOT NULL,
-  `rank` varchar(8) NOT NULL DEFAULT 'x' COMMENT 'it''s `ranked` "high", a b',
+  `rank` varchar(8) NOT NULL DEFAULT 'x' COMMENT 'it''s `ranked` \"high\", a b',
   `code` varchar(36) NOT NULL DEFAULT (uuid()),
   `upper_name` varchar(255) GENERATED ALWAYS AS (upper(`name`)) STORED,
   PRIMARY KEY (`id`),
