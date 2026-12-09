@@ -1855,7 +1855,16 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_config::read_parsed(values, KEY, DEFAULT_MAIL_SMTP_PORT)?` in the mail settings'
     `DerivedConfig`, and give its definition `normalize_parsed::<SmtpPort>`; build
     `MailRuntimeSettings { smtp_port, .. }` with the `SmtpPort` itself. A stored port that does
-    not parse now refuses startup, naming the key, instead of falling back.
+    not parse now refuses startup, naming the key, instead of falling back. A dependency
+    validator that builds the settings from a `&dyn ConfigValueLookup` (AsterDrive's
+    `validate_email_code_mail_settings`) maps the read error into its result with
+    `.map_err(|error| ConfigCoreError::rejected_value(error.key(), error))`. Delete the product's
+    own port wrapper and its normalizer (AsterYggdrasil's `config/mail.rs` and
+    `definitions.rs`). `normalize_parsed` refuses with `ConfigCoreError::RejectedValue` whose
+    source is a `SettingError`, not the product's error: a product whose mapping of
+    `RejectedValue` treats a source it does not know as a server error (AsterYggdrasil's
+    `errors.rs`) maps `SettingError` to its validation error, or an administrator's mistyped
+    port becomes a 500.
 - **Typed runtime settings: refused at startup, last good value kept while running (breaking,
   #478)** — every runtime setting is read into a type, and a stored value that does not parse is
   never replaced by a default.
