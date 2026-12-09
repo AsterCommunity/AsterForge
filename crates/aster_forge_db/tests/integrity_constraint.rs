@@ -40,12 +40,12 @@ async fn refusals(
         "INSERT INTO parents (id) VALUES (1), (2), (3), (4)",
         "INSERT INTO restrict_children (parent_id) VALUES (1)",
         "INSERT INTO no_action_children (parent_id) VALUES (2)",
-    ]
-    .iter()
-    .chain(trigger)
-    .chain(other_trigger)
-    {
+    ] {
         db.execute_sql(sql).await.expect(sql);
+    }
+    // MySQL refuses CREATE TRIGGER through the prepared-statement protocol (1295).
+    for sql in trigger.iter().chain(other_trigger) {
+        db.execute_unprepared_sql(sql, None).await.expect(sql);
     }
     let integrity = Some(DatabaseErrorKind::IntegrityConstraint);
     for (sql, kind, what) in [
