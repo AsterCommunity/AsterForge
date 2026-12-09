@@ -104,7 +104,6 @@ impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
 impl<H: AccountHooks> AccountFlows<H> {
     /// The flows over `db` (the database the stores were connected to) and their worker, which
     /// the product runs ([`DeferredMailWorker::run`]); requests are refused until it does.
-    #[must_use]
     pub fn new(
         db: DatabaseConnection,
         stores: FlowStores,
