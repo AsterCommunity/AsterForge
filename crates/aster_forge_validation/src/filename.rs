@@ -8,7 +8,6 @@ use crate::{Result, ValidationError, ValidationErrorKind};
 
 const NAME_FIELD: &str = "name";
 const BLOB_KEY_FIELD: &str = "blob key";
-use unicode_normalization::UnicodeNormalization;
 
 /// Maximum filename length in UTF-8 bytes.
 ///
@@ -36,10 +35,10 @@ pub struct CopyNameTemplate {
     pub next_copy_number: u32,
 }
 
-/// Normalizes a name to Unicode NFC.
+/// Normalizes a name to Unicode NFC, with the crate's one normalizer (the name key's).
 #[must_use]
 pub fn normalize_name(name: &str) -> String {
-    name.nfc().collect()
+    crate::unicode::nfc(name).into_owned()
 }
 
 /// Counts Unicode scalar values in a string.

@@ -81,6 +81,15 @@ fn credential_settings_have_their_documented_ranges() {
     );
 }
 
+#[cfg(feature = "accounts")]
+#[test]
+fn the_registration_window_has_its_documented_range() {
+    assert_eq!(
+        range::<RegistrationWindowBounds>(),
+        (10 * 60, 30 * DAY, "registration window (seconds)")
+    );
+}
+
 #[cfg(feature = "verification")]
 #[test]
 fn verification_settings_have_their_documented_ranges() {
