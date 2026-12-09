@@ -94,16 +94,20 @@ pub(super) async fn start(
     })
     .exec_without_returning(txn)
     .await?;
+    // At most one more than the cap, so all of them: `OFFSET` without `LIMIT` is no SQL on
+    // `SQLite` or `MySQL`.
     let older: Vec<String> = entity::Entity::find()
         .select_only()
         .column(entity::Column::Id)
         .filter(entity::Column::AccountId.eq(account.get()))
         .order_by_desc(entity::Column::CreatedAt)
         .order_by_desc(entity::Column::Id)
-        .offset(u64::try_from(PENDING_SIGN_INS_KEPT).unwrap_or(u64::MAX))
         .into_tuple()
         .all(txn)
-        .await?;
+        .await?
+        .into_iter()
+        .skip(PENDING_SIGN_INS_KEPT)
+        .collect();
     if !older.is_empty() {
         entity::Entity::delete_many()
             .filter(entity::Column::Id.is_in(older))

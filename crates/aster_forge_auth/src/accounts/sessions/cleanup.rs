@@ -23,6 +23,8 @@ const BATCH: u32 = 256;
 trait Ended: EntityTrait {
     /// The table, for the log.
     const TABLE: &'static str;
+    /// Which table, for its pause points.
+    const KIND: Table;
     /// The primary key, a string.
     fn id() -> Self::Column;
     /// The account the row belongs to.
@@ -31,8 +33,16 @@ trait Ended: EntityTrait {
     fn ended(now: DateTime<Utc>) -> Condition;
 }
 
+/// The tables the cleanup deletes from.
+#[derive(Clone, Copy)]
+enum Table {
+    Sessions,
+    Pending,
+}
+
 impl Ended for session::Entity {
     const TABLE: &'static str = crate::SESSIONS_TABLE;
+    const KIND: Table = Table::Sessions;
 
     fn id() -> session::Column {
         session::Column::Id
@@ -53,6 +63,7 @@ impl Ended for session::Entity {
 
 impl Ended for pending::Entity {
     const TABLE: &'static str = crate::PENDING_SIGN_INS_TABLE;
+    const KIND: Table = Table::Pending;
 
     fn id() -> pending::Column {
         pending::Column::Id
@@ -109,7 +120,10 @@ async fn delete_ended<E: Ended>(
             .into_tuple()
             .all(db)
             .await?;
-        aster_forge_db::pause_point!("sessions_cleanup.selected");
+        match E::KIND {
+            Table::Sessions => aster_forge_db::pause_point!("sessions_cleanup.selected"),
+            Table::Pending => aster_forge_db::pause_point!("pending_cleanup.selected"),
+        }
         let last = usize::try_from(batch).is_ok_and(|batch| candidates.len() < batch);
         let removed = delete_batch::<E>(db, now, candidates).await?;
         deleted += removed;
@@ -168,7 +182,10 @@ async fn delete_batch<E: Ended>(
             .filter(E::ended(now))
             .exec(txn)
             .await?;
-        aster_forge_db::pause_point!("sessions_cleanup.deleted");
+        match E::KIND {
+            Table::Sessions => aster_forge_db::pause_point!("sessions_cleanup.deleted"),
+            Table::Pending => aster_forge_db::pause_point!("pending_cleanup.deleted"),
+        }
         Ok(removed.rows_affected)
     })
     .await

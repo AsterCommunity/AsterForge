@@ -70,7 +70,7 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [names::TABLE, names::SESSIONS_TABLE]
+        [names::TABLE, names::SESSIONS_TABLE, names::PENDING_TABLE]
     );
     assert_eq!(
         m20261208_000001_accounts::ENTRY.name(),

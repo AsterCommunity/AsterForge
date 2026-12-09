@@ -47,7 +47,7 @@ JWT 校验（jwt、ids）由默认 `jwt` feature 启用，不带数据库；签�
 
 refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refresh id 在 `REFRESH_REUSE_GRACE` 内返回同一对，之后只吊销这个会话；不要恢复进程内协调器或按账号全部吊销。宽限窗口的年龄是墙钟差，为负（本实例时钟落后于轮换的实例、时钟回拨）时饱和为零、算在窗口内，不要加回 `age >= 0` 的下限。
 
-会话清理（`Sessions::delete_expired`）先不加锁读候选，再在事务里 `SKIP LOCKED` 逐个按主键锁候选所属的账号（不要改成 `IN` 列表：小表上 MySQL 可能整表扫描、锁住所有账号），再读一次哪些候选还在，只按主键删这些，删除时再判断一次已结束。它和其他路径一样先账号后会话行，从不等待，也不锁活着的行或范围（MySQL 的锁定范围扫描会挡住别的账号的 refresh 和登录）。不要改回对会话表直接 `FOR UPDATE SKIP LOCKED` 的范围扫描，也不要去掉删除时的再判断（清理实例时钟走快时，会删掉另一个实例刚刷新的会话）。暂停点 `sessions_cleanup.selected` 和 `sessions_cleanup.deleted` 被 `tests/accounts/sessions.rs` 使用，改名要一起改。产品按 `sid` 存附加信息的表，外键必须 `ON DELETE CASCADE`：`Sessions::connect` 启动时查目录，不是就拒绝启动；不要把它改回产品自己调的测试辅助函数，也不要加回同步的 `connect_with`。
+会话清理（`Sessions::delete_expired`）先不加锁读候选，再在事务里 `SKIP LOCKED` 逐个按主键锁候选所属的账号（不要改成 `IN` 列表：小表上 MySQL 可能整表扫描、锁住所有账号），再读一次哪些候选还在，只按主键删这些，删除时再判断一次已结束。它和其他路径一样先账号后会话行，从不等待，也不锁活着的行或范围（MySQL 的锁定范围扫描会挡住别的账号的 refresh 和登录）。不要改回对会话表直接 `FOR UPDATE SKIP LOCKED` 的范围扫描，也不要去掉删除时的再判断（清理实例时钟走快时，会删掉另一个实例刚刷新的会话）。暂停点 `sessions_cleanup.selected`、`sessions_cleanup.deleted`（会话表）和 `pending_cleanup.selected`、`pending_cleanup.deleted`（pending 表）各自独立，暂停点一旦 arm 会一直生效，不要两张表共用一个名字；前两个被 `tests/accounts/sessions.rs` 使用，改名要一起改。产品按 `sid` 存附加信息的表，外键必须 `ON DELETE CASCADE`：`Sessions::connect` 启动时查目录，不是就拒绝启动；不要把它改回产品自己调的测试辅助函数，也不要加回同步的 `connect_with`。
 
 bearer 会话（启动器）和浏览器会话在同一张表里，用 `kind` 区分：不要另建 bearer 凭据表，也不要让 bearer 行满足 `lock_session`、recency 或 reverify（`live_row` 只认浏览器行），不要给 `bearer()` 加缓存。轮换和 invalidate 先不加锁按 hash 读行，确认属于锁住的账号后才按主键锁行再检查（不要改回按 hash 直接 `FOR UPDATE`：那会在没有那个账号的锁时锁住别的账号的行），同一个 token 只能轮换一次。必须改密码的账号拿不到 bearer 会话。两种行的列由 CHECK 约束 `ck_aster_forge_auth_sessions_kind` 分开，改列时一起改约束和 `rows/tests.rs` 里的声明。
 
