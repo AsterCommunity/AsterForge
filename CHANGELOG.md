@@ -63,6 +63,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`Database::open` refuses MySQL servers Forge does not support (breaking for older servers,
+  #536)** — once connected to `MySQL` it reads `VERSION()` once and refuses to start, closing the
+  pool, with a non-retryable error: `DbError::ServerTooOld { found, minimum }` below 8.0.19 (an
+  older server ignores `CHECK` constraints or fails the name-key fill partway),
+  `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }` for `MariaDB` at
+  any version (#174), and `DbError::ServerVersionUnreadable { minimum }` when the version has no
+  `major.minor.patch`. Versions are the new `ServerVersion` (three numbers, never the server's
+  text). New `DbError` variants break exhaustive matches. `PostgreSQL` is not checked until a
+  minimum is written down.
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
   (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE

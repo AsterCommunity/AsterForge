@@ -206,6 +206,15 @@ services = ["postgres", "mysql"]
 tests = ["transaction_backends", "dropped_begin"]
 checks = ["test"]
 
+# `Database::open` refuses MySQL below 8.0.19 and opens MySQL 8.0.19 (`server_version`, #536),
+# each on a server of that version.
+[[package.metadata.aster-forge.test]]
+name = "server-version"
+features = ["database-container-tests"]
+services = ["mysql"]
+tests = ["server_version"]
+checks = ["test"]
+
 # A read-only server is `ReadOnly` (`read_only`, #457).
 [[package.metadata.aster-forge.test]]
 name = "read-only"
