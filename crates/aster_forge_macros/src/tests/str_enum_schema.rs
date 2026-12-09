@@ -58,6 +58,7 @@ mod generated {
     str_enum! {
         #[schema_cfg(all())]
         ///
+        #[expect(clippy::empty_docs, reason = "an empty doc comment is the case under test")]
         pub(crate) enum EmptyDoc {
             Only => "only",
         }
@@ -103,6 +104,7 @@ mod derived {
     }
 
     ///
+    #[expect(clippy::empty_docs, reason = "an empty doc comment is the case under test")]
     #[derive(Serialize, Deserialize, ToSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum DerivedEmptyDoc {
