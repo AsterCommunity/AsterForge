@@ -1,5 +1,5 @@
-//! Frozen: creates `aster_forge_auth_verification_cooldowns` and its index. A later change is a
-//! new entry.
+//! Frozen once released: creates `aster_forge_auth_verification_cooldowns` (one row per allowance
+//! slot) and its index. A later change is a new entry.
 
 use aster_forge_db_migration::ddl::{binary_key, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
@@ -29,12 +29,25 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         // and pad trailing spaces, merging distinct purposes or digests.
         .col(binary_key(backend, names::SUBJECT_DIGEST, 64).not_null())
         .col(binary_key(backend, names::PURPOSE, 128).not_null())
+        .col(
+            ColumnDef::new(Alias::new(names::PERIOD_SECS))
+                .integer()
+                .not_null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new(names::SLOT))
+                .small_integer()
+                .not_null(),
+        )
         .col(timestamp(backend, names::AVAILABLE_AT).not_null())
+        // Digest first, so an account's slots of every purpose are one key range.
         .primary_key(
             Index::create()
                 .name(names::COOLDOWN_PRIMARY_KEY)
                 .col(Alias::new(names::SUBJECT_DIGEST))
-                .col(Alias::new(names::PURPOSE)),
+                .col(Alias::new(names::PURPOSE))
+                .col(Alias::new(names::PERIOD_SECS))
+                .col(Alias::new(names::SLOT)),
         )
         .to_owned()
 }

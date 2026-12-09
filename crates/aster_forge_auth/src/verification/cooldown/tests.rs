@@ -8,8 +8,8 @@ use aster_forge_validation::email::NormalizedEmail;
 use sea_orm::{ConnectOptions, Database};
 
 use super::{
-    COOLDOWN_KEY_LABEL, CooldownField, CooldownKey, CooldownPeriod, CooldownStoreError,
-    CooldownSubject,
+    Allowance, AllowanceCount, AllowanceWindow, COOLDOWN_KEY_LABEL, CooldownField, CooldownKey,
+    CooldownPeriod, CooldownStoreError, CooldownSubject,
 };
 use crate::verification::{VerificationFieldProblem, VerificationSubject};
 use crate::{AccountId, AuthConnection};
@@ -71,6 +71,33 @@ async fn subjects_encode_as_the_table_says() {
             "{input}"
         );
     }
+    let address = NormalizedEmail::parse("Alice@Example.COM").expect("address");
+    assert_eq!(
+        CooldownSubject::Pair(&account, &address).encode(),
+        "account:42|address:alice@example.com"
+    );
+    assert_eq!(
+        CooldownSubject::Pair(&flow, &address).encode(),
+        format!("flow:{}|address:alice@example.com", "ab".repeat(32))
+    );
+    // An address may contain `|`, but only an address starts with `address:`.
+    let piped = NormalizedEmail::parse("a|b@example.com").expect("address");
+    assert!(
+        CooldownSubject::Address(&piped)
+            .encode()
+            .starts_with("address:")
+    );
+    assert!(
+        !CooldownSubject::Pair(&account, &piped)
+            .encode()
+            .starts_with("address:")
+    );
+    assert_eq!(
+        CooldownSubject::Pair(&account, &address).account(),
+        Some(AccountId::new(42))
+    );
+    assert_eq!(CooldownSubject::Pair(&flow, &address).account(), None);
+    assert_eq!(CooldownSubject::Address(&address).account(), None);
 }
 
 /// The derived key is pinned: changing the label, the derivation or the encoding would end
@@ -96,6 +123,10 @@ async fn the_derived_digests_are_pinned() {
         (
             CooldownSubject::Subject(&flow),
             "99298c4e16cf47e60ccfe97d5ebafb3f8c5a8f38e4d3e683128854696a2d6c79",
+        ),
+        (
+            CooldownSubject::Pair(&account, &address),
+            "547c3146e10d7a94ac20cf83d02b898d237af0c9c7795115a69110d6de081f4d",
         ),
     ] {
         assert_eq!(key.digest(&subject.encode()), digest, "{subject:?}");
@@ -135,6 +166,57 @@ fn periods_load_as_seconds_and_refuse_bad_values() {
     );
 }
 
+fn window(count: u64, secs: u64) -> AllowanceWindow {
+    AllowanceWindow::new(
+        AllowanceCount::try_from(count).expect("count"),
+        CooldownPeriod::try_from(secs).expect("period"),
+    )
+}
+
+/// An allowance has one to four windows of distinct periods, kept ascending by period (the
+/// lock order); a plain cooldown is one window of one.
+#[test]
+fn allowances_take_one_to_four_windows_of_distinct_periods() {
+    let allowance =
+        Allowance::new(&[window(4, 3600), window(1, 60), window(4, 86_400)]).expect("allowance");
+    assert_eq!(
+        allowance.windows(),
+        [window(1, 60), window(4, 3600), window(4, 86_400)],
+        "ascending by period"
+    );
+    assert_eq!(
+        Allowance::one_per(CooldownPeriod::secs::<60>()).windows(),
+        [window(1, 60)]
+    );
+    let refusal = |windows: &[AllowanceWindow]| match Allowance::new(windows) {
+        Err(CooldownStoreError::InvalidEntry { field, problem }) => (field, problem),
+        other => panic!("expected InvalidEntry, got {other:?}"),
+    };
+    assert_eq!(
+        refusal(&[]),
+        (CooldownField::Windows, VerificationFieldProblem::Empty)
+    );
+    assert_eq!(
+        refusal(&[
+            window(1, 1),
+            window(1, 2),
+            window(1, 3),
+            window(1, 4),
+            window(1, 5)
+        ]),
+        (
+            CooldownField::Windows,
+            VerificationFieldProblem::OutOfRange { min: 1, max: 4 }
+        )
+    );
+    assert_eq!(
+        refusal(&[window(1, 60), window(4, 60)]),
+        (CooldownField::Windows, VerificationFieldProblem::Duplicate),
+        "two windows of one period would share their slots"
+    );
+    assert!(Allowance::new(&[window(1, 1), window(1, 2), window(1, 3), window(1, 4)]).is_ok());
+}
+
 #[test]
 fn errors_display_fixed_texts() {
     let database = CooldownStoreError::from(DbError::from(sea_orm::DbErr::Custom(
@@ -156,6 +238,14 @@ fn errors_display_fixed_texts() {
         }
         .to_string(),
         "cooldown subjects must not be empty"
+    );
+    assert_eq!(
+        CooldownStoreError::InvalidEntry {
+            field: CooldownField::Windows,
+            problem: VerificationFieldProblem::Duplicate,
+        }
+        .to_string(),
+        "allowance windows must not repeat a value"
     );
     assert_eq!(
         CooldownStoreError::AccountNotHeld.to_string(),

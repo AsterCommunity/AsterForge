@@ -1647,6 +1647,31 @@ cutover: stop old instances before the new one migrates. (#139)
   AdoptedEnabledAt}`, `MfaFieldProblem::{Timestamp, OutOfRange}` and
   `MfaStoreError::AdoptedStepAfterTheWindow`.
 
+- **Mail allowances of several windows (breaking, #230)** — a cooldown allowed one send per
+  period; the design's limits are several at once (one a minute and four new links an hour;
+  three a day to the same address). `CooldownStore::try_start_in` and `CooldownDecision` are
+  replaced by `try_take_in(txn, purpose, subjects, &Allowance) -> AllowanceDecision { Taken,
+  UsedUp { retry_after } }`. An `Allowance` is one to four `AllowanceWindow`s (`count` 1 to 16
+  per `CooldownPeriod`, distinct periods), built from configuration; a plain cooldown is
+  `Allowance::one_per(period)`. Each take is a stored slot: a take needs a free slot in every
+  window of every subject, takes the earliest of each, and otherwise moves nothing. Windows are
+  named by their period, so windows of one purpose with the same period share their slots
+  across allowances (the minute shared by a new link and the same link again).
+  `CooldownSubject::Pair(subject, address)` limits one requester's mail to one address, and
+  `clear_in(txn, purpose, subjects)` frees a purpose's slots (a used link, a changed address).
+  `delete_expired` deletes slot rows that are free again, the placeholders a take leaves
+  included; it and `clear_in` lock rows one primary key at a time in key order, as a take does
+  (the upkeep skipping rows a take holds), and delete by primary key, so neither deadlocks with
+  a take. `VerificationFieldProblem::Duplicate` and `CooldownField::Windows` are new.
+  - **Migration (products):** build an `Allowance` where a `CooldownPeriod` was passed, call
+    `try_take_in` where `try_start_in` was, and match `AllowanceDecision`. The test-support read
+    `find` is replaced by `slots` (`AllowanceSlotSnapshot` per taken slot). The log event is
+    `verification allowance decided` (`decision` `taken` or `used_up`).
+  - **Schema:** the unreleased entry `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns`
+    changes in place: one row per slot, primary key `(subject_digest, purpose, period_secs,
+    slot)`. It is in no published version; databases migrated from master before this change
+    must be recreated.
+
 - **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
   there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
   comparisons on these columns give the same order on all three backends (prefix queries use the
