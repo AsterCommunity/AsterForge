@@ -8,20 +8,21 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
 use super::held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
+    AccountLock, Actor, AdminHeld, AdminLock, ContinuedLock, Created, DeletedHeld, DeletedLock,
+    Held, HeldSession, HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
 };
 use super::model::{Account, LoginAccount, NewAccount};
+use super::pending::PendingLookup;
 use super::proof::sealed::Proven as _;
-use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
+use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
-use super::sign_in::PendingSignIn;
+use super::sign_in::{Continued, InPlace, NewSession, PendingSignIn};
 use crate::ACCOUNTS_DOMAIN;
-use crate::account::stage::{NoAccount, Open};
+use crate::account::stage::{self, NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
@@ -101,23 +102,86 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => SignInLock::Pending(PendingSignIn::new(held, by.factors)),
+                Some(held) => {
+                    SignInLock::Pending(PendingSignIn::new(held, NewSession::new(by.factors)))
+                }
                 None => SignInLock::Refused,
             },
         )
     }
 
-    /// Locks the account of a session, for something its user does. The session is judged under
-    /// the lock: it is [`SessionLock::SignInAgain`] when the account's sessions were ended, the
-    /// account may no longer sign in, or the sign-in is not `recency`.
+    /// Continues the pending sign-in `found` ([`Sessions::find_pending`](super::Sessions::find_pending),
+    /// on the connection before this transaction), to complete it in this transaction with the
+    /// second factor. The account's lock is the first statement; then the row is locked by its key
+    /// at the `Flow` stage and checked again (the token, the account, the version, the expiry). It
+    /// is [`ContinuedLock::SignInAgain`] when:
+    ///
+    /// - the row is gone: completed by another request (a token signs in once), dropped as the
+    ///   oldest beyond [`PENDING_SIGN_INS_KEPT`](super::PENDING_SIGN_INS_KEPT), or cleaned;
+    /// - it expired ([`PENDING_SIGN_IN_LIFETIME`](super::PENDING_SIGN_IN_LIFETIME));
+    /// - the account's session version moved since the first factor passed (a password change,
+    ///   "sign out everywhere");
+    /// - the account may no longer sign in.
+    ///
+    /// In the last three the row can never complete, so it is deleted in this transaction, with
+    /// the product's extras: commit, and the token then finds nothing.
+    ///
+    /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at the `Flow`
+    /// stage, then hand the code to the second-factor step (`MfaStore::second_factor_in`, feature
+    /// `mfa`). Completing deletes the row; a wrong code or a spent budget leaves it for another try.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn continue_sign_in<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        found: &PendingLookup,
+    ) -> Result<ContinuedLock<'t>> {
+        let Some(held) = self.hold(auth, found.account).await? else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let held = held.advance::<stage::Flow>();
+        let txn = held.auth().transaction();
+        let aster_forge_db::lock::LockedOne::Found(row) =
+            super::pending::lock(&txn, &found.id).await?
+        else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let row = row.into_row();
+        if row.token_hash != found.token_hash || row.account_id != held.account().id().get() {
+            return Ok(ContinuedLock::SignInAgain);
+        }
+        let account = held.account();
+        let current = account.may_sign_in()
+            && u64::try_from(row.session_version).ok() == Some(account.session_version().value())
+            && held.locked_at() < row.expires_at;
+        if !current {
+            // It can never complete: gone now, with the product's extras, not at its expiry.
+            super::pending::delete(&txn, &row.id).await?;
+            return Ok(ContinuedLock::SignInAgain);
+        }
+        Ok(ContinuedLock::Pending(PendingSignIn::new(
+            held,
+            Continued::new(row.id),
+        )))
+    }
+
+    /// Locks the account of a session, then the session's own row (`FOR UPDATE`), for something
+    /// its user does. The session is judged under both: it is [`SessionLock::SignInAgain`] when
+    /// it was revoked or expired, the account's sessions were ended, the account may no longer
+    /// sign in, or the sign-in (the row's sign-in time) is not `recency`.
     ///
     /// `by` is the proof the operation asks for ([`SessionKind`]): a
     /// [`SessionProof`](super::SessionProof) for anything a signed-in user does, a
     /// [`PasswordChangeProof`](super::PasswordChangeProof) for changing the own password, an
-    /// [`AccessReviewProof`](super::AccessReviewProof) for the access review. A restricted session makes only the last two.
+    /// [`AccessReviewProof`](super::AccessReviewProof) for the access review. A restricted
+    /// session makes only the last two.
     ///
-    /// Insert everything that gives access in this transaction: with [`Recency::Recent`] a passkey
-    /// or an app password, with [`Recency::Any`] a share.
+    /// Insert everything that gives access in this transaction, through the
+    /// [`HeldSession`](super::HeldSession): with [`Recency::Recent`] a passkey or an app password,
+    /// with [`Recency::Any`] a share. A revoke of this session waits for the transaction, so the
+    /// insert can't land after it.
     ///
     /// # Errors
     ///
@@ -129,20 +193,79 @@ impl AccountStore {
         recency: Recency,
     ) -> Result<SessionLock<'t>> {
         let session = by.proven();
-        Ok(
-            match self
-                .hold_signed_in(auth, session.account, session.session_version)
-                .await?
-            {
-                Some(held)
-                    if recency == Recency::Any
-                        || is_recent(session.signed_in_at, held.locked_at()) =>
-                {
-                    SessionLock::Held(held)
-                }
-                _ => SessionLock::SignInAgain,
-            },
+        let Some(held) = self
+            .hold_signed_in(auth, session.account, session.session_version)
+            .await?
+        else {
+            return Ok(SessionLock::SignInAgain);
+        };
+        let Some(row) = live_row(
+            &held.auth().transaction(),
+            held.account(),
+            held.locked_at(),
+            session,
         )
+        .await?
+        else {
+            return Ok(SessionLock::SignInAgain);
+        };
+        if recency == Recency::Recent && !is_recent(row.signed_in_at, held.locked_at()) {
+            return Ok(SessionLock::SignInAgain);
+        }
+        Ok(SessionLock::Held(HeldSession::new(
+            held,
+            session.session.clone(),
+        )))
+    }
+
+    /// "Confirm it's you" in a live session: the user is to prove again who they are, and the
+    /// session is to count as just signed in. It is [`ReverifyLock::Pending`] when, under the
+    /// account's lock, the session is live (its version is current and the account may sign in);
+    /// else [`ReverifyLock::SignInAgain`], with nothing written.
+    ///
+    /// The pending confirmation is completed by the second-factor step in this transaction
+    /// (`MfaStore::second_factor_in`, or
+    /// [`NoSecondFactors::sign_in`](super::NoSecondFactors::sign_in)) with what the user gave, a
+    /// [`ReverifyInput`](super::ReverifyInput): the live session already counts as one factor, so
+    /// an account with TOTP confirms with its code alone (or a passkey with user verification),
+    /// and one without confirms with a password or a passkey. Only that step gives the
+    /// [`Reverified`](super::Reverified), and it writes this session's sign-in time itself; the
+    /// session version does not move, so no session ends. Then the product repeats the action
+    /// that asked for a recent sign-in.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn reverify<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        session: &SessionProof,
+    ) -> Result<ReverifyLock<'t>> {
+        let session = session.proven();
+        let Some(held) = self
+            .hold_signed_in(auth, session.account, session.session_version)
+            .await?
+        else {
+            aster_forge_logging::debug!(reason = "session", "reverify refused");
+            return Ok(ReverifyLock::SignInAgain);
+        };
+        // The session's own row, locked for the sign-in time the confirmation writes.
+        if live_row(
+            &held.auth().transaction(),
+            held.account(),
+            held.locked_at(),
+            session,
+        )
+        .await?
+        .is_none()
+        {
+            aster_forge_logging::debug!(reason = "session", "reverify refused");
+            return Ok(ReverifyLock::SignInAgain);
+        }
+        Ok(ReverifyLock::Pending(PendingSignIn::new(
+            held,
+            InPlace::new(session.session.clone()),
+        )))
     }
 
     /// Locks the target of an administrative change and the account acting on it, in ascending id
@@ -207,17 +330,22 @@ impl AccountStore {
         };
         let actor = match session {
             None => None,
-            Some(session) => match row_of(session.account) {
-                Some((actor, _))
-                    if actor.may_sign_in()
-                        && actor.session_version() == session.session_version
-                        && (recency == Recency::Any
-                            || is_recent(session.signed_in_at, locked_at)) =>
-                {
-                    Some(actor.id())
+            Some(session) => {
+                let Some((actor, _)) = row_of(session.account) else {
+                    return Ok(AdminLock::SignInAgain);
+                };
+                if actor.session_version() != session.session_version {
+                    return Ok(AdminLock::SignInAgain);
                 }
-                _ => return Ok(AdminLock::SignInAgain),
-            },
+                // The actor's session row, after both account locks.
+                let Some(row) = live_row(&txn, actor, locked_at, session).await? else {
+                    return Ok(AdminLock::SignInAgain);
+                };
+                if recency == Recency::Recent && !is_recent(row.signed_in_at, locked_at) {
+                    return Ok(AdminLock::SignInAgain);
+                }
+                Some(actor.id())
+            }
         };
         let Some((account, _)) = row_of(target) else {
             return Ok(AdminLock::NotFound);
@@ -282,8 +410,8 @@ impl AccountStore {
         )
     }
 
-    /// Ends every session of the held account ("sign out everywhere"), and every first factor
-    /// that passed but has no session yet: the account's own [`Held`], or an administrator's
+    /// Ends every session of the held account ("sign out everywhere": every live session row is
+    /// revoked in this transaction), and every first factor that passed but has no session yet: the account's own [`Held`], or an administrator's
     /// [`AdminHeld`] (its target). Returns the new version, which the held account has too.
     ///
     /// # Errors
@@ -302,6 +430,14 @@ impl AccountStore {
         let next = current.next().map_err(|_| exhausted())?;
         let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
         rows::set_session_version(&held.transaction(), account, stored, held.read_at()).await?;
+        // Every live session ends with the version: revoked in the same transaction.
+        super::sessions::rows::revoke_live(
+            &held.transaction(),
+            account,
+            held.read_at(),
+            super::sessions::rows::LiveOf::Every,
+        )
+        .await?;
         held.held_mut().session_version = next;
         Ok(next)
     }
@@ -486,6 +622,26 @@ impl AccountStore {
             held.account().may_sign_in() && held.account().session_version() == version
         }))
     }
+}
+
+/// The session row of `session`, locked after the account's lock, if it is a live browser
+/// session of `account` at `now`: not revoked, not expired, of the account's current version. A
+/// bearer session (a launcher's) never acts as one.
+async fn live_row(
+    txn: &impl aster_forge_db::transaction::InTransaction,
+    account: &Account,
+    now: DateTime<Utc>,
+    session: &super::proof::ProvenSession,
+) -> Result<Option<super::sessions::entity::Model>> {
+    let aster_forge_db::lock::LockedOne::Found(row) =
+        super::sessions::rows::lock(txn, &session.session).await?
+    else {
+        return Ok(None);
+    };
+    let row = row.into_row();
+    let browser = super::sessions::rows::credential_of(&row.kind)
+        == Some(super::sessions::SessionCredential::Browser);
+    Ok((browser && super::sessions::rows::is_live(&row, account, now)).then_some(row))
 }
 
 /// Whether the sign-in lies within [`RECENT_SIGN_IN`] of `now`, either way: another instance's

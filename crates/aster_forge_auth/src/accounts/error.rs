@@ -52,6 +52,10 @@ pub enum AccountStoreError {
     /// classification.
     #[error("the account database operation failed")]
     Database(#[from] DbError),
+    /// Signing a session's tokens failed (a key of the wrong size, a token over the domain's
+    /// budget). Nothing was written: return it so the transaction rolls back.
+    #[error("the session's tokens could not be signed")]
+    Signing(#[source] crate::AuthError),
 }
 
 impl AccountStoreError {

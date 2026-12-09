@@ -1,9 +1,47 @@
 //! Fixed wire vectors from the previous JWT codec, independently checked with Python's
 //! stdlib hmac/hashlib. They pin access and refresh compatibility for all three algorithms.
 
-use aster_forge_auth::*;
+use crate::*;
 use aster_forge_utils::time::ManualClock;
 use std::sync::Arc;
+
+/// A signer whose pairs are issued at `at` (Unix seconds): the clock the session store's row
+/// gives in production.
+struct Clocked {
+    signer: JwtSigner,
+    at: i64,
+}
+
+fn clocked(key: JwtKey, domain: JwtDomain, at: i64, ids: Arc<dyn IdSource>) -> Clocked {
+    Clocked {
+        signer: JwtSigner::new(key, domain, ids),
+        at,
+    }
+}
+
+impl Clocked {
+    /// The pair of one session, issued at `self.at`.
+    fn issue(
+        &self,
+        subject: AccountPublicId,
+        session: SessionId,
+        version: SessionVersion,
+        restriction: Restriction,
+        lifetimes: TokenLifetimes,
+    ) -> Result<AuthTokenPair> {
+        let expiry = |lifetime: TokenLifetime| self.at.saturating_add(lifetime.get::<i64>());
+        self.signer.sign_pair(&super::PairClaims {
+            subject,
+            session,
+            version,
+            restriction,
+            refresh_jti: self.signer.next_refresh_jti()?,
+            issued_at: self.at,
+            access_expires_at: expiry(lifetimes.access),
+            refresh_expires_at: expiry(lifetimes.refresh),
+        })
+    }
+}
 
 const NOW: i64 = 1_700_000_000;
 
@@ -33,11 +71,11 @@ fn domain(algorithm: JwtAlgorithm) -> JwtDomain {
         .with_algorithm(algorithm)
 }
 
-fn signer(key: JwtKey, domain: JwtDomain) -> JwtSigner {
-    JwtSigner::new(key, domain, Arc::new(fixed(NOW)), Arc::new(FixedIds))
+fn signer(key: JwtKey, domain: JwtDomain) -> Clocked {
+    clocked(key, domain, NOW, Arc::new(FixedIds))
 }
 
-fn issue(signer: &JwtSigner) -> Result<AuthTokenPair> {
+fn issue(signer: &Clocked) -> Result<AuthTokenPair> {
     signer.issue(
         "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
             .parse::<AccountPublicId>()

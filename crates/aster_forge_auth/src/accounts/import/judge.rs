@@ -118,12 +118,16 @@ impl Judge {
                 None
             }
         };
-        if row.session_version < 1 {
+        if row.session_version < 1 || row.session_version == i64::MAX {
             self.refuse(
                 id,
                 ImportField::SessionVersion,
                 Some(row.session_version.to_string().as_str()),
-                ImportProblem::BelowOne,
+                if row.session_version < 1 {
+                    ImportProblem::BelowOne
+                } else {
+                    ImportProblem::AtTheLargest
+                },
                 Some(AccountFix::ResetSessionVersion),
             );
         }
@@ -214,7 +218,9 @@ pub(super) fn judge(
                 password_hash,
                 status,
                 must_change_password: row.must_change_password,
-                session_version: row.session_version,
+                // One on: every token the product issued under the old version ends at the
+                // upgrade, also those that check nothing but the version (WOPI, say).
+                session_version: row.session_version.saturating_add(1),
                 created_at: row.created_at,
                 updated_at: row.updated_at,
             });

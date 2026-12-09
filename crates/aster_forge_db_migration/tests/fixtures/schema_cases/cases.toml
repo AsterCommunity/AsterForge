@@ -155,6 +155,13 @@ layer = "entity"
 what = "a missing table, and a declaration naming no entity column, are refused"
 
 [[case]]
+id = "check-constraint-declared"
+origin = "new"
+backends = ["sqlite"]
+layer = "entity"
+what = "a migration's named check constraint must be declared with check; a missing or different one is refused"
+
+[[case]]
 id = "entity-default-end-to-end"
 origin = "new"
 backends = ["sqlite"]
