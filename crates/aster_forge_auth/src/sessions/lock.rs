@@ -10,10 +10,11 @@ use crate::shared::{AuthTxn, SessionId};
 use super::{RECENT_SIGN_IN, Recency, SessionKind};
 
 /// The account's lock taken for a live session
-/// ([`AccountStore::lock_session`](super::AccountStore::lock_session)): the lock, and the session
-/// whose row was found live under it, as one value, so the two can't belong to different
+/// ([`AccountStore::lock_session`](crate::accounts::AccountStore::lock_session)): the lock, and the
+/// session whose row was found live under it, as one value, so the two can't belong to different
 /// accounts. The witness a product's insert of anything that gives access (a passkey, an app
-/// password, a share) takes, and what [`Sessions::revoke_others_in`](super::Sessions::revoke_others_in)
+/// password, a share) takes, and what
+/// [`Sessions::revoke_others_in`](super::Sessions::revoke_others_in)
 /// and [`Sessions::sign_out_in`](super::Sessions::sign_out_in) act for. Only the kernel makes one,
 /// and it can't leave the transaction's callback.
 #[derive(Debug)]
@@ -46,7 +47,7 @@ impl<'t> HeldSession<'t> {
     }
 }
 
-/// What [`AccountStore::lock_session`](super::AccountStore::lock_session) decided.
+/// What [`AccountStore::lock_session`](crate::accounts::AccountStore::lock_session) decided.
 #[derive(Debug)]
 #[must_use]
 pub enum SessionLock<'t> {

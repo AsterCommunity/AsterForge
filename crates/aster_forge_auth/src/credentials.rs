@@ -1,7 +1,7 @@
-//! Local passwords: password-hash execution (feature `password`), login failure backoff and the
-//! identifiers it keys on (`login-backoff`), and the one local-password entry point
-//! ([`CredentialVerifier`], `credentials`): identifier parsing, the backoff check, the lookup, one
-//! hash (a dummy for unknown accounts), then the account.
+//! Local passwords: password-hash execution (feature `password`), and with feature `credentials`
+//! the login failure backoff, the identifiers it keys on, and the one local-password entry point
+//! (`CredentialVerifier`): identifier parsing, the backoff check, the lookup, one hash (a dummy for
+//! unknown accounts), then the account.
 
 #[cfg(feature = "credentials")]
 mod identifier;

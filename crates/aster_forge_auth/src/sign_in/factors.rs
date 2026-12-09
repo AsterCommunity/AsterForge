@@ -30,11 +30,12 @@ pub enum PasskeyVerification {
 
 /// A first factor passed: the account, the session version it passed at, and what it proves on
 /// its own. It starts a sign-in
-/// ([`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor)) that only the
-/// second-factor step completes, and nothing else.
+/// ([`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor)) that
+/// only the second-factor step completes, and nothing else.
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::accounts::{FirstFactor, SessionProof};
+/// # use aster_forge_auth::sessions::SessionProof;
+/// # use aster_forge_auth::sign_in::FirstFactor;
 /// # fn signed_in(_: &SessionProof) {}
 /// # fn add_passkey(password_passed: &FirstFactor) {
 /// signed_in(password_passed);
@@ -48,8 +49,9 @@ pub struct FirstFactor {
 }
 
 impl FirstFactor {
-    /// The account's password passed the [`CredentialVerifier`](crate::credentials::CredentialVerifier), with
-    /// its backoff: one factor.
+    /// The account's password passed the
+    /// [`CredentialVerifier`](crate::credentials::CredentialVerifier), with its backoff: one
+    /// factor.
     #[must_use]
     pub const fn password(verified: &VerifiedCredential<LoginAccount, LoginIdentifier>) -> Self {
         Self::of(verified.account().account(), Factors::FirstOnly)

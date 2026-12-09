@@ -131,8 +131,9 @@ impl<'t, S> AdminHeld<'t, S> {
         self.target.account()
     }
 
-    /// The acting account, still locked; `None` for [`Actor::Offline`]. Read its profile (its
-    /// role) by this id in the same transaction.
+    /// The acting account, still locked; `None` for
+    /// [`Actor::Offline`](crate::sessions::Actor::Offline). Read its profile (its role) by this id
+    /// in the same transaction.
     #[must_use]
     pub const fn actor(&self) -> Option<AccountId> {
         self.actor
@@ -167,7 +168,8 @@ pub enum DeletedLock<'t> {
 /// [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) makes one:
 ///
 /// ```compile_fail,E0451
-/// # use aster_forge_auth::{AuthTxn, accounts::{DeletedAccount, DeletedHeld}};
+/// # use aster_forge_auth::accounts::{DeletedAccount, DeletedHeld};
+/// # use aster_forge_auth::shared::AuthTxn;
 /// # fn forge<'t>(
 ///     auth: AuthTxn<'t, aster_forge_auth::shared::stage::Account>,
 ///     account: DeletedAccount,

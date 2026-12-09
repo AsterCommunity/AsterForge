@@ -4,7 +4,7 @@
 //! conversion truncates here, once. This is one of Forge's documented exemptions from the rule
 //! that time is read through `aster_forge_db::clock::Clock` (#404): no database lock precedes
 //! these readings (a token's `iat`/`exp` leaves the process inside the token, the backoff counts
-//! in a cache), and `aster_forge_auth`'s `jwt` feature does not depend on `aster_forge_db`.
+//! in a cache), and `aster_forge_auth`'s `tokens` feature does not depend on `aster_forge_db`.
 
 use aster_forge_utils::time::TimeSource;
 

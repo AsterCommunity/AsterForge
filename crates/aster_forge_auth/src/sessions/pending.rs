@@ -21,7 +21,8 @@ pub const PENDING_SIGN_IN_LIFETIME: Duration = Duration::from_mins(5);
 
 /// The pending sign-ins one account keeps: starting one more deletes the oldest beyond these, so
 /// someone who knows the password can't grow the table between cleanups. The token of a deleted
-/// one then continues nothing ([`ContinuedLock::SignInAgain`](super::ContinuedLock::SignInAgain)).
+/// one then continues nothing
+/// ([`ContinuedLock::SignInAgain`](crate::sign_in::ContinuedLock::SignInAgain)).
 pub const PENDING_SIGN_INS_KEPT: usize = 5;
 
 /// A sign-in waiting for its second factor (`SignInDecision::SecondFactorNeeded`, feature
@@ -62,8 +63,10 @@ impl std::fmt::Debug for PendingToken {
     }
 }
 
-/// A pending sign-in found by its token ([`Sessions::find_pending`](super::Sessions::find_pending)),
-/// before any transaction: what [`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in)
+/// A pending sign-in found by its token
+/// ([`Sessions::find_pending`](super::Sessions::find_pending)),
+/// before any transaction: what
+/// [`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)
 /// locks. Finding it decides nothing; the continuation locks the account, then the row, and checks
 /// again.
 pub struct PendingLookup {

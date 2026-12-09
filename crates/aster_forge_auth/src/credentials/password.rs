@@ -14,7 +14,7 @@ use crate::credentials::PasswordHashConcurrency;
 #[derive(Debug, thiserror::Error)]
 pub enum PasswordWorkError {
     /// No immediate execution permit is available. Only returned by
-    /// [`crate::credentials::PasswordHashRuntime::try_verify_password`]; queued
+    /// [`PasswordHashRuntime::try_verify_password`](crate::credentials::PasswordHashRuntime::try_verify_password); queued
     /// verification waits for a permit instead.
     #[error("password work budget exhausted")]
     Busy,

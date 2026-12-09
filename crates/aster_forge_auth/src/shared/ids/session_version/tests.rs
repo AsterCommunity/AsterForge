@@ -1,7 +1,7 @@
 use super::SessionVersion;
 use crate::shared::AuthError;
 
-/// Runs in every feature set: the type needs no `jwt`.
+/// Runs in every feature set: the type needs no `tokens`.
 #[test]
 fn versions_advance_and_never_wrap() {
     assert_eq!(

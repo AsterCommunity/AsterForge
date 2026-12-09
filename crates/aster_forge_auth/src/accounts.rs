@@ -1,79 +1,24 @@
-//! Accounts and their sessions in Forge-owned tables (feature `accounts`): who may sign in, with
-//! which address and password, every session they have, and the first lock of every auth write.
+//! Accounts in a Forge-owned table (feature `accounts`): who may sign in, with which address and
+//! password, and the first lock of every auth write.
 //!
-//! [`AccountStore`] owns `aster_forge_auth_accounts` and [`Sessions`] `aster_forge_auth_sessions`
-//! (domain [`ACCOUNTS_DOMAIN`](crate::accounts::ACCOUNTS_DOMAIN)). Products keep everything else about a
-//! user (role, quota, display name) in a profile table of their own whose key references the
-//! account's `id`, and their per-session extras (address, user agent, last seen) in a table keyed
-//! by the session's `sid`.
+//! [`AccountStore`] owns `aster_forge_auth_accounts` (domain [`ACCOUNTS_DOMAIN`]), whose
+//! migrations (`migrations()`) also create the session and pending sign-in tables that
+//! [`crate::sessions`] and [`crate::sign_in`] write. Products keep everything else about a user
+//! (role, quota, display name) in a profile table of their own whose key references the account's
+//! `id`.
 //!
 //! - **Look up outside, lock first inside.** Find an account (`find_*_in`) before the transaction;
 //!   inside it, the store's lock is the first statement, and the decision is made on the row it
 //!   returns ([`Held::account`]). On `MySQL` an earlier plain read would fix the transaction's
 //!   snapshot, and later plain reads would not see what committed while it waited for the lock.
-//! - **A first factor is not a session.** [`FirstFactor`] (password, passkey) starts a sign-in
-//!   only; everything a signed-in user does takes a [`SessionProof`], built only from the live
-//!   session [`Sessions::live`] finds for the request's access token, which a refresh token, a
-//!   revoked or expired session, an ended version or a restricted session never gives.
-//! - **Only the kernel writes sessions.** [`Sessions::issue_in`] takes the [`SignedIn`]; the
-//!   refresh rotates on the session row ([`Sessions::refresh`], [`REFRESH_REUSE_GRACE`]); a
-//!   version bump revokes every live session, and [`Sessions`] revokes one, the others or this one.
-//!   The locks read the session row again ([`SessionLock::Held`] gives the [`HeldSession`], the
-//!   lock with its live session, that the product's inserts of anything that gives access take),
-//!   and recency is judged on its sign-in time.
-//! - **The second factor is the kernel's.** The account's lock gives a [`PendingSignIn`] that signs
-//!   nobody in; only the second-factor step under the same lock makes a [`SignedIn`]
-//!   (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors`] for a product without
-//!   second factors). An account with TOTP needs a code or a recovery code, whatever the first
-//!   factor, except a passkey asserted with user verification ([`PasskeyVerification`]), which
-//!   counts as both. Forge does not verify `WebAuthn` assertions (#529): the product does. An
-//!   instance's email-code requirement is the product's to enforce until Forge has email codes.
+//!   The sign-in locks ([`crate::sign_in`]) and the session locks ([`crate::sessions`]) are
+//!   methods of [`AccountStore`] too, so every auth write starts here.
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] is the one
 //!   read that counts the others.
 //!
 //! Every transaction that writes runs on `aster_forge_db`'s retrying boundaries over an
-//! [`AuthConnection`](crate::shared::AuthConnection). Issuing a session:
-//!
-//! ```ignore
-//! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
-//!     return Ok(SignIn::Refused);
-//! };
-//! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
-//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
-//!     SignInDecision::Completed(signed_in) => signed_in,
-//!     // A pending sign-in started: send its token in a `__Host-` cookie and ask for the code.
-//!     SignInDecision::SecondFactorNeeded(pending) => return Ok(SignIn::AskForTheCode(pending)),
-//!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
-//!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
-//! };
-//! let (held, issued) = sessions.issue_in(signed_in, lifetimes).await?;
-//! insert_session_extras(&held.auth().transaction(), issued.session(), ..).await?;
-//! ```
-//!
-//! The second request continues the pending sign-in from its token alone: looked up outside, the
-//! account locked first inside.
-//!
-//! ```ignore
-//! // `Sessions` finds it on its connection, before the transaction:
-//! let Some(found) = sessions.find_pending(&cookie_token).await? else { return Ok(SignIn::Again) };
-//! // `AccountStore` locks the account, then the row, as the transaction's first statements:
-//! let ContinuedLock::Pending(pending) = accounts.continue_sign_in(txn, &found).await? else {
-//!     return Ok(SignIn::Again);
-//! };
-//! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
-//! let decision = mfa.second_factor_in(pending.advance(), SecondFactorInput::Totp(&code), &budget).await?;
-//! ```
-//!
-//! Anything that gives access (a passkey, an app password, a share) is inserted under the
-//! account's lock as well, or an insert authorised before a password reset lands after it:
-//!
-//! ```ignore
-//! let SessionLock::Held(held) = accounts.lock_session(txn, &session, Recency::Recent).await? else {
-//!     return Ok(AddPasskey::SignInAgain);
-//! };
-//! insert_passkey(&held, ..).await?; // the product's repository takes the held session
-//! ```
+//! [`AuthConnection`](crate::shared::AuthConnection).
 
 pub(crate) mod entity;
 mod error;

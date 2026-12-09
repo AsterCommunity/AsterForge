@@ -1,6 +1,50 @@
 //! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] (a new
 //! session) or [`Reverified`] (in place) once the second-factor step completed it, and
 //! [`NoSecondFactors`] for a product without second factors.
+//!
+//! **The second factor is the kernel's.** The account's lock gives a [`PendingSignIn`] that signs
+//! nobody in; only the second-factor step under the same lock makes a [`SignedIn`]
+//! (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors`] for a product without
+//! second factors). An account with TOTP needs a code or a recovery code, whatever the first
+//! factor, except a passkey asserted with user verification ([`PasskeyVerification`]), which
+//! counts as both. Forge does not verify `WebAuthn` assertions (#529): the product does. An
+//! instance's email-code requirement is the product's to enforce until Forge has email codes.
+//!
+//! [`FirstFactor`] (password, passkey) starts a sign-in only; it is no session.
+//! [`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor) locks the
+//! account, then the second-factor step completes the sign-in, and the session store issues the
+//! session. Issuing a session:
+//!
+//! ```ignore
+//! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
+//!     return Ok(SignIn::Refused);
+//! };
+//! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
+//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
+//!     SignInDecision::Completed(signed_in) => signed_in,
+//!     // A pending sign-in started: send its token in a `__Host-` cookie and ask for the code.
+//!     SignInDecision::SecondFactorNeeded(pending) => return Ok(SignIn::AskForTheCode(pending)),
+//!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
+//!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
+//! };
+//! let (held, issued) = sessions.issue_in(signed_in, lifetimes).await?;
+//! insert_session_extras(&held.auth().transaction(), issued.session(), ..).await?;
+//! ```
+//!
+//! The second request continues the pending sign-in from its token alone: looked up outside, the
+//! account locked first inside.
+//!
+//! ```ignore
+//! // `Sessions` finds it on its connection, before the transaction:
+//! let Some(found) = sessions.find_pending(&cookie_token).await? else { return Ok(SignIn::Again) };
+//! // `AccountStore` locks the account, then the row, as the transaction's first statements:
+//! let ContinuedLock::Pending(pending) = accounts.continue_sign_in(txn, &found).await? else {
+//!     return Ok(SignIn::Again);
+//! };
+//! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
+//! let decision = mfa.second_factor_in(pending.advance(), SecondFactorInput::Totp(&code), &budget).await?;
+//! ```
+//!
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaCheckError, SchemaGap};
@@ -28,11 +72,11 @@ pub use lock::{ContinuedLock, ReverifyLock, SignInLock};
 pub use mfa::SignInDecision;
 
 /// A sign-in waiting for its second-factor step, on its account locked by
-/// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor) (a new session,
-/// [`NewSession`]) or [`AccountStore::reverify`](super::AccountStore::reverify) (in place,
-/// [`InPlace`]), at stage `S` of the lock order. It signs nobody in: only the second-factor step
-/// completes it, in the same transaction (`MfaStore::second_factor_in` with feature `mfa`, or
-/// [`NoSecondFactors::sign_in`]), at the `Mfa` stage, with the purpose's input
+/// [`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor) (a new
+/// session, [`NewSession`]) or [`AccountStore::reverify`](crate::accounts::AccountStore::reverify)
+/// (in place, [`InPlace`]), at stage `S` of the lock order. It signs nobody in: only the
+/// second-factor step completes it, in the same transaction (`MfaStore::second_factor_in` with
+/// feature `mfa`, or [`NoSecondFactors::sign_in`]), at the `Mfa` stage, with the purpose's input
 /// ([`SignInPurpose`]). Dropping it completes nothing.
 ///
 /// Between the two steps a product locks its own flow row at the `Flow` stage, where
@@ -151,8 +195,8 @@ impl std::fmt::Debug for SecondFactorInput<'_> {
 }
 
 /// What a signed-in user gives to confirm in place who they are
-/// ([`AccountStore::reverify`](super::AccountStore::reverify)). The live session already counts as
-/// one factor (47, 2026-12-09), so:
+/// ([`AccountStore::reverify`](crate::accounts::AccountStore::reverify)). The live session already
+/// counts as one factor (47, 2026-12-09), so:
 ///
 /// | Account | Confirms | Refused |
 /// |---|---|---|
@@ -247,8 +291,9 @@ mod purpose {
     }
 }
 
-/// A sign-in that issues a new session ([`super::AccountStore::lock_first_factor`]): it completes
-/// into a [`SignedIn`], with a [`SecondFactorInput`].
+/// A sign-in that issues a new session
+/// ([`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor)): it
+/// completes into a [`SignedIn`], with a [`SecondFactorInput`].
 #[derive(Debug)]
 pub struct NewSession {
     factors: Factors,
@@ -298,7 +343,8 @@ impl purpose::Complete for NewSession {
     }
 }
 
-/// A sign-in continued from its pending row ([`super::AccountStore::continue_sign_in`]): the
+/// A sign-in continued from its pending row
+/// ([`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)): the
 /// first factor passed in an earlier request, so it completes into a [`SignedIn`] only with a code
 /// ([`SecondFactorInput::Totp`] or [`SecondFactorInput::RecoveryCode`]) of the account's active
 /// TOTP, and completing deletes the row, so the token signs in once. When the account no longer
@@ -356,7 +402,8 @@ impl purpose::Complete for Continued {
     }
 }
 
-/// A signed-in user confirming in place who they are ([`super::AccountStore::reverify`]): it
+/// A signed-in user confirming in place who they are
+/// ([`AccountStore::reverify`](crate::accounts::AccountStore::reverify)): it
 /// completes into a [`Reverified`] for their session, with a [`ReverifyInput`].
 #[derive(Debug)]
 pub struct InPlace {
@@ -528,7 +575,7 @@ impl NoSecondFactors {
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::Database`](super::AccountStoreError::Database) when confirming in
+    /// [`AccountStoreError::Database`] when confirming in
     /// place could not write the sign-in time; return it so the transaction rolls back.
     pub async fn sign_in<'t, P: SignInPurpose>(
         &self,

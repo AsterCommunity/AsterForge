@@ -67,7 +67,7 @@ pub const DEFAULT_MAX_PASSWORD_BYTES: InputBytes = InputBytes::new::<1024>();
 /// [`CredentialRejectionReason::MalformedIdentifier`] like any other:
 ///
 /// ```
-/// use aster_forge_auth::{CredentialIdentifier, ExactIdentifier, IdentifierParser};
+/// use aster_forge_auth::credentials::{CredentialIdentifier, ExactIdentifier, IdentifierParser};
 /// use aster_forge_utils::reverse_dns::ReverseDns;
 ///
 /// const WEBDAV_ACCOUNTS: ReverseDns = ReverseDns::new("com.example.drive.webdav");

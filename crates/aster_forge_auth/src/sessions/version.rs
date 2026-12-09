@@ -6,8 +6,10 @@ use crate::shared::SessionVersion;
 
 impl AccountStore {
     /// Ends every session of the held account ("sign out everywhere": every live session row is
-    /// revoked in this transaction), and every first factor that passed but has no session yet: the account's own [`Held`], or an administrator's
-    /// [`AdminHeld`] (its target). Returns the new version, which the held account has too.
+    /// revoked in this transaction), and every first factor that passed but has no session yet: the
+    /// account's own [`Held`](crate::accounts::Held), or an administrator's
+    /// [`AdminHeld`](crate::accounts::AdminHeld) (its target). Returns the new version, which the
+    /// held account has too.
     ///
     /// # Errors
     ///

@@ -1,7 +1,31 @@
 //! Sessions in a Forge-owned table ([`Sessions`], feature `accounts`): issued from a completed
 //! sign-in, checked on every request, refreshed, revoked and listed by the kernel alone; the
 //! proofs of a live session an operation takes ([`SessionProof`]); and the pending sign-ins that
-//! wait for their second factor between two requests ([`PendingLookup`]).
+//! wait for their second factor between two requests ([`PendingLookup`]). Products keep their
+//! per-session extras (address, user agent, last seen) in a table keyed by the session's `sid`.
+//!
+//! - **A first factor is not a session.** [`FirstFactor`](crate::sign_in::FirstFactor) (password,
+//!   passkey) starts a sign-in only; everything a signed-in user does takes a [`SessionProof`],
+//!   built only from the live
+//!   session [`Sessions::live`](crate::sessions::Sessions::live) finds for the request's access
+//!   token, which a refresh token, a revoked or expired session, an ended version or a restricted
+//!   session never gives.
+//! - **Only the kernel writes sessions.** [`Sessions::issue_in`] takes the [`SignedIn`]; the
+//!   refresh rotates on the session row ([`Sessions::refresh`], [`REFRESH_REUSE_GRACE`]); a
+//!   version bump revokes every live session, and [`Sessions`] revokes one, the others or this one.
+//!   The locks read the session row again ([`SessionLock::Held`] gives the [`HeldSession`], the
+//!   lock with its live session, that the product's inserts of anything that gives access take),
+//!   and recency is judged on its sign-in time.
+//!
+//! Anything that gives access (a passkey, an app password, a share) is inserted under the
+//! account's lock as well, or an insert authorised before a password reset lands after it:
+//!
+//! ```ignore
+//! let SessionLock::Held(held) = accounts.lock_session(txn, &session, Recency::Recent).await? else {
+//!     return Ok(AddPasskey::SignInAgain);
+//! };
+//! insert_passkey(&held, ..).await?; // the product's repository takes the held session
+//! ```
 
 use std::num::NonZeroU32;
 
@@ -140,7 +164,7 @@ fn probe_claims() -> std::result::Result<PairClaims, AuthError> {
 ///   user.
 /// - **Cleaned** of ended rows ([`Self::delete_expired`]).
 ///
-/// It connects from the same `ForgeReady` as the [`AccountStore`](super::AccountStore).
+/// It connects from the same `ForgeReady` as the [`AccountStore`](crate::accounts::AccountStore).
 #[derive(Clone)]
 pub struct Sessions {
     db: DatabaseConnection,
@@ -428,9 +452,9 @@ impl Sessions {
     }
 
     /// The live session of `access_token`: the token verified as an access token, then its session
-    /// row and its account (two primary-key reads). `None` for an invalid or expired token, a session that
-    /// is gone, revoked or expired, a version that moved, or an account that may no longer sign
-    /// in. Session proofs ([`SessionProof`](super::SessionProof) and the restricted kinds) are built
+    /// row and its account (two primary-key reads). `None` for an invalid or expired token, a
+    /// session that is gone, revoked or expired, a version that moved, or an account that may no
+    /// longer sign in. Session proofs ([`SessionProof`] and the restricted kinds) are built
     /// from its answer only. Call it on every authenticated request.
     ///
     /// # Errors
@@ -585,8 +609,8 @@ impl Sessions {
 
     /// The pending sign-in of `token` (the second request of a sign-in), read without a lock on
     /// this store's connection, before the transaction that continues it
-    /// ([`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in)): look up outside,
-    /// lock first inside. `None` for an unknown token.
+    /// ([`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)): look
+    /// up outside, lock first inside. `None` for an unknown token.
     ///
     /// # Errors
     ///

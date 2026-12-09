@@ -1,7 +1,7 @@
 //! What every auth domain shares: the identifiers ([`AccountId`], [`AccountPublicId`],
-//! [`SessionVersion`], [`SessionId`], [`RefreshJti`]), the lock-order witness of auth writes
-//! ([`AuthTxn`], [`AuthConnection`], [`stage`], feature `accounts`), the names of the accounts
-//! domain's tables, and [`AuthError`].
+//! [`SessionVersion`], and with feature `tokens` `SessionId` and `RefreshJti`), [`AuthError`], and
+//! with feature `accounts` the lock-order witness of auth writes (`AuthTxn`, opened by an
+//! `AuthConnection`, and its `stage`s) and the names of the accounts domain's tables.
 
 mod error;
 mod ids;

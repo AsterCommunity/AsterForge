@@ -1,20 +1,27 @@
-//! Product-neutral local session authentication mechanics.
+//! Product-neutral local session authentication mechanics, one public module per domain. No
+//! feature is on by default: a consumer names what it uses.
 //!
-//! `aster_forge_auth` owns JWT token contracts and their validation (feature `tokens`),
-//! password-hash execution (`password`), login failure backoff (`login-backoff`) and the one
-//! local-password entry point (`credentials`). Feature `store` adds [`AccountId`] stores: the
-//! lock-order witness of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction.
-//! Feature `accounts` adds the account and session tables and their stores
-//! (`accounts::AccountStore`, `accounts::Sessions`): only the session store signs tokens, each from
-//! a session row it wrote, and refreshes, revokes and lists them. Feature `migrations` adds the
-//! Forge migration sets of the enabled capabilities and, with `accounts`, `accounts::import`, the
-//! one-time move of a product's users into the account table. Products own permissions, cookies,
-//! audit events, error presentation and their per-session extras, keyed by the session's `sid`.
+//! - [`shared`]: what every domain uses: the identifiers (`AccountId`, `AccountPublicId`,
+//!   `SessionVersion`, ...), `AuthError`, and with `accounts` the lock-order witness of auth writes
+//!   (`AuthTxn`, `AuthConnection`) and the table names.
+//! - `credentials` (features `password` and `credentials`): password-hash execution
+//!   (`PasswordHashRuntime`, all a consumer that only hashes needs), the login failure backoff and
+//!   the one local-password entry point (`CredentialVerifier`).
+//! - `tokens` (feature `tokens`): JWT token contracts and their validation with Forge HMAC; a
+//!   stateless verifier (a gateway, a WebSocket server) needs nothing else. The runtime
+//!   `JwtDomain` selects HS256, HS384, or HS512.
+//! - `accounts` (feature `accounts`): the account table and its store, the first lock of every
+//!   auth write; with `migrations`, its migration set and `accounts::import`, the one-time move of
+//!   a product's users into the account table.
+//! - `sessions` and `sign_in` (feature `accounts`): sessions in a Forge-owned table, which only
+//!   the session store signs, refreshes, revokes and lists, and the sign-in between its first and
+//!   second factor.
+//! - `mfa`, `verification` and `flows` (features of the same names): second factors, one-time
+//!   verification tokens and their cooldowns, and the account flows that mail a link.
 //!
-//! The `jwt` feature verifies compact JWTs with Forge HMAC; a stateless verifier (a gateway, a
-//! WebSocket server) needs nothing else. The runtime `JwtDomain` selects HS256, HS384, or HS512.
-//! Password, login backoff, and credentials can be used separately with default features
-//! disabled.
+//! Feature `migrations` adds the Forge migration sets of the enabled domains. Products own
+//! permissions, cookies, audit events, error presentation and their per-session extras, keyed by
+//! the session's `sid`.
 //!
 //! A duration or a count these APIs take from product configuration is an
 //! [`aster_forge_utils::setting::Bounded`] value with its range in its type (`TokenLifetime`,

@@ -50,7 +50,8 @@ impl ProvenSession {
     }
 }
 
-/// A proof of a live session, which [`AccountStore::lock_session`](super::AccountStore::lock_session)
+/// A proof of a live session, which
+/// [`AccountStore::lock_session`](crate::accounts::AccountStore::lock_session)
 /// checks again under the account's lock: [`SessionProof`], [`PasswordChangeProof`] or
 /// [`AccessReviewProof`]. Sealed:
 ///

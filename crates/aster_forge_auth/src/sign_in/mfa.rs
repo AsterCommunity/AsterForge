@@ -82,7 +82,8 @@ impl MfaStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::verify_totp_in`] and [`Self::use_recovery_code_in`]; [`crate::mfa::MfaStoreError::Database`]
+    /// As [`Self::verify_totp_in`] and [`Self::use_recovery_code_in`];
+    /// [`MfaStoreError::Database`](crate::mfa::MfaStoreError::Database)
     /// for the factor row's lock. Return the error from the callback so the transaction rolls back.
     pub async fn second_factor_in<'t, P: SignInPurpose>(
         &self,

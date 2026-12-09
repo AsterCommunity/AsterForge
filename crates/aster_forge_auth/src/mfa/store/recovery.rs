@@ -10,6 +10,8 @@ use crate::shared::AuthTxn;
 use crate::shared::setting::RecoveryCodeCount;
 use crate::shared::stage::Mfa;
 
+#[cfg(doc)]
+use super::MfaStoreError;
 use super::entity::recovery_code;
 use super::error::database;
 use super::{
@@ -19,19 +21,22 @@ use super::{
 
 impl MfaStore {
     /// Replaces the account's recovery codes with `count` new ones
-    /// ([`super::DEFAULT_RECOVERY_CODES`] is the usual count) and returns them, to show once.
+    /// ([`DEFAULT_RECOVERY_CODES`](crate::mfa::DEFAULT_RECOVERY_CODES) is the usual count) and
+    /// returns them, to show once.
     ///
     /// The old codes are deleted before the new ones are inserted, in the auth transaction. On
     /// an error, return it from the transaction callback so the transaction rolls
     /// back: committing could keep the deletion without the new codes. Cancelling the whole
     /// transaction call rolls back too, but cancelling only this method's future
     /// inside the callback (a `timeout` around it, say) does not end the transaction: return that
-    /// timeout from the callback as an error, never swallow it and return `Ok`. Show the codes only after the transaction call returned `Ok` (committed),
-    /// so the user never writes down codes that were not stored.
+    /// timeout from the callback as an error, never swallow it and return `Ok`. Show the codes only
+    /// after the transaction call returned `Ok` (committed), so the user never writes down codes
+    /// that were not stored.
     ///
     /// # Errors
     ///
-    /// [`MfaStoreError::Clock`] and [`MfaStoreError::Database`].
+    /// [`MfaStoreError::Clock`] and
+    /// [`MfaStoreError::Database`].
     pub async fn replace_recovery_codes_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
@@ -64,12 +69,15 @@ impl MfaStore {
 
     /// Consumes one of the account's recovery codes. One attempt of `budget` is taken first.
     /// Whitespace and `-` in the input are ignored and letters are uppercased; anything else
-    /// than [`super::RECOVERY_CODE_CHARS`] base32 characters is rejected without a query. A
-    /// code is accepted at most once, even concurrently, and never for another account.
+    /// than [`RECOVERY_CODE_CHARS`](crate::mfa::RECOVERY_CODE_CHARS) base32 characters is rejected
+    /// without a query. A code is accepted at most once, even concurrently, and never for another
+    /// account.
     ///
     /// # Errors
     ///
-    /// [`MfaStoreError::Budget`], [`MfaStoreError::Clock`] and [`MfaStoreError::Database`].
+    /// [`MfaStoreError::Budget`],
+    /// [`MfaStoreError::Clock`] and
+    /// [`MfaStoreError::Database`].
     pub async fn use_recovery_code_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,

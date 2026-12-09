@@ -48,8 +48,8 @@ impl std::fmt::Display for MfaFieldProblem {
     }
 }
 
-/// Errors of [`MfaStore`]. `Display` never shows secrets, codes or driver text: the sources
-/// carry the details.
+/// Errors of [`MfaStore`](crate::mfa::MfaStore). `Display` never shows secrets, codes or driver
+/// text: the sources carry the details.
 #[derive(Debug, thiserror::Error)]
 pub enum MfaStoreError {
     /// A request value was refused; nothing was written.

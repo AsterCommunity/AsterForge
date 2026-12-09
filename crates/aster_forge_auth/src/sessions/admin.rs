@@ -19,7 +19,7 @@ pub enum Actor<'a> {
     Offline,
 }
 
-/// What [`AccountStore::lock_for_admin`](super::AccountStore::lock_for_admin) found.
+/// What [`AccountStore::lock_for_admin`](crate::accounts::AccountStore::lock_for_admin) found.
 #[derive(Debug)]
 #[must_use]
 pub enum AdminLock<'t> {

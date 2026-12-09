@@ -9,7 +9,8 @@ use crate::shared::stage::{self, NoAccount, Open};
 
 use super::{Continued, FirstFactor, InPlace, NewSession, PendingSignIn};
 
-/// What [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor) decided.
+/// What [`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor)
+/// decided.
 #[derive(Debug)]
 #[must_use]
 pub enum SignInLock<'t> {
@@ -21,7 +22,8 @@ pub enum SignInLock<'t> {
     Refused,
 }
 
-/// What [`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in) decided.
+/// What [`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)
+/// decided.
 #[derive(Debug)]
 #[must_use]
 pub enum ContinuedLock<'t> {
@@ -33,7 +35,7 @@ pub enum ContinuedLock<'t> {
     SignInAgain,
 }
 
-/// What [`AccountStore::reverify`](super::AccountStore::reverify) decided.
+/// What [`AccountStore::reverify`](crate::accounts::AccountStore::reverify) decided.
 #[derive(Debug)]
 #[must_use]
 pub enum ReverifyLock<'t> {
@@ -52,8 +54,8 @@ impl AccountStore {
     /// since the factor passed; otherwise [`SignInLock::Pending`], which signs nobody in until the
     /// second-factor step completes it in this transaction ([`PendingSignIn`]).
     ///
-    /// A product that answers "activate your account first" reads [`Account::standing`] before
-    /// this.
+    /// A product that answers "activate your account first" reads
+    /// [`Account::standing`](crate::accounts::Account::standing) before this.
     ///
     /// # Errors
     ///
@@ -76,15 +78,17 @@ impl AccountStore {
         )
     }
 
-    /// Continues the pending sign-in `found` ([`Sessions::find_pending`](super::Sessions::find_pending),
+    /// Continues the pending sign-in `found`
+    /// ([`Sessions::find_pending`](crate::sessions::Sessions::find_pending),
     /// on the connection before this transaction), to complete it in this transaction with the
     /// second factor. The account's lock is the first statement; then the row is locked by its key
     /// at the `Flow` stage and checked again (the token, the account, the version, the expiry). It
     /// is [`ContinuedLock::SignInAgain`] when:
     ///
     /// - the row is gone: completed by another request (a token signs in once), dropped as the
-    ///   oldest beyond [`PENDING_SIGN_INS_KEPT`](super::PENDING_SIGN_INS_KEPT), or cleaned;
-    /// - it expired ([`PENDING_SIGN_IN_LIFETIME`](super::PENDING_SIGN_IN_LIFETIME));
+    ///   oldest beyond [`PENDING_SIGN_INS_KEPT`](crate::sessions::PENDING_SIGN_INS_KEPT), or
+    ///   cleaned;
+    /// - it expired ([`PENDING_SIGN_IN_LIFETIME`](crate::sessions::PENDING_SIGN_IN_LIFETIME));
     /// - the account's session version moved since the first factor passed (a password change,
     ///   "sign out everywhere");
     /// - the account may no longer sign in.
@@ -94,7 +98,8 @@ impl AccountStore {
     ///
     /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at the `Flow`
     /// stage, then hand the code to the second-factor step (`MfaStore::second_factor_in`, feature
-    /// `mfa`). Completing deletes the row; a wrong code or a spent budget leaves it for another try.
+    /// `mfa`). Completing deletes the row; a wrong code or a spent budget leaves it for another
+    /// try.
     ///
     /// # Errors
     ///

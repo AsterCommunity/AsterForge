@@ -32,14 +32,14 @@
 //! over its allowance may answer exactly as a sent one).
 //!
 //! ```no_run
-//! # use aster_forge_auth::stage::{Cooldown, Token};
+//! # use aster_forge_auth::shared::stage::{Cooldown, Token};
 //! # use aster_forge_auth::verification::{
 //! #     Allowance, AllowanceDecision, CooldownKey, CooldownStore,
 //! #     CooldownStoreError, CooldownSubject, Lifetime, LinkSecret, TokenKeys, TokenTtl,
 //! #     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
 //! # use aster_forge_auth::accounts::{AccountLock, AccountStore, AccountStoreError};
-//! # use aster_forge_auth::{AccountId, AuthConnection};
+//! # use aster_forge_auth::shared::{AccountId, AuthConnection};
 //! # use aster_forge_db::transaction::with_transaction;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;

@@ -5,6 +5,8 @@ use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_validation::login::LoginIdentifier;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
+#[cfg(doc)]
+use super::error::AccountStoreError;
 use super::error::Result;
 use super::held::{AccountLock, Created, DeletedHeld, DeletedLock, Held};
 use super::list::{
@@ -72,8 +74,10 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::CorruptRow`], [`AccountStoreError::Clock`] or
-    /// [`AccountStoreError::Database`]; nothing was written.
+    /// [`AccountStoreError::CorruptRow`],
+    /// [`AccountStoreError::Clock`] or
+    /// [`AccountStoreError::Database`]; nothing was
+    /// written.
     pub async fn lock<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -90,8 +94,10 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::CorruptRow`] for a deleted row that still holds anything of a live
-    /// account, [`AccountStoreError::Clock`] or [`AccountStoreError::Database`]; nothing was
+    /// [`AccountStoreError::CorruptRow`] for a
+    /// deleted row that still holds anything of a live
+    /// account, [`AccountStoreError::Clock`] or
+    /// [`AccountStoreError::Database`]; nothing was
     /// written.
     pub async fn lock_deleted<'t>(
         &self,
@@ -119,10 +125,12 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::Database`] when the insert failed,
+    /// [`AccountStoreError::Database`] when the
+    /// insert failed,
     /// [`AccountStoreError::GeneratedKeyTaken`] (retryable) when the generated keys were taken
-    /// twice, and [`AccountStoreError::AfterInsert`] after the insert: return it, so the
-    /// transaction rolls back.
+    /// twice, and
+    /// [`AccountStoreError::AfterInsert`] after
+    /// the insert: return it, so the transaction rolls back.
     pub async fn create<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -159,7 +167,8 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    /// [`AccountStoreError::CorruptRow`] or
+    /// [`AccountStoreError::Database`].
     pub async fn find_in(
         &self,
         conn: &impl ConnectionTrait,

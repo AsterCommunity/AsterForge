@@ -136,7 +136,7 @@ impl fmt::Debug for JwtKey {
 }
 
 /// The namespace, algorithm and size budget every token of a product shares, for both its
-/// [`JwtSigner`] and its [`JwtVerifier`]. Namespace and session checks cannot be disabled; old JWT
+/// `JwtSigner` (feature `accounts`) and its [`JwtVerifier`]. Namespace and session checks cannot be disabled; old JWT
 /// formats require reauthentication rather than an implicit fallback parser. Lifetimes are not
 /// part of it: the signer takes them per issuance ([`TokenLifetimes`]), and verification reads
 /// only the token's own `exp`.
