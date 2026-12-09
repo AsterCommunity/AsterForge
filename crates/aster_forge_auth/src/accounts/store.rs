@@ -178,9 +178,11 @@ impl AccountStore {
     }
 
     /// Holds the username a registration with a taken address claimed, in its transaction, for
-    /// the store's [`RegistrationWindow`] from the claim, as long as an account a registration
-    /// with a free address made keeps it: `create` answers [`Created::UsernameTaken`] for it
-    /// until [`Self::delete_expired_holds`] deletes it once it expired. One update of the row
+    /// the store's [`RegistrationWindow`] from the claim, the window an account a registration
+    /// with a free address made has to activate: `create` answers [`Created::UsernameTaken`] for
+    /// it until [`Self::delete_expired_holds`] deletes it once it expired. (The removal of
+    /// accounts that never activate, after the same window, is a later change, #230; until then
+    /// such an account keeps its name.) One update of the row
     /// the claim locked. Returns the address, for a notice to its owner.
     ///
     /// # Errors

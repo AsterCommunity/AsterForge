@@ -61,9 +61,9 @@ pub(super) enum Claim {
 /// Claims `username`: ensures its row (an epoch placeholder when there is none) and locks it,
 /// waiting for a transaction that claims it too, then reads the clock (the claim's time) and
 /// tells whether a hold has it. The placeholder holds nothing; upkeep deletes it. A hold counts
-/// until the upkeep deletes it, not until its expiry: an account that never activated keeps the
-/// name until the upkeep removes it, and the two go in the same run, so neither frees the name
-/// before the other.
+/// until the upkeep deletes it, not until its expiry. The upkeep here deletes holds only; an
+/// account that never activated keeps its name until it is removed, which a later change adds to
+/// the same upkeep run (#230), so that neither frees the name before the other.
 pub(super) async fn claim(
     txn: &impl InTransaction,
     clock: &Clock,
