@@ -1,7 +1,8 @@
 //! A delete an integrity rule refuses is an integrity constraint, by the backend's code alone, on
 //! every backend: a `RESTRICT` key (on `SQLite` a trigger-code error, not its foreign-key code), a
-//! `NO ACTION` key, and a trigger that raises an integrity error. A trigger that raises another
-//! class (`PostgreSQL` `P0001`, `MySQL` `45000`) and a missing table are not.
+//! `NO ACTION` key, a trigger that raises an integrity error, and a real CHECK and NOT NULL. A
+//! trigger that raises another class (`PostgreSQL` `P0001`, `MySQL` `45000`) and a missing table
+//! are not. The kinds are exact: a key the driver names is a foreign key.
 
 #![cfg(feature = "database-container-tests")]
 
@@ -18,16 +19,24 @@ async fn kind_of(db: &impl ConnectionTrait, sql: &str) -> Option<DatabaseErrorKi
     DbError::from(db.execute_sql(sql).await.expect_err(sql)).database_error_kind()
 }
 
-/// Parents 1 to 4: 1 kept by a `RESTRICT` key, 2 by a `NO ACTION` key, 3 by the product's
-/// trigger (`trigger` creates it), 4 by a trigger of another class (`other_trigger`, none on
-/// `SQLite`).
-async fn refusals(db: &DatabaseConnection, trigger: &[&str], other_trigger: &[&str]) {
+/// Parents 1 to 4: 1 kept by a `RESTRICT` key (`restrict` is its kind), 2 by a `NO ACTION` key
+/// (a foreign key on every backend), 3 by the product's trigger (`trigger` creates it), 4 by a
+/// trigger of another class (`other_trigger`, none on `SQLite`). Then a real CHECK, NOT NULL and
+/// omitted NOT NULL column without a default (`MySQL` `1364` in strict mode).
+async fn refusals(
+    db: &DatabaseConnection,
+    restrict: DatabaseErrorKind,
+    trigger: &[&str],
+    other_trigger: &[&str],
+) {
     for sql in [
         "CREATE TABLE parents (id INTEGER NOT NULL PRIMARY KEY)",
         "CREATE TABLE restrict_children (parent_id INTEGER NOT NULL, FOREIGN KEY (parent_id) \
          REFERENCES parents (id) ON DELETE RESTRICT)",
         "CREATE TABLE no_action_children (parent_id INTEGER NOT NULL, FOREIGN KEY (parent_id) \
          REFERENCES parents (id) ON DELETE NO ACTION)",
+        "CREATE TABLE checked (id INTEGER NOT NULL PRIMARY KEY, amount INTEGER NOT NULL \
+         CHECK (amount >= 0), note VARCHAR(8) NOT NULL)",
         "INSERT INTO parents (id) VALUES (1), (2), (3), (4)",
         "INSERT INTO restrict_children (parent_id) VALUES (1)",
         "INSERT INTO no_action_children (parent_id) VALUES (2)",
@@ -38,16 +47,37 @@ async fn refusals(db: &DatabaseConnection, trigger: &[&str], other_trigger: &[&s
     {
         db.execute_sql(sql).await.expect(sql);
     }
-    for (id, what) in [
-        (1, "a RESTRICT key"),
-        (2, "a NO ACTION key"),
-        (3, "the trigger"),
+    let integrity = Some(DatabaseErrorKind::IntegrityConstraint);
+    for (sql, kind, what) in [
+        (
+            "DELETE FROM parents WHERE id = 1",
+            Some(restrict),
+            "a RESTRICT key",
+        ),
+        (
+            "DELETE FROM parents WHERE id = 2",
+            Some(DatabaseErrorKind::ForeignKeyConstraint),
+            "a NO ACTION key",
+        ),
+        ("DELETE FROM parents WHERE id = 3", integrity, "the trigger"),
+        (
+            "INSERT INTO checked (id, amount, note) VALUES (1, -1, 'x')",
+            integrity,
+            "a CHECK",
+        ),
+        (
+            "INSERT INTO checked (id, amount, note) VALUES (2, NULL, 'x')",
+            integrity,
+            "a NOT NULL",
+        ),
+        (
+            "INSERT INTO checked (id, amount) VALUES (3, 1)",
+            integrity,
+            "a NOT NULL column omitted, without a default",
+        ),
+        ("DELETE FROM missing_table", None, "a missing table"),
     ] {
-        let kind = kind_of(db, &format!("DELETE FROM parents WHERE id = {id}")).await;
-        assert!(
-            kind.is_some_and(DatabaseErrorKind::is_integrity_constraint),
-            "{what}: {kind:?}"
-        );
+        assert_eq!(kind_of(db, sql).await, kind, "{what}");
     }
     if !other_trigger.is_empty() {
         assert_eq!(
@@ -56,7 +86,6 @@ async fn refusals(db: &DatabaseConnection, trigger: &[&str], other_trigger: &[&s
             "a trigger of another class"
         );
     }
-    assert_eq!(kind_of(db, "DELETE FROM missing_table").await, None);
 }
 
 #[tokio::test]
@@ -67,6 +96,8 @@ async fn sqlite_refusals() {
     // has no trigger error of another class.
     refusals(
         &db,
+        // SQLITE_CONSTRAINT_TRIGGER, not SQLITE_CONSTRAINT_FOREIGNKEY.
+        DatabaseErrorKind::IntegrityConstraint,
         &[
             "CREATE TRIGGER keep_three BEFORE DELETE ON parents WHEN OLD.id = 3 \
            BEGIN SELECT RAISE(ABORT, 'kept'); END",
@@ -104,6 +135,7 @@ async fn postgres_refusals() {
     let other = trigger("keep_four", 4, "RAISE EXCEPTION 'kept'");
     refusals(
         &db,
+        DatabaseErrorKind::ForeignKeyConstraint,
         &integrity.iter().map(String::as_str).collect::<Vec<_>>(),
         &other.iter().map(String::as_str).collect::<Vec<_>>(),
     )
@@ -127,6 +159,7 @@ async fn mysql_refusals() {
     // user-defined class.
     refusals(
         &db,
+        DatabaseErrorKind::ForeignKeyConstraint,
         &[
             "CREATE TRIGGER keep_three BEFORE DELETE ON parents FOR EACH ROW BEGIN \
            IF OLD.id = 3 THEN SIGNAL SQLSTATE '23000' SET MESSAGE_TEXT = 'kept'; END IF; END",

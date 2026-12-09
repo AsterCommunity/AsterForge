@@ -82,9 +82,9 @@ pub enum DatabaseErrorKind {
     /// not-null, check or exclusion constraint, a foreign key the backend does not report as one
     /// (`SQLite` enforces `ON DELETE RESTRICT` through trigger code: `SQLITE_CONSTRAINT_TRIGGER`),
     /// or a trigger that raises an integrity error. `PostgreSQL`: SQLSTATE class `23`. `MySQL`:
-    /// SQLSTATE class `23` (among them `1048` `ER_BAD_NULL_ERROR`, `1062` `ER_DUP_ENTRY`, `1216`
-    /// and `1452` `ER_NO_REFERENCED_ROW(_2)`, `1217` and `1451` `ER_ROW_IS_REFERENCED(_2)`, and a
-    /// trigger's `SIGNAL SQLSTATE '23000'`, `1644` `ER_SIGNAL_EXCEPTION`), and `3819`
+    /// SQLSTATE class `23` not already named unique or foreign key (`1048` `ER_BAD_NULL_ERROR`, a
+    /// trigger's `SIGNAL SQLSTATE '23000'`, `1644` `ER_SIGNAL_EXCEPTION`, say) except `1052`
+    /// `ER_NON_UNIQ_ERROR`, an ambiguous column, which is a fault in the SQL; and `3819`
     /// `ER_CHECK_CONSTRAINT_VIOLATED` and `1364` `ER_NO_DEFAULT_FOR_FIELD`, whose SQLSTATE is
     /// `HY000` (<https://dev.mysql.com/doc/mysql-errors/8.4/en/server-error-reference.html>).
     /// `SQLite`: primary result code `19` `SQLITE_CONSTRAINT`, every extended code of it.
@@ -315,6 +315,9 @@ fn database_error_kind_from_signals(
             // ER_NO_DEFAULT_FOR_FIELD and ER_CHECK_CONSTRAINT_VIOLATED: integrity errors whose
             // SQLSTATE is HY000.
             1364 | 3819 => return Some(DatabaseErrorKind::IntegrityConstraint),
+            // ER_NON_UNIQ_ERROR ("column is ambiguous"): a fault in the SQL that MySQL files under
+            // SQLSTATE 23000 (server error reference, 1052); never an integrity refusal.
+            1052 => return None,
             _ => {}
         }
     }

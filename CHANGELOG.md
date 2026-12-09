@@ -65,7 +65,8 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
-  plus `3819` and `1364` (SQLSTATE `HY000`), and every `SQLite` `SQLITE_CONSTRAINT` (19) code. It
+  (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE
+  `HY000`), and every `SQLite` `SQLITE_CONSTRAINT` (19) code. It
   covers a `SQLite` `ON DELETE RESTRICT` key, which `SQLite` reports as
   `SQLITE_CONSTRAINT_TRIGGER` (1811) rather than its foreign-key code, and a trigger that raises an
   integrity error. Unique and foreign-key violations the driver names keep their kinds;
