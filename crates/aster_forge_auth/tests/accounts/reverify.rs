@@ -26,7 +26,9 @@ async fn no_second(db: &DatabaseConnection) -> NoSecondFactors {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    NoSecondFactors::connect(&ready).expect("no second-factor tables")
+    NoSecondFactors::connect(&ready)
+        .await
+        .expect("no second-factor tables")
 }
 
 /// [`AccountStore::reverify`] and the second-factor step in one transaction: what it confirmed,
