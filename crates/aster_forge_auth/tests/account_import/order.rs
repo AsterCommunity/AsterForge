@@ -49,7 +49,7 @@ pub(super) async fn a_later_step_makes_the_account_table_the_truth(backend: Back
 
     let task_db = db.clone();
     killed_at("test.notes_written", async move {
-        notes_migration(&task_db).await
+        notes_migration(&task_db).await;
     })
     .await;
     notes_migration(&db).await;
