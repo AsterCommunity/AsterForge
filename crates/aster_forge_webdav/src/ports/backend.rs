@@ -633,10 +633,17 @@ pub struct DavLockAcquireResult {
 }
 
 /// Product backend input for acquiring a new `WebDAV` lock.
+///
+/// A LOCK always locks the request's own resource, so the request carries the
+/// [`DavRequestResource`] the request resolved once, not a path. The target read before the
+/// transaction only saves work: in its transaction the backend resolves `target().path()` again,
+/// because since the pre-read the resource may have appeared, gone, or moved (a concurrent MOVE
+/// leaves an id-keyed resource at another path), and the lock is always recorded for the path.
+/// [`DavLockAcquireResult::resource_existed`] and a lock-null resource's parent come from that
+/// in-transaction resolution, never from the pre-read target.
 #[derive(Debug)]
-pub struct DavLockAcquireRequest<'a> {
-    /// Resource path the lock root covers.
-    pub path: &'a DavPath,
+pub struct DavLockAcquireRequest<'a, T> {
+    resource: &'a DavRequestResource<'a, T>,
     /// Client-supplied `owner` XML to persist with the lock.
     pub owner: Option<&'a DavXmlFragment>,
     /// Requested lifetime; the adapter may clamp it.
@@ -649,15 +656,15 @@ pub struct DavLockAcquireRequest<'a> {
     credentials: DavMutationCredentials,
 }
 
-impl<'a> DavLockAcquireRequest<'a> {
-    /// Asks for a lock on `path` in the name of the principal in `credentials`.
+impl<'a, T: DavTarget> DavLockAcquireRequest<'a, T> {
+    /// Asks for a lock on the request's `resource` in the name of the principal in `credentials`.
     ///
     /// # Errors
     ///
     /// Returns [`DavLockError::Forbidden`] for an anonymous principal, so that no lock is stored
     /// without a creator (RFC 4918 §6.4).
     pub fn new(
-        path: &'a DavPath,
+        resource: &'a DavRequestResource<'a, T>,
         owner: Option<&'a DavXmlFragment>,
         timeout: Option<Duration>,
         scope: DavLockScope,
@@ -669,7 +676,7 @@ impl<'a> DavLockAcquireRequest<'a> {
             .cloned()
             .ok_or(DavLockError::Forbidden)?;
         Ok(Self {
-            path,
+            resource,
             owner,
             timeout,
             scope,
@@ -677,6 +684,13 @@ impl<'a> DavLockAcquireRequest<'a> {
             creator,
             credentials,
         })
+    }
+
+    /// Returns the request's resolved resource, which the lock root covers. Its path is the lock
+    /// root ([`DavTarget::path`]).
+    #[must_use]
+    pub const fn target(&self) -> &'a T {
+        self.resource.target()
     }
 
     /// Returns the creator to store with the lock.
@@ -779,6 +793,11 @@ pub trait DavLockSystem: Send + Sync {
 
     /// Acquires a new lock atomically after preflight succeeded.
     ///
+    /// Re-resolve `request.target().path()` in the transaction: the pre-read target only saves
+    /// work, and the resource may have appeared, gone or moved since (see
+    /// [`DavLockAcquireRequest`]). Whether the resource existed, and a lock-null resource's parent,
+    /// come from that resolution.
+    ///
     /// In its transaction the backend ignores expired locks, whose time it compares after the row
     /// locks (RFC 4918 §6.6).
     ///
@@ -793,7 +812,7 @@ pub trait DavLockSystem: Send + Sync {
     /// the same transaction, and returns [`DavLockError::ParentLocked`] if one blocks.
     fn lock<'a>(
         &'a self,
-        request: DavLockAcquireRequest<'a>,
+        request: DavLockAcquireRequest<'a, Self::Target>,
     ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>>;
 
     /// Removes one lock. Called through [`crate::methods::lock::unlock`], which decides whether it may go.

@@ -371,7 +371,10 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
   `FsError::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
   （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 的错误是 `DavResolveError`
   （`Forbidden`、`InvalidInput`、`Internal`），没有 “not found”，返回它的 adapter 编译不过。
-- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`、`lock`）仍收路径，在自己的事务里复核。
+- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`）仍收路径，在自己的事务里复核。
+- LOCK 总是锁请求自己的资源：`DavLockAcquireRequest::new` 收 `&DavRequestResource<T>`，`DavLockSystem::lock` 通过
+  `request.target()` 拿到同一个解析结果。backend 在事务前从它判断资源是否存在、lock-null 资源建在哪里，不再解析路径；
+  事务里仍要复核，因为资源可能已经出现或消失。
 - `If` header：无标签的列表和标签等于请求资源的列表读请求的 target，不再解析；集合带不带结尾 `/` 算同一个资源。
   其他标签资源每个资源解析一次、读一次状态，不论有几个列表提到它。
 - 修改还要检查父集合：`resolve_parent` 解析一次父级，得到 `DavParent<T>`，再传给 `enforce_parent_collection` 和
