@@ -63,6 +63,40 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
+  (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
+  envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
+  write check of a sealed setting does (#522). `SecretEnvelope::parse` (also `FromStr` and
+  `Display`) accepts exactly the v1 format `encrypt_secret` writes: three parts, a 12-byte
+  nonce, a non-empty ciphertext, unpadded URL-safe base64; it authenticates nothing. It is the
+  one parser of the format: `decrypt_secret` uses it, and the private `parse_envelope` is gone.
+  The new feature pulls only `base64`; `secret-envelope` includes it. Errors and `Debug` never
+  show the envelope.
+- **Username holds and the registration window (breaking, #230)** — a registration with a taken
+  address holds the name it tried, so registering the name again answers "username taken" as it
+  would after a registration with a free address. `AccountStore` is built with the instance's
+  `RegistrationWindow` (`accounts::RegistrationWindow`, 10 minutes to 30 days):
+  `AccountStore::connect_with(&ready, window)` replaces `connect`, and `FlowStores::connect` takes
+  the window too. `AccountStore::create` first claims the username in the new
+  `aster_forge_auth_username_holds` (a new entry in `accounts::migrations()`: a product that
+  extends the set already gets it on its next migration run), one upsert whose row lock makes a concurrent `create` of the
+  name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
+  `TakenAddress` (`auth()` for the product's SQL), which `AccountStore::hold_in(taken)` turns into
+  a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
+  a hold counts until the upkeep deletes it, not until it expires),
+  and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
+  witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
+  holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
+  names no account and holds no address. A refused `create` reads the taken keys with shared
+  locks. Until never-activated accounts are removed after the same window, waiting out the
+  window still tells a taken address from a free one.
+  - **Sign-in sees only accounts that may sign in (47, 2026-12-09):** `find_login_in`, the
+    verifier's lookup, leaves out an account awaiting activation or a claim, or disabled, as it
+    does an unknown name: the dummy hash runs, the failure counts toward the backoff, and the
+    answer is the same, so a right password never resets the backoff for such an account.
+    Products show a standing "Not activated yet? Send the activation link again" hint on the
+    sign-in page.
+
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
   (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE
@@ -84,6 +118,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
   dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
   again.
+- **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
+  one test alone, for a test that changes a server-wide setting: a unique name per call, never
+  reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
+  crashed test left behind.
 
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
@@ -1630,6 +1668,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
+  were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
+  `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC
+  step now goes through one private module on the pinned `icu_normalizer` 2.4.0 and its data
+  (Unicode 18.0.0); `unicode-normalization` is no longer a dependency. `icu_normalizer` and
+  `icu_normalizer_data` are now regular dependencies, not part of feature `name-key` (`idna`
+  already pulled `icu_normalizer` into every build). No API change; pinned vectors hold file-name
+  NFC and the name key together. Stored names and addresses keep their form: Unicode's
+  normalization stability fixes the result for every character both versions assign.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
@@ -1929,6 +1976,21 @@ cutover: stop old instances before the new one migrates. (#139)
     changes in place: one row per slot, primary key `(subject_digest, purpose, period_secs,
     slot)`. It is in no published version; databases migrated from master before this change
     must be recreated.
+- **A pool leaves a server that turned read-only (#467)** — `aster_forge_db`'s `PostgreSQL` and
+  `MySQL` pools check, before handing out an idle connection, that the server accepts writes
+  (`current_setting('transaction_read_only')`; `@@global.read_only OR @@global.innodb_read_only`),
+  instead of pinging it, at the same cost of one round trip. While the server refuses writes, the
+  pool closes one connection per 2 seconds (the first at once) and opens a new one, which resolves
+  the host name again: after a failover that leaves the old primary running read-only, the pool
+  has moved to the new primary within about its size times 2 seconds, without a restart or sqlx's
+  30-minute `max_lifetime`. Between replacements a refused connection is still handed out (reads
+  work, a write fails as `ReadOnly`), so a read-only window never costs a new connection per
+  request. The first refusal logs a WARN (at most one a minute when the pool reaches writable and
+  read-only servers at once), its recovery an INFO. Every Forge pool is a writer pool: pointed at a
+  read replica, a pool replaces a connection every 2 seconds (no replica access type yet; one comes
+  with a product that needs a replica pool). Not covered: a proxy that keeps routing new
+  connections to the old primary. A `MySQL` account with `SUPER` or `CONNECTION_ADMIN` writes under
+  `read_only` alone, but its pool still treats the server as read-only.
 
 - **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
   there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset

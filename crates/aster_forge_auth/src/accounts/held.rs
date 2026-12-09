@@ -1,5 +1,6 @@
 //! [`Held`]: the lock-order witness together with the account row it locked.
 
+use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
@@ -85,11 +86,81 @@ pub enum AccountLock<'t> {
 #[must_use]
 pub enum Created<'t> {
     /// The new account, locked.
-    Held(Held<'t>),
-    /// An account, live or deleted, has the username. Nothing was written.
+    Held(NewlyCreated<'t>),
+    /// An account, live or deleted, has the username, or a registration holds it. Nothing but
+    /// the claim's placeholder was written.
     UsernameTaken,
-    /// A live account has the address. Nothing was written.
-    EmailTaken,
+    /// A live account has the address. Nothing but the claim's placeholder was written. With
+    /// activation on, answer as registered and hold the name
+    /// ([`AccountStore::hold_in`](super::AccountStore::hold_in)); without it, answer "already in
+    /// use" and drop it.
+    EmailTaken(TakenAddress<'t>),
+}
+
+/// A registration whose address a live account has, in the creating transaction, which claimed
+/// its username: only [`AccountStore::create`](super::AccountStore::create) gives one.
+/// [`AccountStore::hold_in`](super::AccountStore::hold_in) holds the name with it, so registering
+/// the name again answers "username taken" as it would after a registration with a free address.
+/// `Debug` hides the name and the address.
+#[must_use = "the name is claimed until the transaction ends; hold it, or answer \"already in use\""]
+pub struct TakenAddress<'t> {
+    pub(super) auth: AuthTxn<'t, stage::Open, stage::NoAccount>,
+    pub(super) username: String,
+    pub(super) email: NormalizedEmail,
+    pub(super) claimed_at: DateTime<Utc>,
+}
+
+impl<'t> TakenAddress<'t> {
+    /// The witness, for the product's own SQL in the refused registration's transaction.
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, stage::Open, stage::NoAccount> {
+        &self.auth
+    }
+}
+
+impl std::fmt::Debug for TakenAddress<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TakenAddress")
+            .finish_non_exhaustive()
+    }
+}
+
+/// The account [`AccountStore::create`](super::AccountStore::create) just inserted, locked in
+/// the creating transaction: only creation gives one, so what only a new account takes (its
+/// activation mail) cannot be given an older account.
+/// [`Self::into_held`] for everything else.
+#[derive(Debug)]
+#[must_use = "the account stays locked until the transaction ends"]
+pub struct NewlyCreated<'t>(Held<'t>);
+
+impl<'t> NewlyCreated<'t> {
+    pub(super) const fn new(held: Held<'t>) -> Self {
+        Self(held)
+    }
+
+    /// The new account, as inserted.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.0.account()
+    }
+
+    /// The witness, for the product's own SQL of the creating transaction (its profile row).
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
+        self.0.auth()
+    }
+
+    /// The store's clock, read once, after the insert.
+    #[must_use]
+    pub const fn locked_at(&self) -> DateTime<Utc> {
+        self.0.locked_at()
+    }
+
+    /// The account as any held account.
+    pub fn into_held(self) -> Held<'t> {
+        self.0
+    }
 }
 
 /// An administrative lock at stage `S` of the lock order: the target account held (the witness

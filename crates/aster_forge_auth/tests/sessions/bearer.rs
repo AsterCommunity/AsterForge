@@ -22,7 +22,11 @@ async fn issue_bearer(
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
-    let accounts = AccountStore::connect(&ready).expect("store");
+    let accounts = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store");
     let sessions = sessions_at(db, signed_in).await;
     let no_second = NoSecondFactors::connect(&ready)
         .await

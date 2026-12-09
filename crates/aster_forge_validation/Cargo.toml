@@ -37,8 +37,6 @@ name-key = [
     "aster_forge_crypto/sha256",
     "dep:icu_casemap",
     "dep:icu_casemap_data",
-    "dep:icu_normalizer",
-    "dep:icu_normalizer_data",
     "dep:icu_properties_data",
     "dep:sea-orm",
 ]
@@ -46,11 +44,13 @@ name-key = [
 [dependencies]
 aster_forge_crypto = { workspace = true, optional = true }
 icu_casemap = { workspace = true, optional = true }
-icu_normalizer = { workspace = true, optional = true }
-# Not used directly: exact pins of the Unicode data the name key's folding reads (feature
-# `name-key`); see `name_key`'s "Stability".
+# The crate's one Unicode normalizer (`unicode`, #513): file names, email addresses and the name
+# key's folding.
+icu_normalizer = { workspace = true }
+# Not used directly: exact pins of the Unicode data the normalizer and the name key's folding read;
+# see `name_key`'s "Stability".
 icu_casemap_data = { workspace = true, optional = true }
-icu_normalizer_data = { workspace = true, optional = true }
+icu_normalizer_data = { workspace = true }
 icu_properties_data = { workspace = true, optional = true }
 idna.workspace = true
 sea-orm = { workspace = true, optional = true }
@@ -58,7 +58,6 @@ serde.workspace = true
 # `EmailPolicyList` as a setting: a JSON array of strings (#512).
 serde_json.workspace = true
 thiserror.workspace = true
-unicode-normalization = { workspace = true }
 unicode-properties = { workspace = true }
 
 [dev-dependencies]

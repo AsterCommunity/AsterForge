@@ -41,7 +41,8 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
             TABLE,
             aster_forge_auth::ACCOUNTS_TABLE,
             aster_forge_auth::SESSIONS_TABLE,
-            aster_forge_auth::PENDING_SIGN_INS_TABLE
+            aster_forge_auth::PENDING_SIGN_INS_TABLE,
+            "aster_forge_auth_username_holds"
         ],
         "the account tables, which cooldown tests lock accounts in, come along"
     );

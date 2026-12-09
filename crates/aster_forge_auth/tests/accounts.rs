@@ -6,6 +6,7 @@
 //!   to connect, naming the table, and creates nothing.
 //! - **Creation**: inserts without reading first; a taken name (also a deleted account's) or a
 //!   live address is an outcome that leaves the transaction usable; one winner under concurrency.
+//!   A registration with a taken address holds its name, which answers as an account would.
 //! - **Locks**: every lock decides on the row it read under the lock and reads the clock after it;
 //!   a first factor and a session count only while the account may sign in at their version, and
 //!   recency is judged at the lock.
@@ -111,6 +112,46 @@ async fn on_a_server(backend: Backend) {
     the_administrator_reads_the_clock_after_both_locks(backend).await;
 }
 
+/// The username holds and the sign-in rule (K5b-1), on every backend, in test functions of their
+/// own: nested in the contract, their futures would outgrow a debug test thread's stack.
+async fn holds_and_sign_in(backend: Backend) {
+    Box::pin(a_hold_answers_as_an_account_would(backend)).await;
+    Box::pin(a_hold_taken_during_upkeep_survives(backend)).await;
+    Box::pin(an_account_that_may_not_sign_in_is_absent_at_sign_in(
+        backend,
+    ))
+    .await;
+}
+
+/// The holds' row-lock races (`PostgreSQL` and `MySQL`).
+#[cfg(feature = "database-container-tests")]
+async fn holds_on_a_server(backend: Backend) {
+    Box::pin(holds_and_sign_in(backend)).await;
+    Box::pin(a_concurrent_create_of_a_held_name_waits(backend)).await;
+    Box::pin(the_upkeep_skips_a_claimed_name(backend)).await;
+    Box::pin(registrations_with_one_taken_address_do_not_deadlock(
+        backend,
+    ))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_holds() {
+    Box::pin(holds_and_sign_in(Backend::Sqlite)).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_holds() {
+    Box::pin(holds_on_a_server(Backend::Postgres)).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mysql_holds() {
+    Box::pin(holds_on_a_server(Backend::MySql)).await;
+}
+
 // Boxed: in a debug build these futures are larger than a test thread's 2 MiB stack holds once
 // the test pins them on it.
 #[cfg(feature = "database-container-tests")]
@@ -129,6 +170,8 @@ async fn mysql_accounts() {
 mod admin;
 #[path = "accounts/create.rs"]
 mod create;
+#[path = "accounts/holds.rs"]
+mod holds;
 #[path = "accounts/lists.rs"]
 mod lists;
 #[path = "accounts/lists_edges.rs"]
@@ -163,6 +206,12 @@ use create::{
     concurrent_creates_of_one_address_have_one_winner,
     concurrent_creates_of_one_name_have_one_winner, taken_names_and_addresses_are_outcomes,
 };
+#[cfg(feature = "database-container-tests")]
+use holds::{
+    a_concurrent_create_of_a_held_name_waits, registrations_with_one_taken_address_do_not_deadlock,
+    the_upkeep_skips_a_claimed_name,
+};
+use holds::{a_hold_answers_as_an_account_would, a_hold_taken_during_upkeep_survives};
 use lists::{
     a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
     filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,
@@ -183,6 +232,7 @@ use locks::{
 };
 use proofs::{
     a_password_passes_through_the_verifier, a_refreshed_session_is_as_recent_as_its_sign_in,
+    an_account_that_may_not_sign_in_is_absent_at_sign_in,
     restricted_sessions_lock_through_their_own_proof, session_proofs_take_only_what_they_allow,
 };
 #[cfg(feature = "database-container-tests")]
