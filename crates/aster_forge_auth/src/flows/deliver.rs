@@ -211,7 +211,8 @@ impl<H: AccountHooks> Inner<H> {
         let Some(found) = self
             .accounts
             .find_login_in(self.db(), &request.identifier)
-            .await?
+            .await
+            .map_err(FlowError::from)?
         else {
             return Ok(Outcome::Unknown);
         };
