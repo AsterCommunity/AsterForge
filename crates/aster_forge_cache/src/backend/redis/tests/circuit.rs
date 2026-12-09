@@ -193,7 +193,7 @@ async fn command_errors_warn_once_per_operation_and_recover_at_info() {
     let text = logs.text();
     let summary: Vec<_> = events
         .iter()
-        .filter(|event| event.level <= Level::Debug && event.target.ends_with("redis_cache"))
+        .filter(|event| event.level <= Level::Debug && event.target.ends_with("backend::redis"))
         .map(|event| (event.level, event.field("operation").unwrap_or_default()))
         .collect();
     assert_eq!(

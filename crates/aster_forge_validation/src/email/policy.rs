@@ -26,7 +26,7 @@ const MAX_DOMAIN_LEN: usize = 253;
 /// (#512).
 ///
 /// ```
-/// use aster_forge_validation::email_policy::EmailPolicyList;
+/// use aster_forge_validation::email::policy::EmailPolicyList;
 ///
 /// let list: EmailPolicyList = r#"["Ops@Example.com", " @corp.example ", ""]"#.parse()?;
 /// assert!(list.matches("ops@example.com", "example.com"));
@@ -230,106 +230,4 @@ pub fn normalized_email_and_domain(email: &str) -> Result<(String, String)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        EmailPolicyEntry, EmailPolicyList, normalize_email_policy_domain,
-        normalized_email_and_domain, parse_email_policy_item,
-    };
-
-    #[test]
-    fn policy_items_are_trimmed_lowercased_deduplicated_and_sorted() {
-        let normalized = EmailPolicyList::from_items([
-            " Example.COM ",
-            "alice@Example.com",
-            "example.com",
-            " ALICE@example.COM ",
-            "@Team.Example",
-        ])
-        .unwrap()
-        .entries();
-
-        assert_eq!(
-            normalized,
-            vec![
-                "alice@example.com".to_string(),
-                "example.com".to_string(),
-                "team.example".to_string(),
-            ]
-        );
-    }
-
-    #[test]
-    fn policy_item_parser_classifies_emails_and_domains() {
-        assert_eq!(
-            parse_email_policy_item("alice@example.com").unwrap(),
-            EmailPolicyEntry::Email("alice@example.com".to_string())
-        );
-        assert_eq!(
-            parse_email_policy_item("@example.com").unwrap(),
-            EmailPolicyEntry::Domain("example.com".to_string())
-        );
-        assert_eq!(
-            parse_email_policy_item("example.com").unwrap(),
-            EmailPolicyEntry::Domain("example.com".to_string())
-        );
-    }
-
-    #[test]
-    fn invalid_domains_are_rejected() {
-        assert!(normalize_email_policy_domain("localhost").is_err());
-        assert!(normalize_email_policy_domain("用户.中国").is_err());
-        assert_eq!(
-            normalize_email_policy_domain("xn--fiq228c.xn--fiqs8s").unwrap(),
-            "xn--fiq228c.xn--fiqs8s"
-        );
-    }
-
-    #[test]
-    fn policy_list_matches_exact_emails_and_domains() {
-        let list = EmailPolicyList::from_items(["example.com", "alice@other.test", "blocked.test"])
-            .unwrap();
-
-        assert!(list.matches("bob@example.com", "example.com"));
-        assert!(list.matches("alice@other.test", "other.test"));
-        assert!(!list.matches("bob@sub.example.com", "sub.example.com"));
-    }
-
-    #[test]
-    fn normalized_email_and_domain_returns_exact_match_parts() {
-        assert_eq!(
-            normalized_email_and_domain(" Alice@Example.COM ").unwrap(),
-            ("alice@example.com".to_string(), "example.com".to_string())
-        );
-    }
-
-    /// Policy domains are written in punycode; an address with a Unicode domain must still match
-    /// them, and email entries match whatever spelling of the address was submitted.
-    #[test]
-    fn unicode_domains_and_address_spellings_match_their_policy_entries() {
-        let list =
-            EmailPolicyList::from_items(["xn--bcher-kva.example", "\u{C9}@corp.example"]).unwrap();
-        for submitted in [
-            "user@b\u{FC}cher.example",
-            "user@B\u{DC}CHER.example",
-            "user@xn--bcher-kva.example",
-        ] {
-            let (email, domain) = normalized_email_and_domain(submitted).unwrap();
-            assert_eq!(domain, "xn--bcher-kva.example", "{submitted:?}");
-            assert!(list.matches(&email, &domain), "{submitted:?}");
-        }
-        let (email, domain) = normalized_email_and_domain("E\u{301}@CORP.example").unwrap();
-        assert!(
-            list.matches(&email, &domain),
-            "decomposed spelling of a listed address"
-        );
-        let (email, domain) = normalized_email_and_domain("\u{E9}@corp.example").unwrap();
-        assert!(
-            !list.matches(&email, &domain),
-            "non-ASCII case is significant"
-        );
-        assert!(normalized_email_and_domain("\u{FF41}lice@corp.example").is_err());
-        // A trailing dot is not a second spelling that escapes the domain entry.
-        assert!(normalized_email_and_domain("user@xn--bcher-kva.example.").is_err());
-        assert!(parse_email_policy_item("\u{FF41}lice@corp.example").is_err());
-    }
-}
+mod tests;
