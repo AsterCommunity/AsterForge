@@ -48,6 +48,6 @@ Forge 默认不做下面这些事：
 
 ## 协议枚举代码生成
 
-产品无关的字符串枚举映射使用 [`aster_forge_macros`](/crates/aster_forge_macros/)；已知值、状态机和验证策略由产品定义。
+产品无关的字符串枚举映射使用 [`aster_forge_macros`](/crates/aster_forge_macros/)：开放集合（协议值）用 `wire_enum!`，封闭集合（设置、存储列、CLI 参数）用 `str_enum!`；已知值、状态机和验证策略由产品定义。
 
 依赖维护、审计残留和本次独立 alpha 版本表见 [2026-11 依赖维护](/guide/dependency-update-2026-11/)。

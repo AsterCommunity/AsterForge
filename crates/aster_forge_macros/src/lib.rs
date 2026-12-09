@@ -1,6 +1,11 @@
-//! Product-neutral declarative macros for lossless string protocol enums.
+//! Product-neutral declarative macros for string-valued enums.
 //!
-//! Consumers own variant names, wire values, and all execution policy.
+//! - [`wire_enum!`]: an **open** set (a protocol value): an unknown string is kept as
+//!   `Unknown(String)` and written back unchanged.
+//! - [`str_enum!`]: a **closed** set (a setting, a stored column, a CLI argument): an unknown
+//!   string is refused with a [`StrEnumError`].
+//!
+//! Both take the same declaration. Consumers own variant names, values, and all execution policy.
 
 #![cfg_attr(
     not(test),
@@ -91,6 +96,204 @@ macro_rules! wire_enum {
                     $($name::$variant => ::std::string::String::from($wire),)+
                     $name::Unknown(value) => value,
                 }
+            }
+        }
+    };
+}
+
+/// A string that is not one of a [`str_enum!`] type's values.
+///
+/// `Display` names the type and lists the allowed values; it never contains the refused string,
+/// which may be user input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrEnumError {
+    type_name: &'static str,
+    allowed: &'static [&'static str],
+}
+
+impl StrEnumError {
+    /// The refusal of a value of the type `type_name`, whose values are `allowed`. Called by the
+    /// code [`str_enum!`] generates.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __new(type_name: &'static str, allowed: &'static [&'static str]) -> Self {
+        Self { type_name, allowed }
+    }
+
+    /// The refusing type's name, as declared.
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// The values the type accepts, in declaration order.
+    #[must_use]
+    pub const fn allowed(&self) -> &'static [&'static str] {
+        self.allowed
+    }
+}
+
+impl core::fmt::Display for StrEnumError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(formatter, "{} must be one of: ", self.type_name)?;
+        for (index, value) in self.allowed.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str(", ")?;
+            }
+            formatter.write_str(value)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for StrEnumError {}
+
+/// Declare a string-valued enum that is a **closed** set: every value is listed, and any other
+/// string is refused.
+///
+/// Use it for a setting, a stored column or a CLI argument, where an unknown value is a mistake to
+/// refuse (a typo, a value from a newer version). For a protocol value that must survive an
+/// unknown string, use [`wire_enum!`], which takes the same declaration.
+///
+/// Generates `Debug`, `Clone`, `Copy`, `PartialEq`, `Eq` and `Hash`, and:
+///
+/// - `as_str(self) -> &'static str` and `Display`, which write the value;
+/// - `FromStr`, an exact, case-sensitive match (no trimming); anything else is a
+///   [`StrEnumError`] that names the type and lists the values, never the input;
+/// - `ALL: &[Self]`, every variant in declaration order;
+/// - Serde `Serialize` and `Deserialize` as the value's string, through `as_str` and `FromStr`.
+///   Consumers depend directly on `serde` (the `derive` feature is not needed).
+///
+/// `as_str` and `ALL` take the enum's visibility. Values are written out: there is no renaming
+/// from variant names.
+///
+/// ```
+/// use aster_forge_macros::{StrEnumError, str_enum};
+///
+/// str_enum! {
+///     /// How an upload resolves a name conflict.
+///     pub enum ConflictPolicy {
+///         /// Keep both, renaming the new one.
+///         Rename => "rename",
+///         /// Replace the existing one.
+///         Overwrite => "overwrite",
+///     }
+/// }
+///
+/// assert_eq!("overwrite".parse::<ConflictPolicy>()?, ConflictPolicy::Overwrite);
+/// assert_eq!(ConflictPolicy::Rename.to_string(), "rename");
+/// assert_eq!(ConflictPolicy::ALL, [ConflictPolicy::Rename, ConflictPolicy::Overwrite]);
+///
+/// let refused = "Overwrite ".parse::<ConflictPolicy>().unwrap_err();
+/// assert_eq!(refused.to_string(), "ConflictPolicy must be one of: rename, overwrite");
+/// assert_eq!(refused.allowed(), ["rename", "overwrite"]);
+/// assert_eq!(serde_json::to_string(&ConflictPolicy::Rename)?, "\"rename\"");
+/// assert!(serde_json::from_str::<ConflictPolicy>("\"skip\"").is_err());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// A value listed twice does not compile:
+///
+/// ```compile_fail
+/// aster_forge_macros::str_enum! {
+///     enum Duplicate { First => "same", Second => "same" }
+/// }
+/// ```
+///
+/// Nor does an empty value:
+///
+/// ```compile_fail,E0080
+/// aster_forge_macros::str_enum! {
+///     enum Blank { Nothing => "" }
+/// }
+/// ```
+///
+/// Nor an empty set:
+///
+/// ```compile_fail
+/// aster_forge_macros::str_enum! { enum Empty {} }
+/// ```
+#[macro_export]
+macro_rules! str_enum {
+    (
+        $(#[$meta:meta])* $visibility:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident => $value:literal),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        $visibility enum $name {
+            $($(#[$variant_meta])* $variant,)+
+        }
+
+        const _: () = {
+            $(
+                ::core::assert!(
+                    !$value.is_empty(),
+                    ::core::concat!(
+                        "str_enum! value of ",
+                        ::core::stringify!($name),
+                        "::",
+                        ::core::stringify!($variant),
+                        " is empty"
+                    )
+                );
+            )+
+        };
+
+        impl $name {
+            /// Every value, in declaration order.
+            $visibility const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            /// The value, as it is written and stored.
+            #[must_use]
+            $visibility const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $value,)+
+                }
+            }
+        }
+
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                formatter.write_str(self.as_str())
+            }
+        }
+
+        impl ::core::str::FromStr for $name {
+            type Err = $crate::StrEnumError;
+
+            fn from_str(value: &str) -> ::core::result::Result<Self, Self::Err> {
+                #[deny(unreachable_patterns)]
+                match value {
+                    $($value => ::core::result::Result::Ok(Self::$variant),)+
+                    _ => ::core::result::Result::Err($crate::StrEnumError::__new(
+                        ::core::stringify!($name),
+                        &[$($value),+],
+                    )),
+                }
+            }
+        }
+
+        impl ::serde::Serialize for $name {
+            fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+            where
+                S: ::serde::Serializer,
+            {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: ::serde::Deserializer<'de>,
+            {
+                let value = <::std::string::String as ::serde::Deserialize<'de>>::deserialize(
+                    deserializer,
+                )?;
+                <Self as ::core::str::FromStr>::from_str(&value)
+                    .map_err(<D::Error as ::serde::de::Error>::custom)
             }
         }
     };

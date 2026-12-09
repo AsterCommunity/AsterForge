@@ -507,3 +507,66 @@ fn the_round_trip_helper_refuses_a_stored_form_that_does_not_fit_its_value_type(
     const ON_OFF: ConfigKey<OnOff> = ConfigKey::new("on_off", || OnOff(false));
     crate::test_support::assert_setting_round_trips(&ON_OFF, &["on"]);
 }
+
+aster_forge_macros::str_enum! {
+    /// A closed-set setting, as a product declares one (#519).
+    enum PreviewEngine {
+        /// The 3D renderer.
+        Skin3d => "skin-3d",
+        /// The 2D renderer.
+        Skin2d => "skin-2d",
+    }
+}
+
+impl SettingValue for PreviewEngine {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::StringEnum;
+}
+
+/// A `str_enum!` type is a setting with one `SettingValue` line: it round-trips, a saved value
+/// is checked, and an unknown one is refused with the type's error, which lists the values.
+#[test]
+fn a_str_enum_type_is_a_setting() {
+    use aster_forge_macros::StrEnumError;
+
+    use crate::test_support::assert_setting_round_trips;
+
+    const ENGINE: ConfigKey<PreviewEngine> =
+        ConfigKey::new("texture_preview_engine", || PreviewEngine::Skin3d);
+    static ENGINE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[ENGINE.definition()]);
+
+    assert_setting_round_trips(&ENGINE, &["skin-3d", "skin-2d"]);
+    assert_eq!(
+        ENGINE.definition().value_type(),
+        ConfigValueType::StringEnum
+    );
+    assert_eq!(ENGINE.definition().default_storage(), "skin-3d");
+    assert!(PreviewEngine::ALL.contains(&PreviewEngine::Skin2d));
+
+    let lookup = HashMap::<String, String>::new();
+    assert_eq!(
+        ENGINE_REGISTRY
+            .normalize_value(&lookup, "texture_preview_engine", "skin-2d")
+            .unwrap(),
+        "skin-2d"
+    );
+    let error = ENGINE_REGISTRY
+        .normalize_value(&lookup, "texture_preview_engine", "secret-engine")
+        .unwrap_err();
+    let ConfigCoreError::InvalidTypedValue { key, source } = &error else {
+        panic!("unexpected {error:?}");
+    };
+    assert_eq!(key, "texture_preview_engine");
+    assert_eq!(
+        source
+            .downcast_ref::<StrEnumError>()
+            .map(StrEnumError::allowed),
+        Some(["skin-3d", "skin-2d"].as_slice())
+    );
+    assert!(!chain_text(&error).contains("secret"));
+    assert_eq!(
+        ENGINE
+            .read(&stored("texture_preview_engine", "skin-2d"))
+            .unwrap(),
+        PreviewEngine::Skin2d
+    );
+}

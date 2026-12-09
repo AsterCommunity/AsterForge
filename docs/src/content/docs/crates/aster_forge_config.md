@@ -608,6 +608,30 @@ let audit_value = aster_forge_config::config_value_audit_string(
 
 使用 Forge 表的产品通过 `SystemConfigStore` 读写，产品 repository 只绑定 `CONFIG_REGISTRY`、deprecated keys、产品错误映射和权限语义，不复制 SeaORM entity 或等价 CRUD。管理 API 展示一条记录用 `SystemConfigEntry::present(on_invalid)`，得到已脱敏的 `PresentedSystemConfig`，产品 DTO 只负责 API schema 和字段裁剪。
 
+### 单选枚举设置
+
+单选的 `string_enum` 设置用 `aster_forge_macros::str_enum!` 声明（#519）：值逐个写出，其他字符串一律拒绝（`StrEnumError` 列出允许的值，不含输入），再加一行 `SettingValue`：
+
+```rust
+aster_forge_macros::str_enum! {
+    /// Which renderer draws texture previews.
+    pub enum TexturePreviewEngine {
+        Skin3d => "skin-3d",
+        Skin2d => "skin-2d",
+    }
+}
+
+impl aster_forge_config::SettingValue for TexturePreviewEngine {
+    const VALUE_TYPE: aster_forge_config::ConfigValueType =
+        aster_forge_config::ConfigValueType::StringEnum;
+}
+
+pub const TEXTURE_PREVIEW_ENGINE: aster_forge_config::ConfigKey<TexturePreviewEngine> =
+    aster_forge_config::ConfigKey::new("texture_preview_engine", || TexturePreviewEngine::Skin3d);
+```
+
+`str_enum!` 的 `FromStr` 只认精确的值，不接受下面的历史单元素数组；需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`，直到 #399 的 TODO(1.0) 迁移改写了旧值。
+
 ### String Enum 兼容解析
 
 新的 `string_enum` 配置值应该存成普通字符串，例如 `"quality"`。早期部分 Aster 配置页曾把单选枚举按
