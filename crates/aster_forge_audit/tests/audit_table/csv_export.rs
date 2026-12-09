@@ -685,7 +685,7 @@ pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
 /// The bound and the total come from one read snapshot: a row committed between them is in
 /// neither.
 pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     let (database, db) = backend.open().await;
     if db.get_database_backend() == DatabaseBackend::Sqlite {

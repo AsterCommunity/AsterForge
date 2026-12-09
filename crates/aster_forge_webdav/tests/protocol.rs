@@ -5,12 +5,17 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavIfEvaluationError, DavIfResourceState,
-    DavIfStateResolver, DavMethod, DavOverwrite, DavPath, DavPathError, DavProtocolErrorKind,
-    DavRequestHead, DavRequestOrigin, Depth, IfHeader, IfStateCondition, child_relative_path,
-    destination_relative_path, enforce_if_header, href_for_relative, parent_relative_path,
-    parse_copy_depth, parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
-    parse_lock_token_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
+    path::{DavPath, DavPathError, child_relative_path, href_for_relative, parent_relative_path},
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavIfResourceState, DavIfStateResolver,
+    },
+    wire::headers::{
+        DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, Depth, IfHeader,
+        IfStateCondition, destination_relative_path, enforce_if_header, parse_copy_depth,
+        parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
+        parse_lock_token_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
+    },
+    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
 };
 use async_trait::async_trait;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
@@ -216,7 +221,7 @@ fn method_parser_recognizes_webdav_extensions() {
     );
     assert_eq!(
         DavMethod::Patch.operation(),
-        aster_forge_webdav::DavOperation::Patch
+        aster_forge_webdav::ports::event::DavOperation::Patch
     );
 }
 

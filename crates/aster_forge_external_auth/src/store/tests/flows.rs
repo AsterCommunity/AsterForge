@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, AuthConnection};
-use aster_forge_db::interleave::Scenario;
 use aster_forge_db::lock::StampError;
-use aster_forge_db::lock_wait::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
+use aster_forge_db::testing::interleave::Scenario;
+use aster_forge_db::testing::lock_wait::{
+    Session, assert_contends, short_lock_waits, wait_for_lock_waiter,
+};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, TimeDelta, Utc};

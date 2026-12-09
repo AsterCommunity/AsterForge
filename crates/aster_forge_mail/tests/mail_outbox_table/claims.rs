@@ -174,12 +174,12 @@ type Delivered = Arc<std::sync::Mutex<Option<(Option<DateTime<Utc>>, Option<Date
 /// Spawns one pass of `store` at `clock` through `sender` in `scenario`. Its `deliver` records
 /// in `delivered` what is stored for the claimed row, then sends.
 fn spawn_pass(
-    scenario: &aster_forge_db::interleave::Scenario,
+    scenario: &aster_forge_db::testing::interleave::Scenario,
     store: &MailOutboxStore,
     db: &DatabaseConnection,
     sender: &Arc<dyn MailSender>,
     delivered: &Delivered,
-) -> aster_forge_db::interleave::ScenarioTask<Result<DispatchStats, TestDispatchError>> {
+) -> aster_forge_db::testing::interleave::ScenarioTask<Result<DispatchStats, TestDispatchError>> {
     let (store, db, sender, delivered) =
         (store.clone(), db.clone(), sender.clone(), delivered.clone());
     scenario.spawn("dispatch", async move {
@@ -239,7 +239,7 @@ pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backe
             .expect("lock the row");
     }
 
-    let scenario = aster_forge_db::interleave::Scenario::new();
+    let scenario = aster_forge_db::testing::interleave::Scenario::new();
     let locked = scenario.arm("mail_outbox_claim.locked").expect("arm");
     let delivered = Delivered::default();
     let pass = spawn_pass(&scenario, &store, &db, &memory_sender(), &delivered);
@@ -285,7 +285,7 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
     let sender = memory_sender();
     let send_timeout = Duration::from_std(sender.send_timeout().get()).expect("a timeout");
     clock.set(first);
-    let scenario = aster_forge_db::interleave::Scenario::new();
+    let scenario = aster_forge_db::testing::interleave::Scenario::new();
     let committed = scenario.arm("mail_outbox_claim.committed").expect("arm");
 
     // One tick short: released unsent.

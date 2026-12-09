@@ -1,12 +1,21 @@
 //! Contract tests for `PUT` plans: content handling, preconditions, and capability snapshots.
 
 use aster_forge_webdav::{
-    DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
-    DavMethod, DavMethodSet, DavPartialPutCapability, DavPath, DavPrivateUpdateRangeCapability,
-    DavProtocolErrorKind, DavPutPlanError, DavPutResourceState, DavPutWritePlan, DavResourceState,
-    DavVersioningCapabilities, DavVersioningState, DavWriteCapabilities, DavWriteError,
-    DavWriteMode, DavWritePrecondition, plan_capabilities, plan_put_request,
-    put_plan_error_response, put_success_response, write_error_response,
+    discovery::capability::{
+        DavCapabilityDeclaration, DavCapabilitySnapshot, DavPartialPutCapability,
+        DavPrivateUpdateRangeCapability, DavResourceState, DavVersioningCapabilities,
+        DavVersioningState, DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
+    },
+    discovery::extension::{DavExtensionPackage, DavExtensionSet},
+    methods::lock::write_error_response,
+    methods::put::{
+        DavPutPlanError, DavPutResourceState, DavPutWritePlan, plan_put_request,
+        put_plan_error_response, put_success_response,
+    },
+    path::DavPath,
+    ports::backend::{DavWriteError, DavWriteMode},
+    wire::headers::DavProtocolErrorKind,
+    wire::request::{DavMethod, DavMethodSet},
 };
 use http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, ETAG, IF_MATCH, IF_NONE_MATCH,
@@ -41,14 +50,14 @@ fn put_planner_applies_core_versioning_preconditions_before_storage_write() {
     assert!(matches!(
         error,
         DavPutPlanError::Versioning(
-            aster_forge_webdav::DavVersioningPrecondition::CannotModifyVersion
+            aster_forge_webdav::methods::deltav::DavVersioningPrecondition::CannotModifyVersion
         )
     ));
     let response = put_plan_error_response(&snapshot, &error);
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert!(
         String::from_utf8(match response.body {
-            aster_forge_webdav::DavResponseBody::Bytes(body) => body.to_vec(),
+            aster_forge_webdav::wire::response::DavResponseBody::Bytes(body) => body.to_vec(),
             _ => Vec::new(),
         })
         .expect("UTF-8 DAV error")

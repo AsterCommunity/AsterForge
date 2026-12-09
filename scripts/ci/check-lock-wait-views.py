@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lock-wait views only in the shared probe (#270).
 
-`aster_forge_db::lock_wait` is the one place that observes lock waits in tests. On `MySQL` it reads
+`aster_forge_db::testing::lock_wait` is the one place that observes lock waits in tests. On `MySQL` it reads
 `performance_schema.data_lock_waits` and `metadata_locks` (PENDING), joined through
 `performance_schema.threads.PROCESSLIST_ID`. It never reads `information_schema.innodb_trx`, nor
 `sys.innodb_lock_waits`, which joins it: `InnoDB` serves that table from a cache refreshed only when
@@ -24,9 +24,9 @@ from pathlib import Path
 # The views only the probe may name.
 VIEWS = re.compile(r"\b(innodb_trx|innodb_lock_waits|data_lock_waits)\b", re.IGNORECASE)
 
-# The probe: `src/lock_wait.rs` and its submodules.
-PROBE_FILE = "crates/aster_forge_db/src/lock_wait.rs"
-PROBE_DIRECTORY = "crates/aster_forge_db/src/lock_wait/"
+# The probe: `src/testing/lock_wait.rs` and its submodules.
+PROBE_FILE = "crates/aster_forge_db/src/testing/lock_wait.rs"
+PROBE_DIRECTORY = "crates/aster_forge_db/src/testing/lock_wait/"
 
 
 def in_probe(path: str) -> bool:
@@ -66,12 +66,12 @@ def main() -> int:
     found = violations(tracked_rust_files(arguments.root))
     if found:
         print(
-            "Lock-wait views outside aster_forge_db::lock_wait (use its Session, is_waiting and "
+            "Lock-wait views outside aster_forge_db::testing::lock_wait (use its Session, is_waiting and "
             "wait_for_lock_waiter instead):"
         )
         print("\n".join(found))
         return 1
-    print("lock-wait views: only aster_forge_db::lock_wait names them")
+    print("lock-wait views: only aster_forge_db::testing::lock_wait names them")
     return 0
 
 

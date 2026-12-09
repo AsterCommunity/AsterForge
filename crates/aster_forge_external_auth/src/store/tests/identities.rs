@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use aster_forge_auth::stage::{Identity, NoAccount};
 use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
-use aster_forge_db::interleave::Scenario;
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::ForgeStore as _;
+use aster_forge_db::testing::interleave::Scenario;
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use chrono::DateTime;

@@ -281,7 +281,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
 /// matching row; the row is then in neither, and `has_more` agrees with the total. Without the
 /// snapshot the page would show the row the total did not count, and claim another page.
 pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     let (database, db) = backend.open().await;
     if backend_is_sqlite(&db) {

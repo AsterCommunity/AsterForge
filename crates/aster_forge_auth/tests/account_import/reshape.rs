@@ -6,7 +6,7 @@ use aster_forge_auth::accounts::import::{
     AccountImportError, AccountImportOutcome, ReshapeOutcome,
 };
 
-use aster_forge_db::interleave::Scenario;
+use aster_forge_db::testing::interleave::Scenario;
 use sea_orm::DatabaseBackend;
 
 use super::*;

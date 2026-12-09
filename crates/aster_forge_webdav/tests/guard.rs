@@ -4,13 +4,22 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavConditionalEvaluationError, DavConditionalOutcome,
-    DavConditionalResource, DavFileSystem, DavIfEvaluationError, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-    DavLockScope, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials,
-    DavParentCollectionError, DavPath, DavPrincipalId, DavTreeDepth, DavWriteError, FsError,
-    FsFuture, LsFuture, enforce_if_header_with_backends, enforce_parent_collection,
-    parse_if_header, plan_conditionals_with_backends,
+    methods::conditional::{
+        DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalResource,
+        plan_conditionals_with_backends,
+    },
+    methods::resource::{DavParentCollectionError, enforce_parent_collection},
+    path::DavPath,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
+        DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
+        DavLockScope, DavLockSystem, DavMetaData, DavWriteError, FsError, FsFuture, LsFuture,
+    },
+    ports::credential::{DavMutationCredentials, DavPrincipalId},
+    wire::headers::{
+        DavIfEvaluationError, DavTreeDepth, enforce_if_header_with_backends, parse_if_header,
+    },
+    wire::request::DavMethod,
 };
 use http::header::{HeaderMap, HeaderValue};
 
@@ -270,7 +279,7 @@ fn nobody_may_remove_another_principals_lock_by_default() {
     );
 }
 
-fn if_header(value: &'static str) -> aster_forge_webdav::IfHeader {
+fn if_header(value: &'static str) -> aster_forge_webdav::wire::headers::IfHeader {
     let mut headers = HeaderMap::new();
     headers.insert("If", HeaderValue::from_static(value));
     parse_if_header(&headers)
@@ -430,7 +439,7 @@ fn parent_collection_guard_covers_root_collection_missing_and_backend_boundaries
         assert!(matches!(
             response,
             DavParentCollectionError::Backend(error)
-                if error.kind == aster_forge_webdav::DavBackendErrorKind::Forbidden
+                if error.kind == aster_forge_webdav::ports::backend::DavBackendErrorKind::Forbidden
         ));
     });
 }

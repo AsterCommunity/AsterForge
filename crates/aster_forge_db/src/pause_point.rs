@@ -1,6 +1,6 @@
 //! The [`pause_point!`](crate::pause_point) macro.
 //!
-//! Both definitions live here, outside the feature-gated `interleave` module,
+//! Both definitions live here, outside the feature-gated `testing::interleave` module,
 //! because production code must compile against the macro in every build. The
 //! `test-support` feature (or the crate's own `cfg(test)`) selects the live one;
 //! otherwise the macro expands to a block whose only content is an unnamed
@@ -21,7 +21,7 @@
 /// Without the `test-support` feature it expands to a block holding only a
 /// compile-time check that the name is a `&'static str`: release builds
 /// contain no code for it. With the feature, the point pauses only a task that
-/// an `interleave::Scenario` spawned and only while that scenario has the
+/// a `testing::interleave::Scenario` spawned and only while that scenario has the
 /// point armed; anywhere else it returns immediately. Use it only inside
 /// async functions or blocks, because the live expansion awaits. The name must
 /// be a string literal, in every build:
@@ -35,7 +35,7 @@
 #[macro_export]
 macro_rules! pause_point {
     ($point:literal $(,)?) => {
-        $crate::interleave::pause($point).await
+        $crate::testing::interleave::pause($point).await
     };
 }
 
@@ -53,7 +53,7 @@ macro_rules! pause_point {
 /// Without the `test-support` feature it expands to a block holding only a
 /// compile-time check that the name is a `&'static str`: release builds
 /// contain no code for it. With the feature, the point pauses only a task that
-/// an `interleave::Scenario` spawned and only while that scenario has the
+/// a `testing::interleave::Scenario` spawned and only while that scenario has the
 /// point armed; anywhere else it returns immediately. Use it only inside
 /// async functions or blocks, because the live expansion awaits. The name must
 /// be a string literal, in every build:

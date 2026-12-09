@@ -278,7 +278,7 @@ cutover: stop old instances before the new one migrates. (#139)
   one-second lease. `LeaseTtl::from_secs(NonZeroU32)` stays for a lease known only at run time
   (a deserialized setting). Forge's own examples, tests and docs use `secs::<N>()`.
 
-- **Statement counter for tests (#449)** — `aster_forge_db::statement_log::StatementLog` (feature
+- **Statement counter for tests (#449)** — `aster_forge_db::testing::statement_log::StatementLog` (feature
   `test-support`) is a metrics recorder that keeps the kind and outcome of every statement its
   handles run, so a test can assert what a store call sends. It counts statements, not round
   trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are not in it.
@@ -546,7 +546,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
   `DatabaseErrorKind` is exhaustive add the arm.
-- **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
+- **One lock-wait probe for tests: `aster_forge_db::testing::lock_wait` (`test-support`, #270)** —
   `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
   `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
   contender, and panics with `LockEvidence` if the contender finishes first or never waits),
@@ -1467,7 +1467,7 @@ cutover: stop old instances before the new one migrates. (#139)
   marks a step in async production code where a race test can stop an
   operation. Without the `test-support` feature it expands to a compile-time
   name check only, so release builds contain no code and gain no dependency.
-  With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
+  With the feature, `testing::interleave::Scenario` arms points, spawns labelled tasks, waits until a task
   is paused at a point (`PausePoint::reached`), lets other hits through
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
   A writes" instead of relying on sleeps. `Scenario::spawn` takes a `Send`
@@ -1621,6 +1621,26 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
+  #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
+  their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,
+  `aster_forge_webdav::plan_put_request` is `aster_forge_webdav::methods::put::plan_put_request`,
+  and so on for every item. Import each item from its module below. The macro
+  `aster_forge_webdav::dav_capability_profile!` stays at the root. Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_webdav::<item>` (all root re-exports) | `aster_forge_webdav::<module>::<item>`, the module it lives in |
+  | `aster_forge_webdav::{actix, axum}` | `aster_forge_webdav::transport::{actix, axum}` |
+  | `aster_forge_webdav::{request, response, xml, multistatus}` | `aster_forge_webdav::wire::{request, response, xml, multistatus}` |
+  | `aster_forge_webdav::protocol` | `aster_forge_webdav::wire::headers` |
+  | `aster_forge_webdav::xml_response` | `aster_forge_webdav::wire::xml::response` |
+  | `aster_forge_webdav::{put, patch, lock, mutation, property, deltav, traversal, conditional, resource}` | `aster_forge_webdav::methods::{…}` |
+  | `aster_forge_webdav::{capability, extension, preference}` | `aster_forge_webdav::discovery::{…}` |
+  | `aster_forge_webdav::{backend, credential, event}` | `aster_forge_webdav::ports::{…}` |
+
+  `aster_forge_webdav::path` stays a root module: every group uses it.
+
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
   (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
@@ -1628,6 +1648,17 @@ cutover: stop old instances before the new one migrates. (#139)
   has one path, from the crate root: `hash::{sha256_hex, bytes_to_hex, hash_password, …}` and
   `secret_envelope::{encrypt_secret, decrypt_secret}` become `aster_forge_crypto::sha256_hex` and
   so on. Pure move: no behaviour change.
+- **`aster_forge_db`'s test support moves under `testing` (breaking, #549)** — the three
+  `test-support` modules leave the crate root, where `lock_wait` sat beside the production `lock`:
+  `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
+  → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
+  `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
+  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
+  The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
+  crate root they were already re-exported at (`aster_forge_db::connection::Database` →
+  `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →
+  `aster_forge_db::DbMetricsRecorder`, `aster_forge_db::sql::ExecuteSql` →
+  `aster_forge_db::ExecuteSql`, and so on). Pure move: no behaviour change.
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
   in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
@@ -2091,7 +2122,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, depth, &credentials)`; the same for `enforce_parent_unlocked` |
   | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, depth, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
   | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
-  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::methods::lock::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
   | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
   | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
   | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
@@ -3964,7 +3995,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `Cycle { cycle: Vec<&'static str> }`, the component names in order (same `Display`).
   - `aster_forge_db_migration::ForgeMigrationsAssemblyError::DuplicateEntry(String)` →
     `DuplicateEntry { domain, entry }`, like `InvalidEntryName`.
-  - `aster_forge_db::interleave::InterleaveError::TaskPanicked` drops `message`: the panic hook
+  - `aster_forge_db::testing::interleave::InterleaveError::TaskPanicked` drops `message`: the panic hook
     already prints the message and location, as `aster_forge_runtime::PhasePanicked` does.
   - No longer `#[non_exhaustive]` (R7): `AuditRecordError`, `AuditLogFieldProblem`,
     `AuditLogStoreError`, `GcraLimitError`, `GcraError`, `InterleaveError`,
@@ -5406,7 +5437,7 @@ cutover: stop old instances before the new one migrates. (#139)
   address. (#157)
 
 - **Axum WebDAV body limits classified by type (breaking for `axum` users)** —
-  `aster_forge_webdav::axum::prepare_request_body` no longer decides between
+  `aster_forge_webdav::transport::axum::prepare_request_body` no longer decides between
   `BodyTooLarge` and `ReadFailed` by searching the read error's text for
   "length limit", so a reworded axum or http-body-util message can no longer
   turn an oversized body (413) into a read failure (400), and a read error
