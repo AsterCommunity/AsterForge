@@ -95,6 +95,13 @@ pub enum DatabaseErrorKind {
     /// Nothing was written; whether a retry helps depends on the deployment, so
     /// [`DbError::is_retryable`] does not retry it.
     ReadOnly,
+    /// The server cancelled the statement: a cancel request (`PostgreSQL` `pg_cancel_backend`,
+    /// `MySQL` `KILL QUERY`, as a [`RetryConfig::within`](crate::retry::RetryConfig::within)
+    /// deadline sends) or a statement timeout. `PostgreSQL` `57014` `query_canceled` is both;
+    /// `MySQL` `1317` `ER_QUERY_INTERRUPTED` and `3024` `ER_QUERY_TIMEOUT` (`max_execution_time`).
+    /// The connection stays open; a statement in a transaction fails it. Not retried: whoever
+    /// cancelled wants it to stop.
+    QueryCancelled,
 }
 
 impl DatabaseErrorKind {
@@ -109,6 +116,7 @@ impl DatabaseErrorKind {
             Self::ForeignKeyConstraint => "foreign_key_constraint",
             Self::ConnectionLost => "connection_lost",
             Self::ReadOnly => "read_only",
+            Self::QueryCancelled => "query_cancelled",
         }
     }
 
@@ -271,6 +279,8 @@ fn database_error_kind_from_signals(
             // ER_OPTION_PREVENTS_STATEMENT names the option only in its text, but `read_only` and
             // `super_read_only` are the ones that refuse writes; ER_READ_ONLY_MODE.
             1290 | 1836 => return Some(DatabaseErrorKind::ReadOnly),
+            // ER_QUERY_INTERRUPTED (`KILL QUERY`) and ER_QUERY_TIMEOUT (`max_execution_time`).
+            1317 | 3024 => return Some(DatabaseErrorKind::QueryCancelled),
             _ => {}
         }
     }
@@ -283,6 +293,8 @@ fn database_error_kind_from_signals(
             // cannot_connect_now: class 57, the server ended the session.
             "57P01" | "57P02" | "57P03" => return Some(DatabaseErrorKind::ConnectionLost),
             "25006" => return Some(DatabaseErrorKind::ReadOnly),
+            // query_canceled: a cancel request or `statement_timeout`.
+            "57014" => return Some(DatabaseErrorKind::QueryCancelled),
             _ => {}
         }
     }
@@ -322,6 +334,17 @@ pub enum DbError {
         operation: &'static str,
         /// The timeout of each attempt.
         attempt_timeout: std::time::Duration,
+    },
+    /// The transaction passed the deadline of its
+    /// [`RetryConfig::within`](crate::retry::RetryConfig::within): its statement in flight was
+    /// cancelled on the server and it rolled back, or, with `commit_in_flight`, its `COMMIT` was
+    /// in flight and the outcome is unknown. Never retried.
+    #[error("the database transaction passed its {} ms deadline", .deadline.as_millis())]
+    PastDeadline {
+        /// The deadline.
+        deadline: std::time::Duration,
+        /// The deadline cut the `COMMIT`: the transaction may have committed.
+        commit_in_flight: bool,
     },
     /// A store inferred a failure class from what the database returned without an error (a
     /// key taken when the insert ran and its row gone at the read that followed): no driver error
@@ -410,6 +433,7 @@ impl DbError {
         match (self, self.database_error_kind()) {
             (_, Some(kind)) => kind.as_str(),
             (Self::Timeout { .. }, None) => "timeout",
+            (Self::PastDeadline { .. }, None) => "past_deadline",
             (_, None) => "unclassified",
         }
     }
@@ -417,7 +441,14 @@ impl DbError {
     /// Returns whether this error came from a commit with an unknown final outcome.
     #[must_use]
     pub fn commit_outcome_is_unknown(&self) -> bool {
-        matches!(self, Self::CommitOutcomeUnknown(_))
+        matches!(
+            self,
+            Self::CommitOutcomeUnknown(_)
+                | Self::PastDeadline {
+                    commit_in_flight: true,
+                    ..
+                }
+        )
     }
 
     /// Whether the failure is transient and nothing ran: [`retry::with_retry`] retries exactly
@@ -462,6 +493,7 @@ impl std::fmt::Display for DatabaseErrorKind {
             Self::ForeignKeyConstraint => "foreign key constraint",
             Self::ConnectionLost => "connection lost",
             Self::ReadOnly => "read only",
+            Self::QueryCancelled => "query cancelled",
         })
     }
 }

@@ -63,6 +63,17 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **A transaction deadline that frees its locks on the server (#230)** —
+  `RetryConfig::within(deadline)` bounds a whole transaction, retries included, in
+  `with_transaction_retry` and `with_effects_retry`. When the deadline passes, the runner cancels
+  the statement in flight from another pool connection (`PostgreSQL` `pg_cancel_backend`, `MySQL`
+  `KILL QUERY`), so the transaction rolls back and its locks go at once. Dropping the future
+  alone leaves the server statement running and the locks held. The runner then returns
+  `DbError::PastDeadline` (never retried; `commit_in_flight` when the cut hit the `COMMIT`). The
+  cancel reaches only that transaction's connection, read once after `BEGIN`. `SQLite` has no
+  cancel and is dropped at the deadline. New `DatabaseErrorKind::QueryCancelled`: `PostgreSQL`
+  `57014`, `MySQL` `1317` and `3024`. **Breaking:** `RetryConfig` gains the public `deadline`
+  field, so struct literals add `deadline: None` or `..RetryConfig::deadlock()`.
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;

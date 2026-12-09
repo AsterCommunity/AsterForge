@@ -31,6 +31,11 @@ pub struct RetryConfig {
     pub base_delay_ms: u64,
     /// Maximum backoff delay in milliseconds.
     pub max_delay_ms: u64,
+    /// The whole transaction's deadline, its retries included, for the transaction runners
+    /// ([`crate::transaction::with_transaction_retry`], [`crate::transaction::with_effects_retry`]);
+    /// [`with_retry`] bounds attempts with its `attempt_timeout` instead. Set it with
+    /// [`Self::within`].
+    pub deadline: Option<Duration>,
 }
 
 impl RetryConfig {
@@ -42,6 +47,7 @@ impl RetryConfig {
             max_retries: 3,
             base_delay_ms: 100,
             max_delay_ms: 5000,
+            deadline: None,
         }
     }
 
@@ -53,6 +59,24 @@ impl RetryConfig {
             max_retries: 3,
             base_delay_ms: 5,
             max_delay_ms: 50,
+            deadline: None,
+        }
+    }
+
+    /// This config with a deadline on the whole transaction, retries included. When it passes,
+    /// the runner cancels the statement in flight on the server, from another pool connection
+    /// (`PostgreSQL` `pg_cancel_backend`, `MySQL` `KILL QUERY`, both allowed on the user's own
+    /// sessions without extra privileges), so the transaction rolls back and its locks go at
+    /// once, then returns [`DbError::PastDeadline`] and retries no more. The cancel reaches only
+    /// this transaction's connection: the runner holds it until the transaction ends. `SQLite`
+    /// has no cancel: the runner drops the transaction at the deadline, and the statement in
+    /// flight ends within the connection's busy timeout; a waiting `SQLite` transaction holds no
+    /// lock others wait on.
+    #[must_use]
+    pub const fn within(self, deadline: Duration) -> Self {
+        Self {
+            deadline: Some(deadline),
+            ..self
         }
     }
 }
