@@ -1823,6 +1823,46 @@ cutover: stop old instances before the new one migrates. (#139)
 
   `aster_forge_webdav::path` stays a root module: every group uses it.
 
+- **`aster_forge_webdav` read ports take the backend's resolved target (breaking, #533)** — a
+  backend that stores resources by id resolved the same path several times per request (the
+  engine's `If` evaluation, every lock check of a MOVE). Now a request resolves each resource once,
+  and the read ports take the result, so a second resolution has no input to start from.
+  - New trait `ports::backend::DavTarget` (`fn path(&self) -> &DavPath`), implemented by the
+    product's resolved type.
+  - `DavFileSystem` gains `type Target: DavTarget` and `resolve(&DavPath) -> FsFuture<Target>`;
+    `metadata` takes `&Self::Target`. An unmapped path still resolves; its `metadata` is
+    `FsError::NotFound`.
+  - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's (the engine
+    functions take `&dyn DavFileSystem<Target = T>` and `&dyn DavLockSystem<Target = T>`).
+    `prepare_lock`, `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
+    `DavLockRemoval<'a, T>` and `DavLockRenewal<'a, T>` carry it, and `target()` replaces `path()`.
+  - `DavIfStateResolver` gains `type Target`, `resolve(&DavPath)`, and `resolve_if_state` takes
+    `&Self::Target`.
+  - `DavDirectoryEnumerator` gains `type Collection: ?Sized + Sync`; `DavDirectoryPageRequest<'a, K,
+    C>` carries `collection: &K` instead of `path`, and `read_next_directory_page` takes
+    `&E::Collection`. `execute_recursive_mutation` requires `Collection = DavPath`.
+  - `wire::headers::{enforce_if_header, enforce_if_header_with_backends}`,
+    `methods::conditional::{plan_conditionals, plan_conditionals_with_backends}` and
+    `ports::credential::resolve_mutation_credentials` take the request's resolved target. Untagged
+    lists and lists tagged with the request URL read it without resolving; every other tagged
+    resource is resolved and read once per evaluation.
+  - `methods::lock::{enforce_unlocked, unlock, refresh_lock, member_locks}` take `&T`.
+  - New `methods::resource::resolve_parent`; `enforce_parent_collection` takes the resolved parent
+    (`Option<&T>`, `None` for the mount root).
+  - Writes that commit (`create_dir`, `open_write`, `open_random_write`, `DavLockAcquireRequest`)
+    still take a path and re-check in their transaction (LOCK acquisition follows in #579).
+
+  Migration:
+
+  | Before | After |
+  |---|---|
+  | `fs.metadata(&path)` | `let target = fs.resolve(&path).await?;` once per request, then `fs.metadata(&target)` |
+  | `enforce_parent_unlocked(locks, &path, &credentials)` (removed) | `if let Some(parent) = resolve_parent(fs, &target).await? { enforce_unlocked(locks, &parent, DavTreeDepth::Zero, &credentials).await? }` |
+  | `enforce_parent_collection(fs, &path)` | `enforce_parent_collection(fs, parent.as_ref())`, with the same `parent` |
+  | `transport::actix::enforce_if_header_with_backends` (removed, a forwarder) | `wire::headers::enforce_if_header_with_backends` |
+  | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(head, principal, fs, locks, &target, prefix)` |
+  | `read_next_directory_page(&enumerator, &path, …)` | `read_next_directory_page(&enumerator, &collection, …)`, `collection: &E::Collection` |
+
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
   (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
