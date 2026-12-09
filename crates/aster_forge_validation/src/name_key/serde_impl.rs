@@ -1,5 +1,5 @@
 //! `serde` for [`NameKey`]: 32 lowercase hex characters, so an entity that derives `Serialize`
-//! and `Deserialize` (a product's cache, a fixture) carries the field. Anything but exactly 32
+//! and `Deserialize` carries the field and reads back what it writes. Anything but exactly 32
 //! hex characters is refused.
 
 use std::fmt;

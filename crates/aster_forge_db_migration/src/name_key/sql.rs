@@ -107,12 +107,15 @@ impl NameKeyTable {
             .transpose()?)
     }
 
-    /// The stored names of the rows `ids`, in statements of the backend's bind limit.
+    /// The stored names of the rows `ids`, in statements of the backend's bind limit; with
+    /// `lock`, `FOR UPDATE` (`MySQL`'s plain reads see the transaction's first snapshot, not
+    /// the locked rows).
     pub(super) async fn names<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
         ids: &[i64],
+        lock: bool,
     ) -> Result<BTreeMap<i64, String>, NameKeyColumnsError> {
         let mut names = BTreeMap::new();
         for chunk in ids.chunks(items_per_statement(backend, NonZeroUsize::MIN).get()) {
@@ -122,6 +125,9 @@ impl NameKeyTable {
                 .column(Alias::new(self.name))
                 .from(Alias::new(self.table))
                 .and_where(Expr::col(Alias::new(self.id)).is_in(chunk.iter().copied()));
+            if lock {
+                select.lock(LockType::Update);
+            }
             for row in db.query_all_raw(backend.build(&select)).await? {
                 names.insert(
                     row.try_get_by_index::<i64>(0)?,

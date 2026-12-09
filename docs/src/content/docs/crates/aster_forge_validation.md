@@ -196,14 +196,15 @@ let stored = serde_json::to_string(&normalized)?;
 - `NameKey::as_bytes()`；`NameKey` 实现 sea-orm 的 value trait（列类型 `Binary(16)`：MySQL `binary(16)`、PostgreSQL `bytea`、SQLite `blob(16)`）和 serde（32 个小写十六进制字符），读出或反序列化时不是恰好 16 字节就报错。产品不能自己构造键。
 - `Debug` 两者都不打印内容（`FoldedName(..)`、`NameKey(..)`）：键是没有加盐的哈希，常见名称（玩家名、常见文件名）可以用字典反推，所以键要像名称本身一样对待，不写进日志。
 
-产品实体都派生 `Serialize`、`Deserialize`（开 `openapi` 时还有 `ToSchema`），键列直接加进去，但不要出现在 API 响应和 OpenAPI 里：
+产品实体都派生 `Serialize`、`Deserialize`（开 `openapi` 时还有 `ToSchema`），键列直接加进去，序列化后能原样读回；OpenAPI 里写成字符串：
 
 ```rust
 /// `name` 的键：`FoldedName::new(&name).key()`。
-#[serde(skip_serializing)]
-#[cfg_attr(all(debug_assertions, feature = "openapi"), schema(ignore))]
+#[cfg_attr(all(debug_assertions, feature = "openapi"), schema(value_type = String))]
 pub name_key: NameKey,
 ```
+
+响应里带上键，泄露的不会比旁边的名称更多。产品如果仍要用 `#[serde(skip_serializing)]` 把它挡在响应外，这个模型就读不回自己的输出（缺的字段没有 `Default` 可补），只能用在从不反序列化的模型上。
 
 写入时存 `name` 和 `FoldedName::new(&name).key()`；按名称查找时先按键查，再用 `matches` 确认：
 

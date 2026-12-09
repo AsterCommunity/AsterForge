@@ -78,8 +78,9 @@ const NAME_MAX_LEN: usize = 63;
 ///
 /// Both read the rows in pages of 10,000 ordered by id (so the id column needs an index) and
 /// keep, per row, only its key, id and scope values: about `32 + 8 × scope` bytes, plus the
-/// writes `fill` collects (24 bytes per row whose key differs). A table of a million rows with
-/// four scope expressions holds about 64 MB; the names are read only for the rows of a group.
+/// writes `fill` collects (32 bytes per row whose key differs). A table of a million rows with
+/// four scope expressions holds about 64 MB, up to twice that while a vector grows; the names are
+/// read only for the rows of a group.
 ///
 /// On `MySQL` the `FOR UPDATE` reads hold inserts off through gap locks, which exist under the
 /// default `REPEATABLE READ` only: under `READ COMMITTED` a writer outside the stopped product
@@ -148,12 +149,13 @@ impl NameKeyTable {
         self
     }
 
-    /// The groups with the stored names of their rows.
+    /// The groups with the stored names of their rows; with `lock`, read `FOR UPDATE`.
     async fn collisions<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
         groups: Vec<plan::Group>,
+        lock: bool,
     ) -> Result<Vec<NameKeyCollision>, NameKeyColumnsError> {
         if groups.is_empty() {
             return Ok(Vec::new());
@@ -162,7 +164,7 @@ impl NameKeyTable {
             .iter()
             .flat_map(|group| group.ids.iter().copied())
             .collect();
-        let mut names = self.names(db, backend, &ids).await?;
+        let mut names = self.names(db, backend, &ids, lock).await?;
         Ok(groups
             .into_iter()
             .map(|group| NameKeyCollision {
@@ -214,7 +216,7 @@ impl NameKeyColumns {
         let mut collisions = Vec::new();
         for table in &self.tables {
             let (groups, _) = table.plan(db, backend, false, false).await?.finish();
-            collisions.extend(table.collisions(db, backend, groups).await?);
+            collisions.extend(table.collisions(db, backend, groups, false).await?);
         }
         refuse(collisions)
     }
@@ -244,12 +246,10 @@ impl NameKeyColumns {
             }
             let mut collisions = Vec::new();
             let mut writes = Vec::with_capacity(self.tables.len());
+            let lock = backend == DatabaseBackend::MySql;
             for table in &self.tables {
-                let (groups, table_writes) = table
-                    .plan(txn, backend, true, backend == DatabaseBackend::MySql)
-                    .await?
-                    .finish();
-                collisions.extend(table.collisions(txn, backend, groups).await?);
+                let (groups, table_writes) = table.plan(txn, backend, true, lock).await?.finish();
+                collisions.extend(table.collisions(txn, backend, groups, lock).await?);
                 writes.push(table_writes);
             }
             aster_forge_db::pause_point!("name_key_columns.locked");

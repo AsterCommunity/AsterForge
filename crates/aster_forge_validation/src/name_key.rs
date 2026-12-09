@@ -79,14 +79,18 @@
 //! `NameKey` implements the `sea-orm` value traits (column type `Binary(16)`: `binary(16)` on
 //! `MySQL`, `bytea` on `PostgreSQL`, `blob(16)` on `SQLite`) and `serde` (32 lowercase hex
 //! characters; anything else is refused), so an entity that derives `Serialize` and
-//! `Deserialize` takes the field as it is. Keep it out of API responses and `OpenAPI`:
+//! `Deserialize` takes the field as it is and reads back what it writes. In `OpenAPI` it is a
+//! string:
 //!
 //! ```ignore
 //! /// Case- and form-insensitive key of `name`: `FoldedName::new(&name).key()`.
-//! #[serde(skip_serializing)]
-//! #[cfg_attr(all(debug_assertions, feature = "openapi"), schema(ignore))]
+//! #[cfg_attr(all(debug_assertions, feature = "openapi"), schema(value_type = String))]
 //! pub name_key: NameKey,
 //! ```
+//!
+//! The key in a response reveals nothing the name beside it does not. A product that keeps it
+//! out anyway with `#[serde(skip_serializing)]` gets a model that cannot read its own output (no
+//! `Default` fills the missing field), so only for models it never deserializes.
 
 use std::borrow::Cow;
 use std::fmt;

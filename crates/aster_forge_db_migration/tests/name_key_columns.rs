@@ -33,7 +33,29 @@ mod probe {
     use aster_forge_validation::name_key::NameKey;
     use sea_orm::entity::prelude::*;
 
-    /// Derives `serde` like the products' entities, with the key kept out of what it writes.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "name_key_probe")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub name: String,
+        pub folder_id: i64,
+        pub live: Option<i16>,
+        pub name_key: Option<NameKey>,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+/// The same table as a product's entity sees it once the key column is `NOT NULL`: deriving
+/// `serde` as the products' entities do.
+mod filled {
+    use aster_forge_validation::name_key::NameKey;
+    use sea_orm::entity::prelude::*;
+
     #[derive(
         Clone, Debug, PartialEq, Eq, DeriveEntityModel, serde::Serialize, serde::Deserialize,
     )]
@@ -44,8 +66,7 @@ mod probe {
         pub name: String,
         pub folder_id: i64,
         pub live: Option<i16>,
-        #[serde(skip_serializing)]
-        pub name_key: Option<NameKey>,
+        pub name_key: NameKey,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -390,20 +411,27 @@ async fn refusals(db: &DatabaseConnection) {
     }
 }
 
-/// The product's entity derives `serde`: the key stays out of what it writes and reads back from
-/// a cache entry that carries it.
+/// A product's entity with a `NOT NULL` key derives `serde`: a filled row writes its key as hex
+/// and reads its own output back.
 async fn the_model_derives_serde(db: &DatabaseConnection) {
     create_old_table(db).await;
     add_key_column(db).await;
-    insert_old(db, &[("Report.pdf", 1, Some(1))]).await;
+    insert_old(db, &[("STRASSE", 1, Some(1))]).await;
     names().fill(&SchemaManager::new(db)).await.expect("fill");
-    let row = all(db).await.remove(0);
+    let row = filled::Entity::find()
+        .one(db)
+        .await
+        .expect("read")
+        .expect("the row");
+    assert_eq!(row.name_key, key("straße"));
     let json = serde_json::to_value(&row).expect("serialize");
-    assert_eq!(json.get("name_key"), None, "{json}");
-    let mut cached = json;
-    cached["name_key"] = serde_json::json!("d58e0cc72230d39cd20af0e05905cb22");
-    let read: probe::Model = serde_json::from_value(cached).expect("deserialize");
-    assert_eq!(read.name_key, Some(key("straße")));
+    assert_eq!(
+        json.get("name_key"),
+        Some(&serde_json::json!("d58e0cc72230d39cd20af0e05905cb22")),
+        "{json}"
+    );
+    let read: filled::Model = serde_json::from_value(json).expect("deserialize");
+    assert_eq!(read, row);
 }
 
 /// While `fill` holds the table, a writer that adds a row waits for its commit, so `fill` never
