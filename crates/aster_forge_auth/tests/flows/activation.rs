@@ -77,6 +77,19 @@ async fn register(
     .await
 }
 
+/// Registers `name` and asserts its activation link was mailed: what a product passes on to its
+/// answer ("check your mail").
+async fn registered(world: &World, flows: &AccountFlows<Hooks>, name: &str) {
+    let mailed = register(world, flows, name, false)
+        .await
+        .expect("registered");
+    assert_eq!(
+        mailed,
+        ActivationMail::Mailed,
+        "{name}: the activation link was mailed"
+    );
+}
+
 /// The link of the last mail to `to`.
 fn last_link(hooks: &Hooks, to: &str) -> String {
     hooks
@@ -159,9 +172,7 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    register(&world, &flows, "alice", false)
-        .await
-        .expect("registered");
+    registered(&world, &flows, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     assert!(matches!(
         confirm(&flows, "not a link", PASSWORD).await,
@@ -202,9 +213,7 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
     );
 
     // The backoff: three wrong passwords, then even the right one is refused unhashed.
-    register(&world, &flows, "bobby", false)
-        .await
-        .expect("registered");
+    registered(&world, &flows, "bobby").await;
     let bob_link = last_link(&world.hooks, "bobby@example.com");
     for _ in 0..3 {
         assert!(matches!(
@@ -230,9 +239,7 @@ pub(super) async fn the_activation_clears_the_allowance(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    register(&world, &flows, "alice", false)
-        .await
-        .expect("registered");
+    registered(&world, &flows, "alice").await;
     let account = world
         .accounts
         .find_login_in(
@@ -301,9 +308,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
         ),
     ];
     for (name, change) in &changes {
-        register(&world, &flows, name, false)
-            .await
-            .expect("registered");
+        registered(&world, &flows, name).await;
         let link = last_link(&world.hooks, &format!("{name}@example.com"));
         world.db.execute_sql(change).await.expect("change");
         assert!(
@@ -314,9 +319,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
             "{name}: refused"
         );
     }
-    register(&world, &flows, "gina", false)
-        .await
-        .expect("registered");
+    registered(&world, &flows, "gina").await;
     let gina = last_link(&world.hooks, "gina@example.com");
     let gina_id = world
         .accounts
@@ -381,9 +384,7 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    register(&world, &flows, "alice", false)
-        .await
-        .expect("registered");
+    registered(&world, &flows, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     flows.set_policy(policy(PasswordSignIn::Disabled));
     assert!(
@@ -420,9 +421,7 @@ pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Back
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    register(&world, &flows, "alice", false)
-        .await
-        .expect("registered");
+    registered(&world, &flows, "alice").await;
     let registered_mails = world.hooks.mails().len();
     world.clock.set(at(T0 + 3600));
     for minute in 0..5 {
@@ -463,9 +462,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    register(&world, &flows, "alice", false)
-        .await
-        .expect("registered");
+    registered(&world, &flows, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     let mut connections = independent_connections(&database, 2).await;
     let confirm_db = connections.pop().expect("confirm");
