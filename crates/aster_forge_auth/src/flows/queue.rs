@@ -3,20 +3,47 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
+use aster_forge_validation::login::LoginIdentifier;
 use tokio::sync::Notify;
 
 use super::MailFlow;
+use crate::AccountId;
 
 /// The most requests waiting at once.
 pub const DEFERRED_QUEUE_CAPACITY: usize = 1024;
 
-/// One deferred request: the flow and the identifier as submitted, parsed (its login key names
-/// it in the queue, so repeated requests for one address wait as one).
+/// One deferred request: the flow, whom it names, and the product's context. Its key names it in
+/// the queue, so repeated requests for one address wait as one.
 pub(super) struct Request<C> {
     pub(super) flow: MailFlow,
-    pub(super) key: String,
-    pub(super) identifier: aster_forge_validation::login::LoginIdentifier,
+    pub(super) target: Target,
     pub(super) context: C,
+}
+
+/// Whom a request names: an identifier as submitted, parsed, or the account a registration just
+/// created.
+pub(super) enum Target {
+    Login(LoginIdentifier),
+    Account(AccountId),
+}
+
+impl Target {
+    fn key(&self) -> Key {
+        match self {
+            Self::Login(LoginIdentifier::Email(email)) => Key::Login(email.as_str().to_owned()),
+            Self::Login(LoginIdentifier::Username(username)) => {
+                Key::Login(username.as_str().to_owned())
+            }
+            Self::Account(id) => Key::Account(*id),
+        }
+    }
+}
+
+/// A request's name in the queue.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Login(String),
+    Account(AccountId),
 }
 
 /// Whether the worker runs.
@@ -29,7 +56,7 @@ enum Worker {
 
 struct State<C> {
     waiting: VecDeque<Request<C>>,
-    keys: HashSet<(MailFlow, String)>,
+    keys: HashSet<(MailFlow, Key)>,
     worker: Worker,
     /// A full queue was answered since it last had room: one WARN per episode.
     full: bool,
@@ -105,7 +132,8 @@ impl<C> Queue<C> {
                 first: state.refused == 1,
             });
         }
-        if state.keys.contains(&(request.flow, request.key.clone())) {
+        let key = (request.flow, request.target.key());
+        if state.keys.contains(&key) {
             return Ok(Pushed::AlreadyWaiting);
         }
         if state.waiting.len() >= DEFERRED_QUEUE_CAPACITY {
@@ -113,7 +141,7 @@ impl<C> Queue<C> {
             state.full = true;
             return Ok(Pushed::Full { first });
         }
-        state.keys.insert((request.flow, request.key.clone()));
+        state.keys.insert(key);
         state.waiting.push_back(request);
         drop(state);
         self.changed.notify_one();
@@ -124,7 +152,7 @@ impl<C> Queue<C> {
     pub(super) fn pop(&self) -> Option<Request<C>> {
         let mut state = self.state();
         let request = state.waiting.pop_front()?;
-        state.keys.remove(&(request.flow, request.key.clone()));
+        state.keys.remove(&(request.flow, request.target.key()));
         if state.waiting.len() < DEFERRED_QUEUE_CAPACITY {
             state.full = false;
         }

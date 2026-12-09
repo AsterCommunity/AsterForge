@@ -1,93 +1,15 @@
-//! Registration's activation mail, the taken-address notice and the activation itself (§3.2).
+//! The activation itself (§3.2): the link and the password, under the account's lock.
 
 use std::net::IpAddr;
 
-use aster_forge_auth::PasswordHash;
-use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
-use aster_forge_auth::flows::{Activation, ActivationMail, FlowError};
-use aster_forge_db::DbError;
+use aster_forge_auth::flows::{Activation, FlowError};
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_validation::email::NormalizedEmail;
 
+use super::registration::{NotRegistered, PASSWORD, find, register_as, registered};
 use super::*;
-
-const PASSWORD: &str = "correct horse battery";
 
 fn source() -> IpAddr {
     "192.0.2.1".parse().expect("address")
-}
-
-/// Why a test registration did not register.
-#[derive(Debug)]
-enum NotRegistered {
-    Flow(FlowError<HookFailed>),
-    Taken,
-    ProductFailed,
-}
-
-impl From<DbError> for NotRegistered {
-    fn from(error: DbError) -> Self {
-        Self::Flow(FlowError::Database(error))
-    }
-}
-
-impl std::fmt::Display for NotRegistered {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("not registered")
-    }
-}
-
-/// Registers `name` (`<name>@example.com`) awaiting activation in one transaction with the
-/// activation mail, as a product does. `fail` makes the product's callback fail after the mail,
-/// so everything rolls back.
-async fn register(
-    world: &World,
-    flows: &AccountFlows<Hooks>,
-    name: &str,
-    fail: bool,
-) -> Result<ActivationMail, NotRegistered> {
-    let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
-    let email = NormalizedEmail::parse(&format!("{name}@example.com")).expect("address");
-    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
-    let new = NewAccount {
-        username: &username,
-        email: &email,
-        password: &hash,
-        standing: NewStanding::AwaitingActivation,
-        must_change_password: false,
-    };
-    let accounts = world.accounts.clone();
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let created = accounts
-            .create(auth, new)
-            .await
-            .map_err(|error| NotRegistered::Flow(FlowError::Accounts(error)))?;
-        let Created::Held(held) = created else {
-            return Err(NotRegistered::Taken);
-        };
-        let mailed = flows
-            .send_activation_in(held, &"register")
-            .await
-            .map_err(NotRegistered::Flow)?;
-        if fail {
-            return Err(NotRegistered::ProductFailed);
-        }
-        Ok(mailed)
-    })
-    .await
-}
-
-/// Registers `name` and asserts its activation link was mailed: what a product passes on to its
-/// answer ("check your mail").
-async fn registered(world: &World, flows: &AccountFlows<Hooks>, name: &str) {
-    let mailed = register(world, flows, name, false)
-        .await
-        .expect("registered");
-    assert_eq!(
-        mailed,
-        ActivationMail::Mailed,
-        "{name}: the activation link was mailed"
-    );
 }
 
 /// The link of the last mail to `to`.
@@ -128,43 +50,6 @@ async fn standing(world: &World, name: &str) -> String {
         .to_owned()
 }
 
-/// Registration mails the activation link in its own transaction, audited; a registration that
-/// rolls back leaves no account and a link that activates nothing.
-pub(super) async fn registration_mails_the_link_with_the_account(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let world = world(db).await;
-    let (flows, _worker) = world.flows();
-    assert!(matches!(
-        register(&world, &flows, "alice", false).await,
-        Ok(ActivationMail::Mailed)
-    ));
-    let mails = world.hooks.mails();
-    assert_eq!(mails.len(), 1);
-    assert_eq!(mails[0].flow, MailFlow::Activation);
-    assert_eq!(mails[0].to, "alice@example.com");
-    assert!(
-        world.hooks.audits().iter().any(|(event, _, context)| *event
-            == AccountEvent::ActivationMailed
-            && *context == "register"),
-        "the mail is audited"
-    );
-
-    assert!(matches!(
-        register(&world, &flows, "carol", true).await,
-        Err(NotRegistered::ProductFailed)
-    ));
-    let rolled_back = last_link(&world.hooks, "carol@example.com");
-    assert!(
-        matches!(
-            confirm(&flows, &rolled_back, PASSWORD).await,
-            Activation::LinkNotValid
-        ),
-        "the rolled-back registration's link activates nothing"
-    );
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
 /// The confirmation rows: a dead or malformed link (no hash), a wrong password (counted), the
 /// backoff (no hash), the right password (activated, a first factor, the address proven, the
 /// allowance cleared, the link spent).
@@ -172,7 +57,7 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    registered(&world, &flows, "alice").await;
+    registered(&world, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     assert!(matches!(
         confirm(&flows, "not a link", PASSWORD).await,
@@ -190,6 +75,21 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
         "D1: the link alone does not activate"
     );
     assert_eq!(standing(&world, "alice").await, "awaiting_activation");
+    let alice = find(&world, "alice").await.expect("alice").id();
+    assert_eq!(
+        world
+            .hooks
+            .audits()
+            .iter()
+            .filter(
+                |(event, account, context)| *event == AccountEvent::ActivationFailed
+                    && *account == alice
+                    && *context == "confirm"
+            )
+            .count(),
+        1,
+        "the wrong password is audited"
+    );
     let activated = confirm(&flows, &link, PASSWORD).await;
     assert!(
         matches!(activated, Activation::Activated(_)),
@@ -213,7 +113,7 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
     );
 
     // The backoff: three wrong passwords, then even the right one is refused unhashed.
-    registered(&world, &flows, "bobby").await;
+    registered(&world, "bobby").await;
     let bob_link = last_link(&world.hooks, "bobby@example.com");
     for _ in 0..3 {
         assert!(matches!(
@@ -239,7 +139,7 @@ pub(super) async fn the_activation_clears_the_allowance(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    registered(&world, &flows, "alice").await;
+    registered(&world, "alice").await;
     let account = world
         .accounts
         .find_login_in(
@@ -308,7 +208,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
         ),
     ];
     for (name, change) in &changes {
-        registered(&world, &flows, name).await;
+        registered(&world, name).await;
         let link = last_link(&world.hooks, &format!("{name}@example.com"));
         world.db.execute_sql(change).await.expect("change");
         assert!(
@@ -319,7 +219,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
             "{name}: refused"
         );
     }
-    registered(&world, &flows, "gina").await;
+    registered(&world, "gina").await;
     let gina = last_link(&world.hooks, "gina@example.com");
     let gina_id = world
         .accounts
@@ -387,15 +287,22 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
     // A running worker: a resend the policy let through would be accepted (`Ok`), not refused
     // for want of a worker.
     let running = start(worker);
-    registered(&world, &flows, "alice").await;
+    registered(&world, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     flows.set_policy(policy(PasswordSignIn::Disabled));
     assert!(
         matches!(
-            register(&world, &flows, "bobby", false).await,
+            register_as(&world, &flows, "bobby", "bobby@example.com", false).await,
             Err(NotRegistered::Flow(FlowError::Disabled))
         ),
         "no local registration while password sign-in is off"
+    );
+    assert!(
+        matches!(
+            register_as(&world, &flows, "carol", "alice@example.com", false).await,
+            Err(NotRegistered::Flow(FlowError::Disabled))
+        ),
+        "nor with a taken address: without activation it is not hidden"
     );
     assert_eq!(
         flows.request_activation("alice", "request"),
@@ -419,40 +326,61 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
     database.cleanup().await;
 }
 
-/// Registering with a taken address queues a notice to its owner, within the owner's notice
-/// allowance (one an hour): a flood mails one notice, and it never uses up the owner's own
-/// activation mail. The flood comes after the registration link expired, so the owner's resend
-/// needs a new link: had the notices taken the account's activation slots (one new link an
-/// hour), it would be refused.
-pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Backend) {
+/// A dead link is refused before the password is checked: wrong passwords on dead links count
+/// nothing against the account's backoff (three would start it), so the live link then activates.
+pub(super) async fn a_dead_link_checks_no_password(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    registered(&world, &flows, "alice").await;
-    let registered_mails = world.hooks.mails().len();
-    world.clock.set(at(T0 + 3600));
-    for minute in 0..5 {
-        world.clock.set(at(T0 + 3600 + 60 * minute));
-        deliver(&world, &[(MailFlow::AddressTaken, "alice@example.com")]).await;
+    registered(&world, "alice").await;
+    let link = last_link(&world.hooks, "alice@example.com");
+    let dead = if link.starts_with('A') {
+        format!("B{}", &link[1..])
+    } else {
+        format!("A{}", &link[1..])
+    };
+    for _ in 0..3 {
+        assert!(matches!(
+            confirm(&flows, &dead, "wrong").await,
+            Activation::LinkNotValid
+        ));
     }
-    let notices = world
-        .hooks
-        .mails()
-        .into_iter()
-        .filter(|sent| sent.flow == MailFlow::AddressTaken)
-        .count();
-    assert_eq!(notices, 1, "a flood mails one notice an hour");
-    assert_eq!(world.hooks.mails().len(), registered_mails + 1);
-    deliver(&world, &[(MailFlow::Activation, "alice")]).await;
-    let activations = world
-        .hooks
-        .mails()
-        .into_iter()
-        .filter(|sent| sent.flow == MailFlow::Activation)
-        .count();
-    assert_eq!(
-        activations, 2,
-        "the owner's activation resend still goes: the notices took none of it"
+    let activated = confirm(&flows, &link, PASSWORD).await;
+    assert!(
+        matches!(activated, Activation::Activated(_)),
+        "no backoff: the dead links hashed nothing: {activated:?}"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An account whose stored username the verifier's policy no longer parses cannot activate: "link
+/// not valid", not "wrong password", and nothing is written.
+pub(super) async fn an_unparseable_username_cannot_activate(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    registered(&world, "henry").await;
+    let link = last_link(&world.hooks, "henry@example.com");
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET username = 'hx' WHERE username = 'henry'"
+        ))
+        .await
+        .expect("rename");
+    let answer = confirm(&flows, &link, PASSWORD).await;
+    assert!(
+        matches!(answer, Activation::LinkNotValid),
+        "the username does not parse: {answer:?}"
+    );
+    assert!(
+        !world
+            .hooks
+            .audits()
+            .iter()
+            .any(|(event, _, _)| *event == AccountEvent::ActivationFailed),
+        "not a wrong password"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -469,7 +397,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    registered(&world, &flows, "alice").await;
+    registered(&world, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     let mut connections = independent_connections(&database, 2).await;
     let confirm_db = connections.pop().expect("confirm");
@@ -531,7 +459,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    registered(&world, &flows, "alice").await;
+    registered(&world, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     let mut connections = independent_connections(&database, 2).await;
     let confirm_db = connections.pop().expect("confirm");

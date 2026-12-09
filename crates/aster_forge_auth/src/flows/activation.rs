@@ -1,5 +1,4 @@
-//! Registration's activation mail and the activation itself: [`AccountFlows::send_activation_in`]
-//! and [`AccountFlows::confirm_activation`].
+//! The activation of an account awaiting it: [`AccountFlows::confirm_activation`].
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -18,20 +17,9 @@ use crate::accounts::{
 };
 use crate::verification::{CooldownSubject, FoundLink, LinkSecret, VerificationSubject};
 use crate::{
-    AuthConnection, AuthTxn, CredentialAttempt, CredentialError, CredentialOutcome, SessionVersion,
-    VerifiedCredential,
+    AuthConnection, AuthTxn, CredentialAttempt, CredentialError, CredentialOutcome,
+    CredentialRejectionReason, SessionVersion, VerifiedCredential,
 };
-
-/// What [`AccountFlows::send_activation_in`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum ActivationMail {
-    /// The activation link was handed to [`AccountHooks::send_mail_in`].
-    Mailed,
-    /// The account's activation allowance is used up: nothing was mailed (the account waits;
-    /// asking again later mails the link).
-    AllowanceUsedUp,
-}
 
 /// The answer to [`AccountFlows::confirm_activation`].
 #[derive(Debug)]
@@ -102,50 +90,6 @@ impl<E> std::fmt::Display for Abort<E> {
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
-    /// Mails the activation link of an account just created awaiting activation, in the
-    /// product's registration transaction (`AccountStore::create`, then the product's profile
-    /// row, then this): the link, the account's activation allowance (a new link), the mail
-    /// ([`AccountHooks::send_mail_in`]) and the audit ([`AccountEvent::ActivationMailed`]) commit
-    /// with the account, or roll back with it.
-    ///
-    /// # Errors
-    ///
-    /// [`FlowError::Disabled`] while password sign-in is off: there is no local registration
-    /// then (activating takes the password, D1). A store's or a hook's error; return it from the
-    /// callback.
-    pub async fn send_activation_in(
-        &self,
-        held: Held<'_>,
-        context: &H::Context,
-    ) -> Result<ActivationMail, FlowError<H::Error>> {
-        let policy = self.inner.policy();
-        let Some(mail) = policy
-            .mail(MailFlow::Activation)
-            .filter(|_| policy.takes(MailFlow::Activation))
-        else {
-            return Err(FlowError::Disabled);
-        };
-        let account = held.account().clone();
-        let Some((token, _)) = self
-            .inner
-            .mail_link_in(held, MailFlow::Activation, mail)
-            .await?
-        else {
-            return Ok(ActivationMail::AllowanceUsedUp);
-        };
-        self.inner
-            .hooks
-            .record_in(
-                token.auth(),
-                &account,
-                AccountEvent::ActivationMailed,
-                context,
-            )
-            .await
-            .map_err(FlowError::Hook)?;
-        Ok(ActivationMail::Mailed)
-    }
-
     /// Activates the account an activation link names, with its password (D1: the link alone
     /// is not enough). A malformed, unknown or dead link is refused at once, with no hash; then
     /// the password is checked with the product's verifier and its backoff (one hash), and, in
@@ -153,14 +97,22 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// activation, active, its session version unchanged since the password passed, its address
     /// still the link's), the product's profile and admission are asked, the address is proven,
     /// the activation allowance cleared, the link consumed and the activation recorded. A
-    /// refused link is recorded ([`AccountEvent::ActivationRefused`]) with nothing else written.
+    /// refused link is recorded ([`AccountEvent::ActivationRefused`]) with nothing else written,
+    /// and a wrong password on a live link too ([`AccountEvent::ActivationFailed`], in a short
+    /// transaction of its own under the account's lock).
     ///
     /// With password sign-in off, a link mailed before still activates with the password, and
-    /// the answer is [`Activation::ActivatedSignInAnotherWay`].
+    /// the answer is [`Activation::ActivatedSignInAnotherWay`]. The policy is read once, at the
+    /// start. A hash due for a stronger one
+    /// ([`VerifiedCredential::needs_rehash`](crate::VerifiedCredential::needs_rehash)) is not
+    /// replaced here: the next password sign-in does it. An account whose stored username the
+    /// verifier's policy no longer parses cannot activate: [`Activation::LinkNotValid`], with a
+    /// WARN.
     ///
     /// # Errors
     ///
-    /// A store's, the password work's or a hook's error; nothing was written.
+    /// A store's, the password work's or a hook's error; nothing was written but the audit of a
+    /// wrong password, when that failed afterwards.
     pub async fn confirm_activation(
         &self,
         secret: &str,
@@ -169,6 +121,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         context: &H::Context,
     ) -> Result<Activation, FlowError<H::Error>> {
         let inner = &self.inner;
+        let policy = inner.policy();
         let Some(secret) = LinkSecret::parse(secret) else {
             return Ok(Activation::LinkNotValid);
         };
@@ -187,6 +140,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         };
         let verified = match inner.verify(&account, password, source).await? {
             Ok(verified) => verified,
+            Err(Activation::WrongPassword) => {
+                inner.record_failed(id, context).await?;
+                return Ok(Activation::WrongPassword);
+            }
             Err(answer) => return Ok(answer),
         };
         if verified.account().account().id() != id {
@@ -213,10 +170,11 @@ impl<H: AccountHooks> AccountFlows<H> {
         )
         .await;
         let answer = match activated {
-            Ok(Activated::Yes) => match inner.policy().password_sign_in() {
+            Ok(Activated::Yes) => match policy.password_sign_in() {
                 PasswordSignIn::Enabled => Activation::Activated(first_factor),
                 PasswordSignIn::Disabled => Activation::ActivatedSignInAnotherWay,
             },
+            // `activate` answers `LinkGone` only for the callback to roll back as `Abort::LinkGone`.
             Ok(Activated::Refused | Activated::LinkGone) | Err(Abort::LinkGone) => {
                 Activation::LinkNotValid
             }
@@ -257,6 +215,19 @@ impl<H: AccountHooks> Inner<H> {
             })?;
         Ok(match outcome {
             CredentialOutcome::Accepted(verified) => Ok(verified),
+            CredentialOutcome::Rejected(rejection)
+                if matches!(
+                    rejection.reason(),
+                    CredentialRejectionReason::MalformedIdentifier
+                ) =>
+            {
+                aster_forge_logging::warn!(
+                    account = account.id().get(),
+                    "activation refused: the verifier's username policy does not parse the \
+                     account's username"
+                );
+                Err(Activation::LinkNotValid)
+            }
             CredentialOutcome::Rejected(_) => Err(Activation::WrongPassword),
             CredentialOutcome::Backoff {
                 retry_after_seconds,
@@ -326,6 +297,39 @@ impl<H: AccountHooks> Inner<H> {
             .await
             .map_err(FlowError::Hook)?;
         Ok(Activated::Yes)
+    }
+
+    /// Records a wrong password on a live activation link, in a transaction of its own under the
+    /// account's lock (nothing when the account is gone).
+    async fn record_failed(
+        &self,
+        id: crate::AccountId,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        with_transaction_retry(
+            &AuthConnection::new(self.db()),
+            &RetryConfig::deadlock(),
+            |Attempt { txn, .. }| {
+                Box::pin(async {
+                    let AccountLock::Held(held) = self.accounts.lock(txn, id).await? else {
+                        return Ok(());
+                    };
+                    let account = held.account().clone();
+                    let token: Held<'_, Token> = held.advance();
+                    self.hooks
+                        .record_in(
+                            token.auth(),
+                            &account,
+                            AccountEvent::ActivationFailed,
+                            context,
+                        )
+                        .await
+                        .map_err(FlowError::Hook)
+                })
+            },
+            |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
+        )
+        .await
     }
 
     /// Records a refused activation, with nothing else written.

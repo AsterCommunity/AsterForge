@@ -244,7 +244,7 @@ async fn race_on(backend: Backend, shared: Shared) {
                         {
                             Created::Held(held) => Made::New(held.account().clone()),
                             Created::UsernameTaken => Made::UsernameTaken,
-                            Created::EmailTaken => Made::EmailTaken,
+                            Created::EmailTaken(_) => Made::EmailTaken,
                         },
                     )
                 })
@@ -332,7 +332,7 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
                 {
                     Created::Held(held) => Made::New(held.account().clone()),
                     Created::UsernameTaken => Made::UsernameTaken,
-                    Created::EmailTaken => Made::EmailTaken,
+                    Created::EmailTaken(_) => Made::EmailTaken,
                 },
             )
         })

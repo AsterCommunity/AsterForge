@@ -10,7 +10,7 @@ use super::Inner;
 use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, FlowMail, LinkMail, MailFlow};
 use super::policy::{FlowPolicy, MailPolicy, purpose};
-use super::queue::Request;
+use super::queue::{Request, Target};
 use crate::account::stage::{Cooldown, NoAccount, Open, Token};
 use crate::accounts::{
     Account, AccountLock, AccountStatus, AccountStoreError, EmailStanding, Held,
@@ -106,15 +106,16 @@ impl<H: AccountHooks> Inner<H> {
         if !policy.takes(request.flow) {
             return Ok(Outcome::Disabled);
         }
-        // Look up outside, lock first inside.
-        let Some(found) = self
-            .accounts
-            .find_login_in(self.db(), &request.identifier)
-            .await?
-        else {
-            return Ok(Outcome::Unknown);
+        let id = match &request.target {
+            Target::Account(id) => *id,
+            // Look up outside, lock first inside.
+            Target::Login(identifier) => {
+                let Some(found) = self.accounts.find_login_in(self.db(), identifier).await? else {
+                    return Ok(Outcome::Unknown);
+                };
+                found.account().id()
+            }
         };
-        let id = found.account().id();
         with_transaction_retry(
             &AuthConnection::new(self.db()),
             &RetryConfig::deadlock(),
@@ -136,7 +137,9 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::Unknown);
         };
         let account = held.account().clone();
-        if !still_named(&request.identifier, &account) {
+        if let Target::Login(identifier) = &request.target
+            && !still_named(identifier, &account)
+        {
             return Ok(Outcome::Unknown);
         }
         if !eligible(flow, &account) {
@@ -217,10 +220,9 @@ impl<H: AccountHooks> Inner<H> {
 
 impl<H: AccountHooks> Inner<H> {
     /// Plans the link of `flow`, takes its allowance (a repeat's or a new link's) for the held
-    /// account, mails the link and hands it to the product: the steps every link mail shares (a
-    /// deferred request, and the activation mail at registration). `None` when the allowance is
-    /// used up, with nothing written.
-    pub(super) async fn mail_link_in<'t>(
+    /// account, mails the link and hands it to the product. `None` when the allowance is used
+    /// up, with nothing written.
+    async fn mail_link_in<'t>(
         &self,
         held: Held<'t>,
         flow: MailFlow,

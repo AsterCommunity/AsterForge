@@ -56,6 +56,8 @@ pub enum AccountEvent {
     AddressTakenNoticed,
     /// An account awaiting activation was activated: its address is proven.
     Activated,
+    /// An activation link was tried with a wrong password (bounded by the sign-in backoff).
+    ActivationFailed,
     /// A live activation link was refused (the account is no longer awaiting activation, is
     /// disabled, has another address now, or the product does not admit it).
     ActivationRefused,
@@ -70,6 +72,7 @@ impl AccountEvent {
             Self::ActivationMailed => "activation_mailed",
             Self::AddressTakenNoticed => "address_taken_noticed",
             Self::Activated => "activated",
+            Self::ActivationFailed => "activation_failed",
             Self::ActivationRefused => "activation_refused",
         }
     }

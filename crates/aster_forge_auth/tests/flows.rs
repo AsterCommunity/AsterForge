@@ -12,6 +12,8 @@
 //!   one entry per waiting address, a full queue answered alike with one WARN per episode.
 //! - **The request path** (`SQLite`): malformed input refused; no store call before queueing (the
 //!   database is closed), and no difference between a known and an unknown address beyond noise.
+//! - **Registration and activation**: a taken address answered and held like a free one, the
+//!   mail after the commit, the activation with the password.
 
 #[expect(
     dead_code,
@@ -438,7 +440,7 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
         let queued = match flow {
             MailFlow::PasswordReset => flows.request_password_reset(identifier, "request"),
             MailFlow::Activation => flows.request_activation(identifier, "request"),
-            MailFlow::AddressTaken => flows.request_taken_address_notice(identifier, "request"),
+            MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
         };
         queued.expect("queued");
     }
@@ -455,12 +457,16 @@ async fn contract(backend: Backend) {
     losses::a_panicking_request_is_dropped_and_the_worker_goes_on(backend).await;
     losses::a_request_retried_once_mails_and_audits_once(backend).await;
     losses::a_dropped_worker_rolls_its_delivery_back(backend).await;
-    activation::registration_mails_the_link_with_the_account(backend).await;
+    registration::registration_mails_the_link_after_the_commit(backend).await;
+    registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
+    registration::a_taken_address_holds_the_name(backend).await;
+    registration::taken_address_notices_have_their_own_allowance(backend).await;
     activation::the_activation_needs_the_password(backend).await;
     activation::the_activation_clears_the_allowance(backend).await;
     activation::a_live_link_is_refused_for_a_changed_account(backend).await;
     activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
-    activation::taken_address_notices_have_their_own_allowance(backend).await;
+    activation::a_dead_link_checks_no_password(backend).await;
+    activation::an_unparseable_username_cannot_activate(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -485,6 +491,7 @@ async fn postgres_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
+    registration::a_concurrent_registration_of_a_held_name_waits(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -494,6 +501,7 @@ async fn mysql_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
+    registration::a_concurrent_registration_of_a_held_name_waits(Backend::MySql).await;
 }
 
 #[path = "flows/activation.rs"]
@@ -503,6 +511,8 @@ mod losses;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
+#[path = "flows/registration.rs"]
+mod registration;
 #[path = "flows/rows.rs"]
 mod rows;
 #[path = "flows/worker.rs"]

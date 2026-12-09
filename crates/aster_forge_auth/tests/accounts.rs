@@ -150,7 +150,7 @@ async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccount<'
         Ok::<_, AccountStoreError>(match store.create(auth, new).await? {
             Created::Held(held) => Made::New(held.account().clone()),
             Created::UsernameTaken => Made::UsernameTaken,
-            Created::EmailTaken => Made::EmailTaken,
+            Created::EmailTaken(_) => Made::EmailTaken,
         })
     })
     .await

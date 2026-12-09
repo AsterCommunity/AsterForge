@@ -246,11 +246,6 @@ pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
         Err(RequestRefused::Disabled),
         "no activation either: it takes the password"
     );
-    assert_eq!(
-        flows.request_taken_address_notice("user1@example.com", "request"),
-        Err(RequestRefused::Disabled),
-        "nor a registration"
-    );
     running.drain().await;
     world.db.close().await.expect("close");
     database.cleanup().await;

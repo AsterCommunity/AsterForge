@@ -1,10 +1,11 @@
-//! The account flows that mail a link (feature `account-flows`): a password reset and the
-//! activation mail asked for again, answered at once and delivered by a worker.
+//! The account flows that mail (feature `account-flows`): a password reset, registration's
+//! activation mail (or the notice to the owner of a taken address) and the activation mail asked
+//! for again, answered at once and delivered by a worker; and the activation itself.
 //!
-//! - **The request path does no database work.** [`AccountFlows::request_password_reset`] and
-//!   [`AccountFlows::request_activation`] parse the address or identifier, queue the request and
-//!   return, the same for every address, known or not; they are not `async`. Answer every
-//!   accepted request alike ("if the account exists, a mail is on its way").
+//! - **The request path does no database work.** [`AccountFlows::request_password_reset`],
+//!   [`AccountFlows::request_activation`] and [`AccountFlows::queue_registration_mail`] queue the
+//!   request and return, the same for every address, known or not; they are not `async`. Answer
+//!   every accepted request alike ("if the account exists, a mail is on its way").
 //! - **The worker decides, in one transaction per request.** [`DeferredMailWorker::run`] looks
 //!   the account up, locks it, checks its state, asks the product ([`AccountHooks`]) for its
 //!   profile and admission, takes the flow's allowance (a new link or the live one again, as
@@ -13,7 +14,9 @@
 //! - **What can be lost, and what that costs.** A request refused because the queue was full
 //!   (answered as accepted), one dropped after three retries or another error, and those waiting
 //!   when the process is killed: none of them wrote anything or took any allowance, and the user
-//!   asks again.
+//!   asks again. A registration's mail is queued after its transaction committed: when it is
+//!   lost (no worker, a full queue, a crash before the delivery), the account awaits activation
+//!   without its mail, and "send the activation mail again" recovers it.
 //!
 //! | State of the account | Password reset | Activation mail |
 //! |---|---|---|
@@ -26,12 +29,19 @@
 //!
 //! Registration and activation (D1: activating takes the password):
 //!
-//! - **Registering with activation on:** in the product's registration transaction,
-//!   `AccountStore::create` then [`AccountFlows::send_activation_in`] (the link, the allowance,
-//!   the mail, the audit). With the address taken, answer exactly as registered and queue
-//!   [`AccountFlows::request_taken_address_notice`]: its owner is told, within a notice
-//!   allowance of its own ([`ADDRESS_TAKEN_NOTICE`], by address), never using up the owner's
-//!   activation mail. A taken username is answered at once.
+//! - **Registering with activation on** answers alike whether the address is free or taken, and
+//!   both transactions have the same shape. `AccountStore::create` first claims the username
+//!   (one upsert); then, with the address free, it inserts the account, and the product its
+//!   profile row, and [`AccountFlows::activation_mail`] names the mail; with the address taken
+//!   ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)),
+//!   [`AccountFlows::hold_taken_address_in`] holds the username for the activation link's
+//!   lifetime (one update) and names the notice. After the commit,
+//!   [`AccountFlows::queue_registration_mail`] queues it, and the worker writes the link, the
+//!   allowance, the mail and the audit, or the notice within its own allowance
+//!   ([`ADDRESS_TAKEN_NOTICE`], by address, never using up the owner's activation mail).
+//!   Registering the name again answers "username taken" either way until the hold expires.
+//!   What may still tell them apart: one small write against another (an account insert, a
+//!   hold's update) may differ in timing. A taken username is answered at once.
 //! - **Activating:** [`AccountFlows::confirm_activation`] takes the link and the password. A dead
 //!   link is refused without a hash; the password passes the product's verifier with its
 //!   backoff; under the account's lock the account must still await activation, be active,
@@ -53,6 +63,22 @@
 //!     Err(RequestRefused::Malformed) => answer_malformed(),
 //!     Err(RequestRefused::WorkerStopped) => answer_unavailable(),
 //! }
+//!
+//! // In the handler of POST /register (with activation on): one transaction, then one mail.
+//! let mail = with_transaction_retry(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
+//!     match accounts.create(txn, new_account).await? {
+//!         Created::Held(created) => {
+//!             insert_profile(&created.auth().transaction(), created.account().id()).await?;
+//!             Ok(Some(flows.activation_mail(&created)?))
+//!         }
+//!         Created::EmailTaken(taken) => Ok(Some(flows.hold_taken_address_in(taken).await?)),
+//!         Created::UsernameTaken => Ok(None),
+//!     }
+//! }), is_retryable).await?;
+//! match mail {
+//!     Some(mail) => { flows.queue_registration_mail(mail, request_info); answer_check_your_mail() }
+//!     None => answer_username_taken(),
+//! }
 //! ```
 
 use std::sync::{Arc, RwLock};
@@ -73,18 +99,20 @@ mod error;
 mod hooks;
 mod policy;
 mod queue;
+mod registration;
 mod worker;
 
-pub use activation::{Activation, ActivationMail};
+pub use activation::Activation;
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{AccountEvent, AccountHooks, FlowMail, LinkMail, MailFlow};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
 pub use queue::DEFERRED_QUEUE_CAPACITY;
+pub use registration::RegistrationMail;
 pub use worker::DeferredMailWorker;
 
-use queue::{Pushed, Queue, Request};
+use queue::{Pushed, Queue, Request, Target};
 
 /// The stores the flows write, connected from one `ForgeReady`, so the flows' transactions and
 /// every store are on the one database.
@@ -248,45 +276,26 @@ impl<H: AccountHooks> AccountFlows<H> {
         self.queue(MailFlow::Activation, identifier, context)
     }
 
-    /// Queues the notice to the owner of `email`, which someone tried to register with
-    /// ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)): "sign in, or reset the
-    /// password". Answer the registration exactly as a registered one ("check your mail"): the
-    /// request path does no database work, and the worker mails the notice (within the owner's
-    /// address allowance of notices, silently nothing when it is used up). No `await`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::request_password_reset`].
-    pub fn request_taken_address_notice(
-        &self,
-        email: &str,
-        context: H::Context,
-    ) -> Result<(), RequestRefused> {
-        if !self.inner.policy().takes(MailFlow::AddressTaken) {
-            return Err(RequestRefused::Disabled);
-        }
-        let email = NormalizedEmail::parse(email).map_err(|_| RequestRefused::Malformed)?;
-        self.queue(
-            MailFlow::AddressTaken,
-            LoginIdentifier::Email(email),
-            context,
-        )
-    }
-
     fn queue(
         &self,
         flow: MailFlow,
         identifier: LoginIdentifier,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        let key = match &identifier {
-            LoginIdentifier::Email(email) => email.as_str().to_owned(),
-            LoginIdentifier::Username(username) => username.as_str().to_owned(),
-        };
+        if self.enqueue(flow, Target::Login(identifier), context) {
+            Ok(())
+        } else {
+            Err(RequestRefused::WorkerStopped)
+        }
+    }
+
+    /// Pushes a request and logs how it went: `false` when no worker runs (one ERROR per
+    /// episode, counted). A full queue answers `true`: the request is dropped silently, with one
+    /// WARN per episode.
+    fn enqueue(&self, flow: MailFlow, target: Target, context: H::Context) -> bool {
         let pushed = self.inner.queue.push(Request {
             flow,
-            key,
-            identifier,
+            target,
             context,
         });
         match pushed {
@@ -297,7 +306,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         "account flow requests refused: the deferred mail worker is not running"
                     );
                 }
-                Err(RequestRefused::WorkerStopped)
+                false
             }
             Ok(Pushed::Full { first: true }) => {
                 aster_forge_logging::warn!(
@@ -305,7 +314,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     capacity = DEFERRED_QUEUE_CAPACITY,
                     "account flow queue full: requests are answered but dropped"
                 );
-                Ok(())
+                true
             }
             Ok(pushed) => {
                 aster_forge_logging::debug!(
@@ -313,7 +322,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     queued = pushed.as_str(),
                     "account flow request queued"
                 );
-                Ok(())
+                true
             }
         }
     }

@@ -60,15 +60,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Registration's activation mail and the activation with the password (#230)** — feature
-  `account-flows`: `AccountFlows::send_activation_in` mails the activation link in the product's
-  registration transaction; `request_taken_address_notice` queues a notice to the owner of a
-  taken address (the registration is answered alike), within its own allowance
-  (`ADDRESS_TAKEN_NOTICE`, by address); `confirm_activation(link, password, source, ctx)`
+- **Registration that doesn't reveal a taken address, and the activation with the password
+  (#230)** — feature `account-flows`. Both registrations have the same shape and answer alike:
+  `AccountStore::create` claims the username first; with a free address it inserts the account
+  and `AccountFlows::activation_mail(&created)` names the mail; with a taken one
+  (`Created::EmailTaken(TakenAddress)`) `hold_taken_address_in(taken)` holds the username for the
+  activation link's lifetime, so registering it again answers "username taken" either way. After
+  the commit `queue_registration_mail(mail, ctx)` queues the activation mail or the owner's notice
+  (its own allowance, `ADDRESS_TAKEN_NOTICE`, by address) for the worker; a lost one leaves the
+  account awaiting activation until "send the activation mail again". Residual: one small write
+  against another may differ in timing. `confirm_activation(link, password, source, ctx)`
   activates only with the account's password (D1), checked with the product's verifier and its
   backoff, and answers `Activation::{Activated(FirstFactor), ActivatedSignInAnotherWay,
-  LinkNotValid, WrongPassword, Backoff}`. While password sign-in is off there is no local
+  LinkNotValid, WrongPassword, Backoff}`; a wrong password is audited
+  (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
   registration and no activation mail; a link mailed before still activates.
+  - **Breaking:** `Created::EmailTaken` carries a `TakenAddress`, and `Created::Held` a
+    `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`). The accounts domain
+    gains `aster_forge_auth_username_holds` (a new migration entry; extend
+    `accounts::migrations()` again) and its upkeep, `AccountStore::delete_expired_holds(limit)`.
   - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
     `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
     `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;

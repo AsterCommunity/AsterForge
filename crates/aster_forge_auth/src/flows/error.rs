@@ -27,6 +27,15 @@ pub enum RequestRefused {
 /// Why a flow call failed: a store, the product's hook, password work, or the policy. Nothing of
 /// the call was written (its transaction rolled back), and nothing was charged to an allowance.
 /// The worker logs it for a deferred request (never the address) and drops the request.
+///
+/// Which variants each call returns:
+///
+/// | Call | Variants |
+/// |---|---|
+/// | `activation_mail` | `Disabled`, `NotAwaitingActivation` |
+/// | `hold_taken_address_in` | `Disabled`, `Accounts` |
+/// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `PasswordWork`, `Hook` |
+/// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
 #[derive(Debug, thiserror::Error)]
 pub enum FlowError<E> {
     /// The account store failed.
@@ -51,6 +60,10 @@ pub enum FlowError<E> {
     /// sign-in is off. The product offers no local registration then.
     #[error("the flow is switched off")]
     Disabled,
+    /// The new account given to `AccountFlows::activation_mail` does not await activation (it was
+    /// created otherwise, activation off): nothing to mail.
+    #[error("the account does not await activation")]
+    NotAwaitingActivation,
 }
 
 impl<E> FlowError<E> {
@@ -62,7 +75,11 @@ impl<E> FlowError<E> {
             Self::Tokens(VerificationStoreError::Database(error))
             | Self::Cooldowns(CooldownStoreError::Database(error))
             | Self::Database(error) => error.is_retryable(),
-            Self::Tokens(_) | Self::Cooldowns(_) | Self::PasswordWork(_) | Self::Disabled => false,
+            Self::Tokens(_)
+            | Self::Cooldowns(_)
+            | Self::PasswordWork(_)
+            | Self::Disabled
+            | Self::NotAwaitingActivation => false,
             Self::Hook(error) => hook(error),
         }
     }
