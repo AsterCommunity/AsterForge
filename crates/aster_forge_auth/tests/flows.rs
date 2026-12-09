@@ -61,7 +61,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_utils::time::{ManualClock, TimeSource};
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, lock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};

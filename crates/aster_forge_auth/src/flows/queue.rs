@@ -3,7 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 use tokio::sync::Notify;
 
 use super::MailFlow;

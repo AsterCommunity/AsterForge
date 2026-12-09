@@ -103,7 +103,8 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
     }
     for login in ["alice", "alice@example.com"] {
         let identifier =
-            aster_forge_validation::login::LoginIdentifier::parse(login, &POLICY).expect("login");
+            aster_forge_validation::identity::login::LoginIdentifier::parse(login, &POLICY)
+                .expect("login");
         let found = store
             .find_login_in(&db, &identifier)
             .await

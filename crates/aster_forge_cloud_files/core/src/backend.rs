@@ -1,10 +1,4 @@
 //! Provisional read-only backend ports and revision-bound content read values.
-//!
-//! These traits intentionally cover Phase 1 metadata, enumeration, change discovery, and content
-//! reads. Resumable content mutation uses the separate upload port and durable journal model. The
-//! async dispatch shape remains provisional until synthetic and platform `PoCs` exercise hot paths.
-//!
-//! [`error`] holds the backend failure classification and retry advice the ports return.
 
 use std::num::NonZeroU64;
 
@@ -310,6 +304,14 @@ pub trait CloudContentBackend: Send + Sync {
 }
 
 /// Complete provisional read-only backend contract used by Phase 1 executable models.
+///
+/// The backend traits intentionally cover Phase 1 metadata, enumeration, change discovery, and
+/// content reads. Resumable content mutation uses the separate upload port and durable journal
+/// model. The async dispatch shape remains provisional until synthetic and platform `PoCs` exercise
+/// hot paths.
+///
+/// [`CloudBackendError`](crate::CloudBackendError) is the failure classification and retry
+/// advice the ports return.
 pub trait CloudFilesBackend: CloudMetadataBackend + CloudContentBackend {
     /// Returns backend constraints. Dimensions not owned by the backend use `unconstrained()`.
     fn capabilities(&self) -> CloudFilesCapabilities;

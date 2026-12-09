@@ -1,51 +1,4 @@
 //! Forge's own migrations, in their own history, run before the product's.
-//!
-//! Each domain contributes a [`ForgeMigrationSet`] named by its reverse-DNS domain (RFC 0001):
-//! its entries and the tables it declares. Products collect the sets they use in
-//! [`ForgeMigrations`] and call [`run_product_migrations`], the one startup call. Under the
-//! cross-process migration lock it runs the Forge entries first, recorded as `<domain>/<entry>`
-//! in their own history table [`FORGE_MIGRATION_TABLE`] (`aster_forge_migrations`, separate from
-//! the product's `seaql_migrations`), then the product's Migrator, then verifies the history.
-//! After the run committed and the lock is released, it verifies every declared table and column
-//! on the pool (not protected by the lock), and only then returns the `ForgeReady` the stores are
-//! built from. Product
-//! migrations may rely on the Forge tables existing (through Forge's facades and the
-//! [`crate::legacy`] import helpers only, never by writing to them directly). Each domain crate
-//! defines its own set (`aster_forge_audit::migrations()`, `aster_forge_runtime::migrations()`,
-//! `aster_forge_config::system::migrations()`, RFC 0001); this crate owns no table.
-//!
-//! The Forge history is classified before anything runs (see [`inspect_forge_history`]):
-//!
-//! - **empty**: no Forge entry has run (a new database, or one created before the product adopted
-//!   Forge's tables). Every entry runs.
-//! - **current**: every recorded entry belongs to an extended set. The missing ones run.
-//! - **unknown**: the history records entries no extended set contains: the database was
-//!   migrated by a newer Forge, another release line, or with a domain this build does not
-//!   extend. Nothing runs and [`ForgeMigrationsError::UnknownHistory`] says how to recover,
-//!   instead of `SeaORM`'s bare "migration file is missing".
-//!
-//! Forge rules for its entries:
-//!
-//! - Every entry creates the final shape of one Forge-owned table and its indexes, idempotently
-//!   at each step (`IF NOT EXISTS`, indexes checked by name): `MySQL` has no transactional DDL, so
-//!   an entry interrupted halfway runs again from the start.
-//! - Entry names are `m<date>_<seq>_<table>`, recorded as `<domain>/<entry>`, and are persistent
-//!   once released: a later schema change
-//!   of a table appends a new entry to that table's group; entries are never renamed, removed or
-//!   reordered. The sequence counts per domain, from `000001` (the domain prefix keeps names of
-//!   different domains apart); the sets still held here keep their `0001xx` numbers until they
-//!   move. Columns added to an existing table before a release records it fold into its create
-//!   entry.
-//! - Entries are expand-only, written to be safe for rolling deploys: new tables, nullable
-//!   columns or columns with a default, and indexes. Rolling deploys are a *guarantee* only from
-//!   Forge 1.0 on, and for a product only from its first stable release; before that a release may
-//!   require upgrading all instances together, and its release notes say so. Drops, renames, narrowing and `NOT NULL` without a default go
-//!   through expand/contract over two releases.
-//! - Every entry works on `SQLite`, `PostgreSQL` and `MySQL`, and every identifier it creates fits
-//!   `PostgreSQL`'s 63-byte limit (and so `MySQL`'s 64).
-//! - Every release that appends an entry lists it under **Migrations** in the changelog.
-//! - Forge squashes this list at 1.0 the same way products squash theirs: one baseline entry,
-//!   with older histories refused as unknown.
 
 use std::collections::{BTreeSet, HashSet};
 use std::pin::Pin;
@@ -157,7 +110,7 @@ impl ForgeMigrationSet {
         &self.domain
     }
 
-    /// The entries, in order (`test_support`'s schema snapshots run them one by one).
+    /// The entries, in order (`testing`'s schema snapshots run them one by one).
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn entries(&self) -> &[Arc<dyn MigrationTrait>] {
         &self.entries
@@ -522,6 +475,53 @@ const STEP_FINISH: u8 = 4;
 /// Products keep their existing lock namespace (and `PostgreSQL` key) in `options`. Concurrent instances
 /// serialize on the lock. Each step logs through `aster_forge_logging`. It never repairs or creates
 /// tables outside migration entries and never touches the product's tables.
+///
+/// Each domain contributes a [`ForgeMigrationSet`] named by its reverse-DNS domain (RFC 0001):
+/// its entries and the tables it declares. Products collect the sets they use in
+/// [`ForgeMigrations`] and call [`run_product_migrations`], the one startup call. Under the
+/// cross-process migration lock it runs the Forge entries first, recorded as `<domain>/<entry>`
+/// in their own history table [`FORGE_MIGRATION_TABLE`] (`aster_forge_migrations`, separate from
+/// the product's `seaql_migrations`), then the product's Migrator, then verifies the history.
+/// After the run committed and the lock is released, it verifies every declared table and column
+/// on the pool (not protected by the lock), and only then returns the `ForgeReady` the stores are
+/// built from. Product
+/// migrations may rely on the Forge tables existing (through Forge's facades and the
+/// [`crate::legacy`] import helpers only, never by writing to them directly). Each domain crate
+/// defines its own set (`aster_forge_audit::migrations()`, `aster_forge_runtime::migrations()`,
+/// `aster_forge_config::system::migrations()`, RFC 0001); this crate owns no table.
+///
+/// The Forge history is classified before anything runs (see [`inspect_forge_history`]):
+///
+/// - **empty**: no Forge entry has run (a new database, or one created before the product adopted
+///   Forge's tables). Every entry runs.
+/// - **current**: every recorded entry belongs to an extended set. The missing ones run.
+/// - **unknown**: the history records entries no extended set contains: the database was
+///   migrated by a newer Forge, another release line, or with a domain this build does not
+///   extend. Nothing runs and [`ForgeMigrationsError::UnknownHistory`] says how to recover,
+///   instead of `SeaORM`'s bare "migration file is missing".
+///
+/// Forge rules for its entries:
+///
+/// - Every entry creates the final shape of one Forge-owned table and its indexes, idempotently
+///   at each step (`IF NOT EXISTS`, indexes checked by name): `MySQL` has no transactional DDL, so
+///   an entry interrupted halfway runs again from the start.
+/// - Entry names are `m<date>_<seq>_<table>`, recorded as `<domain>/<entry>`, and are persistent
+///   once released: a later schema change
+///   of a table appends a new entry to that table's group; entries are never renamed, removed or
+///   reordered. The sequence counts per domain, from `000001` (the domain prefix keeps names of
+///   different domains apart); the sets still held here keep their `0001xx` numbers until they
+///   move. Columns added to an existing table before a release records it fold into its create
+///   entry.
+/// - Entries are expand-only, written to be safe for rolling deploys: new tables, nullable
+///   columns or columns with a default, and indexes. Rolling deploys are a *guarantee* only from
+///   Forge 1.0 on, and for a product only from its first stable release; before that a release may
+///   require upgrading all instances together, and its release notes say so. Drops, renames, narrowing and `NOT NULL` without a default go
+///   through expand/contract over two releases.
+/// - Every entry works on `SQLite`, `PostgreSQL` and `MySQL`, and every identifier it creates fits
+///   `PostgreSQL`'s 63-byte limit (and so `MySQL`'s 64).
+/// - Every release that appends an entry lists it under **Migrations** in the changelog.
+/// - Forge squashes this list at 1.0 the same way products squash theirs: one baseline entry,
+///   with older histories refused as unknown.
 ///
 /// # Errors
 ///

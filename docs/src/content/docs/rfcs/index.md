@@ -18,4 +18,4 @@ RFC 记录影响多个 crate 的设计决定：crate 边界、依赖方向、跨
 | [0001](./0001-crate-layers-and-domain-owned-tables/) | Crate 分层与领域自有表 | 已接受 | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | [0002](./0002-crate-test-plans/) | 在 Cargo 元数据中声明 crate 的测试计划 | 已接受 | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | [0003](./0003-tls-backends-and-crypto-provider/) | TLS 后端与 rustls 加密实现 | 已接受 | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
-| [0004](./0004-public-paths-and-module-layout/) | 每个公开项只有一条公开路径，模块文件与模块树一致 | 已接受 | [#561](https://github.com/AsterCommunity/AsterForge/issues/561) |
+| [0004](./0004-public-paths-and-module-layout/) | 每个公开项只有一条公开路径，模块文件与模块树一致 | 已实施 | [#561](https://github.com/AsterCommunity/AsterForge/issues/561) |

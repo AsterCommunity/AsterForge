@@ -2,7 +2,7 @@
 //! it queues after the commit, the same for a free address and a taken one.
 
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::AccountFlows;
 use super::error::FlowError;

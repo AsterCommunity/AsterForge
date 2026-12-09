@@ -1,11 +1,4 @@
 //! Service lifecycle runner.
-//!
-//! This module contains the shared entrypoint mechanics for Aster services.
-//! Product crates still build their HTTP server, application state, background
-//! workers, and business hooks, while Forge owns the repeated runtime flow:
-//! register components, run startup phases, wait for termination, stop the main
-//! service, run product before-shutdown hooks, run component shutdown phases,
-//! and return the service output.
 
 use std::error::Error;
 use std::fmt;
@@ -484,6 +477,13 @@ impl Error for AsterRuntimeError {
 ///     .run()
 ///     .await?;
 /// ```
+///
+/// The runtime holds the shared entrypoint mechanics for Aster services.
+/// Product crates still build their HTTP server, application state, background
+/// workers, and business hooks, while Forge owns the repeated runtime flow:
+/// register components, run startup phases, wait for termination, stop the main
+/// service, run product before-shutdown hooks, run component shutdown phases,
+/// and return the service output.
 pub struct AsterRuntime<S> {
     service: S,
     shutdown_token: CancellationToken,

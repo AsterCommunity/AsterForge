@@ -71,3 +71,52 @@ def test_mod_rs_is_refused(tmp_path):
     subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
     (finding,) = guard.crate_findings(tmp_path, crate)
     assert finding == "crates/aster_forge_x/src/a/mod.rs: `mod.rs`; use `a.rs` next to `a/`"
+
+
+def sibling(source, relative="src/lib.rs"):
+    return [finding for finding in guard.file_findings(relative, source, True) if "differ only by" in finding]
+
+
+def test_a_plural_sibling_is_refused():
+    (finding,) = sibling("mod account;\nmod accounts;\n")
+    assert "modules `account` and `accounts`" in finding
+    assert finding.startswith("src/lib.rs:2:")
+
+
+def test_a_prefixed_or_suffixed_sibling_is_refused():
+    assert len(sibling("mod recovery;\nmod recovery_file;\n")) == 1
+    assert len(sibling("mod connection;\nmod native_connection;\n")) == 1
+
+
+def test_the_rule_reads_the_module_tree_not_file_names():
+    # Gated declarations count; a name that only contains the other does not.
+    assert len(sibling('#[cfg(feature = "x")]\npub mod metric;\nmod metrics;\n')) == 1
+    assert sibling("mod cors;\nmod csrf;\nmod session;\nmod sessions_log_x;\n") == []
+    assert sibling("mod provider;\nmod a {\n    mod providers;\n}\n") == []
+
+
+def test_siblings_inside_an_inline_module_are_judged():
+    (finding,) = sibling("pub mod a {\n    mod key;\n    mod keys;\n}\n")
+    assert "modules `key` and `keys`" in finding
+
+
+def test_test_modules_are_exempt():
+    assert sibling("mod lease;\nmod lease_tests;\n#[cfg(test)]\nmod lease_fixtures;\n") == []
+    assert sibling("mod tokens;\nmod tokens_narrow;\n", relative="crates/x/src/schema/tests.rs") == []
+    assert sibling("mod tokens;\nmod tokens_narrow;\n", relative="crates/x/src/schema/tests/entities.rs") == []
+    assert sibling("#![cfg(test)]\nmod tokens;\nmod tokens_narrow;\n", relative="crates/x/src/schema/x.rs") == []
+
+
+def test_an_allowed_pair_passes(monkeypatch):
+    monkeypatch.setitem(guard.ALLOWED_PAIRS, ("src/lib.rs", "metrics", "metrics_auth"), "related by design")
+    assert sibling("pub mod metrics;\npub mod metrics_auth;\n") == []
+
+
+def test_allowed_pairs_name_live_pairs(tmp_path):
+    for (declaring, one, other), reason in guard.ALLOWED_PAIRS.items():
+        assert reason.strip(), (declaring, one, other)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/lib.rs").write_text("mod metrics;\nmod metrics_auth;\n")
+    assert guard.allowed_pair_exists(tmp_path, "src/lib.rs", "metrics", "metrics_auth")
+    assert not guard.allowed_pair_exists(tmp_path, "src/lib.rs", "metrics", "metrics_x")
+    assert not guard.allowed_pair_exists(tmp_path, "src/gone.rs", "metrics", "metrics_auth")

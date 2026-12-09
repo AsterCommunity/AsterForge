@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, MailFlow};

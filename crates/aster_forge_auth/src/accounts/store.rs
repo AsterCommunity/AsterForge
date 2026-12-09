@@ -3,7 +3,7 @@
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::TimeDelta;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
