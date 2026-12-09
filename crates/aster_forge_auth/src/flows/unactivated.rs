@@ -123,7 +123,13 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///    by holding the account; waiting releases both in the same run. None of those
     ///    transactions takes a hold, so the order hold, then account (as in `create`) has no
     ///    cycle; a delivery for an account whose window has passed is refused before it locks the
-    ///    account. The wait has no bound of its own yet: the database's lock timeout ends the run.
+    ///    account. The whole release ends within the policy's
+    ///    [`DeliveryDeadline`](super::DeliveryDeadline): past it, the wait is cancelled on the
+    ///    server and the run ends with `DbError::PastDeadline`, the names after this one waiting
+    ///    for the next run. That ending must not depend on the account's owner either, so no path
+    ///    a registrant reaches holds the lock of an account past its window: a delivery refuses
+    ///    it before the lock, an activation link ends with the window and is refused before the
+    ///    lock, and sign-in never finds an account awaiting activation.
     ///    The account is judged again under the lock.
     /// 3. An account still awaiting activation whose window has ended is removed: the product
     ///    removes its rows ([`AccountHooks::remove_unactivated_in`], which may keep the account:
@@ -155,6 +161,12 @@ impl<H: AccountHooks> AccountFlows<H> {
     ) -> Result<Removed, FlowError<H::Error>> {
         let inner = &self.inner;
         let mut removed = Removed::default();
+        // Each release ends within the policy's delivery deadline: past it, the statement in
+        // flight (the wait for the account's lock, say) is cancelled on the server and the run
+        // ends with `DbError::PastDeadline`.
+        let retry = RetryConfig::deadlock().within(std::time::Duration::from_secs(
+            inner.policy().delivery_deadline().as_secs(),
+        ));
         let now = inner.accounts.removal_time()?;
         for _ in 0..PLACEHOLDER_PASSES {
             let deleted = inner.accounts.delete_placeholders(limit).await?;
@@ -175,7 +187,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 break;
             };
             for hold in &holds {
-                match inner.release_one(hold).await {
+                match inner.release_one(hold, &retry).await {
                     Ok(Outcome::Released) => removed.holds += 1,
                     Ok(Outcome::Removed) => removed.accounts += 1,
                     Ok(Outcome::Skipped) | Err(Abort::Gone) => {}
@@ -240,11 +252,16 @@ fn skipped<E: std::error::Error + 'static>(account: AccountId, error: &FlowError
 }
 
 impl<H: AccountHooks> Inner<H> {
-    /// Releases the expired `hold` in its own transaction, retried on a deadlock.
-    async fn release_one(&self, hold: &ExpiredHold) -> Result<Outcome, Abort<H::Error>> {
+    /// Releases the expired `hold` in its own transaction, retried on a deadlock, within the
+    /// deadline `retry` carries.
+    async fn release_one(
+        &self,
+        hold: &ExpiredHold,
+        retry: &RetryConfig,
+    ) -> Result<Outcome, Abort<H::Error>> {
         with_transaction_retry(
             &AuthConnection::new(self.db()),
-            &RetryConfig::deadlock(),
+            retry,
             |Attempt { txn, .. }| Box::pin(self.release_in(txn, hold)),
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) | Abort::Skip(_, error) => {

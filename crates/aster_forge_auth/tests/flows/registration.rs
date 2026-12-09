@@ -105,8 +105,8 @@ pub(super) async fn registered(world: &World, name: &str) {
     );
     assert!(
         world
-            .hooks
             .mails()
+            .await
             .iter()
             .any(|sent| sent.flow == MailFlow::Activation && sent.to == to),
         "{name}: the activation link was mailed"
@@ -153,10 +153,10 @@ pub(super) async fn find(world: &World, name: &str) -> Option<Account> {
         .expect("find")
 }
 
-pub(super) fn mails_of(world: &World, flow: MailFlow, to: &str) -> usize {
+pub(super) async fn mails_of(world: &World, flow: MailFlow, to: &str) -> usize {
     world
-        .hooks
         .mails()
+        .await
         .iter()
         .filter(|sent| sent.flow == flow && sent.to == to)
         .count()
@@ -169,7 +169,7 @@ pub(super) async fn registration_mails_the_link_after_the_commit(backend: Backen
     let world = world(db).await;
     registered(&world, "alice").await;
     assert!(
-        world.hooks.audits().iter().any(|(event, _, context)| *event
+        world.audits().await.iter().any(|(event, _, context)| *event
             == AccountEvent::ActivationMailed
             && *context == "register"),
         "the mail is audited with the registration's context"
@@ -184,7 +184,7 @@ pub(super) async fn registration_mails_the_link_after_the_commit(backend: Backen
     running.drain().await;
     assert!(find(&world, "carol").await.is_none(), "no account");
     assert_eq!(
-        mails_of(&world, MailFlow::Activation, "carol@example.com"),
+        mails_of(&world, MailFlow::Activation, "carol@example.com").await,
         0,
         "nothing was queued"
     );
@@ -250,10 +250,10 @@ pub(super) async fn a_stopped_worker_still_registers_and_a_resend_mails(backend:
     );
     let alice = find(&world, "alice").await.expect("the account committed");
     assert_eq!(alice.standing().as_str(), "awaiting_activation");
-    assert!(world.hooks.mails().is_empty(), "the mail was lost");
+    assert!(world.mails().await.is_empty(), "the mail was lost");
     deliver(&world, &[(MailFlow::Activation, "alice")]).await;
     assert_eq!(
-        mails_of(&world, MailFlow::Activation, "alice@example.com"),
+        mails_of(&world, MailFlow::Activation, "alice@example.com").await,
         1,
         "the resend mails the link"
     );
@@ -283,7 +283,7 @@ pub(super) async fn a_taken_address_answers_as_a_free_one(backend: Backend) {
     );
     assert!(find(&world, "bobby").await.is_none(), "no account");
     assert_eq!(
-        mails_of(&world, MailFlow::AddressTaken, "alice@example.com"),
+        mails_of(&world, MailFlow::AddressTaken, "alice@example.com").await,
         1,
         "the owner is told"
     );
@@ -324,7 +324,7 @@ pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Back
         ))
         .await
         .expect("a window of a day");
-    let registered_mails = world.hooks.mails().len();
+    let registered_mails = world.mails().await.len();
     for minute in 0..5 {
         world.clock.set(at(T0 + 3600 + 60 * minute));
         assert_eq!(
@@ -333,14 +333,14 @@ pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Back
         );
     }
     assert_eq!(
-        mails_of(&world, MailFlow::AddressTaken, "alice@example.com"),
+        mails_of(&world, MailFlow::AddressTaken, "alice@example.com").await,
         1,
         "a flood mails one notice an hour"
     );
-    assert_eq!(world.hooks.mails().len(), registered_mails + 1);
+    assert_eq!(world.mails().await.len(), registered_mails + 1);
     deliver(&world, &[(MailFlow::Activation, "alice")]).await;
     assert_eq!(
-        mails_of(&world, MailFlow::Activation, "alice@example.com"),
+        mails_of(&world, MailFlow::Activation, "alice@example.com").await,
         2,
         "the owner's activation resend still goes: the notices took none of it"
     );

@@ -131,8 +131,8 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         .expect("queued");
     running.drain().await;
     let resent = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .rev()
         .find(|sent| sent.flow == MailFlow::Activation)
@@ -155,7 +155,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         ),
         "the link ended with the window"
     );
-    let mailed = mails_of(&world, MailFlow::Activation, "alice@example.com");
+    let mailed = mails_of(&world, MailFlow::Activation, "alice@example.com").await;
     let profile_locks = world.hooks.0.profile_locks.load(Ordering::SeqCst);
     // The resend policy's allowance takes another new link: only the window refuses it.
     let (resending, worker) = world.flows_with(FlowPolicy::new(
@@ -171,7 +171,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         .expect("queued");
     running.drain().await;
     assert_eq!(
-        mails_of(&world, MailFlow::Activation, "alice@example.com"),
+        mails_of(&world, MailFlow::Activation, "alice@example.com").await,
         mailed,
         "no link after the window: the account awaits its removal"
     );
@@ -308,8 +308,8 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
     assert!(find(&world, "user9").await.is_some());
     deliver(&world, &[(MailFlow::Activation, "user9")]).await;
     let mail = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .find(|sent| sent.flow == MailFlow::Activation && sent.to == "user9@example.com")
         .expect("the activation mail");

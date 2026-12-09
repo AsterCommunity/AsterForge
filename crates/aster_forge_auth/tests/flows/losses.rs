@@ -175,12 +175,12 @@ pub(super) async fn a_mailed_link_writes_its_outbox_and_audit_rows(backend: Back
         world.audits().await,
         [
             (
-                MailFlow::PasswordReset,
+                AccountEvent::ResetMailed,
                 AccountId::new(1),
                 "request".to_owned()
             ),
             (
-                MailFlow::PasswordReset,
+                AccountEvent::ResetMailed,
                 AccountId::new(1),
                 "request".to_owned()
             ),
@@ -198,7 +198,7 @@ pub(super) async fn a_mailed_link_writes_its_outbox_and_audit_rows(backend: Back
     database.cleanup().await;
 }
 
-/// A product whose audit scope declines the entry (`link_audit` returns `None`) still gets its
+/// A product whose audit scope declines the entry (`flow_audit` returns `None`) still gets its
 /// link mailed: an outbox row, no audit row, the slot taken.
 pub(super) async fn a_declined_audit_still_mails(backend: Backend) {
     let (database, db) = backend.open().await;
