@@ -252,31 +252,17 @@ fn users_table(backend: sea_orm::DatabaseBackend, shape: Shape) -> TableCreateSt
                 .default(1),
         )
         .col(
-            aster_forge_db_migration::utc_date_time_column_for_backend(
-                backend,
-                Alias::new("email_verified_at"),
-            )
-            .null(),
-        )
-        .col(
             ColumnDef::new(Alias::new("pending_email"))
                 .string_len(255)
                 .null(),
-        )
-        .col(
-            aster_forge_db_migration::utc_date_time_column_for_backend(
-                backend,
-                Alias::new("created_at"),
-            )
-            .not_null(),
-        )
-        .col(
-            aster_forge_db_migration::utc_date_time_column_for_backend(
-                backend,
-                Alias::new("updated_at"),
-            )
-            .not_null(),
         );
+    let time = |name: &str| {
+        aster_forge_db_migration::utc_date_time_column_for_backend(backend, Alias::new(name))
+    };
+    users
+        .col(time("email_verified_at").null())
+        .col(time("created_at").not_null())
+        .col(time("updated_at").not_null());
     if shape == Shape::Yggdrasil {
         users.col(
             ColumnDef::new(Alias::new("public_uuid"))

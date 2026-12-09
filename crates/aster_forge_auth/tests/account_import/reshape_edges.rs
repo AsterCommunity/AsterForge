@@ -219,16 +219,9 @@ fn rebuilt_users(columns: &str, options: &str) -> Vec<String> {
     ]
 }
 
-/// On `SQLite` the rebuild refuses what it would lose, each listed, and changes nothing; a unique
-/// index over kept columns is carried.
-pub(super) async fn the_sqlite_rebuild_refuses_what_it_would_lose(backend: Backend) {
-    let (database, db) = open(backend, Shape::Drive).await;
-    let sqlite = backend_is_sqlite(&db);
-    close(database, db).await;
-    if !sqlite {
-        return;
-    }
-    for (setup, expected) in [
+/// Each `SQLite` refusal: the statements that set it up, and the item it lists.
+fn sqlite_refusals() -> Vec<(Vec<String>, &'static str)> {
+    vec![
         (
             vec!["CREATE VIEW admins AS SELECT id FROM users WHERE role = 'admin'".to_owned()],
             "view admins names users",
@@ -299,7 +292,19 @@ pub(super) async fn the_sqlite_rebuild_refuses_what_it_would_lose(backend: Backe
             ),
             "a STRICT table",
         ),
-    ] {
+    ]
+}
+
+/// On `SQLite` the rebuild refuses what it would lose, each listed, and changes nothing; a unique
+/// index over kept columns is carried.
+pub(super) async fn the_sqlite_rebuild_refuses_what_it_would_lose(backend: Backend) {
+    let (database, db) = open(backend, Shape::Drive).await;
+    let sqlite = backend_is_sqlite(&db);
+    close(database, db).await;
+    if !sqlite {
+        return;
+    }
+    for (setup, expected) in sqlite_refusals() {
         let setup: Vec<&str> = setup.iter().map(String::as_str).collect();
         refused_with(backend, &setup, expected).await;
     }
