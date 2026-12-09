@@ -46,6 +46,13 @@ const ARRAY: ConfigDefinition = ARRAY_SETTING
     .visible_to(ConfigVisibility::Public);
 
 static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, ARRAY]);
+/// Another product's registry: the same `primary_key` (another definition of it, a boolean) and
+/// keys the store's registry does not declare.
+static OTHER_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+    ConfigKey::<bool>::new(PRIMARY_KEY, || false).definition(),
+    ConfigKey::<String>::new("unknown_config_key", String::new).definition(),
+    ConfigKey::<String>::new("custom.banner", String::new).definition(),
+]);
 static DUPLICATE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, PRIMARY]);
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
 
@@ -91,6 +98,13 @@ fn checked(key: &str, stored: &str) -> CheckedValue {
     REGISTRY
         .normalize_value(&HashMap::<String, String>::new(), key, stored)
         .expect("the write check takes the value")
+}
+
+/// What another registry makes of `stored` for a key it declares.
+fn foreign(key: &str, stored: &str) -> CheckedValue {
+    OTHER_REGISTRY
+        .normalize_value(&HashMap::<String, String>::new(), key, stored)
+        .expect("the other registry's check takes the value")
 }
 
 /// What the registry makes of `stored` under `key`: a registered key's checked value or a custom
@@ -524,10 +538,10 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
     assert_eq!(stored.value, r#"["https://example.com"]"#);
     assert_eq!(stored.value_type, ConfigValueType::StringArray);
     // A value another registry checked: the store's registry does not declare its key.
-    let elsewhere = CheckedValue::new("unknown_config_key", "value".to_owned());
+    let elsewhere = foreign("unknown_config_key", "value");
     assert!(matches!(
         store.ensure_system_value_if_missing(&elsewhere).await,
-        Err(SystemConfigStoreError::UnregisteredSystemKey { ref key }) if key == "unknown_config_key"
+        Err(SystemConfigStoreError::ForeignCheckedValue { ref key }) if key == "unknown_config_key"
     ));
     assert!(
         store
@@ -543,7 +557,8 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
 async fn rewrites_keep_the_last_editor() {
     let store = sqlite_store().await;
     // A legacy form the write check refuses today, as an older release stored it.
-    let legacy = StorageValue::Registered(CheckedValue::new(ARRAY_KEY, "a, b".to_owned()));
+    let definition = REGISTRY.get(ARRAY_KEY).expect("registered");
+    let legacy = StorageValue::Registered(CheckedValue::new(definition, "a, b".to_owned()));
     let edited = store
         .upsert(SystemConfigUpsert {
             updated_by: Some(9),
@@ -604,28 +619,49 @@ async fn a_rewrite_with_another_keys_value_is_refused() {
     );
 }
 
-/// A value whose kind disagrees with the store's registry was made by another registry: a
-/// checked value of a key this registry does not declare, a custom value of one it declares, a
-/// rewrite of a key it does not declare. Each is refused and nothing is written.
+/// A value the store's registry did not make is refused and nothing is written: a value another
+/// registry checked under a key this one does not declare, or under the same key against its
+/// own definition (a boolean, which this registry's string setting would not have produced); a
+/// custom value of a key this registry declares; a rewrite of an undeclared key, or one
+/// returning another registry's value.
 #[tokio::test]
 async fn a_value_another_registry_made_is_refused() {
     let store = sqlite_store().await;
+    store.ensure_defaults().await.expect("seed");
     store
         .upsert(upsert(&value("custom.banner", "custom")))
         .await
         .expect("a custom row");
     let before = store.list_all().await.expect("list");
+    let foreign_error = |error: &SystemConfigStoreError, expected: &str| {
+        assert!(
+            matches!(error, SystemConfigStoreError::ForeignCheckedValue { key } if key == expected),
+            "{error:?}"
+        );
+    };
 
-    let foreign =
-        StorageValue::Registered(CheckedValue::new("custom.banner", "checked".to_owned()));
+    let undeclared = StorageValue::Registered(foreign("custom.banner", "checked"));
     let error = store
-        .upsert(upsert(&foreign))
+        .upsert(upsert(&undeclared))
         .await
-        .expect_err("foreign check");
-    assert!(
-        matches!(&error, SystemConfigStoreError::UnregisteredSystemKey { key } if key == "custom.banner"),
-        "{error:?}"
+        .expect_err("a key this registry does not declare");
+    foreign_error(&error, "custom.banner");
+
+    let same_key = StorageValue::Registered(foreign(PRIMARY_KEY, "true"));
+    let error = store
+        .upsert(upsert(&same_key))
+        .await
+        .expect_err("another definition of the same key");
+    foreign_error(&error, PRIMARY_KEY);
+    assert_eq!(
+        error.to_string(),
+        format!("the value of config '{PRIMARY_KEY}' was checked by another registry")
     );
+    let error = store
+        .ensure_system_value_if_missing(&foreign(PRIMARY_KEY, "true"))
+        .await
+        .expect_err("another definition of the same key");
+    foreign_error(&error, PRIMARY_KEY);
 
     let custom = StorageValue::Custom(CustomValue::new(PRIMARY_KEY.to_owned(), "raw".to_owned()));
     let error = store
@@ -641,19 +677,23 @@ async fn a_value_another_registry_made_is_refused() {
         format!("config '{PRIMARY_KEY}' is registered and cannot be written as a custom key")
     );
 
-    let error = transaction::with_transaction(&store.db, async |txn| {
-        store
-            .rewrite_value_in(txn, "custom.banner", |_| {
-                Some(CheckedValue::new("custom.banner", "rewritten".to_owned()))
-            })
-            .await
-    })
-    .await
-    .expect_err("a rewrite of an unregistered key");
+    let rewrite = async |key: &str, to: CheckedValue| {
+        transaction::with_transaction(&store.db, async |txn| {
+            store.rewrite_value_in(txn, key, |_| Some(to)).await
+        })
+        .await
+    };
+    let error = rewrite("custom.banner", foreign("custom.banner", "rewritten"))
+        .await
+        .expect_err("a rewrite of an unregistered key");
     assert!(
         matches!(&error, SystemConfigStoreError::UnregisteredSystemKey { key } if key == "custom.banner"),
         "{error:?}"
     );
+    let error = rewrite(PRIMARY_KEY, foreign(PRIMARY_KEY, "false"))
+        .await
+        .expect_err("a rewrite to another registry's value");
+    foreign_error(&error, PRIMARY_KEY);
 
     assert_eq!(
         store.list_all().await.expect("list"),

@@ -310,7 +310,10 @@ fn registry_converts_registered_and_custom_values_for_storage() {
         registry
             .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
             .unwrap(),
-        StorageValue::Registered(CheckedValue::new("primary", "x".to_owned()))
+        StorageValue::Registered(CheckedValue::new(
+            registry.get("primary").unwrap(),
+            "x".to_owned()
+        ))
     );
     assert_eq!(
         registry

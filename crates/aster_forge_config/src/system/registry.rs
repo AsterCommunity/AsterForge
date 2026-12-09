@@ -412,7 +412,7 @@ impl ConfigRegistry {
             validate(lookup, key, &normalized)?;
         }
 
-        Ok(CheckedValue::new(definition.key, normalized))
+        Ok(CheckedValue::new(definition, normalized))
     }
 
     /// Converts an API-facing value into normalized storage for a known key.
