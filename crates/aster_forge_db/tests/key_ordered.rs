@@ -13,7 +13,7 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, ExprTrait as _};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectOptions, Database, DatabaseConnection, EntityTrait as _,
     QueryFilter as _, QueryOrder as _,
@@ -179,7 +179,10 @@ async fn opposite_orders_queue(fixture: &Fixture) {
     transaction::rollback(holder).await.expect("release row 1");
     let deleted = deleting.await.expect("task").expect("no deadlock");
     let updated = updating.await.expect("task").expect("no deadlock");
-    assert_eq!(deleted, 2, "whichever ran first, the delete removed both rows");
+    assert_eq!(
+        deleted, 2,
+        "whichever ran first, the delete removed both rows"
+    );
     assert!(
         updated == 0 || updated == 2,
         "the update ran before the delete or after it: {updated}"

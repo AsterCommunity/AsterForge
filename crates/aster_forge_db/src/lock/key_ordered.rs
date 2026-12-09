@@ -3,7 +3,7 @@
 use aster_forge_logging::Instrument as _;
 use sea_orm::sea_query::{IntoValueTuple as _, LockBehavior, LockType};
 use sea_orm::{
-    ColumnTrait as _, Condition, DbErr, EntityTrait, Iterable as _, PrimaryKeyToColumn as _,
+    ColumnTrait as _, Condition, DbErr, EntityTrait, Iterable as _, PrimaryKeyToColumn,
     PrimaryKeyTrait, QueryFilter as _, QuerySelect as _, Select, UpdateMany,
 };
 
@@ -150,7 +150,7 @@ where
         let written = async move {
             let mut keys: Vec<Key<E>> = matching
                 .select_only()
-                .columns(E::PrimaryKey::iter().map(|key| key.into_column()))
+                .columns(key_columns::<E>())
                 .into_tuple()
                 .all(txn)
                 .await?;
@@ -167,7 +167,11 @@ where
                 written += match &write {
                     Write::Delete => E::delete_many().filter(row).exec(txn).await?.rows_affected,
                     Write::Update(set) => {
-                        set(E::update_many()).filter(row).exec(txn).await?.rows_affected
+                        set(E::update_many())
+                            .filter(row)
+                            .exec(txn)
+                            .await?
+                            .rows_affected
                     }
                 };
             }
@@ -175,9 +179,12 @@ where
         }
         .instrument(span)
         .await;
-        lock.end(written, |written| {
-            if *written == 0 { "absent" } else { "found" }
-        })
+        lock.end(
+            written,
+            |written| {
+                if *written == 0 { "absent" } else { "found" }
+            },
+        )
     }
 }
 
@@ -188,12 +195,17 @@ enum Write<S> {
     Update(S),
 }
 
+/// The primary-key columns of `E`, in key order.
+fn key_columns<E: EntityTrait>() -> impl Iterator<Item = E::Column> {
+    E::PrimaryKey::iter().map(PrimaryKeyToColumn::into_column)
+}
+
 /// The row of `key`: each primary-key column equal to its value.
 fn key_condition<E: EntityTrait>(key: Key<E>) -> Condition {
-    E::PrimaryKey::iter()
+    key_columns::<E>()
         .zip(key.into_value_tuple())
         .fold(Condition::all(), |row, (column, value)| {
-            row.add(column.into_column().eq(value))
+            row.add(column.eq(value))
         })
 }
 
@@ -205,7 +217,7 @@ async fn lock_unless_held<E: EntityTrait>(
 ) -> Result<bool, DbErr> {
     let locked: Option<Key<E>> = E::find()
         .select_only()
-        .columns(E::PrimaryKey::iter().map(|key| key.into_column()))
+        .columns(key_columns::<E>())
         .filter(row)
         .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
         .into_tuple()

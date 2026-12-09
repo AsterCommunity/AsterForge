@@ -3,15 +3,15 @@
 
 use std::sync::Arc;
 
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, ExprTrait as _};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait as _, DatabaseBackend, DatabaseConnection,
     EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _, Statement,
 };
 
 use super::KeyOrdered;
-use crate::ExecuteSql as _;
 use crate::DbError;
+use crate::ExecuteSql as _;
 use crate::metrics::DbQueryKind;
 use crate::testing::statement_log::{LoggedStatement, StatementLog};
 use crate::transaction::with_transaction;
@@ -159,7 +159,10 @@ async fn it_writes_the_selected_rows_in_key_order_one_statement_each() {
         ],
         "one read of the keys, then one statement per key"
     );
-    assert_eq!(remaining(&db).await, [("a".to_owned(), 1, 0), ("c".to_owned(), 1, 0)]);
+    assert_eq!(
+        remaining(&db).await,
+        [("a".to_owned(), 1, 0), ("c".to_owned(), 1, 0)]
+    );
 }
 
 /// Every recheck is checked by each row's write: a row the select chose that fails one is left,
@@ -179,7 +182,10 @@ async fn the_recheck_decides_and_the_select_filter_is_not_reused() {
     })
     .await
     .expect("update");
-    assert_eq!(updated, 1, "a1 alone: a2 fails the second recheck, a3 the first");
+    assert_eq!(
+        updated, 1,
+        "a1 alone: a2 fails the second recheck, a3 the first"
+    );
     assert_eq!(rows(&written(&db).await), [("update", "a", 1)]);
 
     let deleted = with_transaction(&db, async |txn| {
