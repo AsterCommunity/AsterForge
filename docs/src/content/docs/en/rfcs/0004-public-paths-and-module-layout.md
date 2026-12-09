@@ -82,12 +82,13 @@ A feature that gates a domain module has that module's name (`aster_forge_auth`:
 
 ## Enforcement
 
-The guard `scripts/ci/check-public-paths.py` runs in the policies job of `rust.yml`. It reads every `src/` with tree-sitter and fails on three things:
+The guard `scripts/ci/check-public-paths.py` runs in the policies job of `rust.yml`. It reads every `src/` with tree-sitter and fails on four things:
 - a `pub use` that re-exports from a `pub mod` declared next to it (rule 1);
+- two modules declared side by side whose names differ only by an `s`, or where one is the other with a prefix (`<other>_`) or a suffix (`_<other>`) (rule 4). It judges the module tree (the `mod` declarations of one file or inline module), not file names. Test modules (`#[cfg(test)]`, `tests`, `*_tests` and the modules declared inside a test file) are exempt. A pair related by design is listed in the guard's `ALLOWED_PAIRS` with its reason, for example middleware `metrics` / `metrics_auth`. An entry whose pair is gone fails, so the table only holds live pairs;
 - a `#[path]` on a module in `src/` (rule 5);
 - a `mod.rs` file (rule 5).
 
-Rules 2, 3, 4 and 6 are judgement and belong to review. The guard can't tell a domain from a helper.
+Rules 2, 3 and 6 are judgement and belong to review, as is a rule 4 pair the name check can't see (two names that mean nearly the same thing). The guard can't tell a domain from a helper.
 
 Crates that still violate the guard are listed in its `PENDING` table, each with its layout issue. Their findings are printed but don't fail CI, and a listed crate with no findings left fails until its entry is removed. The table only shrinks: the PR that fixes a crate removes its entry, and no new entry may be added.
 
