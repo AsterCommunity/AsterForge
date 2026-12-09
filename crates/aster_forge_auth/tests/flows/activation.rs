@@ -510,3 +510,76 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// A link spent between the confirmation's lookup and its lock (another confirmation, say) rolls
+/// the activation back (`PostgreSQL` and `MySQL`): the product's transaction holds the account and
+/// spends the link; the confirmation found it live and waits for the lock; once it gets it, the
+/// account still awaits activation, so it proves the address and clears the allowance, then finds
+/// the link gone and rolls both back. "Link not valid", nothing written.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
+    use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    registered(&world, &flows, "alice").await;
+    let link = last_link(&world.hooks, "alice@example.com");
+    let mut connections = independent_connections(&database, 2).await;
+    let confirm_db = connections.pop().expect("confirm");
+    let holder = connections.pop().expect("holder");
+    let ready = ready_on(&confirm_db, &world.clock).await;
+    let (confirming, _worker) = AccountFlows::new(
+        flow_stores(&ready),
+        world.credentials.clone(),
+        world.hooks.clone(),
+        policy(PasswordSignIn::Enabled),
+    );
+    let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
+    let holding = aster_forge_db::transaction::begin(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET updated_at = updated_at WHERE username = 'alice'"
+        ))
+        .await
+        .expect("hold the account");
+    holding
+        .execute_sql(
+            "UPDATE aster_forge_auth_verification_tokens SET attempts_left = 0 \
+             WHERE purpose = 'com.astercosm.forge.auth.activation'",
+        )
+        .await
+        .expect("spend the link");
+    let mut task = tokio::spawn(async move {
+        confirming
+            .confirm_activation(
+                &link,
+                PASSWORD,
+                "192.0.2.1".parse().expect("address"),
+                &"confirm",
+            )
+            .await
+            .expect("confirm")
+    });
+    wait_for_lock_waiter(&world.db, &[session], &mut task, "the confirmation waits").await;
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit");
+    let answer = task.await.expect("task");
+    assert!(
+        matches!(answer, Activation::LinkNotValid),
+        "the link is gone: {answer:?}"
+    );
+    assert_eq!(
+        standing(&world, "alice").await,
+        "awaiting_activation",
+        "the proof rolled back with the spent link"
+    );
+    holder.close().await.expect("close");
+    confirm_db.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

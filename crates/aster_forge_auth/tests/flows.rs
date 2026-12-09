@@ -484,6 +484,7 @@ async fn postgres_flows() {
     contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
+    activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -492,6 +493,7 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
+    activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
 }
 
 #[path = "flows/activation.rs"]
