@@ -157,10 +157,8 @@ default = ["jwt"]
 jwt = [
     "dep:aster_forge_crypto",
     "aster_forge_crypto/hmac",
-    "dep:async-trait",
     "dep:base64",
     "dep:serde_json",
-    "dep:tokio-util",
 ]
 password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
 login-backoff = [
@@ -241,7 +239,6 @@ aster_forge_logging.workspace = true
 # configuration.
 aster_forge_utils = { workspace = true, features = ["serde"] }
 aster_forge_validation = { workspace = true, optional = true }
-async-trait = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 data-encoding = { workspace = true, optional = true }
@@ -254,7 +251,6 @@ serde.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
-tokio-util = { workspace = true, optional = true }
 # `ExactIdentifier` refuses Unicode format characters (category Cf), as the email parser does.
 unicode-properties = { workspace = true, optional = true }
 uuid.workspace = true

@@ -348,9 +348,6 @@ impl fmt::Debug for JwtVerifier {
     }
 }
 impl JwtVerifier {
-    pub(crate) const fn leeway(&self) -> JwtLeeway {
-        self.leeway
-    }
     /// Creates a verifier of `domain`'s tokens that accepts `leeway` of clock skew, reading the
     /// process's time source (the one its `aster_forge_db::clock::Clock` wraps, #443).
     #[must_use]
@@ -486,6 +483,7 @@ impl From<JwtAlgorithm> for JwsAlgorithm {
     }
 }
 
+#[cfg(feature = "accounts")]
 fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
     let header = serde_json::to_vec(&JoseHeader {
         typ: JwtType::Jwt,

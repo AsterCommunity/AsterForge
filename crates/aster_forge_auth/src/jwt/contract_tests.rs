@@ -736,20 +736,14 @@ fn all_secret_bearing_debug_and_error_paths_are_redacted() {
     let verified = verifier(NOW)
         .verify(&pair.refresh_token, AuthTokenType::Refresh)
         .unwrap();
-    let debug = format!(
-        "{pair:?} {verified:?} {:?} {:?}",
-        JwtKey::hmac(KEY).unwrap(),
-        RefreshError::Store("sensitive db input")
-    );
+    let debug = format!("{pair:?} {verified:?} {:?}", JwtKey::hmac(KEY).unwrap());
     for secret in [
         &pair.access_token,
         &pair.refresh_token,
         &pair.refresh_jti.as_str().to_string(),
-        &"sensitive db input".to_string(),
     ] {
         assert!(!debug.contains(secret));
     }
-    assert!(!format!("{}", RefreshError::Store("sensitive db input")).contains("sensitive"));
 }
 
 /// The MAC is checked before any claim is read: a token with a bad signature is

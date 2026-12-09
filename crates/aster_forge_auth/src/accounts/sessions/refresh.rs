@@ -113,7 +113,10 @@ impl Sessions {
                     return Ok(refused(RefreshRefusal::Ended));
                 }
                 let Some(restriction) = rows::restriction_of(&row.restriction) else {
-                    return Err(AccountStoreError::CorruptRow);
+                    return Err(AccountStoreError::CorruptRow {
+                        account: account.id(),
+                        column: "restriction",
+                    });
                 };
                 let pair =
                     |refresh_jti: RefreshJti,
