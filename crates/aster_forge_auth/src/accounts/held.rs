@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
 use super::proof::SessionProof;
+use super::sessions::LiveSession;
 use super::sign_in::{InPlace, PendingSignIn};
 use crate::AccountId;
 use crate::account::{AuthTxn, Precedes, stage};
@@ -98,8 +99,10 @@ pub enum SignInLock<'t> {
 #[derive(Debug)]
 #[must_use]
 pub enum SessionLock<'t> {
-    /// The session is live, and recent if that was asked.
-    Held(Held<'t>),
+    /// The session is live (its row, read under the account's lock), and recent if that was
+    /// asked: the lock, and the live session the product's inserts of anything that gives access
+    /// take.
+    Held(Held<'t>, LiveSession<'t>),
     /// The session has ended, or the user signed in too long ago: ask them to sign in again.
     /// Nothing was written.
     SignInAgain,

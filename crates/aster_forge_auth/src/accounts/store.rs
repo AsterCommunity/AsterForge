@@ -19,6 +19,7 @@ use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
+use super::sessions::LiveSession;
 use super::sign_in::{InPlace, NewSession, PendingSignIn};
 use crate::ACCOUNTS_DOMAIN;
 use crate::account::stage::{NoAccount, Open};
@@ -133,20 +134,31 @@ impl AccountStore {
         recency: Recency,
     ) -> Result<SessionLock<'t>> {
         let session = by.proven();
-        Ok(
-            match self
-                .hold_signed_in(auth, session.account, session.session_version)
-                .await?
-            {
-                Some(held)
-                    if recency == Recency::Any
-                        || is_recent(session.signed_in_at, held.locked_at()) =>
-                {
-                    SessionLock::Held(held)
-                }
-                _ => SessionLock::SignInAgain,
-            },
+        let Some(held) = self
+            .hold_signed_in(auth, session.account, session.session_version)
+            .await?
+        else {
+            return Ok(SessionLock::SignInAgain);
+        };
+        let Some(row) = live_row(
+            &held.auth().transaction(),
+            held.account(),
+            held.locked_at(),
+            session,
         )
+        .await?
+        else {
+            return Ok(SessionLock::SignInAgain);
+        };
+        if recency == Recency::Recent && !is_recent(row.signed_in_at, held.locked_at()) {
+            return Ok(SessionLock::SignInAgain);
+        }
+        let live = LiveSession::new(
+            session.account,
+            session.session.clone(),
+            session.session_version,
+        );
+        Ok(SessionLock::Held(held, live))
     }
 
     /// "Confirm it's you" in a live session: the user is to prove again who they are, and the
@@ -180,6 +192,19 @@ impl AccountStore {
             aster_forge_logging::debug!(reason = "session", "reverify refused");
             return Ok(ReverifyLock::SignInAgain);
         };
+        // The session's own row, locked for the sign-in time the confirmation writes.
+        if live_row(
+            &held.auth().transaction(),
+            held.account(),
+            held.locked_at(),
+            session,
+        )
+        .await?
+        .is_none()
+        {
+            aster_forge_logging::debug!(reason = "session", "reverify refused");
+            return Ok(ReverifyLock::SignInAgain);
+        }
         Ok(ReverifyLock::Pending(PendingSignIn::new(
             held,
             InPlace::new(session.session.clone()),
@@ -248,17 +273,22 @@ impl AccountStore {
         };
         let actor = match session {
             None => None,
-            Some(session) => match row_of(session.account) {
-                Some((actor, _))
-                    if actor.may_sign_in()
-                        && actor.session_version() == session.session_version
-                        && (recency == Recency::Any
-                            || is_recent(session.signed_in_at, locked_at)) =>
-                {
-                    Some(actor.id())
+            Some(session) => {
+                let Some((actor, _)) = row_of(session.account) else {
+                    return Ok(AdminLock::SignInAgain);
+                };
+                if actor.session_version() != session.session_version {
+                    return Ok(AdminLock::SignInAgain);
                 }
-                _ => return Ok(AdminLock::SignInAgain),
-            },
+                // The actor's session row, after both account locks.
+                let Some(row) = live_row(&txn, actor, locked_at, session).await? else {
+                    return Ok(AdminLock::SignInAgain);
+                };
+                if recency == Recency::Recent && !is_recent(row.signed_in_at, locked_at) {
+                    return Ok(AdminLock::SignInAgain);
+                }
+                Some(actor.id())
+            }
         };
         let Some((account, _)) = row_of(target) else {
             return Ok(AdminLock::NotFound);
@@ -323,8 +353,8 @@ impl AccountStore {
         )
     }
 
-    /// Ends every session of the held account ("sign out everywhere"), and every first factor
-    /// that passed but has no session yet: the account's own [`Held`], or an administrator's
+    /// Ends every session of the held account ("sign out everywhere": every live session row is
+    /// revoked in this transaction), and every first factor that passed but has no session yet: the account's own [`Held`], or an administrator's
     /// [`AdminHeld`] (its target). Returns the new version, which the held account has too.
     ///
     /// # Errors
@@ -343,6 +373,9 @@ impl AccountStore {
         let next = current.next().map_err(|_| exhausted())?;
         let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
         rows::set_session_version(&held.transaction(), account, stored, held.read_at()).await?;
+        // Every live session ends with the version: revoked in the same transaction.
+        super::sessions::rows::revoke_live(&held.transaction(), account, held.read_at(), None)
+            .await?;
         held.held_mut().session_version = next;
         Ok(next)
     }
@@ -527,6 +560,23 @@ impl AccountStore {
             held.account().may_sign_in() && held.account().session_version() == version
         }))
     }
+}
+
+/// The session row of `session`, locked after the account's lock, if it is live for `account` at
+/// `now`: not revoked, not expired, of the account's current version.
+async fn live_row(
+    txn: &impl aster_forge_db::transaction::InTransaction,
+    account: &Account,
+    now: DateTime<Utc>,
+    session: &super::proof::ProvenSession,
+) -> Result<Option<super::sessions::entity::Model>> {
+    let aster_forge_db::lock::LockedOne::Found(row) =
+        super::sessions::rows::lock(txn, &session.session).await?
+    else {
+        return Ok(None);
+    };
+    let row = row.into_row();
+    Ok(super::sessions::rows::is_live(&row, account, now).then_some(row))
 }
 
 /// Whether the sign-in lies within [`RECENT_SIGN_IN`] of `now`, either way: another instance's

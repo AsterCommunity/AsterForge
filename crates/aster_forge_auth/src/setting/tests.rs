@@ -48,12 +48,8 @@ fn jwt_settings_have_their_documented_ranges() {
         range::<TokenBytesBounds>(),
         (1024, 65_536, "JWT size (bytes)")
     );
-    assert_eq!(
-        (1, 300, "refresh reuse window (seconds)")
-    );
-    assert_eq!(
-        (1, 65_536, "refresh concurrency")
-    );
+    assert_eq!((1, 300, "refresh reuse window (seconds)"));
+    assert_eq!((1, 65_536, "refresh concurrency"));
 }
 
 #[cfg(feature = "password")]

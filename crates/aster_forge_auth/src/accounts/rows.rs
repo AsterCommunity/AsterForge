@@ -30,7 +30,10 @@ use entity::{ActiveModel, Column, Entity, Model};
 
 /// The table, for the store's schema check.
 pub(super) fn tables() -> Vec<TableSpec> {
-    vec![TableSpec::of::<Entity>()]
+    vec![
+        TableSpec::of::<Entity>(),
+        TableSpec::of::<super::sessions::entity::Entity>(),
+    ]
 }
 
 /// The live accounts: the start of every lookup and lock.
@@ -39,7 +42,10 @@ fn live() -> Select<Entity> {
 }
 
 /// The live account `id`.
-pub(super) async fn find(conn: &impl ConnectionTrait, id: AccountId) -> Result<Option<Account>> {
+pub(in crate::accounts) async fn find(
+    conn: &impl ConnectionTrait,
+    id: AccountId,
+) -> Result<Option<Account>> {
     live()
         .filter(Column::Id.eq(id.get()))
         .one(conn)
@@ -103,7 +109,7 @@ pub(super) async fn any_ever(conn: &impl ConnectionTrait) -> Result<bool> {
 }
 
 /// Locks the live account `id` and reads the clock after the lock.
-pub(super) async fn lock(
+pub(in crate::accounts) async fn lock(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,

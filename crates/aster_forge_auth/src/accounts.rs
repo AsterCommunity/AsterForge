@@ -61,6 +61,7 @@ mod migrations;
 mod model;
 mod proof;
 mod rows;
+mod sessions;
 mod sign_in;
 mod store;
 
@@ -82,6 +83,10 @@ pub use model::{
 pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
+};
+pub use sessions::{
+    IssuedSession, LiveRequest, LiveSession, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal,
+    SessionInfo, SessionTokens, Sessions,
 };
 #[cfg(feature = "mfa")]
 pub(crate) use sign_in::purpose::Plan;
