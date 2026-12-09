@@ -122,7 +122,7 @@ cutover: stop old instances before the new one migrates. (#139)
     nobody in (`must_use`, not `Clone`; no transaction before the `Flow` stage, where the product
     locks its own flow row). Only the second-factor step under the same account lock turns it
     into a `SignedIn`: `MfaStore::second_factor_in(pending, SecondFactorInput, &budget)`
-    (`SignInDecision`: `SignedIn`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
+    (`SignInDecision`: `Completed`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
     `NoSecondFactors::sign_in` in a product without second factors (`NoSecondFactors::connect`
     asks the database catalog and refuses when Forge's second-factor tables exist, whatever set
     the component verified; it decides at startup, so turning on second factors means restarting

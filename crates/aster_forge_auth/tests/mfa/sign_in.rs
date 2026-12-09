@@ -67,7 +67,7 @@ async fn sign_in(
             .mfa
             .second_factor_in(pending.advance::<Mfa>(), input, budget)
             .await?;
-        if let SignInDecision::SignedIn(signed_in) = &decision {
+        if let SignInDecision::Completed(signed_in) = &decision {
             assert_eq!(
                 signed_in.held().account().id(),
                 first.account(),
@@ -118,7 +118,7 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
     );
     assert_eq!(
         sign_in(&db, &store, &both, SecondFactorInput::None, &budget).await,
-        "signed_in",
+        "completed",
         "a passkey with user verification counts as both factors"
     );
     let wrong = wrong_code(FIXED, T0);
@@ -144,7 +144,7 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
             &budget
         )
         .await,
-        "signed_in",
+        "completed",
         "a first factor and the code"
     );
     assert_eq!(
@@ -170,7 +170,7 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
             &budget
         )
         .await,
-        "signed_in",
+        "completed",
         "a recorded first factor and the next code"
     );
     assert_eq!(
@@ -182,7 +182,7 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
             &budget
         )
         .await,
-        "signed_in",
+        "completed",
         "a recorded first factor and a recovery code"
     );
     db.close().await.expect("close");
@@ -207,13 +207,13 @@ pub(super) async fn a_recorded_first_factor_never_signs_in_alone(backend: Backen
     );
     assert_eq!(
         sign_in(&db, &store, &one_factor, SecondFactorInput::None, &budget).await,
-        "signed_in",
+        "completed",
         "no second factor: the first factor signs in"
     );
     stage(&db, &store, BOB).await;
     assert_eq!(
         sign_in(&db, &store, &one_factor, SecondFactorInput::None, &budget).await,
-        "signed_in",
+        "completed",
         "a staged enrolment is no second factor yet"
     );
     assert_eq!(
@@ -439,7 +439,7 @@ async fn reverify(
             .second_factor_in(pending.advance::<Mfa>(), input, &budget)
             .await?;
         Ok(match decision {
-            SignInDecision::SignedIn(reverified) => {
+            SignInDecision::Completed(reverified) => {
                 let (held, confirmed, _) = reverified.into_parts();
                 assert_eq!(held.account().id(), first.account(), "the account locked");
                 assert_eq!(confirmed.as_str(), "session-1", "the proof's session");

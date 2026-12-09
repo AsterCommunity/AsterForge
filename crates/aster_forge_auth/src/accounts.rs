@@ -32,7 +32,7 @@
 //! };
 //! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
 //! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
-//!     SignInDecision::SignedIn(signed_in) => signed_in,
+//!     SignInDecision::Completed(signed_in) => signed_in,
 //!     SignInDecision::SecondFactorNeeded => return Ok(SignIn::AskForTheCode),
 //!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
 //!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),

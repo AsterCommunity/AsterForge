@@ -229,6 +229,10 @@ impl sealed::Proven for AccessReviewProof {
 
 /// A full, unrestricted session: what everything a signed-in user does takes.
 ///
+/// Build it per request, from the session row as read for that request, and never keep it (in a
+/// background job, a WebSocket's state, a retry): signing out one device revokes its row without
+/// moving the session version, which no lock here can see.
+///
 /// Only a verified access token makes one:
 ///
 /// ```compile_fail,E0423

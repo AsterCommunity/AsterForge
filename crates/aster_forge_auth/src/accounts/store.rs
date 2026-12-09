@@ -119,7 +119,9 @@ impl AccountStore {
     /// [`AccessReviewProof`](super::AccessReviewProof) for the access review. A restricted session makes only the last two.
     ///
     /// Insert everything that gives access in this transaction: with [`Recency::Recent`] a passkey
-    /// or an app password, with [`Recency::Any`] a share.
+    /// or an app password, with [`Recency::Any`] a share. Before the insert, read the session's own
+    /// row again in this transaction (`FOR SHARE`) and stop when it is revoked: one session can be
+    /// signed out without moving the version, which this lock does not see.
     ///
     /// # Errors
     ///

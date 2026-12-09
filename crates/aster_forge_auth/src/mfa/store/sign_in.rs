@@ -33,10 +33,10 @@ impl std::fmt::Debug for SecondFactorInput<'_> {
 #[derive(Debug)]
 #[must_use]
 pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
-    /// Signed in: a [`SignedIn`](crate::accounts::SignedIn) to issue the session from, or a
+    /// Completed: a [`SignedIn`](crate::accounts::SignedIn) to issue the session from, or a
     /// [`Reverified`](crate::accounts::Reverified) to move the session's sign-in time, in this
     /// transaction.
-    SignedIn(P::Done<'t>),
+    Completed(P::Done<'t>),
     /// The account has a second factor and none was given (or the first factor was recorded for
     /// a second-factor step): ask for it. Nothing was written or spent.
     SecondFactorNeeded,
@@ -56,7 +56,7 @@ impl<P: SignInPurpose> SignInDecision<'_, P> {
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
-            Self::SignedIn(_) => "signed_in",
+            Self::Completed(_) => "completed",
             Self::SecondFactorNeeded => "second_factor_needed",
             Self::Rejected => "rejected",
             Self::Limited { .. } => "limited",
@@ -115,7 +115,7 @@ impl MfaStore {
             }
         };
         Ok(decided(match checked {
-            SecondFactorOutcome::Accepted => SignInDecision::SignedIn(pending.complete()),
+            SecondFactorOutcome::Accepted => SignInDecision::Completed(pending.complete()),
             SecondFactorOutcome::Rejected => SignInDecision::Rejected,
             SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
         }))
