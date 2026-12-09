@@ -582,9 +582,10 @@ async fn contract(backend: Backend) {
     a_dropped_pending_sign_in_completes_nothing(backend).await;
     a_pending_sign_in_completes_once(backend).await;
     a_continued_sign_in_whose_totp_is_gone_starts_over(backend).await;
-    a_row_gone_after_the_lookup_signs_nobody_in(backend).await;
     a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(backend).await;
     an_account_keeps_its_newest_pending_sign_ins(backend).await;
+    // After the cap's own test, so a cap mutant fails there first.
+    a_row_gone_after_the_lookup_signs_nobody_in(backend).await;
     the_cleanup_deletes_expired_pending_sign_ins(backend).await;
     no_second_factors_is_refused_with_the_mfa_tables(backend).await;
     reverify_takes_the_code_on_a_totp_account(backend).await;
