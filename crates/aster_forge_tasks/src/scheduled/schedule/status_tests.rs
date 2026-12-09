@@ -1,3 +1,4 @@
+use super::observed_lease_store::ObservedLeaseStore;
 use super::*;
 use aster_forge_runtime::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseStore};
 use std::sync::atomic::{AtomicBool, Ordering};
