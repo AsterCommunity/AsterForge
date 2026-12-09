@@ -305,6 +305,40 @@ impl MailOutboxStore {
         self.list_claimable(now, limit).await
     }
 
+    /// The dispatcher's clock now, for a claim's window left right before its send.
+    pub(crate) fn now(&self) -> Result<DateTime<Utc>> {
+        self.clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(MailOutboxStoreError::Clock)
+    }
+
+    /// Releases a claim the dispatcher never started: due again now, its attempt count and its
+    /// last error unchanged (nothing was attempted), if the claim still holds.
+    pub(crate) async fn release_unstarted(&self, fence: ClaimFence) -> Result<MailOutboxMark> {
+        let now = self.mark_reading()?;
+        let result = Entity::update_many()
+            .col_expr(
+                Column::Status,
+                Expr::value(MailOutboxStatus::Retry.to_value()),
+            )
+            .col_expr(Column::NextAttemptAt, Expr::value(now))
+            .col_expr(
+                Column::ProcessingStartedAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            )
+            .col_expr(
+                Column::ClaimStaleAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            )
+            .col_expr(Column::UpdatedAt, Expr::value(now))
+            .col_expr(Column::StateVersion, Expr::value(fence.released()))
+            .filter(fence.held())
+            .exec(&self.db)
+            .await
+            .map_err(database)?;
+        Ok(mark(result.rows_affected))
+    }
+
     /// A mark's clock reading: every sent, retry and failed mark is dated when it runs.
     fn mark_reading(&self) -> Result<DateTime<Utc>> {
         self.clock
@@ -366,17 +400,17 @@ impl MailOutboxStore {
 
     /// Claims `listed` for processing for `processing_stale` if it is still claimable and still
     /// carries the state version it was listed with. Returns the row as claimed, the claim's
-    /// fence and how much of its window is left after the claim, or `None` when another
-    /// dispatcher claimed or changed the row since it was listed.
+    /// fence and its deadline, or `None` when another dispatcher claimed or changed the row since
+    /// it was listed.
     ///
     /// The claim is one conditional `UPDATE` (#452), fenced on the listed state version like every
     /// mark: two dispatchers claiming the same listed row both match the version, and only the
     /// first to write moves it on. The clock is read just before the statement
     /// ([`CLAIM_WAIT`]), so a claim delayed before it took effect (a pooled connection, the
     /// statement waiting for a mark of the same row) records its claim time and deadline from
-    /// before the delay. The window left is read from the clock again after the statement, and a
-    /// claim whose window left cannot cover the send timeout is released unsent by the
-    /// dispatcher: a delay never lets a takeover race a send.
+    /// before the delay. The dispatcher recomputes the window left from the deadline right
+    /// before the send and releases a claim whose rest cannot cover a send and its marks: a
+    /// delay never lets a takeover race a send.
     pub(crate) async fn try_claim(
         &self,
         listed: Model,
@@ -414,16 +448,6 @@ impl MailOutboxStore {
             return Ok(None);
         }
         aster_forge_db::pause_point!("mail_outbox_claim.committed");
-        // A clock that stepped back after the claim reads a window longer than the claim's; one
-        // that reads past the deadline leaves none. Neither panics: `to_std` refuses a negative
-        // difference, which counts as no window left.
-        let window_left = (claim_stale_at
-            - self
-                .clock
-                .now_unlocked(WaitBound::NoLock)
-                .map_err(MailOutboxStoreError::Clock)?)
-        .to_std()
-        .unwrap_or_default();
         // The version matched, so every other column still holds what the listing read.
         let fence = ClaimFence {
             id: listed.id,
@@ -440,7 +464,7 @@ impl MailOutboxStore {
                 ..listed
             },
             fence,
-            window_left,
+            deadline: claim_stale_at,
         }))
     }
 

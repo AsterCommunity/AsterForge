@@ -14,10 +14,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::entity::Model;
 use super::{ClaimFence, MailOutboxEntry, MailOutboxStore, MailOutboxStoreError};
+use chrono::{DateTime, Utc};
+
+use super::super::dispatch::ClaimPorts;
 use crate::MailSender;
 use crate::outbox::{
     DispatchStats, MailOutboxClaim, MailOutboxDelivery, MailOutboxDispatchConfig,
-    MailOutboxDispatchContext, MailOutboxDispatchRow as _, dispatch_mail_outbox, drain_mail_outbox,
+    MailOutboxDispatchContext, MailOutboxMark, dispatch_mail_outbox, drain_mail_outbox,
     log_summary, process_claim,
 };
 
@@ -170,58 +173,125 @@ impl<H: MailOutboxHandler> MailOutboxConsumer<H> {
         }
     }
 
-    /// Sends the due rows at shutdown, one [pass](Self::dispatch_pass) after another, until a
-    /// pass claims nothing or the config's `drain_max_rounds` passes ran. Stop the consumer's
+    /// Sends the due rows at shutdown, one pass after another, until a pass claims nothing or
+    /// the config's `drain_max_rounds` passes ran. Each pass lists up to the batch size of due
+    /// rows, then claims and sends them one by one, with the runner's rules. Stop the consumer's
     /// runner first.
     ///
     /// # Errors
     ///
     /// Returns the store error of the pass that failed (listing, a claim or an outcome mark).
     pub async fn drain(&self) -> Result<DispatchStats, MailOutboxStoreError> {
-        drain_mail_outbox(&self.inner.config, || self.dispatch_pass()).await
+        drain_mail_outbox(&self.inner.config, || self.pass()).await
     }
 
-    /// One deterministic pass, for the shutdown [drain](Self::drain) and for tests: lists up to
-    /// the config's batch size of due rows, then claims and sends them one by one, with the
-    /// runner's claim, delivery and outcome rules. Production sends through
-    /// `run_task_consumer`, never a loop of passes.
+    /// One pass of a [drain](Self::drain), for product tests that step the dispatcher (feature
+    /// `test-support`, dev-dependencies only): production sends through `run_task_consumer`.
     ///
     /// # Errors
     ///
     /// Returns the store error when the listing, a claim or an outcome mark fails.
+    #[cfg(feature = "test-support")]
     pub async fn dispatch_pass(&self) -> Result<DispatchStats, MailOutboxStoreError> {
+        self.pass().await
+    }
+
+    /// One pass: what a drain repeats.
+    pub(crate) async fn pass(&self) -> Result<DispatchStats, MailOutboxStoreError> {
         let Inner {
             store,
             config,
             handler,
             ..
         } = &*self.inner;
-        let sender = handler.sender();
         dispatch_mail_outbox(
             config,
-            &sender,
+            &handler.sender(),
             |limit| store.list_due(limit),
             |listed, window| store.try_claim(listed, window),
-            |delivery: MailOutboxDelivery<Model>| {
-                handler.deliver(delivery.map(MailOutboxEntry::from))
-            },
-            |fence, _attempt| store.mark_sent_now(fence),
-            |fence, attempt_count, delay_secs, error_message| async move {
-                store
-                    .mark_retry_in(fence, attempt_count, delay_secs, &error_message)
-                    .await
-            },
-            |fence, attempt_count, error_message| async move {
-                store
-                    .mark_failed_now(fence, attempt_count, &error_message)
-                    .await
-            },
-            |context, attempt_count, subject| handler.on_sent(context, attempt_count, subject),
-            |context, attempt_count, error_message| {
-                handler.on_failed(context, attempt_count, error_message)
-            },
+            &self.ports(),
         )
         .await
+    }
+
+    /// The store and the handler as the engine's ports: the one set every path uses.
+    fn ports(&self) -> StorePorts<'_, H> {
+        StorePorts {
+            store: &self.inner.store,
+            handler: &self.inner.handler,
+        }
+    }
+}
+
+/// The engine's ports over the store's marks and clock and the product's handler.
+struct StorePorts<'a, H> {
+    store: &'a MailOutboxStore,
+    handler: &'a H,
+}
+
+impl<H: MailOutboxHandler> ClaimPorts<Model, ClaimFence> for StorePorts<'_, H> {
+    type Error = MailOutboxStoreError;
+    type DeliverError = H::Error;
+
+    fn now(&self) -> Result<DateTime<Utc>, MailOutboxStoreError> {
+        self.store.now()
+    }
+
+    fn deliver(
+        &self,
+        delivery: MailOutboxDelivery<Model>,
+    ) -> impl Future<Output = Result<(), H::Error>> {
+        self.handler.deliver(delivery.map(MailOutboxEntry::from))
+    }
+
+    fn mark_sent(
+        &self,
+        fence: ClaimFence,
+        _attempt: usize,
+    ) -> impl Future<Output = Result<MailOutboxMark, MailOutboxStoreError>> {
+        self.store.mark_sent_now(fence)
+    }
+
+    async fn mark_retry(
+        &self,
+        fence: ClaimFence,
+        attempt_count: i32,
+        delay_secs: i64,
+        error_message: String,
+    ) -> Result<MailOutboxMark, MailOutboxStoreError> {
+        self.store
+            .mark_retry_in(fence, attempt_count, delay_secs, &error_message)
+            .await
+    }
+
+    async fn mark_failed(
+        &self,
+        fence: ClaimFence,
+        attempt_count: i32,
+        error_message: String,
+    ) -> Result<MailOutboxMark, MailOutboxStoreError> {
+        self.store
+            .mark_failed_now(fence, attempt_count, &error_message)
+            .await
+    }
+
+    fn on_sent(
+        &self,
+        context: MailOutboxDispatchContext,
+        attempt_count: i32,
+        subject: String,
+    ) -> impl Future<Output = ()> {
+        self.handler.on_sent(context, attempt_count, subject)
+    }
+
+    fn on_failed(
+        &self,
+        context: MailOutboxDispatchContext,
+        attempt_count: i32,
+        error_message: String,
+    ) -> impl Future<Output = ()> {
+        self.handler
+            .on_failed(context, attempt_count, error_message)
     }
 }
 
@@ -272,12 +342,28 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
         }
         let window = config.processing_stale(handler.sender().send_timeout());
         let mut claimed = Vec::new();
-        for listed in store.list_due(limit).await? {
-            if let Some(claim) = store.try_claim(listed, window).await? {
-                claimed.push(MailOutboxClaimed(claim));
+        let listed = store.list_due(limit).await?;
+        for row in listed {
+            match store.try_claim(row, window).await {
+                Ok(Some(claim)) => claimed.push(claim),
+                Ok(None) => {}
+                Err(error) => {
+                    // The runner never sees this batch: release what it already claimed, so
+                    // those rows are due again now instead of waiting out their windows.
+                    for claim in claimed {
+                        if let Err(release) = store.release_unstarted(claim.fence).await {
+                            aster_forge_logging::warn!(
+                                mail_outbox_id = claim.row.id,
+                                error = &release as &dyn std::error::Error,
+                                "a claimed mail outbox row could not be released after a failed claim; it waits for its takeover window"
+                            );
+                        }
+                    }
+                    return Err(error);
+                }
             }
         }
-        Ok(claimed)
+        Ok(claimed.into_iter().map(MailOutboxClaimed).collect())
     }
 
     async fn execute(
@@ -285,35 +371,11 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
         task: Self::Task,
         _cancellation: CancellationToken,
     ) -> Result<TaskDispatchOutcome, Self::Error> {
-        let Inner {
-            store,
-            config,
-            handler,
-            ..
-        } = &*self.inner;
-        let sender = handler.sender();
         let stats = process_claim(
-            config,
-            &sender,
+            &self.inner.config,
+            &self.inner.handler.sender(),
             task.0,
-            &mut |delivery: MailOutboxDelivery<Model>| {
-                handler.deliver(delivery.map(MailOutboxEntry::from))
-            },
-            &mut |fence, _attempt| store.mark_sent_now(fence),
-            &mut |fence, attempt_count, delay_secs, error_message: String| async move {
-                store
-                    .mark_retry_in(fence, attempt_count, delay_secs, &error_message)
-                    .await
-            },
-            &mut |fence, attempt_count, error_message: String| async move {
-                store
-                    .mark_failed_now(fence, attempt_count, &error_message)
-                    .await
-            },
-            &mut |context, attempt_count, subject| handler.on_sent(context, attempt_count, subject),
-            &mut |context, attempt_count, error_message| {
-                handler.on_failed(context, attempt_count, error_message)
-            },
+            &self.ports(),
         )
         .await?;
         log_summary(stats, "consumer");
@@ -326,18 +388,8 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
     }
 
     async fn release_unstarted(&self, task: Self::Task) -> Result<(), Self::Error> {
-        let MailOutboxClaim { row, fence, .. } = task.0;
-        let error_message = self
-            .inner
-            .config
-            .retry_policy
-            .truncate_error("mail outbox claim released unstarted: the dispatcher stopped");
-        // Due again at once, the attempt not counted: nothing was sent.
-        let _mark = self
-            .inner
-            .store
-            .mark_retry_in(fence, row.attempt_count(), 0, &error_message)
-            .await?;
+        // Due again at once, its attempt count and last error unchanged: nothing was attempted.
+        let _mark = self.inner.store.release_unstarted(task.0.fence).await?;
         Ok(())
     }
 }

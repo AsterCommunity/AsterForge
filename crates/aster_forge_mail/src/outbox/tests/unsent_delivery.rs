@@ -6,9 +6,9 @@ use std::sync::Mutex;
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
+use super::ports::{deadline_in, dispatch};
 use super::{NonCloneDispatchRow, ProductError, config, row, send};
 use crate::MailOutboxDelivery;
-use crate::outbox::dispatch_mail_outbox;
 use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 
 /// Two rows; `deliver` sends the first and returns `Ok(())` for the second without sending it.
@@ -25,7 +25,7 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
     let retried = Mutex::new(Vec::new());
     let on_sent = Mutex::new(Vec::new());
     let sender = crate::memory_sender();
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config(),
         &sender,
         |_batch_size| {
@@ -37,7 +37,7 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence,
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async move {
@@ -106,7 +106,7 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
     let retried = Mutex::new(Vec::new());
     let sender = crate::memory_sender();
     let stash_ref = &stash;
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config(),
         &sender,
         |_batch_size| {
@@ -118,7 +118,7 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence,
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async move {

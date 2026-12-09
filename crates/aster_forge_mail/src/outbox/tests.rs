@@ -3,6 +3,7 @@
 mod drain;
 mod failures;
 mod logging;
+mod ports;
 mod send_timeout;
 mod unsent_delivery;
 
@@ -10,11 +11,12 @@ use super::{
     DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxClaim, MailOutboxDelivery,
     MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxDispatchRow,
     MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy, MailOutboxStatus,
-    MailTemplateCode, StoredMailPayload, dispatch::retry_mark_sent, dispatch_mail_outbox,
-    retry_delay_secs, truncate_error,
+    MailTemplateCode, StoredMailPayload, dispatch::retry_mark_sent, retry_delay_secs,
+    truncate_error,
 };
 use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailRuntimeSettings, RenderedMail};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use ports::{deadline_in, dispatch};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
@@ -343,7 +345,7 @@ async fn dispatch_mail_outbox_does_not_require_cloning_rows() {
     let sent_context = Arc::new(std::sync::Mutex::new(None::<MailOutboxDispatchContext>));
     let sent_context_for_hook = sent_context.clone();
 
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config(),
         &crate::memory_sender(),
         |_batch_size| async {
@@ -361,7 +363,7 @@ async fn dispatch_mail_outbox_does_not_require_cloning_rows() {
             Ok::<_, ProductError>((row.id == 7).then_some(MailOutboxClaim {
                 row,
                 fence: (),
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         move |delivery: MailOutboxDelivery<NonCloneDispatchRow>| {
@@ -448,7 +450,7 @@ async fn fenced_pass(
     let mut config = config();
     config.mark_sent_retry_delays_ms = &[0, 0, 0];
     let (seen_ref, sent_marks) = (&seen, &sent_marks);
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config,
         &crate::memory_sender(),
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
@@ -457,7 +459,7 @@ async fn fenced_pass(
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: row(claimed_attempts),
                 fence: 70_u32,
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         |claimed: MailOutboxDelivery<NonCloneDispatchRow>| async move {
@@ -598,7 +600,7 @@ async fn a_lost_claim_is_counted_and_calls_no_hook() {
 async fn a_row_that_is_not_claimed_is_skipped() {
     let delivered = AtomicUsize::new(0);
     let delivered_ref = &delivered;
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config(),
         &crate::memory_sender(),
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0), row(0)]) },

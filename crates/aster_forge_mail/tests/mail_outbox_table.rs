@@ -130,12 +130,13 @@ use aster_forge_db_migration::{
 };
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, DOMAIN, DispatchStats,
-    MailDeliveryError, MailMessage, MailOutboxConsumer, MailOutboxCreate, MailOutboxCreateOutcome,
-    MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxEntry,
-    MailOutboxField, MailOutboxFieldProblem, MailOutboxHandler, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailOutboxStore, MailOutboxStoreError, MailRuntimeSettings, MailSendResult,
-    MailSendTimeout, MailSender, MailTemplateCode, MemoryMailSender, RenderedMail,
-    StoredMailPayload, legacy, memory_sender, memory_sender_ref, migrations,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailDeliveryError, MailMessage, MailOutboxConsumer,
+    MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery, MailOutboxDispatchConfig,
+    MailOutboxDispatchContext, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
+    MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore,
+    MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender,
+    MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload, legacy, memory_sender,
+    memory_sender_ref, migrations,
 };
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -249,6 +250,12 @@ fn threshold_config() -> MailOutboxDispatchConfig {
 }
 
 /// The takeover window of a pass through the tests' sender ([`memory_sender`]).
+/// What a claim must have left of its window right before its send (the send timeout, the
+/// `mark_sent` retries and half the margin): the window minus the other half of the margin.
+fn send_budget() -> Duration {
+    takeover_window() - Duration::from_std(MAIL_OUTBOX_TAKEOVER_MARGIN / 2).expect("a margin")
+}
+
 fn takeover_window() -> Duration {
     Duration::from_std(threshold_config().processing_stale(memory_sender().send_timeout()))
         .expect("a window")
@@ -539,7 +546,7 @@ async fn contract(backend: Backend) {
     a_processing_row_is_taken_over_exactly_when_stale(backend).await;
     a_takeover_waits_for_the_claimants_own_deadline(backend).await;
     a_delay_before_the_claim_shortens_its_window(backend).await;
-    a_claim_without_a_send_timeout_left_is_released_unsent(backend).await;
+    a_claim_without_a_send_and_its_marks_left_is_released_unsent(backend).await;
     consumer::an_enqueue_wakes_the_runner(backend).await;
     consumer::the_runner_sends_at_most_its_concurrency(backend).await;
     consumer::an_unstarted_claim_is_released(backend).await;
@@ -669,7 +676,7 @@ use adoption::{
     adoption_refuses_a_taken_legacy_key,
 };
 use claims::{
-    a_claim_without_a_send_timeout_left_is_released_unsent,
+    a_claim_without_a_send_and_its_marks_left_is_released_unsent,
     a_delay_before_the_claim_shortens_its_window,
     a_processing_row_is_taken_over_exactly_when_stale, a_row_is_due_exactly_at_its_next_attempt,
     a_takeover_waits_for_the_claimants_own_deadline,

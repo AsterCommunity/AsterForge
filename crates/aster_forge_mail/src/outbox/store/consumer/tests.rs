@@ -111,7 +111,7 @@ impl DispatchPass for MailOutboxStore {
             error: std::marker::PhantomData::<fn() -> E>,
         };
         MailOutboxConsumer::new(self.clone(), config.clone(), handler, TaskWakeup::default())
-            .dispatch_pass()
+            .pass()
             .await
             .map_err(E::from)
     }

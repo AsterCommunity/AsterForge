@@ -2,7 +2,7 @@
 //! subject or the product's error text above DEBUG.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::outbox::dispatch_mail_outbox;
+use super::ports::{deadline_in, dispatch};
 use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
     DEFAULT_ERROR_MAX_LEN, MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxDispatchRow,
@@ -110,7 +110,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
     for attempt_count in [0, 2] {
         let logs = CapturedLogs::new();
         let stats = logs
-            .capture_future(dispatch_mail_outbox(
+            .capture_future(dispatch(
                 &config(),
                 &memory_sender(),
                 move |_| async move {
@@ -125,7 +125,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
                     Ok::<_, ProductError>(Some(MailOutboxClaim {
                         row,
                         fence: (),
-                        window_left: window,
+                        deadline: deadline_in(window),
                     }))
                 },
                 |_| async { Err::<(), _>(ProductError("transport\nforged\u{1b}[31m".to_owned())) },
@@ -193,7 +193,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
 async fn an_idle_tick_logs_at_trace_only() {
     let logs = CapturedLogs::new();
     let stats = logs
-        .capture_future(dispatch_mail_outbox(
+        .capture_future(dispatch(
             &config(),
             &memory_sender(),
             |_| async { Ok::<Vec<StoredRow>, ProductError>(Vec::new()) },
@@ -201,7 +201,7 @@ async fn an_idle_tick_logs_at_trace_only() {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row,
                     fence: (),
-                    window_left: window,
+                    deadline: deadline_in(window),
                 }))
             },
             |_| async { Ok::<(), ProductError>(()) },
@@ -236,7 +236,7 @@ async fn no_address_or_subject_at_any_level() {
     let mark_sent_calls = &mark_sent_calls;
     let logs = CapturedLogs::new();
     let stats = logs
-        .capture_future(dispatch_mail_outbox(
+        .capture_future(dispatch(
             &MailOutboxDispatchConfig {
                 mark_sent_retry_delays_ms: &[0, 0],
                 ..config()
@@ -247,7 +247,7 @@ async fn no_address_or_subject_at_any_level() {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row,
                     fence: (),
-                    window_left: window,
+                    deadline: deadline_in(window),
                 }))
             },
             move |delivery: MailOutboxDelivery<StoredRow>| async move {
@@ -307,7 +307,7 @@ async fn the_retry_events_carry_the_fields() {
     for (attempt_count, level) in [(0, Level::Warn), (1, Level::Debug)] {
         let logs = CapturedLogs::new();
         let stats = logs
-            .capture_future(dispatch_mail_outbox(
+            .capture_future(dispatch(
                 &config(),
                 &memory_sender(),
                 move |_| async move { Ok::<_, ProductError>(vec![row(attempt_count)]) },
@@ -315,7 +315,7 @@ async fn the_retry_events_carry_the_fields() {
                     Ok::<_, ProductError>(Some(MailOutboxClaim {
                         row,
                         fence: (),
-                        window_left: window,
+                        deadline: deadline_in(window),
                     }))
                 },
                 |_| async { Err::<(), _>(ProductError("render failed".to_owned())) },

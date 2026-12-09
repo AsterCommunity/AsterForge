@@ -207,7 +207,8 @@ fn spawn_pass(
 /// and the statement taking effect (a pooled connection, a mark of the same row holding it) is
 /// time lost from the claim's window, so the window left is read after the statement: the pass
 /// pauses between its reading and its statement (`mail_outbox_claim.read`) while the clock moves
-/// on. Short of eating the send timeout, the claim keeps its reading's time and deadline and
+/// on. Short of eating the send budget (the send timeout, the `mark_sent` retries and half the
+/// margin), the claim keeps its reading's time and deadline and
 /// delivers; past it, the claim is released unsent (due again at once, attempt count unchanged),
 /// so a takeover at the early deadline never races a send. (A claim that took its window left
 /// from the reading would deliver after the long delay too.)
@@ -217,7 +218,7 @@ pub(super) async fn a_delay_before_the_claim_shortens_its_window(backend: Backen
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let sender = memory_sender();
-    let send_timeout = Duration::from_std(sender.send_timeout().get()).expect("a timeout");
+    let budget = send_budget();
     let read_at = instant();
     let row = enqueue(
         at_time(&store, &clock, read_at - Duration::seconds(1)),
@@ -231,11 +232,11 @@ pub(super) async fn a_delay_before_the_claim_shortens_its_window(backend: Backen
     let scenario = aster_forge_db::testing::interleave::Scenario::new();
     let read = scenario.arm("mail_outbox_claim.read").expect("arm");
 
-    // A delay that leaves the window one tick short of the send timeout: released unsent.
+    // A delay that leaves the window one tick short of the send budget: released unsent.
     let delivered = Delivered::default();
     let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
     let paused = read.reached().await.expect("the claim read the clock");
-    let released_at = read_at + takeover_window() - send_timeout + TICK;
+    let released_at = read_at + takeover_window() - budget + TICK;
     clock.set(released_at);
     paused.release();
     let stats = pass.join().await.expect("pass task").expect("dispatch");
@@ -261,12 +262,12 @@ pub(super) async fn a_delay_before_the_claim_shortens_its_window(backend: Backen
         "due again, the attempt not counted"
     );
 
-    // A delay that leaves exactly the send timeout: delivered, dated by the reading.
+    // A delay that leaves exactly the send budget: delivered, dated by the reading.
     let second = released_at;
     clock.set(second);
     let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
     let paused = read.reached().await.expect("the claim read the clock");
-    clock.set(second + takeover_window() - send_timeout);
+    clock.set(second + takeover_window() - budget);
     paused.release();
     let stats = pass.join().await.expect("pass task").expect("dispatch");
     read.disarm();
@@ -280,12 +281,13 @@ pub(super) async fn a_delay_before_the_claim_shortens_its_window(backend: Backen
     database.cleanup().await;
 }
 
-/// The window left after a claim must cover the whole send timeout before `deliver` starts
+/// The window left after a claim must cover the send budget (the send timeout, the `mark_sent`
+/// retries and half the margin) before `deliver` starts
 /// (#239). The pass pauses right after its claim committed (`mail_outbox_claim.committed`) and
-/// the clock moves on: to one tick short of the send timeout before the deadline, the claim is
+/// the clock moves on: to one tick short of the budget before the deadline, the claim is
 /// released unsent (due again at once, attempt count unchanged, the reason as its error); to
-/// exactly the send timeout before it, the next pass delivers.
-pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backend: Backend) {
+/// exactly the budget before it, the next pass delivers.
+pub(super) async fn a_claim_without_a_send_and_its_marks_left_is_released_unsent(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
@@ -300,7 +302,7 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
     .expect("row")
     .created();
     let sender = memory_sender();
-    let send_timeout = Duration::from_std(sender.send_timeout().get()).expect("a timeout");
+    let budget = send_budget();
     clock.set(first);
     let scenario = aster_forge_db::testing::interleave::Scenario::new();
     let committed = scenario.arm("mail_outbox_claim.committed").expect("arm");
@@ -309,7 +311,7 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
     let delivered = Delivered::default();
     let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
     let paused = committed.reached().await.expect("the claim committed");
-    let released_at = first + takeover_window() - send_timeout + TICK;
+    let released_at = first + takeover_window() - budget + TICK;
     clock.set(released_at);
     paused.release();
     let stats = pass.join().await.expect("pass task").expect("dispatch");
@@ -344,12 +346,12 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
         released.last_error
     );
 
-    // Exactly the send timeout left: delivered.
+    // Exactly the budget left: delivered.
     let second = released_at;
     clock.set(second);
     let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
     let paused = committed.reached().await.expect("the claim committed");
-    clock.set(second + takeover_window() - send_timeout);
+    clock.set(second + takeover_window() - budget);
     paused.release();
     let stats = pass.join().await.expect("pass task").expect("dispatch");
     committed.disarm();

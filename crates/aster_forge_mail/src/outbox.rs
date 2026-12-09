@@ -199,9 +199,9 @@ impl DispatchStats {
 
 /// A row a dispatcher claimed, and the fence its outcome must match.
 ///
-/// The claim callback of [`dispatch_mail_outbox`] returns it. The delivery callback and the
-/// [`MailOutboxDispatchContext`] are built from `row`, never from the listed snapshot, and every
-/// sent, retry and failed mark of this claim (each `mark_sent` retry included) receives `fence`.
+/// The claim step returns it. The delivery and the [`MailOutboxDispatchContext`] are built from
+/// `row`, never from the listed snapshot, and every sent, retry and failed mark of this claim
+/// (each `mark_sent` retry included) receives `fence`.
 #[cfg(feature = "store")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MailOutboxClaim<R, F> {
@@ -209,12 +209,11 @@ pub(crate) struct MailOutboxClaim<R, F> {
     pub(crate) row: R,
     /// What identifies this claim: a mark applies only while the row still carries it.
     pub(crate) fence: F,
-    /// How much of the claim's takeover window is left, read from the clock after the claim
-    /// took effect: the claim's deadline minus that reading, zero once it passed. The dispatcher
-    /// starts `deliver` only when this covers the whole send timeout; otherwise it releases the
-    /// claim without sending (a retry mark due at once, with the attempt count unchanged), since
-    /// another dispatcher could take the row over while this one still sends.
-    pub(crate) window_left: Duration,
+    /// The claim's deadline (`claim_stale_at`): another dispatcher may take the row over from
+    /// then on. The dispatcher recomputes the window left from it right before the send and
+    /// releases the claim unsent when the rest cannot cover a send and its marks
+    /// ([`MailOutboxDispatchConfig::send_budget`]).
+    pub(crate) deadline: chrono::DateTime<chrono::Utc>,
 }
 
 /// What a fenced sent, retry or failed mark did.
@@ -364,6 +363,17 @@ impl MailOutboxDispatchConfig {
     /// message, which does not make every duplicate harmless.
     #[must_use]
     pub fn processing_stale(&self, send_timeout: MailSendTimeout) -> Duration {
+        self.send_budget(send_timeout)
+            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN / 2)
+    }
+
+    /// What a claim must have left of its window for its delivery to start: the send timeout,
+    /// the `mark_sent` retry delays and half of [`MAIL_OUTBOX_TAKEOVER_MARGIN`] for clock skew
+    /// between dispatcher nodes. The other half covers the claim's own statements: a claim
+    /// delayed past it (a batch claimed ahead of its send, a pooled connection, a lock wait) is
+    /// released unsent rather than raced by a takeover.
+    #[must_use]
+    pub(crate) fn send_budget(&self, send_timeout: MailSendTimeout) -> Duration {
         let mark_sent: u64 = self
             .mark_sent_retry_delays_ms
             .iter()
@@ -371,7 +381,7 @@ impl MailOutboxDispatchConfig {
         send_timeout
             .get()
             .saturating_add(Duration::from_millis(mark_sent))
-            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN)
+            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN / 2)
     }
 }
 
