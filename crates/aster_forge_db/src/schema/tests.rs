@@ -721,3 +721,5 @@ async fn sqlite_generated_columns_count_as_present() {
         [columns("t_cooldowns", &["available_at"])]
     );
 }
+
+mod missing_tables;
