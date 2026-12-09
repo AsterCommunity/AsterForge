@@ -199,7 +199,7 @@ pub(crate) mod purpose {
     }
 
     /// What a sign-in of this purpose takes and gives.
-    pub trait Complete {
+    pub trait Complete: Sized {
         /// What the user gives at the second-factor step.
         type Input<'a>: Copy;
         /// [`super::SignedIn`] or [`super::Reverified`].
