@@ -1890,6 +1890,62 @@ cutover: stop old instances before the new one migrates. (#139)
 
   `aster_forge_webdav::path` stays a root module: every group uses it.
 
+- **`aster_forge_webdav` read ports take the backend's resolved target (breaking, #533)** — a
+  backend that stores resources by id resolved the same path several times per request (the
+  engine's `If` evaluation, every lock check of a MOVE). Now a request resolves each resource once,
+  and the read ports take the result, so a second resolution has no input to start from.
+  - New trait `ports::backend::DavTarget` (`fn path(&self) -> &DavPath`), implemented by the
+    product's resolved type.
+  - New trait `ports::backend::DavResolve` (`type Target: DavTarget`,
+    `resolve(&DavPath) -> DavResolveFuture<Target>`), the one resolution port: `DavFileSystem` and
+    `DavIfStateResolver` extend it, and `DavFileSystem::metadata` takes `&Self::Target`. Every
+    path in the mount resolves: an unmapped one, also below a missing collection, gives a target
+    whose `metadata` is `FsError::NotFound`. Its error, `DavResolveError` (`Forbidden`,
+    `InvalidInput`, `Internal`), has no "not found", so an id-keyed adapter returns an unmapped
+    target at the first missing segment, and the engine answers 412 and 409 as before.
+  - New `ports::backend::DavRequestResource<'h, T>`: the request's own resource, built only by
+    `DavRequestResource::resolve(resolver, &DavRequestHead)`, and holding that head. The paths of
+    `DavRequestHead` and `DavRequestTarget` become private (read them with `target()`), so a head
+    comes only from parsing a request. `enforce_if_header`, `enforce_if_header_with_backends`,
+    `plan_conditionals`, `plan_conditionals_with_backends` and `resolve_mutation_credentials` take
+    the resource and read the `If` header, the origin and the method from its head, so the header
+    and the resource cannot come from different requests, and a destination, a parent or a tagged
+    resource cannot stand in for it. Untagged lists and lists tagged with the request's resource
+    (either spelling of a collection) read it without resolving; every other tagged resource is
+    resolved and read once per evaluation.
+  - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's (the engine
+    functions take `&dyn DavFileSystem<Target = T>` and `&dyn DavLockSystem<Target = T>`).
+    `prepare_lock`, `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
+    `DavLockRemoval<'a, T>` and `DavLockRenewal<'a, T>` carry it, and `target()` replaces `path()`.
+  - `DavIfStateResolver::resolve_if_state` takes `&Self::Target`.
+  - `DavDirectoryEnumerator` gains `type Collection: Send + Sync` and
+    `collection_at(&DavPath) -> Collection`; `DavDirectoryPageRequest<'a, K, C>` carries
+    `collection: &K` instead of `path`, and `read_next_directory_page` takes `&E::Collection`. The
+    recursive executor names each collection it lists once through `collection_at`, so one
+    enumerator serves a listing and the executor. `DavDirectoryPageRequest`'s `Debug` no longer
+    shows the collection or the cursor, and needs neither to be `Debug`.
+  - `methods::lock::{enforce_unlocked, unlock, refresh_lock, member_locks}` take `&T`.
+  - New `methods::resource::{DavParent, resolve_parent}`: `resolve_parent` resolves a target's
+    parent once, and `enforce_parent_collection` and `methods::lock::enforce_parent_unlocked` take
+    only that `DavParent`.
+  - Writes that commit (`create_dir`, `open_write`, `open_random_write`, `DavLockAcquireRequest`)
+    still take a path and re-check in their transaction (LOCK acquisition follows in #579).
+
+  Migration:
+
+  | Before | After |
+  |---|---|
+  | `fs.metadata(&path)` | `let resource = DavRequestResource::resolve(fs, &request_head).await?;` once per request, then `fs.metadata(resource.target())`; other paths through `fs.resolve(&path)` |
+  | `request_head.target`, `request_target.target` | `request_head.target()`, `request_target.target()` |
+  | `enforce_if_header(if_header, resolver, &path, prefix, scheme, host)` | `enforce_if_header(resolver, &resource, prefix)` |
+  | `plan_conditionals(if_header, resolver, &path, prefix, scheme, host, method, headers, meta)` | `plan_conditionals(resolver, &resource, prefix, headers, meta)`; the `_with_backends` form likewise |
+  | `enforce_if_header_with_backends(if_header, fs, locks, &path, prefix, scheme, host)` | `enforce_if_header_with_backends(fs, locks, &resource, prefix)` |
+  | `enforce_parent_unlocked(locks, &path, &credentials)` | `let parent = resolve_parent(fs, &target).await?;` then `enforce_parent_unlocked(locks, &parent, &credentials)` |
+  | `enforce_parent_collection(fs, &path)` | `enforce_parent_collection(fs, &parent)`, with the same `parent` |
+  | `transport::actix::enforce_if_header_with_backends` (removed, a forwarder) | `wire::headers::enforce_if_header_with_backends` |
+  | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(principal, fs, locks, &resource, prefix)` |
+  | `read_next_directory_page(&enumerator, &path, …)` | `read_next_directory_page(&enumerator, &collection, …)`, `collection: &E::Collection` |
+
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
   (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
