@@ -17,7 +17,8 @@ layer = "L0"
 same-layer-deps = []
 
 # CI test sets (RFC 0002). Every crypto feature is off by default, so the generic run builds none
-# of them; the secret-envelope, master-key and sealer tests and the legacy-envelope fixtures run here.
+# of them; the secret-envelope, envelope-format, master-key and sealer tests and the legacy-envelope
+# fixtures run here.
 [[package.metadata.aster-forge.test]]
 name = "all-features"
 all-features = true
@@ -40,8 +41,10 @@ sha256 = ["dep:sha2"]
 hmac = ["sha256", "dep:hmac", "dep:sha1", "dep:zeroize"]
 # MasterKey: validation, generation and HKDF-SHA256 subkeys; no AEAD.
 master-key = ["dep:hkdf", "dep:rand", "dep:zeroize", "sha256"]
+# The envelope's text format alone (`SecretEnvelope`): a stored envelope checked without a key.
+secret-envelope-format = ["dep:base64"]
 # AES-GCM envelopes and SecretSealer on top of MasterKey.
-secret-envelope = ["master-key", "dep:aes-gcm", "dep:base64"]
+secret-envelope = ["master-key", "secret-envelope-format", "dep:aes-gcm"]
 
 [dependencies]
 aes-gcm = { workspace = true, optional = true }
