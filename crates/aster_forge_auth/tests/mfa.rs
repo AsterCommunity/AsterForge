@@ -452,7 +452,7 @@ struct Stores {
     /// The product's TOTP import, sealing with the MFA store's keys.
     import: TotpImport,
     /// For finding pending sign-ins before the transaction that continues them.
-    sessions: aster_forge_auth::accounts::Sessions,
+    sessions: aster_forge_auth::sessions::Sessions,
 }
 
 impl std::ops::Deref for Stores {

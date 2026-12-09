@@ -3,7 +3,8 @@
 //! signed-in user.
 
 use aster_forge_auth::BearerSessions;
-use aster_forge_auth::accounts::{Actor, AdminLock, BearerIssue, IssuedBearer, SessionCredential};
+use aster_forge_auth::accounts::{Actor, AdminLock};
+use aster_forge_auth::sessions::{BearerIssue, IssuedBearer, SessionCredential};
 
 use super::*;
 

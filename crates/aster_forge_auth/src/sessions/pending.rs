@@ -14,7 +14,7 @@ use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter a
 #[cfg(feature = "mfa")]
 use sea_orm::{QueryOrder as _, QuerySelect as _, Set};
 
-pub(super) mod entity;
+use crate::accounts::entity::pending_sign_in as entity;
 
 /// How long a sign-in waits for its second factor after the first passed.
 pub const PENDING_SIGN_IN_LIFETIME: Duration = Duration::from_mins(5);
@@ -67,9 +67,9 @@ impl std::fmt::Debug for PendingToken {
 /// locks. Finding it decides nothing; the continuation locks the account, then the row, and checks
 /// again.
 pub struct PendingLookup {
-    pub(super) id: String,
-    pub(super) account: crate::AccountId,
-    pub(super) token_hash: String,
+    pub(crate) id: String,
+    pub(crate) account: crate::AccountId,
+    pub(crate) token_hash: String,
 }
 
 impl std::fmt::Debug for PendingLookup {
@@ -83,16 +83,16 @@ impl std::fmt::Debug for PendingLookup {
 }
 
 /// The hash a pending sign-in's token is stored and looked up by.
-pub(super) fn hash_of(token: &str) -> String {
+fn hash_of(token: &str) -> String {
     aster_forge_crypto::sha256_hex(token.as_bytes())
 }
 
 /// Starts a pending sign-in of `account` at its version, at `now`, in `txn` (the account is held),
 /// then deletes the account's oldest pending sign-ins beyond [`PENDING_SIGN_INS_KEPT`].
 #[cfg(feature = "mfa")]
-pub(super) async fn start(
+pub(crate) async fn start(
     txn: &impl InTransaction,
-    account: &super::Account,
+    account: &crate::accounts::Account,
     now: DateTime<Utc>,
 ) -> Result<PendingToken, DbError> {
     // Read from a signed 64-bit column and never moved past it: the error is unreachable short of
@@ -142,7 +142,7 @@ pub(super) async fn start(
 }
 
 /// The pending sign-in of `token`, read without a lock; `None` for an unknown token.
-pub(super) async fn find(
+pub(crate) async fn find(
     conn: &impl ConnectionTrait,
     token: &str,
 ) -> Result<Option<PendingLookup>, sea_orm::DbErr> {
@@ -162,7 +162,7 @@ pub(super) async fn find(
 }
 
 /// Locks the pending sign-in `id`, after its account's lock.
-pub(super) async fn lock<'t>(
+pub(crate) async fn lock<'t>(
     txn: &'t impl InTransaction,
     id: &str,
 ) -> Result<LockedOne<'t, entity::Model>, sea_orm::DbErr> {
@@ -172,7 +172,7 @@ pub(super) async fn lock<'t>(
 }
 
 /// Deletes the pending sign-in `id`: it completed.
-pub(super) async fn delete(txn: &impl InTransaction, id: &str) -> Result<(), sea_orm::DbErr> {
+pub(crate) async fn delete(txn: &impl InTransaction, id: &str) -> Result<(), sea_orm::DbErr> {
     entity::Entity::delete_by_id(id.to_owned())
         .exec(txn)
         .await?;

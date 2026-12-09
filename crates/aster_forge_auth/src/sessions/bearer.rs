@@ -9,11 +9,11 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QuerySelect 
 
 use super::entity::{self as session, Column};
 use super::{SessionCredential, Sessions, after, rows, version_column};
-use crate::account::stage;
-use crate::accounts::error::{AccountStoreError, Result};
-use crate::accounts::held::{Held, HoldsAccount};
-use crate::accounts::model::Account;
-use crate::accounts::sign_in::SignedIn;
+use crate::accounts::Account;
+use crate::accounts::{AccountStoreError, Result};
+use crate::accounts::{Held, HoldsAccount};
+use crate::shared::stage;
+use crate::sign_in::SignedIn;
 use crate::{AccountId, BearerSessions, Restriction, SessionId, TokenLifetime};
 
 /// A bearer session's token, shown to the client once: 32 lowercase hex characters (122 random

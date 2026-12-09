@@ -10,8 +10,8 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::entity::{self as session, Column};
 use super::{IssuedSession, SessionCredential, Sessions, after, rows, whole_seconds};
-use crate::accounts::error::{AccountStoreError, Result};
-use crate::jwt::PairClaims;
+use crate::accounts::{AccountStoreError, Result};
+use crate::tokens::PairClaims;
 use crate::{AccountId, AuthConnection, AuthTokenType, RefreshJti, TokenClaims, TokenLifetimes};
 
 /// How long after a rotation a refresh with the token it replaced gets the same new pair: two

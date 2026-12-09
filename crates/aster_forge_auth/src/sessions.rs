@@ -1,5 +1,7 @@
-//! Sessions in a Forge-owned table ([`Sessions`]): issued from a completed sign-in, checked on
-//! every request, refreshed, revoked and listed by the kernel alone.
+//! Sessions in a Forge-owned table ([`Sessions`], feature `accounts`): issued from a completed
+//! sign-in, checked on every request, refreshed, revoked and listed by the kernel alone; the
+//! proofs of a live session an operation takes ([`SessionProof`]); and the pending sign-ins that
+//! wait for their second factor between two requests ([`PendingLookup`]).
 
 use std::num::NonZeroU32;
 
@@ -11,12 +13,11 @@ use sea_orm::{
     ColumnTrait as _, DatabaseConnection, EntityTrait as _, QueryFilter as _, QueryOrder as _, Set,
 };
 
-use super::error::{AccountStoreError, Result};
-use super::held::{Held, HeldSession};
-use super::model::Account;
-use super::sign_in::SignedIn;
-use crate::account::stage;
-use crate::jwt::PairClaims;
+use crate::accounts::entity::session as entity;
+use crate::accounts::{Account, AccountStoreError, Held, HeldSession, Result};
+use crate::shared::stage;
+use crate::sign_in::SignedIn;
+use crate::tokens::PairClaims;
 use crate::{
     AccountId, AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier,
     RefreshJti, Restriction, SessionId, SessionVersion, TokenLifetimes,
@@ -25,11 +26,19 @@ use crate::{
 mod bearer;
 mod catalog;
 mod cleanup;
-pub(super) mod entity;
+pub(crate) mod pending;
+pub(crate) mod proof;
 mod refresh;
-pub(super) mod rows;
+pub(crate) mod rows;
 
 pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
+#[cfg(feature = "mfa")]
+pub use pending::PendingToken;
+pub use pending::{PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT, PendingLookup};
+pub use proof::{
+    AccessReviewProof, PasswordChangeProof, RECENT_SIGN_IN, Recency, SessionKind, SessionProof,
+    SessionProofError,
+};
 pub use refresh::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal};
 
 use entity::Column;
@@ -293,7 +302,7 @@ impl LiveRequest {
         self.restriction
     }
 
-    pub(super) fn parts(&self) -> (&Account, &SessionId, Restriction) {
+    fn parts(&self) -> (&Account, &SessionId, Restriction) {
         (&self.account, &self.session, self.restriction)
     }
 }
@@ -325,14 +334,14 @@ pub struct SessionInfo {
 }
 
 /// The same instant, at whole seconds: the times a token carries.
-pub(super) fn whole_seconds(at: DateTime<Utc>) -> Result<DateTime<Utc>> {
+fn whole_seconds(at: DateTime<Utc>) -> Result<DateTime<Utc>> {
     DateTime::from_timestamp(at.timestamp(), 0).ok_or(AccountStoreError::Clock(
         aster_forge_utils::time::TimestampProblem::BeforeYear1000,
     ))
 }
 
 /// `at` plus a token lifetime of `seconds` (at most a year, far inside chrono's range).
-pub(super) fn after(at: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
+fn after(at: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
     at + TimeDelta::seconds(seconds)
 }
 
@@ -435,7 +444,8 @@ impl Sessions {
         else {
             return Ok(None);
         };
-        let Some(account) = super::rows::find(&self.db, AccountId::new(row.account_id)).await?
+        let Some(account) =
+            crate::accounts::rows::find(&self.db, AccountId::new(row.account_id)).await?
         else {
             return Ok(None);
         };
@@ -573,19 +583,19 @@ impl Sessions {
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn find_pending(&self, token: &str) -> Result<Option<super::PendingLookup>> {
-        Ok(super::pending::find(&self.db, token).await?)
+    pub async fn find_pending(&self, token: &str) -> Result<Option<PendingLookup>> {
+        Ok(pending::find(&self.db, token).await?)
     }
 
-    pub(super) const fn tokens(&self) -> &SessionTokens {
+    const fn tokens(&self) -> &SessionTokens {
         &self.tokens
     }
 
-    pub(super) const fn db(&self) -> &DatabaseConnection {
+    const fn db(&self) -> &DatabaseConnection {
         &self.db
     }
 
-    pub(super) const fn clock(&self) -> &Clock {
+    const fn clock(&self) -> &Clock {
         &self.clock
     }
 }
@@ -593,7 +603,7 @@ impl Sessions {
 /// The stored form of `account`'s session version. An account's version was read from a signed
 /// 64-bit column and only `bump_session_version` moves it, which stops at the largest one, so the
 /// error is unreachable short of a corrupt row.
-pub(super) fn version_column(account: &Account) -> Result<i64> {
+fn version_column(account: &Account) -> Result<i64> {
     i64::try_from(account.session_version().value()).map_err(|_| AccountStoreError::CorruptRow {
         account: account.id(),
         column: "session_version",

@@ -16,14 +16,19 @@ use super::list::{
     DeletedCursor, DeletedPage,
 };
 use super::model::{Account, LoginAccount, NewAccount};
-use super::pending::PendingLookup;
-use super::proof::sealed::Proven as _;
-use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
-use super::sign_in::{Continued, InPlace, NewSession, PendingSignIn};
-use crate::ACCOUNTS_DOMAIN;
-use crate::account::stage::{self, NoAccount, Open};
+use crate::sessions::PendingLookup;
+use crate::sessions::proof::sealed::Proven as _;
+use crate::sessions::{RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
+use crate::shared::stage::{self, NoAccount, Open};
+use crate::sign_in::{Continued, FirstFactor, InPlace, NewSession, PendingSignIn};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
+
+/// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
+/// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
+/// `ForgeMigrationSet::requires`.
+pub const ACCOUNTS_DOMAIN: aster_forge_db::schema::ReverseDns =
+    aster_forge_db::schema::ReverseDns::new("com.astercosm.forge.auth.accounts");
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
 /// [module documentation](super).
@@ -150,7 +155,7 @@ impl AccountStore {
         let held = held.advance::<stage::Flow>();
         let txn = held.auth().transaction();
         let aster_forge_db::lock::LockedOne::Found(row) =
-            super::pending::lock(&txn, &found.id).await?
+            crate::sessions::pending::lock(&txn, &found.id).await?
         else {
             return Ok(ContinuedLock::SignInAgain);
         };
@@ -164,7 +169,7 @@ impl AccountStore {
             && held.locked_at() < row.expires_at;
         if !current {
             // It can never complete: gone now, with the product's extras, not at its expiry.
-            super::pending::delete(&txn, &row.id).await?;
+            crate::sessions::pending::delete(&txn, &row.id).await?;
             return Ok(ContinuedLock::SignInAgain);
         }
         Ok(ContinuedLock::Pending(PendingSignIn::new(
@@ -437,11 +442,11 @@ impl AccountStore {
         let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
         rows::set_session_version(&held.transaction(), account, stored, held.read_at()).await?;
         // Every live session ends with the version: revoked in the same transaction.
-        super::sessions::rows::revoke_live(
+        crate::sessions::rows::revoke_live(
             &held.transaction(),
             account,
             held.read_at(),
-            super::sessions::rows::LiveOf::Every,
+            crate::sessions::rows::LiveOf::Every,
         )
         .await?;
         held.held_mut().session_version = next;
@@ -637,17 +642,17 @@ async fn live_row(
     txn: &impl aster_forge_db::transaction::InTransaction,
     account: &Account,
     now: DateTime<Utc>,
-    session: &super::proof::ProvenSession,
-) -> Result<Option<super::sessions::entity::Model>> {
+    session: &crate::sessions::proof::ProvenSession,
+) -> Result<Option<crate::accounts::entity::session::Model>> {
     let aster_forge_db::lock::LockedOne::Found(row) =
-        super::sessions::rows::lock(txn, &session.session).await?
+        crate::sessions::rows::lock(txn, &session.session).await?
     else {
         return Ok(None);
     };
     let row = row.into_row();
-    let browser = super::sessions::rows::credential_of(&row.kind)
-        == Some(super::sessions::SessionCredential::Browser);
-    Ok((browser && super::sessions::rows::is_live(&row, account, now)).then_some(row))
+    let browser = crate::sessions::rows::credential_of(&row.kind)
+        == Some(crate::sessions::SessionCredential::Browser);
+    Ok((browser && crate::sessions::rows::is_live(&row, account, now)).then_some(row))
 }
 
 /// Whether the sign-in lies within [`RECENT_SIGN_IN`] of `now`, either way: another instance's

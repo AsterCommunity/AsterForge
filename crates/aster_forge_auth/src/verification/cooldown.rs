@@ -17,7 +17,7 @@ use sea_orm::{
 
 use super::{DOMAIN, VerificationFieldProblem, VerificationPurpose, VerificationSubject};
 use crate::AuthTxn;
-use crate::account::stage::Cooldown;
+use crate::shared::stage::Cooldown;
 
 mod allowance;
 pub(crate) mod entity;
@@ -28,7 +28,7 @@ mod take;
 mod test_support;
 mod upkeep;
 
-pub use crate::setting::{
+pub use crate::shared::setting::{
     AllowanceCount, AllowanceCountBounds, CooldownPeriod, CooldownPeriodBounds,
 };
 pub use allowance::{Allowance, AllowanceDecision, AllowanceWindow, MAX_ALLOWANCE_WINDOWS};

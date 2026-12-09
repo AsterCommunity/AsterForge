@@ -6,17 +6,19 @@ use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaCheckError, SchemaGap};
 use chrono::{DateTime, Utc};
 
-use super::held::Held;
-use super::model::Account;
-use super::proof::{Factors, FirstFactor};
 use crate::SessionId;
-use crate::account::{AuthTxn, Precedes, stage};
+use crate::accounts::{Account, AccountStoreError, Held};
+use crate::shared::{AuthTxn, Precedes, stage};
+use factors::Factors;
 use purpose::Plan;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
+mod factors;
 mod probe;
 #[cfg(all(test, feature = "mfa"))]
 mod tests;
+
+pub use factors::{FirstFactor, PasskeyVerification};
 
 /// A sign-in waiting for its second-factor step, on its account locked by
 /// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor) (a new session,
@@ -30,14 +32,14 @@ mod tests;
 /// [`Self::auth`] gives the transaction; before it, there is none.
 ///
 /// ```compile_fail,E0599
-/// # fn pending(pending: aster_forge_auth::accounts::PendingSignIn<'_>) {
+/// # fn pending(pending: aster_forge_auth::sign_in::PendingSignIn<'_>) {
 /// let _ = pending.auth(); // no transaction before the `Flow` stage
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0277
 /// # fn copied<T: Clone>(_: &T) {}
-/// # fn pending(pending: aster_forge_auth::accounts::PendingSignIn<'_>) {
+/// # fn pending(pending: aster_forge_auth::sign_in::PendingSignIn<'_>) {
 /// copied(&pending);
 /// # }
 /// ```
@@ -49,7 +51,7 @@ pub struct PendingSignIn<'t, S = stage::Account, P = NewSession> {
 }
 
 impl<'t, S, P> PendingSignIn<'t, S, P> {
-    pub(super) const fn new(held: Held<'t, S>, purpose: P) -> Self {
+    pub(crate) const fn new(held: Held<'t, S>, purpose: P) -> Self {
         Self { held, purpose }
     }
 
@@ -205,7 +207,7 @@ pub(crate) mod purpose {
         /// [`super::SignedIn`] or [`super::Reverified`].
         type Done<'t>: std::fmt::Debug;
         /// What the user is to bring back when a code is needed: a new sign-in's
-        /// [`PendingToken`](crate::accounts::PendingToken); nothing for a continued sign-in or a
+        /// [`PendingToken`](crate::sessions::PendingToken); nothing for a continued sign-in or a
         /// confirmation in place, which already have their own.
         #[cfg(feature = "mfa")]
         type Needed: std::fmt::Debug;
@@ -246,7 +248,7 @@ pub struct NewSession {
 }
 
 impl NewSession {
-    pub(super) const fn new(factors: Factors) -> Self {
+    pub(crate) const fn new(factors: Factors) -> Self {
         Self { factors }
     }
 }
@@ -257,7 +259,7 @@ impl purpose::Complete for NewSession {
     type Input<'a> = SecondFactorInput<'a>;
     type Done<'t> = SignedIn<'t>;
     #[cfg(feature = "mfa")]
-    type Needed = super::PendingToken;
+    type Needed = crate::sessions::PendingToken;
 
     fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match (self.factors, input) {
@@ -279,8 +281,13 @@ impl purpose::Complete for NewSession {
     async fn needed(
         self,
         held: Held<'_, stage::Mfa>,
-    ) -> Result<super::PendingToken, aster_forge_db::DbError> {
-        super::pending::start(&held.auth().transaction(), held.account(), held.locked_at()).await
+    ) -> Result<crate::sessions::PendingToken, aster_forge_db::DbError> {
+        crate::sessions::pending::start(
+            &held.auth().transaction(),
+            held.account(),
+            held.locked_at(),
+        )
+        .await
     }
 }
 
@@ -295,7 +302,7 @@ pub struct Continued {
 }
 
 impl Continued {
-    pub(super) const fn new(pending: String) -> Self {
+    pub(crate) const fn new(pending: String) -> Self {
         Self { pending }
     }
 }
@@ -324,7 +331,7 @@ impl purpose::Complete for Continued {
         self,
         held: Held<'_, stage::Mfa>,
     ) -> Result<SignedIn<'_>, aster_forge_db::DbError> {
-        super::pending::delete(&held.auth().transaction(), &self.pending).await?;
+        crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?;
         Ok(SignedIn { held })
     }
 
@@ -338,7 +345,7 @@ impl purpose::Complete for Continued {
 
     #[cfg(feature = "mfa")]
     async fn abandon(self, held: Held<'_, stage::Mfa>) -> Result<(), aster_forge_db::DbError> {
-        Ok(super::pending::delete(&held.auth().transaction(), &self.pending).await?)
+        Ok(crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?)
     }
 }
 
@@ -350,7 +357,7 @@ pub struct InPlace {
 }
 
 impl InPlace {
-    pub(super) const fn new(session: SessionId) -> Self {
+    pub(crate) const fn new(session: SessionId) -> Self {
         Self { session }
     }
 }
@@ -385,13 +392,15 @@ impl purpose::Complete for InPlace {
     ) -> Result<Reverified<'_>, aster_forge_db::DbError> {
         let signed_in_at = held.locked_at();
         // The session's row is locked (`reverify`): move only its sign-in time.
-        super::sessions::entity::Entity::update_many()
+        crate::accounts::entity::session::Entity::update_many()
             .col_expr(
-                super::sessions::entity::Column::SignedInAt,
+                crate::accounts::entity::session::Column::SignedInAt,
                 sea_orm::sea_query::Expr::value(signed_in_at),
             )
-            .filter(super::sessions::entity::Column::Id.eq(self.session.as_str()))
-            .filter(super::sessions::entity::Column::AccountId.eq(held.account().id().get()))
+            .filter(crate::accounts::entity::session::Column::Id.eq(self.session.as_str()))
+            .filter(
+                crate::accounts::entity::session::Column::AccountId.eq(held.account().id().get()),
+            )
             .exec(&held.auth().transaction())
             .await
             .map_err(aster_forge_db::DbError::from)?;
@@ -417,7 +426,7 @@ impl purpose::Complete for InPlace {
 ///
 /// ```compile_fail,E0277
 /// # fn copied<T: Clone>(_: &T) {}
-/// # fn signed_in(signed_in: aster_forge_auth::accounts::SignedIn<'_>) {
+/// # fn signed_in(signed_in: aster_forge_auth::sign_in::SignedIn<'_>) {
 /// copied(&signed_in);
 /// # }
 /// ```
@@ -448,7 +457,7 @@ impl<'t> SignedIn<'t> {
 ///
 /// ```compile_fail,E0277
 /// # fn copied<T: Clone>(_: &T) {}
-/// # fn reverified(reverified: aster_forge_auth::accounts::Reverified<'_>) {
+/// # fn reverified(reverified: aster_forge_auth::sign_in::Reverified<'_>) {
 /// copied(&reverified);
 /// # }
 /// ```
@@ -547,7 +556,7 @@ impl NoSecondFactors {
         &self,
         pending: PendingSignIn<'t, stage::Mfa, P>,
         input: P::Input<'_>,
-    ) -> Result<Option<P::Done<'t>>, super::AccountStoreError> {
+    ) -> Result<Option<P::Done<'t>>, AccountStoreError> {
         match pending.plan(input) {
             Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
             Plan::Pending(_) | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),

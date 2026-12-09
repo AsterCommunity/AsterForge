@@ -3,9 +3,9 @@
 use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
-use super::proof::SessionProof;
-use super::sign_in::{Continued, InPlace, PendingSignIn};
-use crate::account::{AuthTxn, Precedes, stage};
+use crate::sessions::SessionProof;
+use crate::shared::{AuthTxn, Precedes, stage};
+use crate::sign_in::{Continued, InPlace, PendingSignIn};
 use crate::{AccountId, SessionId};
 
 /// A live account this transaction locked, with the row as read under the lock, at stage `S` of

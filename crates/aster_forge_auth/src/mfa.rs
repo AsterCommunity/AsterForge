@@ -73,7 +73,7 @@ mod recovery;
 mod store;
 mod totp;
 
-pub use crate::setting::{RecoveryCodeCount, RecoveryCodeCountBounds};
+pub use crate::shared::setting::{RecoveryCodeCount, RecoveryCodeCountBounds};
 pub use budget::{SecondFactorBudget, SecondFactorBudgetError};
 #[cfg(feature = "migrations")]
 pub use import::{

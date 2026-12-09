@@ -33,49 +33,19 @@
     )
 )]
 
-mod account;
-mod error;
-#[cfg(feature = "jwt")]
-mod ids;
-#[cfg(feature = "jwt")]
-mod jwt;
-mod setting;
-#[cfg(any(feature = "jwt", feature = "login-backoff"))]
-mod time;
+mod shared;
 
-#[cfg(feature = "store")]
-pub use account::{
-    ACCOUNT_PROFILES_TABLE, ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn,
-    PENDING_SIGN_INS_TABLE, Precedes, SESSIONS_TABLE, stage,
-};
-pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
-pub use error::{AuthError, Result};
-#[cfg(feature = "accounts")]
-pub use ids::{IdSource, RandomIdSource};
+#[cfg(any(feature = "password", feature = "login-backoff"))]
+mod credentials;
 #[cfg(feature = "jwt")]
-pub use ids::{RefreshJti, SessionId};
-#[cfg(feature = "accounts")]
-pub use jwt::JwtSigner;
-#[cfg(feature = "jwt")]
-pub use jwt::{
-    AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtVerifier, Restriction,
-    TokenClaims, TokenLifetimes, VerifiedToken,
-};
-#[cfg(feature = "login-backoff")]
-pub use setting::{BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds};
-#[cfg(feature = "accounts")]
-pub use setting::{BearerSessions, BearerSessionsBounds};
-#[cfg(feature = "credentials")]
-pub use setting::{InputBytes, InputBytesBounds};
-#[cfg(feature = "jwt")]
-pub use setting::{
-    JwtLeeway, JwtLeewayBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
-};
-#[cfg(feature = "password")]
-pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
+mod tokens;
 
 #[cfg(feature = "accounts")]
 pub mod accounts;
+#[cfg(feature = "accounts")]
+pub mod sessions;
+#[cfg(feature = "accounts")]
+pub mod sign_in;
 
 #[cfg(feature = "mfa")]
 pub mod mfa;
@@ -89,30 +59,52 @@ pub mod verification;
 #[cfg(feature = "verification")]
 pub use verification::DOMAIN;
 
+#[cfg(feature = "accounts")]
+pub use accounts::ACCOUNTS_DOMAIN;
 #[cfg(feature = "login-backoff")]
-mod identifier;
-#[cfg(feature = "login-backoff")]
-pub use identifier::{CredentialIdentifier, ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES};
-#[cfg(feature = "login-backoff")]
-mod login_backoff;
-#[cfg(feature = "login-backoff")]
-pub use login_backoff::{
-    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
-    MAX_LOGIN_BACKOFF_DOUBLINGS, login_backoff_source,
+pub use shared::setting::{
+    BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds,
 };
-
-#[cfg(feature = "password")]
-mod password;
-#[cfg(feature = "password")]
-pub use password::{
-    DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
-};
-
+#[cfg(feature = "accounts")]
+pub use shared::setting::{BearerSessions, BearerSessionsBounds};
 #[cfg(feature = "credentials")]
-mod credentials;
+pub use shared::setting::{InputBytes, InputBytesBounds};
+#[cfg(feature = "jwt")]
+pub use shared::setting::{
+    JwtLeeway, JwtLeewayBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
+};
+#[cfg(feature = "password")]
+pub use shared::setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
+#[cfg(feature = "store")]
+pub use shared::{
+    ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE, AuthConnection, AuthTxn, PENDING_SIGN_INS_TABLE,
+    Precedes, SESSIONS_TABLE, stage,
+};
+pub use shared::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
+pub use shared::{AuthError, Result};
+#[cfg(feature = "jwt")]
+pub use shared::{RefreshJti, SessionId};
+#[cfg(feature = "jwt")]
+pub use tokens::{
+    AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtVerifier, Restriction,
+    TokenClaims, TokenLifetimes, VerifiedToken,
+};
+#[cfg(feature = "accounts")]
+pub use tokens::{IdSource, JwtSigner, RandomIdSource};
+
 #[cfg(feature = "credentials")]
 pub use credentials::{
     CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
     CredentialRejection, CredentialRejectionReason, CredentialVerifier,
     DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
+};
+#[cfg(feature = "login-backoff")]
+pub use credentials::{
+    CredentialIdentifier, ExactIdentifier, LoginBackoff, LoginBackoffDecision, LoginBackoffKey,
+    LoginBackoffPolicy, MAX_EXACT_IDENTIFIER_BYTES, MAX_LOGIN_BACKOFF_DOUBLINGS,
+    login_backoff_source,
+};
+#[cfg(feature = "password")]
+pub use credentials::{
+    DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
 };

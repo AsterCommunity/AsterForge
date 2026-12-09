@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 use super::budget::{Admission, SecondFactorBudget, SecondFactorBudgetError};
 use super::recovery::{RecoveryCodeHash, RecoveryCodes};
 use super::totp::{TotpSecret, matching_step, parse_code, provisioning_uri};
-use crate::account::stage::Mfa;
-use crate::setting::RecoveryCodeCount;
+use crate::shared::setting::RecoveryCodeCount;
+use crate::shared::stage::Mfa;
 use crate::{AccountId, AuthTxn};
 
 #[cfg(feature = "migrations")]

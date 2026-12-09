@@ -467,7 +467,7 @@ impl LoginBackoff {
     fn store_and_now(&self) -> Option<(&Store, u64)> {
         let store = self.store.as_ref()?;
         // Whole seconds, rounded down: the backoff counts in seconds.
-        let Some(now) = crate::time::unix_seconds(&*store.clock)
+        let Some(now) = crate::shared::time::unix_seconds(&*store.clock)
             .ok()
             .and_then(|seconds| u64::try_from(seconds).ok())
         else {

@@ -3,23 +3,24 @@
 use std::time::Duration;
 
 use super::{MfaStore, Result, SecondFactorOutcome, lock_factor};
-use crate::account::stage::Mfa;
-use crate::accounts::{NewSession, PendingSignIn, Plan, SecondFactorInput, SignInPurpose};
 use crate::mfa::SecondFactorBudget;
+use crate::shared::stage::Mfa;
+use crate::sign_in::purpose::Plan;
+use crate::sign_in::{NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
 use aster_forge_db::lock::LockedOne;
 
 /// What [`MfaStore::second_factor_in`] decided.
 #[derive(Debug)]
 #[must_use]
 pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
-    /// Completed: a [`SignedIn`](crate::accounts::SignedIn) to issue the session from, or a
-    /// [`Reverified`](crate::accounts::Reverified) to move the session's sign-in time, in this
+    /// Completed: a [`SignedIn`](crate::sign_in::SignedIn) to issue the session from, or a
+    /// [`Reverified`](crate::sign_in::Reverified) to move the session's sign-in time, in this
     /// transaction.
     Completed(P::Done<'t>),
     /// The account has a second factor and none was given: ask for it. For a new sign-in the
-    /// [`PendingToken`](crate::accounts::PendingToken) of the pending row just started, which
+    /// [`PendingToken`](crate::sessions::PendingToken) of the pending row just started, which
     /// the client brings back with the code
-    /// ([`Sessions::find_pending`](crate::accounts::Sessions::find_pending), then
+    /// ([`Sessions::find_pending`](crate::sessions::Sessions::find_pending), then
     /// [`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in));
     /// `()` for a continued sign-in or a confirmation in place. Nothing was spent.
     SecondFactorNeeded(P::Needed),
@@ -53,25 +54,25 @@ impl<P: SignInPurpose> SignInDecision<'_, P> {
 
 impl MfaStore {
     /// The second-factor step of a sign-in, under the account's lock `pending` holds: the only way
-    /// a first factor becomes a [`SignedIn`](crate::accounts::SignedIn) (or, confirming in place,
-    /// a [`Reverified`](crate::accounts::Reverified)) in a product with second factors.
+    /// a first factor becomes a [`SignedIn`](crate::sign_in::SignedIn) (or, confirming in place,
+    /// a [`Reverified`](crate::sign_in::Reverified)) in a product with second factors.
     ///
     /// For a new session ([`NewSession`], with a
-    /// [`SecondFactorInput`](crate::accounts::SecondFactorInput)):
+    /// [`SecondFactorInput`](crate::sign_in::SecondFactorInput)):
     ///
     /// | First factor | `input` | Decision |
     /// |---|---|---|
     /// | Passkey with user verification | any (not read) | completed: the passkey counts as both factors |
-    /// | Password, passkey with presence only | `None` | completed when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] with a new pending sign-in's token (at most [`PENDING_SIGN_INS_KEPT`](crate::accounts::PENDING_SIGN_INS_KEPT) per account) |
+    /// | Password, passkey with presence only | `None` | completed when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] with a new pending sign-in's token (at most [`PENDING_SIGN_INS_KEPT`](crate::sessions::PENDING_SIGN_INS_KEPT) per account) |
     /// | Password, passkey with presence only | `Totp`, `RecoveryCode` | completed when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
     ///
-    /// For a sign-in continued from its pending row ([`Continued`](crate::accounts::Continued)),
+    /// For a sign-in continued from its pending row ([`Continued`](crate::sign_in::Continued)),
     /// only a code completes, as above, and completing deletes the row; `None` is
     /// [`SignInDecision::SecondFactorNeeded`]. When the account's TOTP is gone by then, it is
     /// [`SignInDecision::SignInAgain`], with no attempt taken.
     ///
-    /// Confirming in place ([`InPlace`](crate::accounts::InPlace), with a
-    /// [`ReverifyInput`](crate::accounts::ReverifyInput)), the live session is one factor: an
+    /// Confirming in place ([`InPlace`](crate::sign_in::InPlace), with a
+    /// [`ReverifyInput`](crate::sign_in::ReverifyInput)), the live session is one factor: an
     /// account with TOTP confirms with a code alone or a passkey with user verification, never
     /// with a password alone ([`SignInDecision::SecondFactorNeeded`]) or a recovery code; one
     /// without confirms with a password or a passkey, never with a code.

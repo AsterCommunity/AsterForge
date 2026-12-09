@@ -2,7 +2,7 @@
 
 #[cfg(feature = "accounts")]
 use crate::IdSource;
-use crate::time::unix_seconds;
+use crate::shared::time::unix_seconds;
 use crate::{
     AccountPublicId, AuthError, JwtLeeway, RefreshJti, Result, SessionId, SessionVersion,
     TokenBytes, TokenLifetime,
@@ -161,8 +161,8 @@ impl JwtDomain {
     pub fn new(issuer: impl Into<String>, audience: impl Into<String>) -> Result<Self> {
         let issuer = issuer.into();
         let audience = audience.into();
-        crate::ids::validate_identifier(&issuer)?;
-        crate::ids::validate_identifier(&audience)?;
+        crate::shared::validate_identifier(&issuer)?;
+        crate::shared::validate_identifier(&audience)?;
         Ok(Self {
             issuer,
             audience,

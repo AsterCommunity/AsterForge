@@ -103,7 +103,7 @@ fn every_identifier_fits_the_postgres_limit() {
 }
 
 fn pending_table() -> EntityTable {
-    EntityTable::of::<crate::accounts::pending::entity::Entity>()
+    EntityTable::of::<crate::accounts::entity::pending_sign_in::Entity>()
         .unique_index(
             names::PENDING_TOKEN_HASH_INDEX,
             &[names::PENDING_TOKEN_HASH],
@@ -124,7 +124,7 @@ fn pending_table() -> EntityTable {
 }
 
 fn session_table() -> EntityTable {
-    EntityTable::of::<crate::accounts::sessions::entity::Entity>()
+    EntityTable::of::<crate::accounts::entity::session::Entity>()
         .index(
             names::SESSIONS_ACCOUNT_INDEX,
             &[names::SESSION_ACCOUNT_ID, names::SESSION_REVOKED_AT],

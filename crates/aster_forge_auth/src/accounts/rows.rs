@@ -32,11 +32,11 @@ mod import;
 use entity::{ActiveModel, Column, Entity, Model};
 
 /// The table, for the store's schema check.
-pub(super) fn tables() -> Vec<TableSpec> {
+pub(crate) fn tables() -> Vec<TableSpec> {
     vec![
         TableSpec::of::<Entity>(),
-        TableSpec::of::<super::sessions::entity::Entity>(),
-        TableSpec::of::<super::pending::entity::Entity>(),
+        TableSpec::of::<super::entity::session::Entity>(),
+        TableSpec::of::<super::entity::pending_sign_in::Entity>(),
     ]
 }
 
@@ -46,10 +46,7 @@ fn live() -> Select<Entity> {
 }
 
 /// The live account `id`.
-pub(in crate::accounts) async fn find(
-    conn: &impl ConnectionTrait,
-    id: AccountId,
-) -> Result<Option<Account>> {
+pub(crate) async fn find(conn: &impl ConnectionTrait, id: AccountId) -> Result<Option<Account>> {
     live()
         .filter(Column::Id.eq(id.get()))
         .one(conn)
@@ -113,7 +110,7 @@ pub(super) async fn any_ever(conn: &impl ConnectionTrait) -> Result<bool> {
 }
 
 /// Locks the live account `id` and reads the clock after the lock.
-pub(in crate::accounts) async fn lock(
+pub(crate) async fn lock(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
@@ -135,7 +132,7 @@ pub(in crate::accounts) async fn lock(
 /// lookup by the whole primary key takes a record lock only, whatever the optimizer makes of the
 /// table's size, so no other account is locked. The session cleanup's lock: an account's lock
 /// comes before its session rows on every path.
-pub(in crate::accounts) async fn lock_unheld(
+pub(crate) async fn lock_unheld(
     txn: &impl InTransaction,
     ids: impl IntoIterator<Item = i64>,
 ) -> Result<Vec<i64>> {

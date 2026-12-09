@@ -13,8 +13,8 @@ use sea_orm::{
 };
 
 use super::entity as session;
-use crate::accounts::error::{AccountStoreError, Result};
-use crate::accounts::pending::entity as pending;
+use crate::accounts::entity::pending_sign_in as pending;
+use crate::accounts::{AccountStoreError, Result};
 
 /// Rows deleted per batch, each batch its own transaction.
 const BATCH: u32 = 256;

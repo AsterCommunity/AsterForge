@@ -75,6 +75,7 @@
 //! insert_passkey(&held, ..).await?; // the product's repository takes the held session
 //! ```
 
+pub(crate) mod entity;
 mod error;
 mod held;
 #[cfg(feature = "migrations")]
@@ -83,17 +84,14 @@ mod list;
 #[cfg(feature = "migrations")]
 mod migrations;
 mod model;
-mod pending;
-mod proof;
-mod rows;
-mod sessions;
-mod sign_in;
+pub(crate) mod rows;
 mod store;
 
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 
 pub use error::AccountStoreError;
+pub(crate) use error::Result;
 pub use held::{
     AccountLock, Actor, AdminHeld, AdminLock, ContinuedLock, Created, DeletedHeld, DeletedLock,
     Held, HeldSession, HoldsAccount, ReverifyLock, SessionLock, SignInLock,
@@ -108,22 +106,4 @@ pub use migrations::migrations;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
-#[cfg(feature = "mfa")]
-pub use pending::PendingToken;
-pub use pending::{PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT, PendingLookup};
-pub use proof::{
-    AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
-    Recency, SessionKind, SessionProof, SessionProofError,
-};
-pub use sessions::{
-    BearerIssue, BearerRequest, BearerToken, CatalogName, ForeignKeyAction, IssuedBearer,
-    IssuedSession, LiveRequest, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionCredential,
-    SessionInfo, SessionTokens, SessionTokensError, Sessions, SessionsConnectError,
-};
-#[cfg(feature = "mfa")]
-pub(crate) use sign_in::purpose::Plan;
-pub use sign_in::{
-    Continued, InPlace, NewSession, NoSecondFactors, NoSecondFactorsError, PendingSignIn,
-    Reverified, ReverifyInput, SecondFactorInput, SignInPurpose, SignedIn,
-};
-pub use store::AccountStore;
+pub use store::{ACCOUNTS_DOMAIN, AccountStore};

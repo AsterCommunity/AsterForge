@@ -149,7 +149,7 @@ mod secret;
 pub(crate) mod store;
 mod subject;
 
-pub use crate::setting::{
+pub use crate::shared::setting::{
     CodeAttempts, CodeAttemptsBounds, CodeDigits, CodeDigitsBounds, TokenTtl, TokenTtlBounds,
 };
 #[cfg(feature = "test-support")]

@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::accounts::{
+use aster_forge_auth::sessions::{
     ForeignKeyAction, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo,
     SessionTokensError, SessionsConnectError,
 };

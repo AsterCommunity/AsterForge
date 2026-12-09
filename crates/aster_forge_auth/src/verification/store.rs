@@ -21,7 +21,7 @@ use super::policy::Lifetime;
 use super::secret::{CodeHashKey, IssueId, LinkKey, TokenKeys, random_hash};
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use crate::AuthTxn;
-use crate::account::stage::Holder;
+use crate::shared::stage::Holder;
 
 mod code;
 pub(crate) mod entity;

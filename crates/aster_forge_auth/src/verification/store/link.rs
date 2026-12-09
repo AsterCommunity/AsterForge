@@ -18,7 +18,7 @@ use super::{
     log_consumed, record, token, write_issue,
 };
 use crate::AuthTxn;
-use crate::account::stage::{Holder, Token};
+use crate::shared::stage::{Holder, Token};
 
 impl VerificationTokenStore {
     /// Whether [`Self::mail_link_in`] would mail the live link of `purpose`, `subject` and
