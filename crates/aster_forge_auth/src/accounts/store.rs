@@ -114,7 +114,7 @@ impl AccountStore {
     /// on the connection before this transaction), to complete it in this transaction with the
     /// second factor. The account's lock is the first statement; then the row is locked by its key
     /// at the `Flow` stage and checked again (the token, the account, the version, the expiry). It
-    /// is [`ContinuedLock::SignInAgain`], with nothing written, when:
+    /// is [`ContinuedLock::SignInAgain`] when:
     ///
     /// - the row is gone: completed by another request (a token signs in once), dropped as the
     ///   oldest beyond [`PENDING_SIGN_INS_KEPT`](super::PENDING_SIGN_INS_KEPT), or cleaned;
@@ -122,6 +122,9 @@ impl AccountStore {
     /// - the account's session version moved since the first factor passed (a password change,
     ///   "sign out everywhere");
     /// - the account may no longer sign in.
+    ///
+    /// In the last three the row can never complete, so it is deleted in this transaction, with
+    /// the product's extras: commit, and the token then finds nothing.
     ///
     /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at the `Flow`
     /// stage, then hand the code to the second-factor step (`MfaStore::second_factor_in`, feature
@@ -135,10 +138,7 @@ impl AccountStore {
         auth: AuthTxn<'t, Open, NoAccount>,
         found: &PendingLookup,
     ) -> Result<ContinuedLock<'t>> {
-        let Some(held) = self
-            .hold_signed_in(auth, found.account, found.version)
-            .await?
-        else {
+        let Some(held) = self.hold(auth, found.account).await? else {
             return Ok(ContinuedLock::SignInAgain);
         };
         let held = held.advance::<stage::Flow>();
@@ -149,12 +149,16 @@ impl AccountStore {
             return Ok(ContinuedLock::SignInAgain);
         };
         let row = row.into_row();
-        let current = row.token_hash == found.token_hash
-            && row.account_id == held.account().id().get()
-            && u64::try_from(row.session_version).ok()
-                == Some(held.account().session_version().value())
+        if row.token_hash != found.token_hash || row.account_id != held.account().id().get() {
+            return Ok(ContinuedLock::SignInAgain);
+        }
+        let account = held.account();
+        let current = account.may_sign_in()
+            && u64::try_from(row.session_version).ok() == Some(account.session_version().value())
             && held.locked_at() < row.expires_at;
         if !current {
+            // It can never complete: gone now, with the product's extras, not at its expiry.
+            super::pending::delete(&txn, &row.id).await?;
             return Ok(ContinuedLock::SignInAgain);
         }
         Ok(ContinuedLock::Pending(PendingSignIn::new(

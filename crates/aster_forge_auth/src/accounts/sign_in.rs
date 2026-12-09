@@ -102,6 +102,12 @@ impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
     pub(crate) async fn needed(self) -> Result<P::Needed, aster_forge_db::DbError> {
         purpose::Complete::needed(self.purpose, self.held).await
     }
+
+    /// The sign-in can never complete: a continued one deletes its pending row.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn abandon(self) -> Result<(), aster_forge_db::DbError> {
+        purpose::Complete::abandon(self.purpose, self.held).await
+    }
 }
 
 impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
@@ -219,6 +225,16 @@ pub(crate) mod purpose {
             self,
             held: Held<'_, stage::Mfa>,
         ) -> impl Future<Output = Result<Self::Needed, aster_forge_db::DbError>> + Send;
+
+        /// The sign-in can never complete (the factor it waited for is gone): a continued
+        /// sign-in deletes its pending row on `held`; nothing for the others.
+        #[cfg(feature = "mfa")]
+        fn abandon(
+            self,
+            _held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+            std::future::ready(Ok(()))
+        }
     }
 }
 
@@ -318,6 +334,11 @@ impl purpose::Complete for Continued {
         _held: Held<'_, stage::Mfa>,
     ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
         std::future::ready(Ok(()))
+    }
+
+    #[cfg(feature = "mfa")]
+    async fn abandon(self, held: Held<'_, stage::Mfa>) -> Result<(), aster_forge_db::DbError> {
+        Ok(super::pending::delete(&held.auth().transaction(), &self.pending).await?)
     }
 }
 

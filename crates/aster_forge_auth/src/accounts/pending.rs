@@ -69,7 +69,6 @@ impl std::fmt::Debug for PendingToken {
 pub struct PendingLookup {
     pub(super) id: String,
     pub(super) account: crate::AccountId,
-    pub(super) version: crate::SessionVersion,
     pub(super) token_hash: String,
 }
 
@@ -142,8 +141,7 @@ pub(super) async fn start(
     Ok(pending)
 }
 
-/// The pending sign-in of `token`, read without a lock; `None` for an unknown token or a stored
-/// version no account can have.
+/// The pending sign-in of `token`, read without a lock; `None` for an unknown token.
 pub(super) async fn find(
     conn: &impl ConnectionTrait,
     token: &str,
@@ -156,14 +154,11 @@ pub(super) async fn find(
     else {
         return Ok(None);
     };
-    Ok(u64::try_from(row.session_version)
-        .ok()
-        .map(|version| PendingLookup {
-            id: row.id,
-            account: crate::AccountId::new(row.account_id),
-            version: crate::SessionVersion::new(version),
-            token_hash,
-        }))
+    Ok(Some(PendingLookup {
+        id: row.id,
+        account: crate::AccountId::new(row.account_id),
+        token_hash,
+    }))
 }
 
 /// Locks the pending sign-in `id`, after its account's lock.

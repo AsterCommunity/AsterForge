@@ -33,7 +33,7 @@ pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
         retry_after: Duration,
     },
     /// A continued sign-in waited for the account's TOTP, which is gone: start a new sign-in,
-    /// which needs no code now. Nothing was spent or written.
+    /// which needs no code now. No attempt was spent; the pending row was deleted, so commit.
     SignInAgain,
 }
 
@@ -103,6 +103,10 @@ impl MfaStore {
             }
             Plan::Pending(input) => {
                 if !has_totp(auth).await? {
+                    pending
+                        .abandon()
+                        .await
+                        .map_err(super::MfaStoreError::Database)?;
                     return Ok(decided(SignInDecision::SignInAgain));
                 }
                 match input {

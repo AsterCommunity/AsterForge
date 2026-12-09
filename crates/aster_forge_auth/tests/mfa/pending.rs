@@ -124,6 +124,16 @@ async fn account_of(store: &Stores, db: &DatabaseConnection, id: AccountId) -> A
         .expect("seeded")
 }
 
+/// Whether `token` finds no pending sign-in any more.
+async fn gone(store: &Stores, token: &PendingToken) -> bool {
+    store
+        .sessions
+        .find_pending(token.token())
+        .await
+        .expect("lookup")
+        .is_none()
+}
+
 /// The pending rows of `account`.
 async fn pending_rows(db: &DatabaseConnection, account: AccountId) -> i64 {
     scalar::<i64>(
@@ -186,19 +196,19 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    adopt_fixed(&db, &store, ALICE).await;
-    let alice = account_of(&store, &db, ALICE).await;
-    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
-    let token = started(&db, &store, &store.accounts, &first).await;
-    execute(
-        &db,
-        &format!("DELETE FROM {TOTP_TABLE} WHERE account_id = {ALICE}"),
-    )
-    .await;
     let budget_clock = TestClock::at(T0);
     let one = budget_on(memory(), &budget_clock, 1, 60, "com.example.test.pending").await;
     let wrong = wrong_code(FIXED, T0);
     for input in [SecondFactorInput::None, SecondFactorInput::Totp(&wrong)] {
+        adopt_fixed(&db, &store, ALICE).await;
+        let alice = account_of(&store, &db, ALICE).await;
+        let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+        let token = started(&db, &store, &store.accounts, &first).await;
+        execute(
+            &db,
+            &format!("DELETE FROM {TOTP_TABLE} WHERE account_id = {ALICE}"),
+        )
+        .await;
         let found = store
             .sessions
             .find_pending(token.token())
@@ -222,6 +232,10 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
         assert_eq!(
             decision, "sign_in_again",
             "TOTP gone: start over ({input:?})"
+        );
+        assert!(
+            gone(&store, &token).await,
+            "the dead sign-in is gone ({input:?})"
         );
     }
     adopt_fixed(&db, &store, ALICE).await;
@@ -266,6 +280,10 @@ pub(super) async fn a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(b
         "sign_in_again",
         "the sessions ended after the first factor"
     );
+    assert!(
+        gone(&store, &token).await,
+        "the dead sign-in is gone (version)"
+    );
     assert_eq!(
         verify(&db, &store, ALICE, &ample().await, &right).await,
         SecondFactorOutcome::Accepted,
@@ -293,6 +311,10 @@ pub(super) async fn a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(b
         "sign_in_again",
         "the account was disabled after the first factor"
     );
+    assert!(
+        gone(&store, &token).await,
+        "the dead sign-in is gone (disabled)"
+    );
     execute(
         &db,
         &format!("UPDATE {ACCOUNTS_TABLE} SET status = 'active' WHERE id = {ALICE}"),
@@ -313,6 +335,10 @@ pub(super) async fn a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(b
         continued(&db, &store, &dated, &token, ALICE, SecondFactorInput::None).await,
         "sign_in_again",
         "at its expiry"
+    );
+    assert!(
+        gone(&store, &token).await,
+        "the dead sign-in is gone (expired)"
     );
     db.close().await.expect("close");
     database.cleanup().await;
