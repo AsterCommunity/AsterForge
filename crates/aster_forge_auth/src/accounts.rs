@@ -90,6 +90,9 @@ mod sessions;
 mod sign_in;
 mod store;
 
+#[cfg(all(feature = "mfa", feature = "migrations"))]
+pub(crate) use rows::live_ids;
+
 pub use error::AccountStoreError;
 pub use held::{
     AccountLock, Actor, AdminHeld, AdminLock, ContinuedLock, Created, DeletedHeld, DeletedLock,
