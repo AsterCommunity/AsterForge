@@ -13,7 +13,7 @@ fn source() -> IpAddr {
 }
 
 /// The link of the last mail to `to`.
-fn last_link(hooks: &Hooks, to: &str) -> String {
+pub(super) fn last_link(hooks: &Hooks, to: &str) -> String {
     hooks
         .mails()
         .into_iter()
@@ -23,7 +23,7 @@ fn last_link(hooks: &Hooks, to: &str) -> String {
         .link
 }
 
-async fn confirm(flows: &AccountFlows<Hooks>, link: &str, password: &str) -> Activation {
+pub(super) async fn confirm(flows: &AccountFlows<Hooks>, link: &str, password: &str) -> Activation {
     flows
         .confirm_activation(link, password, source(), &"confirm")
         .await

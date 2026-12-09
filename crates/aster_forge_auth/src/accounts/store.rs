@@ -83,6 +83,12 @@ impl AccountStore {
         &self.clock
     }
 
+    /// The instance's registration window: how long a registration waits for its activation.
+    #[cfg(feature = "account-flows")]
+    pub(crate) const fn window(&self) -> RegistrationWindow {
+        self.window
+    }
+
     /// Locks the live account `id`, the first lock of the order. For work that no session
     /// authorises: a product's own token refresh (check the old token again under this lock), a
     /// system task. Call it before any other statement of the transaction, the product's earlier

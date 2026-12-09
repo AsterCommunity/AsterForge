@@ -16,7 +16,7 @@ use crate::accounts::{
     Account, AccountLock, AccountStatus, AccountStoreError, EmailStanding, Held,
 };
 use crate::verification::{
-    AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
+    AllowanceDecision, CooldownSubject, Lifetime, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
 
@@ -146,7 +146,10 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Ok(Outcome::Unknown);
         }
-        if !eligible(flow, &account) {
+        // An account whose registration window passed awaits its removal: no more links.
+        if !eligible(flow, &account)
+            || (flow == MailFlow::Activation && self.accounts.window_passed(&held))
+        {
             return Ok(Outcome::NotEligible);
         }
         let hooks = &self.hooks;
@@ -223,6 +226,21 @@ impl<H: AccountHooks> Inner<H> {
 }
 
 impl<H: AccountHooks> Inner<H> {
+    /// The lifetime of `flow`'s link for `account`: the policy's, and an activation link ends no
+    /// later than the account's registration window, after which the account is removed.
+    fn link_lifetime(&self, flow: MailFlow, mail: &MailPolicy, account: &Account) -> Lifetime {
+        let lifetime = mail.lifetime();
+        if flow != MailFlow::Activation {
+            return lifetime;
+        }
+        let window_ends =
+            account.created_at() + chrono::TimeDelta::seconds(self.accounts.window().get::<i64>());
+        match lifetime.cap() {
+            Some(cap) if cap <= window_ends => lifetime,
+            _ => lifetime.not_after(window_ends),
+        }
+    }
+
     /// Plans the link of `flow`, takes its allowance (a repeat's or a new link's) for the held
     /// account, mails the link and hands it to the product. `None` when the allowance is used
     /// up, with nothing written.
@@ -256,7 +274,7 @@ impl<H: AccountHooks> Inner<H> {
         let token = cooling.advance::<Token>();
         let link = self
             .tokens
-            .mail_link_in(token.auth(), plan, mail.lifetime())
+            .mail_link_in(token.auth(), plan, self.link_lifetime(flow, mail, &account))
             .await?;
         let repeat = link.is_repeat();
         self.hooks

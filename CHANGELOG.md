@@ -88,6 +88,19 @@ cutover: stop old instances before the new one migrates. (#139)
     Products show a standing "Not activated yet? Send the activation link again" hint on the
     sign-in page.
 
+- **Accounts that never activated are removed (#230)** — feature `account-flows`.
+  `AccountFlows::delete_unactivated(limit)` is the products' one registration upkeep: it deletes
+  the expired username holds and, in the same run, every account still awaiting activation one
+  `RegistrationWindow` after its creation, each in its own transaction: locked unless another
+  transaction holds it (`SKIP LOCKED`), judged again under the lock, the product's rows removed
+  through the new `AccountHooks::remove_unactivated_in` (which may keep the account), then its
+  allowance slots, its links and the account row itself, for good, so its username and address
+  are free again. An activation link ends no later than its account's window, and none is mailed
+  after it. A key into the account table the product left skips that account with a WARN.
+  Returns `Removed { holds, accounts, kept }`. **Breaking for the unreleased account flows:**
+  `AccountHooks` gains `remove_unactivated_in`. Release notes for the product upgrade:
+  unactivated accounts older than the window are removed, existing ones included.
+
 - **Registration that doesn't reveal a taken address, and the activation with the password
   (#230)** — feature `account-flows`. Both registrations have the same shape and answer alike:
   `AccountStore::create` claims the username first; with a free address it inserts the account

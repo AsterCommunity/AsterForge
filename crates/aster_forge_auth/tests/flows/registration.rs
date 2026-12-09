@@ -114,7 +114,7 @@ pub(super) async fn registered(world: &World, name: &str) {
 }
 
 /// Registers `name` with `email` through a fresh worker and waits for its delivery.
-async fn answer(world: &World, name: &str, email: &str) -> Answer {
+pub(super) async fn answer(world: &World, name: &str, email: &str) -> Answer {
     let (flows, worker) = world.flows();
     let running = start(worker);
     let answer = register_as(world, &flows, name, email, false)
@@ -153,7 +153,7 @@ pub(super) async fn find(world: &World, name: &str) -> Option<Account> {
         .expect("find")
 }
 
-fn mails_of(world: &World, flow: MailFlow, to: &str) -> usize {
+pub(super) fn mails_of(world: &World, flow: MailFlow, to: &str) -> usize {
     world
         .hooks
         .mails()

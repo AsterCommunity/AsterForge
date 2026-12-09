@@ -82,6 +82,8 @@ struct Sent {
     to: String,
     /// The link's secret; empty for the taken-address notice.
     link: String,
+    /// When the link stops working; `None` for the notice.
+    expires_at: Option<DateTime<Utc>>,
     repeat: bool,
 }
 
@@ -103,6 +105,10 @@ struct Record {
     /// written but not committed.
     mail_gate: Mutex<Option<Arc<Semaphore>>>,
     mails_entered: AtomicU32,
+    /// Accounts the product removed its rows of, as `remove_unactivated_in` was asked.
+    removed: Mutex<Vec<AccountId>>,
+    /// Accounts `remove_unactivated_in` keeps.
+    keep: Mutex<HashSet<AccountId>>,
 }
 
 #[derive(Debug)]
@@ -171,12 +177,14 @@ impl AccountHooks for Hooks {
                 flow: mail.flow(),
                 to: mail.account().email().to_owned(),
                 link: mail.link().expose().to_owned(),
+                expires_at: Some(mail.expires_at()),
                 repeat: mail.is_repeat(),
             },
             FlowMail::AddressTaken(account) => Sent {
                 flow: MailFlow::AddressTaken,
                 to: account.email().to_owned(),
                 link: String::new(),
+                expires_at: None,
                 repeat: false,
             },
         };
@@ -211,6 +219,18 @@ impl AccountHooks for Hooks {
             .expect("audits")
             .push((event, account.id(), *context));
         std::future::ready(Ok(()))
+    }
+
+    fn remove_unactivated_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        let kept = self.0.keep.lock().expect("keep").contains(&account.id());
+        if !kept {
+            self.0.removed.lock().expect("removed").push(account.id());
+        }
+        std::future::ready(Ok(!kept))
     }
 
     fn is_retryable(&self, _error: &HookFailed) -> bool {
@@ -473,6 +493,9 @@ async fn contract(backend: Backend) {
     activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
     activation::a_dead_link_checks_no_password(backend).await;
     activation::an_unparseable_username_cannot_activate(backend).await;
+    unactivated::an_unactivated_account_is_removed_after_its_window(backend).await;
+    unactivated::activation_links_end_with_the_window(backend).await;
+    unactivated::a_referenced_account_is_skipped(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -497,6 +520,7 @@ async fn postgres_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
+    unactivated::a_held_account_is_skipped(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -506,6 +530,7 @@ async fn mysql_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
+    unactivated::a_held_account_is_skipped(Backend::MySql).await;
 }
 
 #[path = "flows/activation.rs"]
@@ -519,5 +544,7 @@ mod races;
 mod registration;
 #[path = "flows/rows.rs"]
 mod rows;
+#[path = "flows/unactivated.rs"]
+mod unactivated;
 #[path = "flows/worker.rs"]
 mod worker;

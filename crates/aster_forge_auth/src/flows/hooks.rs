@@ -148,7 +148,8 @@ impl std::fmt::Debug for LinkMail<'_> {
 /// The methods run under the account's lock, in this order: [`Self::lock_profile_in`] and
 /// [`Self::admits_in`] at the `Account` stage, then (after the allowance and the link)
 /// [`Self::send_mail_in`] and [`Self::record_in`] at the `Token` stage. A refusal is recorded
-/// too ([`AccountEvent::ActivationRefused`]).
+/// too ([`AccountEvent::ActivationRefused`]). The removal of an account that never activated
+/// asks [`Self::remove_unactivated_in`] at the `Account` stage.
 pub trait AccountHooks: Send + Sync + 'static {
     /// The product's error. [`Self::is_retryable`] tells which ones running the transaction
     /// again may cure.
@@ -194,6 +195,18 @@ pub trait AccountHooks: Send + Sync + 'static {
         event: AccountEvent,
         context: &Self::Context,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Removes the product's rows of an account that never activated, before Forge deletes the
+    /// account in the same transaction ([`AccountFlows::delete_unactivated`](super::AccountFlows::delete_unactivated)),
+    /// at the `Account` stage: its profile row first (keys into the account table are
+    /// `RESTRICT`), and an audit row if the product keeps one. Return `false`, before deleting
+    /// anything, to keep the account (something was granted to it): the transaction then
+    /// commits what the hook wrote and nothing else.
+    fn remove_unactivated_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Whether running the whole transaction again may cure `error` (a deadlock in the product's
     /// statements, say). Three retries at most.

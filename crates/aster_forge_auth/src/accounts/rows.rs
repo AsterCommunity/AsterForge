@@ -156,6 +156,40 @@ pub(in crate::accounts) async fn lock_unheld(
     Ok(held)
 }
 
+/// The ids of live accounts awaiting activation created at or before `before`, in id order, at
+/// most `limit`: the candidates of the removal of accounts that never activated. A plain read.
+#[cfg(feature = "account-flows")]
+pub(in crate::accounts) async fn unactivated(
+    conn: &impl ConnectionTrait,
+    before: DateTime<Utc>,
+    limit: u64,
+) -> Result<Vec<AccountId>> {
+    use sea_orm::QueryOrder as _;
+    let ids: Vec<i64> = live()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::EmailStanding.eq(EmailStanding::AwaitingActivation.as_str()))
+        .filter(Column::CreatedAt.lte(before))
+        .order_by_asc(Column::Id)
+        .limit(limit)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    Ok(ids.into_iter().map(AccountId::new).collect())
+}
+
+/// Deletes the row of the live account `id` for good: the removal of an account that never
+/// activated, which holds its lock and judged it under the lock.
+#[cfg(feature = "account-flows")]
+pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<()> {
+    Entity::delete_many()
+        .filter(Column::Id.eq(id.get()))
+        .filter(Column::DeletedAt.is_null())
+        .exec(txn)
+        .await?;
+    Ok(())
+}
+
 /// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked
 /// whatever its state and judged afterwards, so a deletion that commits while the lock waits is
 /// seen on every backend (`PostgreSQL` would skip a row whose old version fails a filter, without
