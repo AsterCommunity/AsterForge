@@ -25,6 +25,10 @@ async fn mysql(tag: &str) -> (ContainerAsync<GenericImage>, String) {
     let container = suite
         .reusable_container(image, &format!("mysql-{tag}"))
         .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
+        // MySQL publishes these old releases for amd64 only; an arm64 host runs them emulated.
+        .with_platform("linux/amd64")
+        // As `mysql`, the entrypoint skips `gosu`, whose old Go runtime fails under emulation.
+        .with_user("mysql")
         .start()
         .await
         .unwrap_or_else(|error| panic!("a MySQL {tag} server: {error}"));
