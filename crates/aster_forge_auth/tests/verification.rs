@@ -369,8 +369,10 @@ async fn contract(backend: Backend) {
     codes_are_keyed_and_single_use(backend).await;
     issuing_again_supersedes(backend).await;
     a_consumed_token_is_issued_again(backend).await;
-    a_live_link_is_mailed_again_until_half_its_lifetime(backend).await;
+    // Before the half-life test: its repeat with an equal lifetime would otherwise be the first
+    // check a repeat that extends its expiry meets.
     a_repeat_only_ever_shortens_the_expiry(backend).await;
+    a_live_link_is_mailed_again_until_half_its_lifetime(backend).await;
     a_changed_target_issues_a_new_link(backend).await;
     a_key_change_issues_a_new_link(backend).await;
     a_dead_link_is_never_mailed_again(backend).await;
