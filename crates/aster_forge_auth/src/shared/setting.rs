@@ -7,12 +7,11 @@
 //! [`SettingError`](aster_forge_utils::setting::SettingError) that names the setting.
 //! [`SettingError::is_for`](aster_forge_utils::setting::SettingError::is_for) says which one.
 
-#[cfg(any(feature = "jwt", feature = "login-backoff", feature = "verification"))]
+#[cfg(any(feature = "tokens", feature = "credentials", feature = "verification"))]
 use aster_forge_utils::setting::DurationBounds;
 #[cfg(any(
-    feature = "jwt",
+    feature = "tokens",
     feature = "password",
-    feature = "login-backoff",
     feature = "credentials",
     feature = "verification",
     feature = "mfa"
@@ -23,18 +22,18 @@ use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
 
 /// An access or refresh token's lifetime: 1 second to 365 days. A token issued at any time the
 /// clock can read expires at a representable time, so issuing never fails on the lifetime.
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 #[derive(Debug)]
 pub enum TokenLifetimeBounds {}
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 impl Bounds for TokenLifetimeBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 365 * 24 * 60 * 60;
     const NAME: &'static str = "token lifetime (seconds)";
 }
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 impl DurationBounds for TokenLifetimeBounds {}
 
 /// A value of [`TokenLifetimeBounds`]. A constant out of range does not compile:
@@ -46,22 +45,22 @@ impl DurationBounds for TokenLifetimeBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::tokens::TokenLifetime = aster_forge_auth::tokens::TokenLifetime::secs::<0>();
 /// ```
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 pub type TokenLifetime = Bounded<TokenLifetimeBounds>;
 
 /// The clock skew a JWT verifier accepts: 0 to 300 seconds.
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 #[derive(Debug)]
 pub enum JwtLeewayBounds {}
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 impl Bounds for JwtLeewayBounds {
     const MIN: u64 = 0;
     const MAX: u64 = 5 * 60;
     const NAME: &'static str = "JWT leeway (seconds)";
 }
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 impl DurationBounds for JwtLeewayBounds {}
 
 /// A value of [`JwtLeewayBounds`]. A constant out of range does not compile:
@@ -69,22 +68,22 @@ impl DurationBounds for JwtLeewayBounds {}
 /// ```compile_fail,E0080
 /// const TOO_LARGE: aster_forge_auth::tokens::JwtLeeway = aster_forge_auth::tokens::JwtLeeway::secs::<301>();
 /// ```
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 pub type JwtLeeway = Bounded<JwtLeewayBounds>;
 
 /// The largest JWT a signer issues or a verifier parses: 1 KiB to 64 KiB.
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 #[derive(Debug)]
 pub enum TokenBytesBounds {}
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 impl Bounds for TokenBytesBounds {
     const MIN: u64 = 1024;
     const MAX: u64 = 64 * 1024;
     const NAME: &'static str = "JWT size (bytes)";
 }
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 impl CountBounds for TokenBytesBounds {}
 
 /// A value of [`TokenBytesBounds`]. A constant out of range does not compile:
@@ -96,7 +95,7 @@ impl CountBounds for TokenBytesBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::tokens::TokenBytes = aster_forge_auth::tokens::TokenBytes::new::<1023>();
 /// ```
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 pub type TokenBytes = Bounded<TokenBytesBounds>;
 
 /// The live bearer sessions (launchers) one account keeps: 1 to 100. Issuing one more revokes
@@ -155,18 +154,18 @@ impl CountBounds for PasswordHashConcurrencyBounds {}
 pub type PasswordHashConcurrency = Bounded<PasswordHashConcurrencyBounds>;
 
 /// The failures inside a login backoff window that start the first backoff: 1 to 16.
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 #[derive(Debug)]
 pub enum BackoffThresholdBounds {}
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 impl Bounds for BackoffThresholdBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 16;
     const NAME: &'static str = "login backoff threshold";
 }
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 impl CountBounds for BackoffThresholdBounds {}
 
 /// A value of [`BackoffThresholdBounds`]. A constant out of range does not compile:
@@ -178,23 +177,23 @@ impl CountBounds for BackoffThresholdBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::credentials::BackoffThreshold = aster_forge_auth::credentials::BackoffThreshold::new::<0>();
 /// ```
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 pub type BackoffThreshold = Bounded<BackoffThresholdBounds>;
 
 /// A login backoff window or delay: 1 second to 30 days. Both become cache lifetimes, which every
 /// cache backend represents in this range.
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 #[derive(Debug)]
 pub enum BackoffSecondsBounds {}
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 impl Bounds for BackoffSecondsBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 30 * 24 * 60 * 60;
     const NAME: &'static str = "login backoff window or delay (seconds)";
 }
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 impl DurationBounds for BackoffSecondsBounds {}
 
 /// A value of [`BackoffSecondsBounds`]. A constant out of range does not compile:
@@ -206,7 +205,7 @@ impl DurationBounds for BackoffSecondsBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::credentials::BackoffSeconds = aster_forge_auth::credentials::BackoffSeconds::secs::<0>();
 /// ```
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 pub type BackoffSeconds = Bounded<BackoffSecondsBounds>;
 
 /// The longest identifier or password a credential check reads: 1 byte to 64 KiB.

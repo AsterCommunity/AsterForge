@@ -2,9 +2,9 @@
 //! tested in `aster_forge_utils::setting`.
 
 #[cfg(any(
-    feature = "jwt",
+    feature = "tokens",
     feature = "password",
-    feature = "login-backoff",
+    feature = "credentials",
     feature = "credentials",
     feature = "verification",
     feature = "mfa"
@@ -14,9 +14,9 @@ use super::*;
 /// One setting's range, after checking that both ends convert and the values next to them do
 /// not.
 #[cfg(any(
-    feature = "jwt",
+    feature = "tokens",
     feature = "password",
-    feature = "login-backoff",
+    feature = "credentials",
     feature = "credentials",
     feature = "verification",
     feature = "mfa"
@@ -33,10 +33,10 @@ fn range<S: Bounds>() -> (u64, u64, &'static str) {
 }
 
 /// One day in seconds.
-#[cfg(any(feature = "jwt", feature = "login-backoff", feature = "verification"))]
+#[cfg(any(feature = "tokens", feature = "credentials", feature = "verification"))]
 const DAY: u64 = 24 * 60 * 60;
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 #[test]
 fn jwt_settings_have_their_documented_ranges() {
     assert_eq!(
@@ -59,7 +59,7 @@ fn password_settings_have_their_documented_ranges() {
     );
 }
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 #[test]
 fn backoff_settings_have_their_documented_ranges() {
     assert_eq!(
@@ -114,7 +114,7 @@ fn mfa_settings_have_their_documented_ranges() {
 
 /// The longest token lifetime added to the latest time the clock can read stays representable:
 /// issuing cannot overflow on a lifetime that parsed.
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 #[test]
 fn the_longest_token_lifetime_never_overflows_an_expiry() {
     let latest = chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp();

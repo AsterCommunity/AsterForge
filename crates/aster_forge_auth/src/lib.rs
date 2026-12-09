@@ -1,6 +1,6 @@
 //! Product-neutral local session authentication mechanics.
 //!
-//! `aster_forge_auth` owns JWT token contracts and their validation (feature `jwt`),
+//! `aster_forge_auth` owns JWT token contracts and their validation (feature `tokens`),
 //! password-hash execution (`password`), login failure backoff (`login-backoff`) and the one
 //! local-password entry point (`credentials`). Feature `store` adds [`AccountId`] stores: the
 //! lock-order witness of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction.
@@ -35,9 +35,9 @@
 
 pub mod shared;
 
-#[cfg(any(feature = "password", feature = "login-backoff"))]
+#[cfg(feature = "password")]
 pub mod credentials;
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 pub mod tokens;
 
 #[cfg(feature = "accounts")]
@@ -53,5 +53,5 @@ pub mod mfa;
 #[cfg(feature = "verification")]
 pub mod verification;
 
-#[cfg(feature = "account-flows")]
+#[cfg(feature = "flows")]
 pub mod flows;

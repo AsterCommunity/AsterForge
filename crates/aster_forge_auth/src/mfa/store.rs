@@ -263,7 +263,7 @@ fn aad(account: AccountId, slot: Slot) -> String {
 }
 
 /// The `aster_forge_auth_totp_factors` and `aster_forge_auth_recovery_codes` tables (features
-/// `mfa` and `store`).
+/// `mfa`).
 ///
 /// - **TOTP** (RFC 6238: HMAC-SHA1, six digits, 30-second steps, 20-byte secrets): a code of
 ///   the current step or one step either side is accepted, and only if its step is later than the

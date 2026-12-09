@@ -59,7 +59,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
     );
 }
 
-/// The `aster_forge_auth_verification_tokens` table (features `verification` and `store`): one-time
+/// The `aster_forge_auth_verification_tokens` table (feature `verification`): one-time
 /// links and codes, one per purpose and subject.
 ///
 /// - **Secrets are never stored.** A link's secret is derived under the [`LinkKey`] from the

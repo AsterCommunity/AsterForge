@@ -1,4 +1,4 @@
-//! The account flows that mail a link (feature `account-flows`): a password reset and the
+//! The account flows that mail a link (feature `flows`): a password reset and the
 //! activation mail asked for again, answered at once and delivered by a worker.
 //!
 //! - **The request path does no database work.** [`AccountFlows::request_password_reset`] and

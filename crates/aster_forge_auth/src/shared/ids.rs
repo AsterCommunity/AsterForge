@@ -3,13 +3,13 @@
 //! external identity tables reference it with `ON DELETE RESTRICT` keys. [`AccountPublicId`] is the
 //! account's public identity, a UUID v4 in the product's own column, and the only JWT subject: the
 //! internal id never reaches a client. [`SessionVersion`] is the account-wide session generation;
-//! [`SessionId`] and [`RefreshJti`] (feature `jwt`) name a session and its single-use refresh.
+//! [`SessionId`] and [`RefreshJti`] (feature `tokens`) name a session and its single-use refresh.
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 use super::error::{AuthError, Result};
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 use std::fmt;
 
 pub use public_id::{AccountPublicId, AccountPublicIdError};
@@ -46,7 +46,7 @@ impl std::fmt::Display for AccountId {
     }
 }
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 macro_rules! identifier {
     ($name:ident, $doc:literal, $redact:expr) => {
         #[doc = $doc]
@@ -91,20 +91,20 @@ macro_rules! identifier {
     };
 }
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 identifier!(
     SessionId,
     "Server-side session identity, distinct from its single-use refresh JTI.",
     false
 );
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 identifier!(
     RefreshJti,
     "Single-use refresh identity. Debug output is always redacted.",
     true
 );
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 pub(crate) fn validate_identifier(value: &str) -> Result<()> {
     if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
         return Err(AuthError::InvalidPolicy);

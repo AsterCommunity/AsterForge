@@ -2,14 +2,15 @@
 //! Exercises each capability without relying on features unified by the Forge workspace.
 
 fn main() {
-    #[cfg(feature = "jwt")]
+    #[cfg(feature = "tokens")]
     jwt::run();
     #[cfg(feature = "password")]
     {
-        let concurrency: aster_forge_auth::credentials::PasswordHashConcurrency = "2".parse().unwrap();
+        let concurrency: aster_forge_auth::credentials::PasswordHashConcurrency =
+            "2".parse().unwrap();
         let _runtime = aster_forge_auth::credentials::PasswordHashRuntime::new(concurrency);
     }
-    #[cfg(feature = "login-backoff")]
+    #[cfg(feature = "credentials")]
     assert!(!aster_forge_auth::credentials::LoginBackoff::disabled().is_enabled());
     #[cfg(feature = "credentials")]
     assert_eq!(
@@ -18,10 +19,13 @@ fn main() {
     );
 }
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 mod jwt {
     use aster_forge_auth::shared::{AccountPublicId, SessionId, SessionVersion};
-    use aster_forge_auth::tokens::{AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, Restriction, TokenLifetime, TokenLifetimes};
+    use aster_forge_auth::tokens::{
+        AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier,
+        RandomIdSource, Restriction, TokenLifetime, TokenLifetimes,
+    };
     use aster_forge_utils::time::SystemClock;
     use std::sync::Arc;
 

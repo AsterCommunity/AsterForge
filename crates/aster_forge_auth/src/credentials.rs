@@ -3,18 +3,18 @@
 //! ([`CredentialVerifier`], `credentials`): identifier parsing, the backoff check, the lookup, one
 //! hash (a dummy for unknown accounts), then the account.
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 mod identifier;
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 mod login_backoff;
 #[cfg(feature = "password")]
 mod password;
 #[cfg(feature = "credentials")]
 mod verifier;
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 pub use identifier::{CredentialIdentifier, ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES};
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 pub use login_backoff::{
     LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
     MAX_LOGIN_BACKOFF_DOUBLINGS, login_backoff_source,
@@ -30,7 +30,7 @@ pub use verifier::{
     DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };
 
-#[cfg(feature = "login-backoff")]
+#[cfg(feature = "credentials")]
 pub use crate::shared::setting::{
     BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds,
 };

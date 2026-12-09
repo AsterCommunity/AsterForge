@@ -60,7 +60,7 @@ impl ForgeStore for AccountStore {
 impl AccountStore {
     /// The database the store was connected to: what the account flows begin their transactions
     /// on, so they cannot run on another one.
-    #[cfg(feature = "account-flows")]
+    #[cfg(feature = "flows")]
     pub(crate) const fn connection(&self) -> &DatabaseConnection {
         &self.db
     }

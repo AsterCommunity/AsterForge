@@ -1,4 +1,4 @@
-//! The lock-order witness [`AuthTxn`] and [`AuthConnection`], which opens it (feature `store`).
+//! The lock-order witness [`AuthTxn`] and [`AuthConnection`], which opens it (feature `accounts`).
 //!
 //! [`AuthTxn`] is the witness of the global lock order of auth writes:
 //!
