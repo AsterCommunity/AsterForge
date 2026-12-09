@@ -243,8 +243,10 @@ impl std::error::Error for StrEnumError {}
 ///
 /// ```compile_fail
 /// aster_forge_macros::str_enum! {
-///     #[cfg_attr(all(), derive(PartialOrd), serde(rename_all = "UPPERCASE"))]
-///     enum Renamed { Only => "only" }
+///     enum Fallback {
+///         #[cfg_attr(all(), doc = "Anything else.", serde(other))]
+///         Unknown => "unknown",
+///     }
 /// }
 /// ```
 ///
