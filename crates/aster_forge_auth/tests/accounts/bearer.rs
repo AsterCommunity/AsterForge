@@ -459,7 +459,7 @@ pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
         );
         assert!(!sessions.revoke_bearer_in(&held, &token).await?);
         let probed: Result<(), aster_forge_db::DbError> = with_transaction(&probe, async |txn| {
-            txn.execute_unprepared(&lock_now)
+            txn.execute_sql(&lock_now)
                 .await
                 .map(|_| ())
                 .map_err(aster_forge_db::DbError::from)

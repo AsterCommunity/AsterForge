@@ -22,5 +22,6 @@ table def "rotated_at" "timestamp_with_timezone_text"
 table def "session_version" "integer" NOT NULL
 table def "signed_in_at" "timestamp_with_timezone_text" NOT NULL
 table def "token_hash" "varchar" ( 64 )
+table def CONSTRAINT "ck_aster_forge_auth_sessions_kind" CHECK ( ( "kind" = 'browser' AND "token_hash" IS NULL AND "current_refresh_jti" IS NOT NULL AND "current_issued_at" IS NOT NULL AND "current_access_expires_at" IS NOT NULL ) OR ( "kind" = 'bearer' AND "token_hash" IS NOT NULL AND "current_refresh_jti" IS NULL AND "current_issued_at" IS NULL AND "current_access_expires_at" IS NULL AND "previous_refresh_jti" IS NULL AND "restriction" = 'none' ) )
 table def FOREIGN KEY ( "account_id" ) REFERENCES "aster_forge_auth_accounts" ( "id" ) ON DELETE RESTRICT
 table options 

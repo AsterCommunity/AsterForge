@@ -24,7 +24,7 @@ use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::sea_orm::DatabaseConnection;
-use sea_orm_migration::sea_orm::sea_query::{Alias, Check, Expr};
+use sea_orm_migration::sea_orm::sea_query::{Alias, Check, Expr, ExprTrait as _};
 
 /// The suite whose shared containers these tests' databases live on.
 #[cfg(feature = "database-container-tests")]
