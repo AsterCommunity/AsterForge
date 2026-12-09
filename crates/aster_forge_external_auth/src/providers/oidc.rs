@@ -28,10 +28,12 @@ use super::endpoint::{
     RESPONSE_MAX_BYTES, Replies, ReplyRules, request_failed, rfc_problem, transport_problem,
 };
 
-use crate::provider::{
-    ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
-    ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
-    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+use crate::{
+    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    provider::{
+        ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
+        ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+    },
 };
 
 const OIDC_ISSUER_MAX_LEN: usize = 512;

@@ -8,15 +8,17 @@ use async_trait::async_trait;
 use reqwest::header;
 use serde::Deserialize;
 
-use crate::provider::{
-    ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
-    ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
-    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
-};
 use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
     ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderProblem, ProviderReply,
     ProviderStep, Result,
+};
+use crate::{
+    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    provider::{
+        ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
+        ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+    },
 };
 
 use super::endpoint::{ErrorReply, Replies, request_failed, rfc_problem};

@@ -13,7 +13,7 @@ use sea_orm::{
     QueryOrder as _, QuerySelect as _,
 };
 
-use super::types::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
+use super::identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
 use super::{DOMAIN, Result, database, identity};
 
 pub(crate) mod link;

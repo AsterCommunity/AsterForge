@@ -5,13 +5,15 @@
 
 use async_trait::async_trait;
 
-use crate::provider::{
-    ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
-    ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
-    ExternalAuthProviderTestResult,
-};
 use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ProviderProblem, Result};
+use crate::{
+    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    provider::{
+        ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
+        ExternalAuthProviderTestResult,
+    },
+};
 
 use super::endpoint::{ErrorReply, rfc_problem};
 use super::oidc::{OidcProviderDriver, exchange_profile};

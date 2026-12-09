@@ -13,15 +13,17 @@ use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use crate::provider::{
-    ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
-    ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
-    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
-};
 use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
     ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
     Result,
+};
+use crate::{
+    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    provider::{
+        ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
+        ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+    },
 };
 
 use super::endpoint::{Replies, ReplyRules, read_body, request_failed, rfc_problem};
