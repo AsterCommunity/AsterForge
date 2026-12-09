@@ -462,7 +462,7 @@ pub struct Reverified<'t> {
 
 impl<'t> Reverified<'t> {
     /// The account's lock.
-    #[must_use]
+    #[must_use = "the lock is borrowed to act under it"]
     pub const fn held(&self) -> &Held<'t, stage::Mfa> {
         &self.held
     }

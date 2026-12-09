@@ -20,10 +20,10 @@ fn main() {
 
 #[cfg(feature = "jwt")]
 mod jwt {
+    // Tokens are issued by the account kernel's sessions (feature `accounts`), so `jwt` alone
+    // verifies: construction works and a token it didn't sign is refused.
     use aster_forge_auth::{
-        AccountPublicId, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
-        JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetime,
-        TokenLifetimes,
+        AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtVerifier,
     };
     use aster_forge_utils::time::SystemClock;
     use std::sync::Arc;
@@ -38,35 +38,12 @@ mod jwt {
             let domain = JwtDomain::new("product", "local-web")
                 .unwrap()
                 .with_algorithm(algorithm);
-            let clock = Arc::new(SystemClock);
-            let signer = JwtSigner::new(
-                key.clone(),
-                domain.clone(),
-                clock.clone(),
-                Arc::new(RandomIdSource),
-            );
-            let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), clock);
-            let pair = signer
-                .issue(
-                    AccountPublicId::generate(),
-                    SessionId::new("s").unwrap(),
-                    SessionVersion::new(7),
-                    Restriction::None,
-                    TokenLifetimes {
-                        access: TokenLifetime::secs::<60>(),
-                        refresh: TokenLifetime::secs::<600>(),
-                    },
-                )
-                .unwrap();
+            let verifier =
+                JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), Arc::new(SystemClock));
             assert!(
                 verifier
-                    .verify(&pair.access_token, AuthTokenType::Access)
-                    .is_ok()
-            );
-            assert!(
-                verifier
-                    .verify(&pair.refresh_token, AuthTokenType::Refresh)
-                    .is_ok()
+                    .verify("not.a.token", AuthTokenType::Access)
+                    .is_err()
             );
         }
     }

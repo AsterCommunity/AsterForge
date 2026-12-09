@@ -38,7 +38,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `aster_forge_auth_sessions`: every session of an account, keyed by its `sid`, with a foreign key
   to the account table, and indexes by account and by expiry.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
-  (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
+  (`aster_forge_config::system::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 - `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
   (`aster_forge_auth::verification::migrations()`, features `verification` and
   `migrations` of `aster_forge_auth`) — `aster_forge_auth_verification_tokens`.
@@ -51,7 +51,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities`,
   `…/m20261203_000002_external_auth_login_flows` and
   `…/m20261203_000003_external_auth_pending_flows`
-  (`aster_forge_external_auth::migrations()`, feature `migrations`) — the external identity,
+  (`aster_forge_external_auth::store::migrations()`, feature `migrations`) — the external identity,
   login flow and pending flow tables (#148). The identities' `account_id` references the
   account table (`ON DELETE RESTRICT`), so the set requires `com.astercosm.forge.auth.accounts`:
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
@@ -242,7 +242,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db_migration::legacy::LegacyImport::parents(&[ParentKey { column, table,
   parent_column }])` refuses, before anything changes, legacy rows whose parent row is not there
   yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
-  parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
+  parent_table, ids }`). `aster_forge_external_auth::store::legacy::identities()` declares its
   account key, so identities imported before their accounts are named instead of failing at the
   first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::insert_keeping_ids(db,
   statement)` runs an `INSERT` that copies ids, keeping ids of `0` on `MySQL`, for other imports.
@@ -1621,6 +1621,24 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_cloud_files_*` same-named modules untangled; core items have one path (breaking
+  for core module paths, #556)** — `aster_forge_cloud_files_core` has one domain, so its items
+  are public at the root only: its 17 modules are now private, and module paths such as
+  `aster_forge_cloud_files_core::backend::CloudBackend` or
+  `aster_forge_cloud_files_core::backend_error::CloudBackendError` are gone; import
+  `aster_forge_cloud_files_core::CloudBackend` and the rest from the root, which re-exports every
+  item as before. Inside the crates (no other public path changes):
+  - core: `backend_error` becomes `backend/error`, apart from the crate's own `error`; the upload
+    runner tests move from `#[path = "upload_runner_tests.rs"]` to `upload/runner_tests.rs`.
+  - windows: the CFAPI FFI is grouped under `native/`: `native.rs` becomes `native/calls.rs` and
+    `native_connection` becomes `native/connection`, so its `snapshot.rs` no longer sits beside
+    the portable `connection/snapshot.rs` under the same parent name. The inline tests of
+    `waiter_registry` move to `waiter_registry/tests.rs`.
+  - linux: the root `namespace` and `remote` (acceptance of namespace changes) move to
+    `acceptance/{namespace, remote}`, apart from `writeback/{namespace, remote}` (applying them).
+
+  Pure move: no behaviour change.
+
 - **`aster_forge_runtime`, `aster_forge_mail`, `aster_forge_audit` and `aster_forge_db_migration`
   laid out by domain (breaking, #557)** — every public item has one path, at the crate root:
   - `aster_forge_runtime`: the public modules `buffered`, `component`, `health`, `lease`,
@@ -1685,6 +1703,29 @@ cutover: stop old instances before the new one migrates. (#139)
   `component`, `wakeup`, `temp`); `schedule.rs` is split into its types, the leased group and
   the runner. The modules stay private and every item keeps its one path at the crate root, so no
   public path changes. Pure move: no behaviour change.
+- **`aster_forge_external_auth` laid out by domain, one path per item (breaking, #552)** — the
+  public paths are the domain modules `provider`, `flow` and `store`, and the root re-exports
+  only the crate-wide error types (`ExternalAuthError`, `ExternalAuthFieldProblem`,
+  `OAuth2ErrorCode`, `ProviderFailure`, `ProviderFailureClass`, `ProviderProblem`,
+  `ProviderReply`, `ProviderStep`, `Result`). The built-in drivers are the feature-gated
+  submodules of `provider` (RFC 0004 rules 3 and 4: no `provider`/`providers` siblings).
+
+  | Before | After |
+  | --- | --- |
+  | `ExternalAuthProviderKind`, `ExternalAuthProtocol`, `ExternalAuthProviderOptions`, `MicrosoftExternalAuthProviderOptions`, `EXTERNAL_AUTH_TYPE_STORAGE_LEN`, `parse_external_auth_provider_options`, `serialize_external_auth_provider_options` (root or `types::`) | `provider::<item>` |
+  | `ExternalAuthProviderDriver`, `ExternalAuthProviderDescriptor`, `ExternalAuthProviderConfig`, `ExternalAuthProviderTestCheck`, `ExternalAuthProviderTestResult` (root or `driver::`) | `provider::<item>` |
+  | `ExternalAuthProviderRegistry`, `default_registry` (root or `registry::`) | `provider::<item>` |
+  | `normalize::<item>` | `provider::normalize::<item>` |
+  | `providers::{oidc, oauth2, github, google, microsoft, qq}::<item>` | `provider::{oidc, oauth2, github, google, microsoft, qq}::<item>` (same features) |
+  | `ExternalAuthAuthorizationStart`, `ExternalAuthCallback`, `ExternalAuthProfile` (root or `driver::`) | `flow::<item>` |
+  | `ExternalIdentityStore`, `ExternalIdentity`, `ExternalAuthField`, `ExternalAuthStoreError`, `IdentityCursor`, `IdentityPage`, `IdentityId`, `IdentityNamespace`, `IdentitySubject`, `ProviderId`, `MAX_IDENTITY_PAGE`, `DOMAIN` | `store::<item>` |
+  | `migrations()`, `legacy::<item>` | `store::migrations()`, `store::legacy::<item>` |
+
+  In the source, `types.rs` is `provider/kind.rs`, the flow values left `driver.rs` for `flow.rs`,
+  `store/types.rs` is `store/identifiers.rs`, the migrations moved under `store/`, `mod.rs` files
+  and `#[path]` are gone, the test support module is `testing`, and the long inline tests
+  (`provider/microsoft.rs`, `provider/registry.rs`) and test files (`store/migrations/tests.rs`,
+  `store/tests/identities.rs`) are split by group. Pure move: no behaviour change.
 - **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
   #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
   their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,

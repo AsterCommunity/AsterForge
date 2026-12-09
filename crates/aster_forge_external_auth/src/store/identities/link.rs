@@ -17,7 +17,7 @@ use chrono::{DateTime, TimeDelta};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, NotSet, QueryFilter as _, Set};
 
-use super::super::types::{IdentityNamespace, IdentitySubject, ProviderId};
+use super::super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::super::{
     ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, identity,
 };
