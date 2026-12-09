@@ -20,7 +20,7 @@ use super::error::{
 use super::policy::Lifetime;
 use super::secret::{CodeHashKey, IssueId, LinkKey, TokenKeys, random_hash};
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
-use crate::AuthTxn;
+use crate::shared::AuthTxn;
 use crate::shared::stage::Holder;
 
 mod code;
@@ -43,7 +43,7 @@ use entity as token;
 /// The auth domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.auth/<entry>`) and [`VerificationTokenStore`]'s `ForgeStore::DOMAIN`.
 /// The MFA tables are their own domain within it (`com.astercosm.forge.auth.mfa`).
-pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.auth");
+pub const VERIFICATION_DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.auth");
 
 const LINK: &str = "link";
 const CODE: &str = "code";
@@ -77,7 +77,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 ///
 /// Every write takes an [`AuthTxn`] at the `Token` stage of the lock order (account → flow →
 /// mfa → cooldown → **token** → identity) inside the product's
-/// transaction of an [`AuthConnection`](crate::AuthConnection); anonymous flows (a `flow:`
+/// transaction of an [`AuthConnection`](crate::shared::AuthConnection); anonymous flows (a `flow:`
 /// subject) use it without an account. Each write locks its row first and reads the clock after
 /// the lock, so a write that waited records the time it ran at: the store holds the product's
 /// clock as an [`aster_forge_db::clock::Clock`], which reads only with a lock witness
@@ -115,7 +115,7 @@ impl std::fmt::Debug for VerificationTokenStore {
 }
 
 impl ForgeStore for VerificationTokenStore {
-    const DOMAIN: ReverseDns = DOMAIN;
+    const DOMAIN: ReverseDns = VERIFICATION_DOMAIN;
     type Config = TokenKeys;
 
     fn tables() -> Vec<TableSpec> {

@@ -116,7 +116,7 @@ fn entity_tables() -> [EntityTable; 3] {
             .foreign_key(ForgeForeignKey::new(
                 i::ACCOUNT_KEY,
                 i::ACCOUNT_ID,
-                ForgeTableName::new(aster_forge_auth::ACCOUNTS_TABLE),
+                ForgeTableName::new(aster_forge_auth::shared::ACCOUNTS_TABLE),
                 "id",
             )),
         EntityTable::of::<login_flow::Entity>()
@@ -604,7 +604,7 @@ async fn adoption_moves_identities(backend: Backend) {
         .await
         .expect("find")
         .expect("imported");
-    assert_eq!(alice.account, aster_forge_auth::AccountId::new(1));
+    assert_eq!(alice.account, aster_forge_auth::shared::AccountId::new(1));
     assert_eq!(alice.email_snapshot.as_deref(), Some("a@example.com"));
     assert_eq!(alice.display_name_snapshot.as_deref(), Some("Alice"));
     assert_eq!(alice.created_at, time("2026-05-01T10:00:00Z"));
@@ -865,7 +865,7 @@ async fn identities_reference_accounts(backend: Backend) {
     );
     let delete = format!(
         "DELETE FROM {} WHERE id = 1",
-        aster_forge_auth::ACCOUNTS_TABLE
+        aster_forge_auth::shared::ACCOUNTS_TABLE
     );
     assert!(
         db.execute_sql(&delete).await.is_err(),

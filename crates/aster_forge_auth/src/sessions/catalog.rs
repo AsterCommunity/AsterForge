@@ -7,7 +7,8 @@ use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 
 use super::ForeignKeyAction;
-use crate::{ACCOUNTS_DOMAIN, PENDING_SIGN_INS_TABLE, SESSIONS_TABLE};
+use crate::accounts::ACCOUNTS_DOMAIN;
+use crate::shared::{PENDING_SIGN_INS_TABLE, SESSIONS_TABLE};
 
 /// The verified connection and the process's clock: the account and session tables, checked as
 /// every `ForgeStore` is.

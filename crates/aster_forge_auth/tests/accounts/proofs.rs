@@ -1,9 +1,11 @@
 //! The proofs: which tokens make which session proof, and the password as a first factor.
 
+use aster_forge_auth::credentials::{
+    CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
+};
 use aster_forge_auth::sessions::{
     AccessReviewProof, PasswordChangeProof, Refresh, SessionProofError,
 };
-use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
 use aster_forge_validation::login::LoginIdentifier;
 
 use super::*;
@@ -22,7 +24,7 @@ async fn restrict(db: &DatabaseConnection, account: AccountId, name: &str) {
         db,
         &format!(
             "UPDATE {} SET restriction = '{name}' WHERE account_id = {account}",
-            aster_forge_auth::SESSIONS_TABLE
+            aster_forge_auth::shared::SESSIONS_TABLE
         ),
     )
     .await;

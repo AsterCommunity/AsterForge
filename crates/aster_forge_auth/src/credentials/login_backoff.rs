@@ -58,7 +58,8 @@ use aster_forge_cache::CacheBackend;
 
 use aster_forge_utils::time::TimeSource;
 
-use crate::{AuthError, BackoffSeconds, BackoffThreshold, CredentialIdentifier, Result};
+use crate::credentials::{BackoffSeconds, BackoffThreshold, CredentialIdentifier};
+use crate::shared::{AuthError, Result};
 
 /// Upper bound for the doublings between a policy's initial delay and its cap: the cap may be at
 /// most `initial_delay × 2^16`, so the schedule reaches its cap by the `threshold + 16`-th
@@ -203,7 +204,7 @@ impl Default for LoginBackoffPolicy {
 /// or source.
 ///
 /// [`LoginIdentifier`]: aster_forge_validation::login::LoginIdentifier
-/// [`ExactIdentifier`]: crate::ExactIdentifier
+/// [`ExactIdentifier`]: crate::credentials::ExactIdentifier
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginBackoffKey {
     digest: String,
@@ -224,7 +225,7 @@ impl LoginBackoffKey {
     /// value on three lines, so the two kinds differ in their number of newlines.
     ///
     /// [`LoginIdentifier`]: aster_forge_validation::login::LoginIdentifier
-    /// [`ExactIdentifier`]: crate::ExactIdentifier
+    /// [`ExactIdentifier`]: crate::credentials::ExactIdentifier
     fn from_parts(identifier: &str, source_label: &str) -> Self {
         Self {
             digest: aster_forge_crypto::sha256_hex(

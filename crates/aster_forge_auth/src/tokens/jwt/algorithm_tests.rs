@@ -1,7 +1,8 @@
 //! Fixed wire vectors from the previous JWT codec, independently checked with Python's
 //! stdlib hmac/hashlib. They pin access and refresh compatibility for all three algorithms.
 
-use crate::*;
+use crate::shared::*;
+use crate::tokens::*;
 use aster_forge_utils::time::ManualClock;
 use std::sync::Arc;
 

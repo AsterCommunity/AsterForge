@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use aster_forge_auth::accounts::{AccountLock, AccountStore, Held};
-use aster_forge_auth::stage::{NoAccount, Open};
-use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
+use aster_forge_auth::shared::stage::{NoAccount, Open};
+use aster_forge_auth::shared::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,

@@ -9,11 +9,12 @@ use aster_forge_auth::sessions::{
     PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT, PendingLookup, PendingToken, SessionTokens,
     Sessions,
 };
+use aster_forge_auth::shared::PENDING_SIGN_INS_TABLE;
 use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_auth::sign_in::{ContinuedLock, SignInLock};
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput};
-use aster_forge_auth::{
-    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, PENDING_SIGN_INS_TABLE, RandomIdSource,
+use aster_forge_auth::tokens::{
+    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
 };
 
 use super::sign_in::StepError;

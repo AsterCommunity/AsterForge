@@ -23,7 +23,8 @@ use super::error::{AccountStoreError, Result};
 use super::model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount,
 };
-use crate::{AccountId, AccountPublicId, PasswordHash, SessionVersion};
+use crate::credentials::PasswordHash;
+use crate::shared::{AccountId, AccountPublicId, SessionVersion};
 
 mod entity;
 #[cfg(feature = "migrations")]

@@ -12,10 +12,10 @@ use super::policy::{MailPolicy, purpose};
 use super::queue::Request;
 use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
 use crate::shared::stage::{Cooldown, NoAccount, Open, Token};
+use crate::shared::{AccountId, AuthConnection, AuthTxn};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
 };
-use crate::{AccountId, AuthConnection, AuthTxn};
 
 /// How a request ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

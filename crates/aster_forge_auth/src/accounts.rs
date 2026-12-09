@@ -2,7 +2,7 @@
 //! which address and password, every session they have, and the first lock of every auth write.
 //!
 //! [`AccountStore`] owns `aster_forge_auth_accounts` and [`Sessions`] `aster_forge_auth_sessions`
-//! (domain [`ACCOUNTS_DOMAIN`](crate::ACCOUNTS_DOMAIN)). Products keep everything else about a
+//! (domain [`ACCOUNTS_DOMAIN`](crate::accounts::ACCOUNTS_DOMAIN)). Products keep everything else about a
 //! user (role, quota, display name) in a profile table of their own whose key references the
 //! account's `id`, and their per-session extras (address, user agent, last seen) in a table keyed
 //! by the session's `sid`.
@@ -33,7 +33,7 @@
 //!   read that counts the others.
 //!
 //! Every transaction that writes runs on `aster_forge_db`'s retrying boundaries over an
-//! [`AuthConnection`](crate::AuthConnection). Issuing a session:
+//! [`AuthConnection`](crate::shared::AuthConnection). Issuing a session:
 //!
 //! ```ignore
 //! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {

@@ -9,7 +9,7 @@ use sea_orm_migration::prelude::SchemaManager;
 
 use super::error::AccountImportError;
 use super::{AccountImport, PublicIdSource, sequence};
-use crate::{ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE};
+use crate::shared::{ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE};
 
 mod mysql;
 mod postgres;

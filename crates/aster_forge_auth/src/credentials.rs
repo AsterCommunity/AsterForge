@@ -29,3 +29,12 @@ pub use verifier::{
     CredentialRejection, CredentialRejectionReason, CredentialVerifier,
     DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };
+
+#[cfg(feature = "login-backoff")]
+pub use crate::shared::setting::{
+    BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds,
+};
+#[cfg(feature = "credentials")]
+pub use crate::shared::setting::{InputBytes, InputBytesBounds};
+#[cfg(feature = "password")]
+pub use crate::shared::setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};

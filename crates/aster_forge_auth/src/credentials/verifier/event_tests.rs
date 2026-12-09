@@ -14,7 +14,7 @@ use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_utils::time::ManualClock;
 
 use super::*;
-use crate::{LoginBackoffPolicy, PasswordHashConcurrency};
+use crate::credentials::{LoginBackoffPolicy, PasswordHashConcurrency};
 
 const PASSWORD: &str = "canary horse";
 
@@ -48,10 +48,10 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-            crate::BackoffThreshold::new::<1>(),
-            crate::BackoffSeconds::secs::<900>(),
-            crate::BackoffSeconds::secs::<2>(),
-            crate::BackoffSeconds::secs::<60>(),
+            crate::credentials::BackoffThreshold::new::<1>(),
+            crate::credentials::BackoffSeconds::secs::<900>(),
+            crate::credentials::BackoffSeconds::secs::<2>(),
+            crate::credentials::BackoffSeconds::secs::<60>(),
         )
         .unwrap(),
         Arc::new(ManualClock::new(
@@ -196,10 +196,10 @@ async fn a_verified_credential_hides_the_account_and_identifier_in_debug() {
 struct ExactAccounts;
 
 impl IdentifierParser for ExactAccounts {
-    type Identifier = crate::ExactIdentifier;
+    type Identifier = crate::credentials::ExactIdentifier;
 
-    fn parse_identifier(&self, submitted: &str) -> Option<crate::ExactIdentifier> {
-        crate::ExactIdentifier::new(
+    fn parse_identifier(&self, submitted: &str) -> Option<crate::credentials::ExactIdentifier> {
+        crate::credentials::ExactIdentifier::new(
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.drive.webdav"),
             submitted,
         )
@@ -216,10 +216,10 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-            crate::BackoffThreshold::new::<1>(),
-            crate::BackoffSeconds::secs::<900>(),
-            crate::BackoffSeconds::secs::<2>(),
-            crate::BackoffSeconds::secs::<60>(),
+            crate::credentials::BackoffThreshold::new::<1>(),
+            crate::credentials::BackoffSeconds::secs::<900>(),
+            crate::credentials::BackoffSeconds::secs::<2>(),
+            crate::credentials::BackoffSeconds::secs::<60>(),
         )
         .unwrap(),
         Arc::new(ManualClock::new(

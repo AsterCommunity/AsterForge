@@ -16,8 +16,8 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [
             ACCOUNTS_TABLE,
-            aster_forge_auth::SESSIONS_TABLE,
-            aster_forge_auth::PENDING_SIGN_INS_TABLE,
+            aster_forge_auth::shared::SESSIONS_TABLE,
+            aster_forge_auth::shared::PENDING_SIGN_INS_TABLE,
             TOTP_TABLE,
             RECOVERY_TABLE
         ]

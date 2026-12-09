@@ -6,6 +6,9 @@
 mod id_source;
 mod jwt;
 
+pub use crate::shared::setting::{
+    JwtLeeway, JwtLeewayBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
+};
 #[cfg(feature = "accounts")]
 pub use id_source::{IdSource, RandomIdSource};
 #[cfg(feature = "accounts")]

@@ -18,7 +18,7 @@ pub(super) const ENTRY: CreateForgeTable =
 const ACCOUNT_KEY: ForgeForeignKey = ForgeForeignKey::new(
     names::TOTP_ACCOUNT_KEY,
     names::ACCOUNT_ID,
-    ForgeTableName::new(crate::ACCOUNTS_TABLE),
+    ForgeTableName::new(crate::shared::ACCOUNTS_TABLE),
     "id",
 );
 

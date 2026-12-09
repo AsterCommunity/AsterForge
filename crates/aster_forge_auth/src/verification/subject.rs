@@ -4,8 +4,8 @@
 use aster_forge_db::schema::ReverseDns;
 
 use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
-use crate::AccountId;
-use crate::AuthTxn;
+use crate::shared::AccountId;
+use crate::shared::AuthTxn;
 use crate::shared::stage::AccountHeld;
 
 /// Longest encoded subject, in bytes (the column width).

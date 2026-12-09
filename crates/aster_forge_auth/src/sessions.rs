@@ -16,10 +16,10 @@ use sea_orm::{
 use crate::accounts::entity::session as entity;
 use crate::accounts::{Account, AccountStoreError, Held, Result};
 use crate::shared::stage;
+use crate::shared::{AccountId, AccountPublicId, AuthError, RefreshJti, SessionId, SessionVersion};
 use crate::tokens::PairClaims;
-use crate::{
-    AccountId, AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier,
-    RefreshJti, Restriction, SessionId, SessionVersion, TokenLifetimes,
+use crate::tokens::{
+    AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier, Restriction, TokenLifetimes,
 };
 
 mod admin;
@@ -34,6 +34,7 @@ mod rows;
 mod signed_in;
 mod version;
 
+pub use crate::shared::setting::{BearerSessions, BearerSessionsBounds};
 pub use admin::{Actor, AdminLock};
 pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
 pub(crate) use lock::live_row;

@@ -4,8 +4,8 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::stage::{Flow, Identity};
-use aster_forge_auth::{AccountId, AuthConnection};
+use aster_forge_auth::shared::stage::{Flow, Identity};
+use aster_forge_auth::shared::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};

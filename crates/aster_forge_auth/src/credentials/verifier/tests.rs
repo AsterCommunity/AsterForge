@@ -12,7 +12,7 @@ use aster_forge_crypto::{
 use super::*;
 use aster_forge_utils::time::ManualClock;
 
-use crate::{LoginBackoffPolicy, PasswordHashConcurrency};
+use crate::credentials::{LoginBackoffPolicy, PasswordHashConcurrency};
 
 const NOW: i64 = 1_800_000_000;
 const SOURCE: &str = "198.51.100.7";
@@ -68,10 +68,10 @@ async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-            crate::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
-            crate::BackoffSeconds::secs::<900>(),
-            crate::BackoffSeconds::secs::<2>(),
-            crate::BackoffSeconds::secs::<60>(),
+            crate::credentials::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
+            crate::credentials::BackoffSeconds::secs::<900>(),
+            crate::credentials::BackoffSeconds::secs::<2>(),
+            crate::credentials::BackoffSeconds::secs::<60>(),
         )
         .unwrap(),
         Arc::new(fixed(NOW)),

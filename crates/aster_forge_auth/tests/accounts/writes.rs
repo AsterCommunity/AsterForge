@@ -47,7 +47,9 @@ pub(super) async fn bumping_the_session_version_ends_sessions(backend: Backend) 
         else {
             panic!("a live session");
         };
-        let mut held = held.into_held().advance::<aster_forge_auth::stage::Token>();
+        let mut held = held
+            .into_held()
+            .advance::<aster_forge_auth::shared::stage::Token>();
         let returned = store.bump_session_version(&mut held).await?;
         Ok::<_, AccountStoreError>((returned, held.account().session_version()))
     })

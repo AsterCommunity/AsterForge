@@ -10,7 +10,7 @@ use aster_forge_auth::sign_in::{
     ReverifyInput, SecondFactorInput,
 };
 use aster_forge_auth::sign_in::{ReverifyLock, SignInLock};
-use aster_forge_auth::{
+use aster_forge_auth::tokens::{
     JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
     TokenLifetimes,
 };
@@ -218,7 +218,7 @@ pub(super) async fn without_totp_a_first_factor_signs_in_alone(backend: Backend)
             &db,
             &format!(
                 "SELECT COUNT(*) FROM {} WHERE account_id = {BOB}",
-                aster_forge_auth::PENDING_SIGN_INS_TABLE
+                aster_forge_auth::shared::PENDING_SIGN_INS_TABLE
             )
         )
         .await,

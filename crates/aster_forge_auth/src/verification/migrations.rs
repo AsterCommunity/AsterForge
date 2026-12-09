@@ -32,7 +32,7 @@ pub(crate) mod names;
 pub fn migrations() -> ForgeMigrationSet {
     let mut tables = super::VerificationTokenStore::tables();
     tables.extend(super::CooldownStore::tables());
-    ForgeMigrationSet::new(crate::DOMAIN, tables)
+    ForgeMigrationSet::new(super::VERIFICATION_DOMAIN, tables)
         .entry(m20261203_000001_verification_tokens::ENTRY)
         .entry(m20261203_000002_verification_cooldowns::ENTRY)
 }

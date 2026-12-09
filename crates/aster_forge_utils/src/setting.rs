@@ -3,7 +3,7 @@
 //!
 //! A configured value is parsed into its type where it is loaded or saved, and refused there with
 //! a [`SettingError`] that names the setting and the rule, never the refused text. Code that holds
-//! a value never checks it again. Forge's own settings (`aster_forge_auth::TokenLifetime`, ...)
+//! a value never checks it again. Forge's own settings (`aster_forge_auth::tokens::TokenLifetime`, ...)
 //! and a product's are the same type with different ranges:
 //!
 //! ```
@@ -485,7 +485,7 @@ impl SettingError {
         self.setting
     }
 
-    /// Whether this refused a value of `S`, such as `aster_forge_auth::TokenLifetime` or
+    /// Whether this refused a value of `S`, such as `aster_forge_auth::tokens::TokenLifetime` or
     /// [`Switch`]: the typed way to branch on which setting failed.
     #[must_use]
     pub fn is_for<S: Setting>(&self) -> bool {

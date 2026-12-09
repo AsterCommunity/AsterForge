@@ -8,13 +8,13 @@ use tokio::sync::Semaphore;
 
 use aster_forge_crypto::CryptoError;
 
-use crate::PasswordHashConcurrency;
+use crate::credentials::PasswordHashConcurrency;
 
 /// Redacted async password-work errors. Products map these at their own boundary.
 #[derive(Debug, thiserror::Error)]
 pub enum PasswordWorkError {
     /// No immediate execution permit is available. Only returned by
-    /// [`crate::PasswordHashRuntime::try_verify_password`]; queued
+    /// [`crate::credentials::PasswordHashRuntime::try_verify_password`]; queued
     /// verification waits for a permit instead.
     #[error("password work budget exhausted")]
     Busy,
@@ -36,7 +36,7 @@ type Result<T> = std::result::Result<T, PasswordWorkError>;
 /// corrupt, and only the hash checks read it. `Debug` hides it.
 ///
 /// ```compile_fail,E0423
-/// let _ = aster_forge_auth::PasswordHash("password".to_owned());
+/// let _ = aster_forge_auth::credentials::PasswordHash("password".to_owned());
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct PasswordHash(String);

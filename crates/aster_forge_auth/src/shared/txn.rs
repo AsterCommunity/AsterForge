@@ -155,7 +155,7 @@ impl Precedes<Identity> for Token {}
 /// ```
 ///
 /// ```compile_fail,E0624
-/// # use aster_forge_auth::AuthTxn;
+/// # use aster_forge_auth::shared::AuthTxn;
 /// # fn build(txn: &sea_orm::DatabaseTransaction) {
 /// let _forged = AuthTxn::open(txn);
 /// # }
@@ -165,14 +165,14 @@ impl Precedes<Identity> for Token {}
 /// `Account`, and an earlier stage cannot be kept as a copy:
 ///
 /// ```compile_fail,E0277
-/// # fn order(txn: aster_forge_auth::AuthTxn<'_, aster_forge_auth::stage::Token>) {
-/// let _flow = txn.advance::<aster_forge_auth::stage::Flow>();
+/// # fn order(txn: aster_forge_auth::shared::AuthTxn<'_, aster_forge_auth::shared::stage::Token>) {
+/// let _flow = txn.advance::<aster_forge_auth::shared::stage::Flow>();
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0277
-/// # fn order(txn: aster_forge_auth::AuthTxn<'_, aster_forge_auth::stage::Token>) {
-/// let _mfa = txn.advance::<aster_forge_auth::stage::Mfa>();
+/// # fn order(txn: aster_forge_auth::shared::AuthTxn<'_, aster_forge_auth::shared::stage::Token>) {
+/// let _mfa = txn.advance::<aster_forge_auth::shared::stage::Mfa>();
 /// # }
 /// ```
 ///
@@ -374,14 +374,14 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 /// Only a connection begins one; a savepoint does not:
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::AuthConnection;
+/// # use aster_forge_auth::shared::AuthConnection;
 /// # fn nested(txn: &sea_orm::DatabaseTransaction) {
 /// let _ = AuthConnection::new(txn);
 /// # }
 /// ```
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::AuthConnection;
+/// # use aster_forge_auth::shared::AuthConnection;
 /// # use aster_forge_db::transaction::{Fresh, TransactionSource as _};
 /// # fn nested(savepoint: Fresh<'_, sea_orm::DatabaseTransaction>) {
 /// let _ = AuthConnection::open(savepoint);

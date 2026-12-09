@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 use super::*;
-use crate::{ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES};
+use crate::credentials::{ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES};
 
 const WEBDAV: ReverseDns = ReverseDns::new("com.example.drive.webdav");
 const SFTP: ReverseDns = ReverseDns::new("com.example.drive.sftp");
@@ -53,10 +53,10 @@ async fn surfaces(threshold: u32, cache: Arc<dyn CacheBackend>, hasher_policy: u
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-            crate::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
-            crate::BackoffSeconds::secs::<900>(),
-            crate::BackoffSeconds::secs::<2>(),
-            crate::BackoffSeconds::secs::<60>(),
+            crate::credentials::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
+            crate::credentials::BackoffSeconds::secs::<900>(),
+            crate::credentials::BackoffSeconds::secs::<2>(),
+            crate::credentials::BackoffSeconds::secs::<60>(),
         )
         .unwrap(),
         Arc::new(fixed(NOW)),

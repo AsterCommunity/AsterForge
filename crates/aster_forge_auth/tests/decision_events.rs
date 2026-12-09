@@ -18,13 +18,13 @@ use aster_forge_auth::mfa::{
     ImportedTotp, MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome, TotpImport,
     TotpImportSecret,
 };
-use aster_forge_auth::stage::{Cooldown, Mfa, Token};
+use aster_forge_auth::shared::stage::{Cooldown, Mfa, Token};
+use aster_forge_auth::shared::{AccountId, AuthConnection};
 use aster_forge_auth::verification::{
     Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict,
     CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, LinkKey, TokenKeys,
     TokenTtl, VerificationPurpose, VerificationSubject, VerificationTokenStore,
 };
-use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
 };

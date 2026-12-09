@@ -6,25 +6,22 @@ fn main() {
     jwt::run();
     #[cfg(feature = "password")]
     {
-        let concurrency: aster_forge_auth::PasswordHashConcurrency = "2".parse().unwrap();
-        let _runtime = aster_forge_auth::PasswordHashRuntime::new(concurrency);
+        let concurrency: aster_forge_auth::credentials::PasswordHashConcurrency = "2".parse().unwrap();
+        let _runtime = aster_forge_auth::credentials::PasswordHashRuntime::new(concurrency);
     }
     #[cfg(feature = "login-backoff")]
-    assert!(!aster_forge_auth::LoginBackoff::disabled().is_enabled());
+    assert!(!aster_forge_auth::credentials::LoginBackoff::disabled().is_enabled());
     #[cfg(feature = "credentials")]
     assert_eq!(
-        aster_forge_auth::CredentialLimits::default().max_password_bytes(),
-        aster_forge_auth::DEFAULT_MAX_PASSWORD_BYTES
+        aster_forge_auth::credentials::CredentialLimits::default().max_password_bytes(),
+        aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES
     );
 }
 
 #[cfg(feature = "jwt")]
 mod jwt {
-    use aster_forge_auth::{
-        AccountPublicId, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
-        JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetime,
-        TokenLifetimes,
-    };
+    use aster_forge_auth::shared::{AccountPublicId, SessionId, SessionVersion};
+    use aster_forge_auth::tokens::{AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, Restriction, TokenLifetime, TokenLifetimes};
     use aster_forge_utils::time::SystemClock;
     use std::sync::Arc;
 

@@ -298,7 +298,7 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     for offset in [1, 2] {
-        let public_id = aster_forge_auth::AccountPublicId::generate();
+        let public_id = aster_forge_auth::shared::AccountPublicId::generate();
         execute(
             &db,
             &format!(

@@ -6,7 +6,7 @@ use aster_forge_db::DbError;
 use sea_orm_migration::prelude::DbErr;
 
 use super::report::{ImportProblem, ImportReport};
-use crate::AccountId;
+use crate::shared::AccountId;
 
 /// The most refusals a migration error lists; the rest are counted.
 const REPORT_LINES: usize = 100;

@@ -36,7 +36,7 @@ pub(crate) const ENTRY: CreateForgeTable = CreateForgeTable::new(
 const ACCOUNT_KEY: ForgeForeignKey = ForgeForeignKey::new(
     names::SESSIONS_ACCOUNT_KEY,
     names::SESSION_ACCOUNT_ID,
-    ForgeTableName::new(crate::ACCOUNTS_TABLE),
+    ForgeTableName::new(crate::shared::ACCOUNTS_TABLE),
     "id",
 );
 

@@ -254,7 +254,7 @@ impl AccountImport {
             aster_forge_logging::debug!(table = self.users, "legacy users already moved");
             return Ok(AccountImportOutcome::AlreadyMoved);
         }
-        if !manager.has_table(crate::ACCOUNTS_TABLE).await? {
+        if !manager.has_table(crate::shared::ACCOUNTS_TABLE).await? {
             return Err(AccountImportError::TargetMissing);
         }
         source::check_shape(self, manager).await?;

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement};
 
 use super::sequence::quoted;
-use crate::ACCOUNTS_TABLE;
+use crate::shared::ACCOUNTS_TABLE;
 
 /// Every table with a row whose foreign key names an account, by name, sorted.
 pub(super) async fn referencing(conn: &impl ConnectionTrait) -> Result<Vec<String>, DbErr> {

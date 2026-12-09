@@ -42,7 +42,6 @@ from rust_syntax import (
 # crate directory (relative to the repository) -> the layout issue that removes its findings.
 PENDING: dict[str, int] = {
     "crates/aster_forge_audit": 557,
-    "crates/aster_forge_auth": 548,
     "crates/aster_forge_cloud_files/core": 556,
     "crates/aster_forge_config": 550,
     "crates/aster_forge_db": 549,

@@ -14,7 +14,7 @@ use super::migrations::names::TOTP_TABLE;
 use super::store::adopt::{accounts_with_totp, adopt};
 use super::totp::TotpSecret;
 use super::{MfaSecretKeys, TOTP_SKEW_STEPS, TOTP_STEP_SECONDS, TotpStep};
-use crate::AccountId;
+use crate::shared::AccountId;
 
 mod error;
 mod report;
@@ -222,7 +222,7 @@ impl TotpImport {
         manager: &SchemaManager<'_>,
         records: &[ImportedTotp],
     ) -> Result<Judged, TotpImportError> {
-        for table in [crate::ACCOUNTS_TABLE, TOTP_TABLE] {
+        for table in [crate::shared::ACCOUNTS_TABLE, TOTP_TABLE] {
             if !manager.has_table(table).await? {
                 return Err(TotpImportError::TargetMissing { table });
             }

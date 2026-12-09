@@ -17,7 +17,7 @@ use super::{
     check_holder, clock_error, database, ensure_locked, expiry, key, live, lock_existing,
     log_consumed, record, token, write_issue,
 };
-use crate::AuthTxn;
+use crate::shared::AuthTxn;
 use crate::shared::stage::{Holder, Token};
 
 impl VerificationTokenStore {

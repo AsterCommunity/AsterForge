@@ -8,8 +8,8 @@
     )
 )]
 
-use aster_forge_auth::AuthTxn;
-use aster_forge_auth::stage::Identity;
+use aster_forge_auth::shared::AuthTxn;
+use aster_forge_auth::shared::stage::Identity;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};

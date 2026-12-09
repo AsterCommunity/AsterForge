@@ -1,5 +1,5 @@
 use super::SessionVersion;
-use crate::AuthError;
+use crate::shared::AuthError;
 
 /// Runs in every feature set: the type needs no `jwt`.
 #[test]

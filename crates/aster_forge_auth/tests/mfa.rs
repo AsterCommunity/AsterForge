@@ -22,15 +22,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use account_support::{hold, seed_accounts};
+use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
 use aster_forge_auth::accounts::AccountStore;
+use aster_forge_auth::mfa::MFA_DOMAIN;
 use aster_forge_auth::mfa::{
     ImportedTotp, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys, MfaStatus, MfaStore,
     MfaStoreError, RecoveryCodeCount, SecondFactorBudget, SecondFactorBudgetError,
     SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpImport, TotpImportError,
     TotpImportOutcome, TotpImportProblem, TotpImportSecret, TotpStep,
 };
-use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AccountId, AuthConnection, MFA_DOMAIN};
+use aster_forge_auth::shared::stage::Mfa;
+use aster_forge_auth::shared::{ACCOUNTS_TABLE, AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,

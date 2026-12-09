@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
-use crate::AccountId;
+use crate::shared::AccountId;
 use crate::shared::{AuthTxn, Precedes, stage};
 
 /// A live account this transaction locked, with the row as read under the lock, at stage `S` of
@@ -169,7 +169,7 @@ pub enum DeletedLock<'t> {
 /// ```compile_fail,E0451
 /// # use aster_forge_auth::{AuthTxn, accounts::{DeletedAccount, DeletedHeld}};
 /// # fn forge<'t>(
-///     auth: AuthTxn<'t, aster_forge_auth::stage::Account>,
+///     auth: AuthTxn<'t, aster_forge_auth::shared::stage::Account>,
 ///     account: DeletedAccount,
 ///     at: chrono::DateTime<chrono::Utc>,
 /// ) {

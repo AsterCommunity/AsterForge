@@ -9,8 +9,8 @@ use std::fmt;
 
 use aster_forge_validation::ValidationErrorKind;
 
-use crate::AccountId;
 use crate::accounts::{AccountStatus, StandingKind};
+use crate::shared::AccountId;
 
 /// The column of a legacy row that an import refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

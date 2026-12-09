@@ -11,7 +11,7 @@ use sea_orm_migration::SchemaManagerConnection;
 use super::{Pending, execute};
 use crate::accounts::import::error::AccountImportError;
 use crate::accounts::import::sequence::quoted;
-use crate::{ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE};
+use crate::shared::{ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE};
 
 const BACKEND: DatabaseBackend = DatabaseBackend::Sqlite;
 

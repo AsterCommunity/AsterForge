@@ -322,7 +322,10 @@ pub(super) async fn the_cleanup_deletes_only_what_ended(backend: Backend) {
     assert_eq!(
         scalar::<i64>(
             &db,
-            &format!("SELECT COUNT(*) FROM {}", aster_forge_auth::SESSIONS_TABLE)
+            &format!(
+                "SELECT COUNT(*) FROM {}",
+                aster_forge_auth::shared::SESSIONS_TABLE
+            )
         )
         .await,
         Some(1)
@@ -385,7 +388,7 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
         format!(
             "CREATE TABLE {name} (session_id {column} NOT NULL PRIMARY KEY, CONSTRAINT fk_{name} \
              FOREIGN KEY (session_id) REFERENCES {} (id) ON DELETE {action})",
-            aster_forge_auth::SESSIONS_TABLE
+            aster_forge_auth::shared::SESSIONS_TABLE
         )
     };
     execute(&db, &extras_table("product_extras", "CASCADE")).await;
@@ -453,7 +456,7 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
             "CREATE TABLE product_pending_extras (pending_id {column} NOT NULL PRIMARY KEY, \
              CONSTRAINT fk_product_pending_extras FOREIGN KEY (pending_id) REFERENCES {} (id) \
              ON DELETE RESTRICT)",
-            aster_forge_auth::PENDING_SIGN_INS_TABLE
+            aster_forge_auth::shared::PENDING_SIGN_INS_TABLE
         ),
     )
     .await;

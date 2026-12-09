@@ -1,12 +1,10 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
-#[cfg(feature = "accounts")]
-use crate::IdSource;
 use crate::shared::time::unix_seconds;
-use crate::{
-    AccountPublicId, AuthError, JwtLeeway, RefreshJti, Result, SessionId, SessionVersion,
-    TokenBytes, TokenLifetime,
-};
+use crate::shared::{AccountPublicId, AuthError, RefreshJti, Result, SessionId, SessionVersion};
+#[cfg(feature = "accounts")]
+use crate::tokens::IdSource;
+use crate::tokens::{JwtLeeway, TokenBytes, TokenLifetime};
 #[cfg(feature = "accounts")]
 use aster_forge_crypto::hmac_sign;
 use aster_forge_crypto::{HmacAlgorithm, hmac_verify};
@@ -43,7 +41,7 @@ pub enum Restriction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenClaims {
-    /// The account's public id; never the internal [`AccountId`](crate::AccountId). A token whose
+    /// The account's public id; never the internal [`AccountId`](crate::shared::AccountId). A token whose
     /// `sub` is not a canonical UUID v4 (an integer id, say) fails verification.
     pub sub: AccountPublicId,
     /// Server-side session identity, shared by access and refresh credentials.
@@ -267,7 +265,7 @@ pub(crate) struct PairClaims {
 /// The signer of session tokens (feature `accounts`): only the session store
 /// (`accounts::Sessions`) signs, from a session row it wrote, so a token always has a session
 /// behind it. Products construct it with their key, domain and ID source
-/// ([`RandomIdSource`](crate::RandomIdSource) in production) and hand it to the session store.
+/// ([`RandomIdSource`](crate::tokens::RandomIdSource) in production) and hand it to the session store.
 #[cfg(feature = "accounts")]
 #[derive(Clone)]
 pub struct JwtSigner {

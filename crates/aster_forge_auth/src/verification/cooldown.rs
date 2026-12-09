@@ -15,8 +15,10 @@ use sea_orm::{
     QuerySelect as _, Set,
 };
 
-use super::{DOMAIN, VerificationFieldProblem, VerificationPurpose, VerificationSubject};
-use crate::AuthTxn;
+use super::{
+    VERIFICATION_DOMAIN, VerificationFieldProblem, VerificationPurpose, VerificationSubject,
+};
+use crate::shared::AuthTxn;
 use crate::shared::stage::Cooldown;
 
 mod allowance;
@@ -85,7 +87,7 @@ impl CooldownSubject<'_> {
     }
 
     /// The account this subject names, alone or in a pair.
-    fn account(self) -> Option<crate::AccountId> {
+    fn account(self) -> Option<crate::shared::AccountId> {
         match self {
             Self::Subject(subject) | Self::Pair(subject, _) => subject.account(),
             Self::Address(_) => None,
@@ -110,7 +112,7 @@ impl CooldownSubject<'_> {
 ///
 /// Every write takes an [`AuthTxn`] at the `Cooldown` stage of the lock order (account → flow →
 /// mfa → **cooldown** → token → identity) inside the product's
-/// transaction of an [`AuthConnection`](crate::AuthConnection); anonymous requests use it
+/// transaction of an [`AuthConnection`](crate::shared::AuthConnection); anonymous requests use it
 /// without an account. A take locks its rows first, in key order (digest, period, slot), and
 /// reads the clock after the last lock (an [`aster_forge_db::clock::Clock`], which reads only
 /// with a lock witness, #286), so a take that waited decides at the time it ran. Times have
@@ -147,7 +149,7 @@ impl std::fmt::Debug for CooldownStore {
 }
 
 impl ForgeStore for CooldownStore {
-    const DOMAIN: ReverseDns = DOMAIN;
+    const DOMAIN: ReverseDns = VERIFICATION_DOMAIN;
     type Config = CooldownKey;
 
     fn tables() -> Vec<TableSpec> {
@@ -312,7 +314,7 @@ fn key_of(row: &cooldown::Model) -> RowKey {
 fn digests_of(
     key: &CooldownKey,
     subjects: &[CooldownSubject<'_>],
-    held: Option<crate::AccountId>,
+    held: Option<crate::shared::AccountId>,
 ) -> Result<Vec<String>> {
     if subjects.is_empty() {
         return Err(invalid(

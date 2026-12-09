@@ -7,7 +7,7 @@ use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use sea_orm::DatabaseConnection;
 
-use crate::ACCOUNTS_DOMAIN;
+use crate::accounts::ACCOUNTS_DOMAIN;
 
 /// The verified connection and the process's clock, for the catalog check: a store of no table
 /// of its own, so `ForgeStore::connect` always gives it.

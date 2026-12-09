@@ -14,13 +14,13 @@ use sea_orm_migration::prelude::*;
 
 use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
-use crate::ACCOUNTS_DOMAIN;
-use crate::AccountPublicId;
+use crate::accounts::ACCOUNTS_DOMAIN;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
     migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
+use crate::shared::AccountPublicId;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::Username;
 
@@ -118,7 +118,7 @@ fn pending_table() -> EntityTable {
         .foreign_key(ForgeForeignKey::new(
             names::PENDING_ACCOUNT_KEY,
             names::PENDING_ACCOUNT_ID,
-            ForgeTableName::new(crate::ACCOUNTS_TABLE),
+            ForgeTableName::new(crate::shared::ACCOUNTS_TABLE),
             "id",
         ))
 }
@@ -147,7 +147,7 @@ fn session_table() -> EntityTable {
         .foreign_key(ForgeForeignKey::new(
             names::SESSIONS_ACCOUNT_KEY,
             names::SESSION_ACCOUNT_ID,
-            ForgeTableName::new(crate::ACCOUNTS_TABLE),
+            ForgeTableName::new(crate::shared::ACCOUNTS_TABLE),
             "id",
         ))
 }
@@ -252,7 +252,7 @@ async fn mysql_schema_equals_entities() {
 fn new_account<'a>(
     username: &'a Username,
     email: &'a NormalizedEmail,
-    password: &'a crate::PasswordHash,
+    password: &'a crate::credentials::PasswordHash,
 ) -> NewAccount<'a> {
     NewAccount {
         username,
@@ -270,7 +270,7 @@ async fn migrated_with_hash(
 ) -> (
     sea_orm::DatabaseConnection,
     aster_forge_db::clock::Clock,
-    crate::PasswordHash,
+    crate::credentials::PasswordHash,
 ) {
     let db = database.connect().await;
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -284,8 +284,8 @@ async fn migrated_with_hash(
     )
     .await
     .expect("accounts migrations");
-    let password = crate::PasswordHashRuntime::with_policy(
-        crate::PasswordHashConcurrency::new::<1>(),
+    let password = crate::credentials::PasswordHashRuntime::with_policy(
+        crate::credentials::PasswordHashConcurrency::new::<1>(),
         aster_forge_crypto::PasswordHashPolicy::new(
             aster_forge_crypto::PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
             aster_forge_crypto::PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),

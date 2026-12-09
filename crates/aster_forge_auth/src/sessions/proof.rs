@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use super::LiveRequest;
-use crate::{AccountId, Restriction, SessionId, SessionVersion};
+use crate::shared::{AccountId, SessionId, SessionVersion};
+use crate::tokens::Restriction;
 
 /// How long after signing in a session counts as recent ([`Recency::Recent`]).
 pub const RECENT_SIGN_IN: Duration = Duration::from_mins(10);

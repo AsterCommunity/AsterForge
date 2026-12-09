@@ -2,7 +2,7 @@
 //! as literals; a test pins them to these.
 
 /// Account table.
-pub(crate) const TABLE: &str = crate::ACCOUNTS_TABLE;
+pub(crate) const TABLE: &str = crate::shared::ACCOUNTS_TABLE;
 /// The internal id (primary key), the key product tables may reference (RFC 0001).
 pub(crate) const ID: &str = "id";
 /// The public id.
@@ -43,7 +43,7 @@ pub(crate) const CREATED_INDEX: &str = "idx_aster_forge_auth_accounts_created";
 pub(crate) const STATUS_INDEX: &str = "idx_aster_forge_auth_accounts_status";
 
 /// Session table.
-pub(crate) const SESSIONS_TABLE: &str = crate::SESSIONS_TABLE;
+pub(crate) const SESSIONS_TABLE: &str = crate::shared::SESSIONS_TABLE;
 /// The `sid` (primary key).
 pub(crate) const SESSION_ID: &str = "id";
 /// The account the session belongs to.
@@ -86,7 +86,7 @@ pub(crate) const SESSIONS_KIND_CHECK: &str = "ck_aster_forge_auth_sessions_kind"
 pub(crate) const SESSIONS_ACCOUNT_KEY: &str = "fk_aster_forge_auth_sessions_account_id";
 
 /// `aster_forge_auth_pending_sign_ins`.
-pub(crate) const PENDING_TABLE: &str = crate::PENDING_SIGN_INS_TABLE;
+pub(crate) const PENDING_TABLE: &str = crate::shared::PENDING_SIGN_INS_TABLE;
 /// The pending sign-in's id.
 pub(crate) const PENDING_ID: &str = "id";
 /// Its token, hashed (SHA-256, hex).

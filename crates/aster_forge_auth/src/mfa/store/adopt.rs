@@ -12,8 +12,8 @@ use sea_orm::{
 };
 
 use super::{MfaSecretKeys, Now, Result, Slot, aad, database, ensure_factor, totp_factor};
-use crate::AccountId;
 use crate::mfa::totp::{TotpSecret, TotpStep};
+use crate::shared::AccountId;
 
 /// Makes `secret` the account's active TOTP secret in `db`, sealed with `keys` and Forge's
 /// context, enabled at `enabled_at` (already storable), with the replay mark `last_used_step`:

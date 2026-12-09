@@ -7,7 +7,7 @@
 //! trait is sealed because the bucket encoding must stay injective across every kind: no product
 //! type can choose key material that collides with another kind's bucket.
 //!
-//! [`LoginBackoffKey`]: crate::LoginBackoffKey
+//! [`LoginBackoffKey`]: crate::credentials::LoginBackoffKey
 
 use std::borrow::Cow;
 

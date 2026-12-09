@@ -13,8 +13,9 @@ use super::list::{
 };
 use super::model::{Account, LoginAccount, NewAccount};
 use super::rows;
+use crate::credentials::PasswordHash;
 use crate::shared::stage::{NoAccount, Open};
-use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
+use crate::shared::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
 
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
@@ -139,7 +140,7 @@ impl AccountStore {
     }
 
     /// Stores a stronger hash of the password that just passed
-    /// ([`VerifiedCredential::needs_rehash`](crate::VerifiedCredential::needs_rehash)), in one
+    /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)), in one
     /// statement outside any transaction. It returns `false` and writes nothing when the hash is
     /// no longer the one `login` was read with: a password changed meanwhile is never undone.
     /// Sessions stay.
@@ -181,7 +182,7 @@ impl AccountStore {
     }
 
     /// The live account `identifier` names, with its hash: the lookup of
-    /// [`CredentialVerifier::verify`](crate::CredentialVerifier::verify).
+    /// [`CredentialVerifier::verify`](crate::credentials::CredentialVerifier::verify).
     ///
     /// # Errors
     ///

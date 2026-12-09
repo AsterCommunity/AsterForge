@@ -1,8 +1,8 @@
 //! The reshape's edges: which indexes survive, both `PostgreSQL` id forms, what the `SQLite`
 //! rebuild refuses or carries, and a kill inside `run_product_migrations`.
 
-use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::{AccountImportError, ReshapeOutcome};
+use aster_forge_auth::shared::ACCOUNT_PROFILES_TABLE;
 use aster_forge_db_migration::test_support::{SchemaCapture, capture_schema};
 use sea_orm::DatabaseBackend;
 

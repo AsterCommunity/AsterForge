@@ -214,10 +214,10 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
             cache,
             "test:login",
             LoginBackoffPolicy::new(
-                crate::BackoffThreshold::new::<3>(),
-                crate::BackoffSeconds::secs::<900>(),
-                crate::BackoffSeconds::secs::<2>(),
-                crate::BackoffSeconds::secs::<60>(),
+                crate::credentials::BackoffThreshold::new::<3>(),
+                crate::credentials::BackoffSeconds::secs::<900>(),
+                crate::credentials::BackoffSeconds::secs::<2>(),
+                crate::credentials::BackoffSeconds::secs::<60>(),
             )
             .unwrap(),
             Arc::new(clock.clone()),
@@ -305,10 +305,10 @@ async fn an_unparsable_identifier_touches_no_bucket() {
             cache,
             "test:login",
             LoginBackoffPolicy::new(
-                crate::BackoffThreshold::new::<1>(),
-                crate::BackoffSeconds::secs::<900>(),
-                crate::BackoffSeconds::secs::<2>(),
-                crate::BackoffSeconds::secs::<60>(),
+                crate::credentials::BackoffThreshold::new::<1>(),
+                crate::credentials::BackoffSeconds::secs::<900>(),
+                crate::credentials::BackoffSeconds::secs::<2>(),
+                crate::credentials::BackoffSeconds::secs::<60>(),
             )
             .unwrap(),
             Arc::new(fixed(NOW)),

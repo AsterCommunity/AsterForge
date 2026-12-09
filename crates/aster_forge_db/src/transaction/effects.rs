@@ -42,7 +42,7 @@ pub trait TransactionEffects {
 /// transaction instead of opening its own.
 ///
 /// `db` decides what the callback receives besides `&mut effects` ([`TransactionSource`]): a
-/// connection gives `&DatabaseTransaction`, `aster_forge_auth::AuthConnection` the auth witness.
+/// connection gives `&DatabaseTransaction`, `aster_forge_auth::shared::AuthConnection` the auth witness.
 ///
 /// Errors follow [`super::with_transaction`]: callback errors return unchanged,
 /// boundary errors convert through `E: From<DbError>`, and a commit that may

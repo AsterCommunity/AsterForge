@@ -45,8 +45,8 @@ use aster_forge_validation::username::UsernamePolicy;
 
 use super::password::StoredHashCheck;
 #[cfg(doc)]
-use crate::ExactIdentifier;
-use crate::{
+use crate::credentials::ExactIdentifier;
+use crate::credentials::{
     CredentialIdentifier, InputBytes, LoginBackoff, LoginBackoffDecision, LoginBackoffKey,
     PasswordHashRuntime, PasswordWorkError,
 };

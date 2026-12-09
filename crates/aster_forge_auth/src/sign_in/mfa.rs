@@ -135,7 +135,7 @@ impl MfaStore {
 }
 
 /// Whether the account has an active TOTP, read under the factor row's lock.
-async fn has_totp(auth: &crate::AuthTxn<'_, Mfa>) -> Result<bool> {
+async fn has_totp(auth: &crate::shared::AuthTxn<'_, Mfa>) -> Result<bool> {
     Ok(
         match lock_factor(&auth.transaction(), auth.account()).await? {
             LockedOne::Found(row) => row.into_row().secret_envelope.is_some(),

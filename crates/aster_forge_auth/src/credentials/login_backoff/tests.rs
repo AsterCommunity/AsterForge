@@ -3,7 +3,7 @@ use aster_forge_validation::login::LoginIdentifier;
 use super::*;
 use aster_forge_utils::setting::{Bounds, SettingError};
 
-use crate::{BackoffSecondsBounds, BackoffThresholdBounds};
+use crate::credentials::{BackoffSecondsBounds, BackoffThresholdBounds};
 
 fn ip(value: &str) -> IpAddr {
     value.parse().unwrap()
@@ -314,7 +314,7 @@ fn keys_are_the_canonical_identifier_and_bucket_sources() {
 fn exact_keys_are_the_namespace_and_the_value_as_given() {
     use aster_forge_utils::reverse_dns::ReverseDns;
 
-    use crate::ExactIdentifier;
+    use crate::credentials::ExactIdentifier;
 
     const WEBDAV: ReverseDns = ReverseDns::new("com.example.drive.webdav");
     const SFTP: ReverseDns = ReverseDns::new("com.example.drive.sftp");

@@ -2,7 +2,7 @@
 //! Forge-owned tables, for account activation, password reset, email change and email codes.
 //!
 //! - [`VerificationTokenStore`] owns `aster_forge_auth_verification_tokens` (domain
-//!   [`DOMAIN`], `com.astercosm.forge.auth`). It issues a link or a code per
+//!   [`VERIFICATION_DOMAIN`], `com.astercosm.forge.auth`). It issues a link or a code per
 //!   [`VerificationPurpose`] and [`VerificationSubject`] (issuing again supersedes; a live link
 //!   is mailed again rather than replaced), finds a link without a lock so the product learns
 //!   whom it is for, and consumes links and codes once. Secrets are stored only as hashes; a
@@ -15,9 +15,9 @@
 //!   only as keyed digests ([`CooldownKey`]).
 //! - The stores read the clock set on the `ForgeReady` they were connected from, only after the
 //!   row lock (`aster_forge_db::clock::Clock`, #286).
-//! - Every write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at
-//!   the [`Cooldown`](crate::stage::Cooldown) or [`Token`](crate::stage::Token) stage of the
-//!   lock order, in a transaction of an [`AuthConnection`](crate::AuthConnection), so the
+//! - Every write runs in the product's transaction through an [`AuthTxn`](crate::shared::AuthTxn) at
+//!   the [`Cooldown`](crate::shared::stage::Cooldown) or [`Token`](crate::shared::stage::Token) stage of the
+//!   lock order, in a transaction of an [`AuthConnection`](crate::shared::AuthConnection), so the
 //!   product's own writes and the token's commit or roll back together. An account subject is built only from a
 //!   transaction that holds the account ([`VerificationSubject::account_of`]), which only the account
 //!   store's locks give (feature `accounts`, which `verification` implies).
@@ -170,8 +170,8 @@ pub use secret::{
 #[cfg(feature = "test-support")]
 pub use store::VerificationTokenSnapshot;
 pub use store::{
-    CodeVerdict, DOMAIN, FoundLink, IssuedCode, IssuedLink, LinkPlan, PendingVerification,
-    VerificationKind, VerificationRecord, VerificationTokenStore,
+    CodeVerdict, FoundLink, IssuedCode, IssuedLink, LinkPlan, PendingVerification,
+    VERIFICATION_DOMAIN, VerificationKind, VerificationRecord, VerificationTokenStore,
 };
 pub use subject::{
     MAX_SUBJECT_BYTES, MAX_TARGET_BYTES, VerificationPurpose, VerificationSubject,

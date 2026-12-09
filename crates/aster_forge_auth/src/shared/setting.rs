@@ -40,11 +40,11 @@ impl DurationBounds for TokenLifetimeBounds {}
 /// A value of [`TokenLifetimeBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::TokenLifetime = aster_forge_auth::TokenLifetime::secs::<31536001>();
+/// const TOO_LARGE: aster_forge_auth::tokens::TokenLifetime = aster_forge_auth::tokens::TokenLifetime::secs::<31536001>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::TokenLifetime = aster_forge_auth::TokenLifetime::secs::<0>();
+/// const TOO_SMALL: aster_forge_auth::tokens::TokenLifetime = aster_forge_auth::tokens::TokenLifetime::secs::<0>();
 /// ```
 #[cfg(feature = "jwt")]
 pub type TokenLifetime = Bounded<TokenLifetimeBounds>;
@@ -67,7 +67,7 @@ impl DurationBounds for JwtLeewayBounds {}
 /// A value of [`JwtLeewayBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::JwtLeeway = aster_forge_auth::JwtLeeway::secs::<301>();
+/// const TOO_LARGE: aster_forge_auth::tokens::JwtLeeway = aster_forge_auth::tokens::JwtLeeway::secs::<301>();
 /// ```
 #[cfg(feature = "jwt")]
 pub type JwtLeeway = Bounded<JwtLeewayBounds>;
@@ -90,11 +90,11 @@ impl CountBounds for TokenBytesBounds {}
 /// A value of [`TokenBytesBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::TokenBytes = aster_forge_auth::TokenBytes::new::<65537>();
+/// const TOO_LARGE: aster_forge_auth::tokens::TokenBytes = aster_forge_auth::tokens::TokenBytes::new::<65537>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::TokenBytes = aster_forge_auth::TokenBytes::new::<1023>();
+/// const TOO_SMALL: aster_forge_auth::tokens::TokenBytes = aster_forge_auth::tokens::TokenBytes::new::<1023>();
 /// ```
 #[cfg(feature = "jwt")]
 pub type TokenBytes = Bounded<TokenBytesBounds>;
@@ -118,11 +118,11 @@ impl CountBounds for BearerSessionsBounds {}
 /// A value of [`BearerSessionsBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::BearerSessions = aster_forge_auth::BearerSessions::new::<101>();
+/// const TOO_LARGE: aster_forge_auth::sessions::BearerSessions = aster_forge_auth::sessions::BearerSessions::new::<101>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::BearerSessions = aster_forge_auth::BearerSessions::new::<0>();
+/// const TOO_SMALL: aster_forge_auth::sessions::BearerSessions = aster_forge_auth::sessions::BearerSessions::new::<0>();
 /// ```
 #[cfg(feature = "accounts")]
 pub type BearerSessions = Bounded<BearerSessionsBounds>;
@@ -145,11 +145,11 @@ impl CountBounds for PasswordHashConcurrencyBounds {}
 /// A value of [`PasswordHashConcurrencyBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::PasswordHashConcurrency = aster_forge_auth::PasswordHashConcurrency::new::<65>();
+/// const TOO_LARGE: aster_forge_auth::credentials::PasswordHashConcurrency = aster_forge_auth::credentials::PasswordHashConcurrency::new::<65>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::PasswordHashConcurrency = aster_forge_auth::PasswordHashConcurrency::new::<0>();
+/// const TOO_SMALL: aster_forge_auth::credentials::PasswordHashConcurrency = aster_forge_auth::credentials::PasswordHashConcurrency::new::<0>();
 /// ```
 #[cfg(feature = "password")]
 pub type PasswordHashConcurrency = Bounded<PasswordHashConcurrencyBounds>;
@@ -172,11 +172,11 @@ impl CountBounds for BackoffThresholdBounds {}
 /// A value of [`BackoffThresholdBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::BackoffThreshold = aster_forge_auth::BackoffThreshold::new::<17>();
+/// const TOO_LARGE: aster_forge_auth::credentials::BackoffThreshold = aster_forge_auth::credentials::BackoffThreshold::new::<17>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::BackoffThreshold = aster_forge_auth::BackoffThreshold::new::<0>();
+/// const TOO_SMALL: aster_forge_auth::credentials::BackoffThreshold = aster_forge_auth::credentials::BackoffThreshold::new::<0>();
 /// ```
 #[cfg(feature = "login-backoff")]
 pub type BackoffThreshold = Bounded<BackoffThresholdBounds>;
@@ -200,11 +200,11 @@ impl DurationBounds for BackoffSecondsBounds {}
 /// A value of [`BackoffSecondsBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::BackoffSeconds = aster_forge_auth::BackoffSeconds::secs::<2592001>();
+/// const TOO_LARGE: aster_forge_auth::credentials::BackoffSeconds = aster_forge_auth::credentials::BackoffSeconds::secs::<2592001>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::BackoffSeconds = aster_forge_auth::BackoffSeconds::secs::<0>();
+/// const TOO_SMALL: aster_forge_auth::credentials::BackoffSeconds = aster_forge_auth::credentials::BackoffSeconds::secs::<0>();
 /// ```
 #[cfg(feature = "login-backoff")]
 pub type BackoffSeconds = Bounded<BackoffSecondsBounds>;
@@ -227,11 +227,11 @@ impl CountBounds for InputBytesBounds {}
 /// A value of [`InputBytesBounds`]. A constant out of range does not compile:
 ///
 /// ```compile_fail,E0080
-/// const TOO_LARGE: aster_forge_auth::InputBytes = aster_forge_auth::InputBytes::new::<65537>();
+/// const TOO_LARGE: aster_forge_auth::credentials::InputBytes = aster_forge_auth::credentials::InputBytes::new::<65537>();
 /// ```
 ///
 /// ```compile_fail,E0080
-/// const TOO_SMALL: aster_forge_auth::InputBytes = aster_forge_auth::InputBytes::new::<0>();
+/// const TOO_SMALL: aster_forge_auth::credentials::InputBytes = aster_forge_auth::credentials::InputBytes::new::<0>();
 /// ```
 #[cfg(feature = "credentials")]
 pub type InputBytes = Bounded<InputBytesBounds>;

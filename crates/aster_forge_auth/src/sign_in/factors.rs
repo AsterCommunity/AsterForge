@@ -3,7 +3,8 @@
 use aster_forge_validation::login::LoginIdentifier;
 
 use crate::accounts::{Account, LoginAccount};
-use crate::{AccountId, SessionVersion, VerifiedCredential};
+use crate::credentials::VerifiedCredential;
+use crate::shared::{AccountId, SessionVersion};
 
 /// What a [`FirstFactor`] proves on its own, which the second-factor step reads under the
 /// account's lock ([`PendingSignIn`](super::PendingSignIn)).
@@ -47,7 +48,7 @@ pub struct FirstFactor {
 }
 
 impl FirstFactor {
-    /// The account's password passed the [`CredentialVerifier`](crate::CredentialVerifier), with
+    /// The account's password passed the [`CredentialVerifier`](crate::credentials::CredentialVerifier), with
     /// its backoff: one factor.
     #[must_use]
     pub const fn password(verified: &VerifiedCredential<LoginAccount, LoginIdentifier>) -> Self {

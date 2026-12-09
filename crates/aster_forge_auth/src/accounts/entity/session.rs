@@ -19,7 +19,7 @@ pub(crate) struct Model {
     pub(crate) account_id: i64,
     /// The account's session version at issue.
     pub(crate) session_version: i64,
-    /// [`Restriction`](crate::Restriction) as its stored name.
+    /// [`Restriction`](crate::tokens::Restriction) as its stored name.
     #[sea_orm(column_type = "String(StringLen::N(32))")]
     pub(crate) restriction: String,
     /// When its user last proved who they are.

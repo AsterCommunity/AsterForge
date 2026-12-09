@@ -240,10 +240,10 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
             cache,
             "test:login",
             LoginBackoffPolicy::new(
-                crate::BackoffThreshold::new::<3>(),
-                crate::BackoffSeconds::secs::<900>(),
-                crate::BackoffSeconds::secs::<2>(),
-                crate::BackoffSeconds::secs::<60>(),
+                crate::credentials::BackoffThreshold::new::<3>(),
+                crate::credentials::BackoffSeconds::secs::<900>(),
+                crate::credentials::BackoffSeconds::secs::<2>(),
+                crate::credentials::BackoffSeconds::secs::<60>(),
             )
             .unwrap(),
             Arc::new(fixed(NOW)),

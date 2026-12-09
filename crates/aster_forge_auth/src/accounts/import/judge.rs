@@ -13,7 +13,7 @@ use super::report::{
 use super::source::SourceRow;
 use super::{AccountImport, PublicIdSource};
 use crate::accounts::{AccountStatus, EmailStanding};
-use crate::{AccountId, AccountPublicId};
+use crate::shared::{AccountId, AccountPublicId};
 
 /// The most suffixes tried for a proposed username.
 const SUFFIX_ATTEMPTS: u32 = 1000;

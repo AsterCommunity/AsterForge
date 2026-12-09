@@ -25,7 +25,7 @@ use sea_orm::{Condition, EntityTrait, QuerySelect as _, QueryTrait as _, Select}
 
 use super::model::{Account, AccountStatus, DeletedAccount};
 use super::rows;
-use crate::{AccountId, AccountPublicId};
+use crate::shared::{AccountId, AccountPublicId};
 
 /// The largest page [`AccountStore::page_in`](super::AccountStore::page_in) and
 /// [`AccountStore::page_deleted_in`](super::AccountStore::page_deleted_in) return.

@@ -2,7 +2,7 @@
 //! with a fence, capped per account, revoked apart from browser sessions, and never acting as a
 //! signed-in user.
 
-use aster_forge_auth::BearerSessions;
+use aster_forge_auth::sessions::BearerSessions;
 use aster_forge_auth::sessions::{Actor, AdminLock};
 use aster_forge_auth::sessions::{BearerIssue, IssuedBearer, SessionCredential};
 
@@ -445,7 +445,7 @@ pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
     let sessions = sessions_at(&db, T0).await;
     let lock_now = format!(
         "SELECT id FROM {} WHERE id = '{}' FOR UPDATE NOWAIT",
-        aster_forge_auth::SESSIONS_TABLE,
+        aster_forge_auth::shared::SESSIONS_TABLE,
         session.as_str()
     );
     // Decide inside bob's transaction, assert after it ended: a panic with the transaction open

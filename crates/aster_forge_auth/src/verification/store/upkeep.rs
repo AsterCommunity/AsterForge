@@ -18,7 +18,7 @@ use super::{
     CODE, PendingVerification, VerificationKind, VerificationTokenStore, check_holder, clock_error,
     database, key, live, lock_existing, token,
 };
-use crate::AuthTxn;
+use crate::shared::AuthTxn;
 use crate::shared::stage::{Holder, Token};
 
 impl VerificationTokenStore {
