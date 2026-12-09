@@ -51,7 +51,7 @@ aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge",
 | Request ID | 两端统一生成新的 UUID v4 | `RequestIdMiddleware` | `request_id` |
 | Security headers | `shared::security_headers`：默认值 | `default_headers()` | `security_headers` |
 | HTTP metrics | `aster_forge_metrics`：recorder | `MetricsMiddleware` | `metrics` |
-| 抓取端点 Basic auth | `aster_forge_metrics::MetricsBasicAuthConfig` + `aster_forge_auth::PasswordHashRuntime` | `metrics_auth::{MetricsBasicAuth, MetricsBasicAuthMiddleware}` | 无 |
+| 抓取端点 Basic auth | `aster_forge_metrics::MetricsBasicAuthConfig` + `aster_forge_auth::credentials::PasswordHashRuntime` | `metrics_auth::{MetricsBasicAuth, MetricsBasicAuthMiddleware}` | 无 |
 
 已有 Actix helper/type import 保持有效。CSRF 校验、CORS policy 和 keyed limiter 来自 `shared`，纯机械件的新接入优先使用 `shared::*`。Actix 的 `CsrfTokenNames` 只适配 HTTP 0.2 header 类型，保留 `header_name()` 的原有返回类型；共享核心与 Axum 使用 HTTP 1 header 类型。两种 adapter 共用同一份名称校验规则。
 
@@ -373,7 +373,7 @@ label 低基数。
 - `MetricsRealm`：challenge 里的 realm。`MetricsRealm::new` 是 `const fn`，只接受非空、可打印 ASCII 且不含 `"` 和 `\` 的字面量（能不经转义放进 HTTP quoted-string）；写在 `const` 里时非法 realm 编译失败。没有运行时解析入口：realm 总是产品字面量。
 - `MAX_AUTHORIZATION_HEADER_LEN`（8192）、`MAX_USERNAME_LEN`（256）、`MAX_PASSWORD_LEN`（4096），均按字节计，等于上限时接受。
 
-`metrics-auth` 只启用 `aster_forge_auth` 的 `password` feature。产品按自身会话需求启用 `jwt`。
+`metrics-auth` 只启用 `aster_forge_auth` 的 `password` feature。产品按自身会话需求启用 `tokens` 或 `accounts`。
 
 ```toml
 aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", features = ["metrics-auth"] }

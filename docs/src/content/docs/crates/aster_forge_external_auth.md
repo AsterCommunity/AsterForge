@@ -38,7 +38,7 @@ title: "aster_forge_external_auth"
 - `qq`
 - `openapi`
 - `sea-orm`
-- `store`：本 crate 拥有的外部身份表和登录流程表（见下文），依赖 `aster_forge_auth` 的 `store`（同层依赖，`default-features = false`），不选数据库 TLS 后端。
+- `store`：本 crate 拥有的外部身份表和登录流程表（见下文），依赖 `aster_forge_auth` 的 `accounts`（同层依赖，`default-features = false`），不选数据库 TLS 后端。
 - `migrations`（包含 `store`）：领域迁移集 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件用。
 
 示例：

@@ -746,14 +746,14 @@ Forge 提供两条 runtime cache 路径：
 
 ### 类型化的运行时设置
 
-每个运行时设置都按一个类型读写（#478、#512）：`aster_forge_utils::setting` 的 `Bounded<B>`（范围内的整数，范围由标记类型给出；Forge 自带 `Positive`、`NonNegative`）、`Switch`（`true/1/yes/on`、`false/0/no/off`）、`FiniteF32`，Forge 自己的设置类型（`aster_forge_auth::TokenLifetime`、`aster_forge_mail::SmtpPort` 等，同一个 `Bounded`），只接受 `true`/`false` 的 `bool`，`String`，`MultilineText`，`StringList`，或产品自己实现 `SettingValue` 的类型。原来按数字类型分的 `read_*`、`parse_*`、`normalize_*_config_value` 和 `ConfigValueLookup::first_refusal` 已删除：它们对非法值静默退回默认值，启动时也一样。#478 的 `read_parsed` / `normalize_parsed` 也已删除（#512）：key、类型和默认值每次调用各写一遍，读和写可能不一致。
+每个运行时设置都按一个类型读写（#478、#512）：`aster_forge_utils::setting` 的 `Bounded<B>`（范围内的整数，范围由标记类型给出；Forge 自带 `Positive`、`NonNegative`）、`Switch`（`true/1/yes/on`、`false/0/no/off`）、`FiniteF32`，Forge 自己的设置类型（`aster_forge_auth::tokens::TokenLifetime`、`aster_forge_mail::SmtpPort` 等，同一个 `Bounded`），只接受 `true`/`false` 的 `bool`，`String`，`MultilineText`，`StringList`，或产品自己实现 `SettingValue` 的类型。原来按数字类型分的 `read_*`、`parse_*`、`normalize_*_config_value` 和 `ConfigValueLookup::first_refusal` 已删除：它们对非法值静默退回默认值，启动时也一样。#478 的 `read_parsed` / `normalize_parsed` 也已删除（#512）：key、类型和默认值每次调用各写一遍，读和写可能不一致。
 
 - **读取**：`KEY.read(lookup) -> Result<T, ConfigReadError>`。没有存储值时返回默认值；存储值解析不了时返回 `ConfigReadError`，`Display` 只写 key（`the stored value of <key> is invalid`），类型的解析错误是 `source()`（例如 `SettingError`：哪个设置、允许的范围），从不包含存储的文本。它不记日志。打印给运维时要打印整条错误链，只有 key 看不出该怎么改。
 - **保存**：registry 的写入检查（`normalize_value` 等）把值解析成 `T`，存 `T` 的 `Display`（` 30 ` → `30`，`["a", "b"]` → `["a","b"]`），存下的值总能被 `read` 读回。解析不了时返回 `ConfigCoreError::InvalidTypedValue`，带 key，解析错误是 source。registry 先按定义的类型做结构检查：boolean 类型的定义只接受 `true` / `false`（去掉首尾空白后解析，`bool` 和 `Switch` 都能读），所以 `Switch` 设置也只会存 `true` / `false`。
 - **规则**：存储的值解析不了时，**启动时拒绝启动**，错误写明 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN，恢复后记一次 INFO。这由下面的 `DerivedConfig` 实现，产品不再自己写。
 
 ```rust
-use aster_forge_auth::TokenLifetime;
+use aster_forge_auth::tokens::TokenLifetime;
 use aster_forge_config::{ConfigKey, ConfigReadError, SyncConfigSnapshot};
 
 pub const AUTH_ACCESS_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
