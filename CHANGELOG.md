@@ -1608,6 +1608,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
+  `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
+  (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
+  `aster_forge_crypto::hash` and `aster_forge_crypto::secret_envelope` are removed, so every item
+  has one path, from the crate root: `hash::{sha256_hex, bytes_to_hex, hash_password, …}` and
+  `secret_envelope::{encrypt_secret, decrypt_secret}` become `aster_forge_crypto::sha256_hex` and
+  so on. Pure move: no behaviour change.
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
   in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`

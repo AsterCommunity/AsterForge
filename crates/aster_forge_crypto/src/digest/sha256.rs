@@ -1,6 +1,16 @@
-//! [`Sha256Hasher`]: incremental SHA-256 with length-framed fields (feature `sha256`).
+//! SHA-256 (feature `sha256`): the one-shot [`sha256_hex`] and [`Sha256Hasher`], incremental
+//! SHA-256 with length-framed fields.
 
 use sha2::{Digest as _, Sha256};
+
+/// Computes the SHA-256 digest of `data` and returns lowercase hex. For input in several parts,
+/// streamed or length-framed, use [`crate::Sha256Hasher`].
+#[must_use]
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut hasher = crate::Sha256Hasher::new();
+    hasher.update(data);
+    hasher.finalize_hex()
+}
 
 /// An incremental SHA-256 hasher: the one way Forge and products hash input that comes in parts,
 /// streamed or as a canonical encoding of several fields. A one-shot digest of one slice is
