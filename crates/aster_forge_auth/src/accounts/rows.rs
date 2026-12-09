@@ -129,22 +129,30 @@ pub(in crate::accounts) async fn lock(
 }
 
 /// Locks those of the accounts `ids` no other transaction holds, deleted or not, without waiting
-/// for the others (`FOR UPDATE SKIP LOCKED` on `PostgreSQL` and `MySQL`, by primary key, in id
-/// order; `SQLite` holds the writer lock), and returns the ids it locked. The session cleanup's
-/// lock: an account's lock comes before its session rows on every path.
+/// for the others, and returns the ids it locked: one primary-key lookup per id, in id order,
+/// each `FOR UPDATE SKIP LOCKED` on `PostgreSQL` and `MySQL` (`SQLite` holds the writer lock). A
+/// lookup by the whole primary key takes a record lock only, whatever the optimizer makes of the
+/// table's size, so no other account is locked. The session cleanup's lock: an account's lock
+/// comes before its session rows on every path.
 pub(in crate::accounts) async fn lock_unheld(
     txn: &impl InTransaction,
     ids: impl IntoIterator<Item = i64>,
 ) -> Result<Vec<i64>> {
-    let mut select = Entity::find()
-        .select_only()
-        .column(Column::Id)
-        .filter(Column::Id.is_in(ids))
-        .order_by_asc(Column::Id);
-    if supports_row_locks(txn.get_database_backend()) {
-        select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
+    let locking = supports_row_locks(txn.get_database_backend());
+    let mut ids: Vec<i64> = ids.into_iter().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut held = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut select = Entity::find_by_id(id).select_only().column(Column::Id);
+        if locking {
+            select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
+        }
+        if let Some(locked) = select.into_tuple::<i64>().one(txn).await? {
+            held.push(locked);
+        }
     }
-    Ok(select.into_tuple().all(txn).await?)
+    Ok(held)
 }
 
 /// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked

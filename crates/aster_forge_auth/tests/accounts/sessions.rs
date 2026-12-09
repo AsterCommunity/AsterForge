@@ -4,10 +4,9 @@
 
 use std::num::NonZeroU32;
 
-#[cfg(feature = "test-support")]
-use aster_forge_auth::accounts::ExtrasKey;
 use aster_forge_auth::accounts::{
     REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo, SessionTokensError,
+    SessionsConnectError,
 };
 #[cfg(feature = "test-support")]
 use aster_forge_db::interleave::Scenario;
@@ -269,13 +268,13 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     })
     .await
     .expect("revoke others");
-    assert_eq!(others, 1, "only the second one was still live");
-    assert!(!is_live(&db, &second.access_token, T0).await);
-    assert!(is_live(&db, &this.access_token, T0).await, "this one stays");
     assert!(
         is_live(&db, &bobs.access_token, T0).await,
         "another account's session stays"
     );
+    assert_eq!(others, 1, "only the second one was still live");
+    assert!(!is_live(&db, &second.access_token, T0).await);
+    assert!(is_live(&db, &this.access_token, T0).await, "this one stays");
 
     let signed_out = with_transaction(&AuthConnection::new(&db), async |auth| {
         let SessionLock::Held(held) = store.lock_session(auth, &proof, Recency::Any).await? else {
@@ -370,53 +369,27 @@ pub(super) async fn a_refresh_during_the_cleanup_survives_clock_skew(backend: Ba
     close(database, db).await;
 }
 
-/// A product's extras table keyed to the sessions table: `extras_key` reads how its key deletes,
-/// and with `ON DELETE CASCADE` the cleanup deletes an ended session's extras with it.
-#[cfg(feature = "test-support")]
+/// Products' per-session extras keyed `ON DELETE CASCADE` go with their session; a key into the
+/// sessions table that does not cascade refuses the session store's start, naming the table and
+/// the constraint.
 pub(super) async fn extras_go_with_their_session(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let (live, live_request) = live_session(&db, &alice, T0).await;
     let (_, ended) = live_session(&db, &alice, T0).await;
-    let sessions = sessions_at(&db, T0).await;
     let column = match db.get_database_backend() {
         DatabaseBackend::MySql => "VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin",
         _ => "VARCHAR(64)",
     };
-    let table = aster_forge_auth::SESSIONS_TABLE;
-    for (name, key) in [
-        ("product_extras", " ON DELETE CASCADE"),
-        ("product_restricted", " ON DELETE RESTRICT"),
-        ("product_unkeyed", ""),
-    ] {
-        let reference = if name == "product_unkeyed" {
-            String::new()
-        } else {
-            format!(", CONSTRAINT fk_{name} FOREIGN KEY (session_id) REFERENCES {table} (id){key}")
-        };
-        execute(
-            &db,
-            &format!("CREATE TABLE {name} (session_id {column} NOT NULL PRIMARY KEY{reference})"),
+    let extras_table = |name: &str, action: &str| {
+        format!(
+            "CREATE TABLE {name} (session_id {column} NOT NULL PRIMARY KEY, CONSTRAINT fk_{name} \
+             FOREIGN KEY (session_id) REFERENCES {} (id) ON DELETE {action})",
+            aster_forge_auth::SESSIONS_TABLE
         )
-        .await;
-    }
-    for (name, expected) in [
-        ("product_extras", ExtrasKey::Cascade),
-        (
-            "product_restricted",
-            ExtrasKey::Other("RESTRICT".to_owned()),
-        ),
-        ("product_unkeyed", ExtrasKey::Missing),
-    ] {
-        assert_eq!(
-            sessions
-                .extras_key(name, "session_id")
-                .await
-                .expect("catalog"),
-            expected,
-            "{name}"
-        );
-    }
+    };
+    execute(&db, &extras_table("product_extras", "CASCADE")).await;
+    let sessions = sessions_at(&db, T0).await;
     for session in [live_request.session(), ended.session()] {
         execute(
             &db,
@@ -448,6 +421,30 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
         "the ended session's extras went with it"
     );
     assert!(is_live(&db, &live.access_token, T0).await);
+
+    execute(&db, &extras_table("product_restricted", "RESTRICT")).await;
+    let ready = migrate(&db, Arc::new(ManualClock::new(at(T0))))
+        .await
+        .expect("migrate");
+    let refused = Sessions::connect(&ready, session_tokens(T0)).await;
+    let Err(SessionsConnectError::ExtrasNotCascading {
+        table,
+        constraint,
+        on_delete,
+    }) = refused
+    else {
+        panic!("a key that does not cascade refuses the start: {refused:?}");
+    };
+    let named = match db.get_database_backend() {
+        // `SQLite`'s keys have no names: the referencing column.
+        DatabaseBackend::Sqlite => "session_id",
+        _ => "fk_product_restricted",
+    };
+    assert_eq!(
+        (table.as_str(), constraint.as_str(), on_delete.as_str()),
+        ("product_restricted", named, "RESTRICT"),
+        "the table, the constraint and its action"
+    );
     close(database, db).await;
 }
 

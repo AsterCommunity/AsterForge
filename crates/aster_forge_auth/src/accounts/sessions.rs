@@ -3,8 +3,9 @@
 
 use std::num::NonZeroU32;
 
+use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{
     ColumnTrait as _, DatabaseConnection, EntityTrait as _, QueryFilter as _, QueryOrder as _, Set,
@@ -17,20 +18,17 @@ use super::sign_in::SignedIn;
 use crate::account::stage;
 use crate::jwt::PairClaims;
 use crate::{
-    ACCOUNTS_DOMAIN, AccountId, AccountPublicId, AuthError, AuthTokenPair, AuthTokenType,
-    JwtSigner, JwtVerifier, RefreshJti, Restriction, SessionId, SessionVersion, TokenLifetimes,
+    AccountId, AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier,
+    RefreshJti, Restriction, SessionId, SessionVersion, TokenLifetimes,
 };
 
+mod catalog;
 mod cleanup;
 pub(super) mod entity;
 mod refresh;
 pub(super) mod rows;
-#[cfg(feature = "test-support")]
-mod test_support;
 
 pub use refresh::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal};
-#[cfg(feature = "test-support")]
-pub use test_support::ExtrasKey;
 
 use entity::Column;
 
@@ -116,11 +114,10 @@ fn probe_claims() -> std::result::Result<PairClaims, AuthError> {
 ///   [`Self::revoke_others_in`], [`Self::sign_out_in`]); a version bump revokes every live row.
 /// - **Listed** for the product's device list ([`Self::list_in`]); the product keeps its own
 ///   extras (address, user agent, last seen) in a table keyed by the `sid`, with a foreign key to
-///   this table that is `ON DELETE CASCADE` ([`Self::delete_expired`]).
+///   this table that is `ON DELETE CASCADE`, which [`Self::connect`] checks.
 /// - **Cleaned** of ended rows ([`Self::delete_expired`]).
 ///
-/// It is a `ForgeStore` of the accounts domain, built from the same `ForgeReady` as the
-/// [`AccountStore`](super::AccountStore).
+/// It connects from the same `ForgeReady` as the [`AccountStore`](super::AccountStore).
 #[derive(Clone)]
 pub struct Sessions {
     db: DatabaseConnection,
@@ -134,17 +131,59 @@ impl std::fmt::Debug for Sessions {
     }
 }
 
-impl ForgeStore for Sessions {
-    const DOMAIN: ReverseDns = ACCOUNTS_DOMAIN;
-    type Config = SessionTokens;
+/// Why [`Sessions::connect`] refused: the product does not start.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionsConnectError {
+    /// The accounts domain's tables are not verified ready.
+    #[error("the session store's tables are not ready")]
+    NotReady(#[source] StoreNotReady),
+    /// A table's foreign key into the sessions table does not delete with the session: the
+    /// cleanup would fail on every ended session with such a row. Make it `ON DELETE CASCADE`.
+    #[error(
+        "the foreign key {constraint} of {table} into the sessions table is ON DELETE {on_delete}, \
+         not CASCADE"
+    )]
+    ExtrasNotCascading {
+        /// The referencing table.
+        table: String,
+        /// The constraint (on `SQLite`, whose keys have no names, the referencing columns).
+        constraint: String,
+        /// Its delete action, as the database names it.
+        on_delete: String,
+    },
+    /// The catalog query failed.
+    #[error("the foreign keys into the sessions table could not be looked up")]
+    Catalog(#[source] DbError),
+}
 
-    fn tables() -> Vec<TableSpec> {
-        super::rows::tables()
-    }
-
-    fn assemble(proof: Verified<Self>, tokens: SessionTokens) -> Self {
-        let (db, clock) = proof.into_parts();
-        Self { db, clock, tokens }
+impl Sessions {
+    /// The session store for the database `ready` verified, signing and verifying with `tokens`.
+    /// It reads the database's catalog once: every foreign key into the sessions table (the
+    /// products' per-session extras) must be `ON DELETE CASCADE`, or the cleanup could never
+    /// delete an ended session that has extras. Connect it at startup.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionsConnectError::NotReady`] when the accounts domain's tables are not verified,
+    /// [`SessionsConnectError::ExtrasNotCascading`] naming the first key that does not cascade,
+    /// and [`SessionsConnectError::Catalog`] when the catalog query failed.
+    pub async fn connect(
+        ready: &ForgeReady,
+        tokens: SessionTokens,
+    ) -> std::result::Result<Self, SessionsConnectError> {
+        let catalog::Tables { db, clock } =
+            catalog::Tables::connect(ready).map_err(SessionsConnectError::NotReady)?;
+        if let Some(key) = catalog::not_cascading(&db)
+            .await
+            .map_err(|error| SessionsConnectError::Catalog(error.into()))?
+        {
+            return Err(SessionsConnectError::ExtrasNotCascading {
+                table: key.table,
+                constraint: key.constraint,
+                on_delete: key.on_delete,
+            });
+        }
+        Ok(Self { db, clock, tokens })
     }
 }
 
@@ -439,9 +478,9 @@ impl Sessions {
     /// one and locks no live session: a sign-in, a refresh or a version bump never waits for it,
     /// and an account someone holds is cleaned on the next run. Returns how many it deleted.
     ///
-    /// A product table that keys its per-session extras to this table needs `ON DELETE CASCADE`
-    /// on that key, or the delete of an ended session with extras fails every run (check it in a
-    /// test with `Sessions::extras_key`, feature `test-support`).
+    /// A product table that keys its per-session extras to this table has `ON DELETE CASCADE` on
+    /// that key ([`Self::connect`] refuses any other), so the extras go with their session. Two
+    /// cleanups at once never wait for each other: an account one holds, the other skips.
     ///
     /// # Errors
     ///

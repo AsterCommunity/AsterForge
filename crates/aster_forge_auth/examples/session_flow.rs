@@ -54,13 +54,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let accounts = AccountStore::connect(&ready)?;
     let key = JwtKey::hmac([42; 32])?; // A product loads a dedicated random signing key.
     let domain = JwtDomain::new("product", "local-web")?;
-    let sessions = Sessions::connect_with(
+    let sessions = Sessions::connect(
         &ready,
         SessionTokens::new(
             JwtSigner::new(key.clone(), domain.clone(), Arc::new(RandomIdSource)),
             JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source),
         )?, // A signer and verifier that disagree refuse to start.
-    )?;
+    )
+    .await?;
     let no_second = NoSecondFactors::connect(&ready).await?;
 
     // An account.

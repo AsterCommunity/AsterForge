@@ -1625,9 +1625,12 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Forge-owned sessions (breaking, #230)** — sessions move from product tables into
   `aster_forge_auth_sessions` (accounts domain, a new migration entry), written only by the kernel
   (47, 2026-12-09):
-  - `accounts::Sessions` (`ForgeStore`, configured with `SessionTokens::new(signer, verifier)`,
-    which signs and verifies a probe pair and refuses a signer and verifier that disagree:
-    `SessionTokensError::{DomainMismatch, Signing, KeyMismatch}`):
+  - `accounts::Sessions`, built with `Sessions::connect(&ready, tokens).await`. It refuses to
+    start when a foreign key into the sessions table (a product's per-session extras) is not
+    `ON DELETE CASCADE` (`SessionsConnectError::ExtrasNotCascading`, naming the table and the
+    constraint). `SessionTokens::new(signer, verifier)` signs and verifies a probe pair and
+    refuses a signer and verifier that disagree (`SessionTokensError::{DomainMismatch, Signing,
+    KeyMismatch}`):
     - `issue_in(SignedIn, lifetimes)` inserts the session row and signs its first pair; the
       restriction comes from the account.
     - `live(access_token) -> Option<LiveRequest>` reads the session row and its account per
@@ -1637,13 +1640,12 @@ cutover: stop old instances before the new one migrates. (#139)
     - `refresh(refresh_token, lifetimes)` rotates on the row under the account lock. Within
       `REFRESH_REUSE_GRACE` (10 s) the replaced token gets the same pair again; after it, reuse
       revokes this session only (`RefreshRefusal::Reused`). A refresh read on a clock behind the
-      rotation's counts as inside the window.
+      rotation's counts as inside the window, which grows by that skew.
     - `revoke_in`, `revoke_others_in(&HeldSession)`, `sign_out_in(&HeldSession)`, `list_in`
       (device list) and `delete_expired`: candidates read without a lock, their accounts locked
-      `SKIP LOCKED`, rows deleted by key with the ended condition checked again, so it waits for
-      no one and locks no live row (no range locks on MySQL). A product's per-session extras
-      table keys to the `sid` with `ON DELETE CASCADE`; `Sessions::extras_key` (feature
-      `test-support`) reads it for the product's tests.
+      `SKIP LOCKED` one primary key at a time, the candidates still present deleted by key with
+      the ended condition checked again, so it waits for no one and locks no live row, no other
+      account and no range (MySQL).
   - `lock_session`, `lock_for_admin` (the actor) and `reverify` lock the session row under the
     account lock and judge recency on its sign-in time. `SessionLock::Held(HeldSession)` is the
     lock and its live session as one value, the witness products' inserts of anything that gives

@@ -18,7 +18,8 @@ use crate::{AccountId, AuthConnection, AuthTokenType, RefreshJti, TokenClaims, T
 /// tabs, or a retry after a lost response, refreshing at once (47, 2026-12-09, following RFC
 /// 9700's rotation guidance). After it, presenting the replaced token revokes this session only.
 /// A refresh read on a clock behind the rotation's (another instance, a step back) counts as
-/// inside the window, never as reuse.
+/// inside the window, never as reuse: the window grows by that skew, which instances' clocks keep
+/// small.
 pub const REFRESH_REUSE_GRACE: Duration = Duration::from_secs(10);
 
 /// What [`Sessions::refresh`] did.

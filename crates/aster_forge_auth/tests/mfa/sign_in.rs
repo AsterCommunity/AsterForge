@@ -396,7 +396,7 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
     // do too.
     let system: Arc<dyn TimeSource> = Arc::new(aster_forge_utils::time::SystemClock);
     let ready = migrate_mfa(db, system.clone()).await.expect("migrate");
-    let sessions = Sessions::connect_with(
+    let sessions = Sessions::connect(
         &ready,
         SessionTokens::new(
             JwtSigner::new(
@@ -413,6 +413,7 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
         )
         .expect("one key and domain"),
     )
+    .await
     .expect("session store");
     let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
     let budget = ample().await;

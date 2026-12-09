@@ -93,11 +93,9 @@ pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
 };
-#[cfg(feature = "test-support")]
-pub use sessions::ExtrasKey;
 pub use sessions::{
     IssuedSession, LiveRequest, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo,
-    SessionTokens, SessionTokensError, Sessions,
+    SessionTokens, SessionTokensError, Sessions, SessionsConnectError,
 };
 #[cfg(feature = "mfa")]
 pub(crate) use sign_in::purpose::Plan;

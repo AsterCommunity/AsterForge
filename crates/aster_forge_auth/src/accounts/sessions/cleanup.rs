@@ -28,8 +28,8 @@ fn ended(now: DateTime<Utc>) -> Condition {
 /// Deletes up to `limit` ended sessions in id order, in batches.
 ///
 /// A batch reads its candidates without a lock, then, in its transaction, locks their accounts
-/// that no one else holds (`SKIP LOCKED`) and deletes those accounts' candidates by primary key,
-/// the ended condition checked again. So it takes the account before the row like every other
+/// that no one else holds (`SKIP LOCKED`, one primary-key lookup each) and deletes those
+/// accounts' candidates still there by primary key, the ended condition checked again. So it takes the account before the row like every other
 /// path, waits for no one, and locks no live row and no range: a sign-in or a refresh of another
 /// account never waits for it. An account someone holds is left for the next run.
 pub(super) async fn delete_expired(
@@ -95,8 +95,21 @@ async fn delete_batch(
         if ids.is_empty() {
             return Ok(0);
         }
-        let removed = session::Entity::delete_many()
+        // Only the candidates still there: another cleanup may have deleted some since they were
+        // read, and a delete of a missing key takes a gap lock on `MySQL`. Nothing else deletes
+        // them while their accounts are held.
+        let present: Vec<String> = session::Entity::find()
+            .select_only()
+            .column(Column::Id)
             .filter(Column::Id.is_in(ids))
+            .into_tuple()
+            .all(txn)
+            .await?;
+        if present.is_empty() {
+            return Ok(0);
+        }
+        let removed = session::Entity::delete_many()
+            .filter(Column::Id.is_in(present))
             .filter(ended(now))
             .exec(txn)
             .await?;

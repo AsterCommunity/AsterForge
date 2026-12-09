@@ -340,7 +340,9 @@ async fn sessions_at(db: &DatabaseConnection, now: i64) -> Sessions {
     let ready = migrate(db, Arc::new(ManualClock::new(at(now))))
         .await
         .expect("migrate");
-    Sessions::connect_with(&ready, session_tokens(now)).expect("session store")
+    Sessions::connect(&ready, session_tokens(now))
+        .await
+        .expect("session store")
 }
 
 /// A session of `account` issued the real way at `signed_in` (a passkey with user verification,
@@ -417,7 +419,6 @@ async fn contract(backend: Backend) {
     the_cleanup_deletes_only_what_ended(backend).await;
     #[cfg(feature = "test-support")]
     a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
-    #[cfg(feature = "test-support")]
     extras_go_with_their_session(backend).await;
     a_password_passes_through_the_verifier(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
@@ -552,6 +553,8 @@ use schema::{
     a_corrupt_row_is_refused_not_guessed, compared_columns_are_byte_exact,
     the_accounts_set_makes_the_store_ready, without_the_accounts_domain_the_store_names_its_table,
 };
+#[cfg(feature = "test-support")]
+use sessions::a_refresh_during_the_cleanup_survives_clock_skew;
 #[cfg(feature = "database-container-tests")]
 use sessions::{
     a_cleanup_batch_holds_no_other_accounts_sessions, concurrent_refreshes_get_one_pair,
@@ -559,11 +562,9 @@ use sessions::{
 };
 use sessions::{
     a_clock_behind_the_rotation_is_inside_the_window, a_session_is_live_until_it_ends,
-    refresh_rotates_with_one_grace_window, revokes_end_one_the_others_or_this_one,
-    the_cleanup_deletes_only_what_ended,
+    extras_go_with_their_session, refresh_rotates_with_one_grace_window,
+    revokes_end_one_the_others_or_this_one, the_cleanup_deletes_only_what_ended,
 };
-#[cfg(feature = "test-support")]
-use sessions::{a_refresh_during_the_cleanup_survives_clock_skew, extras_go_with_their_session};
 #[cfg(feature = "database-container-tests")]
 use writes::the_rehash_waits_for_a_password_change;
 use writes::{
