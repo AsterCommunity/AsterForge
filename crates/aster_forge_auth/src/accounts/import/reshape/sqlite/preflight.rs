@@ -22,7 +22,6 @@ pub(super) async fn unsupported(
         ("CHECK", "a CHECK constraint"),
         ("COLLATE", "a column collation"),
         ("DEFERRABLE", "a deferrable foreign key"),
-        ("GENERATED", "a generated column"),
         ("CONFLICT", "an ON CONFLICT clause"),
         ("WITHOUT", "a WITHOUT ROWID table"),
         ("STRICT", "a STRICT table"),
@@ -41,7 +40,9 @@ pub(super) async fn unsupported(
         .map(|row| row.try_get_by_index::<i64>(0))
         .transpose()?
         .unwrap_or(0);
-    if generated > 0 && !found.iter().any(|what| what == "a generated column") {
+    // Generated columns, `GENERATED ALWAYS AS (…)` or bare `AS (…)`, are hidden in the table's
+    // extended column list.
+    if generated > 0 {
         found.push("a generated column".to_owned());
     }
     let wide_keys = conn
