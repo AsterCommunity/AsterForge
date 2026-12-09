@@ -15,7 +15,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Change Constraints
 
-- Memory and Redis must expose the same observable semantics for TTL, `take`, set-if-absent, and prefix invalidation.
+- Memory and Redis must expose the same observable semantics for TTL, `take`, set-if-absent, and cache groups (`tests/group_contract` runs on both).
+- Cache groups (#451): invalidation drops one generation and never visits entries; never add an operation that scans or iterates the keyspace. Generations and entry versions must never repeat (Redis: random 128 bits drawn in Rust, since Lua's `math.random` is deterministic; memory: a per-store counter), so a lost generation only costs misses. A fill is a compare-and-set on the generations and the entry version the lookup saw; keep it so, or the read-then-backfill race returns. The local fallback's groups are voided when the circuit closes, and Redis deletes that fail are kept and repeated before the instance reads groups from Redis again; their bound collapses into root groups, which are `&'static str`, so keep `CacheGroup::new` taking a static root.
 - `Some(0)`, a zero default TTL, expired reservations, and concurrent winners are hard boundaries. Backend behavior changes require comparative tests.
 - Only connectivity and transient availability failures enter fallback, as `aster_forge_redis::RedisDriverError::is_unavailable` decides (#307); don't add a classifier here. Command or data errors such as WRONGTYPE must not masquerade as Redis outages. `CacheError` and `GcraStartupError` keep Redis failures as a `RedisDriverError` source and never put Redis's text in `Display`.
 - Bloom rebuilds must switch atomically; readers must never observe a half-built filter.

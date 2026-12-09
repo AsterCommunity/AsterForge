@@ -25,7 +25,7 @@ pub async fn retry_after_is_clamped_to_the_maximum_delay(
     else {
         unreachable!()
     };
-    assert!((1..=u64::from(BackoffSecondsBounds::MAX)).contains(&retry_after_seconds));
+    assert!((1..=BackoffSecondsBounds::MAX).contains(&retry_after_seconds));
 }
 
 /// Two instances sharing a cache share buckets (as two servers on one Redis do), including the
@@ -181,8 +181,26 @@ impl CacheBackend for ParkFirstBackoffWrite {
         self.inner.delete(key).await;
     }
 
-    async fn invalidate_prefix(&self, prefix: &str) {
-        self.inner.invalidate_prefix(prefix).await;
+    async fn lookup_in_group(
+        &self,
+        group: &aster_forge_cache::CacheGroup,
+        leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        self.inner.lookup_in_group(group, leaf).await
+    }
+    async fn fill_in_group(
+        &self,
+        fill: aster_forge_cache::GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> bool {
+        self.inner.fill_in_group(fill, value, ttl_secs).await
+    }
+    async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
+        self.inner.delete_in_group(group, leaves).await;
+    }
+    async fn invalidate_group(&self, group: &aster_forge_cache::CacheGroup) {
+        self.inner.invalidate_group(group).await;
     }
 }
 
@@ -373,7 +391,6 @@ pub async fn longest_accepted_durations_still_back_off(
         aster_forge_auth::BackoffSeconds::try_from(longest).unwrap(),
     )
     .unwrap();
-    let initial = u64::from(initial);
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&cache),

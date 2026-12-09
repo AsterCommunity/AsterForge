@@ -383,6 +383,17 @@ async fn contract(backend: Backend) {
     a_purge_locks_deleted_accounts_only(backend).await;
     an_administrator_ends_another_accounts_sessions(backend).await;
     an_administrator_may_need_a_recent_sign_in(backend).await;
+    many_accounts_are_read_by_id(backend).await;
+    filters_count_live_accounts(backend).await;
+    pages_walk_every_order(backend).await;
+    a_product_scope_and_restriction_meet_the_filter(backend).await;
+    deleted_accounts_page_and_label(backend).await;
+    an_unreadable_row_is_set_aside(backend).await;
+    search_terms_match_what_they_spell(backend).await;
+    more_ids_than_one_statement_takes(backend).await;
+    pages_follow_the_databases_order(backend).await;
+    a_cursor_survives_its_accounts_deletion(backend).await;
+    paging_passes_pages_of_unreadable_rows(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -420,8 +431,14 @@ async fn mysql_accounts() {
 mod admin;
 #[path = "accounts/create.rs"]
 mod create;
+#[path = "accounts/lists.rs"]
+mod lists;
+#[path = "accounts/lists_edges.rs"]
+mod lists_edges;
 #[path = "accounts/locks.rs"]
 mod locks;
+#[path = "accounts/product_role.rs"]
+mod product_role;
 #[path = "accounts/proofs.rs"]
 mod proofs;
 #[path = "accounts/schema.rs"]
@@ -445,6 +462,15 @@ use create::{
     a_refused_create_leaves_the_transaction_usable,
     concurrent_creates_of_one_address_have_one_winner,
     concurrent_creates_of_one_name_have_one_winner, taken_names_and_addresses_are_outcomes,
+};
+use lists::{
+    a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
+    filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,
+};
+use lists_edges::{
+    a_cursor_survives_its_accounts_deletion, an_unreadable_row_is_set_aside,
+    more_ids_than_one_statement_takes, pages_follow_the_databases_order,
+    paging_passes_pages_of_unreadable_rows, search_terms_match_what_they_spell,
 };
 use locks::{
     a_first_factor_counts_only_at_its_version, a_lock_finds_live_accounts_only,

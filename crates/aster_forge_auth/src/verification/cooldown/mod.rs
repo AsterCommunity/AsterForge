@@ -323,7 +323,7 @@ impl CooldownStore {
             .max()
             .unwrap_or(TimeDelta::zero());
         if wait > TimeDelta::zero() {
-            let most = u64::from(period.as_secs());
+            let most = period.as_secs();
             let secs = wait_secs(wait).map_or(most, |secs| secs.min(most));
             let decision = CooldownDecision::CoolingDown {
                 retry_after: Duration::from_secs(secs),
@@ -336,7 +336,7 @@ impl CooldownStore {
             );
             return Ok(decision);
         }
-        let available_at = storable(now + TimeDelta::seconds(i64::from(period.as_secs())))
+        let available_at = storable(now + TimeDelta::seconds(period.get::<i64>()))
             .map_err(|_| CooldownStoreError::Clock)?;
         cooldown::Entity::update_many()
             .col_expr(cooldown::Column::AvailableAt, Expr::value(available_at))

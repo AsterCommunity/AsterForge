@@ -5,11 +5,13 @@
 //! checks are rate-limited until the cooldown expires. Only connectivity failures and transient
 //! server states open the fallback circuit; deterministic command errors (for example WRONGTYPE)
 //! are logged and fall back for that single operation without degrading the backend.
+//! Cache groups have their own rules (see `groups`).
 
 use super::{
-    CacheBackend, CacheEndpoint, CacheError, CacheEvent, CacheMetrics, GcraError, GcraEvent,
-    GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource, GcraStartupError,
-    MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result, memory::MemoryCache,
+    CacheBackend, CacheEndpoint, CacheError, CacheEvent, CacheGroup, CacheMetrics, GcraError,
+    GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource, GcraStartupError,
+    GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result,
+    memory::MemoryCache,
 };
 use aster_forge_redis::RedisDriverError;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
@@ -20,13 +22,16 @@ use std::time::{Duration, Instant};
 
 mod circuit;
 mod client;
+mod groups;
 mod operation;
+mod pending;
 mod scripts;
 mod startup;
 
 use circuit::{CircuitEpoch, RedisAvailability, RedisFailure};
 use client::{RedisClient, RedisConnectionManager};
 use operation::{CommandErrorEdges, RedisOperation};
+use pending::PendingDeletes;
 use scripts::gcra_decision_from_reply;
 use startup::{apply_redis_eviction, check_redis_version, startup_check_error};
 
@@ -42,7 +47,7 @@ const REDIS_CACHE_CONNECTION_POLICY: aster_forge_redis::RedisConnectionPolicy =
 const REDIS_CACHE_FALLBACK_COOLDOWN: Duration = Duration::from_secs(5);
 
 /// Prefix of every GCRA bucket key. It starts with `0xFF`, which no UTF-8 string does, so no
-/// byte-API key (always a `&str`) can name, overwrite, delete or scan a bucket.
+/// byte-API key (always a `&str`) can name, overwrite or delete a bucket.
 pub(crate) const GCRA_KEY_PREFIX: &[u8] = b"\xff\xfeaster-forge-gcra\0";
 
 /// The Redis key of a GCRA bucket.
@@ -51,22 +56,6 @@ fn gcra_redis_key(key: &str) -> Vec<u8> {
     redis_key.extend_from_slice(GCRA_KEY_PREFIX);
     redis_key.extend_from_slice(key.as_bytes());
     redis_key
-}
-
-/// Escapes a literal key prefix for use inside a Redis `SCAN MATCH` glob pattern.
-///
-/// Redis glob patterns treat `*`, `?`, `[...]` (including ranges and negation) as
-/// metacharacters and `\` as the escape character, so a raw prefix containing any of
-/// them would match unintended keys — and `invalidate_prefix` would then delete those
-/// keys while the intended ones survive. Escaping `\` first, then every metacharacter,
-/// makes the prefix match verbatim before the trailing `*` is appended.
-fn escape_scan_glob_literal(prefix: &str) -> String {
-    prefix
-        .replace('\\', "\\\\")
-        .replace('*', "\\*")
-        .replace('?', "\\?")
-        .replace('[', "\\[")
-        .replace(']', "\\]")
 }
 
 /// A read Redis answered: hit or miss, at TRACE only, never the key. A read the local fallback
@@ -88,10 +77,14 @@ pub struct RedisCache {
 struct RedisCacheInner<R> {
     redis: R,
     default_ttl: u64,
-    /// Byte shadows and, in its own GCRA map, the fallback buckets.
+    /// Byte shadows and, in their own stores, the fallback buckets and fallback groups.
     local: MemoryCache,
     availability: RedisAvailability,
     command_errors: CommandErrorEdges,
+    /// Group deletes Redis did not confirm.
+    pending: PendingDeletes,
+    /// Whether kept group deletes collapsed into their roots (WARN once per run).
+    pending_collapse: aster_forge_logging::FailureEdge,
     metrics: CacheMetrics,
 }
 
@@ -193,6 +186,8 @@ where
             local: MemoryCache::local_fallback(default_ttl, metrics.clone()),
             availability: RedisAvailability::default(),
             command_errors: CommandErrorEdges::default(),
+            pending: PendingDeletes::default(),
+            pending_collapse: aster_forge_logging::FailureEdge::new(),
             metrics,
         }
     }
@@ -216,10 +211,6 @@ where
 
     async fn delete_local(&self, key: &str) {
         self.local.delete(key).await;
-    }
-
-    async fn invalidate_local_prefix(&self, prefix: &str) {
-        self.local.invalidate_prefix(prefix).await;
     }
 
     /// Runs one Redis operation under the timeout and the fallback circuit, and says why there
@@ -293,6 +284,9 @@ where
     /// current epoch can close the circuit (see [`RedisAvailability::mark_success`]).
     fn mark_redis_success(&self, operation: RedisOperation, epoch: CircuitEpoch) {
         if self.availability.mark_success(epoch) {
+            // Redis is authoritative again: no group entry filled in the fallback during the
+            // outage may be served by the next one.
+            self.local.clear_groups();
             aster_forge_logging::info!(
                 operation = operation.as_str(),
                 "redis cache recovered; closing fallback circuit"
@@ -602,51 +596,11 @@ where
             self.delete_local(key).await;
         }
         if !keys.is_empty() {
+            let keys: Vec<&[u8]> = keys.iter().map(String::as_bytes).collect();
             let _: Option<()> = self
-                .redis_operation(RedisOperation::DeleteMany, self.redis.delete_keys(keys))
+                .redis_operation(RedisOperation::DeleteMany, self.redis.delete_keys(&keys))
                 .await
                 .ok();
-        }
-    }
-
-    async fn invalidate_prefix(&self, prefix: &str) {
-        self.invalidate_local_prefix(prefix).await;
-
-        let pattern = format!("{}*", escape_scan_glob_literal(prefix));
-        let mut cursor: u64 = 0;
-        loop {
-            let Some((next_cursor, keys)) = self
-                .redis_operation(
-                    RedisOperation::InvalidatePrefixScan,
-                    self.redis.scan_prefix(cursor, &pattern),
-                )
-                .await
-                .ok()
-            else {
-                break;
-            };
-            // Byte-API keys are UTF-8; anything else (GCRA buckets under their reserved prefix,
-            // keys of other programs) is not this namespace's to delete.
-            let keys: Vec<String> = keys
-                .into_iter()
-                .filter_map(|key| String::from_utf8(key).ok())
-                .collect();
-            if !keys.is_empty()
-                && self
-                    .redis_operation(
-                        RedisOperation::InvalidatePrefixDelete,
-                        self.redis.delete_keys(&keys),
-                    )
-                    .await
-                    .ok()
-                    .is_none()
-            {
-                break;
-            }
-            cursor = next_cursor;
-            if cursor == 0 {
-                break;
-            }
         }
     }
 }
@@ -713,8 +667,20 @@ impl CacheBackend for RedisCache {
         self.inner.delete_many(keys).await;
     }
 
-    async fn invalidate_prefix(&self, prefix: &str) {
-        self.inner.invalidate_prefix(prefix).await;
+    async fn lookup_in_group(&self, group: &CacheGroup, leaf: &str) -> GroupLookup {
+        self.inner.lookup_in_group(group, leaf).await
+    }
+
+    async fn fill_in_group(&self, fill: GroupFill, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+        self.inner.fill_in_group(fill, value, ttl_secs).await
+    }
+
+    async fn delete_in_group(&self, group: &CacheGroup, leaves: &[&str]) {
+        self.inner.delete_in_group(group, leaves).await;
+    }
+
+    async fn invalidate_group(&self, group: &CacheGroup) {
+        self.inner.invalidate_group(group).await;
     }
 }
 

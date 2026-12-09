@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aster_forge_auth::{
-    BackoffSecondsBounds, BoundedSetting, LoginBackoff, LoginBackoffDecision, LoginBackoffKey,
-    LoginBackoffPolicy,
+    BackoffSecondsBounds, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
 };
 use aster_forge_cache::CacheBackend;
+use aster_forge_utils::setting::Bounds as _;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -176,9 +176,28 @@ impl CacheBackend for CountingCache {
         self.inner.delete_many(keys).await;
     }
 
-    async fn invalidate_prefix(&self, prefix: &str) {
+    async fn lookup_in_group(
+        &self,
+        group: &aster_forge_cache::CacheGroup,
+        leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        self.inner.lookup_in_group(group, leaf).await
+    }
+    async fn fill_in_group(
+        &self,
+        fill: aster_forge_cache::GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> bool {
+        self.inner.fill_in_group(fill, value, ttl_secs).await
+    }
+    async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
         self.counts.deletes.fetch_add(1, Ordering::SeqCst);
-        self.inner.invalidate_prefix(prefix).await;
+        self.inner.delete_in_group(group, leaves).await;
+    }
+    async fn invalidate_group(&self, group: &aster_forge_cache::CacheGroup) {
+        self.counts.deletes.fetch_add(1, Ordering::SeqCst);
+        self.inner.invalidate_group(group).await;
     }
 }
 

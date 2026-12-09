@@ -1,6 +1,6 @@
 //! The Redis commands the backend issues, behind a trait so tests can fake the server.
 
-use super::scripts::{INCREMENT_SCRIPT, gcra_script};
+use super::scripts::{GROUP_FILL_SCRIPT, GROUP_LOOKUP_SCRIPT, INCREMENT_SCRIPT, gcra_script};
 use async_trait::async_trait;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 
@@ -29,15 +29,44 @@ pub(super) trait RedisClient: Send + Sync {
         period_micros: u64,
         burst: u32,
     ) -> redis::RedisResult<Option<(i64, i64)>>;
-    /// One `SCAN` page; keys come back raw, since a scan may meet keys that are not UTF-8.
-    async fn scan_prefix(
+    /// Runs the group lookup script (see [`GROUP_LOOKUP_SCRIPT`]): `levels` are the generation
+    /// keys, root first, `entry` the entry key.
+    async fn group_lookup(
         &self,
-        cursor: u64,
-        pattern: &str,
-    ) -> redis::RedisResult<(u64, Vec<Vec<u8>>)>;
-    async fn delete_keys(&self, keys: &[String]) -> redis::RedisResult<()>;
+        request: GroupLookupRequest<'_>,
+    ) -> redis::RedisResult<Vec<Vec<u8>>>;
+    /// Runs the group fill script (see [`GROUP_FILL_SCRIPT`]); `true` when it stored the value.
+    async fn group_fill(&self, request: GroupFillRequest<'_>) -> redis::RedisResult<bool>;
+    /// One `DEL` of raw keys.
+    async fn delete_keys(&self, keys: &[&[u8]]) -> redis::RedisResult<()>;
     async fn ping(&self) -> redis::RedisResult<String>;
     async fn info(&self, section: &'static str) -> redis::RedisResult<String>;
+}
+
+/// The arguments of [`GROUP_LOOKUP_SCRIPT`].
+pub(super) struct GroupLookupRequest<'a> {
+    /// The generation key of each level, root first.
+    pub(super) levels: &'a [Vec<u8>],
+    pub(super) entry: &'a [u8],
+    /// The generation a missing level gets.
+    pub(super) fresh_generation: &'a [u8],
+    /// The version of the marker a miss leaves.
+    pub(super) marker_version: &'a [u8],
+    /// How long a marker, and a generation the lookup creates, lasts.
+    pub(super) window_ms: u64,
+}
+
+/// The arguments of [`GROUP_FILL_SCRIPT`].
+pub(super) struct GroupFillRequest<'a> {
+    pub(super) levels: &'a [Vec<u8>],
+    pub(super) entry: &'a [u8],
+    /// The entry version the lookup saw.
+    pub(super) version: &'a [u8],
+    /// The version the stored value gets.
+    pub(super) new_version: &'a [u8],
+    pub(super) value: &'a [u8],
+    /// `0` removes the entry instead of storing it.
+    pub(super) ttl_ms: u64,
 }
 
 pub(super) struct RedisConnectionManager {
@@ -127,24 +156,43 @@ impl RedisClient for RedisConnectionManager {
             .await
     }
 
-    async fn scan_prefix(
+    async fn group_lookup(
         &self,
-        cursor: u64,
-        pattern: &str,
-    ) -> redis::RedisResult<(u64, Vec<Vec<u8>>)> {
+        request: GroupLookupRequest<'_>,
+    ) -> redis::RedisResult<Vec<Vec<u8>>> {
         let mut conn = self.conn.clone();
-        let mut scan_cmd = redis::cmd("SCAN");
-        scan_cmd
-            .arg(cursor)
-            .arg("MATCH")
-            .arg(pattern)
-            .arg("COUNT")
-            .arg(100)
-            .query_async::<(u64, Vec<Vec<u8>>)>(&mut conn)
+        let script = redis::Script::new(GROUP_LOOKUP_SCRIPT);
+        let mut invocation = script.prepare_invoke();
+        for level in request.levels {
+            invocation.key(level.as_slice());
+        }
+        invocation
+            .key(request.entry)
+            .arg(request.fresh_generation)
+            .arg(request.window_ms)
+            .arg(request.marker_version)
+            .invoke_async::<Vec<Vec<u8>>>(&mut conn)
             .await
     }
 
-    async fn delete_keys(&self, keys: &[String]) -> redis::RedisResult<()> {
+    async fn group_fill(&self, request: GroupFillRequest<'_>) -> redis::RedisResult<bool> {
+        let mut conn = self.conn.clone();
+        let script = redis::Script::new(GROUP_FILL_SCRIPT);
+        let mut invocation = script.prepare_invoke();
+        for level in request.levels {
+            invocation.key(level.as_slice());
+        }
+        invocation
+            .key(request.entry)
+            .arg(request.version)
+            .arg(request.new_version)
+            .arg(request.value)
+            .arg(request.ttl_ms)
+            .invoke_async::<bool>(&mut conn)
+            .await
+    }
+
+    async fn delete_keys(&self, keys: &[&[u8]]) -> redis::RedisResult<()> {
         let mut conn = self.conn.clone();
         conn.del::<_, ()>(keys).await
     }

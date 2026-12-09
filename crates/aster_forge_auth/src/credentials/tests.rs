@@ -68,7 +68,7 @@ async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-            crate::BackoffThreshold::try_from(threshold).unwrap(),
+            crate::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
             crate::BackoffSeconds::secs::<900>(),
             crate::BackoffSeconds::secs::<2>(),
             crate::BackoffSeconds::secs::<60>(),
@@ -77,7 +77,7 @@ async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
         Arc::new(fixed(NOW)),
     );
     let hasher = PasswordHashRuntime::with_policy(
-        PasswordHashConcurrency::try_from(concurrency).unwrap(),
+        PasswordHashConcurrency::try_from(u64::from(concurrency)).unwrap(),
         policy(8),
     );
     let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
@@ -231,8 +231,26 @@ impl CacheBackend for SignallingCache {
     async fn delete(&self, key: &str) {
         self.inner.delete(key).await;
     }
-    async fn invalidate_prefix(&self, prefix: &str) {
-        self.inner.invalidate_prefix(prefix).await;
+    async fn lookup_in_group(
+        &self,
+        group: &aster_forge_cache::CacheGroup,
+        leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        self.inner.lookup_in_group(group, leaf).await
+    }
+    async fn fill_in_group(
+        &self,
+        fill: aster_forge_cache::GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> bool {
+        self.inner.fill_in_group(fill, value, ttl_secs).await
+    }
+    async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
+        self.inner.delete_in_group(group, leaves).await;
+    }
+    async fn invalidate_group(&self, group: &aster_forge_cache::CacheGroup) {
+        self.inner.invalidate_group(group).await;
     }
 }
 

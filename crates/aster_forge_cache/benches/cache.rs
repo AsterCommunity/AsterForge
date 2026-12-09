@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use aster_forge_cache::bloom::{BloomConfig, BloomFilter};
-use aster_forge_cache::{CacheBackend, MemoryCache};
+use aster_forge_cache::{CacheBackend, CacheGroup, MemoryCache};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 
 fn bench_bloom_check(c: &mut Criterion) {
@@ -113,6 +113,46 @@ fn bench_memory_set_and_delete(c: &mut Criterion) {
     });
 }
 
+/// Invalidating a group costs the same whatever it holds: one generation is dropped, and no
+/// entry is visited (the old `invalidate_prefix` iterated every key).
+fn bench_memory_group_invalidation(c: &mut Criterion) {
+    let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime");
+    let mut group = c.benchmark_group("memory/invalidate_group");
+    for entries in [1_000_usize, 10_000, 100_000] {
+        let cache = Arc::new(MemoryCache::new(
+            3_600,
+            aster_forge_cache::CacheMetrics::disabled(),
+        ));
+        let cache_group = CacheGroup::new("bench").child(entries);
+        runtime.block_on(async {
+            for index in 0..entries {
+                let leaf = index.to_string();
+                let lookup = cache.lookup_in_group(&cache_group, &leaf).await;
+                cache.fill_in_group(lookup.fill, vec![0x5a; 64], None).await;
+            }
+        });
+        group.bench_with_input(BenchmarkId::new("entries", entries), &entries, |b, _| {
+            // Every timed invalidation drops a live generation: an untimed lookup recreates it
+            // first (the entries stay; only the generation is new).
+            b.to_async(&runtime).iter_custom(|iterations| {
+                let cache = Arc::clone(&cache);
+                let cache_group = cache_group.clone();
+                async move {
+                    let mut timed = std::time::Duration::ZERO;
+                    for _ in 0..iterations {
+                        cache.lookup_in_group(&cache_group, "0").await;
+                        let started = std::time::Instant::now();
+                        cache.invalidate_group(&cache_group).await;
+                        timed += started.elapsed();
+                    }
+                    timed
+                }
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_bloom_check,
@@ -120,5 +160,6 @@ criterion_group!(
     bench_bloom_bulk_insert,
     bench_memory_get,
     bench_memory_set_and_delete,
+    bench_memory_group_invalidation,
 );
 criterion_main!(benches);

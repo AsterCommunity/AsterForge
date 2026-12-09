@@ -208,7 +208,7 @@ fn classify(
     if let RefreshPolicy::SameClientWithin { window } = request.policy {
         let recent = now
             .checked_sub(session.last_seen_at)
-            .is_some_and(|age| (0..=i64::from(window.as_secs())).contains(&age));
+            .is_some_and(|age| (0..=window.get::<i64>()).contains(&age));
         let same_client = session
             .client
             .user_agent

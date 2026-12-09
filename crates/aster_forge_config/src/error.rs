@@ -41,8 +41,9 @@ pub enum ConfigCoreError {
         /// The rule the value broke.
         problem: ConfigValueProblem,
     },
-    /// A product's normalizer or dependency validator refused a runtime config value. The
-    /// source is the product's error.
+    /// A product's normalizer or dependency validator refused a runtime config value, or the
+    /// value does not parse into its type ([`normalize_parsed`](crate::normalize_parsed)). The
+    /// source is that error.
     #[error("config {key} was rejected")]
     RejectedValue {
         /// The config key.
@@ -218,20 +219,6 @@ impl ConfigCoreError {
 /// such as email allowlists are personal data, and error text reaches logs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigValueProblem {
-    /// Not a positive integer.
-    #[error("must be a positive integer")]
-    NotPositiveInteger,
-    /// Not a non-negative integer.
-    #[error("must be a non-negative integer")]
-    NotNonNegativeInteger,
-    /// Not an integer inside the inclusive range.
-    #[error("must be between {min} and {max}")]
-    OutOfRange {
-        /// The smallest accepted value.
-        min: u64,
-        /// The largest accepted value.
-        max: u64,
-    },
     /// Not `true` or `false`.
     #[error("must be 'true' or 'false'")]
     NotBoolean,

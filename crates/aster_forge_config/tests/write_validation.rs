@@ -4,8 +4,18 @@ use std::cell::RefCell;
 
 use aster_forge_config::{
     ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigValue, ConfigValueLookup,
-    ConfigValueType, Result, normalize_bounded_u64_config_value,
+    ConfigValueType, Result, normalize_parsed, read_parsed,
 };
+use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, Switch};
+
+/// The test setting's range: 1 to 60 seconds.
+enum TtlBounds {}
+impl Bounds for TtlBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 60;
+    const NAME: &'static str = "ttl (seconds)";
+}
+impl DurationBounds for TtlBounds {}
 
 fn normalize_ttl(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Result<String> {
     lookup.get_config_value("normalizer_called");
@@ -13,7 +23,7 @@ fn normalize_ttl(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Resu
         // Simulate a faulty product normalizer to exercise output structure validation.
         return Ok("not-a-number".to_string());
     }
-    normalize_bounded_u64_config_value(key, value, 1, 60)
+    normalize_parsed::<Bounded<TtlBounds>>(lookup, key, value)
 }
 
 /// The dependency validator's own refusal.
@@ -279,6 +289,43 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
         assert!(
             REGISTRY.validate_value_structure("boolean", value).is_err(),
             "{value}"
+        );
+    }
+}
+
+/// A boolean saved with surrounding whitespace is stored as `true` or `false`, so the strict
+/// reader takes what the write path accepted: a saved value never refuses the next start.
+#[test]
+fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
+    static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+        ConfigDefinition {
+            key: "boolean",
+            value_type: ConfigValueType::Boolean,
+            ..ConfigDefinition::private_system()
+        },
+        ConfigDefinition {
+            key: "strict",
+            value_type: ConfigValueType::Boolean,
+            normalize_fn: Some(normalize_parsed::<bool>),
+            ..ConfigDefinition::private_system()
+        },
+    ]);
+    let lookup = |_: &str| -> Option<String> { None };
+    for (key, input, stored, on) in [
+        ("boolean", " true", "true", true),
+        ("boolean", "false \n", "false", false),
+        // The input is trimmed before a normalizer sees it.
+        ("strict", " true ", "true", true),
+    ] {
+        let normalized = REGISTRY.normalize_value(&lookup, key, input).unwrap();
+        assert_eq!(normalized, stored);
+        let stored = std::collections::HashMap::from([(key.to_owned(), normalized)]);
+        assert_eq!(read_parsed(&stored, key, !on).ok(), Some(on));
+        assert_eq!(
+            read_parsed(&stored, key, Switch::from(!on))
+                .map(bool::from)
+                .ok(),
+            Some(on)
         );
     }
 }

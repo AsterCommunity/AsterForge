@@ -53,7 +53,7 @@ async fn surfaces(threshold: u32, cache: Arc<dyn CacheBackend>, hasher_policy: u
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-            crate::BackoffThreshold::try_from(threshold).unwrap(),
+            crate::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
             crate::BackoffSeconds::secs::<900>(),
             crate::BackoffSeconds::secs::<2>(),
             crate::BackoffSeconds::secs::<60>(),
@@ -228,7 +228,7 @@ async fn refused_exact_identifiers_touch_no_bucket() {
     let surfaces = surfaces(1, cache, 8).await;
     let over = "d".repeat(MAX_EXACT_IDENTIFIER_BYTES + 1);
     let over_multibyte = format!("{}\u{E9}", "d".repeat(MAX_EXACT_IDENTIFIER_BYTES - 1));
-    let over_limit = "d".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get() as usize + 1);
+    let over_limit = "d".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get::<usize>() + 1);
     let taken = surfaces.webdav.hasher.permits_taken_for_tests();
     for (identifier, reason) in [
         ("", CredentialRejectionReason::InvalidInput),

@@ -92,7 +92,7 @@ impl RecoveryCodes {
     pub(crate) fn generate(count: RecoveryCodeCount) -> (Self, Vec<RecoveryCodeHash>) {
         use rand::RngExt as _;
         // At most 32: it fits `usize`.
-        let count = count.get() as usize;
+        let count = count.get::<usize>();
         let mut rng = rand::rng();
         let mut codes: Vec<Zeroizing<String>> = Vec::with_capacity(count);
         let mut hashes: Vec<RecoveryCodeHash> = Vec::with_capacity(count);

@@ -226,6 +226,7 @@ fn create() -> MetricResult<MetricsProvider> {
 | aster.cache.redis.circuit.transitions | aster_cache_redis_circuit_transitions_total | Counter/{transition}，`state`=opened/closed，`reason`=unavailable/timeout（仅 opened） |
 | aster.cache.redis.command.failures | aster_cache_redis_command_failures_total | Counter/{failure}，`operation` |
 | aster.cache.startup.fallbacks | aster_cache_startup_fallbacks_total | Counter/{fallback} |
+| aster.cache.group.delete.collapses | aster_cache_group_delete_collapses_total | Counter/{collapse} |
 | aster.cache.gcra.events | aster_cache_gcra_events_total | Counter/{event}，`event`=redis_unavailable/fallback_used/capacity_exhausted，`source`=backend/local_fallback（仅 capacity_exhausted） |
 | db.client.connection.count/max | db_client_connection_count/max | ObservableUpDownCounter/{connection} |
 | process.cpu.time | process_cpu_time_seconds_total | ObservableCounter/s |

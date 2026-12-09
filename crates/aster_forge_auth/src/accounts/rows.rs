@@ -1,7 +1,8 @@
 //! Every statement on `aster_forge_auth_accounts`. The entity is private to this module, so no
 //! other code can read the table without going through [`live`]: a deleted account is invisible
-//! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`] and [`lock_deleted`]
-//! (the purge's lock, which holds deleted accounts only) are the only reads that see one.
+//! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`], [`lock_deleted`]
+//! (the purge's lock, which holds deleted accounts only), the page of deleted accounts and the
+//! labels for history are the only reads that see one.
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
@@ -22,6 +23,8 @@ use super::model::{
 use crate::{AccountId, AccountPublicId, PasswordHash, SessionVersion};
 
 mod entity;
+#[cfg(feature = "migrations")]
+mod import;
 
 use entity::{ActiveModel, Column, Entity, Model};
 
@@ -368,6 +371,12 @@ impl TryFrom<Model> for DeletedAccount {
         })
     }
 }
+
+mod list;
+
+#[cfg(feature = "migrations")]
+pub(super) use import::{empty, insert_all};
+pub(super) use list::{count, find_many, labels, page, page_deleted, restrict};
 
 #[cfg(all(test, feature = "migrations"))]
 mod tests;
