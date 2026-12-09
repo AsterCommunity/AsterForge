@@ -212,7 +212,7 @@ async fn reads_span_chunks_and_stop_at_the_end() {
         &read_ahead,
     );
     assert!(reader.read(0, KIB).await.unwrap().is_empty());
-    assert!(empty.requests().is_empty());
+    assert_eq!(empty.requests(), []);
 }
 
 /// A sequential reader keeps exactly `chunks_ahead` chunks in flight ahead of it, never past the
