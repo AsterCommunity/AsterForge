@@ -3,7 +3,7 @@
 //! signed-in user.
 
 use aster_forge_auth::BearerSessions;
-use aster_forge_auth::accounts::{BearerIssue, IssuedBearer, SessionCredential};
+use aster_forge_auth::accounts::{Actor, AdminLock, BearerIssue, IssuedBearer, SessionCredential};
 
 use super::*;
 
@@ -316,6 +316,28 @@ pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
             .session_version(),
         alice.session_version(),
         "no version bump"
+    );
+
+    let (_, again) = bearer_session(&db, &alice, T0, KEEP).await;
+    let by_admin = with_transaction(&AuthConnection::new(&db), async |auth| {
+        let AdminLock::Held(held) = store
+            .lock_for_admin(auth, &Actor::Offline, alice.id(), Recency::Any)
+            .await?
+        else {
+            panic!("administered");
+        };
+        sessions.revoke_bearers_in(&held).await
+    })
+    .await
+    .expect("an administrator signs the launchers out");
+    assert_eq!(by_admin, 1);
+    assert!(
+        !bearer_live(&db, &again, T0).await,
+        "an administrator ends the launchers"
+    );
+    assert!(
+        is_live_request(&db, &this.access_token, T0).await,
+        "and leaves the browser"
     );
     close(database, db).await;
 }

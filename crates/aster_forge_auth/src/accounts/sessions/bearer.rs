@@ -11,7 +11,8 @@ use super::entity::{self as session, Column};
 use super::{SessionCredential, Sessions, after, rows, version_column};
 use crate::account::stage;
 use crate::accounts::error::{AccountStoreError, Result};
-use crate::accounts::held::Held;
+use crate::accounts::held::sealed::HoldsAccount as _;
+use crate::accounts::held::{Held, HoldsAccount};
 use crate::accounts::model::Account;
 use crate::accounts::sign_in::SignedIn;
 use crate::{AccountId, BearerSessions, Restriction, SessionId, TokenLifetime};
@@ -282,17 +283,18 @@ impl Sessions {
         Ok(revoked.rows_affected == 1)
     }
 
-    /// Revokes every live bearer session of the account `held` locks (a launcher's sign out);
-    /// browser sessions stay, and the version does not move. Returns how many.
+    /// Revokes every live bearer session of the account `held` locks: a launcher's sign out
+    /// ([`Held`]), or an administrator's for the target ([`AdminHeld`](crate::accounts::AdminHeld)).
+    /// Browser sessions stay, and the version does not move. Returns how many.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn revoke_bearers_in<S>(&self, held: &Held<'_, S>) -> Result<u64> {
+    pub async fn revoke_bearers_in<H: HoldsAccount>(&self, held: &H) -> Result<u64> {
         rows::revoke_live(
-            &held.auth().transaction(),
-            held.account().id(),
-            held.locked_at(),
+            &held.transaction(),
+            held.held().id(),
+            held.read_at(),
             rows::LiveOf::Bearer,
         )
         .await
