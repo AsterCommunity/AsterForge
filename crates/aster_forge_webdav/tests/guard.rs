@@ -13,14 +13,14 @@ use aster_forge_webdav::{
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavTarget, DavWriteError, FsError, FsFuture,
-        LsFuture,
+        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavTarget, DavWriteError,
+        FsError, FsFuture, LsFuture,
     },
     ports::credential::{DavMutationCredentials, DavPrincipalId},
     wire::headers::{
         DavIfEvaluationError, DavTreeDepth, enforce_if_header_with_backends, parse_if_header,
     },
-    wire::request::DavMethod,
+    wire::request::{DavMethod, DavRequestOrigin, DavRequestTarget},
 };
 use http::header::{HeaderMap, HeaderValue};
 
@@ -35,6 +35,23 @@ impl DavTarget for PathTarget {
 
 fn target(path: &str) -> PathTarget {
     PathTarget(DavPath::new(path).expect("test target path"))
+}
+
+/// The request's own resource at `path`, resolved once.
+fn resource(path: &str) -> DavRequestResource<PathTarget> {
+    let request = DavRequestTarget {
+        target: DavPath::new(path).expect("test request path"),
+        origin: DavRequestOrigin {
+            scheme: "https".to_owned(),
+            host: "dav.example".to_owned(),
+        },
+        mount_path: "/webdav",
+    };
+    futures::executor::block_on(DavRequestResource::resolve(
+        &TestFileSystem::default(),
+        &request,
+    ))
+    .expect("request resource")
 }
 
 #[derive(Clone)]
@@ -194,7 +211,7 @@ fn lock(path: &str, token: &str) -> DavLock {
 
 #[test]
 fn backend_conditional_entrypoint_covers_success_backend_and_representation_failures() {
-    let path = target("/file.txt");
+    let path = resource("/file.txt");
     let mut if_headers = HeaderMap::new();
     if_headers.insert("If", HeaderValue::from_static("([\"v1\"])"));
     let if_header = parse_if_header(&if_headers)
@@ -203,7 +220,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
     let mut filesystem = TestFileSystem::default();
     filesystem
         .etags
-        .insert(path.path().as_str().to_owned(), "v1".to_owned());
+        .insert(path.target().path().as_str().to_owned(), "v1".to_owned());
     let locks = TestLockSystem::default();
     let resource = DavConditionalResource {
         exists: true,
@@ -226,9 +243,10 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
     .expect("backend conditional plan");
     assert_eq!(plan.outcome, DavConditionalOutcome::Proceed);
 
-    filesystem
-        .failures
-        .insert(path.path().as_str().to_owned(), FsError::GeneralFailure);
+    filesystem.failures.insert(
+        path.target().path().as_str().to_owned(),
+        FsError::GeneralFailure,
+    );
     let error = futures::executor::block_on(plan_conditionals_with_backends(
         Some(&if_header),
         &filesystem,
@@ -319,8 +337,8 @@ fn if_header(value: &'static str) -> aster_forge_webdav::wire::headers::IfHeader
 
 #[test]
 fn backend_if_resolver_combines_filesystem_etag_and_lock_tokens() {
+    let path = resource("/a.txt");
     futures::executor::block_on(async {
-        let path = target("/a.txt");
         let filesystem = TestFileSystem {
             etags: HashMap::from([("/a.txt".to_owned(), "etag-a".to_owned())]),
             ..TestFileSystem::default()
@@ -347,8 +365,8 @@ fn backend_if_resolver_combines_filesystem_etag_and_lock_tokens() {
 
 #[test]
 fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
+    let path = resource("/a.txt");
     futures::executor::block_on(async {
-        let path = target("/a.txt");
         let failing = TestFileSystem {
             failures: HashMap::from([("/a.txt".to_owned(), FsError::Forbidden)]),
             ..TestFileSystem::default()
@@ -411,7 +429,7 @@ async fn parent_collection(
     let parent = resolve_parent(filesystem, &target(path))
         .await
         .expect("test parent resolution");
-    enforce_parent_collection(filesystem, parent.as_ref()).await
+    enforce_parent_collection(filesystem, &parent).await
 }
 
 #[test]

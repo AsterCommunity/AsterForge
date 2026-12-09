@@ -5,6 +5,7 @@ use std::time::Duration;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
+use crate::methods::resource::DavParent;
 use crate::ports::credential::{is_expired, submitted_lock_tokens};
 use crate::wire::response::{
     backend_error_response, no_store_empty_response, xml_request_error_response,
@@ -69,9 +70,8 @@ pub enum DavLockPlanError {
 
 /// Rejects a mutation unless `credentials` satisfy every lock that conflicts with it.
 ///
-/// A mutation also changes the parent of what it creates, moves or removes: check the parent's
-/// target ([`resolve_parent`](crate::methods::resource::resolve_parent)) at
-/// [`DavTreeDepth::Zero`] as well.
+/// A mutation also changes the parent of what it creates, moves or removes: check that with
+/// [`enforce_parent_unlocked`].
 ///
 /// # Errors
 ///
@@ -96,6 +96,27 @@ pub async fn enforce_unlocked<T: DavTarget>(
     let segments = target.path().segments().collect::<Vec<_>>();
     match credentials.blocking_lock(&segments, depth, &facts, now) {
         Some(blocking) => Err(blocking.refusal(&conflicts[blocking.index()].path).into()),
+        None => Ok(()),
+    }
+}
+
+/// Applies [`enforce_unlocked`] at [`DavTreeDepth::Zero`] to the parent of a mutation target.
+///
+/// A lock on a collection protects adding and removing its members (RFC 4918 §7.4). The mount
+/// root has no parent, and nothing to check.
+///
+/// # Errors
+///
+/// Returns a typed failure when the parent lock lookup fails or its lock is not satisfied.
+pub async fn enforce_parent_unlocked<T: DavTarget>(
+    lock_system: &dyn DavLockSystem<Target = T>,
+    parent: &DavParent<T>,
+    credentials: &DavMutationCredentials,
+) -> Result<(), DavWriteError> {
+    match parent.target() {
+        Some(parent) => {
+            enforce_unlocked(lock_system, parent, DavTreeDepth::Zero, credentials).await
+        }
         None => Ok(()),
     }
 }

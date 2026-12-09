@@ -16,20 +16,21 @@ use super::{
     backend_status,
 };
 
-pub(super) async fn read_children<
-    E: DavDirectoryEnumerator<Collection = DavPath>,
-    C: DavCancellation,
->(
+pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>(
     enumerator: &E,
     path: &DavPath,
     cancellation: &C,
     limits: DavMutationExecutorLimits,
 ) -> Result<Vec<Child>, DavDirectoryReadError> {
+    if cancellation.is_cancelled() {
+        return Err(DavDirectoryReadError::Cancelled);
+    }
+    let collection = enumerator.collection_at(path).await?;
     let mut state = DavDirectoryPageState::new();
     let mut children = Vec::new();
     while let Some(page) = read_next_directory_page(
         enumerator,
-        path,
+        &collection,
         &mut state,
         limits.directory_page_entries,
         limits.directory_pages,

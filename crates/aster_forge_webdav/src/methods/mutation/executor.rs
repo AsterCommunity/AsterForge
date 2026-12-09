@@ -6,7 +6,6 @@ use crate::methods::resource::is_inside;
 use crate::{
     methods::resource::DavMutationFailure,
     methods::traversal::{DavCancellation, DavTraversalBudget, DavTraversalError},
-    path::DavPath,
     ports::backend::{DavDirectoryEnumerator, DavResourceKind},
     wire::headers::{DavOverwrite, DavTreeDepth},
 };
@@ -36,8 +35,8 @@ use super::{
 ///
 /// Invalid request shapes return a typed backend-style stop outcome rather than invoking the port.
 ///
-/// The walk knows only the paths of the collections below its root, so `enumerator` lists
-/// collections by [`DavPath`].
+/// The walk knows only the paths of the collections it lists. It names each one through
+/// [`DavDirectoryEnumerator::collection_at`] once, then reads its pages.
 #[expect(
     clippy::too_many_lines,
     reason = "the iterative state machine keeps queue accounting, frame propagation, and cancellation order visible in one loop"
@@ -50,7 +49,7 @@ pub async fn execute_recursive_mutation<E, P, C>(
     limits: DavMutationExecutorLimits,
 ) -> DavMutationOutcome
 where
-    E: DavDirectoryEnumerator<Collection = DavPath>,
+    E: DavDirectoryEnumerator,
     P: DavMutationPort,
     C: DavCancellation,
 {

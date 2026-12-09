@@ -10,7 +10,8 @@ use std::time::SystemTime;
 use crate::{
     path::DavPath,
     ports::backend::{
-        DavFileSystem, DavLock, DavLockRefusal, DavLockScope, DavLockSystem, DavTarget,
+        DavFileSystem, DavLock, DavLockRefusal, DavLockScope, DavLockSystem, DavRequestResource,
+        DavTarget,
     },
     wire::headers::{
         DavIfEvaluationError, DavTreeDepth, IfHeader, IfStateCondition,
@@ -283,8 +284,8 @@ pub(crate) fn is_expired(timeout_at: Option<SystemTime>, now: SystemTime) -> boo
 /// Evaluates the request's `If` header and returns the credentials for its mutation.
 ///
 /// Every method that changes a resource or a lock calls this once, before any lock check, and uses
-/// the result for all of them. `request_target` is the request's own target, resolved from
-/// `request.target`.
+/// the result for all of them. `resource` is the request's own resource, resolved once
+/// ([`DavRequestResource::resolve`]); untagged `If` lists apply to it.
 ///
 /// # Errors
 ///
@@ -295,14 +296,14 @@ pub async fn resolve_mutation_credentials<T: DavTarget>(
     principal: DavPrincipal,
     filesystem: &dyn DavFileSystem<Target = T>,
     lock_system: &dyn DavLockSystem<Target = T>,
-    request_target: &T,
+    resource: &DavRequestResource<T>,
     prefix: &str,
 ) -> Result<DavMutationCredentials, DavIfEvaluationError> {
     enforce_if_header_with_backends(
         request.if_header.as_ref(),
         filesystem,
         lock_system,
-        request_target,
+        resource,
         prefix,
         &request.origin.scheme,
         &request.origin.host,

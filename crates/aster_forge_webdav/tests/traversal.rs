@@ -271,6 +271,13 @@ impl DavDirectoryEnumerator for RecordingEnumerator {
     type Cursor = u64;
     type Entry = TestEntry;
 
+    fn collection_at<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<DavPath, DavBackendError>> + Send + 'a {
+        std::future::ready(Ok(path.clone()))
+    }
+
     fn read_directory_page<'a>(
         &'a self,
         request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,

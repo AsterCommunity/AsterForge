@@ -11,7 +11,7 @@ use crate::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem,
-        DavTarget, FsError,
+        DavRequestResource, DavTarget, FsError,
     },
 };
 use aster_forge_utils::http_validators;
@@ -351,9 +351,10 @@ pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProto
 /// Conditions inside one list are AND-connected. Lists for one resource and tagged resource
 /// productions across the complete header are OR-connected.
 ///
-/// Untagged lists, and tagged lists naming the request's own path, read `request_target`, which
-/// the request resolved already. Every other resource the header names is resolved once and read
-/// once, however many lists name it.
+/// Untagged lists, and tagged lists naming the request's own resource, read `request_target`,
+/// which the request resolved already. Every other resource the header names is resolved once and
+/// read once, however many lists name it. Two spellings of one collection, with and without the
+/// trailing slash, name the same resource.
 ///
 /// # Errors
 ///
@@ -371,7 +372,8 @@ pub async fn enforce_if_header<T: DavTarget>(
     };
 
     let unmapped = DavIfResourceState::default();
-    let mut states: Vec<(DavPath, DavIfResourceState)> = Vec::new();
+    let request_resource = request_target.path().segments().collect::<Vec<_>>();
+    let mut states: Vec<(Vec<String>, DavIfResourceState)> = Vec::new();
     for group in &if_header.groups {
         let path = match group.tagged_path.as_deref() {
             Some(tagged_path) => {
@@ -381,17 +383,18 @@ pub async fn enforce_if_header<T: DavTarget>(
         };
         let state = match path {
             Some(path) => {
-                let known = states.iter().position(|(known, _)| *known == path);
+                let resource = path.segments().map(str::to_owned).collect::<Vec<_>>();
+                let known = states.iter().position(|(known, _)| *known == resource);
                 let index = if let Some(index) = known {
                     index
                 } else {
-                    let state = if path == *request_target.path() {
+                    let state = if resource == request_resource {
                         resolver.resolve_if_state(request_target).await?
                     } else {
                         let target = resolver.resolve(&path).await?;
                         resolver.resolve_if_state(&target).await?
                     };
-                    states.push((path, state));
+                    states.push((resource, state));
                     states.len() - 1
                 };
                 &states[index].1
@@ -422,7 +425,7 @@ pub async fn enforce_if_header_with_backends<T: DavTarget>(
     if_header: Option<&IfHeader>,
     filesystem: &dyn DavFileSystem<Target = T>,
     lock_system: &dyn DavLockSystem<Target = T>,
-    request_target: &T,
+    request: &DavRequestResource<T>,
     prefix: &str,
     request_scheme: &str,
     request_host: &str,
@@ -434,7 +437,7 @@ pub async fn enforce_if_header_with_backends<T: DavTarget>(
     enforce_if_header(
         if_header,
         &resolver,
-        request_target,
+        request.target(),
         prefix,
         request_scheme,
         request_host,

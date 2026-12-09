@@ -77,11 +77,27 @@ pub fn validate_collection_create_target(path: &str) -> Result<(), DavMutationPl
     }
 }
 
-/// Resolves the canonical parent of `target`; `None` for the mount root, which has none.
+/// The canonical parent of a mutation target, resolved once by [`resolve_parent`].
 ///
-/// A mutation checks its parent twice, as a collection ([`enforce_parent_collection`]) and for
-/// locks ([`enforce_unlocked`](crate::methods::lock::enforce_unlocked) at
-/// [`DavTreeDepth::Zero`]). Resolve the parent once and pass the result to both.
+/// A mutation checks its parent twice: as a collection ([`enforce_parent_collection`]) and for
+/// locks ([`enforce_parent_unlocked`](crate::methods::lock::enforce_parent_unlocked)). Both take
+/// this value, which only [`resolve_parent`] builds, so neither can be given another resource.
+#[derive(Debug)]
+pub struct DavParent<T> {
+    /// `None` for the mount root, which has no parent.
+    parent: Option<T>,
+}
+
+impl<T> DavParent<T> {
+    /// The resolved parent; `None` when the target is the mount root.
+    #[must_use]
+    pub const fn target(&self) -> Option<&T> {
+        self.parent.as_ref()
+    }
+}
+
+/// Resolves the canonical parent of `target`. A missing parent resolves too, unmapped
+/// ([`DavFileSystem::resolve`]), and [`enforce_parent_collection`] answers it with 409.
 ///
 /// # Errors
 ///
@@ -89,27 +105,27 @@ pub fn validate_collection_create_target(path: &str) -> Result<(), DavMutationPl
 pub async fn resolve_parent<T: DavTarget>(
     filesystem: &dyn DavFileSystem<Target = T>,
     target: &T,
-) -> Result<Option<T>, FsError> {
-    match target.path().parent() {
-        Some(parent) => filesystem.resolve(&parent).await.map(Some),
-        None => Ok(None),
-    }
+) -> Result<DavParent<T>, FsError> {
+    let parent = match target.path().parent() {
+        Some(parent) => Some(filesystem.resolve(&parent).await?),
+        None => None,
+    };
+    Ok(DavParent { parent })
 }
 
 /// Requires the canonical parent of a mutation target to exist as a collection.
 ///
-/// `parent` is the result of [`resolve_parent`]. The DAV mount root is an implicit collection and
-/// does not require a metadata lookup. A target without a parent identifies the mount root itself
-/// and is rejected for mutation.
+/// The DAV mount root is an implicit collection and does not require a metadata lookup. A target
+/// without a parent identifies the mount root itself and is rejected for mutation.
 ///
 /// # Errors
 ///
 /// Returns a typed failure when parent metadata lookup fails or the parent is unsuitable.
 pub async fn enforce_parent_collection<T: DavTarget>(
     filesystem: &dyn DavFileSystem<Target = T>,
-    parent: Option<&T>,
+    parent: &DavParent<T>,
 ) -> Result<(), DavParentCollectionError> {
-    let Some(parent) = parent else {
+    let Some(parent) = parent.target() else {
         return Err(DavParentCollectionError::MethodNotAllowed);
     };
     if *parent.path() == DavPath::root() {

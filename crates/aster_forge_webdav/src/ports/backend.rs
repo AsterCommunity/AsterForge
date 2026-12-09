@@ -15,6 +15,7 @@ use crate::{
     path::DavPath,
     ports::credential::{DavMutationCredentials, DavPrincipalId},
     wire::headers::DavTreeDepth,
+    wire::request::DavRequestTarget,
     wire::xml::DavXmlFragment,
 };
 
@@ -250,6 +251,40 @@ pub trait DavTarget: Send + Sync {
     fn path(&self) -> &DavPath;
 }
 
+/// The resource a request names in its own URL, resolved once: the one its untagged `If` lists and
+/// its own checks apply to.
+///
+/// Only [`Self::resolve`] builds one, from the request's [`DavRequestTarget`]. A destination, a
+/// parent or a resource named by an `If` tag is a plain [`DavFileSystem::Target`], so it cannot
+/// stand in where the request's own resource is meant.
+#[derive(Debug)]
+pub struct DavRequestResource<T> {
+    target: T,
+}
+
+impl<T: DavTarget> DavRequestResource<T> {
+    /// Resolves the request's own path through `filesystem`, once for the request.
+    ///
+    /// # Errors
+    ///
+    /// Returns the backend's failure when it cannot resolve the path.
+    pub async fn resolve(
+        filesystem: &dyn DavFileSystem<Target = T>,
+        request: &DavRequestTarget<'_>,
+    ) -> FsResult<Self> {
+        filesystem
+            .resolve(&request.target)
+            .await
+            .map(|target| Self { target })
+    }
+
+    /// The resolved resource, for the ports that read it.
+    #[must_use]
+    pub const fn target(&self) -> &T {
+        &self.target
+    }
+}
+
 /// Product adapter used while evaluating `WebDAV` `If` conditions.
 #[async_trait]
 pub trait DavIfStateResolver: Send + Sync {
@@ -258,7 +293,8 @@ pub trait DavIfStateResolver: Send + Sync {
 
     /// Resolves a resource named by a tagged `If` list.
     ///
-    /// A path that maps to nothing still resolves: its state has no entity tag.
+    /// A path that maps to nothing still resolves, also below a missing collection: its state has
+    /// no entity tag. See [`DavFileSystem::resolve`].
     ///
     /// # Errors
     ///
@@ -361,8 +397,7 @@ pub trait DavDirectoryEntry: Send {
 ///
 /// [`DavDirectoryEnumerator::read_directory_page`] receives a non-zero `maximum_entries` value.
 /// The backend must return no more than that number of entries.
-#[derive(Debug)]
-pub struct DavDirectoryPageRequest<'a, K: ?Sized, C> {
+pub struct DavDirectoryPageRequest<'a, K, C> {
     /// Collection whose children are enumerated, as the enumerator identifies it
     /// ([`DavDirectoryEnumerator::Collection`]).
     pub collection: &'a K,
@@ -372,13 +407,25 @@ pub struct DavDirectoryPageRequest<'a, K: ?Sized, C> {
     pub maximum_entries: usize,
 }
 
-impl<K: ?Sized, C> Clone for DavDirectoryPageRequest<'_, K, C> {
+impl<K, C> Clone for DavDirectoryPageRequest<'_, K, C> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<K: ?Sized, C> Copy for DavDirectoryPageRequest<'_, K, C> {}
+impl<K, C> Copy for DavDirectoryPageRequest<'_, K, C> {}
+
+/// Shows the bounds of the request. The collection and the cursor are the product's opaque values
+/// and need not be `Debug`.
+impl<K, C> std::fmt::Debug for DavDirectoryPageRequest<'_, K, C> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DavDirectoryPageRequest")
+            .field("has_cursor", &self.cursor.is_some())
+            .field("maximum_entries", &self.maximum_entries)
+            .finish_non_exhaustive()
+    }
+}
 
 /// One product-owned directory page.
 ///
@@ -395,17 +442,28 @@ pub struct DavDirectoryPage<E, C> {
 
 /// Product adapter for stable, bounded directory enumeration.
 pub trait DavDirectoryEnumerator: Send + Sync {
-    /// How a page request names its collection.
-    ///
-    /// A listing of a collection the request resolved uses the product's resolved value (for
-    /// example its [`DavTarget`], or a collection handle made from it), so paging resolves no
-    /// path. The recursive COPY, MOVE and DELETE executor knows only the paths of the collections
-    /// below its root and requires [`DavPath`].
-    type Collection: ?Sized + Sync;
+    /// How a page request names its collection: the product's resolved value (for example its
+    /// [`DavTarget`], or a collection handle made from it), so paging resolves no path.
+    type Collection: Send + Sync;
     /// Opaque, product-owned continuation cursor type.
     type Cursor: Eq + Hash + Send + Sync;
     /// Entry type yielded by pages of this enumerator.
     type Entry: DavDirectoryEntry;
+
+    /// Names the collection at `path` for listing.
+    ///
+    /// The recursive COPY, MOVE and DELETE executor knows only the paths of the collections below
+    /// the request's resource. It calls this once for each collection it lists, never once per
+    /// page.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend error when the collection cannot be resolved; the walk reports it for
+    /// that collection.
+    fn collection_at<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<Self::Collection, DavBackendError>> + Send + 'a;
 
     /// Returns one page satisfying the bounds and ordering contract on
     /// [`DavDirectoryPageRequest`] and [`DavDirectoryPage`].
@@ -526,13 +584,17 @@ pub trait DavFileSystem: Send + Sync {
 
     /// Resolves `path` once for the request. Every later read of the resource takes the result.
     ///
-    /// A path that maps to nothing still resolves, to a target whose [`Self::metadata`] is
-    /// [`FsError::NotFound`]: its parent's locks and an `If` header still apply to it.
+    /// Every path in the mount resolves. A path that maps to nothing, **also one below a missing
+    /// collection**, resolves to an unmapped target, whose [`Self::metadata`] is
+    /// [`FsError::NotFound`]. An adapter that looks paths up by id stops its walk at the first
+    /// missing segment and returns that unmapped target, not an error: the protocol answers for
+    /// it are the engine's (412 for an `If` condition that needs state, 409 for a missing parent,
+    /// RFC 4918 §9.3.1, §9.7.1), and the parent's locks still apply to it.
     ///
     /// # Errors
     ///
-    /// Returns a failure when the adapter cannot read the namespace or may not look at it; never
-    /// [`FsError::NotFound`] for an unmapped path.
+    /// Returns a failure only when the adapter cannot read the namespace or may not look at it;
+    /// never [`FsError::NotFound`]. The engine passes any failure on as a backend failure.
     fn resolve<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Self::Target>;
     /// Reads protocol-visible metadata for one resolved resource.
     fn metadata<'a>(&'a self, target: &'a Self::Target) -> FsFuture<'a, Box<dyn DavMetaData>>;
@@ -716,6 +778,14 @@ pub struct DavLockRemoval<'a, T> {
     pub(crate) token: &'a str,
 }
 
+impl<T> Clone for DavLockRemoval<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for DavLockRemoval<'_, T> {}
+
 impl<'a, T> DavLockRemoval<'a, T> {
     /// Returns the request's target, which the lock covers.
     #[must_use]
@@ -736,6 +806,14 @@ pub struct DavLockRenewal<'a, T> {
     pub(crate) target: &'a T,
     pub(crate) token: &'a str,
 }
+
+impl<T> Clone for DavLockRenewal<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for DavLockRenewal<'_, T> {}
 
 impl<'a, T> DavLockRenewal<'a, T> {
     /// Returns the request's target, which the lock covers.

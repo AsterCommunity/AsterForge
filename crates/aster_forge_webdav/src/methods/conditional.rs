@@ -8,7 +8,8 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::{
     ports::backend::{
-        DavBackendError, DavFileSystem, DavIfStateResolver, DavLockSystem, DavTarget,
+        DavBackendError, DavFileSystem, DavIfStateResolver, DavLockSystem, DavRequestResource,
+        DavTarget,
     },
     wire::headers::{
         DavIfEvaluationError, DavProtocolError, IfHeader, enforce_if_header,
@@ -259,7 +260,7 @@ pub async fn plan_conditionals_with_backends<T: DavTarget>(
     if_header: Option<&IfHeader>,
     filesystem: &dyn DavFileSystem<Target = T>,
     lock_system: &dyn DavLockSystem<Target = T>,
-    request_target: &T,
+    request: &DavRequestResource<T>,
     prefix: &str,
     request_scheme: &str,
     request_host: &str,
@@ -271,7 +272,7 @@ pub async fn plan_conditionals_with_backends<T: DavTarget>(
         if_header,
         filesystem,
         lock_system,
-        request_target,
+        request,
         prefix,
         request_scheme,
         request_host,

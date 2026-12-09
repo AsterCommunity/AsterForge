@@ -89,3 +89,36 @@ fn delete_prunes_failed_collection_and_continues_sibling() {
         assert!(xml.contains("/webdav/source/failed/"), "{xml}");
     });
 }
+
+/// The walk names each collection it lists once, through `collection_at`, and pages it by that
+/// name: never one resolution per page.
+#[test]
+fn delete_names_each_collection_once_however_many_pages_it_has() {
+    futures::executor::block_on(async {
+        let members = (0..7)
+            .map(|index| Entry::file(&format!("member-{index}.txt")))
+            .collect::<Vec<_>>();
+        let enumerator = Enumerator::default()
+            .with(
+                "/source/",
+                vec![Entry::collection("big"), Entry::file("a.txt")],
+            )
+            .with("/source/big/", members);
+        let port = Port::default();
+
+        let outcome = execute_recursive_mutation(
+            request(DavMutationOperation::Delete),
+            &enumerator,
+            &port,
+            &DavNeverCancelled,
+            limits_with_pages(64, 64, 4, 4, 16, 2, 64),
+        )
+        .await;
+
+        assert_eq!(outcome.stop, None);
+        assert!(outcome.failures.is_empty());
+        assert_eq!(enumerator.named(), ["/source/", "/source/big/"]);
+        // One page of `/source/`, four of `/source/big/` (2 + 2 + 2 + 1).
+        assert_eq!(enumerator.pages(), [0, 1, 1, 1, 1]);
+    });
+}

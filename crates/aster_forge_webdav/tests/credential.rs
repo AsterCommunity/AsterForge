@@ -5,13 +5,16 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
-    methods::lock::{enforce_unlocked, member_locks, refresh_lock, unlock},
+    methods::lock::{
+        enforce_parent_unlocked, enforce_unlocked, member_locks, refresh_lock, unlock,
+    },
+    methods::resource::resolve_parent,
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavTarget, DavWriteError, FsError, FsFuture,
-        LsFuture,
+        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavTarget, DavWriteError,
+        FsError, FsFuture, LsFuture,
     },
     ports::credential::{
         DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
@@ -19,7 +22,7 @@ use aster_forge_webdav::{
     wire::headers::{
         DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, DavTreeDepth, parse_if_header,
     },
-    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
+    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};
@@ -56,18 +59,26 @@ fn on(path: &DavPath) -> PathTarget {
     PathTarget(path.clone())
 }
 
-/// The parent check of a mutation: its parent at depth 0, and nothing for the mount root.
+/// The parent check of a mutation to `path`, its parent resolved once.
 async fn parent_unlocked(
     locks: &Locks,
     path: &DavPath,
     credentials: &DavMutationCredentials,
 ) -> Result<(), DavWriteError> {
-    match path.parent() {
-        Some(parent) => {
-            enforce_unlocked(locks, &on(&parent), DavTreeDepth::Zero, credentials).await
-        }
-        None => Ok(()),
-    }
+    let parent = resolve_parent(&NoFiles, &on(path))
+        .await
+        .expect("these backends resolve every parent");
+    enforce_parent_unlocked(locks, &parent, credentials).await
+}
+
+/// The request's own resource, resolved once.
+fn resource(request: &DavRequestHead) -> DavRequestResource<PathTarget> {
+    let target = DavRequestTarget {
+        target: request.target.clone(),
+        origin: request.origin.clone(),
+        mount_path: "/webdav",
+    };
+    block_on(DavRequestResource::resolve(&NoFiles, &target)).expect("request resource")
 }
 
 struct NoFiles;
@@ -293,7 +304,7 @@ fn credentials(
         principal,
         &NoFiles,
         locks,
-        &on(&request.target),
+        &resource(request),
         "/webdav",
     ))
 }
