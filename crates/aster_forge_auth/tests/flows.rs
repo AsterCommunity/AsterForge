@@ -347,6 +347,7 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
 fn flow_stores(ready: &ForgeReady) -> FlowStores {
     FlowStores::connect(
         ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
     )
@@ -368,7 +369,11 @@ async fn world(db: DatabaseConnection) -> World {
     let ready = ready_on(&db, &clock).await;
     World {
         credentials: verifier(&clock).await,
-        accounts: AccountStore::connect(&ready).expect("accounts"),
+        accounts: AccountStore::connect_with(
+            &ready,
+            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+        )
+        .expect("accounts"),
         cooldowns: CooldownStore::connect_with(&ready, CooldownKey::derive(&master()))
             .expect("cooldowns"),
         db,

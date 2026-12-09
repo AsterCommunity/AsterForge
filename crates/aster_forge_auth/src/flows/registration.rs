@@ -60,8 +60,8 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Holds the username of a registration whose address a live account has
     /// ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)), in its transaction, for
-    /// the activation link's lifetime: one write, where a registration with a free address
-    /// writes its account. Registering the name again answers "username taken" in both cases
+    /// the store's registration window ([`AccountStore::hold_in`](crate::accounts::AccountStore::hold_in)):
+    /// one write, where a registration with a free address writes its account. Registering the name again answers "username taken" in both cases
     /// until the hold expires. Answer it as registered, and queue the notice to the address's
     /// owner after the commit.
     ///
@@ -74,21 +74,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         taken: TakenAddress<'_>,
     ) -> Result<RegistrationMail, FlowError<H::Error>> {
-        let policy = self.inner.policy();
-        let Some(activation) = policy
-            .mail(MailFlow::Activation)
-            .filter(|_| policy.takes(MailFlow::AddressTaken))
-        else {
+        if !self.inner.policy().takes(MailFlow::AddressTaken) {
             return Err(FlowError::Disabled);
-        };
-        let email: NormalizedEmail = self
-            .inner
-            .accounts
-            .hold_in(
-                taken,
-                std::time::Duration::from_secs(activation.lifetime().ttl().get::<u64>()),
-            )
-            .await?;
+        }
+        let email: NormalizedEmail = self.inner.accounts.hold_in(taken).await?;
         Ok(RegistrationMail {
             flow: MailFlow::AddressTaken,
             target: Target::Login(LoginIdentifier::Email(email)),

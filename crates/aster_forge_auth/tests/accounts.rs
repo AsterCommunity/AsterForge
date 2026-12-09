@@ -77,7 +77,11 @@ async fn migrate(
 /// nothing to run, so a test can have stores on several clocks).
 async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> AccountStore {
     let ready = migrate(db, clock).await.expect("migrate");
-    AccountStore::connect(&ready).expect("store")
+    AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store")
 }
 
 /// An empty database on `backend` with a ready store on a manual clock at [`T0`].
@@ -372,6 +376,7 @@ async fn contract(backend: Backend) {
     concurrent_creates_of_one_name_have_one_winner(backend).await;
     concurrent_creates_of_one_address_have_one_winner(backend).await;
     a_hold_answers_as_an_account_would(backend).await;
+    a_hold_renewed_during_upkeep_survives(backend).await;
     a_lagging_id_sequence_is_retried(backend).await;
     a_lock_finds_live_accounts_only(backend).await;
     a_first_factor_counts_only_at_its_version(backend).await;
@@ -418,7 +423,10 @@ async fn postgres_accounts() {
     a_deletion_that_commits_while_the_purge_waits_is_held(Backend::Postgres).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::Postgres).await;
     the_administrator_reads_the_clock_after_both_locks(Backend::Postgres).await;
-    a_concurrent_create_of_a_held_name_waits(Backend::Postgres).await;
+    a_concurrent_create_of_a_held_name_waits(Backend::Postgres, false).await;
+    a_concurrent_create_of_a_held_name_waits(Backend::Postgres, true).await;
+    the_upkeep_skips_a_claimed_name(Backend::Postgres).await;
+    registrations_with_one_taken_address_do_not_deadlock(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -432,7 +440,10 @@ async fn mysql_accounts() {
     a_deletion_that_commits_while_the_purge_waits_is_held(Backend::MySql).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::MySql).await;
     the_administrator_reads_the_clock_after_both_locks(Backend::MySql).await;
-    a_concurrent_create_of_a_held_name_waits(Backend::MySql).await;
+    a_concurrent_create_of_a_held_name_waits(Backend::MySql, false).await;
+    a_concurrent_create_of_a_held_name_waits(Backend::MySql, true).await;
+    the_upkeep_skips_a_claimed_name(Backend::MySql).await;
+    registrations_with_one_taken_address_do_not_deadlock(Backend::MySql).await;
 }
 
 #[path = "accounts/admin.rs"]
@@ -474,8 +485,11 @@ use create::{
     concurrent_creates_of_one_name_have_one_winner, taken_names_and_addresses_are_outcomes,
 };
 #[cfg(feature = "database-container-tests")]
-use holds::a_concurrent_create_of_a_held_name_waits;
-use holds::a_hold_answers_as_an_account_would;
+use holds::{
+    a_concurrent_create_of_a_held_name_waits, registrations_with_one_taken_address_do_not_deadlock,
+    the_upkeep_skips_a_claimed_name,
+};
+use holds::{a_hold_answers_as_an_account_would, a_hold_renewed_during_upkeep_survives};
 use lists::{
     a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
     filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,

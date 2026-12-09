@@ -26,18 +26,21 @@ use super::rows;
 use super::sign_in::PendingSignIn;
 use crate::ACCOUNTS_DOMAIN;
 use crate::account::stage::{NoAccount, Open};
+use crate::setting::RegistrationWindow;
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
 /// [module documentation](super).
 ///
 /// It is a `ForgeStore` of [`ACCOUNTS_DOMAIN`]: built only from a `ForgeReady` whose verified set
-/// contains the table (`accounts::migrations()` extended). Every transaction passed to it must be
-/// on that same database.
+/// contains the tables (`accounts::migrations()` extended), with the instance's
+/// [`RegistrationWindow`] (`AccountStore::connect_with(&ready, window)`). Every transaction passed
+/// to it must be on that same database.
 #[derive(Clone)]
 pub struct AccountStore {
     db: DatabaseConnection,
     clock: Clock,
+    window: RegistrationWindow,
 }
 
 impl std::fmt::Debug for AccountStore {
@@ -50,7 +53,9 @@ impl std::fmt::Debug for AccountStore {
 
 impl ForgeStore for AccountStore {
     const DOMAIN: ReverseDns = ACCOUNTS_DOMAIN;
-    type Config = ();
+    /// How long a registration waits for its activation: the hold of a name tried with a taken
+    /// address lasts as long.
+    type Config = RegistrationWindow;
 
     fn tables() -> Vec<TableSpec> {
         let mut tables = rows::tables();
@@ -58,9 +63,9 @@ impl ForgeStore for AccountStore {
         tables
     }
 
-    fn assemble(proof: Verified<Self>, (): ()) -> Self {
+    fn assemble(proof: Verified<Self>, window: RegistrationWindow) -> Self {
         let (db, clock) = proof.into_parts();
-        Self { db, clock }
+        Self { db, clock, window }
     }
 }
 
@@ -277,8 +282,13 @@ impl AccountStore {
     ///
     /// One `create` per transaction: a refusal consumes the witness, and the transaction still
     /// holds the claim and the row of the account that has the name or address. Only the
-    /// product's own SQL, or the hold of a [`TakenAddress`], can run in it afterwards; end it
-    /// promptly, and try another candidate in a new transaction.
+    /// product's own SQL ([`TakenAddress::auth`]) and [`Self::hold_in`] can run in it after a
+    /// taken address, nothing after a taken name; end it promptly, and try another candidate in
+    /// a new transaction.
+    ///
+    /// `create` is the one place that tells whether a name is taken: it also sees the holds,
+    /// which no lookup does. A product offers no other "is this name free" check, and a future
+    /// rename or administrator's create of a name claims it the same way.
     ///
     /// # Errors
     ///
@@ -337,27 +347,22 @@ impl AccountStore {
     }
 
     /// Holds the username a registration with a taken address claimed, in its transaction, for
-    /// `lifetime` from the claim: until then `create` answers [`Created::UsernameTaken`] for it,
-    /// as it would after a registration with a free address. One update of the row the claim
-    /// locked. Returns the address, for a notice to its owner. The account flows hold it for the
-    /// activation link's lifetime (`AccountFlows::hold_taken_address_in`); a hold expires and
-    /// [`Self::delete_expired_holds`] removes it.
+    /// the store's [`RegistrationWindow`] from the claim, as long as an account a registration
+    /// with a free address made keeps it: until then `create` answers
+    /// [`Created::UsernameTaken`] for it. One update of the row the claim locked. Returns the
+    /// address, for a notice to its owner. [`Self::delete_expired_holds`] removes it once it
+    /// expired.
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::Clock`] when the claim plus `lifetime` is a time the store cannot
-    /// write, and [`AccountStoreError::Database`]. Return it, so the transaction rolls back.
-    pub async fn hold_in(
-        &self,
-        taken: TakenAddress<'_>,
-        lifetime: std::time::Duration,
-    ) -> Result<NormalizedEmail> {
-        let until = chrono::TimeDelta::from_std(lifetime)
-            .ok()
-            .and_then(|lifetime| taken.claimed_at.checked_add_signed(lifetime))
-            .ok_or(aster_forge_utils::time::TimestampProblem::AfterYear9999)
-            .and_then(aster_forge_utils::time::storable)
-            .map_err(AccountStoreError::Clock)?;
+    /// [`AccountStoreError::Clock`] when the claim plus the window is a time the store cannot
+    /// write, [`AccountStoreError::ClaimLost`] when the claimed row is not there to hold, and
+    /// [`AccountStoreError::Database`]. Return it, so the transaction rolls back.
+    pub async fn hold_in(&self, taken: TakenAddress<'_>) -> Result<NormalizedEmail> {
+        let until = aster_forge_utils::time::storable(
+            taken.claimed_at + chrono::TimeDelta::seconds(self.window.get::<i64>()),
+        )
+        .map_err(AccountStoreError::Clock)?;
         holds::hold(&taken.auth.transaction(), &taken.username, until).await?;
         Ok(taken.email)
     }

@@ -177,7 +177,11 @@ async fn store(db: &DatabaseConnection) -> AccountStore {
     )
     .await
     .expect("migrate");
-    AccountStore::connect(&ready).expect("store")
+    AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store")
 }
 
 /// The legacy users table of `shape`, as the products create it.

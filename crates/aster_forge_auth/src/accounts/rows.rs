@@ -5,12 +5,14 @@
 //! labels for history are the only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
+use aster_forge_db::lock::{
+    Inserted, LockedOne, LockingSelect as _, insert_locked, supports_row_locks,
+};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_validation::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, LockType, SimpleExpr};
 use sea_orm::{
     ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QuerySelect as _,
     Select, Set,
@@ -211,24 +213,24 @@ fn new_row(new: NewAccount<'_>, public_id: AccountPublicId) -> ActiveModel {
 
 /// Which of `new`'s keys a refused insert found taken: the username (any row) first, then the
 /// address. `None` when neither is. Locking reads: on `MySQL` a plain one could miss a row that
-/// committed after the transaction's snapshot.
+/// committed after the transaction's snapshot. Shared ones: registrations with the same taken
+/// address do not queue behind each other on the owner's row for the read (on `MySQL` the refused
+/// insert's `ON DUPLICATE KEY UPDATE` already locked it exclusively; nothing upgrades a lock).
 async fn taken_key(txn: &impl InTransaction, new: NewAccount<'_>) -> Result<Option<Insert>> {
-    let username_taken = Entity::find()
-        .filter(Column::Username.eq(new.username.as_str()))
-        .one_for_update(txn)
-        .await?
-        .into_option()
-        .is_some();
-    if username_taken {
+    if exists_shared(txn, Column::Username.eq(new.username.as_str())).await? {
         return Ok(Some(Insert::UsernameTaken));
     }
-    let email_taken = Entity::find()
-        .filter(Column::Email.eq(new.email.as_str()))
-        .one_for_update(txn)
-        .await?
-        .into_option()
-        .is_some();
+    let email_taken = exists_shared(txn, Column::Email.eq(new.email.as_str())).await?;
     Ok(email_taken.then_some(Insert::EmailTaken))
+}
+
+/// Whether a row matches `condition`, read with a shared lock where the backend has row locks.
+async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Result<bool> {
+    let mut select = Entity::find().filter(condition);
+    if supports_row_locks(txn.get_database_backend()) {
+        select = select.lock(LockType::Share);
+    }
+    Ok(select.one(txn).await?.is_some())
 }
 
 /// Sets the times of the row [`insert`] just wrote and returns it as an account.

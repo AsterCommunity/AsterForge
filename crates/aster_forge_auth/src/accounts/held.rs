@@ -117,22 +117,30 @@ pub enum Created<'t> {
     UsernameTaken,
     /// A live account has the address. Nothing but the claim's placeholder was written. With
     /// activation on, answer as registered and hold the name
-    /// (`AccountFlows::hold_taken_address_in`); without it, answer "already in use" and drop it.
+    /// ([`AccountStore::hold_in`](super::AccountStore::hold_in)); without it, answer "already in
+    /// use" and drop it.
     EmailTaken(TakenAddress<'t>),
 }
 
 /// A registration whose address a live account has, in the creating transaction, which claimed
 /// its username: only [`AccountStore::create`](super::AccountStore::create) gives one.
-/// [`AccountStore::hold_in`](super::AccountStore::hold_in) holds the name with it (with feature
-/// `account-flows`, `AccountFlows::hold_taken_address_in`), so
-/// registering the name again answers "username taken" as it would after a registration with a
-/// free address. `Debug` hides the name and the address.
+/// [`AccountStore::hold_in`](super::AccountStore::hold_in) holds the name with it, so registering
+/// the name again answers "username taken" as it would after a registration with a free address.
+/// `Debug` hides the name and the address.
 #[must_use = "the name is claimed until the transaction ends; hold it, or answer \"already in use\""]
 pub struct TakenAddress<'t> {
     pub(super) auth: AuthTxn<'t, stage::Open, stage::NoAccount>,
     pub(super) username: String,
     pub(super) email: NormalizedEmail,
     pub(super) claimed_at: DateTime<Utc>,
+}
+
+impl<'t> TakenAddress<'t> {
+    /// The witness, for the product's own SQL in the refused registration's transaction.
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, stage::Open, stage::NoAccount> {
+        &self.auth
+    }
 }
 
 impl std::fmt::Debug for TakenAddress<'_> {
@@ -145,7 +153,7 @@ impl std::fmt::Debug for TakenAddress<'_> {
 
 /// The account [`AccountStore::create`](super::AccountStore::create) just inserted, locked in
 /// the creating transaction: only creation gives one, so what only a new account takes (its
-/// activation mail, `AccountFlows::activation_mail`) cannot be given an older account.
+/// activation mail) cannot be given an older account.
 /// [`Self::into_held`] for everything else.
 #[derive(Debug)]
 #[must_use = "the account stays locked until the transaction ends"]

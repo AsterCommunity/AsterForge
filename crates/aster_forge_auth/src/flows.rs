@@ -34,8 +34,8 @@
 //!   (one upsert); then, with the address free, it inserts the account, and the product its
 //!   profile row, and [`AccountFlows::activation_mail`] names the mail; with the address taken
 //!   ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)),
-//!   [`AccountFlows::hold_taken_address_in`] holds the username for the activation link's
-//!   lifetime (one update) and names the notice. After the commit,
+//!   [`AccountFlows::hold_taken_address_in`] holds the username for the registration window
+//!   (one update) and names the notice. After the commit,
 //!   [`AccountFlows::queue_registration_mail`] queues it, and the worker writes the link, the
 //!   allowance, the mail and the audit, or the notice within its own allowance
 //!   ([`ADDRESS_TAKEN_NOTICE`], by address, never using up the owner's activation mail).
@@ -53,7 +53,7 @@
 //!   only creates its accounts through them, which prove the address by their own mail.
 //!
 //! ```ignore
-//! let stores = FlowStores::connect(&ready, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
+//! let stores = FlowStores::connect(&ready, registration_window, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
 //! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy);
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
@@ -90,7 +90,7 @@ use aster_forge_validation::username::UsernamePolicy;
 use sea_orm::DatabaseConnection;
 
 use crate::CredentialVerifier;
-use crate::accounts::AccountStore;
+use crate::accounts::{AccountStore, RegistrationWindow};
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
 mod activation;
@@ -124,8 +124,9 @@ pub struct FlowStores {
 }
 
 impl FlowStores {
-    /// The account, link and allowance stores of `ready`, with the link keys and the allowance
-    /// key ([`TokenKeys::derive`] and [`CooldownKey::derive`] from the master key, say).
+    /// The account, link and allowance stores of `ready`, with the instance's registration
+    /// window, the link keys and the allowance key ([`TokenKeys::derive`] and
+    /// [`CooldownKey::derive`] from the master key, say).
     ///
     /// # Errors
     ///
@@ -133,11 +134,12 @@ impl FlowStores {
     /// verification migration sets.
     pub fn connect(
         ready: &ForgeReady,
+        window: RegistrationWindow,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
-            accounts: AccountStore::connect(ready)?,
+            accounts: AccountStore::connect_with(ready, window)?,
             tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
             cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
         })

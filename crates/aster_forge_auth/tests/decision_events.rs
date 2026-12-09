@@ -120,7 +120,11 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
-    let accounts = AccountStore::connect(&ready).expect("account store");
+    let accounts = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("account store");
     let store = token_store(&ready);
     let policy = CodePolicy::new(
         CodeDigits::new::<6>(),
@@ -273,7 +277,11 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
-    let accounts = AccountStore::connect(&ready).expect("account store");
+    let accounts = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("account store");
     let store =
         MfaStore::connect_with(&ready, MfaSecretKeys::new(MasterKey::generate())).expect("store");
     let limiter = GcraLimiter::new(

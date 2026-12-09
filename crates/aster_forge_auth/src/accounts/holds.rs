@@ -4,8 +4,8 @@
 //!
 //! Why a claim first: a registration with a taken address must answer like one with a free
 //! address, and the free one leaves an account with the name. So the taken one holds the name
-//! (`AccountFlows::hold_taken_address_in`), and registering the name again answers "username
-//! taken" in both cases. A concurrent registration of the name must wait for the one that holds
+//! ([`AccountStore::hold_in`]) for the store's registration window, and registering the name
+//! again answers "username taken" in both cases. A concurrent registration of the name must wait for the one that holds
 //! it, as it waits for an account insert of the name. On `PostgreSQL` only a conflicting insert
 //! waits for a row another transaction is inserting, so every `create` claims the name with an
 //! insert into this table before it inserts the account: the claim is the one name-taken check
@@ -85,12 +85,17 @@ pub(super) async fn hold(
     username: &str,
     until: DateTime<Utc>,
 ) -> Result<()> {
-    Entity::update_many()
+    let held = Entity::update_many()
         .col_expr(Column::HeldUntil, sea_orm::sea_query::Expr::value(until))
         .filter(Column::Username.eq(username))
         .exec(txn)
-        .await?;
-    Ok(())
+        .await?
+        .rows_affected;
+    if held == 1 {
+        Ok(())
+    } else {
+        Err(AccountStoreError::ClaimLost)
+    }
 }
 
 impl AccountStore {
@@ -102,7 +107,9 @@ impl AccountStore {
     /// A batch reads its candidates without a lock, then, in its transaction, locks those no one
     /// holds in key order (one primary-key lookup each, `SKIP LOCKED`), and deletes by primary key
     /// those whose expiry is still the one it selected. So it waits for no registration, and a
-    /// name held again meanwhile keeps its hold.
+    /// name held again meanwhile keeps its hold. On `MySQL` (repeatable read) the lookup of a
+    /// candidate deleted since the read takes a gap lock until the batch commits, which a claim
+    /// of a name in that gap waits for: briefly, as the batch locks nothing else.
     ///
     /// # Errors
     ///
