@@ -456,7 +456,7 @@ fn lossy_storage_reads_report_shape_without_value_fragments() {
 
 #[test]
 fn storage_errors_are_typed() {
-    use crate::{ConfigCoreError, ConfigValue};
+    use crate::{ConfigCoreError, system::ConfigValue};
 
     let error = validate_storage_value(ConfigValueType::Boolean, "yes").unwrap_err();
     assert!(matches!(

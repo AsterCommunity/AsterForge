@@ -407,7 +407,7 @@ pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
 /// normalized, de-duplicated in the order given and stored as a JSON array of strings. Blank
 /// entries are dropped; an empty value is refused (an empty list is stored as `[]`).
 ///
-/// A product declares it as an `aster_forge_config::ConfigKey<PublicSiteOrigins>`, which checks a
+/// A product declares it as an `aster_forge_config::system::ConfigKey<PublicSiteOrigins>`, which checks a
 /// saved value and reads the stored one; the stored form is the one the earlier normalizer wrote,
 /// so existing rows parse as they are.
 ///

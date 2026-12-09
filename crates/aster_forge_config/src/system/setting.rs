@@ -5,7 +5,7 @@
 //! definition lacks its write check:
 //!
 //! ```
-//! use aster_forge_config::{ConfigKey, ConfigReadError, SyncConfigSnapshot, define_config_registry};
+//! use aster_forge_config::{define_config_registry, system::{ConfigKey, ConfigReadError, SyncConfigSnapshot}};
 //! use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, Switch};
 //!
 //! /// Days a deleted item stays in the trash: 1 to 3650.
@@ -53,8 +53,8 @@ use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
 use aster_forge_validation::email_policy::EmailPolicyList;
 
 use crate::{
-    BoxedError, ConfigDefinition, ConfigReadError, ConfigValueLookup, ConfigValueProblem,
-    ConfigValueType,
+    BoxedError, ConfigValueProblem,
+    system::{ConfigDefinition, ConfigReadError, ConfigValueLookup, ConfigValueType},
 };
 
 /// A type a runtime setting holds: parsed from its stored text (`FromStr`, whose error never
@@ -195,7 +195,7 @@ impl<T: SettingValue> ConfigKey<T> {
 
     /// The setting's value in `lookup`: the default when nothing is stored, and a
     /// [`ConfigReadError`] naming the key when the stored value does not parse. It logs nothing.
-    /// Read settings in a [`DerivedConfig`](crate::DerivedConfig) build function, which refuses
+    /// Read settings in a [`DerivedConfig`](crate::system::DerivedConfig) build function, which refuses
     /// startup on such a value and keeps the last good value while running.
     ///
     /// # Errors

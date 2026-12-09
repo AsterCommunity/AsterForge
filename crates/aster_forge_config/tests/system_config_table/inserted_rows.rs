@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use aster_forge_config::{SystemConfigStore, SystemConfigStoreConfig};
+use aster_forge_config::system::{SystemConfigStore, SystemConfigStoreConfig};
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::ForgeStore as _;
@@ -140,7 +140,7 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
         .expect("the insert finishes")
         .expect("task")
         .expect("ensure");
-    assert_eq!(seeded, aster_forge_config::Seeded::Inserted);
+    assert_eq!(seeded, aster_forge_config::system::Seeded::Inserted);
     assert_eq!(
         clock.reads_while_held(),
         0,

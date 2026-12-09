@@ -17,7 +17,7 @@ fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
     if cfg!(feature = "redis-rustls") {
         assert!(compiled, "redis-rustls compiles a Redis TLS backend");
     }
-    let result = crate::RedisConfigChangeNotifier::from_url(
+    let result = crate::system::RedisConfigChangeNotifier::from_url(
         endpoint,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.config_reload"),
     );
@@ -56,7 +56,7 @@ fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
 #[cfg(feature = "redis-pubsub")]
 #[test]
 fn a_rejected_redis_url_stays_out_of_the_error() {
-    let Err(error) = crate::RedisConfigChangeNotifier::from_url(
+    let Err(error) = crate::system::RedisConfigChangeNotifier::from_url(
         "redis://cache.example/?protocol=leaked-value",
         aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.config_reload"),
     ) else {
@@ -87,7 +87,7 @@ async fn an_unreachable_redis_keeps_typed_sources_without_the_password() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
-    let notifier = crate::RedisConfigChangeNotifier::from_credentials(
+    let notifier = crate::system::RedisConfigChangeNotifier::from_credentials(
         &format!("redis://127.0.0.1:{port}/0"),
         None,
         Some("hunter2"),
@@ -133,7 +133,9 @@ async fn a_closed_in_memory_channel_is_the_typed_source() {
 /// Config-sync settings are refused with the setting's name and the rule, never its value.
 #[test]
 fn config_sync_settings_are_refused_by_name_and_rule() {
-    use crate::{ConfigCoreError, ConfigSettingProblem, ConfigSyncConfig, ValidatableConfig};
+    use crate::{
+        ConfigCoreError, ConfigSettingProblem, ValidatableConfig, system::ConfigSyncConfig,
+    };
 
     let unknown = ConfigSyncConfig {
         backend: "secret-broker".to_owned(),
@@ -172,7 +174,7 @@ fn config_sync_settings_are_refused_by_name_and_rule() {
 fn a_malformed_reload_message_never_shows_its_values() {
     use std::error::Error as _;
 
-    use crate::{ConfigCoreError, ConfigReloadMessage};
+    use crate::{ConfigCoreError, system::ConfigReloadMessage};
 
     const CANARY: &str = "SECRET-payload-canary";
     let error = ConfigReloadMessage::decode(&format!(r#"{{"keys": "{CANARY}"}}"#))

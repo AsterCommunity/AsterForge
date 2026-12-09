@@ -9,8 +9,11 @@ use super::{
     ConfigReloadMessage,
 };
 use crate::{
-    AsyncConfigStore, ConfigCoreError, ConfigSource, ConfigValueType, ConfigVisibility, Result,
-    SyncRuntimeConfig, SystemConfigEntry,
+    ConfigCoreError, Result,
+    system::{
+        AsyncConfigStore, ConfigSource, ConfigValueType, ConfigVisibility, SyncRuntimeConfig,
+        SystemConfigEntry,
+    },
 };
 use aster_forge_logging::test_support::CapturedLogs;
 use std::sync::{Arc, Mutex};

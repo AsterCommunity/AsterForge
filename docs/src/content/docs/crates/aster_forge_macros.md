@@ -75,7 +75,7 @@ let refused = "skip".parse::<ConflictPolicy>().unwrap_err();
 assert_eq!(refused.to_string(), "ConflictPolicy must be one of: rename, overwrite");
 ```
 
-`FromStr` 精确匹配、区分大小写、不 trim；其他字符串返回 `StrEnumError`，`type_name()` 和 `allowed()` 给出类型名和允许的值，`Display` 不含输入。`ALL` 按声明顺序列出所有变体，`as_str` 和 `ALL` 的可见性与 enum 相同。Serde 经 `as_str` / `FromStr` 读写字符串，非字符串和未知值都拒绝：未知字符串的错误是 `StrEnumError` 的文本，不含输入；非字符串（数字、布尔、null、数组、对象）得到反序列化器自己的类型错误，可能显示输入（serde_json 会写 ``invalid type: integer `1` ``）。用作运行时设置时再加一行 `impl aster_forge_config::SettingValue`（`VALUE_TYPE` 为 `StringEnum`），见 [aster_forge_config](/crates/aster_forge_config/)。
+`FromStr` 精确匹配、区分大小写、不 trim；其他字符串返回 `StrEnumError`，`type_name()` 和 `allowed()` 给出类型名和允许的值，`Display` 不含输入。`ALL` 按声明顺序列出所有变体，`as_str` 和 `ALL` 的可见性与 enum 相同。Serde 经 `as_str` / `FromStr` 读写字符串，非字符串和未知值都拒绝：未知字符串的错误是 `StrEnumError` 的文本，不含输入；非字符串（数字、布尔、null、数组、对象）得到反序列化器自己的类型错误，可能显示输入（serde_json 会写 ``invalid type: integer `1` ``）。用作运行时设置时再加一行 `impl aster_forge_config::system::SettingValue`（`VALUE_TYPE` 为 `StringEnum`），见 [aster_forge_config](/crates/aster_forge_config/)。
 
 ## 声明与错误边界
 

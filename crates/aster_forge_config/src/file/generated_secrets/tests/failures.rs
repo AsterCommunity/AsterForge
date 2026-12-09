@@ -185,7 +185,7 @@ fn the_written_file_is_0600_under_a_restrictive_umask() {
     let dir = TestTempDir::new("generated-secrets-umask");
     let status = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
-            "generated_secrets::tests::failures::umask_child",
+            "file::generated_secrets::tests::failures::umask_child",
             "--exact",
             "--ignored",
             "--test-threads",

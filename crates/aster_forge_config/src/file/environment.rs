@@ -111,7 +111,7 @@ impl EnvironmentKeys {
     /// same literal key. Variable names are not secret, values are never read.
     ///
     /// ```
-    /// use aster_forge_config::environment::EnvironmentKeys;
+    /// use aster_forge_config::file::environment::EnvironmentKeys;
     ///
     /// let keys = EnvironmentKeys::from_names(
     ///     "ASTER",

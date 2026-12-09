@@ -4,7 +4,7 @@
 //! created them under unprefixed names (`runtime_leases`, `scheduled_tasks`, `mail_outbox`,
 //! `audit_logs`, `system_config`) in their own migrations, with builders Forge exported. Each
 //! domain crate keeps its table's frozen builders and its import (`aster_forge_audit::legacy`,
-//! `aster_forge_config::legacy`, …); this module holds the import mechanics they share
+//! `aster_forge_config::system::legacy`, …); this module holds the import mechanics they share
 //! ([`LegacyImport`]).
 //!
 //! **Adoption.** A product adopts the `aster_forge_*` tables with one ordinary product migration

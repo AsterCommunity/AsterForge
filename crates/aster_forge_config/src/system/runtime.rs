@@ -15,7 +15,10 @@ use std::sync::{
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::{ConfigValueLookup, Result, SystemConfigEntry};
+use crate::{
+    Result,
+    system::{ConfigValueLookup, SystemConfigEntry},
+};
 
 mod derived;
 mod read;
@@ -78,7 +81,7 @@ pub trait AsyncConfigStore: Send + Sync {
 }
 
 /// Immutable generic snapshot used by synchronous runtime caches. Typed values are read with
-/// [`ConfigKey::read`](crate::ConfigKey::read).
+/// [`ConfigKey::read`](crate::system::ConfigKey::read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfigSnapshot<T = SystemConfigEntry> {
     values: HashMap<String, T>,
@@ -142,12 +145,12 @@ where
 /// Build every derived value from it, then keep the cache with [`Self::into_config`]:
 ///
 /// ```
-/// use aster_forge_config::{ConfigKey, ConfigReadError, DerivedConfig, SyncRuntimeConfig};
+/// use aster_forge_config::system::{ConfigKey, ConfigReadError, DerivedConfig, SyncRuntimeConfig};
 /// use aster_forge_utils::setting::Switch;
 ///
 /// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 ///
-/// # fn rows() -> Vec<aster_forge_config::SystemConfigEntry> { Vec::new() }
+/// # fn rows() -> Vec<aster_forge_config::system::SystemConfigEntry> { Vec::new() }
 /// let loaded = SyncRuntimeConfig::load_at_startup(rows());
 /// let signup_open = DerivedConfig::new(&loaded, |values| {
 ///     Ok::<_, ConfigReadError>(SIGNUP_OPEN.read(values)?.get())
@@ -161,8 +164,8 @@ where
 /// It is made only by [`SyncRuntimeConfig::load_at_startup`]:
 ///
 /// ```compile_fail,E0451
-/// let config = std::sync::Arc::new(aster_forge_config::SyncRuntimeConfig::new());
-/// let loaded = aster_forge_config::Loaded::<aster_forge_config::SystemConfigEntry> { config };
+/// let config = std::sync::Arc::new(aster_forge_config::system::SyncRuntimeConfig::new());
+/// let loaded = aster_forge_config::system::Loaded::<aster_forge_config::system::SystemConfigEntry> { config };
 /// ```
 #[derive(Debug)]
 pub struct Loaded<T = SystemConfigEntry> {
@@ -184,7 +187,7 @@ impl<T> Loaded<T> {
 }
 
 /// Immutable snapshot exposed by [`AsyncRuntimeConfig`]. Typed values are read with
-/// [`ConfigKey::read`](crate::ConfigKey::read).
+/// [`ConfigKey::read`](crate::system::ConfigKey::read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AsyncConfigSnapshot {
     values: HashMap<String, SystemConfigEntry>,

@@ -16,7 +16,7 @@ use super::{
     ConfigAudience, ConfigSensitivity, SeedReport, Seeded, SystemConfigPageRequest,
     SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
 };
-use crate::{
+use crate::system::{
     ConfigDefinition, ConfigKey, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType,
     ConfigVisibility, StringList, config_value_audit_string,
 };
@@ -68,7 +68,7 @@ async fn memory_db() -> DatabaseConnection {
 async fn store_on(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> SystemConfigStore {
     let ready = run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new().extend(crate::migrations()),
+        ForgeMigrations::new().extend(crate::system::migrations()),
         &MigrationLockOptions::new("aster-forge-config-store-test"),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
             aster_forge_utils::time::SystemClock,
@@ -346,7 +346,7 @@ async fn visible_custom_rows_follow_the_audience() {
             .await
             .expect("custom");
     }
-    let keys = |rows: Vec<crate::SystemConfigEntry>| {
+    let keys = |rows: Vec<crate::system::SystemConfigEntry>| {
         rows.into_iter().map(|row| row.key).collect::<Vec<_>>()
     };
     assert_eq!(
@@ -449,7 +449,7 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     let db = memory_db().await;
     let ready = run_product_migrations::<NoProduct>(
         &db,
-        ForgeMigrations::new().extend(crate::migrations()),
+        ForgeMigrations::new().extend(crate::system::migrations()),
         &MigrationLockOptions::new("aster-forge-config-store-test"),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(clock.clone())),
     )
@@ -658,7 +658,7 @@ async fn database_failures_are_database_errors() {
 /// The record presents itself, redacting sensitive values in the API and the audit text.
 #[test]
 fn entries_present_and_redact() {
-    let entry = crate::SystemConfigEntry {
+    let entry = crate::system::SystemConfigEntry {
         id: 1,
         key: "custom.banner".to_owned(),
         value: "hello".to_owned(),
@@ -676,7 +676,7 @@ fn entries_present_and_redact() {
     let presented = entry.clone().present(|_| panic!("valid storage"));
     assert_eq!(presented.value, ConfigValue::String("hello".to_owned()));
     assert_eq!(presented.updated_by, Some(7));
-    let sensitive = crate::SystemConfigEntry {
+    let sensitive = crate::system::SystemConfigEntry {
         is_sensitive: true,
         value: "secret".to_owned(),
         ..entry

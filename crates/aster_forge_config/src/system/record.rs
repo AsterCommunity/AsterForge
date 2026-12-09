@@ -3,8 +3,8 @@
 use chrono::{DateTime, Utc};
 
 use crate::{
-    ConfigCoreError, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,
-    present_config_value,
+    ConfigCoreError,
+    system::{ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, present_config_value},
 };
 
 /// One stored system configuration row: what `SystemConfigStore` (feature `store`) reads and

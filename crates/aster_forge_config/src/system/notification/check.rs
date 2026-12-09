@@ -7,7 +7,10 @@ use std::time::{Duration, Instant};
 use aster_forge_logging::FailureEdge;
 use tokio::time::Instant as CheckInstant;
 
-use crate::{AsyncConfigStore, Result, SyncRuntimeConfig};
+use crate::{
+    Result,
+    system::{AsyncConfigStore, SyncRuntimeConfig},
+};
 
 use super::message::{
     ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,

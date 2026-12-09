@@ -6,10 +6,11 @@
 //! Product crates still own their config keys, localized labels, domain-specific
 //! setting types, and any derived runtime state that is built from configuration values.
 //!
-//! The crate has two domains. [`file`] is the product's `config.toml`: its write path, key
-//! migrations, generated secrets, environment keys and section validation. The runtime system
-//! configuration stored in the database (definitions, values, snapshots, the table, its Forge
-//! migrations and reload notifications) is reached from the crate root.
+//! The crate has two domains, each a public module: [`file`] is the product's `config.toml` (its
+//! write path, key migrations, generated secrets, environment keys and section validation), and
+//! [`system`] is the runtime system configuration stored in the database (definitions, values,
+//! snapshots, the table, its Forge migrations and reload notifications). The root keeps what
+//! both share: the validation contract, the loader and the error types.
 //!
 //! Features beyond the core:
 //!
@@ -177,7 +178,7 @@ pub use aster_forge_config_macros::ValidateConfig;
 
 mod error;
 pub mod file;
-mod system;
+pub mod system;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
@@ -185,44 +186,9 @@ pub use error::{
     BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
     ConfigSettingProblem, ConfigValueProblem, LoaderError, Result,
 };
-#[cfg(feature = "migrations")]
-pub use system::migrations::{legacy, migrations};
-#[cfg(feature = "redis-pubsub")]
-pub use system::notification::RedisConfigChangeNotifier;
-pub use system::notification::{
-    CONFIG_CHECK_INTERVAL, CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS,
-    ConfigChangeEvent, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
-    ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation,
-    ConfigReloadObserver, ConfigReloadSubscription, ConfigReloadWorkerConfig, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncConnectionObserver, ConfigSyncEndpoint,
-    ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
-    build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
-    decode_config_reload_transport_payload, handle_config_reload_notification,
-};
-pub use system::record::{PresentedSystemConfig, SystemConfigEntry};
-pub use system::registry::{
-    ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
-    ConfigValueLookup,
-};
-pub use system::runtime::{
-    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
-    Loaded, RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
-};
-pub use system::setting::{ConfigKey, MultilineText, SettingValue, StringList};
-#[cfg(feature = "store")]
-pub use system::store::{
-    ConfigAudience, ConfigSensitivity, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded,
-    SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
-    SystemConfigUpsert,
-};
-pub use system::value::{
-    ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
-    parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,
-    validate_storage_value,
-};
-
-/// Builds a static [`ConfigRegistry`] from a list of [`ConfigDefinition`] items, each built
-/// from its setting's [`ConfigKey`].
+/// Builds a static [`ConfigRegistry`](system::ConfigRegistry) from a list of
+/// [`ConfigDefinition`](system::ConfigDefinition) items, each built from its setting's
+/// [`ConfigKey`](system::ConfigKey).
 ///
 /// Product crates normally wrap this macro in their own module that names
 /// product-specific keys and default functions. Keeping registration declarative
@@ -231,7 +197,7 @@ pub use system::value::{
 /// Duplicate and empty keys in the static list are rejected at compile time.
 ///
 /// ```
-/// use aster_forge_config::{ConfigKey, MultilineText};
+/// use aster_forge_config::system::{ConfigKey, MultilineText};
 ///
 /// const FIRST: ConfigKey<String> = ConfigKey::new("first", String::new);
 /// const SECOND: ConfigKey<MultilineText> = ConfigKey::new("second", MultilineText::default);
@@ -246,7 +212,7 @@ pub use system::value::{
 /// ```
 ///
 /// ```compile_fail,E0080
-/// use aster_forge_config::ConfigKey;
+/// use aster_forge_config::system::ConfigKey;
 ///
 /// const SETTING: ConfigKey<String> = ConfigKey::new("duplicate", String::new);
 /// const OTHER: ConfigKey<bool> = ConfigKey::new("duplicate", || false);
@@ -256,7 +222,7 @@ pub use system::value::{
 /// ```
 ///
 /// ```compile_fail,E0080
-/// use aster_forge_config::ConfigKey;
+/// use aster_forge_config::system::ConfigKey;
 ///
 /// const SETTING: ConfigKey<String> = ConfigKey::new("", String::new);
 /// aster_forge_config::define_config_registry! {
@@ -269,7 +235,7 @@ macro_rules! define_config_registry {
         const _: () = $crate::__assert_unique_config_definition_keys(&[
             $($definition),*
         ]);
-        $vis static $name: $crate::ConfigRegistry = $crate::ConfigRegistry::new(&[
+        $vis static $name: $crate::system::ConfigRegistry = $crate::system::ConfigRegistry::new(&[
             $($definition),*
         ]);
     };
@@ -278,10 +244,10 @@ macro_rules! define_config_registry {
 /// Compile-time validation used by [`define_config_registry!`].
 ///
 /// This is public only because exported macros expand in the caller's crate.
-/// Applications should use [`ConfigRegistry::validate_unique_keys`] when they
+/// Applications should use [`ConfigRegistry::validate_unique_keys`](system::ConfigRegistry::validate_unique_keys) when they
 /// construct a registry dynamically.
 #[doc(hidden)]
-pub const fn __assert_unique_config_definition_keys(definitions: &[ConfigDefinition]) {
+pub const fn __assert_unique_config_definition_keys(definitions: &[system::ConfigDefinition]) {
     let mut index = 0;
     while index < definitions.len() {
         let key = definitions[index].key();

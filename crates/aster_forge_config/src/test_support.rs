@@ -2,7 +2,7 @@
 
 use std::fmt::Debug;
 
-use crate::{ConfigKey, SettingValue, validate_storage_value};
+use crate::system::{ConfigKey, SettingValue, validate_storage_value};
 
 /// Asserts that a setting type stores what it reads (#512): each of `samples` parses, its
 /// `Display` (the stored form) fits `T::VALUE_TYPE` (a boolean is `true` or `false`, a string

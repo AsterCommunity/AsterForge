@@ -7,7 +7,8 @@ use aster_forge_utils::setting::{
 
 use super::{ConfigKey, MultilineText, SettingValue, StringList};
 use crate::{
-    ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigValueProblem, ConfigValueType,
+    ConfigCoreError, ConfigValueProblem,
+    system::{ConfigDefinition, ConfigRegistry, ConfigValueType},
 };
 
 enum RetentionDays {}

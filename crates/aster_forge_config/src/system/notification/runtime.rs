@@ -136,10 +136,7 @@ impl ConfigSyncRuntime {
     /// instead of staying until a restart. Observers are optional:
     ///
     /// ```no_run
-    /// use aster_forge_config::{
-    ///     AsyncConfigStore, ConfigCheck, ConfigCoreError, ConfigReloadObservation, ConfigSyncRuntime,
-    ///     Result, SyncRuntimeConfig,
-    /// };
+    /// use aster_forge_config::{///     AsyncConfigStore, ConfigCoreError, ///     Result, ///, system::{ConfigCheck, ConfigReloadObservation, ConfigSyncRuntime, SyncRuntimeConfig}};
     /// use tokio_util::sync::CancellationToken;
     ///
     /// async fn sync(
@@ -167,7 +164,7 @@ impl ConfigSyncRuntime {
     /// A subscription without a check does not compile:
     ///
     /// ```compile_fail,E0061
-    /// # use aster_forge_config::{ConfigSyncRuntime, Result};
+    /// # use aster_forge_config::{Result, system::{ConfigSyncRuntime}};
     /// # async fn sync(runtime: &ConfigSyncRuntime) -> Result<()> {
     /// runtime
     ///     .reload_subscription(|| async { Ok(()) }, |_message| async { Ok(()) })

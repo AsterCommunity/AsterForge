@@ -1,10 +1,10 @@
 //! The `SeaORM` entity of `aster_forge_system_config`: current state, crate-private. Products use
-//! [`super::SystemConfigStore`] and [`crate::SystemConfigEntry`]; the migration entries carry the
+//! [`super::SystemConfigStore`] and [`crate::system::SystemConfigEntry`]; the migration entries carry the
 //! frozen DDL.
 
 use sea_orm::entity::prelude::*;
 
-use crate::{ConfigSource, ConfigValueType, ConfigVisibility, SystemConfigEntry};
+use crate::system::{ConfigSource, ConfigValueType, ConfigVisibility, SystemConfigEntry};
 
 /// `SeaORM` model for `aster_forge_system_config`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]

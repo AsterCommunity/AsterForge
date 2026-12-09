@@ -9,8 +9,8 @@ use super::{
     AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry,
 };
 use crate::{
-    ConfigCoreError, ConfigKey, ConfigRegistry, ConfigSource, ConfigValueType, ConfigVisibility,
-    Result,
+    ConfigCoreError, Result,
+    system::{ConfigKey, ConfigRegistry, ConfigSource, ConfigValueType, ConfigVisibility},
 };
 
 pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {

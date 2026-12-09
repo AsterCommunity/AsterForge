@@ -237,7 +237,7 @@ impl ConfigValue {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError`] when the stored string does not match the declared value type.
-    /// Like [`StringList`](crate::StringList), the error names the value type and the shape
+    /// Like [`StringList`](crate::system::StringList), the error names the value type and the shape
     /// problem but never quotes the stored value.
     pub fn from_storage(value_type: impl Into<ConfigValueType>, value: String) -> Result<Self> {
         let value_type = value_type.into();
@@ -399,7 +399,7 @@ pub fn config_value_audit_string(
 ///
 /// This performs only product-neutral structural checks. Domain-specific rules,
 /// such as enum membership or cross-field constraints, belong to the setting's
-/// type ([`ConfigKey`](crate::ConfigKey)) and dependency validators.
+/// type ([`ConfigKey`](crate::system::ConfigKey)) and dependency validators.
 ///
 /// # Errors
 ///
@@ -430,7 +430,7 @@ pub fn validate_storage_value(value_type: ConfigValueType, value: &str) -> Resul
 /// Parses a JSON array of strings, or says why `value` is not one without quoting any part of it.
 ///
 /// `serde_json` error messages embed fragments of the input (an unexpected string is quoted), so
-/// the problem is rebuilt from structure alone. [`StringList`](crate::StringList) is the public
+/// the problem is rebuilt from structure alone. [`StringList`](crate::system::StringList) is the public
 /// form.
 pub(crate) fn string_array(value: &str) -> std::result::Result<Vec<String>, ConfigValueProblem> {
     let value = value.trim();
@@ -485,7 +485,7 @@ fn json_type_name(value: &serde_json::Value) -> &'static str {
 /// # Errors
 ///
 /// Returns the [`ConfigValueProblem`] when the selection count or the selected value is invalid;
-/// the [`ConfigKey`](crate::ConfigKey) reading or checking the setting names the key.
+/// the [`ConfigKey`](crate::system::ConfigKey) reading or checking the setting names the key.
 pub fn parse_single_string_enum_selection<T>(
     value: &str,
     allowed_values: &'static str,
@@ -518,7 +518,7 @@ pub fn parse_single_string_enum_selection<T>(
 /// # Errors
 ///
 /// Returns the [`ConfigValueProblem`] when the enum set is malformed, duplicated, or unknown;
-/// the [`ConfigKey`](crate::ConfigKey) reading or checking the setting names the key.
+/// the [`ConfigKey`](crate::system::ConfigKey) reading or checking the setting names the key.
 pub fn parse_string_enum_set_selection<T>(
     value: &str,
     item_name: &'static str,

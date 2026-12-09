@@ -4,7 +4,7 @@
 //! definitions are seeded from a product [`ConfigRegistry`], custom values are scalar strings,
 //! public or authenticated custom values can be exposed to clients, and startup repairs system
 //! metadata without overwriting stored values. Its entity is crate-private, its migration entries
-//! are `crate::migrations()` (feature `migrations`), and products reach it only through
+//! are `crate::system::migrations()` (feature `migrations`), and products reach it only through
 //! [`SystemConfigStore`], whose records are [`SystemConfigEntry`]. Product crates still own their
 //! definitions, validation callbacks, audit records and API presentation.
 //!
@@ -36,8 +36,11 @@ use sea_orm::{
 
 use crate::system::registry::ConfigSeedRecord;
 use crate::{
-    ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType,
-    ConfigVisibility, SystemConfigEntry,
+    ConfigCoreError,
+    system::{
+        ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType, ConfigVisibility,
+        SystemConfigEntry,
+    },
 };
 
 pub(crate) mod entity;
@@ -201,7 +204,7 @@ impl SystemConfigStoreConfig {
 ///
 /// Built once at startup with `ForgeStore::connect_with(&ready, SystemConfigStoreConfig::new(..))`
 /// from the `ForgeReady` that `aster_forge_db_migration::run_product_migrations` (with
-/// `aster_forge_config::migrations()` extended) or a `SchemaPreflight` requiring this store
+/// `aster_forge_config::system::migrations()` extended) or a `SchemaPreflight` requiring this store
 /// returns, then cloned where it is needed (clones share the pool). Reads and the non-transactional
 /// writes use that connection; a store connected from a reader's `ForgeReady` reads through the
 /// reader. Writes that must commit with product data take the product's transaction (`_in`).
@@ -209,8 +212,8 @@ impl SystemConfigStoreConfig {
 /// There is no other constructor, and the entity is not public:
 ///
 /// ```compile_fail,E0599
-/// fn build(db: sea_orm::DatabaseConnection) -> aster_forge_config::SystemConfigStore {
-///     aster_forge_config::SystemConfigStore::new(db)
+/// fn build(db: sea_orm::DatabaseConnection) -> aster_forge_config::system::SystemConfigStore {
+///     aster_forge_config::system::SystemConfigStore::new(db)
 /// }
 /// ```
 ///
@@ -243,11 +246,11 @@ impl ForgeStore for SystemConfigStore {
     }
 }
 
-/// [`SystemConfigStore::list_all`], for [`crate::AsyncRuntimeConfig::reload`] and the config-sync
+/// [`SystemConfigStore::list_all`], for [`crate::system::AsyncRuntimeConfig::reload`] and the config-sync
 /// subscription's periodic check. Use a store connected to the writer: a lagging replica hides a
 /// committed change.
 #[async_trait::async_trait]
-impl crate::AsyncConfigStore for SystemConfigStore {
+impl crate::system::AsyncConfigStore for SystemConfigStore {
     async fn load_all(&self) -> crate::Result<Vec<SystemConfigEntry>> {
         self.list_all().await.map_err(ConfigCoreError::store)
     }

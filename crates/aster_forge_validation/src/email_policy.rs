@@ -22,7 +22,7 @@ const MAX_DOMAIN_LEN: usize = 253;
 ///
 /// As a setting it is a JSON array of strings: `FromStr` reads one (blank items dropped, every
 /// other item valid), and `Display` writes [`Self::entries`] as compact JSON, the form the earlier
-/// normalizers stored. A product declares it as an `aster_forge_config::ConfigKey<EmailPolicyList>`
+/// normalizers stored. A product declares it as an `aster_forge_config::system::ConfigKey<EmailPolicyList>`
 /// (#512).
 ///
 /// ```

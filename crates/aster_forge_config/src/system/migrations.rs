@@ -4,7 +4,7 @@
 //! Products extend [`migrations()`] into their `ForgeMigrations` and start through
 //! `run_product_migrations`, which records the entries as `com.astercosm.forge.config/<entry>` in
 //! `aster_forge_migrations` and verifies the table before it returns the `ForgeReady` the
-//! [`crate::SystemConfigStore`] is connected from.
+//! [`crate::system::SystemConfigStore`] is connected from.
 //!
 //! Entries are history: each one is a frozen module (`m<date>_<seq>_<table>`, the sequence
 //! counting from `000001` within the domain). A schema change is an entity change plus a new
@@ -21,14 +21,17 @@ pub(crate) mod names;
 /// `ForgeMigrations::extend`.
 ///
 /// ```ignore
-/// let forge = ForgeMigrations::new().extend(aster_forge_config::migrations());
+/// let forge = ForgeMigrations::new().extend(aster_forge_config::system::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 /// let config = SystemConfigStore::connect_with(&ready, SystemConfigStoreConfig::new(&REGISTRY, &[]))?;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(crate::DOMAIN, crate::SystemConfigStore::tables())
-        .entry(m20261204_000001_system_config::ENTRY)
+    ForgeMigrationSet::new(
+        crate::system::DOMAIN,
+        crate::system::SystemConfigStore::tables(),
+    )
+    .entry(m20261204_000001_system_config::ENTRY)
 }
 
 #[cfg(test)]

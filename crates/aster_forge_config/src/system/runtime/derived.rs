@@ -3,23 +3,20 @@
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use super::{ConfigReadError, Loaded, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig};
-use crate::SystemConfigEntry;
+use crate::system::SystemConfigEntry;
 
 /// A value built from one [`SyncRuntimeConfig`] by one function, and built again only after that
 /// configuration changed: an authentication policy or a parsed CORS policy that request handlers
 /// read on every request.
 ///
-/// The function reads typed settings with [`ConfigKey::read`](crate::ConfigKey::read) and returns a
+/// The function reads typed settings with [`ConfigKey::read`](crate::system::ConfigKey::read) and returns a
 /// [`ConfigReadError`] for a stored value that does not parse. A derived value is created only
 /// from the rows a starting instance loaded ([`Loaded`], from
 /// [`SyncRuntimeConfig::load_at_startup`]), so such a value refuses startup ([`Self::new`]);
 /// while running, the last good value stays in use ([`Self::get`]).
 ///
 /// ```
-/// use aster_forge_config::{
-///     ConfigKey, ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig,
-///     SystemConfigEntry,
-/// };
+/// use aster_forge_config::{///     ConfigKey, ///     SystemConfigEntry, ///, system::{ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig}};
 /// use aster_forge_utils::setting::Switch;
 /// use std::sync::Arc;
 ///
@@ -116,7 +113,7 @@ where
     /// `get` runs `build` again. Refuse an invalid value with a [`ConfigReadError`] instead.
     ///
     /// `build` never logs a stored value: read settings with
-    /// [`ConfigKey::read`](crate::ConfigKey::read), whose error names the key.
+    /// [`ConfigKey::read`](crate::system::ConfigKey::read), whose error names the key.
     ///
     /// # Errors
     ///

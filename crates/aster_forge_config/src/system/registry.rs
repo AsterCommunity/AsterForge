@@ -10,11 +10,14 @@ use std::hash::BuildHasher;
 
 use crate::system::setting::StoredSetting;
 use crate::{
-    ConfigCoreError, ConfigDefinitionProblem, ConfigSource, ConfigValue, ConfigValueType,
-    ConfigVisibility, Result, SystemConfigEntry, validate_storage_value,
+    ConfigCoreError, ConfigDefinitionProblem, Result,
+    system::{
+        ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, SystemConfigEntry,
+        validate_storage_value,
+    },
 };
 
-/// Lookup used by dependency validators and by [`ConfigKey::read`](crate::ConfigKey::read).
+/// Lookup used by dependency validators and by [`ConfigKey::read`](crate::system::ConfigKey::read).
 pub trait ConfigValueLookup {
     /// Returns the current storage string for `key`.
     fn get_config_value(&self, key: &str) -> Option<String>;
@@ -45,14 +48,14 @@ where
 pub type ConfigDependencyValidator =
     fn(lookup: &dyn ConfigValueLookup, key: &str, normalized_value: &str) -> Result<()>;
 
-/// The registry entry of one setting, built from its [`ConfigKey`](crate::ConfigKey) with
-/// [`ConfigKey::definition`](crate::ConfigKey::definition): its key, value type, default and write
+/// The registry entry of one setting, built from its [`ConfigKey`](crate::system::ConfigKey) with
+/// [`ConfigKey::definition`](crate::system::ConfigKey::definition): its key, value type, default and write
 /// check come from the key's type, so they cannot disagree with how the setting is read. The rest
 /// is metadata, set with the builder methods; by default a setting is private, system-owned,
 /// takes effect without a restart and is not sensitive.
 ///
 /// ```
-/// # use aster_forge_config::{ConfigKey, ConfigVisibility};
+/// # use aster_forge_config::system::{ConfigKey, ConfigVisibility};
 /// # use aster_forge_utils::setting::Switch;
 /// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 /// let definition = SIGNUP_OPEN

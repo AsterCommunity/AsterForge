@@ -411,7 +411,7 @@ fn run_migrations(
 ///
 /// ```no_run
 /// use aster_forge_config::file::migrations::{ConfigMigrations, migrate_config_read_only};
-/// use aster_forge_config::environment::EnvironmentKeys;
+/// use aster_forge_config::file::environment::EnvironmentKeys;
 ///
 /// # fn load(path: &std::path::Path, plan: &ConfigMigrations<'_>) -> Result<(), Box<dyn std::error::Error>> {
 /// let keys = EnvironmentKeys::from_process(plan.env_prefix);

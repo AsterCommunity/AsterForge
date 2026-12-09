@@ -8,7 +8,7 @@ use aster_forge_utils::setting::{Bounded, Positive, Switch};
 
 use super::super::tests::config;
 use super::DerivedConfig;
-use crate::{ConfigKey, ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig};
+use crate::system::{ConfigKey, ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig};
 
 const CORS_ENABLED: ConfigKey<Switch> = ConfigKey::new("cors_enabled", || Switch::from(false));
 const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));

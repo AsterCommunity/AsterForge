@@ -8,8 +8,10 @@ use super::{
     ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup, ConfigValueType,
 };
 use crate::{
-    ConfigCoreError, ConfigDefinitionProblem, ConfigKey, ConfigSource, ConfigValue,
-    ConfigValueProblem, ConfigVisibility, SettingValue, SystemConfigEntry,
+    ConfigCoreError, ConfigDefinitionProblem, ConfigValueProblem,
+    system::{
+        ConfigKey, ConfigSource, ConfigValue, ConfigVisibility, SettingValue, SystemConfigEntry,
+    },
 };
 
 /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].

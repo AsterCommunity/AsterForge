@@ -15,7 +15,7 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::{legacy, m20261204_000001_system_config, migrations, names};
-use crate::SystemConfigStore;
+use crate::system::SystemConfigStore;
 use crate::system::store::entity;
 
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
@@ -35,7 +35,7 @@ fn the_entity_uses_the_migration_names() {
 #[test]
 fn the_set_is_the_config_domain_with_its_entries() {
     let set = migrations();
-    assert_eq!(set.domain(), &crate::DOMAIN);
+    assert_eq!(set.domain(), &crate::system::DOMAIN);
     assert_eq!(set.domain().to_string(), "com.astercosm.forge.config");
     assert!(
         set.domain()
@@ -45,7 +45,7 @@ fn the_set_is_the_config_domain_with_its_entries() {
     );
     assert_eq!(
         <SystemConfigStore as ForgeStore>::DOMAIN,
-        crate::DOMAIN,
+        crate::system::DOMAIN,
         "the store and the set share one domain constant"
     );
     assert_eq!(
