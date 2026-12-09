@@ -61,3 +61,23 @@ fn the_rest_of_str_enum_is_unchanged() {
     );
     assert!("video".parse::<Kind>().is_err());
 }
+
+/// The same column written by hand, as the products write it today.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter, DeriveActiveEnum)]
+#[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
+enum HandWritten {
+    #[sea_orm(string_value = "image")]
+    Image,
+    #[sea_orm(string_value = "live-photo")]
+    LivePhoto,
+    #[sea_orm(string_value = "🚀")]
+    Rocket,
+}
+
+#[test]
+fn the_column_is_the_hand_written_one() {
+    assert_eq!(Kind::db_type(), HandWritten::db_type());
+    let generated: Vec<String> = Kind::iter().map(|kind| kind.to_value()).collect();
+    let hand_written: Vec<String> = HandWritten::iter().map(|kind| kind.to_value()).collect();
+    assert_eq!(generated, hand_written);
+}
