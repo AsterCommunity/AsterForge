@@ -203,62 +203,79 @@ fn spawn_pass(
     })
 }
 
-/// A claim delayed before it takes effect records its claim time and deadline from when it took
-/// effect, never from before the delay (#239). Another connection holds the row's write lock
-/// while the pass lists the row and starts its claim, so the claim waits for it; the pass then
-/// pauses right after it got the lock (`mail_outbox_claim.locked`), standing for the rest of
-/// any wait, while the clock moves on ten minutes. The claim records the later time and the
-/// full window from it. (A claim that read the clock before the lock would record a deadline
-/// ten minutes early, and another dispatcher could take the row over while this one still
-/// sends.)
-pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backend: Backend) {
+/// A claim is one statement dated by the clock just before it (#452). A delay between the reading
+/// and the statement taking effect (a pooled connection, a mark of the same row holding it) is
+/// time lost from the claim's window, so the window left is read after the statement: the pass
+/// pauses between its reading and its statement (`mail_outbox_claim.read`) while the clock moves
+/// on. Short of eating the send timeout, the claim keeps its reading's time and deadline and
+/// delivers; past it, the claim is released unsent (due again at once, attempt count unchanged),
+/// so a takeover at the early deadline never races a send. (A claim that took its window left
+/// from the reading would deliver after the long delay too.)
+pub(super) async fn a_delay_before_the_claim_shortens_its_window(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
-    let listed_at = instant();
+    let sender = memory_sender();
+    let send_timeout = Duration::from_std(sender.send_timeout().get()).expect("a timeout");
+    let read_at = instant();
     let row = enqueue(
-        at_time(&store, &clock, listed_at - Duration::seconds(1)),
+        at_time(&store, &clock, read_at - Duration::seconds(1)),
         &db,
         request("delayed@example.com"),
     )
     .await
     .expect("row")
     .created();
-    clock.set(listed_at);
-    let other = second_connection(&database).await;
-    // `BEGIN IMMEDIATE` holds the writer lock on SQLite; the row lock elsewhere.
-    let holder = transaction::begin(&other).await.expect("begin");
-    if !matches!(backend, Backend::Sqlite) {
-        holder
-            .execute_sql(&format!(
-                "SELECT id FROM {TABLE} WHERE id = {} FOR UPDATE",
-                row.id
-            ))
-            .await
-            .expect("lock the row");
-    }
-
+    clock.set(read_at);
     let scenario = aster_forge_db::testing::interleave::Scenario::new();
-    let locked = scenario.arm("mail_outbox_claim.locked").expect("arm");
+    let read = scenario.arm("mail_outbox_claim.read").expect("arm");
+
+    // A delay that leaves the window one tick short of the send timeout: released unsent.
     let delivered = Delivered::default();
-    let pass = spawn_pass(&scenario, &store, &db, &memory_sender(), &delivered);
-    transaction::rollback(holder)
-        .await
-        .expect("release the lock");
-    let paused = locked.reached().await.expect("the claim got the lock");
-    let effective = listed_at + Duration::minutes(10);
-    clock.set(effective);
+    let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
+    let paused = read.reached().await.expect("the claim read the clock");
+    let released_at = read_at + takeover_window() - send_timeout + TICK;
+    clock.set(released_at);
     paused.release();
     let stats = pass.join().await.expect("pass task").expect("dispatch");
-    locked.disarm();
+    assert_eq!(
+        (stats.claimed, stats.sent, stats.retried),
+        (1, 0, 1),
+        "{stats:?}"
+    );
+    assert_eq!(
+        *delivered.lock().expect("delivered"),
+        None,
+        "never delivered"
+    );
+    assert!(captured(&sender).is_empty(), "nothing sent");
+    let released = fresh_entry(&db, row.id).await;
+    assert_eq!(
+        (
+            released.status,
+            released.attempt_count,
+            released.claim_stale_at
+        ),
+        (MailOutboxStatus::Retry, 0, None),
+        "due again, the attempt not counted"
+    );
+
+    // A delay that leaves exactly the send timeout: delivered, dated by the reading.
+    let second = released_at;
+    clock.set(second);
+    let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
+    let paused = read.reached().await.expect("the claim read the clock");
+    clock.set(second + takeover_window() - send_timeout);
+    paused.release();
+    let stats = pass.join().await.expect("pass task").expect("dispatch");
+    read.disarm();
     assert_eq!((stats.claimed, stats.sent), (1, 1), "{stats:?}");
     assert_eq!(
         delivered.lock().expect("delivered").take(),
-        Some((Some(effective), Some(effective + takeover_window()))),
-        "the claim time and deadline are from after the lock"
+        Some((Some(second), Some(second + takeover_window()))),
+        "the claim time and deadline are the reading's"
     );
-    other.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
 }

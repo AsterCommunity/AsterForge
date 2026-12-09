@@ -434,7 +434,7 @@ async fn contract(backend: Backend) {
     a_row_is_due_exactly_at_its_next_attempt(backend).await;
     a_processing_row_is_taken_over_exactly_when_stale(backend).await;
     a_takeover_waits_for_the_claimants_own_deadline(backend).await;
-    a_delayed_claim_takes_its_deadline_from_after_the_lock(backend).await;
+    a_delay_before_the_claim_shortens_its_window(backend).await;
     a_claim_without_a_send_timeout_left_is_released_unsent(backend).await;
     for outcome in [
         FirstOutcome::Sent,
@@ -560,7 +560,7 @@ use adoption::{
 };
 use claims::{
     a_claim_without_a_send_timeout_left_is_released_unsent,
-    a_delayed_claim_takes_its_deadline_from_after_the_lock,
+    a_delay_before_the_claim_shortens_its_window,
     a_processing_row_is_taken_over_exactly_when_stale, a_row_is_due_exactly_at_its_next_attempt,
     a_takeover_waits_for_the_claimants_own_deadline,
 };

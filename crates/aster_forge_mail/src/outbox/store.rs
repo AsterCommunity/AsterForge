@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
-use aster_forge_db::lock::{LockedOne, LockingSelect as _, StampError};
+use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::id::RuntimeId;
@@ -148,8 +148,14 @@ fn mark(rows_affected: u64) -> MailOutboxMark {
 }
 
 /// What a mark's single fenced `UPDATE` may wait for after the clock was read: a takeover's
-/// claim transaction holding the same row.
+/// single-statement claim of the same row.
 const MARK_WAIT: WaitBound = WaitBound::RowLocksOf("a dispatcher's claim of the same row");
+
+/// What a claim's single fenced `UPDATE` may wait for after the clock was read: another
+/// dispatcher's single-statement claim or mark of the same row, each holding the row only for
+/// its own statement.
+const CLAIM_WAIT: WaitBound =
+    WaitBound::RowLocksOf("another dispatcher's claim or mark of the same row");
 
 /// The mail outbox store over `aster_forge_mail_outbox`.
 ///
@@ -303,8 +309,8 @@ impl MailOutboxStore {
     /// a failed attempt), and the sent subject reaches `on_sent`.
     ///
     /// Every step reads the store's clock (the one set on the `ForgeReady` it was connected
-    /// from) when it runs, after the step before it finished: the listing, each claim (after its
-    /// row lock) and each sent/retry/failed mark. A row is due when `next_attempt_at <= now`. A
+    /// from) when it runs, after the step before it finished: the listing, each claim (just
+    /// before its single statement) and each sent/retry/failed mark. A row is due when `next_attempt_at <= now`. A
     /// claim records its deadline, `claim_stale_at = now + config.processing_stale(window)` with
     /// the window of the claiming dispatcher's own sender (`sender.send_timeout()`), and a
     /// processing row can be taken over when `claim_stale_at <= now`: the claimant's window
@@ -414,67 +420,55 @@ impl MailOutboxStore {
 
     /// Claims `listed` for processing for `processing_stale` if it is still claimable and still
     /// carries the state version it was listed with. Returns the row as claimed, the claim's
-    /// fence and how much of its window is left after the commit, or `None` when another
+    /// fence and how much of its window is left after the claim, or `None` when another
     /// dispatcher claimed or changed the row since it was listed.
     ///
-    /// The claim locks the row first (`FOR UPDATE` on `PostgreSQL` and `MySQL`; `BEGIN
-    /// IMMEDIATE` holds the writer lock on `SQLite`) and reads the clock only then: a claim delayed
-    /// by a lock wait (or by waiting for a pooled connection) records its claim time and deadline
-    /// from when it took effect, never from before the wait, which would end the window early
-    /// and let another dispatcher take the row over while this one still sends. The window left
-    /// is read from the clock again after the commit.
+    /// The claim is one conditional `UPDATE` (#452), fenced on the listed state version like every
+    /// mark: two dispatchers claiming the same listed row both match the version, and only the
+    /// first to write moves it on. The clock is read just before the statement
+    /// ([`CLAIM_WAIT`]), so a claim delayed before it took effect (a pooled connection, the
+    /// statement waiting for a mark of the same row) records its claim time and deadline from
+    /// before the delay. The window left is read from the clock again after the statement, and a
+    /// claim whose window left cannot cover the send timeout is released unsent by the
+    /// dispatcher: a delay never lets a takeover race a send.
     pub(crate) async fn try_claim(
         &self,
         listed: Model,
         processing_stale: std::time::Duration,
     ) -> Result<Option<MailOutboxClaim<Model, ClaimFence>>> {
         let state_version = next_state_version(listed.state_version);
-        let instance = &self.instance;
-        let clock = &self.clock;
-        let claimed = aster_forge_db::transaction::with_transaction(&self.db, async |txn| {
-            let locked = Entity::find()
-                .filter(Column::Id.eq(listed.id))
-                .filter(Column::StateVersion.eq(listed.state_version))
-                .one_for_update(txn)
-                .await
-                .map_err(database)?;
-            aster_forge_db::pause_point!("mail_outbox_claim.locked");
-            let LockedOne::Found(locked) = locked else {
-                return Ok(None);
-            };
-            let now = clock.now(&locked).map_err(MailOutboxStoreError::Clock)?;
-            let claim_stale_at = claim_deadline(now, processing_stale);
-            let result = Entity::update_many()
-                .col_expr(
-                    Column::Status,
-                    Expr::value(MailOutboxStatus::Processing.to_value()),
-                )
-                .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
-                .col_expr(Column::ClaimStaleAt, Expr::value(Some(claim_stale_at)))
-                .col_expr(Column::UpdatedAt, Expr::value(now))
-                .col_expr(Column::StateVersion, Expr::value(state_version))
-                // For operators only: the fence is the version alone, so a takeover by this same
-                // instance still ends the earlier claim.
-                .col_expr(
-                    Column::ClaimedBy,
-                    Expr::value(Some(ClaimantColumn(instance.clone()))),
-                )
-                .filter(Column::Id.eq(listed.id))
-                .filter(Column::StateVersion.eq(listed.state_version))
-                .filter(claimable_condition(now))
-                .exec(txn)
-                .await
-                .map_err(database)?;
-            Ok::<_, MailOutboxStoreError>(
-                (result.rows_affected == 1).then_some((now, claim_stale_at)),
+        let now = self
+            .clock
+            .now_unlocked(CLAIM_WAIT)
+            .map_err(MailOutboxStoreError::Clock)?;
+        let claim_stale_at = claim_deadline(now, processing_stale);
+        aster_forge_db::pause_point!("mail_outbox_claim.read");
+        let result = Entity::update_many()
+            .col_expr(
+                Column::Status,
+                Expr::value(MailOutboxStatus::Processing.to_value()),
             )
-        })
-        .await?;
-        let Some((now, claim_stale_at)) = claimed else {
+            .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
+            .col_expr(Column::ClaimStaleAt, Expr::value(Some(claim_stale_at)))
+            .col_expr(Column::UpdatedAt, Expr::value(now))
+            .col_expr(Column::StateVersion, Expr::value(state_version))
+            // For operators only: the fence is the version alone, so a takeover by this same
+            // instance still ends the earlier claim.
+            .col_expr(
+                Column::ClaimedBy,
+                Expr::value(Some(ClaimantColumn(self.instance.clone()))),
+            )
+            .filter(Column::Id.eq(listed.id))
+            .filter(Column::StateVersion.eq(listed.state_version))
+            .filter(claimable_condition(now))
+            .exec(&self.db)
+            .await
+            .map_err(database)?;
+        if result.rows_affected != 1 {
             return Ok(None);
-        };
+        }
         aster_forge_db::pause_point!("mail_outbox_claim.committed");
-        // A clock that stepped back after the commit reads a window longer than the claim's; one
+        // A clock that stepped back after the claim reads a window longer than the claim's; one
         // that reads past the deadline leaves none. Neither panics: `to_std` refuses a negative
         // difference, which counts as no window left.
         let window_left = (claim_stale_at
