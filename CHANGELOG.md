@@ -88,7 +88,7 @@ cutover: stop old instances before the new one migrates. (#139)
     Products show a standing "Not activated yet? Send the activation link again" hint on the
     sign-in page.
 
-- **Accounts that never activated are removed (#230)** — feature `account-flows`.
+- **Accounts that never activated are removed (#230)** — feature `flows`.
   `AccountStore::create` gives an account created awaiting activation a window end, now plus the
   `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
   `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`);
@@ -108,7 +108,7 @@ cutover: stop old instances before the new one migrates. (#139)
   opened by an administrator.
 
 - **Registration that doesn't reveal a taken address, and the activation with the password
-  (#230)** — feature `account-flows`. Both registrations have the same shape and answer alike:
+  (#230)** — feature `flows`. Both registrations have the same shape and answer alike:
   `AccountStore::create` claims the username first; with a free address it inserts the account
   and `AccountFlows::activation_mail(&created)` names the mail; with a taken one
   (`Created::EmailTaken(TakenAddress)`) `hold_taken_address_in(taken)` holds the username for the
@@ -131,7 +131,8 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
-  plus `3819` and `1364` (SQLSTATE `HY000`), and every `SQLite` `SQLITE_CONSTRAINT` (19) code. It
+  (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE
+  `HY000`), and every `SQLite` `SQLITE_CONSTRAINT` (19) code. It
   covers a `SQLite` `ON DELETE RESTRICT` key, which `SQLite` reports as
   `SQLITE_CONSTRAINT_TRIGGER` (1811) rather than its foreign-key code, and a trigger that raises an
   integrity error. Unique and foreign-key violations the driver names keep their kinds;

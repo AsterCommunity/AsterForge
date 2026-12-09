@@ -92,6 +92,8 @@ fn database_error_kind_leaves_other_failures_alone() {
         (1021, "HY000"),
         (1406, "22001"),
         (1644, "45000"),
+        // ER_NON_UNIQ_ERROR: an ambiguous column, filed under SQLSTATE 23000.
+        (1052, "23000"),
     ] {
         assert_eq!(
             database_error_kind_from_signals(None, Some(number), Some(sqlstate), None, None),
