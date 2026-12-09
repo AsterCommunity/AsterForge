@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::{MfaStore, Result, SecondFactorOutcome, lock_factor};
 use crate::account::stage::Mfa;
-use crate::accounts::{NewSession, PendingSignIn, Plan, SignInPurpose};
+use crate::accounts::{NewSession, PendingSignIn, Plan, SecondFactorInput, SignInPurpose};
 use crate::mfa::SecondFactorBudget;
 use aster_forge_db::lock::LockedOne;
 
@@ -19,7 +19,8 @@ pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
     /// The account has a second factor and none was given: ask for it. For a new sign-in the
     /// [`PendingToken`](crate::accounts::PendingToken) of the pending row just started, which
     /// the client brings back with the code
-    /// ([`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in));
+    /// ([`Sessions::find_pending`](crate::accounts::Sessions::find_pending), then
+    /// [`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in));
     /// `()` for a continued sign-in or a confirmation in place. Nothing was spent.
     SecondFactorNeeded(P::Needed),
     /// The code was wrong, malformed, used, or there is no such factor ([`SecondFactorOutcome`]):
@@ -31,6 +32,9 @@ pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
         /// Time until the budget admits the next attempt.
         retry_after: Duration,
     },
+    /// A continued sign-in waited for the account's TOTP, which is gone: start a new sign-in,
+    /// which needs no code now. Nothing was spent or written.
+    SignInAgain,
 }
 
 impl<P: SignInPurpose> SignInDecision<'_, P> {
@@ -42,6 +46,7 @@ impl<P: SignInPurpose> SignInDecision<'_, P> {
             Self::SecondFactorNeeded(_) => "second_factor_needed",
             Self::Rejected => "rejected",
             Self::Limited { .. } => "limited",
+            Self::SignInAgain => "sign_in_again",
         }
     }
 }
@@ -62,7 +67,8 @@ impl MfaStore {
     ///
     /// For a sign-in continued from its pending row ([`Continued`](crate::accounts::Continued)),
     /// only a code completes, as above, and completing deletes the row; `None` is
-    /// [`SignInDecision::SecondFactorNeeded`].
+    /// [`SignInDecision::SecondFactorNeeded`]. When the account's TOTP is gone by then, it is
+    /// [`SignInDecision::SignInAgain`], with no attempt taken.
     ///
     /// Confirming in place ([`InPlace`](crate::accounts::InPlace), with a
     /// [`ReverifyInput`](crate::accounts::ReverifyInput)), the live session is one factor: an
@@ -90,17 +96,25 @@ impl MfaStore {
             Plan::Totp(code) => self.verify_totp_in(auth, budget, code).await?,
             Plan::RecoveryCode(code) => self.use_recovery_code_in(auth, budget, code).await?,
             Plan::UnlessTotp => {
-                let db = &auth.transaction();
-                let has_totp = match lock_factor(db, auth.account()).await? {
-                    LockedOne::Found(row) => row.into_row().secret_envelope.is_some(),
-                    LockedOne::Absent => false,
-                };
-                if has_totp {
+                if has_totp(auth).await? {
                     return needed(pending).await;
                 }
                 SecondFactorOutcome::Accepted
             }
-            Plan::AskForCode => return needed(pending).await,
+            Plan::Pending(input) => {
+                if !has_totp(auth).await? {
+                    return Ok(decided(SignInDecision::SignInAgain));
+                }
+                match input {
+                    SecondFactorInput::None => return needed(pending).await,
+                    SecondFactorInput::Totp(code) => {
+                        self.verify_totp_in(auth, budget, code).await?
+                    }
+                    SecondFactorInput::RecoveryCode(code) => {
+                        self.use_recovery_code_in(auth, budget, code).await?
+                    }
+                }
+            }
             Plan::Refuse => SecondFactorOutcome::Rejected,
         };
         Ok(decided(match checked {
@@ -114,6 +128,16 @@ impl MfaStore {
             SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
         }))
     }
+}
+
+/// Whether the account has an active TOTP, read under the factor row's lock.
+async fn has_totp(auth: &crate::AuthTxn<'_, Mfa>) -> Result<bool> {
+    Ok(
+        match lock_factor(&auth.transaction(), auth.account()).await? {
+            LockedOne::Found(row) => row.into_row().secret_envelope.is_some(),
+            LockedOne::Absent => false,
+        },
+    )
 }
 
 /// Asks for the code: a new sign-in starts its pending row.

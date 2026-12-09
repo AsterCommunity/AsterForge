@@ -565,6 +565,18 @@ impl Sessions {
         cleanup::delete_expired(&self.db, &self.clock, limit).await
     }
 
+    /// The pending sign-in of `token` (the second request of a sign-in), read without a lock on
+    /// this store's connection, before the transaction that continues it
+    /// ([`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in)): look up outside,
+    /// lock first inside. `None` for an unknown token.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`].
+    pub async fn find_pending(&self, token: &str) -> Result<Option<super::PendingLookup>> {
+        Ok(super::pending::find(&self.db, token).await?)
+    }
+
     pub(super) const fn tokens(&self) -> &SessionTokens {
         &self.tokens
     }

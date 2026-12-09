@@ -180,12 +180,14 @@ pub(crate) mod purpose {
         Accept,
         /// Complete when the account has no active TOTP; else ask for the code.
         UnlessTotp,
-        /// Ask for the code: nothing passes without one.
-        AskForCode,
         /// Check a TOTP code.
         Totp(&'a str),
         /// Check a recovery code.
         RecoveryCode(&'a str),
+        /// A continued sign-in: with the account's active TOTP, ask for the code or check the
+        /// one given; without one, the sign-in waited for a factor that is gone, so start over,
+        /// spending nothing.
+        Pending(super::SecondFactorInput<'a>),
         /// Refuse.
         Refuse,
     }
@@ -268,8 +270,9 @@ impl purpose::Complete for NewSession {
 
 /// A sign-in continued from its pending row ([`super::AccountStore::continue_sign_in`]): the
 /// first factor passed in an earlier request, so it completes into a [`SignedIn`] only with a code
-/// ([`SecondFactorInput::Totp`] or [`SecondFactorInput::RecoveryCode`]), and completing deletes
-/// the row, so the token signs in once.
+/// ([`SecondFactorInput::Totp`] or [`SecondFactorInput::RecoveryCode`]) of the account's active
+/// TOTP, and completing deletes the row, so the token signs in once. When the account no longer
+/// has TOTP, the step answers "sign in again" without taking an attempt.
 #[derive(Debug)]
 pub struct Continued {
     pending: String,
@@ -298,11 +301,7 @@ impl purpose::Complete for Continued {
     type Needed = ();
 
     fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
-        match input {
-            SecondFactorInput::None => Plan::AskForCode,
-            SecondFactorInput::Totp(code) => Plan::Totp(code),
-            SecondFactorInput::RecoveryCode(code) => Plan::RecoveryCode(code),
-        }
+        Plan::Pending(input)
     }
 
     async fn complete(
@@ -530,7 +529,7 @@ impl NoSecondFactors {
     ) -> Result<Option<P::Done<'t>>, super::AccountStoreError> {
         match pending.plan(input) {
             Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
-            Plan::AskForCode | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),
+            Plan::Pending(_) | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),
         }
     }
 }

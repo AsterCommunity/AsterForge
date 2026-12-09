@@ -16,6 +16,7 @@ use super::list::{
     DeletedCursor, DeletedPage,
 };
 use super::model::{Account, LoginAccount, NewAccount};
+use super::pending::PendingLookup;
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
@@ -109,19 +110,22 @@ impl AccountStore {
         )
     }
 
-    /// Continues the sign-in of `token` (a [`PendingToken`](super::PendingToken) the second-factor
-    /// step gave), to complete it in this transaction with the second factor. The pending row is
-    /// read by the token's hash without a lock, its account locked, then the row locked by its key
-    /// at the `Flow` stage and checked again. It is [`ContinuedLock::SignInAgain`], with nothing
-    /// written, when the token is unknown or used, the row expired
-    /// ([`PENDING_SIGN_IN_LIFETIME`](super::PENDING_SIGN_IN_LIFETIME)), the account's session
-    /// version moved since the first factor passed (a password change, "sign out everywhere"), or
-    /// the account may no longer sign in.
+    /// Continues the pending sign-in `found` ([`Sessions::find_pending`](super::Sessions::find_pending),
+    /// on the connection before this transaction), to complete it in this transaction with the
+    /// second factor. The account's lock is the first statement; then the row is locked by its key
+    /// at the `Flow` stage and checked again (the token, the account, the version, the expiry). It
+    /// is [`ContinuedLock::SignInAgain`], with nothing written, when:
     ///
-    /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at
-    /// the `Flow` stage, then hand the code to the second-factor step (`MfaStore::second_factor_in`,
-    /// feature `mfa`). Completing deletes the row, so the token signs in once; a wrong code or a
-    /// spent budget leaves it for another try.
+    /// - the row is gone: completed by another request (a token signs in once), dropped as the
+    ///   oldest beyond [`PENDING_SIGN_INS_KEPT`](super::PENDING_SIGN_INS_KEPT), or cleaned;
+    /// - it expired ([`PENDING_SIGN_IN_LIFETIME`](super::PENDING_SIGN_IN_LIFETIME));
+    /// - the account's session version moved since the first factor passed (a password change,
+    ///   "sign out everywhere");
+    /// - the account may no longer sign in.
+    ///
+    /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at the `Flow`
+    /// stage, then hand the code to the second-factor step (`MfaStore::second_factor_in`, feature
+    /// `mfa`). Completing deletes the row; a wrong code or a spent budget leaves it for another try.
     ///
     /// # Errors
     ///
@@ -129,22 +133,10 @@ impl AccountStore {
     pub async fn continue_sign_in<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
-        token: &str,
+        found: &PendingLookup,
     ) -> Result<ContinuedLock<'t>> {
-        // Read in this transaction (`SQLite`'s writer is its one connection), before any lock.
-        let Some(found) = super::pending::find(&auth.transaction(), token).await? else {
-            return Ok(ContinuedLock::SignInAgain);
-        };
-        aster_forge_db::pause_point!("pending_sign_in.found");
-        let Ok(version) = u64::try_from(found.session_version) else {
-            return Ok(ContinuedLock::SignInAgain);
-        };
         let Some(held) = self
-            .hold_signed_in(
-                auth,
-                AccountId::new(found.account_id),
-                SessionVersion::new(version),
-            )
+            .hold_signed_in(auth, found.account, found.version)
             .await?
         else {
             return Ok(ContinuedLock::SignInAgain);
@@ -157,7 +149,7 @@ impl AccountStore {
             return Ok(ContinuedLock::SignInAgain);
         };
         let row = row.into_row();
-        let current = row.token_hash == super::pending::hash_of(token)
+        let current = row.token_hash == found.token_hash
             && row.account_id == held.account().id().get()
             && u64::try_from(row.session_version).ok()
                 == Some(held.account().session_version().value())

@@ -421,6 +421,8 @@ async fn enrol(
 struct Stores {
     mfa: MfaStore,
     accounts: AccountStore,
+    /// For finding pending sign-ins before the transaction that continues them.
+    sessions: aster_forge_auth::accounts::Sessions,
 }
 
 impl std::ops::Deref for Stores {
@@ -456,6 +458,8 @@ async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Sto
     Stores {
         mfa: MfaStore::connect_with(&ready, keys()).expect("store"),
         accounts: AccountStore::connect(&system).expect("account store"),
+        sessions: pending::sessions_on(&system, Arc::new(aster_forge_utils::time::SystemClock))
+            .await,
     }
 }
 
@@ -577,7 +581,8 @@ async fn contract(backend: Backend) {
     the_step_keeps_the_budget_and_the_version(backend).await;
     a_dropped_pending_sign_in_completes_nothing(backend).await;
     a_pending_sign_in_completes_once(backend).await;
-    a_continued_sign_in_never_completes_without_a_code(backend).await;
+    a_continued_sign_in_whose_totp_is_gone_starts_over(backend).await;
+    a_row_gone_after_the_lookup_signs_nobody_in(backend).await;
     a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(backend).await;
     an_account_keeps_its_newest_pending_sign_ins(backend).await;
     the_cleanup_deletes_expired_pending_sign_ins(backend).await;
@@ -595,7 +600,6 @@ async fn sqlite_mfa() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_mfa() {
     contract(Backend::Postgres).await;
-    a_row_gone_after_the_read_signs_nobody_in(Backend::Postgres).await;
     confirmation_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::Postgres).await;
 }
@@ -604,7 +608,6 @@ async fn postgres_mfa() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_mfa() {
     contract(Backend::MySql).await;
-    a_row_gone_after_the_read_signs_nobody_in(Backend::MySql).await;
     confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::MySql).await;
 }
@@ -643,12 +646,11 @@ use locking::{
     compared_columns_are_byte_exact, recovery_codes_alone_are_no_totp_factor,
     the_spent_step_is_bound_to_the_secret_read,
 };
-#[cfg(feature = "database-container-tests")]
-use pending::a_row_gone_after_the_read_signs_nobody_in;
 use pending::{
-    a_continued_sign_in_never_completes_without_a_code, a_pending_sign_in_completes_once,
+    a_continued_sign_in_whose_totp_is_gone_starts_over, a_pending_sign_in_completes_once,
     a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry,
-    an_account_keeps_its_newest_pending_sign_ins, the_cleanup_deletes_expired_pending_sign_ins,
+    a_row_gone_after_the_lookup_signs_nobody_in, an_account_keeps_its_newest_pending_sign_ins,
+    the_cleanup_deletes_expired_pending_sign_ins,
 };
 use recovery::{
     a_rolled_back_check_spends_nothing, auth_transactions_commit_or_roll_back,

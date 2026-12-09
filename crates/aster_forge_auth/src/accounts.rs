@@ -51,10 +51,13 @@
 //! insert_session_extras(&held.auth().transaction(), issued.session(), ..).await?;
 //! ```
 //!
-//! The second request continues the pending sign-in from its token alone:
+//! The second request continues the pending sign-in from its token alone: looked up outside, the
+//! account locked first inside.
 //!
 //! ```ignore
-//! let ContinuedLock::Pending(pending) = accounts.continue_sign_in(txn, &cookie_token).await? else {
+//! let Some(found) = sessions.find_pending(&cookie_token).await? else { return Ok(SignIn::Again) };
+//! // In the transaction:
+//! let ContinuedLock::Pending(pending) = accounts.continue_sign_in(txn, &found).await? else {
 //!     return Ok(SignIn::Again);
 //! };
 //! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
@@ -103,7 +106,7 @@ pub use model::{
 };
 #[cfg(feature = "mfa")]
 pub use pending::PendingToken;
-pub use pending::{PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT};
+pub use pending::{PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT, PendingLookup};
 pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,

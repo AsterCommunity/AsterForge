@@ -6,8 +6,8 @@ use std::num::NonZeroU32;
 
 use aster_forge_auth::accounts::{
     Account, AccountStore, ContinuedLock, FirstFactor, PENDING_SIGN_IN_LIFETIME,
-    PENDING_SIGN_INS_KEPT, PasskeyVerification, PendingToken, SecondFactorInput, SessionTokens,
-    Sessions, SignInLock,
+    PENDING_SIGN_INS_KEPT, PasskeyVerification, PendingLookup, PendingToken, SecondFactorInput,
+    SessionTokens, Sessions, SignInLock,
 };
 use aster_forge_auth::mfa::SignInDecision;
 use aster_forge_auth::{
@@ -70,7 +70,8 @@ pub(super) async fn continued(
     .await
 }
 
-/// [`continued`] by the pending sign-in's id and token.
+/// [`continued`] by the pending sign-in's id and token: found on the connection, then continued
+/// in a transaction of its own.
 async fn continued_by(
     db: &DatabaseConnection,
     store: &Stores,
@@ -79,9 +80,25 @@ async fn continued_by(
     account: AccountId,
     input: SecondFactorInput<'_>,
 ) -> &'static str {
+    let Some(found) = store.sessions.find_pending(token).await.expect("lookup") else {
+        return "unknown";
+    };
+    continued_from(db, store, accounts, &found, (id, account), input).await
+}
+
+/// The continuation of `found`, in a transaction of its own: the decision's name, or
+/// `sign_in_again`. A continued sign-in is `id`, of `account`.
+async fn continued_from(
+    db: &DatabaseConnection,
+    store: &Stores,
+    accounts: &AccountStore,
+    found: &PendingLookup,
+    (id, account): (&str, AccountId),
+    input: SecondFactorInput<'_>,
+) -> &'static str {
     let budget = ample().await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let ContinuedLock::Pending(pending) = accounts.continue_sign_in(auth, token).await? else {
+        let ContinuedLock::Pending(pending) = accounts.continue_sign_in(auth, found).await? else {
             return Ok::<_, StepError>("sign_in_again");
         };
         assert_eq!(pending.pending_id(), id, "the token's own sign-in");
@@ -162,11 +179,12 @@ pub(super) async fn a_pending_sign_in_completes_once(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A continued sign-in completes only with a code, even when the account's TOTP is gone by the
-/// second request.
-pub(super) async fn a_continued_sign_in_never_completes_without_a_code(backend: Backend) {
+/// A continued sign-in whose account lost its TOTP between the requests starts over: no code
+/// completes it, and none takes an attempt.
+pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = ready_store(&db, TestClock::at(T0)).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
     adopt_fixed(&db, &store, ALICE).await;
     let alice = account_of(&store, &db, ALICE).await;
     let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
@@ -176,25 +194,49 @@ pub(super) async fn a_continued_sign_in_never_completes_without_a_code(backend: 
         &format!("DELETE FROM {TOTP_TABLE} WHERE account_id = {ALICE}"),
     )
     .await;
+    let budget_clock = TestClock::at(T0);
+    let one = budget_on(memory(), &budget_clock, 1, 60, "com.example.test.pending").await;
+    let wrong = wrong_code(FIXED, T0);
+    for input in [SecondFactorInput::None, SecondFactorInput::Totp(&wrong)] {
+        let found = store
+            .sessions
+            .find_pending(token.token())
+            .await
+            .expect("lookup")
+            .expect("found");
+        let decision = with_transaction(&AuthConnection::new(&db), async |auth| {
+            let ContinuedLock::Pending(pending) =
+                store.accounts.continue_sign_in(auth, &found).await?
+            else {
+                panic!("the pending sign-in is current");
+            };
+            let decision = store
+                .mfa
+                .second_factor_in(pending.advance::<Mfa>(), input, &one)
+                .await?;
+            Ok::<_, StepError>(decision.as_str())
+        })
+        .await
+        .expect("the second request");
+        assert_eq!(
+            decision, "sign_in_again",
+            "TOTP gone: start over ({input:?})"
+        );
+    }
+    adopt_fixed(&db, &store, ALICE).await;
+    let right = raw_code_at(FIXED, T0);
     assert_eq!(
-        continued(
-            &db,
-            &store,
-            &store.accounts,
-            &token,
-            ALICE,
-            SecondFactorInput::None
-        )
-        .await,
-        "second_factor_needed",
-        "TOTP removed between the requests: still no completion without a code"
+        verify(&db, &store, ALICE, &one, &right).await,
+        SecondFactorOutcome::Accepted,
+        "the budget of one attempt is untouched"
     );
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A pending sign-in ends with the account's sessions (a password change, "sign out everywhere"),
-/// and at its expiry: the continuation is refused before any code is read.
+/// with the account's disabling, and at its expiry: the continuation is refused before any code is
+/// read.
 pub(super) async fn a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = ready_store(&db, TestClock::at(T0)).await;
@@ -229,10 +271,35 @@ pub(super) async fn a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(b
         "the refused continuation spent no code"
     );
 
-    let clock = TestClock::at(T0);
-    let dated = accounts_at(&db, clock.clone()).await;
     let alice = account_of(&store, &db, ALICE).await;
     let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let token = started(&db, &store, &store.accounts, &first).await;
+    execute(
+        &db,
+        &format!("UPDATE {ACCOUNTS_TABLE} SET status = 'disabled' WHERE id = {ALICE}"),
+    )
+    .await;
+    assert_eq!(
+        continued(
+            &db,
+            &store,
+            &store.accounts,
+            &token,
+            ALICE,
+            SecondFactorInput::Totp(&right)
+        )
+        .await,
+        "sign_in_again",
+        "the account was disabled after the first factor"
+    );
+    execute(
+        &db,
+        &format!("UPDATE {ACCOUNTS_TABLE} SET status = 'active' WHERE id = {ALICE}"),
+    )
+    .await;
+
+    let clock = TestClock::at(T0);
+    let dated = accounts_at(&db, clock.clone()).await;
     let token = started(&db, &store, &dated, &first).await;
     clock.advance(lifetime() - 1);
     assert_eq!(
@@ -340,12 +407,17 @@ pub(super) async fn the_cleanup_deletes_expired_pending_sign_ins(backend: Backen
 
 /// The session store, its clock at `seconds`.
 async fn sessions_at(db: &DatabaseConnection, seconds: i64) -> Sessions {
-    const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let domain = || JwtDomain::new("issuer", "local-web").expect("domain");
     let clock = TestClock::at(seconds);
     let ready = migrate_mfa(db, clock.clone()).await.expect("migrate");
+    sessions_on(&ready, clock).await
+}
+
+/// The session store over `ready`, verifying tokens with `clock`.
+pub(super) async fn sessions_on(ready: &ForgeReady, clock: Arc<dyn TimeSource>) -> Sessions {
+    const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let domain = || JwtDomain::new("issuer", "local-web").expect("domain");
     Sessions::connect(
-        &ready,
+        ready,
         SessionTokens::new(
             JwtSigner::new(
                 JwtKey::hmac(KEY).expect("key"),
@@ -365,44 +437,25 @@ async fn sessions_at(db: &DatabaseConnection, seconds: i64) -> Sessions {
     .expect("session store")
 }
 
-/// Between a continuation's unlocked read of the pending row and its lock on `PostgreSQL` and
-/// `MySQL`, a concurrent request completes the sign-in, or the cap deletes the row: the
-/// continuation then answers `sign_in_again` and signs nobody in.
-#[cfg(feature = "database-container-tests")]
-pub(super) async fn a_row_gone_after_the_read_signs_nobody_in(backend: Backend) {
+/// A pending sign-in found before its transaction but gone by its lock (a concurrent request
+/// completed it, or the cap dropped it) answers `sign_in_again` and signs nobody in, even with a
+/// code nobody spent.
+pub(super) async fn a_row_gone_after_the_lookup_signs_nobody_in(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     adopt_fixed(&db, &store, ALICE).await;
     let alice = account_of(&store, &db, ALICE).await;
     let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
-    let mut connections = independent_connections(&database, 2).await;
     for (round, at) in [("completed", T0 + STEP), ("capped", T0 + 3 * STEP)] {
         clock.set(at);
         let token = started(&db, &store, &store.accounts, &first).await;
-        let (id, secret) = (token.id().to_owned(), token.token().to_owned());
-        let connection = connections.pop().expect("a connection");
-        let scenario = aster_forge_db::interleave::Scenario::new();
-        let found = scenario.arm("pending_sign_in.found").expect("arm");
-        let late = scenario.spawn("late", {
-            let store = store.clone();
-            // A code the concurrent request did not spend: only the gone row can refuse it.
-            let code = raw_code_at(FIXED, at + STEP);
-            async move {
-                let decision = continued_by(
-                    &connection,
-                    &store,
-                    &store.accounts,
-                    (&id, &secret),
-                    ALICE,
-                    SecondFactorInput::Totp(&code),
-                )
-                .await;
-                connection.close().await.expect("close");
-                decision
-            }
-        });
-        let paused = found.reached().await.expect("the row was read");
+        let found = store
+            .sessions
+            .find_pending(token.token())
+            .await
+            .expect("lookup")
+            .expect("found");
         if round == "completed" {
             let code = raw_code_at(FIXED, at);
             assert_eq!(
@@ -424,11 +477,19 @@ pub(super) async fn a_row_gone_after_the_read_signs_nobody_in(backend: Backend) 
             }
         }
         clock.set(at + STEP);
-        paused.release();
+        let unspent = raw_code_at(FIXED, at + STEP);
         assert_eq!(
-            late.join().await.expect("join"),
+            continued_from(
+                &db,
+                &store,
+                &store.accounts,
+                &found,
+                (token.id(), ALICE),
+                SecondFactorInput::Totp(&unspent)
+            )
+            .await,
             "sign_in_again",
-            "{round}: the row read before is gone, nobody signs in"
+            "{round}: the row found before is gone, nobody signs in"
         );
     }
     db.close().await.expect("close");

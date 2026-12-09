@@ -20,13 +20,17 @@ pub(super) mod entity;
 pub const PENDING_SIGN_IN_LIFETIME: Duration = Duration::from_mins(5);
 
 /// The pending sign-ins one account keeps: starting one more deletes the oldest beyond these, so
-/// someone who knows the password can't grow the table between cleanups.
+/// someone who knows the password can't grow the table between cleanups. The token of a deleted
+/// one then continues nothing ([`ContinuedLock::SignInAgain`](super::ContinuedLock::SignInAgain)).
 pub const PENDING_SIGN_INS_KEPT: usize = 5;
 
 /// A sign-in waiting for its second factor (`SignInDecision::SecondFactorNeeded`, feature
 /// `mfa`): its id, for the product's extras row, and its token, shown to the client once. Carry
 /// the token in a `__Host-` cookie bound to the browser, not in the URL or the body; the kernel
 /// keeps only its SHA-256. Its `Debug` hides the token.
+///
+/// **The id is no secret**: it names the sign-in for the product's extras and logs, and never
+/// stands in for the token. Only the token continues the sign-in.
 #[cfg(feature = "mfa")]
 pub struct PendingToken {
     id: String,
@@ -54,6 +58,27 @@ impl std::fmt::Debug for PendingToken {
         formatter
             .debug_struct("PendingToken")
             .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A pending sign-in found by its token ([`Sessions::find_pending`](super::Sessions::find_pending)),
+/// before any transaction: what [`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in)
+/// locks. Finding it decides nothing; the continuation locks the account, then the row, and checks
+/// again.
+pub struct PendingLookup {
+    pub(super) id: String,
+    pub(super) account: crate::AccountId,
+    pub(super) version: crate::SessionVersion,
+    pub(super) token_hash: String,
+}
+
+impl std::fmt::Debug for PendingLookup {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PendingLookup")
+            .field("id", &self.id)
+            .field("account", &self.account)
             .finish_non_exhaustive()
     }
 }
@@ -117,15 +142,28 @@ pub(super) async fn start(
     Ok(pending)
 }
 
-/// The pending sign-in of `token`, read without a lock.
+/// The pending sign-in of `token`, read without a lock; `None` for an unknown token or a stored
+/// version no account can have.
 pub(super) async fn find(
     conn: &impl ConnectionTrait,
     token: &str,
-) -> Result<Option<entity::Model>, sea_orm::DbErr> {
-    entity::Entity::find()
-        .filter(entity::Column::TokenHash.eq(hash_of(token)))
+) -> Result<Option<PendingLookup>, sea_orm::DbErr> {
+    let token_hash = hash_of(token);
+    let Some(row) = entity::Entity::find()
+        .filter(entity::Column::TokenHash.eq(token_hash.as_str()))
         .one(conn)
-        .await
+        .await?
+    else {
+        return Ok(None);
+    };
+    Ok(u64::try_from(row.session_version)
+        .ok()
+        .map(|version| PendingLookup {
+            id: row.id,
+            account: crate::AccountId::new(row.account_id),
+            version: crate::SessionVersion::new(version),
+            token_hash,
+        }))
 }
 
 /// Locks the pending sign-in `id`, after its account's lock.
