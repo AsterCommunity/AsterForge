@@ -90,8 +90,10 @@ use sea_orm::{
 use crate::transaction::InTransaction;
 
 mod insert;
+mod key_ordered;
 
 pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
+pub use key_ordered::KeyOrdered;
 
 /// A lock this transaction holds: what [`Clock::now`](crate::clock::Clock::now) needs
 /// before it reads the clock.
@@ -207,6 +209,8 @@ enum LockMode {
     Insert,
     /// [`ensure_locked`]: the upsert, then the locking read.
     Ensure,
+    /// A [`KeyOrdered`] write: the keys, then one statement (two with `SKIP LOCKED`) per key.
+    KeyOrdered,
 }
 
 impl LockMode {
@@ -216,6 +220,7 @@ impl LockMode {
             Self::Touch => "touch",
             Self::Insert => "insert",
             Self::Ensure => "ensure",
+            Self::KeyOrdered => "key_ordered",
         }
     }
 }
