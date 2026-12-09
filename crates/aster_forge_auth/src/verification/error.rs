@@ -59,6 +59,8 @@ pub enum VerificationFieldProblem {
     },
     /// The time is not after the store's current time: the token would be born expired.
     NotInTheFuture,
+    /// A value appears twice where each must be distinct (two allowance windows of one period).
+    Duplicate,
     /// The time is one no backend stores the same way, per the shared check
     /// ([`aster_forge_utils::time::storable`]): a time inside a leap second.
     Timestamp(aster_forge_utils::time::TimestampProblem),
@@ -73,6 +75,7 @@ impl std::fmt::Display for VerificationFieldProblem {
             Self::NotPositive => formatter.write_str("must be positive"),
             Self::OutOfRange { min, max } => write!(formatter, "must be between {min} and {max}"),
             Self::NotInTheFuture => formatter.write_str("must lie after the current time"),
+            Self::Duplicate => formatter.write_str("must not repeat a value"),
             Self::Timestamp(problem) => std::fmt::Display::fmt(problem, formatter),
         }
     }

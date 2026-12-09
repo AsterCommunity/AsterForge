@@ -45,7 +45,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     let rerun = migrate(&db, clock).await.expect("rerun");
     let store = CooldownStore::connect_with(&rerun, key()).expect("store again");
@@ -71,13 +71,13 @@ pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
         clock.set(at);
         start(&db, &store, &RESET, &subjects, period(60)).await
     };
-    assert_eq!(decide(T0).await, CooldownDecision::Started);
+    assert_eq!(decide(T0).await, AllowanceDecision::Taken);
     assert_eq!(decide(T0).await, cooling(60));
     assert_eq!(decide(T0 + 1).await, cooling(59));
     assert_eq!(decide(T0 + 59).await, cooling(1), "t0 + period - 1");
     assert_eq!(
         decide(T0 + 60).await,
-        CooldownDecision::Started,
+        AllowanceDecision::Taken,
         "t0 + period"
     );
     assert_eq!(decide(T0 + 90).await, cooling(30));
@@ -86,7 +86,7 @@ pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
         cooling(1),
         "the refusals did not extend it"
     );
-    assert_eq!(decide(T0 + 120).await, CooldownDecision::Started);
+    assert_eq!(decide(T0 + 120).await, AllowanceDecision::Taken);
     assert_eq!(row_count(&db).await, 1);
     db.close().await.expect("close");
     database.cleanup().await;
@@ -102,7 +102,7 @@ pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(600)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.set(T0 + 1);
     assert_eq!(
@@ -117,7 +117,7 @@ pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
     clock.set(T0 + 600);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(10)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -135,7 +135,7 @@ pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend)
     clock.advance_micros(500_000);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.advance_micros(59_400_000);
     assert_eq!(
@@ -152,7 +152,7 @@ pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend)
     clock.advance_micros(1);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started,
+        AllowanceDecision::Taken,
         "exactly at the end"
     );
     db.close().await.expect("close");
@@ -170,7 +170,7 @@ pub(super) async fn a_clock_stepping_back_waits_at_most_the_period(backend: Back
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     clock.advance(-3_600);
     assert_eq!(
@@ -186,7 +186,7 @@ pub(super) async fn a_clock_stepping_back_waits_at_most_the_period(backend: Back
     clock.set(T0 + 60);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -203,10 +203,10 @@ pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
         with_transaction(&AuthConnection::new(&db), async |auth| {
             let cooling = auth.advance::<Cooldown>();
             let decision = store
-                .try_start_in(&cooling, &RESET, &subjects, period(60))
+                .try_take_in(&cooling, &RESET, &subjects, &Allowance::one_per(period(60)))
                 .await
                 .expect("start");
-            assert_eq!(decision, CooldownDecision::Started);
+            assert_eq!(decision, AllowanceDecision::Taken);
             Err(DbErr::Custom("the send failed".into()).into())
         })
         .await;
@@ -214,7 +214,7 @@ pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
     assert_eq!(row_count(&db).await, 0);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
-        CooldownDecision::Started
+        AllowanceDecision::Taken
     );
     db.close().await.expect("close");
     database.cleanup().await;

@@ -68,7 +68,7 @@ auth 从产品配置接收的每个时长和数量都是一个类型，范围写
 | `BackoffThreshold`、`BackoffSeconds` | 1 到 16；1 秒到 30 天 | `LoginBackoffPolicy::new` |
 | `InputBytes` | 1 字节到 64 KiB | `CredentialLimits::new` |
 | `verification::TokenTtl` | 1 秒到 30 天 | `Lifetime::new` |
-| `verification::CooldownPeriod` | 1 秒到 1 天 | `CooldownStore::try_start_in` |
+| `verification::CooldownPeriod`、`AllowanceCount` | 1 秒到 1 天；1 到 16 | `AllowanceWindow::new` |
 | `verification::CodeDigits`、`CodeAttempts` | 6 到 10；1 到 20 | `CodePolicy::new` |
 | `mfa::RecoveryCodeCount` | 1 到 32（默认 10） | `MfaStore::replace_recovery_codes_in` |
 
@@ -582,21 +582,27 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 - **错误**：`VerificationStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带 secret、码、目标或驱动文本，`Database` 的 `source()` 是 `DbError`。
 - **旧数据**：产品现有的 `contact_verification_tokens`（以及 Drive 的 `mfa_email_codes`）在接入时丢弃，不导入：有效期短，hash 和 secret 格式也不同；release notes 写明未用的链接需要重新申请。
 
-## 发送冷却（`verification`）
+## 发送额度（`verification`）
 
-同一个 `verification` feature 还提供发送冷却：表 `aster_forge_auth_verification_cooldowns`，同一个 domain（`com.astercosm.forge.auth`），是 `verification::migrations()` 的第二个条目 `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns`。它决定"这个用途对这个主体现在能不能再发一次"，在签发 token 之前、同一个事务里调用；按地址的冷却不需要账号，也不需要 token。冷却多长、哪些主体参与、冷却中怎么回答（匿名请求和已发送时回答一样）都归产品。
+同一个 `verification` feature 还提供发送额度：表 `aster_forge_auth_verification_cooldowns`，同一个 domain（`com.astercosm.forge.auth`），是 `verification::migrations()` 的第二个条目 `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns`。它决定"这个用途对这个主体现在还能不能再发一次"，在签发 token 之前、同一个事务里调用；按地址的额度不需要账号，也不需要 token。额度多少、哪些主体参与、用完时怎么回答（匿名请求和已发送时回答一样）都归产品。
+
+额度（`Allowance`）是 1 到 4 个窗口（`AllowanceWindow::new(count, period)`：每 `period` 最多 `count` 次，`count` 1 到 16，`period` 1 秒到 1 天），在加载配置时构造（没有窗口、超过 4 个、两个窗口周期相同都返回 `InvalidEntry { Windows, … }`，启动失败）。普通冷却是 `Allowance::one_per(period)`。
 
 ```rust
 use aster_forge_auth::stage::{Cooldown, Token};
 use aster_forge_auth::verification::{
-    CooldownDecision, CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject, VerificationSubject,
+    Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownKey, CooldownPeriod,
+    CooldownStore, CooldownSubject, VerificationSubject,
 };
 
-// 启动时：与 token store 来自同一个 ForgeReady；周期在加载配置时校验（0 或超过一天直接拒绝启动）
+// 启动时：与 token store 来自同一个 ForgeReady；窗口在加载配置时校验（不合法直接拒绝启动）
 let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
-let reset_cooldown: CooldownPeriod = config.password_reset_cooldown;
+let reset_allowance = Allowance::new(&[
+    AllowanceWindow::new(AllowanceCount::new::<1>(), CooldownPeriod::secs::<60>()),
+    AllowanceWindow::new(AllowanceCount::new::<4>(), CooldownPeriod::secs::<3600>()),
+])?;
 
-// 申请：锁账号 → 冷却 → 签发，同一个事务。回调的错误类型是产品自己的 `AppError`：它要能从
+// 申请：锁账号 → 额度 → 签发，同一个事务。回调的错误类型是产品自己的 `AppError`：它要能从
 // `CooldownStoreError`、`VerificationStoreError` 和 `DbError` 转换，一个 `?` 才能同时用于两个 store
 // （完整的可编译示例见 `aster_forge_auth::verification` 的模块文档）。
 let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<_, AppError> {
@@ -604,9 +610,9 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
     let subject = VerificationSubject::account_of(held.auth())?;
     let cooling = held.advance::<Cooldown>();
     let decision = cooldowns
-        .try_start_in(cooling.auth(), &RESET, &[CooldownSubject::Address(&email)], reset_cooldown)
+        .try_take_in(cooling.auth(), &RESET, &[CooldownSubject::Address(&email)], &reset_allowance)
         .await?;
-    if let CooldownDecision::CoolingDown { .. } = decision {
+    if let AllowanceDecision::UsedUp { .. } = decision {
         return Ok(None); // 什么都不签发、不发送；匿名请求照常回答"已发送"
     }
     let token = cooling.advance::<Token>();
@@ -616,19 +622,19 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 .await?;
 ```
 
-- **表**：主键 `(subject_digest, purpose)`，另有 `available_at` 索引用于清理；两个键列都是 `binary_key`。每个（用途, 主体）一行。
-- **主体**：`CooldownSubject::Subject(&VerificationSubject)` 复用 token 的主体（账号只能从持有该账号的见证构造，事务没持有那个账号时返回 `AccountNotHeld`、什么都不写；`flow:`；产品 flow），`CooldownSubject::Address(&NormalizedEmail)` 是任何规范化地址（注册与否都行），编码为 `address:<地址>`。反向 DNS 名里没有 `:`，几种编码不会撞。
-- **不存主体**：表里只有编码后主体的 HMAC-SHA-256，key 是 `CooldownKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-cooldown/v1`）。没注册的地址不会以明文或可被字典反查的无 key 哈希出现在表里。换主密钥只会让正在进行的冷却提前结束。`CooldownKey` 的 `Debug` 隐藏 key。
-- **判定**：`try_start_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects], period)`。所有主体都不在冷却时，每个都开始冷却到 `now + period`，返回 `Started`；任何一个还在冷却时什么都不改，返回 `CoolingDown { retry_after }`（各主体里最长的等待，1 秒到 `period`）。在 `t0` 开始的冷却在 `t0 + period - 1` 拒绝（还剩 1 秒），在 `t0 + period` 重新开始。拒绝从不延长冷却。同一主体列两次只算一次；空列表返回 `InvalidEntry { Subjects, Empty }`。周期调短后 `retry_after` 封顶为新周期，但已存的结束时间不变。
-- **事务**：开始冷却是调用方事务里的写入：回调返回 `Err` 回滚时冷却也没开始（发送失败不留冷却），实例之间精确一致（没有缓存、没有降级）。没有用 GCRA：它无法随签发事务回滚，`Fallback::Local` 也会破坏多实例精确性。
-- **加锁与时钟**：先按 digest 排序，逐行 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），每行在自己的锁下读出（`SELECT … FOR UPDATE`），之后才读时钟（store 的 `Clock`，#286，凭最后一行的 ensure 见证读，存储形式，微秒）。剩余等待向上取整为整秒，并钳制在 1 秒到冷却期之间：时钟往回走时存储的结束时间离读数可能超过冷却期，`retry_after` 仍不超过冷却期。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时（邮箱变更：账号还在冷却就拒绝，新地址还在冷却只是不发邮件），每个事务都按同一顺序调用（先账号、后地址）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个事务调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
-- **周期**：`CooldownPeriod`（1 秒到 1 天），常量用 `CooldownPeriod::secs::<60>()`，配置值经 serde 或 `FromStr` 解析，0、超过一天和非整数在加载时被拒绝（fail fast，见「有界设置」）。
-- **删账号**（#476）：`CooldownStore::delete_account_in(&AuthTxn<'_, Cooldown>)` 在删账号的事务里删掉它所有用途的冷却，否则以后复用同一 id 的账号会继承它们。按地址的冷却属于地址，不删。每个持有账号行的 store（`MfaStore`、`CooldownStore`、`VerificationTokenStore`、external_auth 的 `ExternalIdentityStore`）都有同名方法，按锁序各调一次。
-- **清理与上限**：`delete_expired(limit)` 删除冷却已结束的行（包括被拒绝的多主体请求留下的占位行），每批最多 256 行，总数不超过 `limit`，最旧的先删，不删期间重新开始的行：删除时按选中时读到的 `available_at` 匹配，即使重新开始冷却的实例时钟比清理慢了超过一个周期也一样。表的行数上限是不同的（用途, 主体）对数，结束的行直到 `delete_expired` 才删。
-- **测试读取**（feature `test-support`）：`find(purpose, CooldownSubject)` 返回这个用途和主体存着的冷却结束时间（`available_at`，从这时起可以再开始）；没有行时是 `None`，被拒绝的多主体请求为其余主体留下的占位行（`available_at` 为 Unix epoch，从未开始冷却）也是 `None`，被 `delete_expired` 清理后同样是 `None`。结束之后仍然读得到，测试据此断言开始冷却时按锁后读数盖上的时间。主体按同一个 key 摘要后查找，表里仍然没有明文主体。
-- **同一个数据库与取消**：和 token 一样，`try_start_in` 拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务，否则冷却写到 `delete_expired` 看不到的地方且不报错。出错时把错误从回调返回让事务回滚；只取消回调里 `try_start_in` 的 future（外面套 `timeout`）不会结束事务，可能留下占位行，或开始了一个调用方没看到的冷却，所以超时必须作为错误从回调返回。
-- **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或冷却结束时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
-- **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，冷却也从空开始。
+- **表**：每个窗口的每个名额（slot）一行，主键 `(subject_digest, purpose, period_secs, slot)`，另有 `available_at` 索引用于清理；`subject_digest`、`purpose` 是 `binary_key`。窗口按周期命名：同一用途、同一主体、周期相同的窗口共用名额，不管是哪个 `Allowance` 里的（比如"新链接"和"同一链接再发一次"共用每分钟一次的名额）。调低 `count` 后多出的名额不再使用，调高后新增的名额是空闲的。
+- **主体**：`CooldownSubject::Subject(&VerificationSubject)` 复用 token 的主体（账号只能从持有该账号的见证构造，事务没持有那个账号时返回 `AccountNotHeld`、什么都不写；`flow:`；产品 flow），`CooldownSubject::Address(&NormalizedEmail)` 是任何规范化地址（注册与否都行），编码为 `address:<地址>`；`CooldownSubject::Pair(&VerificationSubject, &NormalizedEmail)` 是一个请求方对一个地址（"同一地址每天 3 次"），编码为 `<主体>|address:<地址>`，主体是账号时同样要求事务持有它。只有地址以 `address:` 开头（token 主体以 `account:`、`flow:` 或不含 `:` 的反向 DNS 名开头），其余只有 pair 含 `|`，几种编码不会撞。
+- **不存主体**：表里只有编码后主体的 HMAC-SHA-256，key 是 `CooldownKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-cooldown/v1`）。没注册的地址不会以明文或可被字典反查的无 key 哈希出现在表里。换主密钥只会让已占用的名额提前释放。`CooldownKey` 的 `Debug` 隐藏 key。
+- **判定**：`try_take_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects], &allowance)`。每个主体的每个窗口都有空闲名额（`available_at` 不晚于现在）时，各自最早空闲的那个名额被占到 `now + 该窗口的 period`，返回 `Taken`；任何一个窗口没有空闲名额时什么都不改，返回 `UsedUp { retry_after }`（用完的窗口里最长的等待，向上取整为整秒，各自钳制在 1 秒到该窗口的周期）。每小时 `count` 次的窗口，在 `t0` 起用完之后，第 `count + 1` 次在 `t0 + period - 1` 拒绝、在 `t0 + period` 放行。拒绝从不挪动任何名额（不延长、不部分占用）。同一主体列两次只算一次；空列表返回 `InvalidEntry { Subjects, Empty }`。
+- **清空**：`clear_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects])` 删掉这个用途下这些主体的所有名额，下一次立即放行（"用过链接或换了账号地址，就清空这个用途的额度"），返回删掉的行数。删除本身按主键顺序锁住被删的行直到事务结束：并发的占用等它，然后看到空闲名额。这是它自己唯一拿的锁：账号主体（单独或在 pair 里）要求事务持有该账号，由账号锁和该账号的所有占用排序；flow 主体由产品为这个 flow 拿的锁排序（`Flow` 阶段，在 `Cooldown` 之前）；单独的地址只靠它的行锁。
+- **事务**：占用名额是调用方事务里的写入：回调返回 `Err` 回滚时什么都没占（发送失败不留记录），实例之间精确一致（没有缓存、没有降级）。没有用 GCRA：它无法随签发事务回滚，`Fallback::Local` 也会破坏多实例精确性。
+- **加锁与时钟**：按 (digest, 周期, 名额编号) 排序，逐行 ensure-and-lock 这次调用的全部名额（主体数 × 各窗口 `count` 之和；`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的空闲占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），每行在自己的锁下读出（`SELECT … FOR UPDATE`），最后一行锁住之后才读时钟（store 的 `Clock`，#286，凭最后一行的 ensure 见证读，存储形式，微秒）。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时（邮箱变更：账号额度用完就拒绝，新地址额度用完只是不发邮件），每个事务都按同一顺序调用（先账号、后地址）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个事务调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
+- **删账号**（#476）：`CooldownStore::delete_account_in(&AuthTxn<'_, Cooldown>)` 在删账号的事务里删掉它所有用途的名额，否则以后复用同一 id 的账号会继承它们。按地址的名额属于地址，不删；这个账号的 pair 的 digest 不单独指向账号，也不删：它们随周期（最多一天）结束，由 `delete_expired` 清掉，而账号 id 不会复用。每个持有账号行的 store（`MfaStore`、`CooldownStore`、`VerificationTokenStore`、external_auth 的 `ExternalIdentityStore`）都有同名方法，按锁序各调一次。
+- **清理与上限**：`delete_expired(limit)` 删除已经重新空闲的名额行（周期已过的占用，以及占用时留下的空闲占位行），每批最多 256 行，总数不超过 `limit`，最旧的先删，不删期间被重新占用的行：删除时按选中时读到的 `available_at` 匹配，即使占用它的实例时钟比清理慢了超过一个周期也一样。所以表里只留还被占着的名额，不会随主体数 × 窗口名额数一直增长；定期运行它。
+- **测试读取**（feature `test-support`）：`slots(purpose, CooldownSubject)` 按周期和编号列出这个用途和主体用过的名额（`AllowanceSlotSnapshot { period_secs, slot, available_at }`），空闲占位行（`available_at` 为 Unix epoch）和被 `delete_expired` 清掉的行不列。重新空闲之后仍然读得到，测试据此断言占用时按锁后读数盖上的时间。主体按同一个 key 摘要后查找，表里仍然没有明文主体。
+- **同一个数据库与取消**：和 token 一样，`try_take_in` 和 `clear_in` 拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务，否则名额写到 `delete_expired` 看不到的地方且不报错。出错时把错误从回调返回让事务回滚；只取消回调里 `try_take_in` 的 future（外面套 `timeout`）不会结束事务，可能留下空闲占位行，或占了一个调用方没看到的名额，所以超时必须作为错误从回调返回。
+- **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或名额的空闲时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
+- **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，额度也从空开始。
 
 ## 决策日志
 
@@ -640,7 +646,8 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 | `refresh classified`（`classify_refresh`） | `decision`（`RefreshDecision::as_str`）、`rejection`（`RefreshRejection::as_str`） |
 | `refresh completed`（`RefreshTokenService`） | `outcome`（`rotated`、`rejected`）、`rejection`、`conflict` |
 | `verification token issued` / `verification token checked` | `purpose`、`token_kind`（`link`、`code`）、`verdict`（`CodeVerdict::as_str`） |
-| `verification cooldown decided` | `purpose`、`decision`（`CooldownDecision::as_str`）、冷却中时 `retry_after_ms` |
+| `verification allowance decided` | `purpose`、`decision`（`AllowanceDecision::as_str`：`taken`、`used_up`）、用完时 `retry_after_ms` |
+| `verification allowance cleared` | `purpose`、`cleared`（删掉的名额行数） |
 | `second factor checked`（`confirm_totp_in`、`verify_totp_in`、`use_recovery_code_in`） | `operation`、`account_id`、`outcome`（`SecondFactorOutcome::as_str`）、限流时 `retry_after_ms` |
 | `expired verification rows deleted` | `table`、`deleted`、`limit` |
 | `login identifier and source entered failure backoff` | `failures`、`backoff_ms` |
@@ -662,7 +669,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 - 账号表（`tests/accounts.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪，不 extend 时 connect 精确列出表和 domain 且不建表；用户名和地址只差大小写或尾部空格是不同的行，查找只找到完全相同的值；store 从不写入的值（状态、地址状态、没有证明时间的 `proven`、有证明时间的其他状态、公开 id、负的会话版本）对读和锁都是 `CorruptRow` 并指出列，其他账号不受影响；新账号带锁返回、字段与提交的一致、时间是插入后读的时钟；被占的用户名（大小写不同也算）和地址是结果、不写入，两者都占时报告用户名；被拒的创建之后事务仍可执行语句并提交；8 个独立连接并发注册同一用户名、或不同用户名同一地址，都恰好一个成功；比序列靠前的显式 id 不会让注册报成名字或地址被占（PostgreSQL 上先是可重试的 `GeneratedKeyTaken`，再试成功）；锁只找存活账号，返回锁下的行和锁后的时钟；第一因子在版本推进、等待激活或认领、禁用之后被拒，`unchecked` 和 `proven` 可以登录；会话的 `Recent` 在 600 秒（两个方向）内成立、601 秒不成立，`Any` 不看时间，禁用和退出所有设备之后要求重新登录；三种证明按 restriction 的矩阵接受或拒绝，refresh token、别的账号的 token、已结束会话的 token 和已禁用账号都被拒；受限会话只能用自己的证明加锁；刷新一小时后的 token 仍按登录时间判断 `Recent`；密码经过 `CredentialVerifier` 按用户名或地址通过并签发会话，已删除账号视为不存在；推进会话版本在后续阶段也可以，回滚时不变，版本用尽时拒绝且不写入；rehash 只替换登录时读到的那个 hash，过时的登录、没有密码和已删除的账号都不写；已删除账号对每个查找、锁和 rehash 都不存在，只有 `any_ever_in` 算它，用户名仍被占、地址可以给新账号。只在 PostgreSQL 和 MySQL 上跑（锁等待视图确认在等）：`lock_session` 在等锁之后读时钟判断 `Recent`；等锁期间提交的禁用或版本推进决定结果；rehash 等改密码的事务提交后什么都不写。迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `accounts` 和 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
-- 发送冷却（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期调短后 `retry_after` 封顶为新周期；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
+- 发送额度（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：每小时 3 次的窗口放行 3 次、第 4 次等到最早的名额空闲（恰好一小时）；每分钟 1 次加每小时 4 次时两个窗口都要有空闲名额，任何一个拒绝都不挪动另一个的名额；两个主体里一个用完时另一个的名额不动；周期相同的窗口跨 `Allowance` 共用名额；调低、调高 `count`；`clear_in` 只清这个用途和这些主体，账号或 pair 主体要求持有账号；pair 限制同一请求方对同一地址，别的地址、别的请求方各自独立；`delete_expired` 删空闲占位行和周期已过的名额，只留还被占着的；只锁住最后一个名额时，读时钟在最后一个锁之后（PostgreSQL 和 MySQL）。普通冷却部分：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期调短后 `retry_after` 封顶为新周期；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash

@@ -317,6 +317,33 @@ impl DurationBounds for CooldownPeriodBounds {}
 #[cfg(feature = "verification")]
 pub type CooldownPeriod = Bounded<CooldownPeriodBounds>;
 
+/// How many takes an allowance window admits per period: 1 to 16 (each is a stored slot).
+#[cfg(feature = "verification")]
+#[derive(Debug)]
+pub enum AllowanceCountBounds {}
+
+#[cfg(feature = "verification")]
+impl Bounds for AllowanceCountBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 16;
+    const NAME: &'static str = "allowance count";
+}
+
+#[cfg(feature = "verification")]
+impl CountBounds for AllowanceCountBounds {}
+
+/// A value of [`AllowanceCountBounds`]. A constant out of range does not compile:
+///
+/// ```compile_fail,E0080
+/// const TOO_LARGE: aster_forge_auth::verification::AllowanceCount = aster_forge_auth::verification::AllowanceCount::new::<17>();
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TOO_SMALL: aster_forge_auth::verification::AllowanceCount = aster_forge_auth::verification::AllowanceCount::new::<0>();
+/// ```
+#[cfg(feature = "verification")]
+pub type AllowanceCount = Bounded<AllowanceCountBounds>;
+
 /// The decimal digits of a verification code: 6 to 10.
 #[cfg(feature = "verification")]
 #[derive(Debug)]

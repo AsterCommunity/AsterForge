@@ -17,9 +17,9 @@ use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
-    CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, CooldownDecision, CooldownKey,
-    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenTtl, VerificationPurpose,
-    VerificationSubject, VerificationTokenStore,
+    Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict,
+    CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenTtl,
+    VerificationPurpose, VerificationSubject, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
@@ -227,18 +227,18 @@ async fn cooldowns_log_each_decision_with_the_wait() {
 
     logs.capture_future(async {
         for expected in [
-            CooldownDecision::Started,
-            CooldownDecision::CoolingDown {
+            AllowanceDecision::Taken,
+            AllowanceDecision::UsedUp {
                 retry_after: std::time::Duration::from_mins(1),
             },
         ] {
             let decision = with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
-                    .try_start_in(
+                    .try_take_in(
                         &auth.advance::<Cooldown>(),
                         &RESET,
                         &[CooldownSubject::Address(&address)],
-                        period,
+                        &Allowance::one_per(period),
                     )
                     .await
             })
@@ -250,11 +250,11 @@ async fn cooldowns_log_each_decision_with_the_wait() {
     .await;
 
     let events = logs.events();
-    let decided = named(&events, "verification cooldown decided");
+    let decided = named(&events, "verification allowance decided");
     assert_eq!(decided.len(), 2);
-    assert_eq!(decided[0].field("decision"), Some("started"));
+    assert_eq!(decided[0].field("decision"), Some("taken"));
     assert_eq!(decided[0].field("retry_after_ms"), None);
-    assert_eq!(decided[1].field("decision"), Some("cooling_down"));
+    assert_eq!(decided[1].field("decision"), Some("used_up"));
     assert_eq!(decided[1].field("retry_after_ms"), Some("60000"));
     assert!(
         decided

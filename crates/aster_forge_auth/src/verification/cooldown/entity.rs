@@ -4,7 +4,7 @@
 
 use sea_orm::entity::prelude::*;
 
-/// The cooldown of one purpose and subject.
+/// One slot of an allowance window of one purpose and subject.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "aster_forge_auth_verification_cooldowns")]
 pub(crate) struct Model {
@@ -23,7 +23,14 @@ pub(crate) struct Model {
         column_type = "String(StringLen::N(128))"
     )]
     pub(crate) purpose: String,
-    /// When the next start is allowed (microseconds); the epoch for a row no start has used.
+    /// The window's period in seconds (1 to 86400): primary key part 3. A window is named by
+    /// its period.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub(crate) period_secs: i32,
+    /// The slot's number within the window, from 0: primary key part 4.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub(crate) slot: i16,
+    /// When the slot is free again (microseconds); the epoch for a slot no take has used.
     pub(crate) available_at: DateTimeUtc,
 }
 

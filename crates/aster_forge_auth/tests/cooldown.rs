@@ -1,4 +1,4 @@
-//! The verification cooldown table through the public API, on every backend (`SQLite` always;
+//! The verification cooldown (allowance slot) table through the public API, on every backend (`SQLite` always;
 //! `PostgreSQL` and `MySQL` with `database-container-tests`). The table is created only by the
 //! auth domain's migrations, through `run_product_migrations`. A hand-set clock throughout.
 //!
@@ -14,7 +14,11 @@
 //!   opposite orders queue instead of deadlocking (a pause point between the row locks); the
 //!   clock read after a lock wait (D1, `PostgreSQL` and `MySQL`, the wait seen in the lock-wait
 //!   view).
-//! - **Cleanup**: bounded deletion of ended cooldowns; D6 error texts.
+//! - **Allowances**: `count` per `period` in each window; all or nothing across windows and
+//!   subjects, a refusal moving no slot; windows shared by period; counts changed; clearing;
+//!   requester-and-address pairs; the clock read after the last slot's lock (D1, `PostgreSQL`
+//!   and `MySQL`).
+//! - **Cleanup**: bounded deletion of free slots, the placeholders included; D6 error texts.
 
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
@@ -28,9 +32,9 @@ use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Cooldown;
 use aster_forge_auth::verification::{
-    CooldownDecision, CooldownField, CooldownKey, CooldownPeriod, CooldownStore,
-    CooldownStoreError, CooldownSubject, VerificationFieldProblem, VerificationPurpose,
-    VerificationSubject,
+    Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownField, CooldownKey,
+    CooldownPeriod, CooldownStore, CooldownStoreError, CooldownSubject, VerificationFieldProblem,
+    VerificationPurpose, VerificationSubject,
 };
 use aster_forge_auth::{AccountId, AuthConnection, DOMAIN};
 use aster_forge_crypto::MasterKey;
@@ -106,8 +110,8 @@ fn period(secs: u32) -> CooldownPeriod {
     CooldownPeriod::try_from(u64::from(secs)).expect("period")
 }
 
-fn cooling(secs: u64) -> CooldownDecision {
-    CooldownDecision::CoolingDown {
+fn cooling(secs: u64) -> AllowanceDecision {
+    AllowanceDecision::UsedUp {
         retry_after: Duration::from_secs(secs),
     }
 }
@@ -163,16 +167,16 @@ async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
 
 type Outcome<T> = Result<T, CooldownStoreError>;
 
-/// One start in its own auth transaction, holding `holder`'s account (locked first) or none.
-/// `Ok` commits.
-async fn start_holding(
+/// One take of `allowance` in its own auth transaction, holding `holder`'s account (locked
+/// first) or none. `Ok` commits.
+async fn take_holding(
     db: &DatabaseConnection,
     store: &CooldownStore,
     holder: Option<AccountId>,
     purpose: &VerificationPurpose,
     subjects: &[CooldownSubject<'_>],
-    period: CooldownPeriod,
-) -> Outcome<CooldownDecision> {
+    allowance: &Allowance,
+) -> Outcome<AllowanceDecision> {
     // Only a held account needs the account store: anonymous races stay as tight as they were.
     let accounts = match holder {
         Some(account) => Some((accounts_of(db).await, account)),
@@ -182,29 +186,84 @@ async fn start_holding(
         if let Some((accounts, account)) = &accounts {
             let held = hold(accounts, auth, *account).await.advance::<Cooldown>();
             store
-                .try_start_in(held.auth(), purpose, subjects, period)
+                .try_take_in(held.auth(), purpose, subjects, allowance)
                 .await
         } else {
             let cooling = auth.advance::<Cooldown>();
             store
-                .try_start_in(&cooling, purpose, subjects, period)
+                .try_take_in(&cooling, purpose, subjects, allowance)
                 .await
         }
     })
     .await
 }
 
-/// One anonymous start (no account held).
+/// One take of a plain cooldown (one per `period`), as [`take_holding`].
+async fn start_holding(
+    db: &DatabaseConnection,
+    store: &CooldownStore,
+    holder: Option<AccountId>,
+    purpose: &VerificationPurpose,
+    subjects: &[CooldownSubject<'_>],
+    period: CooldownPeriod,
+) -> Outcome<AllowanceDecision> {
+    let allowance = Allowance::one_per(period);
+    take_holding(db, store, holder, purpose, subjects, &allowance).await
+}
+
+/// One anonymous take of a plain cooldown (no account held).
 async fn start(
     db: &DatabaseConnection,
     store: &CooldownStore,
     purpose: &VerificationPurpose,
     subjects: &[CooldownSubject<'_>],
     period: CooldownPeriod,
-) -> CooldownDecision {
+) -> AllowanceDecision {
     start_holding(db, store, None, purpose, subjects, period)
         .await
         .expect("start")
+}
+
+/// One anonymous take of `allowance`.
+async fn take(
+    db: &DatabaseConnection,
+    store: &CooldownStore,
+    purpose: &VerificationPurpose,
+    subjects: &[CooldownSubject<'_>],
+    allowance: &Allowance,
+) -> AllowanceDecision {
+    take_holding(db, store, None, purpose, subjects, allowance)
+        .await
+        .expect("take")
+}
+
+/// An allowance of `(count, period seconds)` windows.
+fn allowance(windows: &[(u64, u64)]) -> Allowance {
+    let windows: Vec<AllowanceWindow> = windows
+        .iter()
+        .map(|&(count, secs)| {
+            AllowanceWindow::new(
+                AllowanceCount::try_from(count).expect("count"),
+                CooldownPeriod::try_from(secs).expect("period"),
+            )
+        })
+        .collect();
+    Allowance::new(&windows).expect("allowance")
+}
+
+/// When the one slot of a plain cooldown is free again, `None` before any take (the
+/// test-support read, which lists taken slots).
+async fn ends(
+    store: &CooldownStore,
+    purpose: &VerificationPurpose,
+    subject: CooldownSubject<'_>,
+) -> Option<DateTime<Utc>> {
+    store
+        .slots(purpose, subject)
+        .await
+        .expect("slots")
+        .first()
+        .map(|slot| slot.available_at)
 }
 
 /// The account subject of a transaction holding `account`.
@@ -303,6 +362,14 @@ async fn contract(backend: Backend) {
     a_restart_during_cleanup_survives_clock_skew(backend).await;
     database_errors_hide_driver_text(backend).await;
     find_reads_when_a_cooldown_ends(backend).await;
+    a_window_admits_its_count_per_period(backend).await;
+    every_window_needs_a_free_slot(backend).await;
+    every_subject_needs_a_free_slot(backend).await;
+    windows_of_one_period_share_their_slots(backend).await;
+    a_changed_count_keeps_the_taken_slots(backend).await;
+    clearing_frees_a_purpose_for_its_subjects(backend).await;
+    pairs_limit_one_requester_to_one_address(backend).await;
+    the_upkeep_deletes_free_slots(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -315,6 +382,7 @@ async fn sqlite_cooldowns() {
 async fn postgres_cooldowns() {
     contract(Backend::Postgres).await;
     the_clock_is_read_after_the_lock(Backend::Postgres).await;
+    the_clock_is_read_after_the_last_slot_lock(Backend::Postgres).await;
     separate_starts_in_opposite_orders_can_deadlock(Backend::Postgres).await;
 }
 
@@ -323,9 +391,12 @@ async fn postgres_cooldowns() {
 async fn mysql_cooldowns() {
     contract(Backend::MySql).await;
     the_clock_is_read_after_the_lock(Backend::MySql).await;
+    the_clock_is_read_after_the_last_slot_lock(Backend::MySql).await;
     separate_starts_in_opposite_orders_can_deadlock(Backend::MySql).await;
 }
 
+#[path = "cooldown/allowances.rs"]
+mod allowances;
 #[path = "cooldown/cleanup.rs"]
 mod cleanup;
 #[path = "cooldown/ordering.rs"]
@@ -337,6 +408,14 @@ mod snapshots;
 #[path = "cooldown/subjects.rs"]
 mod subjects;
 
+#[cfg(feature = "database-container-tests")]
+use allowances::the_clock_is_read_after_the_last_slot_lock;
+use allowances::{
+    a_changed_count_keeps_the_taken_slots, a_window_admits_its_count_per_period,
+    clearing_frees_a_purpose_for_its_subjects, every_subject_needs_a_free_slot,
+    every_window_needs_a_free_slot, pairs_limit_one_requester_to_one_address,
+    the_upkeep_deletes_free_slots, windows_of_one_period_share_their_slots,
+};
 use cleanup::{
     a_restart_during_cleanup_survives_clock_skew, database_errors_hide_driver_text,
     delete_expired_honours_the_limit, deleting_an_account_removes_its_cooldowns,
