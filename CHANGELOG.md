@@ -63,6 +63,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`lock::KeyOrdered`: writes to several rows in primary-key order (#543)** —
+  `KeyOrdered::rows(select)[.skip_locked()][.recheck(condition)]` then `.delete(txn)` or
+  `.update(txn, |update| …)` reads the primary keys `select` chooses without a lock, sorts them,
+  and writes one full primary key at a time in that order with the recheck condition (with
+  `skip_locked`, each row is first locked with `FOR UPDATE SKIP LOCKED` and a held row is left).
+  A statement by the full key takes a record lock only, so it never waits in a cycle with another
+  key-ordered writer, and on `MySQL` it never scans past the rows it writes. A new guard,
+  `scripts/ci/check-bulk-writes.py`, refuses `delete_many()` and `update_many()` in
+  `aster_forge_auth`'s non-test code outside its `EXEMPT` table (each entry with a reason) and its
+  `PENDING` table (today's call sites, converted in a later PR); both tables only shrink.
 - **Username holds and the registration window (breaking, #230)** — a registration with a taken
   address holds the name it tried, so registering the name again answers "username taken" as it
   would after a registration with a free address. `AccountStore` is built with the instance's

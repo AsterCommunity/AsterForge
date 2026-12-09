@@ -36,6 +36,9 @@
 //! refuses `TransactionTrait::begin`), or lock with [`touch_one_for_update`] where a caller's
 //! transaction may have begun `DEFERRED`.
 //!
+//! A write to several rows goes through [`KeyOrdered`], which writes them one full primary key at
+//! a time, in key order, so it never waits in a cycle with another writer that locks in key order.
+//!
 //! # Witnesses
 //!
 //! What a statement locked is returned as a witness that borrows the transaction, so it can
