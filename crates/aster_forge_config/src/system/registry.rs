@@ -8,6 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
+mod storage_value;
+
+pub use storage_value::{CheckedValue, CustomValue, StorageValue};
+
 use crate::system::setting::StoredSetting;
 use crate::{
     ConfigCoreError, ConfigDefinitionProblem, Result,
@@ -16,6 +20,19 @@ use crate::{
         validate_storage_value,
     },
 };
+
+/// An API value of a registered setting in its storage shape, for the request path: refused
+/// for a setting stored sealed, whose value the product seals first.
+fn request_storage(definition: &ConfigDefinition, value: &ConfigValue) -> Result<String> {
+    if definition.is_sealed {
+        return Err(ConfigCoreError::SealedSetting {
+            key: definition.key.to_owned(),
+        });
+    }
+    value
+        .to_storage_for_type(definition.value_type)
+        .map_err(|error| error.for_key(definition.key))
+}
 
 /// Lookup used by dependency validators and by [`ConfigKey::read`](crate::system::ConfigKey::read).
 pub trait ConfigValueLookup {
@@ -77,6 +94,7 @@ pub struct ConfigDefinition {
     dependency_validator: Option<ConfigDependencyValidator>,
     requires_restart: bool,
     is_sensitive: bool,
+    is_sealed: bool,
     visibility: ConfigVisibility,
     category: &'static str,
     description: &'static str,
@@ -84,10 +102,11 @@ pub struct ConfigDefinition {
 
 impl ConfigDefinition {
     /// The definition of `setting`, stored under `key` as `value_type`, with the default
-    /// metadata.
+    /// metadata; a sealed setting (`SettingValue::SEALED`) is sensitive.
     pub(crate) const fn of(
         key: &'static str,
         value_type: ConfigValueType,
+        sealed: bool,
         setting: &'static dyn StoredSetting,
     ) -> Self {
         Self {
@@ -98,7 +117,8 @@ impl ConfigDefinition {
             description_i18n_key: "",
             dependency_validator: None,
             requires_restart: false,
-            is_sensitive: false,
+            is_sensitive: sealed,
+            is_sealed: sealed,
             visibility: ConfigVisibility::Private,
             category: "",
             description: "",
@@ -202,6 +222,14 @@ impl ConfigDefinition {
         self.is_sensitive
     }
 
+    /// Whether the value is stored sealed (its setting type is
+    /// [`SealedSecret`](crate::system::SealedSecret)): the request path refuses it, and the
+    /// product writes it as an envelope through [`ConfigRegistry::normalize_value`].
+    #[must_use]
+    pub const fn is_sealed(&self) -> bool {
+        self.is_sealed
+    }
+
     /// Who may read the value.
     #[must_use]
     pub const fn visibility(&self) -> ConfigVisibility {
@@ -229,6 +257,7 @@ impl std::fmt::Debug for ConfigDefinition {
             .field("value_type", &self.value_type)
             .field("requires_restart", &self.requires_restart)
             .field("is_sensitive", &self.is_sensitive)
+            .field("is_sealed", &self.is_sealed)
             .field("visibility", &self.visibility)
             .field("category", &self.category)
             .finish_non_exhaustive()
@@ -258,17 +287,47 @@ pub struct ConfigSeedRecord {
     pub description: String,
 }
 
-/// Static registry of product configuration definitions.
+/// Which registry made a [`CheckedValue`] (#522): the [`TypeId`](core::any::TypeId) of a
+/// private marker type that each [`define_config_registry!`](crate::define_config_registry)
+/// invocation declares inside its registry's initializer. No code outside that initializer can
+/// name the marker, so no other registry can carry the id, even one built over the same
+/// definitions; and there is no way to make one from text or to read one out. Compared by value,
+/// never by address.
+///
+/// ```compile_fail,E0423
+/// // No constructor: an id cannot be made, so it cannot be copied from another registry.
+/// let id = aster_forge_config::system::RegistryId(core::any::TypeId::of::<()>());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RegistryId(core::any::TypeId);
+
+/// Static registry of product configuration definitions. Built only by
+/// [`define_config_registry!`](crate::define_config_registry), which checks the keys at compile
+/// time and gives the registry its [`RegistryId`].
 #[derive(Debug)]
 pub struct ConfigRegistry {
+    id: RegistryId,
     definitions: &'static [ConfigDefinition],
 }
 
 impl ConfigRegistry {
-    /// Creates a registry from a static definition slice.
+    /// The registry [`define_config_registry!`](crate::define_config_registry) builds, its id
+    /// the `TypeId` of `Marker`, a type private to the macro's expansion. Public only because
+    /// exported macros expand in the caller's crate; call the macro. A registry built here by
+    /// hand gets the id of a type its caller can name, never that of a macro-built registry.
+    #[doc(hidden)]
     #[must_use]
-    pub const fn new(definitions: &'static [ConfigDefinition]) -> Self {
-        Self { definitions }
+    pub const fn __from_macro<Marker: 'static>(definitions: &'static [ConfigDefinition]) -> Self {
+        Self {
+            id: RegistryId(core::any::TypeId::of::<Marker>()),
+            definitions,
+        }
+    }
+
+    /// This registry's id, which every [`CheckedValue`] it makes carries.
+    #[must_use]
+    pub const fn id(&self) -> RegistryId {
+        self.id
     }
 
     /// Returns all registered definitions.
@@ -280,9 +339,7 @@ impl ConfigRegistry {
     /// Returns the definition for `key`.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&'static ConfigDefinition> {
-        self.definitions
-            .iter()
-            .find(|definition| definition.key == key)
+        self.position(key).map(|(_, definition)| definition)
     }
 
     /// Returns whether `key` is registered.
@@ -297,9 +354,19 @@ impl ConfigRegistry {
     ///
     /// Returns [`ConfigCoreError`] when the requested configuration key is not registered.
     pub fn require(&self, key: &str) -> Result<&'static ConfigDefinition> {
-        self.get(key).ok_or_else(|| ConfigCoreError::UnknownKey {
-            key: key.to_owned(),
-        })
+        self.position(key)
+            .map(|(_, definition)| definition)
+            .ok_or_else(|| ConfigCoreError::UnknownKey {
+                key: key.to_owned(),
+            })
+    }
+
+    /// The index and the definition of `key`.
+    fn position(&self, key: &str) -> Option<(usize, &'static ConfigDefinition)> {
+        self.definitions
+            .iter()
+            .enumerate()
+            .find(|(_, definition)| definition.key == key)
     }
 
     /// Validates that keys are non-empty and unique.
@@ -366,8 +433,17 @@ impl ConfigRegistry {
     /// lookup.
     ///
     /// The input must use the definition's logical storage shape, for example a JSON string
-    /// array for `string_array`. For encrypted secrets, validate plaintext here before the
-    /// product encodes its storage envelope; do not normalize ciphertext as plaintext.
+    /// array for `string_array`. The result is the [`CheckedValue`] the store writes: the only
+    /// way to write a registered setting (#522). A setting stored sealed
+    /// ([`SealedSecret`](crate::system::SealedSecret)) is checked in its sealed form and takes
+    /// only an envelope: the product checks the plaintext by its own rules, seals it, and passes
+    /// the envelope here.
+    ///
+    /// Check against a lookup read in the transaction that writes the value: the dependency
+    /// validators read it now, and a `CheckedValue` kept and written later carries a decision
+    /// made on older rows. A request uses the runtime snapshot; startup seeding and repair pass a
+    /// lookup over the stored rows: `SyncConfigSnapshot::from_configs` of
+    /// `SystemConfigStore::list_all_in` in the same transaction.
     /// This method has no persistence, snapshot, audit, or notification side effects.
     ///
     /// # Errors
@@ -380,8 +456,12 @@ impl ConfigRegistry {
         lookup: &dyn ConfigValueLookup,
         key: &str,
         value: &str,
-    ) -> Result<String> {
-        let definition = self.require(key)?;
+    ) -> Result<CheckedValue> {
+        let (index, definition) =
+            self.position(key)
+                .ok_or_else(|| ConfigCoreError::UnknownKey {
+                    key: key.to_owned(),
+                })?;
         validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))?;
         // A boolean is stored as exactly `true` or `false`, which every boolean setting type
         // (`bool`, `Switch`) reads as it is; the structure check accepts surrounding whitespace.
@@ -404,63 +484,87 @@ impl ConfigRegistry {
             validate(lookup, key, &normalized)?;
         }
 
-        Ok(normalized)
+        Ok(CheckedValue::new(
+            self.id,
+            index,
+            definition.key,
+            normalized,
+        ))
     }
 
     /// Converts an API-facing value into normalized storage for a known key.
     ///
-    /// Converts according to the registered type, then runs [`Self::normalize_value`]. Secret
-    /// encoding, persistence, audit, snapshot updates, and notification remain caller-owned.
+    /// Converts according to the registered type, then runs [`Self::normalize_value`]. A setting
+    /// stored sealed is refused ([`ConfigCoreError::SealedSetting`]): the product seals it and
+    /// calls [`Self::normalize_value`]. Persistence, audit, snapshot updates, and notification
+    /// remain caller-owned.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigCoreError`] when the key is unknown, conversion or structure validation
-    /// fails, or the setting's type or the dependency validator rejects the value.
+    /// Returns [`ConfigCoreError`] when the key is unknown or sealed, conversion or structure
+    /// validation fails, or the setting's type or the dependency validator rejects the value.
     pub fn value_to_normalized_storage(
         &self,
         lookup: &dyn ConfigValueLookup,
         key: &str,
         value: &ConfigValue,
-    ) -> Result<String> {
-        let definition = self.require(key)?;
-        let storage = value
-            .to_storage_for_type(definition.value_type)
-            .map_err(|error| error.for_key(key))?;
+    ) -> Result<CheckedValue> {
+        let storage = request_storage(self.require(key)?, value)?;
         self.normalize_value(lookup, key, &storage)
     }
 
-    /// Converts an API-facing value into storage for either a registered key or a custom key.
+    /// Converts an API-facing value into what the store writes, for either a registered key or a
+    /// custom key: the one entry for a write whose key comes from a request.
     ///
     /// Registered keys use their declared [`ConfigValueType`] and run through the full registry
-    /// normalization pipeline. Custom keys are treated as scalar strings by default, leaving their
-    /// validation, visibility, permissions, and persistence policy to the product crate.
+    /// normalization pipeline ([`StorageValue::Registered`]). Custom keys are scalar strings
+    /// ([`StorageValue::Custom`], as [`Self::custom_value`] makes), leaving their validation,
+    /// visibility, permissions, and persistence policy to the product crate.
     /// For registered keys the order is type conversion, input structure validation, parsing as
-    /// the setting's type, output structure validation, then dependency validation. Secret
-    /// encoding must follow this pipeline; this method does not persist values or update runtime
-    /// state.
+    /// the setting's type, output structure validation, then dependency validation. A setting
+    /// stored sealed is refused ([`ConfigCoreError::SealedSetting`]), whatever the value: a
+    /// request never writes one, the product checks the plaintext, seals it and passes the
+    /// envelope to [`Self::normalize_value`]. This method does not persist values or update
+    /// runtime state.
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigCoreError`] when conversion or structure validation fails, or a registered
-    /// key's setting type or dependency validator rejects the value. Unknown keys use the custom
-    /// scalar-string path rather than returning an unknown-key error.
+    /// Returns [`ConfigCoreError::SealedSetting`] for a sealed setting, and [`ConfigCoreError`]
+    /// when conversion or structure validation fails, or a registered key's setting type or
+    /// dependency validator rejects the value. Unknown keys use the custom scalar-string path
+    /// rather than returning an unknown-key error.
     pub fn value_to_storage_for_key(
         &self,
         lookup: &dyn ConfigValueLookup,
         key: &str,
         value: &ConfigValue,
-    ) -> Result<String> {
-        match self.get(key) {
-            Some(definition) => {
-                let storage = value
-                    .to_storage_for_type(definition.value_type)
-                    .map_err(|error| error.for_key(key))?;
-                self.normalize_value(lookup, key, &storage)
-            }
-            None => value
-                .to_storage_for_type(ConfigValueType::String)
-                .map_err(|error| error.for_key(key)),
+    ) -> Result<StorageValue> {
+        if let Some(definition) = self.get(key) {
+            let storage = request_storage(definition, value)?;
+            return self
+                .normalize_value(lookup, key, &storage)
+                .map(StorageValue::Registered);
         }
+        let storage = value
+            .to_storage_for_type(ConfigValueType::String)
+            .map_err(|error| error.for_key(key))?;
+        self.custom_value(key, &storage).map(StorageValue::Custom)
+    }
+
+    /// The value of a custom key, already in storage form (an import of stored rows): a scalar
+    /// string the store may write. A key this registry declares is refused: a registered setting
+    /// is written only through its check ([`Self::normalize_value`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigCoreError::RegisteredKeyAsCustom`] for a registered key.
+    pub fn custom_value(&self, key: &str, value: &str) -> Result<CustomValue> {
+        if self.contains_key(key) {
+            return Err(ConfigCoreError::RegisteredKeyAsCustom {
+                key: key.to_owned(),
+            });
+        }
+        Ok(CustomValue::new(key.to_owned(), value.to_owned()))
     }
 
     /// Applies definition metadata to a system-owned stored row.
@@ -501,7 +605,9 @@ impl ConfigRegistry {
 
         for definition in self.definitions {
             let raw = definition.default_storage();
-            let normalized = self.normalize_value(&lookup, definition.key, &raw)?;
+            let normalized = self
+                .normalize_value(&lookup, definition.key, &raw)?
+                .into_stored();
             lookup.insert(definition.key.to_string(), normalized.clone());
             rows.push(ConfigSeedRecord {
                 key: definition.key.to_string(),

@@ -148,19 +148,18 @@ fn value_types_match_the_settings() {
 
 #[test]
 fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
-    use aster_forge_config::{
-        ConfigCoreError,
-        system::{ConfigKey, ConfigRegistry},
-    };
+    use aster_forge_config::{ConfigCoreError, system::ConfigKey};
 
     const HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
-    static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[HOST.definition()]);
+    aster_forge_config::define_config_registry! {
+        static REGISTRY = [HOST.definition()];
+    }
 
     let lookup = std::collections::HashMap::<String, String>::new();
     let saved = REGISTRY
         .normalize_value(&lookup, "mail_smtp_host", " SMTP.Example.COM ")
         .unwrap();
-    assert_eq!(saved, "smtp.example.com");
+    assert_eq!(saved.as_str(), "smtp.example.com");
     let refused = REGISTRY
         .normalize_value(&lookup, "mail_smtp_host", "smtp example.com")
         .unwrap_err();
@@ -174,7 +173,8 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
             .map(|error| error.field),
         Some(MailConfigField::SmtpHost)
     );
-    let stored = std::collections::HashMap::from([("mail_smtp_host".to_owned(), saved)]);
+    let stored =
+        std::collections::HashMap::from([("mail_smtp_host".to_owned(), saved.as_str().to_owned())]);
     assert_eq!(HOST.read(&stored).unwrap().as_str(), "smtp.example.com");
 }
 

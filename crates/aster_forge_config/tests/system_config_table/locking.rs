@@ -41,7 +41,9 @@ fn spawn_holder(
             locked.send(()).expect("the test waits for the lock");
             release.await.expect("the test releases the holder");
             if let Some(value) = write {
-                store.upsert_in(txn, upsert(LOCKED_KEY, value)).await?;
+                store
+                    .upsert_in(txn, upsert(&seed_value(LOCKED_KEY, value)))
+                    .await?;
             }
             Ok(seen.into_row())
         })
@@ -64,7 +66,7 @@ pub(super) async fn a_second_holder_waits_and_reads_the_committed_value(backend:
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
-        .upsert(upsert(LOCKED_KEY, "before"))
+        .upsert(upsert(&seed_value(LOCKED_KEY, "before")))
         .await
         .expect("row");
     let second = second_connection(&database).await;

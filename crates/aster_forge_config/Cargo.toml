@@ -151,6 +151,8 @@ aster_forge_logging.workspace = true
 aster_forge_redis = { workspace = true, optional = true }
 # `ReverseDns` deserializes in `ConfigSyncConfig` and `ConfigReloadMessage`.
 aster_forge_utils = { workspace = true, features = ["serde"] }
+# `SealedSecret`: a setting stored sealed holds a well-formed `SecretEnvelope` (#522).
+aster_forge_crypto = { workspace = true, features = ["secret-envelope-format"] }
 # `SettingValue` for its text settings (`DisplayText`, `PublicAssetUrl`, `EmailPolicyList`, #512).
 aster_forge_validation.workspace = true
 chrono.workspace = true

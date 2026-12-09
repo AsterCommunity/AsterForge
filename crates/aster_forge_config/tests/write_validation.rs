@@ -7,8 +7,8 @@ use std::str::FromStr;
 use aster_forge_config::{
     ConfigCoreError, Result,
     system::{
-        ConfigDefinition, ConfigKey, ConfigRegistry, ConfigValue, ConfigValueLookup,
-        ConfigValueType, SettingValue, StringList,
+        ConfigDefinition, ConfigKey, ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue,
+        StorageValue, StringList,
     },
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, SettingError, Switch};
@@ -86,7 +86,9 @@ const TTL_SETTING: ConfigKey<Ttl> = ConfigKey::new("ttl", || Ttl::Valid(Bounded:
 
 const TTL: ConfigDefinition = TTL_SETTING.definition().validated_with(validate_dependency);
 
-static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[TTL]);
+aster_forge_config::define_config_registry! {
+    static REGISTRY = [TTL];
+}
 
 /// A lookup that records every key it is asked for and has `enabled` set to `enabled`.
 fn recording_lookup(enabled: bool) -> impl Fn(&str) -> Option<String> {
@@ -120,13 +122,18 @@ enum EntryPoint {
 
 fn normalize(entry: EntryPoint, lookup: &dyn ConfigValueLookup, value: &str) -> Result<String> {
     match entry {
-        EntryPoint::LogicalString => REGISTRY.normalize_value(lookup, "ttl", value),
-        EntryPoint::KnownApiValue => {
-            REGISTRY.value_to_normalized_storage(lookup, "ttl", &ConfigValue::from(value))
-        }
-        EntryPoint::RegisteredOrCustomApiValue => {
-            REGISTRY.value_to_storage_for_key(lookup, "ttl", &ConfigValue::from(value))
-        }
+        EntryPoint::LogicalString => REGISTRY
+            .normalize_value(lookup, "ttl", value)
+            .map(|value| value.as_str().to_owned()),
+        EntryPoint::KnownApiValue => REGISTRY
+            .value_to_normalized_storage(lookup, "ttl", &ConfigValue::from(value))
+            .map(|value| value.as_str().to_owned()),
+        EntryPoint::RegisteredOrCustomApiValue => REGISTRY
+            .value_to_storage_for_key(lookup, "ttl", &ConfigValue::from(value))
+            .map(|value| {
+                assert!(matches!(value, StorageValue::Registered(_)), "{value:?}");
+                value.as_str().to_owned()
+            }),
     }
 }
 
@@ -191,7 +198,10 @@ fn the_setting_type_enforces_closed_integer_bounds() {
     let lookup = |key: &str| (key == "enabled").then(|| "true".to_string());
     for (input, expected) in [("1", "1"), ("60", "60"), (" 005 ", "5")] {
         assert_eq!(
-            REGISTRY.normalize_value(&lookup, "ttl", input).unwrap(),
+            REGISTRY
+                .normalize_value(&lookup, "ttl", input)
+                .unwrap()
+                .as_str(),
             expected
         );
     }
@@ -258,12 +268,11 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
         "[not JSON]",
         "secret:v1:opaque",
     ] {
-        assert_eq!(
-            REGISTRY
-                .value_to_storage_for_key(&lookup, "custom.key", &ConfigValue::from(input))
-                .unwrap(),
-            input
-        );
+        let value = REGISTRY
+            .value_to_storage_for_key(&lookup, "custom.key", &ConfigValue::from(input))
+            .unwrap();
+        assert!(matches!(value, StorageValue::Custom(_)), "{value:?}");
+        assert_eq!((value.key(), value.as_str()), ("custom.key", input));
     }
     assert!(
         REGISTRY
@@ -276,12 +285,15 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
 /// store a value its type refuses.
 #[test]
 fn a_definition_without_a_dependency_validator_still_checks_its_type() {
-    static WITHOUT_VALIDATOR: ConfigRegistry = ConfigRegistry::new(&[TTL_SETTING.definition()]);
+    aster_forge_config::define_config_registry! {
+        static WITHOUT_VALIDATOR = [TTL_SETTING.definition()];
+    }
     let lookup = recording_lookup(false);
     assert_eq!(
         WITHOUT_VALIDATOR
             .normalize_value(&lookup, "ttl", "005")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "5"
     );
     assert_eq!(take_stages(), ["parsed"]);
@@ -295,8 +307,9 @@ fn a_definition_without_a_dependency_validator_still_checks_its_type() {
 fn array_and_boolean_structure_boundaries_match_registered_types() {
     const ARRAY: ConfigKey<StringList> = ConfigKey::new("array", StringList::default);
     const BOOLEAN: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
-    static REGISTRY: ConfigRegistry =
-        ConfigRegistry::new(&[ARRAY.definition(), BOOLEAN.definition()]);
+    aster_forge_config::define_config_registry! {
+        static REGISTRY = [ARRAY.definition(), BOOLEAN.definition()];
+    }
     for value in ["[]", r#"["", "https://example.com"]"#] {
         REGISTRY.validate_value_structure("array", value).unwrap();
     }
@@ -323,8 +336,9 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
 fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
     const SWITCH: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
     const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
-    static REGISTRY: ConfigRegistry =
-        ConfigRegistry::new(&[SWITCH.definition(), STRICT.definition()]);
+    aster_forge_config::define_config_registry! {
+        static REGISTRY = [SWITCH.definition(), STRICT.definition()];
+    }
     let lookup = |_: &str| -> Option<String> { None };
     for (key, input, stored, on) in [
         ("boolean", " true", "true", true),
@@ -332,7 +346,11 @@ fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
         // The input is trimmed before the setting's type parses it.
         ("strict", " true ", "true", true),
     ] {
-        let normalized = REGISTRY.normalize_value(&lookup, key, input).unwrap();
+        let normalized = REGISTRY
+            .normalize_value(&lookup, key, input)
+            .unwrap()
+            .as_str()
+            .to_owned();
         assert_eq!(normalized, stored);
         let stored = std::collections::HashMap::from([(key.to_owned(), normalized)]);
         let as_bool: ConfigKey<bool> = ConfigKey::new(key, || false);

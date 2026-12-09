@@ -2179,6 +2179,47 @@ cutover: stop old instances before the new one migrates. (#139)
     `RandomIdSource` need `accounts`. The JWT contract tests moved in-crate, and the
     `session_flow` example runs the whole path on SQLite.
 
+- **The config store takes only values the registry made (breaking, #522)** — a registered
+  setting could still be saved without its write check (`upsert` took a string), so a value its
+  type refuses could reach the table and refuse the next start. Every store write now takes a
+  value only `ConfigRegistry` makes, so an unchecked save of a registered key does not compile.
+  - New in `aster_forge_config::system`: `CheckedValue` (a registered setting's value that passed
+    `normalize_value`), `CustomValue` (a custom key's value) and
+    `StorageValue::{Registered, Custom}`. Their fields are private and only the registry builds
+    them. `normalize_value` and `value_to_normalized_storage` return `CheckedValue`,
+    `value_to_storage_for_key` returns `StorageValue` (still the one entry for a request), and
+    the new `ConfigRegistry::custom_value(key, value)` builds a `CustomValue` from a stored form,
+    refusing a registered key with the new `ConfigCoreError::RegisteredKeyAsCustom`.
+  - `SystemConfigUpsert` drops `key` (the value carries it) and its `value` is a
+    `&StorageValue`. `ensure_system_value_if_missing` takes a `&CheckedValue`, and the
+    `rewrite_value_in` closure returns `Option<CheckedValue>`; a rewrite returning another key's
+    value is refused with the new `SystemConfigStoreError::RewriteKeyMismatch` and writes
+    nothing. The store writes only what its own registry made: a `CheckedValue` carries the
+    `RegistryId` of the registry that checked it, and one from any other registry (even for the
+    same key) is the new `SystemConfigStoreError::ForeignCheckedValue`; a custom value of a key
+    the registry declares is the new `SystemConfigStoreError::RegisteredKeyAsCustom`.
+    `rewrite_value_in` now refuses a key the registry does not declare with
+    `UnregisteredSystemKey`, before any statement (it used to rewrite a custom row too).
+  - `ConfigRegistry::new` is gone: a registry is built only by `define_config_registry!`, which
+    gives it its new `RegistryId` (`ConfigRegistry::id`): the `TypeId` of a marker type private
+    to that invocation, so two registries never share one and no code can copy one. The macro also
+    takes a definitions slice: `define_config_registry! { pub static CONFIG_REGISTRY =
+    ALL_CONFIGS; }`, with the same compile-time key checks.
+  - Secrets: the new `SealedSecret` setting type (not set, or a well-formed secret envelope)
+    and `SettingValue::SEALED`. A sealed setting is sensitive, its check accepts only an
+    envelope (plaintext is `InvalidTypedValue`), and `value_to_storage_for_key` /
+    `value_to_normalized_storage` refuse it with the new `ConfigCoreError::SealedSetting`: the
+    product checks the plaintext, seals it and passes the envelope to `normalize_value`. The
+    check is `aster_forge_crypto::SecretEnvelope` (feature `secret-envelope-format`, under Added).
+  - Check against a lookup read in the writing transaction. Startup seeding and legacy repair
+    check against the stored rows (repair a setting others depend on first):
+    `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.
+  - There is no bypass, not even behind `test-support`: a test that needs a stored value the
+    check refuses seeds the row with plain SQL.
+  - **Migration (products):** build the value with the registry before the store call:
+    `upsert_in(txn, SystemConfigUpsert { value: &registry.value_to_storage_for_key(&lookup, key,
+    &value)?, .. })`, `ensure_system_value_if_missing(&registry.normalize_value(&lookup, key,
+    value)?)`, and end a legacy repair with `normalize_value` on the repaired text.
 - **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
   the read-only FUSE mount was one backend request (128 KiB kernel reads under
   `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.

@@ -14,8 +14,8 @@
 //! - **Locks (#172 D3)**: a second holder of a key's lock, on another connection (a second pool
 //!   on the same file for `SQLite`), waits until the first commits and then reads what it
 //!   committed; with a short lock wait it fails with a retryable lock timeout instead.
-//! - **Write boundary**: a product service validates, encodes, writes and audits in one
-//!   transaction, then updates its snapshot and publishes the reload; every failure before the
+//! - **Write boundary**: a product service checks the value through the registry (the store
+//!   takes only what the registry made, #522), writes and audits in one transaction, then updates its snapshot and publishes the reload; every failure before the
 //!   commit leaves the table, the snapshot, the audit and the notifications unchanged.
 //! - **Adoption** of the legacy `system_config` table (`adoption`).
 //! - **Schema snapshot** of the released entries.
@@ -38,12 +38,13 @@ use aster_forge_config::system::config_value_audit_string;
 use aster_forge_config::{
     ConfigCoreError, ConfigNotificationError,
     system::{
-        ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigDefinition, ConfigKey,
-        ConfigNotification, ConfigNotificationSource, ConfigRegistry, ConfigReloadMessage,
+        CheckedValue, ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigDefinition,
+        ConfigKey, ConfigNotification, ConfigNotificationSource, ConfigReloadMessage,
         ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
         ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport,
-        Seeded, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
-        SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
+        Seeded, StorageValue, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest,
+        SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
+        migrations,
     },
 };
 use aster_forge_db::DbError;
@@ -106,14 +107,16 @@ const TTL: ConfigDefinition = TTL_SETTING
     .definition()
     .sensitive()
     .validated_with(require_enabled);
-static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
-    TTL,
-    RESTART_TTL_SETTING
-        .definition()
-        .sensitive()
-        .validated_with(require_enabled)
-        .restart_required(),
-]);
+aster_forge_config::define_config_registry! {
+    static WRITE_REGISTRY = [
+        TTL,
+        RESTART_TTL_SETTING
+            .definition()
+            .sensitive()
+            .validated_with(require_enabled)
+            .restart_required(),
+    ];
+}
 const WRITE_CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&WRITE_REGISTRY, &[]);
 
 fn site_name() -> String {
@@ -123,27 +126,51 @@ fn site_name() -> String {
 const SITE_NAME_SETTING: ConfigKey<String> = ConfigKey::new("site_name", site_name);
 const SITE_SECRET_SETTING: ConfigKey<String> = ConfigKey::new("site_secret", site_name);
 
-/// Plain seeded definitions, and a deprecated key the seeding deletes.
-static SEED_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
-    SITE_NAME_SETTING
-        .definition()
-        .in_category("site")
-        .described("The site name")
-        .visible_to(ConfigVisibility::Public),
-    SITE_SECRET_SETTING
-        .definition()
-        .in_category("site")
-        .described("A secret")
-        .sensitive(),
-]);
+aster_forge_config::define_config_registry! {
+    /// Plain seeded definitions, and a deprecated key the seeding deletes.
+    static SEED_REGISTRY = [
+        SITE_NAME_SETTING
+            .definition()
+            .in_category("site")
+            .described("The site name")
+            .visible_to(ConfigVisibility::Public),
+        SITE_SECRET_SETTING
+            .definition()
+            .in_category("site")
+            .described("A secret")
+            .sensitive(),
+    ];
+}
 const SEED_CONFIG: SystemConfigStoreConfig =
     SystemConfigStoreConfig::new(&SEED_REGISTRY, &["retired_key"]);
 
 // --- Helpers ----------------------------------------------------------------------------------
 
-fn upsert<'a>(key: &'a str, value: &'a str) -> SystemConfigUpsert<'a> {
+/// The seed registry's checked value of a registered key.
+fn seed_checked(key: &str, value: &str) -> CheckedValue {
+    SEED_REGISTRY
+        .normalize_value(
+            &std::collections::HashMap::<String, String>::new(),
+            key,
+            value,
+        )
+        .expect("the write check takes the value")
+}
+
+/// What the seed registry makes of `value` under `key` through the one write entry: a registered
+/// key's checked value or a custom key's value.
+fn seed_value(key: &str, value: &str) -> StorageValue {
+    SEED_REGISTRY
+        .value_to_storage_for_key(
+            &std::collections::HashMap::<String, String>::new(),
+            key,
+            &ConfigValue::from(value),
+        )
+        .expect("the seed registry takes the value")
+}
+
+fn upsert(value: &StorageValue) -> SystemConfigUpsert<'_> {
     SystemConfigUpsert {
-        key,
         value,
         visibility: None,
         sensitivity: None,
