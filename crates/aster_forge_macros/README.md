@@ -5,7 +5,7 @@ Product-neutral declarative macros for string-valued enums, with one declaration
 - `wire_enum!`, for an **open** set (a protocol value): known-value mappings, an `Unknown(String)` variant, Serde support, and owned `String` conversions.
 - `str_enum!`, for a **closed** set (a setting, a stored column, a CLI argument): `as_str`, `Display`, `FromStr` that refuses any other string with a `StrEnumError` (it lists the allowed values, never the input), `ALL`, and Serde through `as_str`/`FromStr`.
 
-It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies by default. The opt-in feature `utoipa` adds one for `str_enum!`'s `#[schema_cfg(<predicate>)]`: the `PartialSchema`/`ToSchema` that `#[derive(ToSchema)]` writes, behind the caller's cfg predicate. A `str_enum!` type is a sea-orm column through sea-orm's own `DeriveValueType` (`value_type = "String"`), written inside the macro; Forge does not depend on sea-orm for it. Consumers must depend directly on `serde` (with its `derive` feature for `wire_enum!`).
+It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies. A `str_enum!` type that is a sea-orm column or an `OpenAPI` schema uses those crates' own derives inside the macro: sea-orm's `DeriveValueType` with `value_type = "String"`, and utoipa's `ToSchema` with `#[schema(rename_all = "snake_case")]` plus a per-variant `#[schema(rename = "..")]` where a value is not its variant's snake case (see the macro docs). Consumers must depend directly on `serde` (with its `derive` feature for `wire_enum!`).
 
 ```rust
 use aster_forge_macros::wire_enum;
@@ -25,8 +25,7 @@ Mappings are case-sensitive; empty strings, Unicode, and other unknown values ar
 
 ```sh
 cargo test -p aster_forge_macros --locked
-cargo test -p aster_forge_macros --locked --all-features
-cargo clippy -p aster_forge_macros --all-targets --all-features --locked -- -D warnings
+cargo clippy -p aster_forge_macros --all-targets --locked -- -D warnings
 ```
 
 Tests cover known and unknown string round-trips, case sensitivity, empty values, Unicode, long values, control characters, rejection of non-string inputs, path hygiene, and compile-fail contracts. See [`docs/src/content/docs/crates/aster_forge_macros.md`](../../docs/src/content/docs/crates/aster_forge_macros.md) for the full integration guide.

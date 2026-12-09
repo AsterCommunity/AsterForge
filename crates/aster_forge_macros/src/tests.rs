@@ -79,6 +79,5 @@ mod shadowed {
 }
 
 mod str_enum;
-#[cfg(feature = "utoipa")]
 mod str_enum_schema;
 mod str_enum_value_type;

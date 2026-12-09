@@ -16,33 +16,11 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
-# CI test sets (RFC 0002). `doctests` runs the default build's doctests: the schema opt-in
-# without its feature does not compile, and its error follows its predicate. `utoipa` checks the
-# schema against the real utoipa derive. The sea-orm column (`DeriveValueType`) runs in the
-# generic set, sea-orm being a dev-dependency.
-[[package.metadata.aster-forge.test]]
-name = "doctests"
-checks = ["doctest"]
-
-[[package.metadata.aster-forge.test]]
-name = "utoipa"
-features = ["utoipa"]
-checks = ["test", "doctest", "clippy"]
-
-[package.metadata.docs.rs]
-all-features = true
-
-[features]
-default = []
-# `str_enum!`'s `#[schema_cfg(..)]` opt-in: utoipa's `PartialSchema` and `ToSchema` (#524).
-utoipa = ["dep:utoipa"]
-
-[dependencies]
-utoipa = { workspace = true, optional = true }
-
 [dev-dependencies]
-# A `str_enum!` type as a sea-orm column through `DeriveValueType` (#524).
+# The str_enum! column and schema patterns (#524): sea-orm's `DeriveValueType` and utoipa's
+# `ToSchema` derive, written inside the macro; these tests are the templates products copy.
 sea-orm.workspace = true
+utoipa.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 

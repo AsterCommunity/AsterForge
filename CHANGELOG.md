@@ -114,16 +114,14 @@ cutover: stop old instances before the new one migrates. (#139)
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
   crashed test left behind.
 
-- **`str_enum!` API schemas, and stored columns through `DeriveValueType` (#524)** — a closed
-  string enum that is also a database column and an API type writes each value once.
-  `#[schema_cfg(<predicate>)]` (feature `utoipa`), written first, adds utoipa's `PartialSchema`
-  and `ToSchema` behind the consumer's cfg predicate: the same schema and component name as
-  `#[derive(ToSchema)]` writes, doc comment and `#[deprecated]` included. Without the feature it
-  is a compile error naming the feature, only where the predicate holds, so a product maps
-  `openapi = ["aster_forge_macros/utoipa"]`. For a column, write sea-orm's own
-  `#[derive(DeriveValueType)] #[sea_orm(value_type = "String", column_type = "..")]` inside the
-  macro: it stores the values exactly as the `DeriveActiveEnum` form does. Default builds are
-  unchanged and dependency-free.
+- **`str_enum!` as a sea-orm column and an `OpenAPI` schema, documented and tested (#524)** —
+  `str_enum!` itself is unchanged; it forwards the type's and the variants' attributes, so the
+  crates' own derives go inside it. A column is sea-orm's `DeriveValueType` with
+  `value_type = "String"` (stores exactly the declared values, refuses others; no `ActiveEnum`,
+  so `Expr::value(kind)` replaces `kind.to_value()`). A schema is utoipa's `ToSchema` with
+  `#[schema(rename_all = "snake_case")]` and a per-variant `#[schema(rename = "..")]` where a value
+  is not its variant's snake case; a test that the schema's `enum` equals `ALL` through `as_str`
+  catches a missing rename. The macro docs, the crate page and two template tests show both.
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,

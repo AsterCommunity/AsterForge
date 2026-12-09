@@ -225,118 +225,56 @@ impl std::error::Error for StrEnumError {}
 /// aster_forge_macros::str_enum! { enum Empty {} }
 /// ```
 ///
-/// # Stored columns
+/// # Stored columns and API schemas
 ///
-/// A `str_enum!` type is a sea-orm column through sea-orm's own `DeriveValueType`, which reads
-/// and writes a `value_type = "String"` type through `FromStr` and `Display`: write the derive
-/// inside the macro, and each value is still written once. Forge does not depend on sea-orm for
-/// it. `DeriveValueType` does not implement `ActiveEnum`: pass the value itself
-/// (`Expr::value(kind)`), not `kind.to_value()`, and list the values with `ALL`.
+/// `str_enum!` forwards the type's and the variants' attributes, so sea-orm and utoipa come from
+/// their own derives, written inside the macro, and `str_enum!` itself depends on neither (#524):
+///
+/// - **A column:** sea-orm's `DeriveValueType` with `value_type = "String"` reads and writes the
+///   value through `FromStr` and `Display`, so it stores exactly the declared values and refuses
+///   any other string. It does not implement `ActiveEnum`: pass the value itself
+///   (`Expr::value(kind)`, not `kind.to_value()`), and list the values with `ALL`.
+/// - **An `OpenAPI` schema:** utoipa's `ToSchema` derive names the values from the variants, so
+///   its naming rule must agree with the declared values: `#[schema(rename_all = "snake_case")]`
+///   on the type, and `#[schema(rename = "..")]` on each variant whose value is not its name's
+///   snake case. `str_enum!` keeps the one literal per value; a test that the schema's `enum`
+///   equals `ALL` through `as_str` catches a rename that is missing. Products gate the derive on
+///   their feature: `#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(rename_all
+///   = "snake_case"))]`, and `#[cfg_attr(feature = "openapi", schema(rename = ".."))]`.
 ///
 /// ```
 /// use sea_orm::entity::prelude::*;
 /// use sea_orm::sea_query::ValueType;
-///
-/// aster_forge_macros::str_enum! {
-///     /// Media family a metadata record describes.
-///     #[derive(DeriveValueType)]
-///     #[sea_orm(value_type = "String", column_type = "String(StringLen::N(16))")]
-///     pub enum MediaMetadataKind {
-///         Image => "image",
-///         Audio => "audio",
-///         Video => "video",
-///     }
-/// }
-///
-/// assert_eq!(Value::from(MediaMetadataKind::Video), Value::from("video".to_owned()));
-/// let stored = Value::from("audio".to_owned());
-/// assert_eq!(<MediaMetadataKind as ValueType>::try_from(stored).ok(), Some(MediaMetadataKind::Audio));
-/// assert!(<MediaMetadataKind as ValueType>::try_from(Value::from("Audio".to_owned())).is_err());
-/// ```
-///
-
-///
-/// # API schemas
-///
-/// `#[schema_cfg(<predicate>)]` (feature `utoipa`), written first, before the type's own
-/// attributes and doc comment, adds utoipa's `PartialSchema` and `ToSchema` behind
-/// `#[cfg(<predicate>)]`, evaluated in the consumer (`all(debug_assertions, feature =
-/// "openapi")`, or `all()` for always). The schema is the one `#[derive(ToSchema)]` writes for the
-/// same enum: a string listing the values, described by the type's doc comment (literal doc
-/// lines; variant docs are not part of it), deprecated when the type is `#[deprecated]`, under the
-/// type's name. The consumer needs no utoipa dependency of its own for it. Without the feature,
-/// the error is behind the same predicate, so a product can enable the feature from its own:
-/// `openapi = ["aster_forge_macros/utoipa"]`.
-///
-/// A macro of the consumer's that wraps `str_enum!` forwards the attributes as tokens,
-/// `$(#[$($attribute:tt)*])*`: a `$attribute:meta` fragment cannot be looked into, so its doc
-/// comment would not reach the schema.
-///
-#[cfg_attr(feature = "utoipa", doc = "```")]
-#[cfg_attr(not(feature = "utoipa"), doc = "```ignore")]
 /// use utoipa::PartialSchema;
 ///
 /// aster_forge_macros::str_enum! {
-///     #[schema_cfg(all())]
-///     /// Media family a metadata record describes.
-///     pub enum MediaMetadataKind {
-///         Image => "image",
-///         Audio => "audio",
-///         Video => "video",
+///     /// How a remote node is reached.
+///     #[derive(DeriveValueType, utoipa::ToSchema)]
+///     #[sea_orm(value_type = "String", column_type = "String(StringLen::N(16))")]
+///     #[schema(rename_all = "snake_case")]
+///     pub enum Transport {
+///         Http => "http",
+///         #[schema(rename = "webdav")]
+///         WebDav => "webdav",
 ///     }
 /// }
 ///
-/// assert_eq!(
-///     serde_json::to_value(MediaMetadataKind::schema())?["enum"],
-///     serde_json::json!(["image", "audio", "video"])
-/// );
+/// assert_eq!(Value::from(Transport::WebDav), Value::from("webdav".to_owned()));
+/// let stored = Value::from("http".to_owned());
+/// assert_eq!(<Transport as ValueType>::try_from(stored).ok(), Some(Transport::Http));
+/// assert!(<Transport as ValueType>::try_from(Value::from("HTTP".to_owned())).is_err());
+/// let values: Vec<&str> = Transport::ALL.iter().map(|value| value.as_str()).collect();
+/// assert_eq!(serde_json::to_value(Transport::schema())?["enum"], serde_json::json!(values));
 /// # Ok::<(), serde_json::Error>(())
-/// ```
-///
-/// Without the feature, the schema does not compile; the error names the feature:
-///
-#[cfg_attr(not(feature = "utoipa"), doc = "```compile_fail")]
-#[cfg_attr(feature = "utoipa", doc = "```ignore")]
-/// aster_forge_macros::str_enum! {
-///     #[schema_cfg(all())]
-///     enum Documented { Only => "only" }
-/// }
-/// ```
-///
-/// The schema's error follows its predicate: a false one (a product's `openapi` feature off)
-/// builds without the feature.
-///
-#[cfg_attr(not(feature = "utoipa"), doc = "```")]
-#[cfg_attr(feature = "utoipa", doc = "```ignore")]
-/// aster_forge_macros::str_enum! {
-///     #[schema_cfg(any())]
-///     enum Undocumented { Only => "only" }
-/// }
-/// assert_eq!(Undocumented::Only.as_str(), "only");
 /// ```
 #[macro_export]
 macro_rules! str_enum {
-    (#[schema_cfg($($schema_cfg:tt)*)] $($declaration:tt)*) => {
-        $crate::__str_enum_definition! { $($declaration)* }
-        $crate::__str_enum_schema! { [$($schema_cfg)*] $($declaration)* }
-        $crate::__str_enum_impls! { $($declaration)* }
-    };
-    ($($declaration:tt)*) => {
-        $crate::__str_enum_definition! { $($declaration)* }
-        $crate::__str_enum_impls! { $($declaration)* }
-    };
-}
-
-/// The enum a [`str_enum!`] declares.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __str_enum_definition {
     (
-        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
-            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:literal),+ $(,)?
+        $(#[$meta:meta])* $visibility:vis enum $name:ident {
+            $($(#[$variant_meta:meta])* $variant:ident => $value:literal),+ $(,)?
         }
     ) => {
-        $(#[$($attribute)*])*
+        $(#[$meta])*
         #[derive(
             ::core::fmt::Debug,
             ::core::clone::Clone,
@@ -346,86 +284,9 @@ macro_rules! __str_enum_definition {
             ::core::hash::Hash,
         )]
         $visibility enum $name {
-            $($(#[$($variant_attribute)*])* $variant,)+
-        }
-    };
-}
-
-/// `utoipa`'s `PartialSchema` and `ToSchema` for a [`str_enum!`] declared with
-/// `#[schema_cfg(..)]`, behind the caller's predicate: a string schema listing the values, with
-/// the type's doc comment as its description, as `#[derive(ToSchema)]` writes it.
-#[cfg(feature = "utoipa")]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __str_enum_schema {
-    (
-        [$($schema_cfg:tt)*]
-        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
-            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:literal),+ $(,)?
-        }
-    ) => {
-        #[cfg($($schema_cfg)*)]
-        impl $crate::__private::utoipa::PartialSchema for $name {
-            fn schema() -> $crate::__private::utoipa::openapi::RefOr<
-                $crate::__private::utoipa::openapi::schema::Schema,
-            > {
-                $crate::__private::string_enum_schema(
-                    &[$($crate::__str_enum_schema_attribute!($($attribute)*)),*],
-                    &[$($value),+],
-                )
-            }
+            $($(#[$variant_meta])* $variant,)+
         }
 
-        #[cfg($($schema_cfg)*)]
-        impl $crate::__private::utoipa::ToSchema for $name {
-            fn name() -> ::std::borrow::Cow<'static, ::core::primitive::str> {
-                ::std::borrow::Cow::Borrowed(::core::stringify!($name))
-            }
-        }
-    };
-}
-
-/// Without the `utoipa` feature: an error naming the feature, behind the caller's predicate, so
-/// a build whose predicate is false (a product's `openapi` feature off) needs no utoipa at all.
-#[cfg(not(feature = "utoipa"))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __str_enum_schema {
-    ([$($schema_cfg:tt)*] $($declaration:tt)*) => {
-        #[cfg($($schema_cfg)*)]
-        ::core::compile_error!(
-            "str_enum!'s #[schema_cfg(..)] needs the `utoipa` feature of aster_forge_macros"
-        );
-    };
-}
-
-/// What one of a [`str_enum!`]'s attributes means to its schema: a literal doc line, the
-/// type's deprecation, or nothing. One expansion per attribute, so no recursion limit applies.
-#[cfg(feature = "utoipa")]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __str_enum_schema_attribute {
-    (doc = $line:literal) => {
-        $crate::__private::SchemaAttribute::Doc($line)
-    };
-    (deprecated $($deprecation:tt)*) => {
-        $crate::__private::SchemaAttribute::Deprecated
-    };
-    ($($other:tt)*) => {
-        $crate::__private::SchemaAttribute::Other
-    };
-}
-
-/// What every [`str_enum!`] generates besides the enum: the value checks, `ALL`, `as_str`,
-/// `Display`, `FromStr` and serde.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __str_enum_impls {
-    (
-        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
-            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:literal),+ $(,)?
-        }
-    ) => {
         const _: () = {
             $(
                 ::core::assert!(
@@ -497,19 +358,6 @@ macro_rules! __str_enum_impls {
             }
         }
     };
-}
-
-#[cfg(feature = "utoipa")]
-mod schema;
-
-/// What the code [`str_enum!`] generates names: utoipa, so its version is Forge's, and the schema
-/// builder. Not an API.
-#[doc(hidden)]
-pub mod __private {
-    #[cfg(feature = "utoipa")]
-    pub use crate::schema::{SchemaAttribute, string_enum_schema};
-    #[cfg(feature = "utoipa")]
-    pub use utoipa;
 }
 
 #[cfg(test)]
