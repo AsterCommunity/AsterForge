@@ -459,21 +459,18 @@ impl ConfigRegistry {
         key: &str,
         value: &ConfigValue,
     ) -> Result<StorageValue> {
-        match self.get(key) {
-            Some(definition) => {
-                let storage = value
-                    .to_storage_for_type(definition.value_type)
-                    .map_err(|error| error.for_key(key))?;
-                self.normalize_value(lookup, key, &storage)
-                    .map(StorageValue::Registered)
-            }
-            None => {
-                let storage = value
-                    .to_storage_for_type(ConfigValueType::String)
-                    .map_err(|error| error.for_key(key))?;
-                self.custom_value(key, &storage).map(StorageValue::Custom)
-            }
+        if let Some(definition) = self.get(key) {
+            let storage = value
+                .to_storage_for_type(definition.value_type)
+                .map_err(|error| error.for_key(key))?;
+            return self
+                .normalize_value(lookup, key, &storage)
+                .map(StorageValue::Registered);
         }
+        let storage = value
+            .to_storage_for_type(ConfigValueType::String)
+            .map_err(|error| error.for_key(key))?;
+        self.custom_value(key, &storage).map(StorageValue::Custom)
     }
 
     /// The value of a custom key, already in storage form (an import of stored rows): a scalar

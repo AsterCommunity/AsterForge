@@ -171,7 +171,8 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
             .map(|error| error.field),
         Some(MailConfigField::SmtpHost)
     );
-    let stored = std::collections::HashMap::from([("mail_smtp_host".to_owned(), saved)]);
+    let stored =
+        std::collections::HashMap::from([("mail_smtp_host".to_owned(), saved.as_str().to_owned())]);
     assert_eq!(HOST.read(&stored).unwrap().as_str(), "smtp.example.com");
 }
 
