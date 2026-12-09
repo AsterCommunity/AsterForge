@@ -207,7 +207,13 @@ async fn mysql_columns_become_byte_exact(db: &DatabaseConnection) {
     );
     assert_eq!(shape(db, "files").await, before);
     for (column, collation) in collations(db, "files").await {
-        assert_eq!(collation.as_deref(), Some("utf8mb4_0900_bin"), "{column}");
+        // The enum keeps its collation: it is not a string column and was not listed.
+        let expected = if column == "status" {
+            "utf8mb4_0900_ai_ci"
+        } else {
+            "utf8mb4_0900_bin"
+        };
+        assert_eq!(collation.as_deref(), Some(expected), "{column}");
     }
     // `utf8mb4_0900_bin` is `NO PAD`: a trailing space is a different value too.
     for distinct in ["A.txt", "\u{e1}.txt", "a.txt "] {

@@ -155,7 +155,7 @@ fn a_refusal_names_the_column_and_the_problem() {
         ByteExactProblem::FulltextPartner,
         ByteExactProblem::DefinitionUnreadable,
     ] {
-        assert!(!problem.as_str().is_empty());
-        assert!(!problem.to_string().is_empty());
+        assert_ne!(problem.as_str(), "");
+        assert_ne!(problem.to_string(), "");
     }
 }
