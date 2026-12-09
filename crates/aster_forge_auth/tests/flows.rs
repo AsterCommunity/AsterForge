@@ -36,16 +36,23 @@ use std::sync::{Arc, Mutex};
 use account_support::hold;
 use aster_forge_auth::accounts::{Account, AccountStore};
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, DeferredMailWorker, FlowPolicy, FlowStores, LinkMail, MailFlow,
-    MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
+    AccountEvent, AccountFlows, AccountHooks, DeferredMailWorker, FlowMail, FlowPolicy, FlowStores,
+    MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
 };
 use aster_forge_auth::stage::{Account as AccountStage, Token};
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, CooldownStore,
     CooldownSubject, Lifetime, TokenKeys, TokenTtl, VerificationSubject,
 };
-use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
+use aster_forge_auth::{
+    ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn, CredentialVerifier,
+    LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency, PasswordHashRuntime,
+};
+use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
+use aster_forge_crypto::{
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+};
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
@@ -71,6 +78,7 @@ fn at(seconds: i64) -> DateTime<Utc> {
 struct Sent {
     flow: MailFlow,
     to: String,
+    /// The link's secret; empty for the taken-address notice.
     link: String,
     repeat: bool,
 }
@@ -79,7 +87,7 @@ struct Sent {
 #[derive(Default)]
 struct Record {
     mails: Mutex<Vec<Sent>>,
-    audits: Mutex<Vec<(MailFlow, AccountId, &'static str)>>,
+    audits: Mutex<Vec<(AccountEvent, AccountId, &'static str)>>,
     no_profile: Mutex<HashSet<AccountId>>,
     not_admitted: Mutex<HashSet<AccountId>>,
     /// `send_mail_in` fails, retryably, this many more times.
@@ -154,13 +162,21 @@ impl AccountHooks for Hooks {
     fn send_mail_in(
         &self,
         _txn: &AuthTxn<'_, Token>,
-        mail: LinkMail<'_>,
+        mail: FlowMail<'_>,
     ) -> impl Future<Output = Result<(), HookFailed>> + Send {
-        let sent = Sent {
-            flow: mail.flow(),
-            to: mail.account().email().to_owned(),
-            link: mail.link().expose().to_owned(),
-            repeat: mail.is_repeat(),
+        let sent = match mail {
+            FlowMail::Link(mail) => Sent {
+                flow: mail.flow(),
+                to: mail.account().email().to_owned(),
+                link: mail.link().expose().to_owned(),
+                repeat: mail.is_repeat(),
+            },
+            FlowMail::AddressTaken(account) => Sent {
+                flow: MailFlow::AddressTaken,
+                to: account.email().to_owned(),
+                link: String::new(),
+                repeat: false,
+            },
         };
         let record = Arc::clone(&self.0);
         let gate = record.mail_gate.lock().expect("gate").clone();
@@ -184,14 +200,14 @@ impl AccountHooks for Hooks {
         &self,
         _txn: &AuthTxn<'_, Token>,
         account: &Account,
-        flow: MailFlow,
+        event: AccountEvent,
         context: &&'static str,
     ) -> impl Future<Output = Result<(), HookFailed>> + Send {
         self.0
             .audits
             .lock()
             .expect("audits")
-            .push((flow, account.id(), *context));
+            .push((event, account.id(), *context));
         std::future::ready(Ok(()))
     }
 
@@ -205,7 +221,7 @@ impl Hooks {
         self.0.mails.lock().expect("mails").clone()
     }
 
-    fn audits(&self) -> Vec<(MailFlow, AccountId, &'static str)> {
+    fn audits(&self) -> Vec<(AccountEvent, AccountId, &'static str)> {
         self.0.audits.lock().expect("audits").clone()
     }
 }
@@ -277,7 +293,34 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
         password_sign_in,
         mail(),
         mail(),
+        allowance(&[(1, 3600), (3, 86_400)]),
     )
+}
+
+/// The passwords' hasher, cheap for tests.
+fn hasher() -> PasswordHashRuntime {
+    PasswordHashRuntime::with_policy(
+        PasswordHashConcurrency::new::<1>(),
+        PasswordHashPolicy::new(
+            PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
+            PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),
+        )
+        .expect("policy"),
+    )
+}
+
+/// The product's verifier: the default backoff (three failures, then a wait) on a memory cache,
+/// reading `clock`.
+async fn verifier(clock: &Arc<ManualClock>) -> CredentialVerifier<UsernamePolicy> {
+    let backoff = LoginBackoff::new(
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        "test-login",
+        LoginBackoffPolicy::default(),
+        clock.clone() as Arc<dyn TimeSource>,
+    );
+    CredentialVerifier::new(hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)
+        .await
+        .expect("verifier")
 }
 
 fn master() -> MasterKey {
@@ -312,6 +355,7 @@ struct World {
     db: DatabaseConnection,
     clock: Arc<ManualClock>,
     ready: ForgeReady,
+    credentials: CredentialVerifier<UsernamePolicy>,
     accounts: AccountStore,
     cooldowns: CooldownStore,
     hooks: Hooks,
@@ -321,6 +365,7 @@ async fn world(db: DatabaseConnection) -> World {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready_on(&db, &clock).await;
     World {
+        credentials: verifier(&clock).await,
         accounts: AccountStore::connect(&ready).expect("accounts"),
         cooldowns: CooldownStore::connect_with(&ready, CooldownKey::derive(&master()))
             .expect("cooldowns"),
@@ -337,7 +382,12 @@ impl World {
     }
 
     fn flows_with(&self, policy: FlowPolicy) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
-        AccountFlows::new(flow_stores(&self.ready), self.hooks.clone(), policy)
+        AccountFlows::new(
+            flow_stores(&self.ready),
+            self.credentials.clone(),
+            self.hooks.clone(),
+            policy,
+        )
     }
 
     /// The slots `account`'s password reset allowance holds.
@@ -388,6 +438,7 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
         let queued = match flow {
             MailFlow::PasswordReset => flows.request_password_reset(identifier, "request"),
             MailFlow::Activation => flows.request_activation(identifier, "request"),
+            MailFlow::AddressTaken => flows.request_taken_address_notice(identifier, "request"),
         };
         queued.expect("queued");
     }
@@ -404,6 +455,12 @@ async fn contract(backend: Backend) {
     losses::a_panicking_request_is_dropped_and_the_worker_goes_on(backend).await;
     losses::a_request_retried_once_mails_and_audits_once(backend).await;
     losses::a_dropped_worker_rolls_its_delivery_back(backend).await;
+    activation::registration_mails_the_link_with_the_account(backend).await;
+    activation::the_activation_needs_the_password(backend).await;
+    activation::the_activation_clears_the_allowance(backend).await;
+    activation::a_live_link_is_refused_for_a_changed_account(backend).await;
+    activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
+    activation::taken_address_notices_have_their_own_allowance(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -426,6 +483,7 @@ async fn sqlite_flows() {
 async fn postgres_flows() {
     contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
+    activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -433,8 +491,11 @@ async fn postgres_flows() {
 async fn mysql_flows() {
     contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
+    activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
 }
 
+#[path = "flows/activation.rs"]
+mod activation;
 #[path = "flows/losses.rs"]
 mod losses;
 #[cfg(feature = "database-container-tests")]

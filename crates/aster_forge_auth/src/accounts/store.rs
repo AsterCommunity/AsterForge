@@ -15,6 +15,8 @@ use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
 };
+#[cfg(feature = "account-flows")]
+use super::model::EmailStanding;
 use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
@@ -310,6 +312,17 @@ impl AccountStore {
         rows::set_session_version(&held.transaction(), account, stored, held.read_at()).await?;
         held.held_mut().session_version = next;
         Ok(next)
+    }
+
+    /// Marks the held account's address as proven, at the time of its lock: the activation of an
+    /// account awaiting it (the account flows). The account may sign in from then on, its status
+    /// allowing.
+    #[cfg(feature = "account-flows")]
+    pub(crate) async fn prove_address_in(&self, held: &mut Held<'_>) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::set_proven(&held.auth().transaction(), id, at).await?;
+        held.account_mut().standing = EmailStanding::Proven { at };
+        Ok(())
     }
 
     /// Stores a stronger hash of the password that just passed

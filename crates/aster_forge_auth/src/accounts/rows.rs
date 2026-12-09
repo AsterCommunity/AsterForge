@@ -280,6 +280,26 @@ pub(super) async fn set_session_version(
     Ok(())
 }
 
+/// Marks the address of an account the transaction holds as proven at `now`.
+#[cfg(feature = "account-flows")]
+pub(super) async fn set_proven(
+    txn: &impl InTransaction,
+    id: AccountId,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    Entity::update_many()
+        .col_expr(
+            Column::EmailStanding,
+            Expr::value(super::list::StandingKind::Proven.as_str()),
+        )
+        .col_expr(Column::EmailProvenAt, Expr::value(now))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
+        .filter(Column::Id.eq(id.get()))
+        .exec(txn)
+        .await?;
+    Ok(())
+}
+
 /// Replaces the hash of the live account `id` if it still is `old`.
 pub(super) async fn replace_hash(
     conn: &impl ConnectionTrait,

@@ -22,11 +22,29 @@
 //! | unchecked, assumed, proven | mailed | nothing |
 //! | awaiting a claim, or disabled | nothing | nothing |
 //! | no profile, not admitted, allowance used up | nothing | nothing |
-//! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | as above |
+//! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | refused at once |
+//!
+//! Registration and activation (D1: activating takes the password):
+//!
+//! - **Registering with activation on:** in the product's registration transaction,
+//!   `AccountStore::create` then [`AccountFlows::send_activation_in`] (the link, the allowance,
+//!   the mail, the audit). With the address taken, answer exactly as registered and queue
+//!   [`AccountFlows::request_taken_address_notice`]: its owner is told, within a notice
+//!   allowance of its own ([`ADDRESS_TAKEN_NOTICE`], by address), never using up the owner's
+//!   activation mail. A taken username is answered at once.
+//! - **Activating:** [`AccountFlows::confirm_activation`] takes the link and the password. A dead
+//!   link is refused without a hash; the password passes the product's verifier with its
+//!   backoff; under the account's lock the account must still await activation, be active,
+//!   have the link's address and its session version; the product admits it. Then the address
+//!   is proven and the answer is a first factor for the sign-in.
+//! - **Password sign-in off:** there is no local registration ([`FlowError::Disabled`]) and no
+//!   resend; a link mailed before still activates with the password
+//!   ([`Activation::ActivatedSignInAnotherWay`]). An instance that signs in through providers
+//!   only creates its accounts through them, which prove the address by their own mail.
 //!
 //! ```ignore
 //! let stores = FlowStores::connect(&ready, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
-//! let (flows, worker) = AccountFlows::new(stores, hooks, policy);
+//! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy);
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
 //! match flows.request_password_reset(&body.email, request_info) {
@@ -42,11 +60,14 @@ use std::sync::{Arc, RwLock};
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::username::UsernamePolicy;
 use sea_orm::DatabaseConnection;
 
+use crate::CredentialVerifier;
 use crate::accounts::AccountStore;
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
+mod activation;
 mod deliver;
 mod error;
 mod hooks;
@@ -54,9 +75,12 @@ mod policy;
 mod queue;
 mod worker;
 
-pub use error::RequestRefused;
-pub use hooks::{AccountHooks, LinkMail, MailFlow};
-pub use policy::{ACTIVATION, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn};
+pub use activation::{Activation, ActivationMail};
+pub use error::{FlowError, RequestRefused};
+pub use hooks::{AccountEvent, AccountHooks, FlowMail, LinkMail, MailFlow};
+pub use policy::{
+    ACTIVATION, ADDRESS_TAKEN_NOTICE, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use worker::DeferredMailWorker;
 
@@ -94,6 +118,7 @@ impl FlowStores {
 
 /// What the request path and the worker share.
 pub(crate) struct Inner<H: AccountHooks> {
+    credentials: CredentialVerifier<UsernamePolicy>,
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
@@ -141,10 +166,17 @@ impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
-    /// The flows over `stores` and their worker, which the product spawns at once
+    /// The flows over `stores`, checking passwords with `credentials` (the product's one
+    /// verifier, with its backoff), and their worker, which the product spawns at once
     /// ([`DeferredMailWorker::run`]); requests are refused until it runs.
-    pub fn new(stores: FlowStores, hooks: H, policy: FlowPolicy) -> (Self, DeferredMailWorker<H>) {
+    pub fn new(
+        stores: FlowStores,
+        credentials: CredentialVerifier<UsernamePolicy>,
+        hooks: H,
+        policy: FlowPolicy,
+    ) -> (Self, DeferredMailWorker<H>) {
         let inner = Arc::new(Inner {
+            credentials,
             accounts: stores.accounts,
             tokens: stores.tokens,
             cooldowns: stores.cooldowns,
@@ -200,15 +232,45 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// # Errors
     ///
-    /// As [`Self::request_password_reset`].
+    /// As [`Self::request_password_reset`]: with password sign-in off there is no activation
+    /// (D1: activating takes the password).
     pub fn request_activation(
         &self,
         identifier: &str,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        let identifier = LoginIdentifier::parse(identifier, self.inner.policy().usernames())
+        let policy = self.inner.policy();
+        if !policy.takes(MailFlow::Activation) {
+            return Err(RequestRefused::Disabled);
+        }
+        let identifier = LoginIdentifier::parse(identifier, policy.usernames())
             .map_err(|_| RequestRefused::Malformed)?;
         self.queue(MailFlow::Activation, identifier, context)
+    }
+
+    /// Queues the notice to the owner of `email`, which someone tried to register with
+    /// ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)): "sign in, or reset the
+    /// password". Answer the registration exactly as a registered one ("check your mail"): the
+    /// request path does no database work, and the worker mails the notice (within the owner's
+    /// address allowance of notices, silently nothing when it is used up). No `await`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::request_password_reset`].
+    pub fn request_taken_address_notice(
+        &self,
+        email: &str,
+        context: H::Context,
+    ) -> Result<(), RequestRefused> {
+        if !self.inner.policy().takes(MailFlow::AddressTaken) {
+            return Err(RequestRefused::Disabled);
+        }
+        let email = NormalizedEmail::parse(email).map_err(|_| RequestRefused::Malformed)?;
+        self.queue(
+            MailFlow::AddressTaken,
+            LoginIdentifier::Email(email),
+            context,
+        )
     }
 
     fn queue(

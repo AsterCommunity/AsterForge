@@ -12,6 +12,11 @@ pub const PASSWORD_RESET: VerificationPurpose =
 /// The purpose of activation links and their allowance.
 pub const ACTIVATION: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.activation"));
+/// The purpose of the taken-address notices' allowance, keyed by the owner's address: its own,
+/// so notices someone provokes never use up the owner's activation mail.
+pub const ADDRESS_TAKEN_NOTICE: VerificationPurpose = VerificationPurpose::new(ReverseDns::new(
+    "com.astercosm.forge.auth.address-taken-notice",
+));
 
 /// One flow's mail: the links' lifetime, and the allowance of a new link and of the live link
 /// mailed again (the design's "4 new links an hour, 4 repeats a day", both after "one a minute").
@@ -68,22 +73,26 @@ pub struct FlowPolicy {
     password_sign_in: PasswordSignIn,
     password_reset: MailPolicy,
     activation: MailPolicy,
+    address_taken_notices: Allowance,
 }
 
 impl FlowPolicy {
-    /// A policy of these parts.
+    /// A policy of these parts. `address_taken_notices` is how often the owner of an address is
+    /// told someone tried to register with it (the design's "one an hour, three a day").
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,
         password_sign_in: PasswordSignIn,
         password_reset: MailPolicy,
         activation: MailPolicy,
+        address_taken_notices: Allowance,
     ) -> Self {
         Self {
             usernames,
             password_sign_in,
             password_reset,
             activation,
+            address_taken_notices,
         }
     }
 
@@ -91,29 +100,44 @@ impl FlowPolicy {
         &self.usernames
     }
 
-    /// Whether the policy takes `flow` at all: a password reset needs password sign-in.
+    /// Whether the policy takes `flow` at all. Every flow here needs password sign-in: a reset
+    /// sets a password, and an activation (and the registration it follows) needs one (D1). An
+    /// instance that signs in through providers only creates its accounts through them.
     pub(super) const fn takes(&self, flow: MailFlow) -> bool {
         match flow {
-            MailFlow::PasswordReset => matches!(self.password_sign_in, PasswordSignIn::Enabled),
-            MailFlow::Activation => true,
+            MailFlow::PasswordReset | MailFlow::Activation | MailFlow::AddressTaken => {
+                matches!(self.password_sign_in, PasswordSignIn::Enabled)
+            }
         }
     }
 
-    pub(super) const fn mail(&self, flow: MailFlow) -> &MailPolicy {
+    pub(super) const fn password_sign_in(&self) -> PasswordSignIn {
+        self.password_sign_in
+    }
+
+    /// The link policy of `flow`; `None` for the notice, which mails no link.
+    pub(super) const fn mail(&self, flow: MailFlow) -> Option<&MailPolicy> {
         match flow {
-            MailFlow::PasswordReset => &self.password_reset,
-            MailFlow::Activation => &self.activation,
+            MailFlow::PasswordReset => Some(&self.password_reset),
+            MailFlow::Activation => Some(&self.activation),
+            MailFlow::AddressTaken => None,
         }
+    }
+
+    pub(super) const fn address_taken_notices(&self) -> &Allowance {
+        &self.address_taken_notices
     }
 }
 
 static PASSWORD_RESET_PURPOSE: VerificationPurpose = PASSWORD_RESET;
 static ACTIVATION_PURPOSE: VerificationPurpose = ACTIVATION;
+static ADDRESS_TAKEN_NOTICE_PURPOSE: VerificationPurpose = ADDRESS_TAKEN_NOTICE;
 
 /// The purpose of `flow`'s links and allowance.
 pub(super) fn purpose(flow: MailFlow) -> &'static VerificationPurpose {
     match flow {
         MailFlow::PasswordReset => &PASSWORD_RESET_PURPOSE,
         MailFlow::Activation => &ACTIVATION_PURPOSE,
+        MailFlow::AddressTaken => &ADDRESS_TAKEN_NOTICE_PURPOSE,
     }
 }

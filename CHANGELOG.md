@@ -60,6 +60,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Registration's activation mail and the activation with the password (#230)** — feature
+  `account-flows`: `AccountFlows::send_activation_in` mails the activation link in the product's
+  registration transaction; `request_taken_address_notice` queues a notice to the owner of a
+  taken address (the registration is answered alike), within its own allowance
+  (`ADDRESS_TAKEN_NOTICE`, by address); `confirm_activation(link, password, source, ctx)`
+  activates only with the account's password (D1), checked with the product's verifier and its
+  backoff, and answers `Activation::{Activated(FirstFactor), ActivatedSignInAnotherWay,
+  LinkNotValid, WrongPassword, Backoff}`. While password sign-in is off there is no local
+  registration and no activation mail; a link mailed before still activates.
+  - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
+    `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
+    `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;
+    `FlowPolicy::new` takes the notices' `Allowance`; `FlowError` is public.
+  - `FoundLink::target` gives what a found link carries, to compare with the account under its
+    lock.
+
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;

@@ -652,6 +652,12 @@ feature `account-flows`（隐含 `accounts`、`verification`、`credentials`）�
 - **配置**：`FlowStores::connect(&ready, TokenKeys, CooldownKey)` 从同一个 `ForgeReady` 连三个 store，事务和 store 不可能落在两个库上。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`；`AccountFlows::set_policy` 运行时替换，已经排队的重置在密码登录关闭后被丢弃。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`。
 - **hook**（`AccountHooks`，都在事务里，没有默认实现）：`lock_profile_in`、`admits_in`（`Account` 阶段），`send_mail_in(LinkMail)`、`record_in`（`Token` 阶段），`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
 
+### 注册与激活（`account-flows`）
+
+- **注册（开启激活）**：在产品自己的注册事务里，`AccountStore::create` 之后调用 `send_activation_in(held, ctx)`：链接、额度、邮件、审计和账号一起提交或一起回滚。地址已被占用时，回答和注册成功完全一样，再调用 `request_taken_address_notice(email, ctx)` 入队，由 worker 通知地址的主人（"有人想用你的地址注册，请登录或重置密码"）。这个通知有自己的额度（`ADDRESS_TAKEN_NOTICE`，按地址，比如每小时 1 次、每天 3 次），用完时什么都不寄，不会占用主人自己的激活邮件额度。用户名被占用时照旧立即回答。
+- **激活（D1：激活需要密码）**：`confirm_activation(link, password, source, ctx)`。链接无效时不做哈希直接拒绝；密码经产品的 `CredentialVerifier` 校验（一次哈希，带退避，按账号的用户名分桶，和登录一样）；然后在一个事务里锁账号，要求仍在等待激活、状态正常、地址仍是链接上的、会话版本和密码校验时一致，产品的 `lock_profile_in`、`admits_in` 通过，才把地址标记为已证明、清空激活额度、消费链接并记审计。回答是 `Activation::Activated(FirstFactor)`（继续走登录和第二因子）、`LinkNotValid`、`WrongPassword`、`Backoff`；被拒绝的有效链接记 `ActivationRefused`，其他什么都不写。
+- **关闭密码登录时**：没有本地注册（`send_activation_in` 返回 `FlowError::Disabled`），也不能再申请激活邮件（`RequestRefused::Disabled`）。之前寄出的链接仍然要密码才能激活，回答 `ActivatedSignInAnotherWay`（地址已证明，但不发第一因子，用户通过关联的登录方式或在重新开启密码登录后登录）。只用第三方登录的实例通过登录提供方创建账号，由提供方自己的邮件步骤证明地址，不走激活链接。
+
 ## 决策日志
 
 每个决策记一条 `DEBUG` 事件，字段都来自类型的 `as_str()`，从不记录标识符、密码、来源 IP、JTI、session id、验证码、链接 secret 或主体：
