@@ -1,21 +1,47 @@
 //! The `OpenAPI` schema of a [`str_enum!`](crate::str_enum) declared with `#[schema_cfg(..)]`
 //! (feature `utoipa`).
 
+use utoipa::openapi::Deprecated;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::schema::{ObjectBuilder, Schema, SchemaType, Type};
 
-/// A string schema whose `enum` lists `values`, described by the type's doc comment `docs` (one
-/// entry per literal doc attribute): the schema `#[derive(utoipa::ToSchema)]` writes for an enum of unit
-/// variants renamed to those values.
+/// What one attribute of the type means to its schema, as the derive reads it.
+#[derive(Clone, Copy, Debug)]
+pub enum SchemaAttribute {
+    /// A doc line written as a string literal (`///` or `#[doc = ".."]`).
+    Doc(&'static str),
+    /// `#[deprecated]`, in any form.
+    Deprecated,
+    /// Anything else, including a doc attribute that is not a literal.
+    Other,
+}
+
+/// A string schema whose `enum` lists `values`, described by the type's literal doc lines and
+/// marked deprecated when the type is: the schema `#[derive(utoipa::ToSchema)]` writes for an
+/// enum of unit variants renamed to those values.
 #[must_use]
-pub fn string_enum_schema(docs: &[&str], values: &[&'static str]) -> RefOr<Schema> {
+pub fn string_enum_schema(
+    attributes: &[SchemaAttribute],
+    values: &[&'static str],
+) -> RefOr<Schema> {
+    let docs: Vec<&str> = attributes
+        .iter()
+        .filter_map(|attribute| match attribute {
+            SchemaAttribute::Doc(line) => Some(*line),
+            SchemaAttribute::Deprecated | SchemaAttribute::Other => None,
+        })
+        .collect();
+    let deprecated = attributes
+        .iter()
+        .any(|attribute| matches!(attribute, SchemaAttribute::Deprecated))
+        .then_some(Deprecated::True);
     ObjectBuilder::new()
         .schema_type(SchemaType::new(Type::String))
         .enum_values(Some(values.iter().copied()))
-        .description(description(docs))
+        .description(description(&docs))
+        .deprecated(deprecated)
         .into()
 }
-
 /// The doc comment as the derive writes it: no description without doc attributes, otherwise
 /// each line without trailing whitespace and without the indentation all non-empty lines share,
 /// joined with `\n`.

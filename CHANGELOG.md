@@ -120,8 +120,10 @@ cutover: stop old instances before the new one migrates. (#139)
   variant's `string_value`; the consumer also depends on sea-orm and imports its prelude.
   `#[schema_cfg(<predicate>)]` (feature `utoipa`) adds utoipa's `PartialSchema` and `ToSchema`
   behind the consumer's cfg predicate, the same schema and component name as
-  `#[derive(ToSchema)]` writes. Both go first, alone or together; written without the feature,
-  each is a compile error naming it. Default builds are unchanged and dependency-free.
+  `#[derive(ToSchema)]` writes (doc comment and `#[deprecated]` included). Both go first, alone
+  or together; written without the feature, each is a compile error naming it, the schema's only
+  where its predicate holds, so a product maps `openapi = ["aster_forge_macros/utoipa"]`.
+  Default builds are unchanged and dependency-free.
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,

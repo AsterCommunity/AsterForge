@@ -64,12 +64,80 @@ mod generated {
         }
     }
 
+    /// An outer macro that forwards the attributes as tokens: the doc comment reaches the schema.
+    macro_rules! forward_tokens {
+        ($(#[$($attribute:tt)*])* $name:ident) => {
+            str_enum! {
+                #[schema_cfg(all())]
+                $(#[$($attribute)*])*
+                pub(crate) enum $name {
+                    Only => "only",
+                }
+            }
+        };
+    }
+
+    forward_tokens! {
+        /// Forwarded as tokens.
+        ForwardedTokens
+    }
+
+    /// An outer macro that forwards the attributes as `meta` fragments, which `macro_rules!` cannot
+    /// look into: the doc comment is not part of the schema (a documented limit).
+    macro_rules! forward_meta {
+        ($(#[$attribute:meta])* $name:ident) => {
+            str_enum! {
+                #[schema_cfg(all())]
+                $(#[$attribute])*
+                pub(crate) enum $name {
+                    Only => "only",
+                }
+            }
+        };
+    }
+
+    forward_meta! {
+        /// Forwarded as meta.
+        ForwardedMeta
+    }
+
     str_enum! {
         #[schema_cfg(any())]
         /// The predicate is false: no schema.
         pub(crate) enum Disabled {
             Only => "only",
         }
+    }
+}
+
+/// A deprecated type: the derive and `str_enum!` both use it in the code they generate, which
+/// warns (as for any deprecated type with a derive).
+#[expect(deprecated, reason = "a deprecated type is the case under test")]
+mod retired {
+    use super::{Deserialize, Serialize, ToSchema};
+
+    str_enum! {
+        #[schema_cfg(all())]
+        /// Replaced by another kind.
+        #[deprecated = "use another kind"]
+        pub(crate) enum Retired {
+            Only => "only",
+        }
+    }
+
+    /// Replaced by another kind.
+    #[deprecated = "use another kind"]
+    #[derive(Serialize, Deserialize, ToSchema)]
+    #[serde(rename_all = "snake_case")]
+    pub(crate) enum DerivedRetired {
+        Only,
+    }
+
+    #[test]
+    fn a_deprecated_type_has_a_deprecated_schema() {
+        super::assert_same_schema::<Retired, DerivedRetired>("Retired");
+        assert_eq!(super::schema_of::<Retired>().0["deprecated"], true);
+        assert_eq!(Retired::ALL, [Retired::Only]);
     }
 }
 
@@ -104,7 +172,10 @@ mod derived {
     }
 
     ///
-    #[expect(clippy::empty_docs, reason = "an empty doc comment is the case under test")]
+    #[expect(
+        clippy::empty_docs,
+        reason = "an empty doc comment is the case under test"
+    )]
     #[derive(Serialize, Deserialize, ToSchema)]
     #[serde(rename_all = "snake_case")]
     pub(crate) enum DerivedEmptyDoc {
@@ -135,6 +206,20 @@ fn the_values_and_the_description_are_as_declared() {
         undocumented,
         serde_json::json!({ "type": "string", "enum": ["only"] })
     );
+}
+
+#[test]
+fn attributes_forwarded_as_tokens_keep_the_description_and_meta_loses_it() {
+    assert_eq!(
+        schema_of::<generated::ForwardedTokens>().0["description"],
+        "Forwarded as tokens."
+    );
+    assert_eq!(
+        schema_of::<generated::ForwardedMeta>().0.get("description"),
+        None
+    );
+    assert_eq!(generated::ForwardedTokens::ALL.len(), 1);
+    assert_eq!(generated::ForwardedMeta::ALL.len(), 1);
 }
 
 #[test]

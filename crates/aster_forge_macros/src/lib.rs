@@ -238,8 +238,15 @@ impl std::error::Error for StrEnumError {}
 /// - `#[schema_cfg(<predicate>)]` (feature `utoipa`): utoipa's `PartialSchema` and `ToSchema`
 ///   behind `#[cfg(<predicate>)]`, evaluated in the consumer (`all(debug_assertions, feature =
 ///   "openapi")`, or `all()` for always). The schema is the one `#[derive(ToSchema)]` writes for
-///   the same enum: a string listing the values, described by the type's doc comment, under the
-///   type's name. The consumer needs no utoipa dependency of its own for it.
+///   the same enum: a string listing the values, described by the type's doc comment (literal
+///   doc lines; variant docs are not part of it), deprecated when the type is `#[deprecated]`,
+///   under the type's name. The consumer needs no utoipa dependency of its own for it.
+///   Without the feature, the error is behind the same predicate, so a product can enable the
+///   feature from its own: `openapi = ["aster_forge_macros/utoipa"]`.
+///
+/// A macro of the consumer's that wraps `str_enum!` forwards the attributes as tokens,
+/// `$(#[$($attribute:tt)*])*`: a `$attribute:meta` fragment cannot be looked into, so its doc
+/// comment would not reach the schema.
 ///
 #[cfg_attr(all(feature = "sea-orm", feature = "utoipa"), doc = "```")]
 #[cfg_attr(not(all(feature = "sea-orm", feature = "utoipa")), doc = "```ignore")]
@@ -281,6 +288,18 @@ impl std::error::Error for StrEnumError {}
 ///     #[schema_cfg(all())]
 ///     enum Documented { Only => "only" }
 /// }
+/// ```
+///
+/// The schema's error follows its predicate: a false one (a product's `openapi` feature off)
+/// builds without the feature.
+///
+#[cfg_attr(not(feature = "utoipa"), doc = "```")]
+#[cfg_attr(feature = "utoipa", doc = "```ignore")]
+/// aster_forge_macros::str_enum! {
+///     #[schema_cfg(any())]
+///     enum Undocumented { Only => "only" }
+/// }
+/// assert_eq!(Undocumented::Only.as_str(), "only");
 /// ```
 #[macro_export]
 macro_rules! str_enum {
@@ -395,7 +414,7 @@ macro_rules! __str_enum_schema {
                 $crate::__private::utoipa::openapi::schema::Schema,
             > {
                 $crate::__private::string_enum_schema(
-                    $crate::__str_enum_docs!([] $([$($attribute)*])*),
+                    &[$($crate::__str_enum_schema_attribute!($($attribute)*)),*],
                     &[$($value),+],
                 )
             }
@@ -410,32 +429,34 @@ macro_rules! __str_enum_schema {
     };
 }
 
-/// Without the `utoipa` feature: an error naming the feature.
+/// Without the `utoipa` feature: an error naming the feature, behind the caller's predicate, so
+/// a build whose predicate is false (a product's `openapi` feature off) needs no utoipa at all.
 #[cfg(not(feature = "utoipa"))]
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __str_enum_schema {
     ([$($schema_cfg:tt)*] $($declaration:tt)*) => {
+        #[cfg($($schema_cfg)*)]
         ::core::compile_error!(
             "str_enum!'s #[schema_cfg(..)] needs the `utoipa` feature of aster_forge_macros"
         );
     };
 }
 
-/// The doc comment lines among a [`str_enum!`]'s attributes, as `&[&str]`: string literals only,
-/// as the derive reads them (a `#[doc = concat!(..)]` is not part of the description).
+/// What one of a [`str_enum!`]'s attributes means to its schema: a literal doc line, the
+/// type's deprecation, or nothing. One expansion per attribute, so no recursion limit applies.
 #[cfg(feature = "utoipa")]
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __str_enum_docs {
-    ([$($line:expr),*]) => {
-        &[$($line),*]
+macro_rules! __str_enum_schema_attribute {
+    (doc = $line:literal) => {
+        $crate::__private::SchemaAttribute::Doc($line)
     };
-    ([$($line:expr),*] [doc = $doc:literal] $($rest:tt)*) => {
-        $crate::__str_enum_docs!([$($line,)* $doc] $($rest)*)
+    (deprecated $($deprecation:tt)*) => {
+        $crate::__private::SchemaAttribute::Deprecated
     };
-    ([$($line:expr),*] [$($other:tt)*] $($rest:tt)*) => {
-        $crate::__str_enum_docs!([$($line),*] $($rest)*)
+    ($($other:tt)*) => {
+        $crate::__private::SchemaAttribute::Other
     };
 }
 
@@ -530,7 +551,7 @@ mod schema;
 #[doc(hidden)]
 pub mod __private {
     #[cfg(feature = "utoipa")]
-    pub use crate::schema::string_enum_schema;
+    pub use crate::schema::{SchemaAttribute, string_enum_schema};
     #[cfg(feature = "sea-orm")]
     pub use sea_orm;
     #[cfg(feature = "utoipa")]

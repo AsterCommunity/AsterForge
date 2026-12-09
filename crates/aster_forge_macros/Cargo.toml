@@ -17,7 +17,12 @@ layer = "L0"
 same-layer-deps = []
 
 # CI test sets (RFC 0002): the opt-ins against the real sea-orm and utoipa, each alone and both
-# together; the default run checks that writing one without its feature does not compile.
+# together. `doctests` runs the default build's doctests: an opt-in without its feature does not
+# compile, and the schema's error follows its predicate.
+[[package.metadata.aster-forge.test]]
+name = "doctests"
+checks = ["doctest"]
+
 [[package.metadata.aster-forge.test]]
 name = "sea-orm"
 features = ["sea-orm"]
