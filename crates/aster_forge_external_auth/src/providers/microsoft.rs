@@ -10,12 +10,12 @@ use openidconnect::core::{
 };
 use openidconnect::{ClientId, IssuerUrl, Nonce};
 
-use crate::driver::{
+use crate::provider::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
-use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
     ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
     Result,
@@ -639,7 +639,7 @@ mod tests {
             key: "microsoft".to_string(),
             provider_kind: ExternalAuthProviderKind::Microsoft,
             protocol: ExternalAuthProtocol::Oidc,
-            options: crate::types::ExternalAuthProviderOptions::default(),
+            options: crate::provider::ExternalAuthProviderOptions::default(),
             issuer_url: None,
             authorization_url: Some("https://ignored.example.com/auth".to_string()),
             token_url: Some("https://ignored.example.com/token".to_string()),
@@ -703,9 +703,9 @@ mod tests {
     #[test]
     fn microsoft_config_canonicalizes_stored_tenant_options() {
         let mut provider = provider();
-        provider.options.microsoft = Some(crate::types::MicrosoftExternalAuthProviderOptions::new(
-            "Organizations",
-        ));
+        provider.options.microsoft = Some(
+            crate::provider::MicrosoftExternalAuthProviderOptions::new("Organizations"),
+        );
 
         let config = microsoft_oidc_config(&provider).unwrap();
         assert_eq!(

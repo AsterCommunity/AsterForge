@@ -9,7 +9,7 @@ fn provider() -> ExternalAuthProviderConfig {
         key: "generic".to_string(),
         provider_kind: ExternalAuthProviderKind::GenericOAuth2,
         protocol: ExternalAuthProtocol::OAuth2,
-        options: crate::types::ExternalAuthProviderOptions::default(),
+        options: crate::provider::ExternalAuthProviderOptions::default(),
         issuer_url: None,
         authorization_url: Some("https://id.example.com/oauth/authorize".to_string()),
         token_url: Some("https://id.example.com/oauth/token".to_string()),
@@ -367,7 +367,7 @@ mod injected_transport {
             ),
         ] {
             let (url, server) = token_endpoint(status, body).await;
-            let mut provider = crate::registry::tests_for_transport_config();
+            let mut provider = crate::provider::tests_for_transport_config();
             provider.token_url = Some(url);
             provider.client_secret = secret.then(|| "request-secret".into());
             provider.outbound_http_client = Some(
@@ -421,7 +421,7 @@ mod injected_transport {
 
     #[test]
     fn invalid_fallback_ua_is_an_initialization_error_and_debug_redacts_credentials() {
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("bad\r\nua".into());
         assert!(oauth2_http_client(&provider).is_err());
         let debug = format!("{provider:?}");
@@ -441,7 +441,7 @@ mod injected_transport {
             socket.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/forbidden\r\nContent-Length: 0\r\n\r\n").await.unwrap();
             String::from_utf8_lossy(&bytes[..len]).to_string()
         });
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("must-not-override-product".into());
         provider.outbound_http_client = Some(
             crate::providers::test_support::http_builder()
@@ -459,7 +459,7 @@ mod injected_transport {
     /// Verify this provider's injection entrypoint retains the product deadline.
     #[tokio::test]
     async fn injected_transport_preserves_product_timeout() {
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_client = Some(
             crate::providers::test_support::http_builder()
                 .no_proxy()

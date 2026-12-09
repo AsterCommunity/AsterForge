@@ -18,14 +18,16 @@ use chrono::DateTime;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, SignIn};
-use crate::test_database::{
+use crate::testing::{
     Backend, NoProduct, SecondsClock, accounts_of, hold, lock, racing_connections, seed_accounts,
     stores,
 };
 use crate::{
-    ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
-    ExternalIdentityStore, IdentityId, IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE,
-    ProviderId,
+    ExternalAuthFieldProblem,
+    store::{
+        ExternalAuthField, ExternalAuthStoreError, ExternalIdentity, ExternalIdentityStore,
+        IdentityId, IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
+    },
 };
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_db::clock::LockAwareClock;

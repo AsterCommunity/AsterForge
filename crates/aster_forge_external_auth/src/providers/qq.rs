@@ -8,12 +8,12 @@ use async_trait::async_trait;
 use reqwest::header;
 use serde::Deserialize;
 
-use crate::driver::{
+use crate::provider::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
-use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
     ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderProblem, ProviderReply,
     ProviderStep, Result,
@@ -626,7 +626,7 @@ mod tests {
             key: "qq".to_string(),
             provider_kind: ExternalAuthProviderKind::Qq,
             protocol: ExternalAuthProtocol::OAuth2,
-            options: crate::types::ExternalAuthProviderOptions::default(),
+            options: crate::provider::ExternalAuthProviderOptions::default(),
             issuer_url: Some("https://ignored.example.com".to_string()),
             authorization_url: Some("https://ignored.example.com/auth".to_string()),
             token_url: Some("https://ignored.example.com/token".to_string()),

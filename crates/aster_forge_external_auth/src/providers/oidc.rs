@@ -18,7 +18,7 @@ use openidconnect::{
 };
 use openidconnect::{EndpointMaybeSet, EndpointNotSet, EndpointSet};
 
-use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
     ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
     Result,
@@ -28,7 +28,7 @@ use super::endpoint::{
     RESPONSE_MAX_BYTES, Replies, ReplyRules, request_failed, rfc_problem, transport_problem,
 };
 
-use crate::driver::{
+use crate::provider::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
@@ -543,7 +543,7 @@ mod injected_transport_tests {
     use crate::providers::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, serve_once};
 
     fn loopback_provider(issuer: String) -> ExternalAuthProviderConfig {
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.issuer_url = Some(issuer);
         provider.outbound_http_client = Some(
             crate::providers::test_support::http_builder()
@@ -589,7 +589,7 @@ mod injected_transport_tests {
         ] {
             let mut provider =
                 loopback_provider(format!("{}/tenant/v2.0", serve_once(response).await));
-            provider.provider_kind = crate::types::ExternalAuthProviderKind::Microsoft;
+            provider.provider_kind = crate::provider::ExternalAuthProviderKind::Microsoft;
             let error = super::super::microsoft::discover_for_tests(&provider)
                 .await
                 .expect_err("discovery fails");
@@ -601,7 +601,7 @@ mod injected_transport_tests {
     /// request (the issuer is unreachable, so a discovery attempt would fail differently).
     #[tokio::test]
     async fn callback_state_is_checked_as_stored_state_before_discovery() {
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.issuer_url = Some("http://127.0.0.1:1".to_string());
         let callback = |nonce: Option<&str>, redirect_uri: &str| ExternalAuthCallback {
             code: "code".to_string(),
@@ -628,7 +628,7 @@ mod injected_transport_tests {
     }
     #[test]
     fn invalid_fallback_ua_is_an_initialization_error_and_debug_redacts_credentials() {
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("bad\r\nua".into());
         assert!(oidc_http_client(&provider).is_err());
         let debug = format!("{provider:?}");
@@ -648,7 +648,7 @@ mod injected_transport_tests {
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"keys\":[]}").await.unwrap();
             String::from_utf8_lossy(&bytes[..len]).to_string()
         });
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_client = Some(
             crate::providers::test_support::http_builder()
                 .no_proxy()
@@ -681,7 +681,7 @@ mod injected_transport_tests {
             socket.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/forbidden\r\nContent-Length: 0\r\n\r\n").await.unwrap();
             String::from_utf8_lossy(&bytes[..len]).to_string()
         });
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("must-not-override-product".into());
         provider.outbound_http_client = Some(
             crate::providers::test_support::http_builder()
@@ -699,7 +699,7 @@ mod injected_transport_tests {
     /// Verify this provider's injection entrypoint retains the product deadline.
     #[tokio::test]
     async fn injected_transport_preserves_product_timeout() {
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_client = Some(
             crate::providers::test_support::http_builder()
                 .no_proxy()

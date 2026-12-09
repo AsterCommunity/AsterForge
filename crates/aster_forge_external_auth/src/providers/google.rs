@@ -5,12 +5,12 @@
 
 use async_trait::async_trait;
 
-use crate::driver::{
+use crate::provider::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestResult,
 };
-use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ProviderProblem, Result};
 
 use super::endpoint::{ErrorReply, rfc_problem};
@@ -151,7 +151,7 @@ mod tests {
             key: "google".to_string(),
             provider_kind: ExternalAuthProviderKind::Google,
             protocol: ExternalAuthProtocol::Oidc,
-            options: crate::types::ExternalAuthProviderOptions::default(),
+            options: crate::provider::ExternalAuthProviderOptions::default(),
             issuer_url: None,
             authorization_url: Some("https://ignored.example.com/auth".to_string()),
             token_url: Some("https://ignored.example.com/token".to_string()),

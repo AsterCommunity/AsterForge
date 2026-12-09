@@ -25,7 +25,7 @@ mod test_support;
 mod token_reply_tests;
 
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
-use crate::{ExternalAuthError, ExternalAuthProviderKind, ProviderStep, Result};
+use crate::{ExternalAuthError, ProviderStep, Result, provider::ExternalAuthProviderKind};
 
 /// Logs one provider step at DEBUG and passes its result through (#294): the provider kind, the
 /// step, the outcome and, on failure, the structured classification only (the problem, the HTTP

@@ -376,7 +376,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 // m…_000002_import_identities：单独的 migration
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-    aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
+    aster_forge_external_auth::store::legacy::identities().run(manager).await?;
     Ok(())
 }
 ```

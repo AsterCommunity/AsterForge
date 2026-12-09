@@ -75,7 +75,7 @@ aster_forge_external_auth = {
 // 身份表的 `account_id` 对账号表有 `ON DELETE RESTRICT` 外键，集合 `requires` 账号的 domain。
 let forge = ForgeMigrations::new()
     .extend(aster_forge_auth::accounts::migrations())
-    .extend(aster_forge_external_auth::migrations());
+    .extend(aster_forge_external_auth::store::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let identities = ExternalIdentityStore::connect(&ready)?;
 
@@ -171,8 +171,8 @@ Forge 到第 5 步结束。第 6 步必须留在产品仓库。
 ```rust
 fn runtime_provider_config(
     provider: &external_auth_provider::Model,
-) -> aster_forge_external_auth::ExternalAuthProviderConfig {
-    aster_forge_external_auth::ExternalAuthProviderConfig {
+) -> aster_forge_external_auth::provider::ExternalAuthProviderConfig {
+    aster_forge_external_auth::provider::ExternalAuthProviderConfig {
         id: provider.id,
         key: provider.key.clone(),
         provider_kind: provider.provider_kind,
@@ -209,12 +209,12 @@ fn runtime_provider_config(
 
 ## 规范化规则
 
-模块：`aster_forge_external_auth::normalize`
+模块：`aster_forge_external_auth::provider::normalize`
 
 这个模块收纳 Drive / Yggdrasil 已经重复的 provider 配置规范化规则。它们属于外部认证协议或管理端表单的机械边界，不依赖产品数据库：
 
 ```rust
-use aster_forge_external_auth::{ExternalAuthProtocol, normalize};
+use aster_forge_external_auth::provider::{ExternalAuthProtocol, normalize};
 
 let key = normalize::normalize_provider_key(" GitHub ")?;
 let scopes = normalize::normalize_scopes(Some("email profile"), ExternalAuthProtocol::Oidc)?;
@@ -253,7 +253,7 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 外部系统如果要注册自定义连接器，产品可以创建自己的 `ExternalAuthProviderRegistry`：
 
 ```rust
-let mut registry = aster_forge_external_auth::ExternalAuthProviderRegistry::new();
+let mut registry = aster_forge_external_auth::provider::ExternalAuthProviderRegistry::new();
 registry.register(driver)?;
 ```
 

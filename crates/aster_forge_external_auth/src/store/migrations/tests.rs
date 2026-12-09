@@ -19,9 +19,9 @@ use super::{
     m20261203_000002_external_auth_login_flows as login_entry,
     m20261203_000003_external_auth_pending_flows as pending_entry, migrations,
 };
-use crate::ExternalIdentityStore;
+use crate::store::ExternalIdentityStore;
 use crate::store::{identity, login_flow, pending_flow};
-use crate::test_database::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
+use crate::testing::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
 
 /// The entities carry their names as literals; the frozen entries use [`super::names`].
 #[test]
@@ -53,14 +53,14 @@ fn the_entities_use_the_migration_names() {
 #[test]
 fn the_set_is_the_external_auth_domain_with_its_entries() {
     let set = migrations();
-    assert_eq!(set.domain(), &crate::DOMAIN);
+    assert_eq!(set.domain(), &crate::store::DOMAIN);
     assert_eq!(
         set.domain().to_string(),
         "com.astercosm.forge.external_auth"
     );
     assert_eq!(
         <ExternalIdentityStore as aster_forge_db::schema::ForgeStore>::DOMAIN,
-        crate::DOMAIN
+        crate::store::DOMAIN
     );
     for (entry, name, table) in [
         (
@@ -598,8 +598,8 @@ async fn adoption_moves_identities(backend: Backend) {
     let store = ExternalIdentityStore::connect(&ready).expect("store");
     let alice = store
         .find(
-            &crate::IdentityNamespace::new(issuer).expect("namespace"),
-            &crate::IdentitySubject::new("AbC").expect("subject"),
+            &crate::store::IdentityNamespace::new(issuer).expect("namespace"),
+            &crate::store::IdentitySubject::new("AbC").expect("subject"),
         )
         .await
         .expect("find")

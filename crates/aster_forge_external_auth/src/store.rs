@@ -25,16 +25,20 @@ use crate::ExternalAuthFieldProblem;
 
 mod entity;
 mod flows;
+mod identifiers;
 mod identities;
-mod types;
+#[cfg(feature = "migrations")]
+mod migrations;
 
 #[cfg(all(test, feature = "migrations"))]
 mod tests;
 
+pub use identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
 pub use identities::{
     ExternalIdentity, ExternalIdentityStore, IdentityCursor, IdentityPage, MAX_IDENTITY_PAGE,
 };
-pub use types::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 
 pub(crate) use entity::{identity, login_flow, pending_flow};
 #[cfg(feature = "migrations")]

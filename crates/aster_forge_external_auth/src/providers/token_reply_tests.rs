@@ -20,9 +20,10 @@ use super::oidc::OidcProviderDriver;
 use super::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, http_builder, serve_once};
 use crate::ProviderFailureClass::{Invalid, Refused, Unavailable};
 use crate::{
-    ExternalAuthCallback, ExternalAuthError, ExternalAuthProfile, ExternalAuthProviderConfig,
-    ExternalAuthProviderDriver, ExternalAuthProviderKind, OAuth2ErrorCode, ProviderFailure,
-    ProviderFailureClass, ProviderProblem, ProviderStep, Result,
+    ExternalAuthError, OAuth2ErrorCode, ProviderFailure, ProviderFailureClass, ProviderProblem,
+    ProviderStep, Result,
+    flow::{ExternalAuthCallback, ExternalAuthProfile},
+    provider::{ExternalAuthProviderConfig, ExternalAuthProviderDriver, ExternalAuthProviderKind},
 };
 
 const REDIRECT_URI: &str = "http://localhost/callback";
@@ -170,7 +171,7 @@ fn provider(
     body: &str,
 ) -> ExternalAuthProviderConfig {
     let base = format!("{origin}/{status}/{body}");
-    let mut provider = crate::registry::tests_for_transport_config();
+    let mut provider = crate::provider::tests_for_transport_config();
     provider.token_url = Some(format!("{base}/token"));
     provider.issuer_url = Some(base);
     provider.outbound_http_client = Some(client.clone());
@@ -420,7 +421,7 @@ fn response(status: u16, challenge: Option<&str>, body: impl Into<Vec<u8>>) -> r
 }
 
 async fn token_reply_problem(response: reqwest::Response) -> Option<ProviderProblem> {
-    let provider = crate::registry::tests_for_transport_config();
+    let provider = crate::provider::tests_for_transport_config();
     let failure = Replies::new(&provider, rfc_problem)
         .token_reply(response)
         .await
@@ -570,7 +571,7 @@ async fn unreadable_bodies_are_classified_the_same_way_at_every_step() {
         status: 502,
         error_code: None,
     };
-    let mut provider = crate::registry::tests_for_transport_config();
+    let mut provider = crate::provider::tests_for_transport_config();
     provider.outbound_http_client = Some(http_builder().no_proxy().build().unwrap());
     let client = oauth2_http_client(&provider).unwrap();
     for (reply, expected) in [

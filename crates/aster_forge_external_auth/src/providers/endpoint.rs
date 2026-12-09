@@ -8,7 +8,7 @@ use reqwest::header::{self, HeaderMap};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::driver::ExternalAuthProviderConfig;
+use crate::provider::ExternalAuthProviderConfig;
 use crate::{OAuth2ErrorCode, ProviderFailure, ProviderProblem, ProviderReply, ProviderStep};
 
 /// The most a driver reads of one provider reply.
