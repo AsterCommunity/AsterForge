@@ -1,0 +1,142 @@
+//! What the product does inside a flow's transaction: [`AccountHooks`].
+
+use std::future::Future;
+
+use chrono::{DateTime, Utc};
+
+use crate::AuthTxn;
+use crate::account::stage::{Account as AccountStage, Token};
+use crate::accounts::Account;
+use crate::verification::LinkSecret;
+
+/// The flow a deferred request runs.
+/// Exhaustive on purpose: a product's `send_mail_in` and `record_in` match every flow, so a new
+/// one is a compile error there rather than a wrong template.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MailFlow {
+    /// A password reset link, to the account's address.
+    PasswordReset,
+    /// The activation link of an account awaiting activation, mailed again.
+    Activation,
+}
+
+impl MailFlow {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PasswordReset => "password_reset",
+            Self::Activation => "activation",
+        }
+    }
+}
+
+/// A link mail for [`AccountHooks::send_mail_in`]: the product renders its template and queues
+/// it, in the transaction. `Debug` hides the link.
+pub struct LinkMail<'a> {
+    pub(super) flow: MailFlow,
+    pub(super) account: &'a Account,
+    pub(super) link: &'a LinkSecret,
+    pub(super) expires_at: DateTime<Utc>,
+    pub(super) repeat: bool,
+}
+
+impl LinkMail<'_> {
+    /// Which flow's mail.
+    #[must_use]
+    pub const fn flow(&self) -> MailFlow {
+        self.flow
+    }
+
+    /// The account, as read under its lock; mail it to [`Account::email`].
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+
+    /// The secret for the link's URL.
+    #[must_use]
+    pub const fn link(&self) -> &LinkSecret {
+        self.link
+    }
+
+    /// When the link stops working, for the mail to name.
+    #[must_use]
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+
+    /// Whether the live link is mailed again (`true`) or a new one (`false`). The same link may
+    /// be mailed several times: give every mail an idempotency key of its own.
+    #[must_use]
+    pub const fn is_repeat(&self) -> bool {
+        self.repeat
+    }
+}
+
+impl std::fmt::Debug for LinkMail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LinkMail")
+            .field("flow", &self.flow)
+            .field("expires_at", &self.expires_at)
+            .field("repeat", &self.repeat)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The product's part of the account flows, all inside the flow's transaction: its profile row,
+/// its admission rules, its mail and its audit. No method has a default body; an error rolls the
+/// whole transaction back.
+///
+/// The methods run under the account's lock, in this order: [`Self::lock_profile_in`] and
+/// [`Self::admits_in`] at the `Account` stage, then (after the allowance and the link)
+/// [`Self::send_mail_in`] and [`Self::record_in`] at the `Token` stage.
+pub trait AccountHooks: Send + Sync + 'static {
+    /// The product's error. [`Self::is_retryable`] tells which ones running the transaction
+    /// again may cure.
+    type Error: std::error::Error + Send + Sync + 'static;
+    /// The product's profile row of an account, as locked by [`Self::lock_profile_in`].
+    type Profile: Send + Sync;
+    /// What a request carries to the audit (the client address, say).
+    type Context: Clone + Send + Sync + 'static;
+
+    /// Locks and reads the product's profile row of `account` (`FOR UPDATE`): `None` when there
+    /// is none, and nothing is mailed.
+    fn lock_profile_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+    ) -> impl Future<Output = Result<Option<Self::Profile>, Self::Error>> + Send;
+
+    /// Whether the product admits `flow` for this account and profile (its email policy, a ban,
+    /// its own status): `false` mails nothing.
+    fn admits_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+        profile: &Self::Profile,
+        flow: MailFlow,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Queues `mail` in the product's outbox, in the transaction, so it is sent only if the
+    /// transaction commits.
+    fn send_mail_in(
+        &self,
+        txn: &AuthTxn<'_, Token>,
+        mail: LinkMail<'_>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Writes the audit row of a mailed link, in the transaction.
+    fn record_in(
+        &self,
+        txn: &AuthTxn<'_, Token>,
+        account: &Account,
+        flow: MailFlow,
+        context: &Self::Context,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Whether running the whole transaction again may cure `error` (a deadlock in the product's
+    /// statements, say). Three retries at most.
+    fn is_retryable(&self, error: &Self::Error) -> bool;
+}

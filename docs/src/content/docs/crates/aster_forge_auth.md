@@ -613,6 +613,19 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 - **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或名额的空闲时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
 - **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，额度也从空开始。
 
+## 寄链接的账号流程（`account-flows`）
+
+feature `account-flows`（隐含 `accounts`、`verification`、`credentials`）提供 `flows`：密码重置和"再发一次激活邮件"。
+
+- **请求路径不碰数据库**：`AccountFlows::request_password_reset(email, ctx)` 和 `request_activation(identifier, ctx)` 不是 `async`，只解析输入、入队、返回，对任何地址（存在与否）都一样。可能的拒绝是 `RequestRefused::{Disabled, Malformed, WorkerStopped}`：密码登录关闭时重置直接 `Disabled`（不解析地址），输入不合法是 `Malformed`，worker 没在运行是 `WorkerStopped`（对所有人都是 503）。
+- **队列**：最多 `DEFERRED_QUEUE_CAPACITY`（1024）个等待中的请求，每个（流程, 地址或用户名）只占一项。队列满时照样回答"已接受"，这一段只记一条 WARN。worker 没在运行时的拒绝也是这一段只记一条 ERROR，worker 启动时记一条 INFO 带上之前拒绝的次数。
+- **worker**：`DeferredMailWorker::run(shutdown)` 调用时就开始接受请求，返回的 future 要立刻 spawn。两个请求并发，每个一个任务、一个事务；死锁或可重试的 hook 错误重试三次后丢弃；panic 被隔离、记录，worker 继续；收到 shutdown 后拒绝新请求、把排着的送完再结束；future 被丢弃也会停止。
+- **一个请求一个事务**：事务外按地址或用户名查账号，事务里第一条语句锁账号；确认仍叫这个名字、状态适合这个流程；`lock_profile_in`、`admits_in`；规划链接（还有效的再发一次或新签）；按 `is_repeat` 取重发或新链接的额度；寄链接，`send_mail_in`、`record_in`。要么全部提交，要么什么都没有。
+- **状态**：重置寄给待激活、未核实、已假定、已证明的账号；激活邮件只寄给待激活的账号；待认领、停用、没有 profile、不被接纳、额度用完、已经不叫这个名字的都不寄。
+- **会丢什么**：队列满时的请求、重试后被丢弃的请求、进程被杀时排着的请求。它们都没写任何东西，也没占额度，用户再申请一次即可。
+- **配置**：`FlowStores::connect(&ready, TokenKeys, CooldownKey)` 从同一个 `ForgeReady` 连三个 store，事务和 store 不可能落在两个库上。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`；`AccountFlows::set_policy` 运行时替换，已经排队的重置在密码登录关闭后被丢弃。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`。
+- **hook**（`AccountHooks`，都在事务里，没有默认实现）：`lock_profile_in`、`admits_in`（`Account` 阶段），`send_mail_in(LinkMail)`、`record_in`（`Token` 阶段），`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
+
 ## 决策日志
 
 每个决策记一条 `DEBUG` 事件，字段都来自类型的 `as_str()`，从不记录标识符、密码、来源 IP、JTI、session id、验证码、链接 secret 或主体：
