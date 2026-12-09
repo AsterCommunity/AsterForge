@@ -56,12 +56,17 @@ pub(super) async fn a_lock_finds_live_accounts_only(backend: Backend) {
     close(database, db).await;
 }
 
+/// A passkey with user verification of `account`.
+fn passkey_of(account: &Account) -> FirstFactor {
+    FirstFactor::passkey(account, PasskeyVerification::UserVerified)
+}
+
 /// A first factor issues a session only while the account may sign in and its session version
 /// is still the one the factor passed at.
 pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let passkey = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
+    let passkey = passkey_of(&alice);
     assert_eq!(passkey.account(), alice.id());
     assert_eq!(passkey.session_version(), alice.session_version());
     assert_eq!(signed_in(&db, &store, &passkey).await, Some(alice.clone()));
@@ -86,13 +91,9 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
         .expect("find")
         .expect("alice");
     assert!(
-        signed_in(
-            &db,
-            &store,
-            &FirstFactor::passkey(&current, PasskeyVerification::UserVerified)
-        )
-        .await
-        .is_some()
+        signed_in(&db, &store, &passkey_of(&current))
+            .await
+            .is_some()
     );
 
     let pending = create_with(
@@ -105,12 +106,7 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     .await
     .account();
     assert_eq!(
-        signed_in(
-            &db,
-            &store,
-            &FirstFactor::passkey(&pending, PasskeyVerification::UserVerified)
-        )
-        .await,
+        signed_in(&db, &store, &passkey_of(&pending)).await,
         None,
         "awaiting activation"
     );
@@ -123,12 +119,7 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     )
     .await;
     assert_eq!(
-        signed_in(
-            &db,
-            &store,
-            &FirstFactor::passkey(&pending, PasskeyVerification::UserVerified)
-        )
-        .await,
+        signed_in(&db, &store, &passkey_of(&pending)).await,
         None,
         "awaiting a claim"
     );
@@ -143,13 +134,9 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
         )
         .await;
         assert!(
-            signed_in(
-                &db,
-                &store,
-                &FirstFactor::passkey(&pending, PasskeyVerification::UserVerified)
-            )
-            .await
-            .is_some(),
+            signed_in(&db, &store, &passkey_of(&pending))
+                .await
+                .is_some(),
             "{standing} may sign in"
         );
     }
@@ -162,12 +149,7 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     )
     .await;
     assert_eq!(
-        signed_in(
-            &db,
-            &store,
-            &FirstFactor::passkey(&current, PasskeyVerification::UserVerified)
-        )
-        .await,
+        signed_in(&db, &store, &passkey_of(&current)).await,
         None,
         "disabled"
     );
