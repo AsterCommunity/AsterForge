@@ -16,7 +16,7 @@ use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::{legacy, m20261204_000001_scheduled_tasks, migrations, names};
 use crate::ScheduledTaskDbStore;
-use crate::store::entity;
+use crate::scheduled::store::entity;
 
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 #[test]
