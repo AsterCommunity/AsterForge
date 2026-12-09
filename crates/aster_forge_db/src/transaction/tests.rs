@@ -11,7 +11,7 @@ use super::{
     with_transaction,
 };
 use crate::{DbError, connection::DatabaseConfig};
-use rollback_failure::FAILING_ROLLBACK;
+use rollback_failure::{FAILING_COMMIT, FAILING_ROLLBACK};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, TransactionTrait};
 use std::fmt;
 
@@ -408,7 +408,7 @@ async fn begin_failure_records_boundary_without_raw_database_error() {
     assert!(!text.contains("Connection pool closed"), "{text}");
 }
 #[tokio::test]
-async fn deferred_constraint_commit_failure_is_not_reported_as_success() {
+async fn deferred_constraint_commit_failure_is_logged_as_a_rollback() {
     let db = sqlite_db().await;
     db.execute_sql("PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
@@ -425,7 +425,7 @@ async fn deferred_constraint_commit_failure_is_not_reported_as_success() {
         .await;
     assert!(result.is_err());
     let text = logs.text();
-    assert!(text.contains("commit_error_outcome_unknown"), "{text}");
+    assert!(text.contains("commit_error_rolled_back"), "{text}");
     assert!(!text.contains("INSERT INTO"), "{text}");
     assert!(!text.contains("outcome=committed"), "{text}");
 }
@@ -523,8 +523,6 @@ async fn retry_begin_failure_records_every_attempt_without_invoking_callback() {
 #[tokio::test]
 async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let db = sqlite_db().await;
-    db.execute_sql("PRAGMA foreign_keys=ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let callbacks = AtomicUsize::new(0);
     let config = crate::retry::RetryConfig {
@@ -536,16 +534,11 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
     let result = logs
         .capture_future(async {
             super::with_transaction_retry(
-                &db,
+                &FAILING_COMMIT,
                 &config,
-                |Attempt { txn, .. }| {
+                |Attempt { .. }| {
                     callbacks.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async move {
-                        txn.execute_sql("INSERT INTO child VALUES (1,99)")
-                            .await
-                            .map_err(DbError::from)?;
-                        Ok::<_, DbError>(())
-                    })
+                    Box::pin(async move { Ok::<_, DbError>(()) })
                 },
                 |_| true,
             )
@@ -557,7 +550,6 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
     let text = logs.text();
     assert!(text.contains("commit_error_outcome_unknown"), "{text}");
     assert!(text.contains("attempt=1"), "{text}");
-    assert!(!text.contains("INSERT INTO"), "{text}");
     let refused = logs
         .events()
         .into_iter()
@@ -565,6 +557,44 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
         .unwrap_or_else(|| panic!("no refusal: {text}"));
     assert_eq!(refused.field("reason"), Some("commit_outcome_unknown"));
     assert_eq!(refused.field("outcome"), Some("commit_outcome_unknown"));
+}
+
+/// A deferred key that fails at `COMMIT` is a known rollback on `SQLite` (#575), so a policy that
+/// selects it runs the transaction again, each attempt from a clean state.
+#[tokio::test]
+async fn retry_replays_a_deferred_key_failure_at_commit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let db = sqlite_db().await;
+    db.execute_sql("PRAGMA foreign_keys=ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
+    let callbacks = AtomicUsize::new(0);
+    let config = crate::retry::RetryConfig {
+        max_retries: 2,
+        base_delay_ms: 0,
+        max_delay_ms: 0,
+        deadline: None,
+    };
+    let result = super::with_transaction_retry(
+        &db,
+        &config,
+        |Attempt { txn, .. }| {
+            callbacks.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                txn.execute_sql("INSERT INTO child VALUES (1,99)")
+                    .await
+                    .map_err(DbError::from)?;
+                Ok::<_, DbError>(())
+            })
+        },
+        |error| error.database_error_kind() == Some(crate::DatabaseErrorKind::ForeignKeyConstraint),
+    )
+    .await;
+    let error = result.expect_err("every attempt fails at commit");
+    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(
+        callbacks.load(Ordering::SeqCst),
+        3,
+        "a known rollback is replayed up to the budget, which a leftover open transaction would refuse at BEGIN"
+    );
 }
 
 #[tokio::test]

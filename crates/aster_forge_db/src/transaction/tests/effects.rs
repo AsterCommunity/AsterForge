@@ -124,8 +124,10 @@ async fn callback_error_keeps_effects_recorded_before_it_and_reports_rollback() 
     );
 }
 
+/// A deferred key that fails at `COMMIT` is a known rollback on `SQLite` (#575): effects see
+/// `RolledBack`. An unknown outcome is in the next test and in `tests/commit_outcome.rs`.
 #[tokio::test]
-async fn unknown_commit_outcome_still_applies_effects_and_returns_the_unknown_error() {
+async fn deferred_key_failure_at_commit_finishes_effects_as_rolled_back() {
     let db = sqlite_db().await;
     db.execute_sql(
         "PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); \
@@ -146,12 +148,12 @@ async fn unknown_commit_outcome_still_applies_effects_and_returns_the_unknown_er
     .await
     .expect_err("deferred constraint must fail the commit");
 
-    assert!(error.commit_outcome_is_unknown(), "{error:?}");
+    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
     assert_eq!(
         finished(&sink),
         vec![Finished {
             items: vec![7],
-            outcome: TransactionOutcome::CommitOutcomeUnknown
+            outcome: TransactionOutcome::RolledBack
         }]
     );
 }

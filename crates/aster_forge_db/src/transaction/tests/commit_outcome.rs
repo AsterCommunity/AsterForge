@@ -10,7 +10,7 @@ use super::rollback_failure::FAILING_COMMIT;
 use super::sqlite_db;
 use crate::ExecuteSql as _;
 use crate::{DatabaseErrorKind, DbError, DriverError, DriverStage};
-use sea_orm::{DatabaseConnection, TransactionTrait};
+use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait};
 
 const DEFERRED_FK_SCHEMA: &str = "PRAGMA foreign_keys = ON; \
      CREATE TABLE parent (id INTEGER PRIMARY KEY); \

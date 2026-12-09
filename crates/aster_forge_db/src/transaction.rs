@@ -366,11 +366,11 @@ where
         }
         return Err(error);
     }
+    let backend = txn.get_database_backend();
     #[expect(
         clippy::disallowed_methods,
         reason = "the commit primitive that classifies the outcome for every caller"
     )]
-    let backend = txn.get_database_backend();
     txn.commit()
         .await
         .map_err(|error| commit_error(backend, DriverError::new(DriverStage::Commit, error)))
