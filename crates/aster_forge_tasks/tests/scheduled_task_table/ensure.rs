@@ -46,8 +46,8 @@ async fn read_task_row(db: &DatabaseConnection) -> Result<Option<sea_orm::QueryR
 ///   the update only when the firing is due. A completion is one update.
 pub(super) async fn store_calls_run_the_fewest_statements(backend: Backend) {
     use aster_forge_db::DbQueryKind::{Insert, Select, Update};
-    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
-    use aster_forge_db::statement_log::StatementLog;
+    use aster_forge_db::testing::statement_log::LoggedStatement::Succeeded;
+    use aster_forge_db::testing::statement_log::StatementLog;
 
     let (database, db) = backend.open().await;
     migrate_tasks(
@@ -145,7 +145,7 @@ pub(super) async fn store_calls_run_the_fewest_statements(backend: Backend) {
 /// and its insert (`scheduled_task_ensure.before_insert`). The first's insert fails on the taken
 /// key, and its ensure succeeds on the row the second wrote, whose schedule it keeps.
 pub(super) async fn an_ensure_that_loses_the_first_insert_succeeds(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     let (database, db) = backend.open().await;
     let store = store_on(&db).await;
@@ -219,7 +219,7 @@ fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
 /// although the row was stored. The ensure still succeeds, exactly one row exists, and it holds
 /// what the ensure was given.
 pub(super) async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
     use aster_forge_db::{DatabaseErrorKind, DbError};
 
     let (database, db) = backend.open().await;
@@ -233,7 +233,7 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: B
     .expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = second_connection(&database).await;
-    aster_forge_db::lock_wait::short_lock_waits(&store_db)
+    aster_forge_db::testing::lock_wait::short_lock_waits(&store_db)
         .await
         .expect("short lock waits");
     let store = preflight_store(&store_db).await;

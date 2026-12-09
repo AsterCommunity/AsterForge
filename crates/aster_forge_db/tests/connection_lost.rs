@@ -8,7 +8,7 @@
 use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};
 
-use aster_forge_db::lock_wait::Session;
+use aster_forge_db::testing::lock_wait::Session;
 use aster_forge_db::transaction::{self, begin};
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_test::mysql::{MysqlTestContainer, MysqlTestDatabase};
