@@ -40,7 +40,7 @@ aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge" 
 
 feature：
 
-- `name-key`：`name_key` 模块（`NameKey`、`FoldedName`），以及 `NameKey` 作为 sea-orm 实体字段所需的 value trait 和 serde。哈希经由 `aster_forge_crypto`（`sha256`），折叠用 ICU4X（`icu_normalizer`、`icu_casemap` 及其数据 crate，全部精确钉在 `=2.4.0`）。
+- `name-key`：`name_key` 模块（`NameKey`、`FoldedName`），以及 `NameKey` 作为 sea-orm 实体字段所需的 value trait 和 serde。哈希经由 `aster_forge_crypto`（`sha256`），折叠用 ICU4X（`icu_normalizer`、`icu_casemap` 及其数据 crate，全部精确钉在 `=2.4.0`）。`icu_normalizer` 及其数据不受 feature 控制：它是整个 crate 唯一的规范化实现，文件名和邮箱也用它（#513）。
 
 ## Display
 
@@ -168,6 +168,8 @@ pub const AUTH_LOCAL_EMAIL_ALLOWLIST: aster_forge_config::system::ConfigKey<Emai
 
 文件名校验适合用户可见名称，不等同于对象存储 key 校验。存储 key 请用 `aster_forge_storage_core`。
 
+`normalize_name` 做 NFC。整个 crate 只有一个 Unicode 规范化实现（#513）：文件名、邮箱地址和名称键的折叠都走同一个钉死版本的 ICU4X `icu_normalizer`（见下文“折叠版本”），所以三条路径不会因 Unicode 版本不同而结果不一致。`src/filename/tests.rs` 和 `tests/name_key.rs` 里的固定向量把它们锁在一起：分解形式的文件名规范化后与名称键认作同一名称的组合形式一致。
+
 ## Copy name
 
 `copy_name_template()` 和 `next_copy_name()` 用于复制文件时生成可读名称，例如：
@@ -242,7 +244,7 @@ let hit = candidates.into_iter().find(|file| wanted.matches(&file.name));
 
 ### 折叠版本
 
-键是持久化的，折叠实现因此被钉死：`icu_normalizer`、`icu_casemap` 以及它们的数据 crate `icu_normalizer_data`、`icu_casemap_data`、`icu_properties_data` 都写精确版本 `=2.4.0`（feature `name-key` 之后），三步共用一份 Unicode 18.0.0 数据。ICU4X 会发数据的补丁版本，而代码 crate 接受任何 `~2.4` 的数据，所以数据也要钉；Unicode 的稳定性政策冻结了已分配字符的折叠，固定向量看不到数据更新，只有精确钉住能挡住。代价：产品的依赖图里不能有高于 2.4.x 的 `icu_normalizer`、`icu_casemap` 或其数据（`idna` 目前要求 `^2.2`）。`tests/name_key.rs` 里有固定向量（德语 ß、土耳其语 İ/ı、希腊词尾 σ、NFC 与 NFD、连字、上面的 ΐ 例子）。更换折叠规则或 Unicode 数据意味着新标签（`/v2`）加一次重新计算所有键的产品迁移（`aster_forge_db_migration::NameKeyColumns::fill` 会重写和当前折叠不一致的键），绝不能是一次悄悄的依赖升级。
+键是持久化的，折叠实现因此被钉死：`icu_normalizer`、`icu_casemap` 以及它们的数据 crate `icu_normalizer_data`、`icu_casemap_data`、`icu_properties_data` 都写精确版本 `=2.4.0`（`icu_normalizer` 和它的数据始终启用，其余在 feature `name-key` 之后），三步共用一份 Unicode 18.0.0 数据。ICU4X 会发数据的补丁版本，而代码 crate 接受任何 `~2.4` 的数据，所以数据也要钉；Unicode 的稳定性政策冻结了已分配字符的折叠，固定向量看不到数据更新，只有精确钉住能挡住。代价：产品的依赖图里不能有高于 2.4.x 的 `icu_normalizer`、`icu_casemap` 或其数据（`idna` 目前要求 `^2.2`）。`tests/name_key.rs` 里有固定向量（德语 ß、土耳其语 İ/ı、希腊词尾 σ、NFC 与 NFD、连字、上面的 ΐ 例子）。更换折叠规则或 Unicode 数据意味着新标签（`/v2`）加一次重新计算所有键的产品迁移（`aster_forge_db_migration::NameKeyColumns::fill` 会重写和当前折叠不一致的键），绝不能是一次悄悄的依赖升级。
 
 已有数据的迁移见 `aster_forge_db_migration` 的 `NameKeyColumns`：先做预检，有同一作用域内共享键的行就拒绝并列出全部；然后填充键列，最后产品自己把键列改成 `NOT NULL` 并换掉唯一索引。
 
