@@ -149,7 +149,8 @@ cutover: stop old instances before the new one migrates. (#139)
   yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
   parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
   account key, so identities imported before their accounts are named instead of failing at the
-  first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`).
+  first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::keep_zero_ids_hint` (the
+  `MySQL` hint that keeps copied ids of `0`) is public for other imports that copy ids.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended

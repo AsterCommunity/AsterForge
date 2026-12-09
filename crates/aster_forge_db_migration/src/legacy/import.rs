@@ -849,8 +849,13 @@ fn derived_value(backend: DatabaseBackend, value: DerivedValue) -> String {
 
 /// A `MySQL` optimizer hint that keeps stored `AUTO_INCREMENT` ids of `0` for one statement:
 /// the session's `sql_mode` plus `NO_AUTO_VALUE_ON_ZERO` (otherwise `MySQL` renumbers them).
-/// Statement-scoped, so the pooled connection's session is left as it was on every path.
-async fn keep_zero_ids_hint<C: ConnectionTrait>(db: &C) -> Result<String, DbErr> {
+/// Statement-scoped, so the pooled connection's session is left as it was on every path. It goes
+/// right after `INSERT` (`INSERT /*+ ... */ INTO ...`); other imports that copy ids use it too.
+///
+/// # Errors
+///
+/// The read of `sql_mode` failed, or it holds something other than mode names.
+pub async fn keep_zero_ids_hint<C: ConnectionTrait>(db: &C) -> Result<String, DbErr> {
     let mode: String = db
         .query_one_raw(Statement::from_string(
             DatabaseBackend::MySql,

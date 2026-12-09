@@ -21,6 +21,7 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
         &db,
         Shape::Drive,
         &[
+            Legacy::new(0, "zara"),
             Legacy::new(1, "Anna").email("Anna@X.Example"),
             disabled,
             Legacy::new(3, "carl").unverified(),
@@ -38,11 +39,16 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     assert_eq!(
         outcome,
         AccountImportOutcome::Copied {
-            accounts: 5,
+            accounts: 6,
             next_id: 6
         }
     );
     let store = store(&db).await;
+    assert_eq!(
+        account(&store, &db, 0).await.username(),
+        "zara",
+        "an id of 0 is kept, also on MySQL"
+    );
     let anna = account(&store, &db, 1).await;
     assert_eq!(anna.username(), "anna", "stored canonical");
     assert_eq!(anna.email(), "anna@x.example", "stored canonical");

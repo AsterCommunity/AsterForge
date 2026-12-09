@@ -3,7 +3,7 @@
 use std::num::NonZeroUsize;
 
 use aster_forge_db::bind_limit::items_per_statement;
-use sea_orm::{ConnectionTrait, DbErr, EntityTrait as _, Set};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, EntityTrait as _, QueryTrait as _, Set};
 
 use super::entity::{ActiveModel, Entity};
 use crate::accounts::import::ImportedAccount;
@@ -18,16 +18,25 @@ pub(in crate::accounts) async fn empty(conn: &impl ConnectionTrait) -> Result<u6
     Ok(Entity::delete_many().exec(conn).await?.rows_affected)
 }
 
-/// Inserts `accounts` with their ids, in as many statements as the bind limit needs.
+/// Inserts `accounts` with their ids, in as many statements as the bind limit needs. On `MySQL`
+/// an id of `0` is kept, not renumbered (`NO_AUTO_VALUE_ON_ZERO` for these statements only).
 pub(in crate::accounts) async fn insert_all(
     conn: &impl ConnectionTrait,
     accounts: &[ImportedAccount],
 ) -> Result<(), DbErr> {
-    let per_statement = items_per_statement(conn.get_database_backend(), COLUMNS_PER_ROW).get();
+    let backend = conn.get_database_backend();
+    let hint = if backend == DatabaseBackend::MySql {
+        aster_forge_db_migration::legacy::keep_zero_ids_hint(conn).await?
+    } else {
+        String::new()
+    };
+    let per_statement = items_per_statement(backend, COLUMNS_PER_ROW).get();
     for chunk in accounts.chunks(per_statement) {
-        Entity::insert_many(chunk.iter().map(row))
-            .exec_without_returning(conn)
-            .await?;
+        let mut statement = Entity::insert_many(chunk.iter().map(row)).build(backend);
+        statement.sql = statement
+            .sql
+            .replacen("INSERT ", &format!("INSERT {hint}"), 1);
+        conn.execute_raw(statement).await?;
     }
     Ok(())
 }
