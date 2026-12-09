@@ -1,4 +1,4 @@
-//! The lock-wait probe (`aster_forge_db::lock_wait`, #270) against real servers: it sees a row
+//! The lock-wait probe (`aster_forge_db::testing::lock_wait`, #270) against real servers: it sees a row
 //! writer and a table-lock waiter blocked, including one whose wait starts late, never sees a
 //! session that is not blocked, fails with the server's evidence when the contender finishes
 //! first, and `short_lock_waits` makes a contender fail fast with a retryable lock timeout that
@@ -11,7 +11,7 @@ use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};
 
 use aster_forge_db::DbError;
-use aster_forge_db::lock_wait::{
+use aster_forge_db::testing::lock_wait::{
     Session, assert_contends, is_waiting, short_lock_waits, wait_for_lock_waiter,
 };
 use aster_forge_db::transaction::{self, with_transaction};

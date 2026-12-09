@@ -2,7 +2,10 @@
 //! the same response.
 
 use aster_forge_webdav::{
-    DavLockFacts, DavResponse, DavResponseBody, DavTreeDepth, write_error_response,
+    methods::lock::write_error_response,
+    ports::credential::DavLockFacts,
+    wire::headers::DavTreeDepth,
+    wire::response::{DavResponse, DavResponseBody},
 };
 
 use super::*;

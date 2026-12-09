@@ -1,10 +1,14 @@
 //! Contract tests for `PROPPATCH` plans: property update snapshots and capability gating.
 
 use aster_forge_webdav::{
-    DavBodyPolicy, DavCapabilityDeclaration, DavCapabilitySnapshot, DavConditionalResource,
-    DavMethod, DavMethodSet, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
-    DavPatchPlanError, DavResourceState, DavWriteCapabilities, DavWritePrecondition,
-    patch_plan_error_response, plan_capabilities, plan_patch_request,
+    discovery::capability::{
+        DavCapabilityDeclaration, DavCapabilitySnapshot, DavPatchBodyPolicy, DavPatchCapability,
+        DavPatchFormat, DavResourceState, DavWriteCapabilities, DavWritePrecondition,
+        plan_capabilities,
+    },
+    methods::conditional::DavConditionalResource,
+    methods::patch::{DavPatchPlanError, patch_plan_error_response, plan_patch_request},
+    wire::request::{DavBodyPolicy, DavMethod, DavMethodSet},
 };
 use http::header::{CONTENT_TYPE, ETAG, IF_MATCH};
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -225,7 +229,11 @@ fn patch_preserves_protocol_and_representation_error_boundaries() {
 
 #[test]
 fn patch_applies_versioning_guards_before_mutation() {
-    use aster_forge_webdav::*;
+    use aster_forge_webdav::{
+        discovery::capability::{DavVersioningCapabilities, DavVersioningState},
+        discovery::extension::{DavExtensionPackage, DavExtensionSet},
+        methods::deltav::plan_versioning_method,
+    };
     for state in [DavVersioningState::Version, DavVersioningState::CheckedIn] {
         let mut declaration = DavCapabilityDeclaration::new(
             DavResourceState::File,
@@ -258,7 +266,13 @@ fn patch_applies_versioning_guards_before_mutation() {
 
 #[test]
 fn patch_carries_every_automatic_versioning_action() {
-    use aster_forge_webdav::*;
+    use aster_forge_webdav::{
+        discovery::capability::{
+            DavAutoVersion, DavLockingCapability, DavVersioningCapabilities, DavVersioningState,
+        },
+        discovery::extension::{DavExtensionPackage, DavExtensionSet},
+        methods::deltav::DavVersioningMethodPlan,
+    };
     for (mode, locked, expected) in [
         (
             DavAutoVersion::CheckoutCheckin,

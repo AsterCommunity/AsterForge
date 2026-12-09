@@ -9,9 +9,9 @@ use aster_forge_auth::accounts::{
     SessionTokensError, SessionsConnectError,
 };
 #[cfg(feature = "test-support")]
-use aster_forge_db::interleave::Scenario;
+use aster_forge_db::testing::interleave::Scenario;
 #[cfg(feature = "database-container-tests")]
-use aster_forge_db::lock_wait::short_lock_waits;
+use aster_forge_db::testing::lock_wait::short_lock_waits;
 
 use super::*;
 

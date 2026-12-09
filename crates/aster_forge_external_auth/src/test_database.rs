@@ -64,7 +64,7 @@ fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
 /// `n` connections for transactions that race. On `PostgreSQL` and `MySQL` they are
 /// [`independent_connections`], so the transactions really run at once and wait on row locks,
 /// and a test observes a contender's wait through its session
-/// (`aster_forge_db::lock_wait::Session::of`). On `SQLite` they share `db`, the one-connection
+/// (`aster_forge_db::testing::lock_wait::Session::of`). On `SQLite` they share `db`, the one-connection
 /// writer pool, as the stores' writer does in a product, so the transactions run one after
 /// another.
 pub(crate) async fn racing_connections(

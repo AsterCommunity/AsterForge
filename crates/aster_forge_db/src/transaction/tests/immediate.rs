@@ -2,9 +2,9 @@
 //!
 //! Each test opens two writer pools on one WAL file, as two processes (or a product with two
 //! pools) would; one pool's single connection would serialize them before BEGIN and prove
-//! nothing. A pool with short lock waits (`lock_wait::short_lock_waits`, a 50 ms busy timeout)
-//! shows where a writer contends: it fails soon instead of waiting on, so no test sleeps or
-//! races.
+//! nothing. A pool with short lock waits (`testing::lock_wait::short_lock_waits`, a 50 ms busy
+//! timeout) shows where a writer contends: it fails soon instead of waiting on, so no test sleeps
+//! or races.
 
 use super::super::{begin, begin_read_snapshot, commit, rollback, with_read_snapshot};
 use super::super::{with_effects, with_transaction};
@@ -40,7 +40,7 @@ async fn two_writers(scope: &str) -> (SqliteTestDatabase, DatabaseConnection, Da
         .await
         .expect("fixture should be created");
     let impatient = writer_pool(&database).await;
-    crate::lock_wait::short_lock_waits(&impatient)
+    crate::testing::lock_wait::short_lock_waits(&impatient)
         .await
         .expect("short lock waits");
     (database, holder, impatient)
