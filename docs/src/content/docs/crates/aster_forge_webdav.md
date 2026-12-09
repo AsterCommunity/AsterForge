@@ -351,8 +351,9 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 
 ## 每个请求只解析一次 target
 
-读端口不接受 `DavPath`，而是接受产品自己的已解析值：`DavFileSystem::Target`。产品在请求开始时
-调用一次 `DavRequestResource::resolve`（内部走 `DavFileSystem::resolve`），之后 `metadata`、`DavLockSystem` 的 `discover`、
+读端口不接受 `DavPath`，而是接受产品自己的已解析值：`DavResolve::Target`。`DavResolve` 是唯一的解析端口，
+`DavFileSystem` 和 `DavIfStateResolver` 都以它为父 trait。产品在请求开始时调用一次
+`DavRequestResource::resolve(&filesystem, &request_head)`，之后 `metadata`、`DavLockSystem` 的 `discover`、
 `discover_members`、`conflicting_locks`、`prepare_lock`，以及 `unlock` / `refresh` 收到的
 `DavLockRemoval` / `DavLockRenewal`，都拿这个值。按 id 存资源的产品因此每个请求只把路径转成资源一次；
 第二次解析同一个 target 没有输入可用，由编译器保证。
@@ -361,12 +362,15 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 - 类型归产品所有，只由产品的 `resolve` 构造。Forge 不要求 `Clone` 或 `'static`，也不跨调用保存它。
 - `DavLockSystem::Target` 必须与 `DavFileSystem::Target` 相同：引擎函数写成
   `&dyn DavFileSystem<Target = T>` 和 `&dyn DavLockSystem<Target = T>`，两个 backend 不一致时无法编译。
-- 请求自己的资源是 `DavRequestResource<T>`，只能由 `DavRequestResource::resolve` 从请求的 `DavRequestTarget` 构造。
-  `If` 的无标签列表作用于它，所以 `enforce_if_header_with_backends`、`plan_conditionals_with_backends` 和
-  `resolve_mutation_credentials` 只收这个类型；目的地、父级或 `If` 标签资源都是普通的 `T`，传不进去。
+- 请求自己的资源是 `DavRequestResource<'h, T>`，只能由 `DavRequestResource::resolve` 从解析好的 `DavRequestHead` 构造，
+  并持有这个 head。`DavRequestHead` 和 `DavRequestTarget` 的路径字段是私有的（读用 `target()`），只来自对请求的解析，
+  所以不能为别的路径造一个 head。`enforce_if_header`、`enforce_if_header_with_backends`、`plan_conditionals*` 和
+  `resolve_mutation_credentials` 只收这个资源，`If` header、origin 和 method 都从它的 head 读，资源和 header 不会来自两个请求；
+  目的地、父级或 `If` 标签资源都是普通的 `T`，传不进去。
 - mount 内每个路径都能解析。不存在的路径，**包括祖先集合不存在的路径**，解析为未映射的 target，它的 `metadata` 是
   `FsError::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
-  （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 从不返回 `NotFound`。
+  （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 的错误是 `DavResolveError`
+  （`Forbidden`、`InvalidInput`、`Internal`），没有 “not found”，返回它的 adapter 编译不过。
 - target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`、`lock`）仍收路径，在自己的事务里复核。
 - `If` header：无标签的列表和标签等于请求资源的列表读请求的 target，不再解析；集合带不带结尾 `/` 算同一个资源。
   其他标签资源每个资源解析一次、读一次状态，不论有几个列表提到它。
@@ -377,7 +381,7 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 
 ```rust
 // 每个请求一次。
-let resource = aster_forge_webdav::ports::backend::DavRequestResource::resolve(&filesystem, &request_target).await?;
+let resource = aster_forge_webdav::ports::backend::DavRequestResource::resolve(&filesystem, &request_head).await?;
 // MOVE：目的地和两个父级各解析一次。
 let destination = filesystem.resolve(&destination_path).await?;
 let source_parent =
@@ -403,7 +407,6 @@ aster_forge_webdav::methods::resource::enforce_parent_collection(&filesystem, &d
 
 ```rust
 let credentials = aster_forge_webdav::ports::credential::resolve_mutation_credentials(
-    &request_head,
     principal, // DavPrincipal::Authenticated(id) or DavPrincipal::Anonymous
     &filesystem,
     &locks,

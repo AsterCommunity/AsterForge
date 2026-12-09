@@ -69,11 +69,11 @@ fn a_lock_first_seen_by_the_mkcol_transaction_answers_like_the_check_before_it()
         let before = Locks::default();
         let after = Locks::new(vec![lock("/locked/", TOKEN, Some(ALICE))]);
         let credentials = credentials(&before, &request, principal(BOB)).expect("If is true");
-        let check = |locks| block_on(parent_unlocked(locks, &request.target(), &credentials));
+        let check = |locks| block_on(parent_unlocked(locks, request.target(), &credentials));
 
         assert_eq!(check(&before), Ok(()));
         let backend = Backend { locks: &after.held };
-        let in_transaction = block_on(backend.create_dir(&request.target(), credentials.clone()))
+        let in_transaction = block_on(backend.create_dir(request.target(), credentials.clone()))
             .expect_err("the new lock refuses the MKCOL");
         let earlier = check(&after).expect_err("the check sees the lock now");
 

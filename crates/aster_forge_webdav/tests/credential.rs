@@ -308,11 +308,11 @@ fn passes(locks: &Locks, method: DavMethod, if_header: Option<&str>, who: DavPri
     let credentials = credentials(locks, &request, who).expect("If is true");
     let target = block_on(enforce_unlocked(
         locks,
-        &on(&request.target()),
+        &on(request.target()),
         DavTreeDepth::Zero,
         &credentials,
     ));
-    let parent = block_on(parent_unlocked(locks, &request.target(), &credentials));
+    let parent = block_on(parent_unlocked(locks, request.target(), &credentials));
     for result in [&target, &parent] {
         if let Err(error) = result {
             assert!(
@@ -431,7 +431,7 @@ fn rfc4918_7_4_membership_and_member_content_need_their_own_locks() {
     ] {
         let request = request(DavMethod::Delete, "/locked/member", Some(&if_header));
         let credentials = credentials(&locks, &request, principal(ALICE)).expect("If is true");
-        let target = &request.target();
+        let target = request.target();
         assert_eq!(
             block_on(enforce_unlocked(
                 &locks,
@@ -522,7 +522,7 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
         assert_eq!(
             block_on(enforce_unlocked(
                 &locks,
-                &on(&request.target()),
+                &on(request.target()),
                 DavTreeDepth::Zero,
                 &credentials
             )),
@@ -556,7 +556,7 @@ fn rfc4918_6_6_expired_locks_do_not_count() {
     assert!(matches!(
         block_on(refresh_lock(
             &own,
-            &on(&request.target()),
+            &on(request.target()),
             TOKEN,
             None,
             &credentials
@@ -564,11 +564,11 @@ fn rfc4918_6_6_expired_locks_do_not_count() {
         Err(DavLockError::TokenMismatch)
     ));
     assert!(matches!(
-        block_on(unlock(&own, &on(&request.target()), TOKEN, &credentials)),
+        block_on(unlock(&own, &on(request.target()), TOKEN, &credentials)),
         Err(DavLockError::TokenMismatch)
     ));
     assert!(
-        block_on(member_locks(&own, &on(&request.target())))
+        block_on(member_locks(&own, &on(request.target())))
             .expect("member locks")
             .is_empty()
     );
@@ -739,7 +739,7 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
         let credentials = credentials(&locks, &request, who.clone()).expect("If is true");
         let result = block_on(refresh_lock(
             &locks,
-            &on(&request.target()),
+            &on(request.target()),
             TOKEN,
             None,
             &credentials,
