@@ -152,6 +152,13 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 
 L2 已登记的同层依赖：`external_auth → auth`（`default-features = false`，P11 加入），外部身份按 `AccountId` 存储并遵守 auth 的全局加锁顺序。没有反向依赖，`auth` 也不依赖 `external_auth`，所以不会成环。`auth → mail`、`auth → audit`（feature `flows`，只开 `store`，#230）：账号流程在投递事务里用它们的 `create_in` 写发件箱行和审计行。`mail`、`audit` 不依赖任何 auth crate，不会成环。auth 通过 mail 只拿到 `aster_forge_tls` 这个 crate，从不经它选择 TLS 后端（RFC 0003）。
 
+这两条边是**有意的例外**（47，2026-12-09），不是先例：
+
+- `flows` 在一个事务里组合 auth、mail 和 audit，用的是 auth 私有的加锁顺序见证（`AuthTxn` 的各个阶段）。auth 不公开这个见证，L3 crate 就拿不到它。
+- hook 是同步的值构造器：auth 向产品要邮件或审计的值，再经 `mail`、`audit` 的 `create_in` 写入。这两个 crate 都不回调 auth，所以边是单向的，不会成环。
+
+**后续规则**：下次再有 L2 crate 想加指向 `mail` 或 `audit` 的同层依赖时，先重新评估把账号流程拆成一个 L3 crate，而不是继续加 L2 的边。
+
 ### L3 组合
 
 | Crate | 职责 | 现在的依赖 |

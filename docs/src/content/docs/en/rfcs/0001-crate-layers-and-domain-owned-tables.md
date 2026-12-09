@@ -160,6 +160,13 @@ Registered L0 same-layer edges to `logging` (#295 L2), one for each L0 crate tha
 
 Registered L2 same-layer edge: `external_auth → auth` (`default-features = false`, added in P11). External identities are keyed by `AccountId` and follow auth's global lock order. Nothing points back, and `auth` doesn't depend on `external_auth`, so there is no cycle. `auth → mail` and `auth → audit` (feature `flows`, `store` only, #230): the account flows write the outbox row and the audit row with their `create_in` in the delivery transaction. Neither `mail` nor `audit` depends on an auth crate, so there is no cycle. Through `mail`, `auth` gets the `aster_forge_tls` crate but never selects a TLS backend (RFC 0003).
 
+These two edges are a **deliberate exception** (47, 2026-12-09), not a precedent:
+
+- `flows` composes auth, mail and audit inside one transaction, under auth's private lock-order witness (the `AuthTxn` stages). An L3 crate couldn't hold that witness without auth exposing it.
+- The hooks are synchronous value builders: auth asks the product for a mail or an audit value and writes it through `mail`'s or `audit`'s `create_in`. Neither crate calls back into auth, so the edges stay one-way and acyclic.
+
+**Follow-up rule:** the next time another L2 crate wants a same-layer edge to `mail` or `audit`, re-evaluate splitting the account flows into an L3 crate first, instead of adding more L2 edges.
+
 ### L3 compositions
 
 | Crate | Role | Current dependencies |
