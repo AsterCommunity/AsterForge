@@ -112,7 +112,7 @@ fn counting_metrics() -> (
     impl Fn() -> crate::CacheMetrics,
     impl Fn() -> Vec<crate::CacheEvent>,
 ) {
-    use crate::gcra::tests::CountingRecorder;
+    use crate::rate::gcra::tests::CountingRecorder;
     let recorder = std::sync::Arc::new(CountingRecorder::default());
     let metrics = {
         let recorder = recorder.clone();

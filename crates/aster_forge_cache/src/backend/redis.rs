@@ -7,11 +7,11 @@
 //! are logged and fall back for that single operation without degrading the backend.
 //! Cache groups have their own rules (see `groups`).
 
-use super::{
+use crate::{
     CacheBackend, CacheEndpoint, CacheError, CacheEvent, CacheGroup, CacheMetrics, GcraError,
     GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource, GcraStartupError,
     GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result,
-    memory::MemoryCache,
+    backend::memory::MemoryCache,
 };
 use aster_forge_redis::RedisDriverError;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
@@ -538,7 +538,7 @@ where
         clock: &dyn TimeSource,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
-        crate::gcra::check_key(key)?;
+        crate::rate::gcra::check_key(key)?;
         let redis_key = gcra_redis_key(key);
         match self
             .redis_operation(

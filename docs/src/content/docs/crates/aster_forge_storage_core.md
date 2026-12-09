@@ -40,7 +40,7 @@ aster_forge_storage_core = { git = "https://github.com/AsterCommunity/AsterForge
 
 ## Object key
 
-模块：`object_key`
+源码：`src/object_key.rs`（模块私有，条目从 crate 根导出）
 
 主要 API：
 
@@ -67,7 +67,7 @@ local / S3-style adapter 做具体对象操作时优先用更明确的 helper：
 
 ## S3 config
 
-模块：`s3_config`
+源码：`src/s3_config.rs`（模块私有，条目从 crate 根导出）
 
 主要 API：
 
