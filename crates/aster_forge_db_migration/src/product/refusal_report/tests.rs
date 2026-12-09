@@ -28,8 +28,8 @@ fn the_list_is_capped_and_counts_the_rest() {
         .list("- ", (0..REFUSAL_REPORT_LINES + 3).map(|n| n.to_string()))
         .into_string();
     assert_eq!(over.lines().count(), 1 + REFUSAL_REPORT_LINES + 1);
-    assert!(over.contains(&format!("\n- {}\n", REFUSAL_REPORT_LINES - 1)));
-    assert!(!over.contains(&format!("\n- {}\n", REFUSAL_REPORT_LINES)));
+    assert!(over.contains(&format!("\n- {last}\n", last = REFUSAL_REPORT_LINES - 1)));
+    assert!(!over.contains(&format!("\n- {REFUSAL_REPORT_LINES}\n")));
     assert!(over.ends_with("\n- and 3 more"), "{over}");
 }
 
