@@ -577,7 +577,8 @@ async fn contract(backend: Backend) {
     the_step_keeps_the_budget_and_the_version(backend).await;
     a_dropped_pending_sign_in_completes_nothing(backend).await;
     no_second_factors_is_refused_with_the_mfa_tables(backend).await;
-    reverify_needs_the_second_factor(backend).await;
+    reverify_takes_the_code_on_a_totp_account(backend).await;
+    reverify_without_totp_takes_a_first_factor(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -646,7 +647,8 @@ use schema::{
 use sign_in::{
     a_dropped_pending_sign_in_completes_nothing, a_recorded_first_factor_never_signs_in_alone,
     a_totp_account_needs_its_second_factor, no_second_factors_is_refused_with_the_mfa_tables,
-    reverify_needs_the_second_factor, the_step_keeps_the_budget_and_the_version,
+    reverify_takes_the_code_on_a_totp_account, reverify_without_totp_takes_a_first_factor,
+    the_step_keeps_the_budget_and_the_version,
 };
 use totp::{
     concurrent_verifications_of_one_code_have_one_winner, enrolment_expires_exactly_at_300_seconds,

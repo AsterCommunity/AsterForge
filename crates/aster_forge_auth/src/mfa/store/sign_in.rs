@@ -4,30 +4,9 @@ use std::time::Duration;
 
 use super::{MfaStore, Result, SecondFactorOutcome, lock_factor};
 use crate::account::stage::Mfa;
-use crate::accounts::{Factors, NewSession, PendingSignIn, SignInPurpose};
+use crate::accounts::{NewSession, PendingSignIn, Plan, SignInPurpose};
 use crate::mfa::SecondFactorBudget;
 use aster_forge_db::lock::LockedOne;
-
-/// What the user gave for the second factor at this sign-in.
-#[derive(Clone, Copy)]
-pub enum SecondFactorInput<'a> {
-    /// Nothing yet: enough only for an account without a second factor.
-    None,
-    /// A TOTP code ([`MfaStore::verify_totp_in`]).
-    Totp(&'a str),
-    /// A recovery code ([`MfaStore::use_recovery_code_in`]).
-    RecoveryCode(&'a str),
-}
-
-impl std::fmt::Debug for SecondFactorInput<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::None => "None",
-            Self::Totp(_) => "Totp(..)",
-            Self::RecoveryCode(_) => "RecoveryCode(..)",
-        })
-    }
-}
 
 /// What [`MfaStore::second_factor_in`] decided.
 #[derive(Debug)]
@@ -69,12 +48,21 @@ impl MfaStore {
     /// a first factor becomes a [`SignedIn`](crate::accounts::SignedIn) (or, confirming in place,
     /// a [`Reverified`](crate::accounts::Reverified)) in a product with second factors.
     ///
+    /// For a new session ([`NewSession`], with a
+    /// [`SecondFactorInput`](crate::accounts::SecondFactorInput)):
+    ///
     /// | First factor | `input` | Decision |
     /// |---|---|---|
-    /// | Passkey with user verification | any (not read) | signed in: the passkey counts as both factors |
-    /// | Password, passkey with presence only | `None` | signed in when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] |
-    /// | Recorded for a second-factor step ([`FirstFactor::from_mfa_flow`](crate::accounts::FirstFactor::from_mfa_flow)) | `None` | [`SignInDecision::SecondFactorNeeded`]: never signed in without a second factor |
-    /// | Any of the last two | `Totp`, `RecoveryCode` | signed in when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
+    /// | Passkey with user verification | any (not read) | completed: the passkey counts as both factors |
+    /// | Password, passkey with presence only | `None` | completed when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] |
+    /// | Recorded for a second-factor step ([`FirstFactor::from_mfa_flow`](crate::accounts::FirstFactor::from_mfa_flow)) | `None` | [`SignInDecision::SecondFactorNeeded`]: never completed without a second factor |
+    /// | Any of the last two | `Totp`, `RecoveryCode` | completed when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
+    ///
+    /// Confirming in place ([`InPlace`](crate::accounts::InPlace), with a
+    /// [`ReverifyInput`](crate::accounts::ReverifyInput)), the live session is one factor: an
+    /// account with TOTP confirms with a code alone or a passkey with user verification, never
+    /// with a password alone ([`SignInDecision::SecondFactorNeeded`]) or a recovery code; one
+    /// without confirms with a password or a passkey, never with a code.
     ///
     /// Forge's guarantee covers TOTP and recovery codes. A passkey is the product's word (Forge
     /// does not verify `WebAuthn` assertions, #529); an instance that requires an email code at
@@ -87,19 +75,15 @@ impl MfaStore {
     pub async fn second_factor_in<'t, P: SignInPurpose>(
         &self,
         pending: PendingSignIn<'t, Mfa, P>,
-        input: SecondFactorInput<'_>,
+        input: P::Input<'_>,
         budget: &SecondFactorBudget,
     ) -> Result<SignInDecision<'t, P>> {
         let auth = pending.step_auth();
-        let checked = match (pending.factors(), input) {
-            (Factors::Both, _) => SecondFactorOutcome::Accepted,
-            (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::Totp(code)) => {
-                self.verify_totp_in(auth, budget, code).await?
-            }
-            (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::RecoveryCode(code)) => {
-                self.use_recovery_code_in(auth, budget, code).await?
-            }
-            (Factors::FirstOnly, SecondFactorInput::None) => {
+        let checked = match pending.plan(input) {
+            Plan::Accept => SecondFactorOutcome::Accepted,
+            Plan::Totp(code) => self.verify_totp_in(auth, budget, code).await?,
+            Plan::RecoveryCode(code) => self.use_recovery_code_in(auth, budget, code).await?,
+            Plan::UnlessTotp => {
                 let db = &auth.transaction();
                 let has_totp = match lock_factor(db, auth.account()).await? {
                     LockedOne::Found(row) => row.into_row().secret_envelope.is_some(),
@@ -110,9 +94,8 @@ impl MfaStore {
                 }
                 SecondFactorOutcome::Accepted
             }
-            (Factors::AwaitsSecond, SecondFactorInput::None) => {
-                return Ok(decided(SignInDecision::SecondFactorNeeded));
-            }
+            Plan::AskForCode => return Ok(decided(SignInDecision::SecondFactorNeeded)),
+            Plan::Refuse => SecondFactorOutcome::Rejected,
         };
         Ok(decided(match checked {
             SecondFactorOutcome::Accepted => SignInDecision::Completed(pending.complete()),

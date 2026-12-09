@@ -79,14 +79,14 @@ pub use migrations::migrations;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
-#[cfg(feature = "mfa")]
-pub(crate) use proof::Factors;
 pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
 };
+#[cfg(feature = "mfa")]
+pub(crate) use sign_in::purpose::Plan;
 pub use sign_in::{
     InPlace, NewSession, NoSecondFactors, NoSecondFactorsError, PendingSignIn, Reverified,
-    SignInPurpose, SignedIn,
+    ReverifyInput, SecondFactorInput, SignInPurpose, SignedIn,
 };
 pub use store::AccountStore;

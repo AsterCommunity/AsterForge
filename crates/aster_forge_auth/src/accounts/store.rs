@@ -102,7 +102,7 @@ impl AccountStore {
                 .await?
             {
                 Some(held) => {
-                    SignInLock::Pending(PendingSignIn::new(held, by.factors, NewSession::new()))
+                    SignInLock::Pending(PendingSignIn::new(held, NewSession::new(by.factors)))
                 }
                 None => SignInLock::Refused,
             },
@@ -149,23 +149,20 @@ impl AccountStore {
         )
     }
 
-    /// "Confirm it's you" in a live session: the user passes a first factor again, and the
+    /// "Confirm it's you" in a live session: the user is to prove again who they are, and the
     /// session is to count as just signed in. It is [`ReverifyLock::Pending`] when, under the
-    /// account's lock, the factor and the session are the same account, the session is live, and
-    /// the factor passed at the account's current session version; else
-    /// [`ReverifyLock::SignInAgain`], with nothing written.
+    /// account's lock, the session is live (its version is current and the account may sign in);
+    /// else [`ReverifyLock::SignInAgain`], with nothing written.
     ///
-    /// The pending confirmation needs the same second-factor step as a sign-in, in this
-    /// transaction (`MfaStore::second_factor_in`, or
-    /// [`NoSecondFactors::sign_in`](super::NoSecondFactors::sign_in)): an account
-    /// with TOTP needs its code after a password. Only that step gives the
-    /// [`Reverified`](super::Reverified) the
-    /// product moves this session's sign-in time with; the session version does not move, so no
-    /// session ends. Then the product repeats the action that asked for a recent sign-in.
-    ///
-    /// `by` is the factor the product's sign-in flow gives: a password through the
-    /// [`CredentialVerifier`](crate::CredentialVerifier), with its backoff, or a passkey, as for
-    /// [`Self::lock_first_factor`].
+    /// The pending confirmation is completed by the second-factor step in this transaction
+    /// (`MfaStore::second_factor_in`, or
+    /// [`NoSecondFactors::sign_in`](super::NoSecondFactors::sign_in)) with what the user gave, a
+    /// [`ReverifyInput`](super::ReverifyInput): the live session already counts as one factor, so
+    /// an account with TOTP confirms with its code alone (or a passkey with user verification),
+    /// and one without confirms with a password or a passkey. Only that step gives the
+    /// [`Reverified`](super::Reverified) the product moves this session's sign-in time with; the
+    /// session version does not move, so no session ends. Then the product repeats the action
+    /// that asked for a recent sign-in.
     ///
     /// # Errors
     ///
@@ -174,13 +171,8 @@ impl AccountStore {
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
         session: &SessionProof,
-        by: &FirstFactor,
     ) -> Result<ReverifyLock<'t>> {
         let session = session.proven();
-        if by.account != session.account || by.session_version != session.session_version {
-            aster_forge_logging::debug!(reason = "factor", "reverify refused");
-            return Ok(ReverifyLock::SignInAgain);
-        }
         let Some(held) = self
             .hold_signed_in(auth, session.account, session.session_version)
             .await?
@@ -190,7 +182,6 @@ impl AccountStore {
         };
         Ok(ReverifyLock::Pending(PendingSignIn::new(
             held,
-            by.factors,
             InPlace::new(session.session.clone()),
         )))
     }

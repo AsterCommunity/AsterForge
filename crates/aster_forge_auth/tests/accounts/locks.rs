@@ -363,7 +363,7 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
                 return Ok::<_, AccountStoreError>(None);
             };
             Ok(no_second
-                .sign_in(pending.advance::<Mfa>())
+                .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
                 .map(|signed_in| signed_in.held().account().id()))
         })
         .await

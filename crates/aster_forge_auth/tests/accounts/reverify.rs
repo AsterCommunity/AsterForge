@@ -2,7 +2,7 @@
 //! clock read under the lock, and nothing else about it changes. A product without second factors
 //! completes it with `NoSecondFactors`; the MFA tests cover the second-factor step.
 
-use aster_forge_auth::accounts::{NoSecondFactors, ReverifyLock, SessionProofError};
+use aster_forge_auth::accounts::{NoSecondFactors, ReverifyInput, ReverifyLock, SessionProofError};
 
 use super::*;
 
@@ -31,26 +31,38 @@ async fn no_second(db: &DatabaseConnection) -> NoSecondFactors {
         .expect("no second-factor tables")
 }
 
-/// [`AccountStore::reverify`] and the second-factor step in one transaction: what it confirmed,
-/// or `None`. Writes nothing of the product's.
+/// [`AccountStore::reverify`] and the second-factor step in one transaction, with a first
+/// factor: what it confirmed, or `None`. Writes nothing of the product's.
 async fn reverified(
     db: &DatabaseConnection,
     store: &AccountStore,
     session: &SessionProof,
     by: &FirstFactor,
 ) -> Option<Confirmed> {
+    reverified_with(db, store, session, ReverifyInput::FirstFactor(by)).await
+}
+
+/// [`reverified`] with any input.
+async fn reverified_with(
+    db: &DatabaseConnection,
+    store: &AccountStore,
+    session: &SessionProof,
+    input: ReverifyInput<'_>,
+) -> Option<Confirmed> {
     let steps = no_second(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let ReverifyLock::Pending(pending) = store.reverify(auth, session, by).await? else {
+        let ReverifyLock::Pending(pending) = store.reverify(auth, session).await? else {
             return Ok::<_, AccountStoreError>(None);
         };
-        Ok(steps.sign_in(pending.advance::<Mfa>()).map(|reverified| {
-            let (_, session, signed_in_at) = reverified.into_parts();
-            Confirmed {
-                session,
-                signed_in_at,
-            }
-        }))
+        Ok(steps
+            .sign_in(pending.advance::<Mfa>(), input)
+            .map(|reverified| {
+                let (_, session, signed_in_at) = reverified.into_parts();
+                Confirmed {
+                    session,
+                    signed_in_at,
+                }
+            }))
     })
     .await
     .expect("reverify")
@@ -97,10 +109,12 @@ async fn confirm(
     by: &FirstFactor,
 ) -> Result<bool, ConfirmError> {
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let ReverifyLock::Pending(pending) = store.reverify(auth, session, by).await? else {
+        let ReverifyLock::Pending(pending) = store.reverify(auth, session).await? else {
             return Ok(false);
         };
-        let Some(reverified) = steps.sign_in(pending.advance::<Mfa>()) else {
+        let Some(reverified) =
+            steps.sign_in(pending.advance::<Mfa>(), ReverifyInput::FirstFactor(by))
+        else {
             return Ok(false);
         };
         let (held, session, signed_in_at) = reverified.into_parts();
@@ -322,6 +336,11 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
         ),
         Err(SessionProofError::Restricted),
         "a session that must change its password can't ask"
+    );
+    assert_eq!(
+        reverified_with(&db, &store, &session, ReverifyInput::Totp("123456")).await,
+        None,
+        "a code, without second factors"
     );
     assert_eq!(
         reverified(&db, &store, &session, &passkey_of(&bob)).await,

@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, NewAccount,
-    NewStanding, NoSecondFactors, PasskeyVerification, Recency, SessionKind, SessionLock,
-    SessionProof, SignInLock,
+    NewStanding, NoSecondFactors, PasskeyVerification, Recency, SecondFactorInput, SessionKind,
+    SessionLock, SessionProof, SignInLock,
 };
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::{

@@ -143,12 +143,15 @@ cutover: stop old instances before the new one migrates. (#139)
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
-  - "Confirm it's you" in place: `reverify(auth, &SessionProof, &FirstFactor)` is
-    `ReverifyLock::Pending` when, under the account's lock, the factor and the session are the same
-    account, the session is live and the factor passed at the current session version; else
-    `SignInAgain`. The same second-factor step as a sign-in completes it
-    (`PendingSignIn<'t, S, P>` with the sealed `SignInPurpose`: `NewSession` into `SignedIn`,
-    `InPlace` into `Reverified`), so an account with TOTP needs its code. `Reverified` (not
+  - "Confirm it's you" in place: `reverify(auth, &SessionProof)` is `ReverifyLock::Pending` when,
+    under the account's lock, the session is live; else `SignInAgain`. The second-factor step
+    completes it with a `ReverifyInput` (`PendingSignIn<'t, S, P>` with the sealed `SignInPurpose`:
+    `NewSession` takes a `SecondFactorInput` and completes into `SignedIn`, `InPlace` takes a
+    `ReverifyInput` and completes into `Reverified`; `SecondFactorInput` moves to `accounts`). The
+    live session counts as one factor: an account with TOTP confirms with a code alone (one
+    attempt of the budget first) or a passkey with user verification, never with a password alone
+    (`SecondFactorNeeded`) or a recovery code; one without confirms with a password or a passkey,
+    never with a code. `Reverified` (not
     `Clone`, `must_use`) gives the lock, the session (the token's `sid`, which `SessionProof` now
     keeps; the proofs are `Clone`, no longer `Copy`) and its new sign-in time, the clock read under
     the lock, for the product's update of exactly that one live session row in the same

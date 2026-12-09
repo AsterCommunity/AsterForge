@@ -3,9 +3,9 @@
 
 use aster_forge_auth::accounts::{
     Account, AccountStoreError, FirstFactor, InPlace, NoSecondFactors, NoSecondFactorsError,
-    PasskeyVerification, ReverifyLock, SessionProof, SignInLock,
+    PasskeyVerification, ReverifyInput, ReverifyLock, SecondFactorInput, SessionProof, SignInLock,
 };
-use aster_forge_auth::mfa::{SecondFactorInput, SignInDecision};
+use aster_forge_auth::mfa::SignInDecision;
 use aster_forge_auth::{
     AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
     Restriction, SessionId, TokenLifetime, TokenLifetimes,
@@ -419,29 +419,28 @@ fn session_of(account: &Account) -> SessionProof {
     SessionProof::new(&token, account, unix(T0)).expect("a session proof")
 }
 
-/// A confirmation in place by `first` with `input`, in one committed transaction: the decision's
-/// name, or `refused` when the account's lock refused it.
+/// A confirmation in place with `input`, in one committed transaction on `budget`: the decision's
+/// name (`reverified` when it completed), or `refused` when the account's lock refused the
+/// session.
 async fn reverify(
     db: &DatabaseConnection,
     store: &Stores,
     session: &SessionProof,
-    first: &FirstFactor,
-    input: SecondFactorInput<'_>,
+    input: ReverifyInput<'_>,
+    budget: &SecondFactorBudget,
 ) -> &'static str {
-    let budget = ample().await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let ReverifyLock::Pending(pending) = store.accounts.reverify(auth, session, first).await?
-        else {
+        let ReverifyLock::Pending(pending) = store.accounts.reverify(auth, session).await? else {
             return Ok::<_, StepError>("refused");
         };
         let decision: SignInDecision<'_, InPlace> = store
             .mfa
-            .second_factor_in(pending.advance::<Mfa>(), input, &budget)
+            .second_factor_in(pending.advance::<Mfa>(), input, budget)
             .await?;
         Ok(match decision {
             SignInDecision::Completed(reverified) => {
                 let (held, confirmed, _) = reverified.into_parts();
-                assert_eq!(held.account().id(), first.account(), "the account locked");
+                assert_eq!(held.account().id(), session.account(), "the account locked");
                 assert_eq!(confirmed.as_str(), "session-1", "the proof's session");
                 "reverified"
             }
@@ -452,46 +451,141 @@ async fn reverify(
     .expect("reverify")
 }
 
-/// Confirming in place on an account with TOTP needs the code, as a sign-in does: a first factor
-/// alone gives no `Reverified`, and a passkey with user verification counts as both.
-pub(super) async fn reverify_needs_the_second_factor(backend: Backend) {
+/// On an account with TOTP the live session is one factor and the code the other: the code alone
+/// confirms, and so does a passkey with user verification. A password alone (or a passkey with
+/// presence only, the same one factor) asks for the code; a recovery code, which is for a lost
+/// device, confirms nothing and is not spent; a spent budget answers without checking the code.
+pub(super) async fn reverify_takes_the_code_on_a_totp_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     adopt_fixed(&db, &store, ALICE).await;
+    let codes = in_txn!(store, &db, ALICE, |auth| store
+        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
+    .expect("codes");
+    let recovery = codes.codes()[0].to_owned();
     let alice = account(&store, &db, ALICE).await;
     let session = session_of(&alice);
+    let budget = ample().await;
     let one_factor = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
 
     assert_eq!(
-        reverify(&db, &store, &session, &one_factor, SecondFactorInput::None).await,
+        reverify(
+            &db,
+            &store,
+            &session,
+            ReverifyInput::FirstFactor(&one_factor),
+            &budget
+        )
+        .await,
         "second_factor_needed",
-        "a first factor alone does not confirm a TOTP account"
+        "a password alone does not confirm a TOTP account"
+    );
+    assert_eq!(
+        reverify(
+            &db,
+            &store,
+            &session,
+            ReverifyInput::Totp(&recovery),
+            &budget
+        )
+        .await,
+        "rejected",
+        "a recovery code does not confirm"
+    );
+    assert_eq!(
+        store
+            .status(ALICE)
+            .await
+            .expect("status")
+            .recovery_codes_remaining,
+        2,
+        "and is not spent"
     );
     let right = raw_code_at(FIXED, T0);
     assert_eq!(
+        reverify(&db, &store, &session, ReverifyInput::Totp(&right), &budget).await,
+        "reverified",
+        "the code alone confirms"
+    );
+    let both = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
+    assert_eq!(
         reverify(
             &db,
             &store,
             &session,
-            &one_factor,
-            SecondFactorInput::Totp(&right)
+            ReverifyInput::FirstFactor(&both),
+            &budget
         )
         .await,
         "reverified",
-        "with the code it does"
+        "a passkey with user verification confirms"
+    );
+
+    let budget_clock = TestClock::at(T0);
+    let tight = budget_on(
+        memory(),
+        &budget_clock,
+        1,
+        60,
+        "com.example.test.mfa-reverify",
+    )
+    .await;
+    clock.advance(STEP);
+    let wrong = wrong_code(FIXED, T0 + STEP);
+    assert_eq!(
+        reverify(&db, &store, &session, ReverifyInput::Totp(&wrong), &tight).await,
+        "rejected",
+        "a wrong code"
+    );
+    let next = raw_code_at(FIXED, T0 + STEP);
+    assert_eq!(
+        reverify(&db, &store, &session, ReverifyInput::Totp(&next), &tight).await,
+        "limited",
+        "the budget is spent: the code is not checked"
+    );
+    assert_eq!(
+        verify(&db, &store, ALICE, &ample().await, &next).await,
+        SecondFactorOutcome::Accepted,
+        "and was not spent"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// On an account without a second factor a password (or a passkey) confirms, and a code is
+/// refused: there is no TOTP to check it against.
+pub(super) async fn reverify_without_totp_takes_a_first_factor(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    let bob = account(&store, &db, BOB).await;
+    let session = session_of(&bob);
+    let budget = ample().await;
+    let one_factor = FirstFactor::passkey(&bob, PasskeyVerification::PresenceOnly);
+    assert_eq!(
+        reverify(
+            &db,
+            &store,
+            &session,
+            ReverifyInput::FirstFactor(&one_factor),
+            &budget
+        )
+        .await,
+        "reverified",
+        "a password confirms an account without TOTP"
     );
     assert_eq!(
         reverify(
             &db,
             &store,
             &session,
-            &FirstFactor::passkey(&alice, PasskeyVerification::UserVerified),
-            SecondFactorInput::None
+            ReverifyInput::Totp(&raw_code_at(FIXED, T0)),
+            &budget
         )
         .await,
-        "reverified",
-        "a passkey with user verification counts as both"
+        "rejected",
+        "a code on an account without TOTP"
     );
     db.close().await.expect("close");
     database.cleanup().await;
