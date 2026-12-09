@@ -4,6 +4,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::Username;
 use chrono::{DateTime, Utc};
 
+use super::list::StandingKind;
 use crate::{AccountId, AccountPublicId, CredentialAccount, PasswordHash, SessionVersion};
 
 /// Whether an administrator lets the account be used.
@@ -61,16 +62,22 @@ impl EmailStanding {
         }
     }
 
+    /// The standing without the time of the proof.
+    #[must_use]
+    pub const fn kind(self) -> StandingKind {
+        match self {
+            Self::AwaitingActivation => StandingKind::AwaitingActivation,
+            Self::AwaitingClaim => StandingKind::AwaitingClaim,
+            Self::Unchecked => StandingKind::Unchecked,
+            Self::Assumed => StandingKind::Assumed,
+            Self::Proven { .. } => StandingKind::Proven,
+        }
+    }
+
     /// The stored and logged name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::AwaitingActivation => "awaiting_activation",
-            Self::AwaitingClaim => "awaiting_claim",
-            Self::Unchecked => "unchecked",
-            Self::Assumed => "assumed",
-            Self::Proven { .. } => "proven",
-        }
+        self.kind().as_str()
     }
 }
 

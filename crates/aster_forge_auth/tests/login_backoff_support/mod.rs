@@ -9,10 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use aster_forge_auth::{
-    BackoffSecondsBounds, BoundedSetting, LoginBackoff, LoginBackoffDecision, LoginBackoffKey,
-    LoginBackoffPolicy,
+    BackoffSecondsBounds, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
 };
 use aster_forge_cache::CacheBackend;
+use aster_forge_utils::setting::Bounds as _;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 

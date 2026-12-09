@@ -267,7 +267,7 @@ fn recovery_code_generation_gives_distinct_codes_and_their_hashes() {
         super::RecoveryCodeCount::new::<32>(),
     ] {
         let (codes, hashes) = RecoveryCodes::generate(count);
-        let count = count.get() as usize;
+        let count = count.get::<usize>();
         let shown = codes.codes();
         assert_eq!(shown.len(), count);
         assert_eq!(hashes.len(), count);

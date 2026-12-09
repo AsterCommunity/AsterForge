@@ -1,199 +1,122 @@
-//! The `read_*` helpers: a typed value from a runtime configuration lookup, or the default when
-//! the stored value is invalid, logged once per key per load (#294).
+//! Typed runtime settings (#478): a stored value is parsed into its type, or refused with an
+//! error that names the key and never the stored text.
+//!
+//! The types are those of `aster_forge_utils::setting` (`Bounded<B>` for a number in a range,
+//! `Switch`, `FiniteF32`), Forge's own settings built on them (`aster_forge_auth::TokenLifetime`,
+//! ...), `bool` for a strict `true`/`false`, `String`, or any product type that implements
+//! `FromStr` with an error whose `Display` never contains the input.
 
-use super::{
-    parse_bool_like_value, parse_bounded_u8, parse_bounded_u64, parse_finite_f32,
-    parse_non_negative_u64, parse_positive_i32, parse_positive_u32, parse_positive_u64,
-};
-use crate::ConfigValueLookup;
+use std::error::Error;
+use std::fmt::Display;
+use std::str::FromStr;
 
-/// Reads a positive `u64` from a runtime configuration lookup.
-pub fn read_positive_u64<L>(lookup: &L, key: &str, default: u64) -> u64
+use crate::{ConfigCoreError, ConfigValueLookup, Result};
+
+/// A stored runtime setting that does not parse into its type.
+///
+/// `Display` names the key, never the stored text; the type's parse error is the `source()`,
+/// which says which rule the value broke (`SettingError`: the setting and its range). Print the
+/// whole chain to the operator: the key alone does not say what to fix.
+#[derive(thiserror::Error)]
+#[error("the stored value of {key} is invalid")]
+pub struct ConfigReadError {
+    key: &'static str,
+    #[source]
+    source: Box<dyn Error + Send + Sync>,
+}
+
+/// The key and the parse error's `Display`, never its `Debug`: a product type's `Debug` may hold
+/// the input, its `Display` must not.
+impl std::fmt::Debug for ConfigReadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConfigReadError")
+            .field("key", &self.key)
+            .field("source", &format_args!("{}", self.source))
+            .finish()
+    }
+}
+
+impl ConfigReadError {
+    /// The refused key.
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        self.key
+    }
+}
+
+/// The setting `key` of `lookup` as a `T`: `default` when no value is stored, and a
+/// [`ConfigReadError`] naming `key` when the stored value does not parse. It logs nothing.
+///
+/// Read settings in a [`DerivedConfig`](crate::DerivedConfig) build function, which refuses
+/// startup on an invalid stored value and keeps the last good value on a reload:
+///
+/// ```
+/// use aster_forge_config::{ConfigReadError, SyncConfigSnapshot, read_parsed};
+/// use aster_forge_utils::setting::{Bounded, Positive, Switch};
+///
+/// struct Limits {
+///     page_size: Bounded<Positive>,
+///     public_listing: Switch,
+/// }
+///
+/// fn limits(values: &SyncConfigSnapshot) -> Result<Limits, ConfigReadError> {
+///     Ok(Limits {
+///         page_size: read_parsed(values, "page_size", Bounded::new::<50>())?,
+///         public_listing: read_parsed(values, "public_listing", Switch::from(false))?,
+///     })
+/// }
+/// # let limits = limits(&SyncConfigSnapshot::default()).unwrap();
+/// # assert_eq!((limits.page_size.get::<u64>(), limits.public_listing.get()), (50, false));
+/// ```
+///
+/// # Errors
+///
+/// Returns a [`ConfigReadError`] when the stored value does not parse.
+pub fn read_parsed<T, L>(
+    lookup: &L,
+    key: &'static str,
+    default: T,
+) -> std::result::Result<T, ConfigReadError>
 where
+    T: FromStr,
+    T::Err: Error + Send + Sync + 'static,
     L: ConfigValueLookup + ?Sized,
 {
     match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_positive_u64(&raw) {
-                value
-            } else {
-                report_refused(lookup, key, "not_positive_integer", None);
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a positive `u32` from a runtime configuration lookup.
-pub fn read_positive_u32<L>(lookup: &L, key: &str, default: u32) -> u32
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_positive_u32(&raw) {
-                value
-            } else {
-                report_refused(lookup, key, "not_positive_integer", None);
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a non-negative `u64` from a runtime configuration lookup.
-pub fn read_non_negative_u64<L>(lookup: &L, key: &str, default: u64) -> u64
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_non_negative_u64(&raw) {
-                value
-            } else {
-                report_refused(lookup, key, "not_non_negative_integer", None);
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a `u64` within an inclusive range from a runtime configuration lookup.
-pub fn read_bounded_u64<L>(lookup: &L, key: &str, default: u64, min: u64, max: u64) -> u64
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_bounded_u64(&raw, min, max) {
-                value
-            } else {
-                report_refused(lookup, key, "out_of_range", Some((min, max)));
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a bounded `u8` from a runtime configuration lookup.
-pub fn read_bounded_u8<L>(lookup: &L, key: &str, default: u8, min: u8, max: u8) -> u8
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_bounded_u8(&raw, min, max) {
-                value
-            } else {
-                report_refused(
-                    lookup,
-                    key,
-                    "out_of_range",
-                    Some((u64::from(min), u64::from(max))),
-                );
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a positive `i32` from a runtime configuration lookup.
-pub fn read_positive_i32<L>(lookup: &L, key: &str, default: i32) -> i32
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_positive_i32(&raw) {
-                value
-            } else {
-                report_refused(lookup, key, "not_positive_integer", None);
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a finite `f32` from a runtime configuration lookup.
-pub fn read_finite_f32<L>(lookup: &L, key: &str, default: f32) -> f32
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_finite_f32(&raw) {
-                value
-            } else {
-                report_refused(lookup, key, "not_finite_number", None);
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a bool-like value from a runtime configuration lookup.
-pub fn read_bool<L>(lookup: &L, key: &str, default: bool) -> bool
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    match lookup.get_config_value(key) {
-        Some(raw) => {
-            if let Some(value) = parse_bool_like_value(&raw) {
-                value
-            } else {
-                report_refused(lookup, key, "not_boolean", None);
-                default
-            }
-        }
-        None => default,
-    }
-}
-
-/// Reads a positive `usize` from a runtime configuration lookup.
-pub fn read_positive_usize<L>(lookup: &L, key: &str, default: usize) -> usize
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    let default_u64 = u64::try_from(default).unwrap_or(u64::MAX);
-    if let Ok(value) = usize::try_from(read_positive_u64(lookup, key, default_u64)) {
-        value
-    } else {
-        report_refused(lookup, key, "exceeds_usize", None);
-        default
-    }
-}
-
-/// A reader refused the stored value of `key` and used its default: WARN at the first refusal of
-/// the key since the lookup was loaded, DEBUG at every other read
-/// ([`ConfigValueLookup::first_refusal`]). `reason` says which rule the value broke; `bounds`
-/// are a range rule's limits. Never the value.
-fn report_refused<L>(lookup: &L, key: &str, reason: &'static str, bounds: Option<(u64, u64)>)
-where
-    L: ConfigValueLookup + ?Sized,
-{
-    let (min, max) = (bounds.map(|(min, _)| min), bounds.map(|(_, max)| max));
-    if lookup.first_refusal(key) {
-        aster_forge_logging::warn!(
+        None => Ok(default),
+        Some(stored) => stored.parse().map_err(|source| ConfigReadError {
             key,
-            reason,
-            min,
-            max,
-            "invalid runtime config; using default"
-        );
-    } else {
-        aster_forge_logging::debug!(
-            key,
-            reason,
-            min,
-            max,
-            "invalid runtime config; using default"
-        );
+            source: Box::new(source),
+        }),
     }
+}
+
+/// The write-path normalizer of a typed setting: `value` parsed as a `T` and stored in `T`'s
+/// form (`Display`), such as `30` for a number given ` 30 `. It has the shape of a
+/// [`ConfigNormalizer`](crate::ConfigNormalizer), so a definition takes it as it is:
+/// `normalize_fn: Some(normalize_parsed::<Bounded<Positive>>)`.
+///
+/// The registry checks a value against the definition's declared type before the normalizer
+/// runs. A [`Switch`](aster_forge_utils::setting::Switch) setting reads `yes`, `on` and `1` only
+/// if its definition is string-typed: a boolean-typed definition accepts exactly `true` and
+/// `false`, stored without surrounding whitespace, which both `bool` and `Switch` read.
+///
+/// # Errors
+///
+/// Returns [`ConfigCoreError::RejectedValue`] naming `key`, with the parse error as its source,
+/// when `value` does not parse.
+pub fn normalize_parsed<T>(
+    _lookup: &dyn ConfigValueLookup,
+    key: &str,
+    value: &str,
+) -> Result<String>
+where
+    T: FromStr + Display,
+    T::Err: Error + Send + Sync + 'static,
+{
+    value
+        .parse::<T>()
+        .map(|parsed| parsed.to_string())
+        .map_err(|source| ConfigCoreError::rejected_value(key, source))
 }

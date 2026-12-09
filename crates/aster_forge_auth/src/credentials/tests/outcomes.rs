@@ -28,8 +28,8 @@ async fn the_right_password_hands_back_the_account_whatever_its_state() {
 #[tokio::test]
 async fn every_rejection_is_the_same_opaque_outcome() {
     let fixture = fixture(16, 2).await;
-    let long_identifier = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get() as usize + 1);
-    let long_password = "p".repeat(DEFAULT_MAX_PASSWORD_BYTES.get() as usize + 1);
+    let long_identifier = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get::<usize>() + 1);
+    let long_password = "p".repeat(DEFAULT_MAX_PASSWORD_BYTES.get::<usize>() + 1);
     for (identifier, password, reason) in [
         (
             "nobody",
@@ -126,7 +126,12 @@ async fn input_limits_are_inclusive() {
         "12 > 11 password bytes"
     );
     assert!(crate::InputBytes::try_from(0).is_err());
-    assert_eq!(CredentialLimits::default().max_password_bytes().get(), 1024);
+    assert_eq!(
+        CredentialLimits::default()
+            .max_password_bytes()
+            .get::<u32>(),
+        1024
+    );
 }
 
 /// Saturate the hash budget: every account-dependent path stays queued

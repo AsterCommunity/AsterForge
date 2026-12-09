@@ -199,8 +199,8 @@ impl JwtDomain {
     pub const fn max_token_bytes(&self) -> TokenBytes {
         self.max_token_bytes
     }
-    const fn exceeds_budget(&self, token: &str) -> bool {
-        token.len() > self.max_token_bytes.get() as usize
+    fn exceeds_budget(&self, token: &str) -> bool {
+        token.len() > self.max_token_bytes.get::<usize>()
     }
 }
 
@@ -288,9 +288,10 @@ impl JwtSigner {
     ) -> Result<AuthTokenPair> {
         self.key.check(self.domain.algorithm)?;
         let now = unix_seconds(&*self.clock)?;
-        // `now` is a `chrono` time, at most about 8.2e12 seconds, so adding a `u32` never
-        // saturates; saturating keeps the arithmetic total without an unreachable error.
-        let expiry = |lifetime: TokenLifetime| now.saturating_add(i64::from(lifetime.as_secs()));
+        // `now` is a `chrono` time, at most about 8.2e12 seconds, so adding a lifetime of at most
+        // a year never saturates; saturating keeps the arithmetic total without an unreachable
+        // error.
+        let expiry = |lifetime: TokenLifetime| now.saturating_add(lifetime.get::<i64>());
         let access_expires_at = expiry(lifetimes.access);
         let refresh_expires_at = expiry(lifetimes.refresh);
         let refresh_jti = self.ids.next_id()?;

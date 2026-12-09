@@ -9,7 +9,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns display-text and public-asset URL handling, email normalization, email allow/block entry parsing, filename normalization, and generic copy-name mechanics.
+- This crate owns display-text and public-asset URL handling, email normalization, email allow/block entry parsing, filename normalization, generic copy-name mechanics, and the case- and form-insensitive name key (`name_key`, feature `name-key`, #474).
 - Products own username and password policy, branding defaults, allowlist switches and precedence, uniqueness, permissions, error codes, and localization.
 - Internal object-key safety belongs to `aster_forge_storage_core`; do not use filename validation as a substitute.
 
@@ -20,6 +20,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Preserve exact email and domain matching semantics. Do not add suffix or wildcard matching implicitly.
 - A `Username` holds one value: trimmed, policy-checked and ASCII-lowercased. Do not add a separate display form or non-ASCII folding; policies stay ASCII-only and never allow `@` (it marks an email `LoginIdentifier`).
 - Filename normalization, reserved names, invalid characters, and copy suffixes must remain stable across platforms.
+- Name keys are stored: the folding (NFD, full case folding, `ı` to `i`, NFC), the hash tag and the exact `icu_normalizer` / `icu_casemap` versions are a persistence contract. Never edit a pinned vector in `tests/name_key.rs` or loosen a version pin to make a test pass; a different folding is a new tag (`/v2`) and a product migration that recomputes every key. Only `FoldedName::key` computes a `NameKey`; add no public constructor from bytes (the sea-orm and serde readers accept exactly 16 bytes). `Debug` of `FoldedName` and `NameKey` stays opaque: a key reveals a guessable name. The data crates (`icu_*_data`) are pinned exactly too.
 - `ValidationError` remains product-mappable and must not hard-code HTTP status, field paths, or localized envelopes.
 - `ValidationError` `Display`, `Debug` and `message()` must never embed the validated input; build messages from the field label and fixed limits, give every new failure a `ValidationErrorKind`, and attach raw input only through `with_input()` for UI paths.
 

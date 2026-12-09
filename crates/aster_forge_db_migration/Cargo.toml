@@ -14,7 +14,12 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = ["aster_forge_db", "aster_forge_logging", "aster_forge_utils"]
+same-layer-deps = [
+    "aster_forge_db",
+    "aster_forge_logging",
+    "aster_forge_utils",
+    "aster_forge_validation",
+]
 # Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
 exclusive-features = [["rustls-aws-lc-rs", "native-tls"]]
 
@@ -98,6 +103,15 @@ tests = [
 ]
 checks = ["test"]
 
+# NameKeyColumns (#474): the preflight and the fill of name keys on SQLite, PostgreSQL and MySQL,
+# with the pure plan's unit tests.
+[[package.metadata.aster-forge.test]]
+name = "name-key"
+features = ["database-container-tests", "name-key"]
+services = ["postgres", "mysql"]
+tests = ["lib", "name_key_columns"]
+checks = ["test"]
+
 # The native-tls forward builds (#166), with the network backends it reaches sqlx through.
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
@@ -167,8 +181,8 @@ checks = ["test"]
 
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `native-tls` is the alternative.
-# `test-support` and `database-container-tests` are test-only.
-features = []
+# `test-support` and `database-container-tests` are test-only; `name-key` adds `NameKeyColumns`.
+features = ["name-key"]
 
 [features]
 # Every database backend, and rustls with aws-lc-rs (forwarded to `aster_forge_db`).
@@ -188,6 +202,9 @@ native-tls = ["aster_forge_db/native-tls"]
 # Dev-dependencies only: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
 test-support = ["aster_forge_db/test-support"]
+# `NameKeyColumns`, the product migration that fills the name keys of
+# `aster_forge_validation::name_key` (#474).
+name-key = ["dep:aster_forge_validation", "aster_forge_validation/name-key"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with the drivers they use: each
 # suite runs its cases on SQLite too. Dev-dependencies only.
 database-container-tests = ["test-support", "sqlite", "postgres", "mysql"]
@@ -203,6 +220,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 # `error::OperatorDetail`, which the startup errors' `operator_detail()` returns.
 aster_forge_utils.workspace = true
+# The name key `NameKeyColumns` fills (feature `name-key`).
+aster_forge_validation = { workspace = true, optional = true }
 
 [dev-dependencies]
 # `CapturedLogs`, for the tests of the runner's and the lock's events.
@@ -214,6 +233,9 @@ sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The schema-case manifest (tests/fixtures/schema_cases/cases.toml).
 toml_edit.workspace = true
+# A model that derives serde as the products' entities do (`tests/name_key_columns.rs`).
+serde.workspace = true
+serde_json.workspace = true
 # Unique database names for the container tests.
 uuid.workspace = true
 
@@ -262,6 +284,11 @@ required-features = ["database-container-tests"]
 name = "byte_exact_columns"
 path = "tests/byte_exact_columns.rs"
 required-features = ["database-container-tests"]
+
+[[test]]
+name = "name_key_columns"
+path = "tests/name_key_columns.rs"
+required-features = ["database-container-tests", "name-key"]
 
 [[test]]
 name = "postgres_schemas"

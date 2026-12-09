@@ -65,6 +65,24 @@ pub fn validate_email(email: &str) -> Result<()> {
     Ok(())
 }
 
+/// `text` folded as [`NormalizedEmail::parse`] folds an address (steps 3 to 5: NFC, ASCII
+/// letters lowercased, NFC again), for comparing a fragment of an address with stored ones (a
+/// search term). It neither trims nor validates. The domain's own case mapping (UTS46) is not
+/// applied: a fragment may not be a domain.
+///
+/// ```
+/// use aster_forge_validation::email::fold_like_email;
+/// assert_eq!(fold_like_email("Bob@EXAMPLE"), "bob@example");
+/// assert_eq!(fold_like_email("\u{c9}lan"), "\u{c9}lan", "non-ASCII letters keep their case");
+/// assert_eq!(fold_like_email("E\u{301}"), "\u{c9}", "composed");
+/// ```
+#[must_use]
+pub fn fold_like_email(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let composed: String = text.nfc().collect();
+    composed.to_ascii_lowercase().nfc().collect()
+}
+
 /// An email address in its one canonical form.
 ///
 /// [`parse`](Self::parse) refuses input over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) without
@@ -106,7 +124,6 @@ impl NormalizedEmail {
     /// format characters or compatibility characters in the local part; a `Malformed` error for
     /// a missing `@` or a domain UTS46 rejects; otherwise as [`validate_email`].
     pub fn parse(input: &str) -> Result<Self> {
-        use unicode_normalization::UnicodeNormalization as _;
         check_input_len(FIELD, input)?;
         if input.chars().any(char::is_control) {
             return Err(control_char());
@@ -114,8 +131,7 @@ impl NormalizedEmail {
         if input.chars().any(is_format_char) {
             return Err(format_char());
         }
-        let composed: String = input.trim().nfc().collect();
-        let folded: String = composed.to_ascii_lowercase().nfc().collect();
+        let folded = fold_like_email(input.trim());
         let (local, domain) = folded.rsplit_once('@').ok_or_else(malformed)?;
         if !unicode_normalization::is_nfkc(local) {
             return Err(ValidationError::new(

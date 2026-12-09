@@ -69,6 +69,21 @@ cutover: stop old instances before the new one migrates. (#139)
   `test_support::assert_byte_exact_keys` fails a product schema test on `MySQL` while a unique or
   primary key string column is not byte-exact and not explicitly allowed.
 
+- **Case- and form-insensitive name keys (#474)** — `aster_forge_validation::name_key` (feature
+  `name-key`): `FoldedName::new(name)` folds a name (NFD, Unicode full case folding, dotless `ı`
+  to `i` as Windows compares, NFC: Unicode's canonical caseless match) and gives its 16-byte
+  `NameKey` (SHA-256 of a versioned tag and the folded name, through `aster_forge_crypto`, cut to
+  16 bytes); `FoldedName::matches` confirms a row found by key. `NameKey` carries the sea-orm
+  value traits (column type `Binary(16)`) and serde (32 lowercase hex characters), so an entity
+  field is `name_key: NameKey`; `Debug` prints neither names nor keys. The folding is pinned:
+  `icu_normalizer`, `icu_casemap` and their data crates at exactly 2.4.0 (Unicode 18.0.0), with
+  fixed vectors.
+  `aster_forge_db_migration` gains `ddl::name_key` (the 16-byte column) and, with feature
+  `name-key`, `NameKeyColumns`: `check` refuses before any schema change and lists every group of
+  rows sharing a key within its scope, `fill` writes the keys in one locked transaction; both read
+  in pages and keep about `32 + 8 × scope` bytes per row.
+  New same-layer edges `validation → crypto` and `db_migration → validation` (RFC 0001).
+
 - **Accounts in a Forge-owned table: `aster_forge_auth::accounts` (#230)** — feature `accounts`
   (implies `store`, `credentials` and `jwt`), its own domain `ACCOUNTS_DOMAIN`
   (`com.astercosm.forge.auth.accounts`), apart from `com.astercosm.forge.auth`: a product that
@@ -111,8 +126,31 @@ cutover: stop old instances before the new one migrates. (#139)
   - Purge: `lock_deleted(auth, id)` locks a deleted account only (`DeletedLock::{Held(DeletedHeld),
     NotDeleted}`); `DeletedHeld` (only the store makes one) gives the `DeletedAccount`: id, public
     id, the kept username, creation and deletion times.
+  - Lists (keyset paging only): `page_in(conn, AccountPageQuery { filter, scope, order, limit,
+    cursor })` returns `AccountPage { items, unreadable, next_cursor }` in an `AccountOrder` of
+    `AccountSortKey::{Id, Username, Email, Status, CreatedAt}` with the id breaking ties; a cursor
+    of another order is `CursorOrderMismatch`. A page counts nothing: `count_in(conn, &filter,
+    scope)` is the one count, read in the same `with_read_snapshot` as the page when both are
+    shown. `AccountScope::ids(select, column)` narrows a page or a count to the product's own set
+    of ids from its own entity (`id IN (subquery)`, nothing else; no `LIMIT`, which MySQL refuses
+    there); `AccountFilter::restrict(column)` gives the product's own query `column IN (live
+    accounts the filter keeps)`. `AccountFilter { status, standing: StandingKind, search:
+    AccountSearch }`; a search term is folded like a stored address. `find_many_in` (id order,
+    split by the bind limit) returns `AccountsRead { items, unreadable }`. Deleted accounts:
+    `page_deleted_in` (deleted accounts for an administrator's view, such as releasing a reserved
+    username; newest deletion first, `DeletedPage { items, unreadable, total,
+    next_cursor }`) and `labels_in` (names for history, live or deleted, `AccountsRead`).
+  - A row the store never writes (an unknown status or standing, a broken public id) is set aside
+    from every list as `UnreadableAccount { account, column }` and logged with its id and column,
+    never its value; the rest of the list shows and paging goes on past it: a cursor holds the last
+    row's sort value as stored (`AccountSortValue::Status(String)`, `Email(Option<String>)`, a row
+    without an address sorting last ascending), so even a page of only such rows has a position.
+    Single reads and locks still refuse it (`CorruptRow`).
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
+- **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`
+  applies to an address (composed, ASCII letters lowercased, other letters as they are), for text
+  that is compared with stored addresses but is not an address, such as a search term.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended
@@ -169,11 +207,13 @@ cutover: stop old instances before the new one migrates. (#139)
   holder and the failure paths.
 
 - **`aster_forge_config::DerivedConfig` (#449)** — a value computed from a `SyncRuntimeConfig` and
-  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both; `build`
-  is a plain function, `fn(&SyncConfigSnapshot<T>) -> D`, so the value depends only on the
-  configuration. `get() -> Arc<D>` compares revisions with the configuration, so it needs no
-  notification and is never older than the in-process values. Readers that meet a change
-  together wait for one build, so an invalid value is logged once per change.
+  kept until that configuration changes. `DerivedConfig::new(&loaded, build)` binds the cache of a
+  startup load (`SyncRuntimeConfig::load_at_startup`, #478) and the function, and builds once;
+  `build` is a plain function, `fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>`, so the
+  value depends only on the configuration, and a stored value that does not parse refuses startup.
+  `get() -> Arc<D>` compares revisions with the configuration, so it needs no notification and is
+  never older than the in-process values; a refused value keeps the last good one (see the #478
+  entry). Readers that meet a change together wait for one build.
 
 - **Declared `config.toml` migrations in `aster_forge_config` (#415, #419, #430)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
@@ -1590,6 +1630,31 @@ cutover: stop old instances before the new one migrates. (#139)
   - `ElementRef::raw_xml` is exact in a document that starts with a byte order mark. It was three
     bytes off.
 
+- **`aster_forge_webdav`: a failed COPY or MOVE step names its side, not a URL (breaking for
+  backend implementers, #458)**
+  - **A locked source member of a MOVE appears under its source URL (RFC 4918 §9.9.4).** The 207
+    used to name its destination, because a step reported every failure under
+    `DavMutationCommand::affected_path`, which preferred the destination. `DavMutationStepError`
+    now carries a `DavMutationTargetRole`, and the executor reports the failure under the URL of
+    that side. A parent counts as the side of its member; a deletion has one resource, which either
+    side names; for `transfer_tree` the sides are its two roots. `affected_path` is removed.
+  - A single failure of the source of a COPY or MOVE, its Request-URI, with nothing committed, is
+    the status of the request, as a failure of the destination already was. It used to be a 207.
+    `DavMutationOutcome::source` is new.
+  - `PrepareCollection` on an existing collection leaves it with the source's dead properties only
+    (RFC 4918 §9.8.4, §9.9.3, RFC 3253 §1.7): a backend removes the destination's own first. This
+    is a contract statement; Forge stores no dead properties.
+  - GET keeps `Content-Encoding: identity`, and the code says why: RFC 9110 §8.4 advises against
+    it, but with their default settings it is the only thing that stops actix-web's `Compress`
+    and tower-http's `CompressionLayer` from compressing a response with a strong `ETag` and
+    `Accept-Ranges`.
+
+  | Product code | Change |
+  |---|---|
+  | `DavMutationStepError::locked(path, refusal)`, `status(path, status)`, `backend(path)`, `from_backend(path, &error)` | the same with a `DavMutationTargetRole`: `Source` for the source or its parent, `Destination` for the destination or its parent, either for a deletion |
+  | `command.affected_path()` | the side of the check that failed |
+  | `DavMutationStepError::{Locked, Status} { affected_path, .. }` | `{ role, .. }` |
+
 - **`aster_forge_webdav`: LOCK owners and dead property values are `DavXmlFragment`s, not trees
   (breaking)**
   - **A property value keeps every character (RFC 4918 §4.3).** PROPPATCH trimmed the text of
@@ -1811,12 +1876,87 @@ cutover: stop old instances before the new one migrates. (#139)
     `validate_sections()` then `validate()` pairs (AsterDrive `prepare_common`, AsterYggdrasil
     `prepare_common_state`, AsterDrive's CLI after its `database.url` override) with
     `config.validate()?`.
+- **`aster_forge_mail`: the SMTP port is a typed setting (breaking, #505)** — `SmtpPort`
+  (`aster_forge_utils::setting::Bounded<SmtpPortBounds>`, 1 to 65535) replaces the `u16` of
+  `MailRuntimeSettings::smtp_port` and of `DEFAULT_MAIL_SMTP_PORT`; read it as a number with
+  `get::<u16>()`. `parse_smtp_port` and `normalize_smtp_port_config_value` are removed with
+  `MailConfigField::SmtpPort` and `MailConfigProblem::NotAPort`: the port was read leniently,
+  each product deciding what a value that does not parse meant.
+  - **Migration (products):** read the stored port with
+    `aster_forge_config::read_parsed(values, KEY, DEFAULT_MAIL_SMTP_PORT)?` in the mail settings'
+    `DerivedConfig`, and give its definition `normalize_parsed::<SmtpPort>`; build
+    `MailRuntimeSettings { smtp_port, .. }` with the `SmtpPort` itself. A stored port that does
+    not parse now refuses startup, naming the key, instead of falling back. A dependency
+    validator that builds the settings from a `&dyn ConfigValueLookup` (AsterDrive's
+    `validate_email_code_mail_settings`) maps the read error into its result with
+    `.map_err(|error| ConfigCoreError::rejected_value(error.key(), error))`. Delete the product's
+    own port wrapper and its normalizer (AsterYggdrasil's `config/mail.rs` and
+    `definitions.rs`). `normalize_parsed` refuses with `ConfigCoreError::RejectedValue` whose
+    source is a `SettingError`, not the product's error: a product whose mapping of
+    `RejectedValue` treats a source it does not know as a server error (AsterYggdrasil's
+    `errors.rs`) maps `SettingError` to its validation error, or an administrator's mistyped
+    port becomes a 500.
+- **Typed runtime settings: refused at startup, last good value kept while running (breaking,
+  #478)** — every runtime setting is read into a type, and a stored value that does not parse is
+  never replaced by a default.
+  - `aster_forge_utils::setting` (new) holds the types: `Bounded<B>` (a whole number in the range
+    a marker type gives with `impl Bounds { MIN, MAX, NAME }`, plus `DurationBounds` or
+    `CountBounds`; constants built with `secs::<N>()` or `new::<N>()` do not compile out of range;
+    `get::<T>()` reads it as any integer type that holds the whole range, a narrower one does not
+    compile: a constant checked when the code is built, in every profile, but not by `cargo check`
+    or clippy; `get::<usize>()` of a range above `u32::MAX` builds on 64-bit targets only), the ranges `Positive` and `NonNegative`, `FiniteF32`, and `Switch` (`true`/`1`/`yes`/
+    `on`, `false`/`0`/`no`/`off`, stored as `true` or `false`). A refusal is one `SettingError`:
+    `Display` names the setting and the rule, never the input; `setting()` is the name and
+    `is_for::<S>()` tells which setting refused, by type (`S` is the setting type itself, such as
+    `TokenLifetime` or `Switch`, bounded by the sealed `Setting` trait). `aster_forge_auth`'s settings are this
+    type with auth's markers: `AuthSetting`, auth's `SettingError`, `SettingProblem`,
+    `BoundedSetting`, `DurationSetting` and `CountSetting` are removed, and `as_secs()` returns
+    `u64` (was `u32`). `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
+  - `aster_forge_config::read_parsed(lookup, key, default) -> Result<T, ConfigReadError>` reads a
+    stored value as any `FromStr` type: the default when nothing is stored, a `ConfigReadError`
+    (`Display` names the key; the type's parse error is the source) when it does not parse. It
+    logs nothing. `normalize_parsed::<T>` is the write-path normalizer, in `ConfigNormalizer`'s
+    shape: it stores the type's `Display` and refuses with `ConfigCoreError::RejectedValue`.
+  - `DerivedConfig`'s build returns `Result<D, ConfigReadError>`, and its only constructor is
+    `DerivedConfig::new(&Loaded, build)`: `SyncRuntimeConfig::load_at_startup(rows)` returns
+    `Loaded`, the proof that the startup rows are loaded (it cannot be made outside the crate), so
+    every derived value is first built from them and a value that does not parse refuses startup;
+    there is no separate check to forget. Later loads `replace` the cache
+    (`Loaded::into_config`) and need no proof. `get()` keeps the last good value on a refused
+    build, with one WARN per refused stored value (the key, never the value; the escaped chain at
+    DEBUG), one INFO per other change while the refused value keeps the last good one in use, and one INFO
+    `runtime config accepted again` when a build succeeds again. A registry definition of type
+    boolean now trims its value before the normalizer and stores it trimmed, so the strict reader
+    takes what the write path accepted. A boolean row that already holds surrounding whitespace
+    (only a raw edit of the table can do that) is refused at the next start by a strict `bool`
+    reader.
+  - Removed, with no replacement under the old names: `read_bool`, `read_positive_u64`,
+    `read_positive_u32`, `read_positive_i32`, `read_positive_usize`, `read_non_negative_u64`,
+    `read_bounded_u64`, `read_bounded_u8`, `read_finite_f32` (they used the default for an invalid
+    value, also at startup); `parse_bool_like_value`, `parse_strict_bool_value`, the seven numeric
+    `parse_*` functions and the eight `normalize_*_config_value` functions for booleans and
+    numbers; `ConfigValueLookup::first_refusal`; the snapshots' and `SyncRuntimeConfig`'s
+    `get_bool`, `get_i64`, `get_u64`, `get_string_or`, `get_bool_or`, `get_i64_or` and
+    `get_u64_or`; `ConfigValueProblem::{NotPositiveInteger, NotNonNegativeInteger, OutOfRange}`.
+    Replacements: `get_bool`/`get_bool_or` → `read_parsed::<Switch>` (or `bool`), `get_u64`/
+    `get_u64_or`/`get_i64`/`get_i64_or` → `read_parsed::<Bounded<…>>` read as `get::<u64>()` or
+    `get::<i64>()`, `get_string_or` → `read_parsed::<String>`, all in a `DerivedConfig`; the three
+    `ConfigValueProblem` variants → `SettingProblem::{OutOfRange, NotANumber}` as the source of
+    `ConfigCoreError::RejectedValue` (from `normalize_parsed`).
+  - **Migration (products):** declare a range marker per bounded setting (or use `Positive`,
+    `NonNegative`, `Switch`, `FiniteF32`, `bool`, `String`), read settings with
+    `read_parsed(values, KEY, DEFAULT)?` inside `DerivedConfig` build functions, build the runtime
+    configuration from the startup load (`SyncRuntimeConfig::load_at_startup` then
+    `DerivedConfig::new(&loaded, …)?` for each value, instead of creating it empty and loading
+    later), and give definitions `normalize_parsed::<T>` as their normalizer. A per-request reader of the raw value becomes a field of a `DerivedConfig`.
 - **`aster_forge_auth`: bounded settings are checked types, and lifetimes come with each issuance
   (breaking, #475)** — every duration and count the crate takes from product configuration is a
-  `Bounded<S>` with its range in its type. A constant out of range does not compile
+  `aster_forge_utils::setting::Bounded<B>` with its range in its type (#478: the same type as a
+  product's bounded settings). A constant out of range does not compile
   (`TokenLifetime::secs::<900>()`, `PasswordHashConcurrency::new::<2>()`); a configured value is
-  refused where it is parsed (`TryFrom<u32>`, `FromStr`, deserialization) with one `SettingError`
-  that names the setting and its range, never the input.
+  refused where it is parsed (`TryFrom<u64>`, `FromStr`, deserialization) with one `SettingError`
+  that names the setting and its range, never the input. `as_secs()` is `u64`; `get::<T>()` reads
+  a value as any integer type its range fits.
   - `JwtDomain::new(issuer, audience)` replaces `JwtPolicy`: the algorithm and size budget stay on
     it, the lifetimes and the leeway do not. `JwtVerifier::new(key, domain, leeway, clock)` takes a
     `JwtLeeway`; `JwtSigner::issue`, `RefreshTokenService::refresh` and
@@ -1837,15 +1977,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - Removed: `CooldownPeriod::from_secs`, `MAX_COOLDOWN_SECS`, `MAX_LIFETIME_SECS`,
     `MIN_CODE_DIGITS`, `MAX_CODE_DIGITS`, `MAX_CODE_ATTEMPTS`, `MAX_RECOVERY_CODES`,
     `MAX_LOGIN_BACKOFF_SECONDS`, `MAX_LOGIN_BACKOFF_THRESHOLD` (each range is the marker type's
-    `BoundedSetting::MIN` and `MAX`, for example `TokenTtlBounds::MAX`),
+    `Bounds::MIN` and `MAX`, for example `TokenTtlBounds::MAX`),
     `PasswordWorkError::InvalidConcurrency`, and the error fields `CooldownField::Period`,
     `VerificationField::{Lifetime, CodeDigits, CodeAttempts}` and `MfaField::RecoveryCodeCount`.
   - **Migration (products):** give static configuration fields these types. For runtime settings,
-    parse with `FromStr` both when a value is saved and when it is loaded. A stored value that does
-    not parse is refused at startup with an error that names the key; on a runtime reload keep the
-    last good value and log a WARN. Do not clamp it or fall back to the default. A config reader
-    for this is tracked in #478. Tokens, stored rows and the JWT wire format
-    are unchanged.
+    read them with `aster_forge_config::read_parsed` in a `DerivedConfig` and save them with
+    `normalize_parsed` (#478): a stored value that does not parse is refused at startup with an
+    error that names the key, and a running instance keeps the last good value. Tokens, stored
+    rows and the JWT wire format are unchanged.
 - **Auth writes and commit effects in one transaction (breaking, #477, #476)** —
   `with_transaction`, `with_effects` and their retry forms take a `TransactionSource`, which decides what the callback receives. A connection gives
   `&DatabaseTransaction`, as before; `aster_forge_auth::AuthConnection` gives the lock-order

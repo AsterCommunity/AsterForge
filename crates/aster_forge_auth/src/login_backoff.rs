@@ -137,22 +137,22 @@ impl LoginBackoffPolicy {
     }
 
     fn window_seconds(&self) -> u64 {
-        u64::from(self.window.as_secs())
+        self.window.as_secs()
     }
 
     fn max_delay_seconds(&self) -> u64 {
-        u64::from(self.max_delay.as_secs())
+        self.max_delay.as_secs()
     }
 
     /// Backoff started when a failure brings the count inside the window to `failures`, or `None`
     /// below the threshold.
     #[must_use]
     pub fn delay_for(&self, failures: u32) -> Option<u64> {
-        let doublings = failures.checked_sub(self.threshold.get())?;
+        let doublings = failures.checked_sub(self.threshold.get::<u32>())?;
         Some(
             1_u64
                 .checked_shl(doublings)
-                .and_then(|factor| u64::from(self.initial_delay.as_secs()).checked_mul(factor))
+                .and_then(|factor| self.initial_delay.as_secs().checked_mul(factor))
                 .map_or(self.max_delay_seconds(), |delay| {
                     delay.min(self.max_delay_seconds())
                 }),
@@ -161,7 +161,7 @@ impl LoginBackoffPolicy {
 
     /// The first failure count whose delay reaches the cap; counting further changes nothing.
     fn saturating_count(&self) -> u32 {
-        let mut count = self.threshold.get();
+        let mut count = self.threshold.get::<u32>();
         while self
             .delay_for(count)
             .is_some_and(|delay| delay < self.max_delay_seconds())

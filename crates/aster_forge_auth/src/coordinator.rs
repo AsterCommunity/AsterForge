@@ -46,7 +46,7 @@ impl RefreshCoordinator {
     #[must_use]
     pub fn new(maximum: RefreshConcurrency) -> Self {
         // At most 65 536: far below Tokio's semaphore capacity.
-        let maximum = maximum.get() as usize;
+        let maximum = maximum.get::<usize>();
         Self(Arc::new(Inner {
             locks: MapMutex::new(HashMap::new()),
             budget: Arc::new(Semaphore::new(maximum)),

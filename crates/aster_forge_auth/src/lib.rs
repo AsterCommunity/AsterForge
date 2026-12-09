@@ -17,10 +17,10 @@
 //! `JwtDomain` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
 //! used separately with default features disabled.
 //!
-//! A duration or a count these APIs take from product configuration is a [`Bounded`] setting with
-//! its range in its type (`TokenLifetime`, `PasswordHashConcurrency`, ...): a constant out of range
-//! does not compile, and a configured value is refused where it is parsed, with a
-//! [`SettingError`].
+//! A duration or a count these APIs take from product configuration is an
+//! [`aster_forge_utils::setting::Bounded`] value with its range in its type (`TokenLifetime`,
+//! `PasswordHashConcurrency`, ...): a constant out of range does not compile, and a configured
+//! value is refused where it is parsed, with an `aster_forge_utils::setting::SettingError`.
 //!
 //! ```
 //! # #[cfg(feature = "jwt")]
@@ -100,10 +100,6 @@ pub use refresh::{
     ClientContext, RefreshDecision, RefreshError, RefreshOutcome, RefreshPolicy, RefreshRejection,
     RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
     RefreshTokenService, classify_refresh,
-};
-pub use setting::{
-    AuthSetting, Bounded, BoundedSetting, CountSetting, DurationSetting, SettingError,
-    SettingProblem,
 };
 #[cfg(feature = "login-backoff")]
 pub use setting::{BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds};

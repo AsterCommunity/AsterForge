@@ -317,7 +317,7 @@ async fn an_unparsable_identifier_touches_no_bucket() {
     )
     .await
     .unwrap();
-    let long = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get() as usize + 1);
+    let long = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get::<usize>() + 1);
     let taken = fixture.verifier.hasher.permits_taken_for_tests();
     for (identifier, reason) in [
         ("bad!name", CredentialRejectionReason::MalformedIdentifier),

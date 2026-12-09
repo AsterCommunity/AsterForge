@@ -57,6 +57,12 @@ pub enum DavMutationStepKind {
     /// Transfer the file and remove the source in one commit.
     MoveFile,
     /// Create the destination collection before its children are transferred.
+    ///
+    /// An existing destination collection stays, with the locks rooted at it (RFC 4918 §7.6), but
+    /// it ends with the dead properties of the source and no others: the step removes the
+    /// destination's own before it copies the source's. RFC 4918 §9.8.4 and §9.9.3 delete the
+    /// destination first, and RFC 3253 §1.7 updates it instead, "to have the content and dead
+    /// properties" of the source; both leave none of the old ones.
     PrepareCollection,
     /// Remove one file resource.
     DeleteFile,
@@ -101,91 +107,88 @@ pub struct DavMutationCommand {
     pub overwrite: DavOverwrite,
 }
 
-impl DavMutationCommand {
-    /// Returns the path the step's status should be reported against.
-    #[must_use]
-    pub fn affected_path(&self) -> &DavPath {
-        self.destination.as_ref().unwrap_or(&self.source)
-    }
-}
-
 /// Typed failure returned by the authoritative product mutation port.
+///
+/// A failure names the side of the step it belongs to, not a URL. The executor reports it under
+/// that side's URL, as RFC 4918 §9.8.5 and §9.9.4 ask: a source member of a MOVE that is locked
+/// appears under its source URL, a locked destination under its destination URL. A parent belongs
+/// to the side of its member, so a locked parent of the source is
+/// [`DavMutationTargetRole::Source`]. A deletion has one resource, and either side names it. For
+/// [`DavMutationPort::transfer_tree`], the sides are the two roots of the transfer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavMutationStepError {
     /// The request does not satisfy a lock that protects the resource.
     Locked {
-        /// Path the failure status is reported against.
-        affected_path: DavPath,
+        /// Side of the step whose resource the lock protects.
+        role: DavMutationTargetRole,
         /// Why the lock refuses the request.
         refusal: DavLockRefusal,
     },
     /// The commit failed with a concrete resource status.
     Status {
-        /// Path the failure status is reported against.
-        affected_path: DavPath,
+        /// Side of the step whose resource failed.
+        role: DavMutationTargetRole,
         /// HTTP status describing the resource-level failure.
         status: u16,
     },
 }
 
 impl DavMutationStepError {
-    /// Creates a lock failure of the resource at `affected_path`.
+    /// Creates a lock failure of the resource on the `role` side.
     #[must_use]
-    pub const fn locked(affected_path: DavPath, refusal: DavLockRefusal) -> Self {
-        Self::Locked {
-            affected_path,
-            refusal,
-        }
+    pub const fn locked(role: DavMutationTargetRole, refusal: DavLockRefusal) -> Self {
+        Self::Locked { role, refusal }
     }
 
-    /// Creates a status failure for one affected resource.
+    /// Creates a status failure of the resource on the `role` side.
     #[must_use]
-    pub fn status(affected_path: DavPath, status: u16) -> Self {
-        Self::Status {
-            affected_path,
-            status,
-        }
+    pub const fn status(role: DavMutationTargetRole, status: u16) -> Self {
+        Self::Status { role, status }
     }
 
-    /// Creates an unclassified internal-server failure for one affected resource.
+    /// Creates an unclassified internal-server failure of the resource on the `role` side.
     #[must_use]
-    pub fn backend(affected_path: DavPath) -> Self {
-        Self::status(affected_path, StatusCode::INTERNAL_SERVER_ERROR.as_u16())
+    pub const fn backend(role: DavMutationTargetRole) -> Self {
+        Self::status(role, StatusCode::INTERNAL_SERVER_ERROR.as_u16())
     }
 
-    /// Maps one typed backend failure to the canonical resource status.
+    /// Maps one typed backend failure of the resource on the `role` side to its canonical status.
     #[must_use]
-    pub fn from_backend(affected_path: DavPath, error: &crate::DavBackendError) -> Self {
-        let status = match error.kind {
-            DavBackendErrorKind::NotFound => StatusCode::NOT_FOUND,
-            DavBackendErrorKind::Forbidden => StatusCode::FORBIDDEN,
-            DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => {
-                StatusCode::CONFLICT
-            }
-            DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
-            DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
-            DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
-            DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    pub const fn from_backend(role: DavMutationTargetRole, error: &crate::DavBackendError) -> Self {
+        Self::status(role, backend_status(error.kind).as_u16())
+    }
+
+    /// The failure, reported under the URL of its side.
+    fn into_failure(self, source: &DavPath, destination: Option<&DavPath>) -> DavMutationFailure {
+        let path = |role| match (role, destination) {
+            (DavMutationTargetRole::Destination, Some(destination)) => destination.clone(),
+            _ => source.clone(),
         };
-        Self::status(affected_path, status.as_u16())
-    }
-
-    fn into_failure(self) -> DavMutationFailure {
         match self {
             Self::Locked {
-                affected_path,
+                role,
                 refusal: DavLockRefusal::TokenNotSubmitted { lock_root },
-            } => DavMutationFailure::locked(affected_path, lock_root),
+            } => DavMutationFailure::locked(path(role), lock_root),
             Self::Locked {
-                affected_path,
+                role,
                 refusal: DavLockRefusal::NotUsable { .. },
-            } => DavMutationFailure::status(affected_path, StatusCode::LOCKED.as_u16()),
-            Self::Status {
-                affected_path,
-                status,
-            } => DavMutationFailure::status(affected_path, status),
+            } => DavMutationFailure::status(path(role), StatusCode::LOCKED.as_u16()),
+            Self::Status { role, status } => DavMutationFailure::status(path(role), status),
         }
+    }
+}
+
+/// The canonical resource status of a typed backend failure.
+const fn backend_status(kind: DavBackendErrorKind) -> StatusCode {
+    match kind {
+        DavBackendErrorKind::NotFound => StatusCode::NOT_FOUND,
+        DavBackendErrorKind::Forbidden => StatusCode::FORBIDDEN,
+        DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
+        DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
+        DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+        DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
+        DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 
@@ -343,8 +346,13 @@ pub enum DavMutationStop {
 pub struct DavMutationOutcome {
     /// Recursive operation that was executed.
     pub operation: DavMutationOperation,
-    /// Path the top-level status is reported against.
+    /// Path the top-level status is reported against: the destination of a COPY or MOVE, the
+    /// resource of a DELETE.
     pub request_target: DavPath,
+    /// The Request-URI: the source of a COPY or MOVE, the resource of a DELETE. A single failure
+    /// here or at `request_target`, with nothing committed, is the status of the whole request
+    /// (RFC 4918 §9.8.5, §9.9.4).
+    pub source: DavPath,
     /// Whether the destination existed before execution, as a committed tree transfer saw it.
     pub destination_existed: bool,
     /// Per-resource failures recorded while eligible siblings continued.
@@ -445,10 +453,9 @@ pub fn mutation_outcome_response(
     let request_failure = !partial_execution
         && outcome.stop.is_none()
         && outcome.failures.len() == 1
-        && same_resource_path(
-            outcome.failures[0].path().as_str(),
-            outcome.request_target.as_str(),
-        );
+        && [&outcome.request_target, &outcome.source]
+            .iter()
+            .any(|path| same_resource_path(outcome.failures[0].path().as_str(), path.as_str()));
     if request_failure {
         return direct_failure_response(prefix, &outcome.failures[0]);
     }

@@ -57,6 +57,7 @@ where
         .as_ref()
         .unwrap_or(&request.source)
         .clone();
+    let request_source = request.source.clone();
     let mut failures = Vec::new();
     let mut stop = None;
     let mut budget = match DavTraversalBudget::new(limits.traversal) {
@@ -69,6 +70,7 @@ where
             return DavMutationOutcome {
                 operation,
                 request_target,
+                source: request_source,
                 destination_existed,
                 failures,
                 stop: Some(DavMutationStop::InsufficientStorage),
@@ -79,6 +81,7 @@ where
             return DavMutationOutcome {
                 operation,
                 request_target,
+                source: request_source,
                 destination_existed,
                 failures,
                 stop: Some(stop_from_traversal(error)),
@@ -95,6 +98,7 @@ where
         return DavMutationOutcome {
             operation,
             request_target,
+            source: request_source,
             destination_existed,
             failures,
             stop: None,
@@ -114,6 +118,7 @@ where
             return DavMutationOutcome {
                 operation,
                 request_target,
+                source: request_source,
                 destination_existed,
                 failures,
                 stop: Some(DavMutationStop::Backend),
@@ -138,6 +143,7 @@ where
                 return DavMutationOutcome {
                     operation,
                     request_target,
+                    source: request_source,
                     destination_existed,
                     failures,
                     stop: Some(DavMutationStop::Backend),
@@ -178,6 +184,7 @@ where
             return DavMutationOutcome {
                 operation,
                 request_target,
+                source: request_source,
                 destination_existed,
                 failures,
                 stop: Some(DavMutationStop::Backend),
@@ -190,6 +197,7 @@ where
         let mut outcome = DavMutationOutcome {
             operation,
             request_target: request_target.clone(),
+            source: request_source.clone(),
             destination_existed,
             failures: Vec::new(),
             stop: None,
@@ -211,7 +219,9 @@ where
             }
             Err(error) => {
                 outcome.stop = budget.record_failure().err().map(stop_from_traversal);
-                outcome.failures.push(error.into_failure());
+                outcome
+                    .failures
+                    .push(error.into_failure(transfer.source, Some(transfer.destination)));
                 outcome.progress = budget.progress();
                 return outcome;
             }
@@ -615,6 +625,7 @@ where
     DavMutationOutcome {
         operation,
         request_target,
+        source: request_source,
         destination_existed,
         failures,
         stop,
@@ -679,6 +690,7 @@ async fn apply_step<P: DavMutationPort>(
     failures: &mut Vec<DavMutationFailure>,
     budget: &mut DavTraversalBudget,
 ) -> Result<bool, DavTraversalError> {
+    let (source, destination) = (command.source.clone(), command.destination.clone());
     match port.execute(command).await {
         Ok(()) => {
             budget.record_completed_mutation();
@@ -687,7 +699,7 @@ async fn apply_step<P: DavMutationPort>(
         Err(error) => {
             frames[frame].failed = true;
             budget.record_failure()?;
-            failures.push(error.into_failure());
+            failures.push(error.into_failure(&source, destination.as_ref()));
             Ok(false)
         }
     }

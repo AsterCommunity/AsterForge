@@ -15,18 +15,13 @@ use std::sync::{
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::{ConfigCoreError, ConfigValueLookup, ConfigValueProblem, Result, SystemConfigEntry};
+use crate::{ConfigValueLookup, Result, SystemConfigEntry};
 
 mod derived;
 mod read;
-mod refusals;
 
 pub use derived::DerivedConfig;
-pub use read::{
-    read_bool, read_bounded_u8, read_bounded_u64, read_finite_f32, read_non_negative_u64,
-    read_positive_i32, read_positive_u32, read_positive_u64, read_positive_usize,
-};
-use refusals::Refusals;
+pub use read::{ConfigReadError, normalize_parsed, read_parsed};
 
 /// Record type that can be stored in a runtime configuration snapshot.
 ///
@@ -82,32 +77,20 @@ pub trait AsyncConfigStore: Send + Sync {
     async fn load_all(&self) -> Result<Vec<SystemConfigEntry>>;
 }
 
-/// Immutable generic snapshot used by synchronous runtime caches.
-///
-/// Equality compares the values only: the record of refused reads
-/// ([`ConfigValueLookup::first_refusal`]) is not configuration.
-#[derive(Debug, Clone)]
+/// Immutable generic snapshot used by synchronous runtime caches. Typed values are read with
+/// [`read_parsed`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfigSnapshot<T = SystemConfigEntry> {
     values: HashMap<String, T>,
-    refusals: Refusals,
 }
 
 impl<T> Default for SyncConfigSnapshot<T> {
     fn default() -> Self {
         Self {
             values: HashMap::new(),
-            refusals: Refusals::default(),
         }
     }
 }
-
-impl<T: PartialEq> PartialEq for SyncConfigSnapshot<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.values == other.values
-    }
-}
-
-impl<T: Eq> Eq for SyncConfigSnapshot<T> {}
 
 impl<T> SyncConfigSnapshot<T>
 where
@@ -121,7 +104,6 @@ where
                 .into_iter()
                 .map(|config| (config.config_key().to_string(), config))
                 .collect(),
-            refusals: Refusals::default(),
         }
     }
 
@@ -134,49 +116,6 @@ where
     /// Returns the storage string for `key`.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.get_model(key).map(RuntimeConfigRecord::config_value)
-    }
-
-    /// Parses a bool-like storage string for `key`.
-    #[must_use]
-    pub fn get_bool(&self, key: &str) -> Option<bool> {
-        let value = self.get(key)?;
-        parse_bool_like_value(value)
-    }
-
-    /// Parses an i64 storage string for `key`.
-    #[must_use]
-    pub fn get_i64(&self, key: &str) -> Option<i64> {
-        self.get(key)?.trim().parse().ok()
-    }
-
-    /// Parses a u64 storage string for `key`.
-    #[must_use]
-    pub fn get_u64(&self, key: &str) -> Option<u64> {
-        self.get(key)?.trim().parse().ok()
-    }
-
-    /// Returns a string value or `default`.
-    pub fn get_string_or(&self, key: &str, default: &str) -> String {
-        self.get(key)
-            .map_or_else(|| default.to_string(), ToOwned::to_owned)
-    }
-
-    /// Returns a bool value or `default`.
-    #[must_use]
-    pub fn get_bool_or(&self, key: &str, default: bool) -> bool {
-        self.get_bool(key).unwrap_or(default)
-    }
-
-    /// Returns an i64 value or `default`.
-    #[must_use]
-    pub fn get_i64_or(&self, key: &str, default: i64) -> i64 {
-        self.get_i64(key).unwrap_or(default)
-    }
-
-    /// Returns a u64 value or `default`.
-    #[must_use]
-    pub fn get_u64_or(&self, key: &str, default: u64) -> u64 {
-        self.get_u64(key).unwrap_or(default)
     }
 
     /// Returns all values.
@@ -193,28 +132,61 @@ where
     fn get_config_value(&self, key: &str) -> Option<String> {
         self.get(key).map(ToOwned::to_owned)
     }
+}
 
-    fn first_refusal(&self, key: &str) -> bool {
-        self.refusals.first(key)
+/// A [`SyncRuntimeConfig`] that holds the rows a starting instance loaded, from
+/// [`SyncRuntimeConfig::load_at_startup`]: the only way to build a [`DerivedConfig`], so that
+/// every derived value starts from the stored rows and a stored value that does not parse refuses
+/// startup. It cannot be made outside this crate.
+///
+/// Build every derived value from it, then keep the cache with [`Self::into_config`]:
+///
+/// ```
+/// use aster_forge_config::{ConfigReadError, DerivedConfig, SyncRuntimeConfig, read_parsed};
+/// use aster_forge_utils::setting::Switch;
+///
+/// # fn rows() -> Vec<aster_forge_config::SystemConfigEntry> { Vec::new() }
+/// let loaded = SyncRuntimeConfig::load_at_startup(rows());
+/// let signup_open = DerivedConfig::new(&loaded, |values| {
+///     Ok::<_, ConfigReadError>(read_parsed(values, "signup_open", Switch::from(false))?.get())
+/// })?;
+/// let values = loaded.into_config();
+/// # assert!(!*signup_open.get());
+/// # drop(values);
+/// # Ok::<(), ConfigReadError>(())
+/// ```
+///
+/// It is made only by [`SyncRuntimeConfig::load_at_startup`]:
+///
+/// ```compile_fail,E0451
+/// let config = std::sync::Arc::new(aster_forge_config::SyncRuntimeConfig::new());
+/// let loaded = aster_forge_config::Loaded::<aster_forge_config::SystemConfigEntry> { config };
+/// ```
+#[derive(Debug)]
+pub struct Loaded<T = SystemConfigEntry> {
+    config: std::sync::Arc<SyncRuntimeConfig<T>>,
+}
+
+impl<T> Loaded<T> {
+    /// The cache, for [`DerivedConfig::new`].
+    pub(crate) const fn config(&self) -> &std::sync::Arc<SyncRuntimeConfig<T>> {
+        &self.config
+    }
+
+    /// The cache, to keep and to [`replace`](SyncRuntimeConfig::replace) on every later load,
+    /// once the derived values are built.
+    #[must_use]
+    pub fn into_config(self) -> std::sync::Arc<SyncRuntimeConfig<T>> {
+        self.config
     }
 }
 
-/// Immutable snapshot exposed by [`AsyncRuntimeConfig`].
-///
-/// Equality compares the values only, as for [`SyncConfigSnapshot`].
-#[derive(Debug, Clone, Default)]
+/// Immutable snapshot exposed by [`AsyncRuntimeConfig`]. Typed values are read with
+/// [`read_parsed`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AsyncConfigSnapshot {
     values: HashMap<String, SystemConfigEntry>,
-    refusals: Refusals,
 }
-
-impl PartialEq for AsyncConfigSnapshot {
-    fn eq(&self, other: &Self) -> bool {
-        self.values == other.values
-    }
-}
-
-impl Eq for AsyncConfigSnapshot {}
 
 impl AsyncConfigSnapshot {
     /// Creates a snapshot from stored rows, keyed by config key.
@@ -225,7 +197,6 @@ impl AsyncConfigSnapshot {
                 .into_iter()
                 .map(|config| (config.key.clone(), config))
                 .collect(),
-            refusals: Refusals::default(),
         }
     }
 
@@ -241,49 +212,6 @@ impl AsyncConfigSnapshot {
         self.get_model(key).map(|config| config.value.as_str())
     }
 
-    /// Parses a bool-like storage string for `key`.
-    #[must_use]
-    pub fn get_bool(&self, key: &str) -> Option<bool> {
-        let value = self.get(key)?;
-        parse_bool_like_value(value)
-    }
-
-    /// Parses an i64 storage string for `key`.
-    #[must_use]
-    pub fn get_i64(&self, key: &str) -> Option<i64> {
-        self.get(key)?.trim().parse().ok()
-    }
-
-    /// Parses a u64 storage string for `key`.
-    #[must_use]
-    pub fn get_u64(&self, key: &str) -> Option<u64> {
-        self.get(key)?.trim().parse().ok()
-    }
-
-    /// Returns a string value or `default`.
-    pub fn get_string_or(&self, key: &str, default: &str) -> String {
-        self.get(key)
-            .map_or_else(|| default.to_string(), ToOwned::to_owned)
-    }
-
-    /// Returns a bool value or `default`.
-    #[must_use]
-    pub fn get_bool_or(&self, key: &str, default: bool) -> bool {
-        self.get_bool(key).unwrap_or(default)
-    }
-
-    /// Returns an i64 value or `default`.
-    #[must_use]
-    pub fn get_i64_or(&self, key: &str, default: i64) -> i64 {
-        self.get_i64(key).unwrap_or(default)
-    }
-
-    /// Returns a u64 value or `default`.
-    #[must_use]
-    pub fn get_u64_or(&self, key: &str, default: u64) -> u64 {
-        self.get_u64(key).unwrap_or(default)
-    }
-
     /// Returns all values.
     #[must_use]
     pub fn values(&self) -> &HashMap<String, SystemConfigEntry> {
@@ -294,10 +222,6 @@ impl AsyncConfigSnapshot {
 impl ConfigValueLookup for AsyncConfigSnapshot {
     fn get_config_value(&self, key: &str) -> Option<String> {
         self.get(key).map(ToOwned::to_owned)
-    }
-
-    fn first_refusal(&self, key: &str) -> bool {
-        self.refusals.first(key)
     }
 }
 
@@ -335,6 +259,19 @@ where
         Self {
             snapshot: StdRwLock::new(SyncConfigSnapshot::default()),
             revision: AtomicU64::new(0),
+        }
+    }
+
+    /// The cache holding the rows a starting instance loaded, and the proof that it was loaded:
+    /// [`DerivedConfig::new`] takes the proof, so every derived value is first built from the
+    /// stored rows, where a stored value that does not parse refuses startup. Later loads are
+    /// [`replace`](Self::replace) on [`Loaded::into_config`]'s cache, which need no proof.
+    #[must_use]
+    pub fn load_at_startup(configs: Vec<T>) -> Loaded<T> {
+        let config = Self::new();
+        config.replace(configs);
+        Loaded {
+            config: std::sync::Arc::new(config),
         }
     }
 
@@ -387,41 +324,6 @@ where
         self.read_snapshot().get(key).map(ToOwned::to_owned)
     }
 
-    /// Parses a bool-like storage string for `key`.
-    pub fn get_bool(&self, key: &str) -> Option<bool> {
-        self.read_snapshot().get_bool(key)
-    }
-
-    /// Parses an i64 storage string for `key`.
-    pub fn get_i64(&self, key: &str) -> Option<i64> {
-        self.read_snapshot().get_i64(key)
-    }
-
-    /// Parses a u64 storage string for `key`.
-    pub fn get_u64(&self, key: &str) -> Option<u64> {
-        self.read_snapshot().get_u64(key)
-    }
-
-    /// Returns a string value or `default`.
-    pub fn get_string_or(&self, key: &str, default: &str) -> String {
-        self.read_snapshot().get_string_or(key, default)
-    }
-
-    /// Returns a bool value or `default`.
-    pub fn get_bool_or(&self, key: &str, default: bool) -> bool {
-        self.read_snapshot().get_bool_or(key, default)
-    }
-
-    /// Returns an i64 value or `default`.
-    pub fn get_i64_or(&self, key: &str, default: i64) -> i64 {
-        self.read_snapshot().get_i64_or(key, default)
-    }
-
-    /// Returns a u64 value or `default`.
-    pub fn get_u64_or(&self, key: &str, default: u64) -> u64 {
-        self.read_snapshot().get_u64_or(key, default)
-    }
-
     /// Applies one row to the snapshot.
     ///
     /// If the incoming row requires restart and the key already exists, the
@@ -437,9 +339,6 @@ where
         }
 
         let changed = config_changed(guard.values.get(&key), &config);
-        if changed {
-            guard.refusals.forget(&key);
-        }
         guard.values.insert(key.clone(), config.clone());
         if changed {
             self.next_revision();
@@ -452,7 +351,6 @@ where
     /// Removes one key from the snapshot.
     pub fn remove(&self, key: &str) -> Option<RuntimeConfigChange<T>> {
         let mut guard = self.write_snapshot();
-        guard.refusals.forget(key);
         guard.values.remove(key)?;
         self.next_revision();
         Some(RuntimeConfigChange::Removed(key.to_string()))
@@ -524,7 +422,7 @@ impl AsyncRuntimeConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigCoreError`] when the backing store cannot load the latest runtime snapshot.
+    /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when the backing store cannot load the latest runtime snapshot.
     pub async fn reload<S>(&self, store: &S) -> Result<Vec<RuntimeConfigChange>>
     where
         S: AsyncConfigStore + ?Sized,
@@ -572,9 +470,6 @@ impl AsyncRuntimeConfig {
         }
 
         let changed = config_changed(guard.values.get(&config.key), &config);
-        if changed {
-            guard.refusals.forget(&config.key);
-        }
         guard.values.insert(config.key.clone(), config.clone());
         drop(guard);
         log_applied(&config.key, changed, false);
@@ -585,7 +480,6 @@ impl AsyncRuntimeConfig {
     pub async fn remove(&self, key: &str) -> Option<RuntimeConfigChange> {
         let _update_guard = self.update_lock.lock().await;
         let mut guard = self.snapshot.write().await;
-        guard.refusals.forget(key);
         guard
             .values
             .remove(key)
@@ -698,182 +592,6 @@ where
         }
     }
     changes
-}
-
-/// Parses a bool-like runtime configuration value.
-#[must_use]
-pub fn parse_bool_like_value(value: &str) -> Option<bool> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" => Some(true),
-        "false" | "0" | "no" | "off" => Some(false),
-        _ => None,
-    }
-}
-
-/// Parses a strict `true`/`false` runtime configuration value.
-#[must_use]
-pub fn parse_strict_bool_value(value: &str) -> Option<bool> {
-    match value.trim() {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
-/// Parses a positive `u64` runtime configuration value.
-#[must_use]
-pub fn parse_positive_u64(value: &str) -> Option<u64> {
-    let parsed = value.trim().parse::<u64>().ok()?;
-    (parsed > 0).then_some(parsed)
-}
-
-/// Parses a positive `u32` runtime configuration value.
-#[must_use]
-pub fn parse_positive_u32(value: &str) -> Option<u32> {
-    let parsed = value.trim().parse::<u32>().ok()?;
-    (parsed > 0).then_some(parsed)
-}
-
-/// Parses a non-negative `u64` runtime configuration value.
-#[must_use]
-pub fn parse_non_negative_u64(value: &str) -> Option<u64> {
-    value.trim().parse::<u64>().ok()
-}
-
-/// Parses a `u64` runtime configuration value within an inclusive range.
-#[must_use]
-pub fn parse_bounded_u64(value: &str, min: u64, max: u64) -> Option<u64> {
-    let parsed = value.trim().parse::<u64>().ok()?;
-    (min..=max).contains(&parsed).then_some(parsed)
-}
-
-/// Parses a `u8` runtime configuration value within an inclusive range.
-#[must_use]
-pub fn parse_bounded_u8(value: &str, min: u8, max: u8) -> Option<u8> {
-    let parsed = value.trim().parse::<u8>().ok()?;
-    (min..=max).contains(&parsed).then_some(parsed)
-}
-
-/// Parses a positive `i32` runtime configuration value.
-#[must_use]
-pub fn parse_positive_i32(value: &str) -> Option<i32> {
-    let parsed = value.trim().parse::<i32>().ok()?;
-    (parsed > 0).then_some(parsed)
-}
-
-/// Parses a finite `f32` runtime configuration value.
-#[must_use]
-pub fn parse_finite_f32(value: &str) -> Option<f32> {
-    let parsed = value.trim().parse::<f32>().ok()?;
-    parsed.is_finite().then_some(parsed)
-}
-
-/// Normalizes a positive integer runtime configuration value for storage.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_positive_u64_config_value(key: &str, value: &str) -> Result<String> {
-    let parsed = parse_positive_u64(value).ok_or_else(|| {
-        ConfigCoreError::invalid_value_of(key, ConfigValueProblem::NotPositiveInteger)
-    })?;
-    Ok(parsed.to_string())
-}
-
-/// Normalizes a non-negative integer runtime configuration value for storage.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_non_negative_u64_config_value(key: &str, value: &str) -> Result<String> {
-    let parsed = parse_non_negative_u64(value).ok_or_else(|| {
-        ConfigCoreError::invalid_value_of(key, ConfigValueProblem::NotNonNegativeInteger)
-    })?;
-    Ok(parsed.to_string())
-}
-
-/// Normalizes a bounded `u64` runtime configuration value for storage.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_bounded_u64_config_value(
-    key: &str,
-    value: &str,
-    min: u64,
-    max: u64,
-) -> Result<String> {
-    let parsed = parse_bounded_u64(value, min, max).ok_or_else(|| {
-        ConfigCoreError::invalid_value_of(key, ConfigValueProblem::OutOfRange { min, max })
-    })?;
-    Ok(parsed.to_string())
-}
-
-/// Normalizes a bool-like runtime configuration value for storage.
-///
-/// Accepted input forms match [`parse_bool_like_value`]. The stored value is
-/// always the canonical string `true` or `false`.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_bool_config_value(key: &str, value: &str) -> Result<String> {
-    let parsed = parse_bool_like_value(value)
-        .ok_or_else(|| ConfigCoreError::invalid_value_of(key, ConfigValueProblem::NotBoolean))?;
-    Ok(if parsed { "true" } else { "false" }.to_string())
-}
-
-/// Normalizes a strict `true`/`false` runtime configuration value for storage.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_strict_bool_config_value(key: &str, value: &str) -> Result<String> {
-    let parsed = parse_strict_bool_value(value)
-        .ok_or_else(|| ConfigCoreError::invalid_value_of(key, ConfigValueProblem::NotBoolean))?;
-    Ok(if parsed { "true" } else { "false" }.to_string())
-}
-
-/// Normalizes a positive `u32` runtime configuration value for storage.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_positive_u32_config_value(key: &str, value: &str) -> Result<String> {
-    let parsed = parse_positive_u32(value).ok_or_else(|| {
-        ConfigCoreError::invalid_value_of(key, ConfigValueProblem::NotPositiveInteger)
-    })?;
-    Ok(parsed.to_string())
-}
-
-/// Normalizes a bounded `u8` runtime configuration value for storage.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_bounded_u8_config_value(
-    key: &str,
-    value: &str,
-    min: u8,
-    max: u8,
-) -> Result<String> {
-    let parsed = parse_bounded_u8(value, min, max).ok_or_else(|| {
-        let (min, max) = (u64::from(min), u64::from(max));
-        ConfigCoreError::invalid_value_of(key, ConfigValueProblem::OutOfRange { min, max })
-    })?;
-    Ok(parsed.to_string())
-}
-
-/// Normalizes a finite `f32` runtime configuration value for storage.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the value is malformed, out of range, or not finite as required.
-pub fn normalize_finite_f32_config_value(key: &str, value: &str) -> Result<String> {
-    let parsed = parse_finite_f32(value).ok_or_else(|| {
-        ConfigCoreError::invalid_value_of(key, ConfigValueProblem::NotFiniteNumber)
-    })?;
-    Ok(parsed.to_string())
 }
 
 #[cfg(test)]

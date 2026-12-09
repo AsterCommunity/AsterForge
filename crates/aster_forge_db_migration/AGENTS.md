@@ -146,6 +146,9 @@ as authoritative for migration coordination and schema helpers.
   byte-exact (`aster_forge_auth`'s `CanonicalColumns` uses it): always `utf8mb4_0900_bin`, never
   `utf8mb4_bin`; it keeps the column's definition from `SHOW CREATE TABLE` and refuses what it
   cannot keep before any DDL. New columns use `ddl::binary_key`.
+- `NameKeyColumns` (feature `name-key`, #474) is a product migration helper: it refuses before
+  anything changes and never renames rows; it writes keys only inside its one locked transaction.
+  Its container suite is the `name-key` set; its scope expressions are integers only.
 - Migration-only helpers belong here rather than in `aster_forge_db`; avoid compatibility facades
   that leave two public owners for the same API.
 
