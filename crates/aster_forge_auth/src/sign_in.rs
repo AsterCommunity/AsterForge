@@ -47,7 +47,7 @@
 //!
 
 use aster_forge_db::DbError;
-use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaCheckError, SchemaGap};
+use aster_forge_db::schema::ForgeReady;
 use chrono::{DateTime, Utc};
 
 use crate::SessionId;
@@ -61,7 +61,6 @@ mod factors;
 mod lock;
 #[cfg(feature = "mfa")]
 mod mfa;
-mod probe;
 #[cfg(all(test, feature = "mfa"))]
 mod tests;
 
@@ -525,6 +524,13 @@ impl<'t> Reverified<'t> {
 #[derive(Clone, Debug)]
 pub struct NoSecondFactors(());
 
+/// The second-factor tables `mfa::migrations()` creates, by name: the MFA domain's entities exist
+/// only with feature `mfa`, and a test pins these names to them.
+const SECOND_FACTOR_TABLES: [&str; 2] = [
+    "aster_forge_auth_totp_factors",
+    "aster_forge_auth_recovery_codes",
+];
+
 /// Why [`NoSecondFactors::connect`] refused.
 #[derive(Debug, thiserror::Error)]
 pub enum NoSecondFactorsError {
@@ -548,23 +554,14 @@ impl NoSecondFactors {
     /// [`NoSecondFactorsError::SecondFactorsMigrated`] when either table, or anything of that
     /// name, exists; [`NoSecondFactorsError::Catalog`] when the catalog query failed.
     pub async fn connect(ready: &ForgeReady) -> Result<Self, NoSecondFactorsError> {
-        // TODO(#530): ask `ForgeReady` for the missing tables instead of this stand-in store.
-        // No table of its own, so it always connects; failing closed all the same.
-        let Ok(probe::Catalog { db, clock }) = probe::Catalog::connect(ready) else {
-            return Err(NoSecondFactorsError::SecondFactorsMigrated);
-        };
-        match aster_forge_db::schema::verify(&db, probe::tables(), clock).await {
-            Err(SchemaCheckError::SchemaOutdated(outdated))
-                if outdated
-                    .gaps()
-                    .iter()
-                    .all(|gap| matches!(gap, SchemaGap::Table(_)))
-                    && outdated.gaps().len() == probe::tables().len() =>
-            {
-                Ok(Self(()))
-            }
-            Err(SchemaCheckError::Catalog(error)) => Err(NoSecondFactorsError::Catalog(error)),
-            _ => Err(NoSecondFactorsError::SecondFactorsMigrated),
+        let missing = ready
+            .missing_tables(&SECOND_FACTOR_TABLES)
+            .await
+            .map_err(NoSecondFactorsError::Catalog)?;
+        if missing.len() == SECOND_FACTOR_TABLES.len() {
+            Ok(Self(()))
+        } else {
+            Err(NoSecondFactorsError::SecondFactorsMigrated)
         }
     }
 
