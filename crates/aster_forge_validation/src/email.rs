@@ -6,7 +6,7 @@
 //! already normalized value. The specification and its example table are frozen in
 //! AsterForge#157; the tests in this crate are driven from that table.
 //!
-//! The allow and block lists of addresses and domains are [`policy`].
+//! The allow and block lists of addresses and domains are [`policy`](crate::email::policy).
 
 /// Email allow/block list normalization and matching helpers.
 pub mod policy;

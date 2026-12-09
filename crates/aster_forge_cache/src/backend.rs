@@ -17,11 +17,18 @@ use std::sync::Arc;
 
 #[cfg(feature = "redis")]
 use crate::redis_endpoint_host;
+#[cfg(feature = "memory")]
 use crate::{
-    CacheBackendFailurePolicy, CacheConfig, CacheConfigProblem, CacheError, CacheEvent, CacheGroup,
-    CacheMetrics, GcraError, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraStartupError,
+    CacheBackendFailurePolicy, CacheConfig, CacheConfigProblem, CacheError, CacheEvent,
+    CacheMetrics,
+};
+use crate::{
+    CacheGroup, GcraError, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraStartupError,
     GroupFill, GroupLookup, RedisEvictionPolicy, Result,
 };
+// Only the docs name the limiter's items here.
+#[cfg(doc)]
+use crate::{DEFAULT_GCRA_BUCKET_CAPACITY, GcraDecision, GcraEvent, GcraLimiter, GcraRefusal};
 
 /// Largest value [`CacheBackend::increment`] can store: Redis integers are signed 64-bit.
 pub const MAX_COUNTER_VALUE: u64 = u64::MAX >> 1;
