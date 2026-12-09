@@ -328,7 +328,12 @@ pub(super) async fn an_administrator_ends_another_accounts_sessions(backend: Bac
         "the target signs in again"
     );
     assert_eq!(
-        signed_in(&db, &store, &FirstFactor::passkey(&bob)).await,
+        signed_in(
+            &db,
+            &store,
+            &FirstFactor::passkey(&bob, PasskeyVerification::UserVerified)
+        )
+        .await,
         None
     );
     assert!(

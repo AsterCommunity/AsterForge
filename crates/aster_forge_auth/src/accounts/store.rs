@@ -19,6 +19,7 @@ use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
 use super::rows;
+use super::sign_in::PendingSignIn;
 use crate::ACCOUNTS_DOMAIN;
 use crate::account::stage::{NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
@@ -79,9 +80,10 @@ impl AccountStore {
         })
     }
 
-    /// Locks the account a first factor passed for, to issue its session in this transaction. It
-    /// is [`SignInLock::Refused`] when the account may not sign in, or its session version moved
-    /// since the factor passed.
+    /// Locks the account a first factor passed for, to sign it in in this transaction. It is
+    /// [`SignInLock::Refused`] when the account may not sign in, or its session version moved
+    /// since the factor passed; otherwise [`SignInLock::Pending`], which signs nobody in until the
+    /// second-factor step completes it in this transaction ([`PendingSignIn`]).
     ///
     /// A product that answers "activate your account first" reads [`Account::standing`] before
     /// this.
@@ -99,7 +101,7 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => SignInLock::Held(held),
+                Some(held) => SignInLock::Pending(PendingSignIn::new(held, by.factors)),
                 None => SignInLock::Refused,
             },
         )

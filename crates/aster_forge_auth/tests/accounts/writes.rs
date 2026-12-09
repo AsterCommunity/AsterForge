@@ -25,7 +25,7 @@ pub(super) async fn bumping_the_session_version_ends_sessions(backend: Backend) 
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let session = session_of(&alice, T0);
-    let factor = FirstFactor::passkey(&alice);
+    let factor = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
 
     let rolled_back = with_transaction(&AuthConnection::new(&db), async |auth| {
         let AccountLock::Held(mut held) = store.lock(auth, alice.id()).await? else {

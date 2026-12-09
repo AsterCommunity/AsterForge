@@ -78,7 +78,8 @@ pub use migrations::migrations;
 pub use recovery::{DEFAULT_RECOVERY_CODES, RECOVERY_CODE_CHARS, RecoveryCodes};
 pub use store::{
     MAX_TOTP_LABEL_BYTES, MFA_DOMAIN, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys,
-    MfaStatus, MfaStore, MfaStoreError, SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment,
+    MfaStatus, MfaStore, MfaStoreError, SecondFactorInput, SecondFactorOutcome, SignInDecision,
+    TOTP_ENROLLMENT_TTL, TotpEnrollment,
 };
 pub use totp::{
     MAX_TOTP_SECRET_BYTES, MIN_TOTP_SECRET_BYTES, TOTP_DIGITS, TOTP_SECRET_BYTES, TOTP_SKEW_STEPS,
