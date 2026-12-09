@@ -6,7 +6,7 @@ use aster_forge_db::schema::ReverseDns;
 use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
 use crate::AccountId;
 use crate::AuthTxn;
-use crate::account::stage::AccountHeld;
+use crate::stage::AccountHeld;
 
 /// Longest encoded subject, in bytes (the column width).
 pub const MAX_SUBJECT_BYTES: usize = 191;

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use super::error::{CooldownField, Result, invalid};
-use crate::setting::{AllowanceCount, CooldownPeriod};
+use crate::shared::setting::{AllowanceCount, CooldownPeriod};
 use crate::verification::VerificationFieldProblem;
 
 /// The most windows one [`Allowance`] has.

@@ -32,7 +32,7 @@ pub fn migrations() -> ForgeMigrationSet {
     let mut tables = crate::store::ExternalIdentityStore::tables();
     tables.extend(crate::store::ExternalAuthFlowStore::tables());
     ForgeMigrationSet::new(crate::store::DOMAIN, tables)
-        .requires(aster_forge_auth::ACCOUNTS_DOMAIN)
+        .requires(aster_forge_auth::accounts::ACCOUNTS_DOMAIN)
         .entry(m20261203_000001_external_auth_identities::ENTRY)
         .entry(m20261203_000002_external_auth_login_flows::ENTRY)
         .entry(m20261203_000003_external_auth_pending_flows::ENTRY)

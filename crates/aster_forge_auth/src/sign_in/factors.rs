@@ -1,0 +1,98 @@
+//! What a first factor proved: [`FirstFactor`], which starts a sign-in only.
+
+use aster_forge_validation::login::LoginIdentifier;
+
+use crate::accounts::{Account, LoginAccount};
+use crate::credentials::VerifiedCredential;
+use crate::{AccountId, SessionVersion};
+
+/// What a [`FirstFactor`] proves on its own, which the second-factor step reads under the
+/// account's lock ([`PendingSignIn`](super::PendingSignIn)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Factors {
+    /// One factor: signed in only when the account has no second factor, or with one passed.
+    FirstOnly,
+    /// A passkey asserted with user verification: both factors at once.
+    Both,
+}
+
+/// Whether the product's `WebAuthn` verification of a passkey assertion required user
+/// verification (a PIN or biometric on the authenticator), for [`FirstFactor::passkey`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasskeyVerification {
+    /// The assertion was verified with user verification required: the passkey counts as both
+    /// factors.
+    UserVerified,
+    /// User presence only: the passkey is one factor, and an account with a second factor
+    /// still needs it.
+    PresenceOnly,
+}
+
+/// A first factor passed: the account, the session version it passed at, and what it proves on
+/// its own. It starts a sign-in
+/// ([`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor)) that
+/// only the second-factor step completes, and nothing else.
+///
+/// ```compile_fail,E0308
+/// # use aster_forge_auth::sessions::SessionProof;
+/// # use aster_forge_auth::sign_in::FirstFactor;
+/// # fn signed_in(_: &SessionProof) {}
+/// # fn add_passkey(password_passed: &FirstFactor) {
+/// signed_in(password_passed);
+/// # }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstFactor {
+    pub(super) account: AccountId,
+    pub(super) session_version: SessionVersion,
+    pub(super) factors: Factors,
+}
+
+impl FirstFactor {
+    /// The account's password passed the
+    /// [`CredentialVerifier`](crate::credentials::CredentialVerifier), with its backoff: one
+    /// factor.
+    #[must_use]
+    pub const fn password(verified: &VerifiedCredential<LoginAccount, LoginIdentifier>) -> Self {
+        Self::of(verified.account().account(), Factors::FirstOnly)
+    }
+
+    /// The product verified a passkey assertion of `account`. **Forge does not verify `WebAuthn`
+    /// assertions** (#529): this is the product's word. With
+    /// [`PasskeyVerification::UserVerified`] the passkey counts as both factors; with
+    /// [`PasskeyVerification::PresenceOnly`] it is one.
+    ///
+    /// Pass the account as read **before** the assertion was verified: sessions ended in between
+    /// are then noticed. Removing a passkey does not end sessions, so check the passkey's row again
+    /// under the account's lock.
+    #[must_use]
+    pub const fn passkey(account: &Account, verification: PasskeyVerification) -> Self {
+        Self::of(
+            account,
+            match verification {
+                PasskeyVerification::UserVerified => Factors::Both,
+                PasskeyVerification::PresenceOnly => Factors::FirstOnly,
+            },
+        )
+    }
+
+    const fn of(account: &Account, factors: Factors) -> Self {
+        Self {
+            account: account.id(),
+            session_version: account.session_version(),
+            factors,
+        }
+    }
+
+    /// The account.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        self.account
+    }
+
+    /// The session version the factor passed at.
+    #[must_use]
+    pub const fn session_version(&self) -> SessionVersion {
+        self.session_version
+    }
+}

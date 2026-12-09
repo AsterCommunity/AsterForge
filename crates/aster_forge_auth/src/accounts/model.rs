@@ -5,7 +5,8 @@ use aster_forge_validation::username::Username;
 use chrono::{DateTime, Utc};
 
 use super::list::StandingKind;
-use crate::{AccountId, AccountPublicId, CredentialAccount, PasswordHash, SessionVersion};
+use crate::credentials::{CredentialAccount, PasswordHash};
+use crate::{AccountId, AccountPublicId, SessionVersion};
 
 /// Whether an administrator lets the account be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -139,7 +140,7 @@ pub struct Account {
     pub(super) status: AccountStatus,
     pub(super) has_password: bool,
     pub(super) must_change_password: bool,
-    pub(super) session_version: SessionVersion,
+    pub(crate) session_version: SessionVersion,
     pub(super) created_at: DateTime<Utc>,
 }
 
@@ -226,7 +227,7 @@ impl std::fmt::Debug for Account {
 }
 
 /// An account with its stored password hash, for
-/// [`CredentialVerifier::verify`](crate::CredentialVerifier::verify): what
+/// [`CredentialVerifier::verify`](crate::credentials::CredentialVerifier::verify): what
 /// [`AccountStore::find_login_in`](super::AccountStore::find_login_in) returns. `Debug` hides the
 /// login value and the hash.
 pub struct LoginAccount {
