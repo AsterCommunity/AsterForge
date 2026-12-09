@@ -16,9 +16,7 @@
 
 同一 feature 还拥有 `aster_forge_auth_verification_cooldowns`（同一 domain 的第二个条目）。`CooldownStore::try_start_in` 是唯一的开始入口，多主体全有或全无：先按 digest 排序逐行 ensure-and-lock（每行在自己的锁下读出，`aster_forge_db::lock::ensure_locked`），最后才读时钟；拒绝不写任何冷却（不延长、不部分开始）。表里只存编码后主体在 `CooldownKey`（标签 `aster-forge/verification-cooldown/v1`）下的 HMAC，不存地址或无 key 哈希；编码（`address:`、token 主体原样）和标签是持久化契约，改了会让正在进行的冷却全部失效。不要为冷却加 GCRA/缓存路径、单主体的第二个入口或区分"为什么在冷却"的返回值。digest 排序只覆盖一次调用：文档和注释不要声称跨调用也不会死锁，也不要把 `try_start_in` 改成消耗见证、一个事务只能调一次（wave-3 的邮箱变更 E1 要在同一事务里先对账号、再对新地址做两次不同回答的决定）；跨调用的规则是每个事务按同一顺序调用，`tests/cooldown.rs` 钉住了同序排队和反序死锁两种情况。`delete_expired` 也走共用的 `delete_fenced`，fence 是选中时读到的 `available_at`，不要另写清理循环，也不要退回只用 `available_at <= now` 过滤（时钟偏差超过周期时会删掉刚重新开始的冷却）。暂停点 `verification_cooldowns.locked`（每锁一行触发一次）和 `verification_cleanup.expired_selected` 被 `tests/cooldown.rs` 的交错测试使用，改名要一起改。
 
-`migrations` feature 还提供 `migrations::CanonicalColumns`：产品在自己的 migration 里调用一次，把产品表里已存的用户名（`CanonicalForm::Username(policy)`，即 `UsernamePolicy::parse`）和邮箱（`CanonicalForm::Email`，即 `NormalizedEmail::parse`）改成规范形式。规范化只用这两个解析器，不要加 SQL `LOWER()`、自定义闭包或第二个近似入口（Drive 和 Ygg 的 username、email 都走这一个）。保存同一批值的表（Drive 的 `users` 与 `user_email_claims`）放在同一次调用的多个 `CanonicalTable` 里，不要拆成多次调用：否则 MySQL 上可能一张表已改、另一张被拒。顺序固定：catalog 先确认表、列存在，key 是单列主键或单列唯一索引（否则 `KeyNotUnique`），读出各列的字符容量；再全部读出并检查，有解析不了、规范形式放不下或 `unique` 列里共享规范值的行就全部列出、任何表都不改；MySQL 上检查通过后才把每张表的列在一条 `ALTER TABLE` 里改成 `utf8mb4_0900_bin`（经 `aster_forge_db_migration::ByteExactColumns`；DDL 无法回滚；同一 `FULLTEXT` 索引的列必须一起改；保留列的其余定义和索引，它改不了的列（不是 `utf8mb4` 字符串、在外键里、`FULLTEXT` 伙伴没声明）返回 `CanonicalColumnsError::ByteExact`，转成 `DbErr` 时原样传出它的表、列和原因或驱动错误），并且在改写之前；最后在挡住写入的事务里重新读、重新检查全部表、按 key 改写。事务里的检查在 MySQL 上拒绝时排序规则已改、行未改，`Refused` 的 `Display` 只说"没有行被改写"，不要改回"什么都没改"。`check` 是不改动任何东西的预检，和 `run` 共用同一段检查代码（`prepare` + `check_rows`），不要给它另写一份；唯一性只取自 `unique`/`column` 声明，不读 catalog 的索引。不要自动改名，不要把列出的值放进 `Display` 或 `Debug`（报告只经 `From<CanonicalColumnsError> for DbErr` 进 `DbErr::Migration`，最多 100 行，由 `operator_detail()` 给运维看）。暂停点 `canonical_columns.locked`（加锁读取全部表之后、改写之前）被 `tests/canonicalize/product.rs` 的 `writers_wait_for_the_rewrite` 使用，改名要一起改。
-
-产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn`、Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）和 `migrations::CanonicalColumns` 对产品表的一次性改写（只经产品 migration 的 `SchemaManager`，按产品给的名称）；JWT、密码、退避和 credentials 的代码不得依赖它。
+产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn`、Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）和账号导入对产品表的一次性读取与重整（`accounts::import`，只经产品 migration 的 `SchemaManager`，按产品给的名称）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
 ## 验证
 
@@ -38,8 +36,8 @@ cargo test -p aster_forge_auth --no-default-features --features store --doc
 cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --lib --test accounts
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
 cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
-cargo test -p aster_forge_auth --no-default-features --features migrations --lib --test canonicalize
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test mfa --test verification --test cooldown --test canonicalize
+cargo test -p aster_forge_auth --no-default-features --features accounts,mfa,verification,migrations,test-support --test account_import
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test mfa --test verification --test cooldown --test account_import
 bash scripts/test-auth-features.sh
 ```
 

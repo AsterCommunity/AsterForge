@@ -123,24 +123,13 @@ features = ["verification"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# Stored usernames and email addresses made canonical (`migrations::CanonicalColumns`) on
-# SQLite, with `migrations` alone.
-[[package.metadata.aster-forge.test]]
-name = "canonical-columns"
-no-default-features = true
-features = ["migrations"]
-tests = ["lib", "canonicalize"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy", "doc"]
-
-# The account, MFA, verification token and cooldown tables, the schema snapshots and the canonical
-# columns on PostgreSQL and MySQL.
+# The account, MFA, verification token and cooldown tables, the schema snapshots and the account
+# import on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "accounts", "mfa", "verification", "cooldown", "canonicalize", "account_import"]
+tests = ["lib", "accounts", "mfa", "verification", "cooldown", "account_import"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
@@ -193,12 +182,10 @@ store = ["dep:aster_forge_db", "dep:sea-orm"]
 # `migrations`) and its store, with the proofs of a first factor and a session its locks take.
 accounts = ["store", "credentials", "jwt", "dep:chrono"]
 # The Forge migration sets of the enabled capabilities, for the component that
-# runs the migrations, and `migrations::CanonicalColumns`, the one-time rewrite of
-# stored usernames and email addresses that products call from their own migration.
+# runs the migrations, and with `accounts` the account import (`accounts::import`).
 migrations = [
     "store",
     "dep:aster_forge_db_migration",
-    "dep:aster_forge_validation",
     "dep:sea-orm-migration",
 ]
 # Second factors: TOTP and recovery codes in Forge-owned tables (domain
@@ -238,7 +225,7 @@ verification = [
 # in `[dependencies]`: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
 test-support = ["verification", "aster_forge_db/test-support"]
-# Test-only: the account, MFA, verification token and cooldown tables and the canonical columns on
+# Test-only: the account, MFA, verification token and cooldown tables and the account import on
 # PostgreSQL and MySQL containers (needs Docker).
 database-container-tests = ["accounts", "mfa", "verification", "migrations", "test-support"]
 
@@ -349,11 +336,6 @@ required-features = ["accounts", "mfa", "verification", "migrations"]
 name = "account_import"
 path = "tests/account_import.rs"
 required-features = ["accounts", "migrations", "test-support"]
-
-[[test]]
-name = "canonicalize"
-path = "tests/canonicalize.rs"
-required-features = ["migrations"]
 
 [[test]]
 name = "login_backoff_redis"

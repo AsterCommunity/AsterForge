@@ -620,61 +620,6 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 - **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或冷却结束时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
 - **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，冷却也从空开始。
 
-## 已存值规范化（`migrations`）
-
-`CredentialVerifier` 和 auth 的其他 API 按字节比较 Forge 解析器的输出：`UsernamePolicy::parse` 的 `Username`、`NormalizedEmail::parse` 的地址。产品接入前存下的值（`Alice`、` bob `、`Carol@Example.COM`）不是这个形式，接入后用规范值查不到，例如存的是 `Alice` 时 `verify("Alice", 正确密码)` 会得到 `Rejected(UnknownAccount)`。`aster_forge_auth::migrations::CanonicalColumns`（feature `migrations`）把产品表里的这些列一次改成规范形式，由产品自己的 migration 调用一次。保存同一批值的表必须放在同一次调用里：它在改动任何一张表之前检查全部表，不会出现一张表已规范、另一张还是旧写法的半成品。
-
-```rust
-use aster_forge_auth::migrations::{CanonicalColumns, CanonicalForm, CanonicalTable};
-use aster_forge_validation::username::UsernamePolicy;
-
-const USERNAMES: CanonicalForm = CanonicalForm::Username(UsernamePolicy::ASCII_4_TO_16);
-
-// AsterDrive：users 的三列都有唯一索引；user_email_claims.email（#791）同时登记当前地址和
-// 待验证地址，也是唯一的，必须一起改，否则旧写法的登记不再和规范地址冲突，#791 的竞争重新出现。
-// MySQL 上 username 和 email 在同一个 FULLTEXT 索引里，同一张表的列在一条 ALTER 里改。
-async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-    CanonicalColumns::new()
-        .table(
-            CanonicalTable::new("users", "id")
-                .unique("username", USERNAMES)
-                .unique("email", CanonicalForm::Email)
-                .unique("pending_email", CanonicalForm::Email),
-        )
-        .table(CanonicalTable::new("user_email_claims", "id").unique("email", CanonicalForm::Email))
-        .run(manager)
-        .await?;
-    Ok(())
-}
-
-// AsterYggdrasil 的升级先删掉 pending_email 的唯一索引再规范化，所以在那条 DDL 之前的
-// 预检 migration 里用同一个 builder 调用 check，最后的 migration 再调用 run。
-// AsterYggdrasil：username 和 email 都有唯一索引，登录按字节比较两者。
-// 接入分支上 pending_email 不再唯一（待验证地址不占位），用 column。
-CanonicalColumns::new()
-    .table(
-        CanonicalTable::new("users", "id")
-            .unique("username", USERNAMES)
-            .unique("email", CanonicalForm::Email)
-            .column("pending_email", CanonicalForm::Email),
-    )
-    .run(manager)
-    .await?;
-```
-
-- **先检查，全部列出**：读出每张表的每一行，用列的 `CanonicalForm` 解析每个非 `NULL` 值。只要有值解析不了、规范形式超出列能存的字符数（PostgreSQL 和 MySQL 按声明的 `varchar` 长度；NFC 可能让地址变长，非严格模式的 MySQL 会静默截断），或 `unique` 列里两行的规范值相同，就返回 `CanonicalColumnsError::Refused`，按表和列的配置顺序、再按 key 列出每一个（表、key、列、存的值、`ValidationErrorKind`，超长是 `TooLong`；冲突按规范值分组），任何表都不改。不自动改名：运维改好列出的行后重新启动。`column` 声明的列只要求能解析、放得下，允许重复。
-- **key**：每张表的 key 必须是单列主键或单列唯一索引（不能是部分索引或表达式索引），由 catalog 确认，否则是 `KeyNotUnique`：按不唯一的 key 改写会一次改到多行，且无法恢复。key 是整数列（两个产品的 `id`）。
-- **MySQL 的排序规则**：检查通过后，用 `aster_forge_db_migration::ByteExactColumns` 把还不是 `utf8mb4_0900_bin` 的列按表各用一条 `ALTER TABLE` 改成二进制、`NO PAD` 的排序规则，列的其余定义（长度、可空性、默认值、注释、生成列表达式、invisible）和索引都保留；已经是这个排序规则的列不动。`FULLTEXT` 索引要求所有列排序规则相同，所以同一个索引里的列要一起声明。DDL 无法回滚，所以只在全部表检查通过后执行，并且在改写之前：改写后的值不会在旧的大小写/重音折叠唯一索引下比较。它改不了的列（不是 `utf8mb4` 字符串列、在外键里、`FULLTEXT` 伙伴列没声明）返回 `CanonicalColumnsError::ByteExact`，里面的 `ByteExactColumnsError::Unsupported` 给出列和原因，什么都不改。PostgreSQL（确定性的默认排序规则）和 SQLite（`BINARY`）本来就按字节比较，不改列。
-- **改写**：在一个挡住写入的事务里（PostgreSQL 对每张表 `LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE`；MySQL 对每行 `SELECT … FOR UPDATE`，它的间隙锁只在默认的 `REPEATABLE READ` 下挡住插入；SQLite `BEGIN IMMEDIATE`）重新读取并检查全部表，按 key 改写与规范值不同的行。在 `run_product_migrations` 里它是 migration 自身事务的 savepoint（SQLite，以及默认的 PostgreSQL）。
-- **MySQL 上的第二次拒绝**：如果在第一次检查之后、改写之前，有停机产品之外的写入者改了数据，事务里的检查会拒绝：没有任何行被改写，但第一步已改的排序规则保留（DDL 无法回滚）。改好数据后重跑即可完成改写（列已是二进制排序规则，不再执行 `ALTER`）。所以 `Refused` 的 `Display` 说的是"没有行被改写"。
-- **幂等、不可逆**：再跑一次时所有值已规范、MySQL 列已是二进制排序规则，什么都不改（`CanonicalizeOutcome { rewritten_rows: 0, columns_made_byte_exact: 0 }`）。原来的大小写不保留。
-- **名称**：表、key 和列名必须是普通标识符（ASCII 字母、数字、下划线，不以数字开头，1 到 63 字节），在任何语句之前检查（`InvalidName`）；同一张表声明两次是 `DuplicateTable`，同一列声明两次或与 key 同名是 `DuplicateColumn`，没有表或表没有列是 `NoColumns`；表或列不存在是 `TableMissing` / `ColumnMissing`。
-- **错误边界**：`Display` 不含任何存的值，`UnparsableValue`、`CanonicalCollision`、`StoredValue` 的 `Debug` 也不含。产品 migration 用 `?` 把它转成 `DbErr` 时，报告（前 100 行的表、key 和转义后的值，之后只写剩余数量；错误本身保留全部）写进 `DbErr::Migration`，只通过启动错误的 `operator_detail()` 给运维看；语句失败（包括提交结果未知）时原样传出驱动的 `DbErr`。
-- **预检 `check`**：`CanonicalColumns::check(manager)` 只做 `run` 在第一次改动之前做的事（名称、catalog、每个已存值的解析/容量/冲突检查），同样的 `Refused` 报告，不执行 DDL、不写任何行。`run` 自己用的是同一段检查代码。唯一性只看 `unique`/`column` 声明，不看 catalog：预检跑在升级前的 schema 上，那时某列可能还带着升级要删掉的唯一索引。升级里还有其他 DDL（MySQL 上无法回滚）时，产品在升级的第一个 migration 里用和后面 `run` 相同的 builder 调用 `check`，在任何 DDL 之前失败。
-- **迁移顺序**：调用 `run` 的 migration 必须排在所有改变所列列唯一性的 migration 之后（例如删掉一个不同旧写法会撞上的唯一索引，或新增一个），调用 `check` 的预检排在它们所有之前。
-- **MySQL 上的搜索**：改成 `utf8mb4_0900_bin` 后，这些列上的 `LIKE` 和 `FULLTEXT` `MATCH` 也变成区分大小写。产品对这些列的搜索要用同样的方式规范化查询（用户名搜索把查询转小写），否则大小写混合的输入搜不到。
-- **部署**：接入这一版要停掉所有旧实例再迁移：旧实例会拿规范输入去查旧值，迁移期间也可能写入不规范的值。
-
 ## 决策日志
 
 每个决策记一条 `DEBUG` 事件，字段都来自类型的 `as_str()`，从不记录标识符、密码、来源 IP、JTI、session id、验证码、链接 secret 或主体：
@@ -708,7 +653,6 @@ CanonicalColumns::new()
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `accounts` 和 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
 - 发送冷却（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期调短后 `retry_after` 封顶为新周期；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
-- 已存值规范化（`tests/canonicalize.rs`，SQLite、PostgreSQL、MySQL 跑同一套，表照 AsterDrive 的真实 schema：`users` 三列各有唯一索引，`user_email_claims` 的 `email` 唯一、`(user_id, kind)` 组合唯一，MySQL 上 `FULLTEXT` 索引覆盖 `username` 和 `email`；两张表在一次调用里）：两张表里大小写混合、带空白、邮箱大小写的行改成规范值，只改不同的行，`NULL` 不动，再跑一次什么都不改；两张表的解析不了的值和共享规范值的行全部列出（只有一条过期登记冲突也会让 `users` 一起不改），行和 MySQL 的排序规则都不变，改好后能通过；待验证地址的大小写孪生（MySQL 上用前导空格）得到 `Refused`，而不是改写到一半撞上唯一索引；表、列、key 不存在、key 不是单列主键或唯一索引（`user_id`、`kind`）和非法名称是类型化错误；PostgreSQL 和 MySQL 上规范形式比 `varchar(6)` 长（`\u{958}@x.co`，NFC 后 7 个字符）是 `TooLong`、什么都不改，`varchar(7)` 能通过；MySQL 上四列变成 `utf8mb4_0900_bin`，catalog 核对每列的类型、长度、可空性、注释和全部索引不变，之后 `ALICE-01` 和 `alice-01` 按字节不相等；有默认值或不是 `varchar` 的 MySQL 列在任何改动之前被拒绝；在 `run_product_migrations` 的产品 migration 里拒绝时 `operator_detail()` 带出每一行、migration 不记录，改好后下次启动通过；暂停点 `canonical_columns.locked` 强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认）：改写持有两张表时登记新地址要等到提交之后。单元测试覆盖标识符规则、名称检查（含重复表）、改写计划（只改不同的值、`NULL`、`column` 允许重复）、跨表的拒绝列表、容量边界（7 字符放进 7、放不进 6）、`Display`/`Debug` 不含值、报告转义与 100 行上限、`DbErr` 转换（含提交结果未知）。去掉冲突检测、拒绝本身、MySQL 改列前的检查、PostgreSQL 的 `LOCK TABLE` 或 MySQL 的 `FOR UPDATE` 的变异都会让这套测试失败。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
@@ -726,14 +670,14 @@ cargo test -p aster_forge_auth --no-default-features --features store --doc
 cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --lib --test accounts
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
 cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
-cargo test -p aster_forge_auth --no-default-features --features migrations --lib --test canonicalize
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test mfa --test verification --test cooldown --test canonicalize   # 需要 Docker
+cargo test -p aster_forge_auth --no-default-features --features accounts,mfa,verification,migrations,test-support --test account_import
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test mfa --test verification --test cooldown --test account_import   # 需要 Docker
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`accounts` + `migrations`、`mfa` 和 `accounts` + `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`accounts`、`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`canonical-columns`（只有 `migrations`）在三个平台的 SQLite 上跑已存值规范化（tests、doctests、Clippy、rustdoc）；`containers` 在 PostgreSQL 和 MySQL 上跑账号、MFA 与 verification 的表、schema 快照和已存值规范化；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `accounts` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`accounts` + `migrations`、`mfa` 和 `accounts` + `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`accounts`、`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc；`containers` 在 PostgreSQL 和 MySQL 上跑账号、MFA 与 verification 的表、schema 快照和账号导入；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `accounts` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 

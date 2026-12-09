@@ -1167,49 +1167,6 @@ cutover: stop old instances before the new one migrates. (#139)
   input contains `@`, otherwise a username, and `canonical()` is the one key
   account lookup and login backoff share. (#157)
 
-- **Stored usernames and email addresses made canonical (#378)** —
-  `aster_forge_auth::migrations::CanonicalColumns` (feature `migrations`) is
-  the one-time rewrite a product calls from its own migration before it
-  adopts `CredentialVerifier` and the other byte-exact lookups: without it a
-  stored `Alice` never matches the canonical `alice` (`verify("Alice", ...)`
-  is `Rejected(UnknownAccount)`). `CanonicalColumns::new().table(..)` takes
-  every product table that holds the same values (AsterDrive's `users` and
-  `user_email_claims` together), each a `CanonicalTable::new(table, key)`
-  with `.unique(column, form)` for unique columns and `.column(column, form)`
-  for values that may repeat, with `CanonicalForm::Username(policy)`
-  (`UsernamePolicy::parse`) or `CanonicalForm::Email`
-  (`NormalizedEmail::parse`), never SQL `LOWER()`. `run(manager)` checks the
-  catalog (every key a single-column primary key or unique index, else
-  `KeyNotUnique`; each column's character capacity), reads every row of
-  every table and refuses with `CanonicalColumnsError::Refused`, listing
-  every value that does not parse or would not fit its column once canonical
-  and every canonical value two rows of a unique column share (table, key,
-  column, stored value, `ValidationErrorKind`), changing no table; on `MySQL`
-  it then makes every column that is not yet `utf8mb4_0900_bin` byte-exact,
-  one `ALTER TABLE` per table (keeping length, nullability, comment and
-  indexes; the columns of one `FULLTEXT` index are listed together), and
-  finally rewrites the rows that differ in one transaction that holds writers
-  off every table and checks again. A refusal of that second check on
-  `MySQL` rewrites no row but keeps the collation change; a rerun after
-  fixing the rows completes it. A rerun changes nothing. `Display` and
-  `Debug` hold no stored value; converted to `DbErr` with `?` the report (at
-  most 100 rows, then a count) reaches the operator through
-  `operator_detail()`. The adoption release must stop every old instance
-  first. `check(manager)` runs the same checks as `run` before its first
-  change (names, catalog, every stored value) and returns the same
-  `Refused` report, with no DDL and no writes; uniqueness comes from the
-  `unique`/`column` declarations, not the catalog. A product whose upgrade
-  runs other DDL first (AsterYggdrasil drops the `pending_email` unique
-  index) calls it from a preflight migration before that DDL (#393). The
-  migration calling `run` comes after every migration that changes the
-  uniqueness of a listed column. On `MySQL` the byte-exact collation also
-  makes `LIKE` and `FULLTEXT` searches on these columns case-sensitive, so
-  product searches canonicalize their query the same way. The tests run it on AsterDrive's schema (`users` with unique
-  `username`, `email` and `pending_email`, `user_email_claims`, and on `MySQL`
-  the `FULLTEXT` index over `username` and `email`); AsterYggdrasil's
-  adoption replaces its local `m20261209_000001_canonical_usernames` with
-  it.
-
 - **One credential-verification entry point** — `aster_forge_auth`'s new
   `credentials` feature (no JWT needed) adds
   `CredentialVerifier::verify(attempt, lookup)`, the single path for every
@@ -1700,13 +1657,6 @@ cutover: stop old instances before the new one migrates. (#139)
     folding. A definition whose normalizer trimmed or canonicalized its text (a site URL, CORS
     origins, an email domain list, a mail subject) needs a type of its own that does it, or the
     rule is silently lost. A `StringList` is stored as compact JSON (`[ "a" ]` becomes `["a"]`).
-- **`aster_forge_auth::migrations::CanonicalColumns` makes its `MySQL` columns byte-exact through
-  `ByteExactColumns` (#468), breaking:** `CanonicalColumnsError::UnsupportedMysqlColumn` and
-  `MysqlColumnProblem` are removed; a column it cannot alter is
-  `CanonicalColumnsError::ByteExact(ByteExactColumnsError::Unsupported { .. })`. Columns with a
-  default, a `text` type, a generated expression or `INVISIBLE`, refused before, are now altered
-  with those attributes kept.
-
 - **Cache groups replace `invalidate_prefix` (breaking, #451)** — `CacheBackend::invalidate_prefix`
   scanned the whole keyspace (Redis `SCAN`, every memory entry), seconds on a large Redis.
   Entries that are invalidated together now belong to a `CacheGroup` (a static root, then any

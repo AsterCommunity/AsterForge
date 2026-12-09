@@ -9,9 +9,8 @@
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
 //! of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction. Feature `accounts`
 //! adds the account table and its store, `accounts::AccountStore`. Feature
-//! `migrations` adds the Forge migration sets of the enabled capabilities and
-//! `migrations::CanonicalColumns`, the one-time rewrite of stored usernames and email
-//! addresses to their canonical form that products run from their own migration.
+//! `migrations` adds the Forge migration sets of the enabled capabilities and, with `accounts`,
+//! `accounts::import`, the one-time move of a product's users into the account table.
 //!
 //! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
 //! `JwtDomain` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
@@ -118,9 +117,6 @@ pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
 
 #[cfg(feature = "accounts")]
 pub mod accounts;
-
-#[cfg(feature = "migrations")]
-pub mod migrations;
 
 #[cfg(feature = "mfa")]
 pub mod mfa;
