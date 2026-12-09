@@ -20,6 +20,8 @@
 
 产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `accounts` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn`、Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）和账号导入对产品表的一次性读取与重整（`accounts::import`，只经产品 migration 的 `SchemaManager`，按产品给的名称）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
+审查和改动以 crate 文档页的“威胁模型”一节为边界：只修对应到“防”的行；新的探测途径先开 issue，加行由 47 拍板；改了机制要同步更新对应的行。
+
 ## 验证
 
 ```bash
