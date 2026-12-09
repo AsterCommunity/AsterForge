@@ -88,9 +88,9 @@ impl Server {
     /// A session of its own, outside the pool under test, once the server takes connections
     /// (the `PostgreSQL` image restarts once after its first message).
     async fn admin(&self) -> DatabaseConnection {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_mins(1);
         loop {
-            match sea_orm::Database::connect(&self.url).await {
+            match Box::pin(sea_orm::Database::connect(&self.url)).await {
                 Ok(db) if db.execute_sql("SELECT 1").await.is_ok() => return db,
                 _ if Instant::now() < deadline => {
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -128,13 +128,13 @@ impl Server {
         }
         let probe = match self.backend {
             DatabaseBackend::Postgres => {
-                "SELECT CAST(current_setting('transaction_read_only') = 'on' AS INTEGER)"
+                "SELECT CAST(current_setting('transaction_read_only') = 'on' AS BIGINT)"
             }
             _ => "SELECT CAST(@@global.read_only AS SIGNED)",
         };
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            let fresh = sea_orm::Database::connect(&self.url)
+            let fresh = Box::pin(sea_orm::Database::connect(&self.url))
                 .await
                 .expect("connect");
             let seen = scalar(&fresh, probe).await.expect("read the setting") == 1;
@@ -173,8 +173,7 @@ async fn pool(server: &Server) -> DbHandles {
         pool_size: 1,
         ..DatabaseConfig::new(&server.url)
     };
-    Database::connect(&config)
-        .open()
+    Box::pin(Database::connect(&config).open())
         .await
         .expect("open the pool")
 }
@@ -251,10 +250,10 @@ async fn failover(server: Server) {
 
 #[tokio::test]
 async fn postgres_a_pool_leaves_a_read_only_server() {
-    failover(Server::postgres().await).await;
+    Box::pin(failover(Server::postgres().await)).await;
 }
 
 #[tokio::test]
 async fn mysql_a_pool_leaves_a_read_only_server() {
-    failover(Server::mysql().await).await;
+    Box::pin(failover(Server::mysql().await)).await;
 }
