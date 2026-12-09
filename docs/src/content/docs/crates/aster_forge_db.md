@@ -991,6 +991,10 @@ let others = OtherDbStore::connect(&ready)?;
   `SchemaPreflightError::{DuplicateStore, Check}`，同一个 store 被 require 两次时在任何 catalog 查询之前就报
   `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的 `source()` 是 `DbError`，
   它的 `Display`、`Debug` 都不带驱动错误文本。
+- `ForgeReady::missing_tables(&["表名", ...])`（#530）问的是数据库本身，不是这份证明校验过的集合：在已校验的连接上跑
+  一次同样的 catalog 查询，按传入顺序返回什么都解析不到的表名（同名 view 等对象不算缺失，传两次报两次；不传名字就不查询），
+  失败返回 `DbError`。用于启动时取决于别的组件迁了哪些表的决定，比如 `aster_forge_auth` 的 `NoSecondFactors::connect`
+  在库里已有二次验证表时拒绝构造，哪怕自己的组件只校验了账号表。它不是 store 方法里的 schema 检查。
 - store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
 - 每张 Forge 自有表的 store 都是 `ForgeStore`，表、store 和迁移集合都在拥有它的领域 crate 里：
 

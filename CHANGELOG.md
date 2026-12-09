@@ -63,6 +63,10 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`ForgeReady::missing_tables` (#530)** — which of the named tables the database has nothing
+  of that name for, whatever the proof verified: one catalog query on the verified connection,
+  resolving names as `verify` does (a view of that name is not missing), in the order asked, no
+  query for no names. For a startup decision that depends on tables another component migrated.
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
   (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE
