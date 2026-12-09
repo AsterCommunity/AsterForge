@@ -40,7 +40,7 @@ aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge" 
 
 feature：
 
-- `name-key`：`name_key` 模块（`NameKey`、`FoldedName`），以及 `NameKey` 作为 sea-orm 实体字段所需的 value trait。哈希经由 `aster_forge_crypto`（`sha256`），折叠用 ICU4X（`icu_normalizer`、`icu_casemap`，精确钉住版本）。
+- `name-key`：`name_key` 模块（`NameKey`、`FoldedName`），以及 `NameKey` 作为 sea-orm 实体字段所需的 value trait 和 serde。哈希经由 `aster_forge_crypto`（`sha256`），折叠用 ICU4X（`icu_normalizer`、`icu_casemap` 及其数据 crate，全部精确钉在 `=2.4.0`）。
 
 ## Display
 
@@ -193,7 +193,17 @@ let stored = serde_json::to_string(&normalized)?;
 - `FoldedName::new(name)`：名称的折叠形式及其键。
 - `FoldedName::key()`：`NameKey`，16 字节，写进键列、参与唯一索引。
 - `FoldedName::matches(stored)`：确认按键查到的行确实是同一个名称。
-- `NameKey::as_bytes()`；`NameKey` 实现 sea-orm 的 value trait，实体字段直接写 `name_key: NameKey`（列类型 `Binary(16)`：MySQL `binary(16)`、PostgreSQL `bytea`、SQLite `blob(16)`），读出时长度不是 16 字节就报错。产品不能自己构造键。
+- `NameKey::as_bytes()`；`NameKey` 实现 sea-orm 的 value trait（列类型 `Binary(16)`：MySQL `binary(16)`、PostgreSQL `bytea`、SQLite `blob(16)`）和 serde（32 个小写十六进制字符），读出或反序列化时不是恰好 16 字节就报错。产品不能自己构造键。
+- `Debug` 两者都不打印内容（`FoldedName(..)`、`NameKey(..)`）：键是没有加盐的哈希，常见名称（玩家名、常见文件名）可以用字典反推，所以键要像名称本身一样对待，不写进日志。
+
+产品实体都派生 `Serialize`、`Deserialize`（开 `openapi` 时还有 `ToSchema`），键列直接加进去，但不要出现在 API 响应和 OpenAPI 里：
+
+```rust
+/// `name` 的键：`FoldedName::new(&name).key()`。
+#[serde(skip_serializing)]
+#[cfg_attr(all(debug_assertions, feature = "openapi"), schema(ignore))]
+pub name_key: NameKey,
+```
 
 写入时存 `name` 和 `FoldedName::new(&name).key()`；按名称查找时先按键查，再用 `matches` 确认：
 
@@ -218,7 +228,7 @@ let hit = candidates.into_iter().find(|file| wanted.matches(&file.name));
 3. 无点 `ı`（U+0131）映射为 `i`。Windows（NTFS）把名称转成大写再比较，`ı` 的大写是 `I`，所以在 Windows 看来 `ı`、`i`、`I` 是同一个名称；Unicode 默认折叠不处理 `ı`，不加这一步就比 Windows 宽松。
 4. NFC。折叠可能产生非规范化的结果：小写 `ΐ`（U+0390）折叠为 `ι` U+0308 U+0301，大写 `Ϊ́`（U+03AA U+0301）折叠为 `ϊ` U+0301，是同一段文本的不同形式。只做“先 NFC 再折叠”，两者的键就不同。
 
-规范等价的名称（NFC 与 NFD、开尔文符号 `K` 与 `K`）键总是相同。原则是比客户端更严，绝不更松：`straße` 和 `strasse` 算同一个名称，Windows 不这样认为，所以产品可能拒绝某个客户端允许的组合，但不会存下客户端认为相同的两个名称。已知的一个例外：U+0345 后面再跟其他组合符号这种病态序列，大写映射本身不保持规范等价，这里不处理。
+规范等价的名称（NFC 与 NFD、开尔文符号 `K` 与 `K`）键总是相同。原则是比客户端更严：`straße` 和 `strasse` 算同一个名称，Windows 不这样认为，所以产品可能拒绝某个客户端允许的组合。它不比 Windows（NTFS 逐字符转大写）或 macOS（规范分解加大小写折叠）更松，只有一个写明的例外：U+0345（希腊下写 iota）旁边还有别的组合符号时，大写映射会把它变成独立的大写 iota、改变组合符号的顺序，没有任何规则能同时跟上 Windows 和规范等价。例如 Windows 把 `α` U+0345 U+0301 和 `ΑΙ` U+0301 当成同一个名称，而它们的折叠形式分别是 `άι` 和 `αί`。兼容字符不合并（`Ａ` 不是 `A`），两个系统都是这样。
 
 ### 为什么是哈希列，不是 collation
 
@@ -227,11 +237,11 @@ let hit = candidates.into_iter().find(|file| wanted.matches(&file.name));
 
 ### 碰撞上界
 
-键是 SHA-256 的前 16 字节，输入是固定标签 `com.astercosm.forge.name_key/v1`，后面跟长度分帧的折叠名称（`aster_forge_crypto::Sha256Hasher` 对持久化摘要的要求）。碰撞只会让两个不同的名称被当成一个、拒绝第二个；查找总会用 `matches` 确认，所以不会返回错误的行。同一作用域里有 10^6 个名称时，出现任何碰撞的概率约 10^-27；刻意构造一对碰撞约需 2^64 次运算，而且只影响构造者自己的作用域。
+键是 SHA-256 的前 16 字节，输入是固定标签 `com.astercosm.forge.name_key/v1`，后面跟长度分帧的折叠名称（`aster_forge_crypto::Sha256Hasher` 对持久化摘要的要求）。碰撞只会让两个不同的名称被当成一个、拒绝第二个；查找总会用 `matches` 确认，所以不会返回错误的行。同一作用域里有 10^6 个名称时，出现任何碰撞的概率约 10^-27。刻意构造一对碰撞约需 2^64 次运算，而且这一对名称都是构造者自己选的；要挡住别人已经在用的某个名称需要第二原像，约 2^128 次运算。玩家名这种全局唯一的作用域也是如此。
 
 ### 折叠版本
 
-键是持久化的，折叠实现因此被钉死：`icu_normalizer` 和 `icu_casemap` 在 workspace 里写精确版本 `=2.4.0`（三步共用一份 Unicode 数据），`tests/name_key.rs` 里有固定向量（德语 ß、土耳其语 İ/ı、希腊词尾 σ、NFC 与 NFD、连字、上面的 ΐ 例子）。更换折叠规则或 Unicode 数据意味着新标签（`/v2`）加一次重新计算所有键的产品迁移（`aster_forge_db_migration::NameKeyColumns::fill` 会重写和当前折叠不一致的键），绝不能是一次悄悄的依赖升级。
+键是持久化的，折叠实现因此被钉死：`icu_normalizer`、`icu_casemap` 以及它们的数据 crate `icu_normalizer_data`、`icu_casemap_data`、`icu_properties_data` 都写精确版本 `=2.4.0`（feature `name-key` 之后），三步共用一份 Unicode 18.0.0 数据。ICU4X 会发数据的补丁版本，而代码 crate 接受任何 `~2.4` 的数据，所以数据也要钉；Unicode 的稳定性政策冻结了已分配字符的折叠，固定向量看不到数据更新，只有精确钉住能挡住。代价：产品的依赖图里不能有高于 2.4.x 的 `icu_normalizer`、`icu_casemap` 或其数据（`idna` 目前要求 `^2.2`）。`tests/name_key.rs` 里有固定向量（德语 ß、土耳其语 İ/ı、希腊词尾 σ、NFC 与 NFD、连字、上面的 ΐ 例子）。更换折叠规则或 Unicode 数据意味着新标签（`/v2`）加一次重新计算所有键的产品迁移（`aster_forge_db_migration::NameKeyColumns::fill` 会重写和当前折叠不一致的键），绝不能是一次悄悄的依赖升级。
 
 已有数据的迁移见 `aster_forge_db_migration` 的 `NameKeyColumns`：先做预检，有同一作用域内共享键的行就拒绝并列出全部；然后填充键列，最后产品自己把键列改成 `NOT NULL` 并换掉唯一索引。
 

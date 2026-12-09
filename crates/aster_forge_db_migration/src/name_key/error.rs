@@ -103,8 +103,9 @@ impl From<NameKeyColumnsError> for DbErr {
 
 impl NameKeyColumnsError {
     /// `Display`, and for [`Self::Refused`] the listed groups, one per line, at most
-    /// [`REPORT_LINES`] of them and then how many more the error holds. Stored names are written
-    /// escaped (`{:?}`), so a name with a line break cannot forge a line.
+    /// [`REPORT_LINES`] of them and [`REPORT_ROWS`] rows of each, then how many more the error
+    /// holds. Stored names are written escaped (`{:?}`), so a name with a line break cannot forge
+    /// a line.
     fn report(&self) -> String {
         let mut report = self.to_string();
         let Self::Refused { collisions } = self else {
@@ -120,10 +121,18 @@ impl NameKeyColumnsError {
                 "\n- {} scope {:?}:",
                 collision.table, collision.scope
             );
-            for (index, row) in collision.rows.iter().enumerate() {
+            for (index, row) in collision.rows.iter().take(REPORT_ROWS).enumerate() {
                 let separator = if index == 0 { "" } else { "," };
                 // Writing to a String cannot fail.
                 let _ = write!(report, "{separator} id {} ({:?})", row.id, row.name);
+            }
+            if let Some(more) = collision
+                .rows
+                .len()
+                .checked_sub(REPORT_ROWS)
+                .filter(|more| *more > 0)
+            {
+                let _ = write!(report, ", and {more} more rows");
             }
         }
         if let Some(more) = collisions
@@ -140,6 +149,9 @@ impl NameKeyColumnsError {
 /// The most listed groups [`NameKeyColumnsError`]'s `DbErr` report writes; the error itself
 /// holds them all.
 pub(super) const REPORT_LINES: usize = 100;
+
+/// The most rows of one group [`NameKeyColumnsError`]'s `DbErr` report writes.
+pub(super) const REPORT_ROWS: usize = 20;
 
 /// Rows of one table that share a name key within one scope. `Debug` leaves the names out.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -111,6 +111,11 @@ unicode-normalization = { version = "0.1" }
 # every key (#474).
 icu_casemap = { version = "=2.4.0" }
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+# Their Unicode data (18.0.0), pinned as exactly: ICU4X ships data patch releases, and the code
+# crates accept any ~2.4 data.
+icu_casemap_data = { version = "=2.4.0" }
+icu_normalizer_data = { version = "=2.4.0" }
+icu_properties_data = { version = "=2.4.0" }
 # The root locale of the name key's case-mapping tests.
 icu_locale_core = { version = "2.4.0", default-features = false }
 unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }

@@ -1,14 +1,15 @@
 //! The pure parts of [`NameKeyColumns`]: the configuration checks, the plan and the report.
+//! The id check, the pages and the lock are tested on every backend in
+//! `tests/name_key_columns.rs`.
 
 use aster_forge_validation::name_key::FoldedName;
-use sea_orm_migration::prelude::{Alias, DbErr, Expr};
+use sea_orm_migration::prelude::DbErr;
 
+use super::plan::{Group, KeyWrite, StoredRow, TablePlan};
 use super::*;
 
 fn files() -> NameKeyTable {
     NameKeyTable::new("files", "id", "name", "name_key")
-        .scope(Expr::col(Alias::new("folder_id")))
-        .scope(Expr::col(Alias::new("live")))
 }
 
 fn row(id: i64, name: Option<&str>, scope: &[Option<i64>]) -> StoredRow {
@@ -24,18 +25,38 @@ fn key_of(name: &str) -> Vec<u8> {
     FoldedName::new(name).key().as_bytes().to_vec()
 }
 
+/// The groups and writes of `rows`, added in the given order (pages arrive by id, but the plan
+/// must not depend on it).
+fn plan(scope_len: usize, writes_wanted: bool, rows: &[StoredRow]) -> (Vec<Group>, Vec<KeyWrite>) {
+    let mut plan = TablePlan::new(scope_len, writes_wanted);
+    for row in rows {
+        plan.add(row);
+    }
+    plan.finish()
+}
+
+fn groups(groups: &[Group]) -> Vec<(Vec<i64>, Vec<i64>)> {
+    groups
+        .iter()
+        .map(|group| (group.scope.clone(), group.ids.clone()))
+        .collect()
+}
+
 #[test]
 fn rows_sharing_a_key_within_a_scope_collide() {
     let rows = [
+        row(12, Some("STRASSE"), &[Some(9), Some(1)]),
         row(1, Some("Report.pdf"), &[Some(7), Some(1)]),
-        row(2, Some("report.PDF"), &[Some(7), Some(1)]),
         row(3, Some("REPORT.pdf"), &[Some(7), Some(1)]),
+        row(2, Some("report.PDF"), &[Some(7), Some(1)]),
         // Another folder.
         row(4, Some("report.pdf"), &[Some(8), Some(1)]),
         // Deleted: a NULL scope value conflicts with nothing, not even another deleted row of the
         // same name and folder.
         row(5, Some("report.pdf"), &[Some(7), None]),
         row(13, Some("Report.PDF"), &[Some(7), None]),
+        // The same values in another order are another scope.
+        row(14, Some("report.pdf"), &[Some(1), Some(7)]),
         // Another name.
         row(6, Some("report.pdf.bak"), &[Some(7), Some(1)]),
         // No name: conflicts with nothing.
@@ -45,56 +66,35 @@ fn rows_sharing_a_key_within_a_scope_collide() {
         row(9, Some("caf\u{e9}"), &[Some(9), Some(1)]),
         row(10, Some("cafe\u{301}"), &[Some(9), Some(1)]),
         row(11, Some("stra\u{df}e"), &[Some(9), Some(1)]),
-        row(12, Some("STRASSE"), &[Some(9), Some(1)]),
     ];
-    let mut collisions = Vec::new();
-    let writes = files()
-        .plan(&rows, false, &mut collisions)
-        .expect("ids are unique");
-    assert!(writes.is_empty(), "a check plans no writes");
-    let groups: Vec<(Vec<i64>, Vec<i64>)> = collisions
-        .iter()
-        .map(|collision| {
-            assert_eq!(collision.table, "files");
-            (
-                collision.scope.clone(),
-                collision.rows.iter().map(|row| row.id).collect(),
-            )
-        })
-        .collect();
+    let (found, writes) = plan(2, false, &rows);
+    assert_eq!(writes, Vec::new(), "a check plans no writes");
     assert_eq!(
-        groups,
+        groups(&found),
         [
             (vec![7, 1], vec![1, 2, 3]),
             (vec![9, 1], vec![9, 10]),
             (vec![9, 1], vec![11, 12]),
         ]
     );
-    assert_eq!(collisions[0].rows[1].name, "report.PDF");
 }
 
 #[test]
 fn without_scope_the_whole_table_is_one_scope() {
-    let profiles = NameKeyTable::new("profiles", "id", "name", "name_key");
     let rows = [
         row(1, Some("Notch"), &[]),
         row(2, Some("notch"), &[]),
         row(3, Some("jeb_"), &[]),
+        row(4, Some("NOTCH"), &[]),
     ];
-    let mut collisions = Vec::new();
-    profiles
-        .plan(&rows, false, &mut collisions)
-        .expect("ids are unique");
-    assert_eq!(collisions.len(), 1);
-    assert_eq!(collisions[0].scope, Vec::<i64>::new());
-    assert_eq!(
-        collisions[0]
-            .rows
-            .iter()
-            .map(|row| row.id)
-            .collect::<Vec<_>>(),
-        [1, 2]
-    );
+    let (found, _) = plan(0, false, &rows);
+    assert_eq!(groups(&found), [(Vec::new(), vec![1, 2, 4])]);
+}
+
+#[test]
+fn no_rows_no_groups() {
+    let (found, writes) = plan(2, true, &[]);
+    assert_eq!((found, writes), (Vec::new(), Vec::new()));
 }
 
 #[test]
@@ -107,18 +107,18 @@ fn a_fill_writes_only_keys_that_differ() {
     let mut stale_without_name = row(4, None, &[Some(1), Some(1)]);
     stale_without_name.key = Some(key_of("d.txt"));
     let empty_without_name = row(5, None, &[Some(1), Some(1)]);
+    let mut deleted = row(6, Some("e.txt"), &[Some(1), None]);
+    deleted.key = Some(key_of("other.txt"));
     let rows = [
         current,
         missing,
         wrong,
         stale_without_name,
         empty_without_name,
+        deleted,
     ];
-    let mut collisions = Vec::new();
-    let writes = files()
-        .plan(&rows, true, &mut collisions)
-        .expect("ids are unique");
-    assert_eq!(collisions, Vec::new());
+    let (found, writes) = plan(2, true, &rows);
+    assert_eq!(found, Vec::new());
     assert_eq!(
         writes,
         [
@@ -131,26 +131,13 @@ fn a_fill_writes_only_keys_that_differ() {
                 key: Some(FoldedName::new("c.txt").key()),
             },
             KeyWrite { id: 4, key: None },
+            // A row outside every scope still gets its key.
+            KeyWrite {
+                id: 6,
+                key: Some(FoldedName::new("e.txt").key()),
+            },
         ]
     );
-}
-
-#[test]
-fn an_id_that_repeats_is_refused() {
-    let rows = [
-        row(1, Some("a"), &[Some(1), Some(1)]),
-        row(1, Some("b"), &[Some(1), Some(1)]),
-    ];
-    let error = files()
-        .plan(&rows, true, &mut Vec::new())
-        .expect_err("the id repeats");
-    assert!(matches!(
-        error,
-        NameKeyColumnsError::IdNotUnique {
-            table: "files",
-            id: 1
-        }
-    ));
 }
 
 #[test]
@@ -254,4 +241,30 @@ fn the_report_lists_every_group_escaped_and_display_lists_none() {
     };
     assert_eq!(report.lines().count(), 1 + super::error::REPORT_LINES + 1);
     assert!(report.ends_with("- and 2 more"), "{report}");
+
+    // A group of many rows lists the first ones and how many more.
+    let crowded = NameKeyColumnsError::Refused {
+        collisions: vec![NameKeyCollision {
+            table: "files",
+            scope: vec![0],
+            rows: (1..=25)
+                .map(|id| NamedRow {
+                    id,
+                    name: "untitled".to_owned(),
+                })
+                .collect(),
+        }],
+    };
+    let DbErr::Migration(report) = DbErr::from(crowded) else {
+        panic!("a refusal becomes DbErr::Migration");
+    };
+    let line = report.lines().next_back().unwrap_or_default();
+    assert_eq!(
+        line.matches(" id ").count(),
+        super::error::REPORT_ROWS,
+        "{line}"
+    );
+    assert!(line.contains("id 20 ("), "{line}");
+    assert!(!line.contains("id 21 ("), "{line}");
+    assert!(line.ends_with(", and 5 more rows"), "{line}");
 }

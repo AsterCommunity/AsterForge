@@ -30,13 +30,16 @@ all-features = true
 [features]
 default = []
 # `name_key`: the case- and form-insensitive `NameKey` and `FoldedName`, with the sea-orm value
-# traits for the key column. The folding is pinned (ICU4X, exact versions), and the key hashes
+# traits and serde for the key. The folding is pinned (ICU4X code and data, exact versions), and the key hashes
 # through `aster_forge_crypto`.
 name-key = [
     "dep:aster_forge_crypto",
     "aster_forge_crypto/sha256",
     "dep:icu_casemap",
+    "dep:icu_casemap_data",
     "dep:icu_normalizer",
+    "dep:icu_normalizer_data",
+    "dep:icu_properties_data",
     "dep:sea-orm",
 ]
 
@@ -44,6 +47,11 @@ name-key = [
 aster_forge_crypto = { workspace = true, optional = true }
 icu_casemap = { workspace = true, optional = true }
 icu_normalizer = { workspace = true, optional = true }
+# Not used directly: exact pins of the Unicode data the name key's folding reads (feature
+# `name-key`); see `name_key`'s "Stability".
+icu_casemap_data = { workspace = true, optional = true }
+icu_normalizer_data = { workspace = true, optional = true }
+icu_properties_data = { workspace = true, optional = true }
 idna.workspace = true
 sea-orm = { workspace = true, optional = true }
 serde.workspace = true

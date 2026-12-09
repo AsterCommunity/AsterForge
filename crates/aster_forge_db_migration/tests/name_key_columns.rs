@@ -3,9 +3,11 @@
 //! changing anything; the fill refuses the same and writes nothing; once the rows are renamed it
 //! fills every key in statements of the bind limit, a rerun writes nothing and repairs what
 //! differs; the filled key column holds a unique index that refuses a case- or form-only
-//! duplicate in the same scope and nowhere else; and `NameKey` reads and writes as an entity
-//! field.
+//! duplicate in the same scope and nowhere else; `NameKey` reads and writes as an entity field
+//! of a model that derives `serde` as the products' do; a writer waits while `fill` holds the
+//! table (`PostgreSQL`, `MySQL`); and an id column that repeats is refused.
 
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::{
     NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyTable, ddl,
 };
@@ -31,7 +33,10 @@ mod probe {
     use aster_forge_validation::name_key::NameKey;
     use sea_orm::entity::prelude::*;
 
-    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    /// Derives `serde` like the products' entities, with the key kept out of what it writes.
+    #[derive(
+        Clone, Debug, PartialEq, Eq, DeriveEntityModel, serde::Serialize, serde::Deserialize,
+    )]
     #[sea_orm(table_name = "name_key_probe")]
     pub struct Model {
         #[sea_orm(primary_key)]
@@ -39,6 +44,7 @@ mod probe {
         pub name: String,
         pub folder_id: i64,
         pub live: Option<i16>,
+        #[serde(skip_serializing)]
         pub name_key: Option<NameKey>,
     }
 
@@ -344,13 +350,127 @@ async fn many_rows(db: &DatabaseConnection) {
     create_unique_index(db).await.expect("the unique index");
 }
 
-/// A missing table is refused before anything reads rows.
-async fn missing_table(db: &DatabaseConnection) {
+/// A missing table is refused before anything reads rows, and an id column that repeats before
+/// any key is written.
+async fn refusals(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     assert!(matches!(
         names().check(&manager).await,
         Err(NameKeyColumnsError::TableMissing { table: TABLE })
     ));
+    for sql in [
+        "CREATE TABLE name_key_loose (id bigint NOT NULL, name varchar(64) NOT NULL, \
+         name_key varchar(16) NULL)",
+        "INSERT INTO name_key_loose (id, name) VALUES (1, 'a'), (2, 'b'), (2, 'c'), (3, 'd')",
+    ] {
+        db.execute_sql(sql).await.expect(sql);
+    }
+    let loose = || {
+        NameKeyColumns::new().table(NameKeyTable::new(
+            "name_key_loose",
+            "id",
+            "name",
+            "name_key",
+        ))
+    };
+    for result in [
+        loose().check(&manager).await,
+        loose().fill(&manager).await.map(|_| ()),
+    ] {
+        assert!(
+            matches!(
+                result,
+                Err(NameKeyColumnsError::IdNotUnique {
+                    table: "name_key_loose",
+                    id: 2
+                })
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+/// The product's entity derives `serde`: the key stays out of what it writes and reads back from
+/// a cache entry that carries it.
+async fn the_model_derives_serde(db: &DatabaseConnection) {
+    create_old_table(db).await;
+    add_key_column(db).await;
+    insert_old(db, &[("Report.pdf", 1, Some(1))]).await;
+    names().fill(&SchemaManager::new(db)).await.expect("fill");
+    let row = all(db).await.remove(0);
+    let json = serde_json::to_value(&row).expect("serialize");
+    assert_eq!(json.get("name_key"), None, "{json}");
+    let mut cached = json;
+    cached["name_key"] = serde_json::json!("d58e0cc72230d39cd20af0e05905cb22");
+    let read: probe::Model = serde_json::from_value(cached).expect("deserialize");
+    assert_eq!(read.name_key, Some(key("straße")));
+}
+
+/// While `fill` holds the table, a writer that adds a row waits for its commit, so `fill` never
+/// misses a row nor leaves one without its key behind its back.
+#[cfg(feature = "database-container-tests")]
+async fn writers_wait_for_the_fill(handle: &TestDatabase) {
+    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+    use sea_orm_migration::sea_orm::{ConnectOptions, Database};
+
+    let db = handle.connect().await;
+    create_old_table(&db).await;
+    add_key_column(&db).await;
+    insert_old(
+        &db,
+        &[("Report.pdf", 1, Some(1)), ("notes.txt", 1, Some(1))],
+    )
+    .await;
+    let connect = || async {
+        let mut options = ConnectOptions::new(handle.url());
+        options.max_connections(1);
+        Database::connect(options).await.expect("a connection")
+    };
+
+    let scenario = Scenario::new();
+    let locked = scenario.arm("name_key_columns.locked").expect("arm");
+    let filler_db = connect().await;
+    let filler = scenario.spawn("filler", async move {
+        let filled = names().fill(&SchemaManager::new(&filler_db)).await;
+        filler_db.close().await.expect("close");
+        filled
+    });
+    let holding = locked.reached().await.expect("fill holds the table");
+
+    let writer_db = connect().await;
+    let session = Session::of(&writer_db)
+        .await
+        .expect("session")
+        .expect("a network backend");
+    let mut writer = tokio::spawn(async move {
+        let inserted = writer_db
+            .execute_sql(
+                "INSERT INTO name_key_probe (name, folder_id, live) VALUES ('REPORT.PDF', 1, 1)",
+            )
+            .await
+            .map(|_| ());
+        writer_db.close().await.expect("close");
+        inserted
+    });
+    wait_for_lock_waiter(&db, &[session], &mut writer, "the insert waits").await;
+    holding.release();
+    let filled = filler.join().await.expect("filler").expect("fill");
+    assert_eq!(filled, NameKeyFill { written_rows: 2 });
+    writer
+        .await
+        .expect("task")
+        .expect("the insert goes in after the commit");
+    let rows = all(&db).await;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.name_key.is_some())
+            .collect::<Vec<_>>(),
+        [true, true, false],
+        "the row inserted after the commit was not read by the fill"
+    );
+    db.close().await.expect("close");
 }
 
 async fn on(handle: TestDatabase, scenario: impl AsyncFnOnce(&DatabaseConnection)) {
@@ -381,8 +501,13 @@ async fn sqlite_many_rows() {
 }
 
 #[tokio::test]
-async fn sqlite_missing_table() {
-    on(TestDatabase::sqlite("name-key"), missing_table).await;
+async fn sqlite_refusals() {
+    on(TestDatabase::sqlite("name-key"), refusals).await;
+}
+
+#[tokio::test]
+async fn sqlite_serde() {
+    on(TestDatabase::sqlite("name-key"), the_model_derives_serde).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -399,8 +524,16 @@ async fn postgres_many_rows() {
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
-async fn postgres_missing_table() {
-    on(postgres().await, missing_table).await;
+async fn postgres_refusals() {
+    on(postgres().await, refusals).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_writers_wait_for_the_fill() {
+    let handle = postgres().await;
+    writers_wait_for_the_fill(&handle).await;
+    handle.cleanup().await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -417,6 +550,14 @@ async fn mysql_many_rows() {
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
-async fn mysql_missing_table() {
-    on(mysql().await, missing_table).await;
+async fn mysql_refusals() {
+    on(mysql().await, refusals).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_writers_wait_for_the_fill() {
+    let handle = mysql().await;
+    writers_wait_for_the_fill(&handle).await;
+    handle.cleanup().await;
 }

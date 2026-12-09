@@ -91,15 +91,54 @@ fn names_a_client_keeps_apart_stay_apart() {
 }
 
 #[test]
-fn debug_shows_the_key_and_never_the_name() {
+fn debug_shows_neither_the_name_nor_the_key() {
     let folded = FoldedName::new("Secret Plans.pdf");
-    let debug = format!("{folded:?}");
-    assert!(!debug.to_lowercase().contains("secret"), "{debug}");
-    assert!(debug.contains(&hex(folded.key())), "{debug}");
+    assert_eq!(format!("{folded:?}"), "FoldedName(..)");
+    assert_eq!(format!("{:?}", folded.key()), "NameKey(..)");
+}
+
+/// An entity deriving `serde`, as the products' models do, carries the key as 32 lowercase hex
+/// characters; anything else is refused.
+#[test]
+fn serde_writes_hex_and_reads_exactly_sixteen_bytes() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Model {
+        name: String,
+        name_key: NameKey,
+    }
+    let model = Model {
+        name: "straße".to_owned(),
+        name_key: FoldedName::new("straße").key(),
+    };
+    let json = serde_json::to_string(&model).expect("serialize");
     assert_eq!(
-        format!("{:?}", FoldedName::new("straße").key()),
-        "NameKey(d58e0cc72230d39cd20af0e05905cb22)"
+        json,
+        r#"{"name":"straße","name_key":"d58e0cc72230d39cd20af0e05905cb22"}"#
     );
+    assert_eq!(
+        serde_json::from_str::<Model>(&json).expect("deserialize"),
+        model
+    );
+    for refused in [
+        r#""""#,
+        r#""d58e0cc72230d39cd20af0e05905cb2""#,
+        r#""d58e0cc72230d39cd20af0e05905cb222""#,
+        r#""D58E0CC72230D39CD20AF0E05905CB22""#,
+        r#""d58e0cc72230d39cd20af0e05905cbzz""#,
+        r#""é8e0cc72230d39cd20af0e05905cb22""#,
+        "16",
+        "[1,2,3]",
+    ] {
+        assert!(
+            serde_json::from_str::<NameKey>(refused).is_err(),
+            "{refused}"
+        );
+    }
+    // The error names the expectation, never the input.
+    let error = serde_json::from_str::<NameKey>(r#""secret-ish""#)
+        .expect_err("not hex")
+        .to_string();
+    assert!(!error.contains("secret"), "{error}");
 }
 
 #[test]

@@ -466,9 +466,17 @@ fn live_names() -> NameKeyColumns {
 
 **作用域**就是键所在唯一索引里除键以外的表达式：整数列或整数表达式（`CASE`、`COALESCE`），以 `BIGINT`/`SIGNED`/`INTEGER` 读出。两行冲突当且仅当键相同、作用域每一项都相同且都不是 `NULL`；作用域里有 `NULL` 或名称为 `NULL` 的行不和任何行冲突，与唯一索引里 `NULL` 互不相等一致。没有作用域表达式时整张表是一个作用域（AsterYggdrasil 的玩家名）。所有表放在同一次调用里，一次拒绝就列出全部冲突。
 
-两个方法都把每张表的全部行（id、名称、作用域取值）读进内存。`fill` 之前不能建键的唯一索引；在那之前产品实例必须全部停止，旧实例写入的行没有键。
+两个方法都按 id 分页读取（每页 10,000 行，所以 id 列要有索引），每行只保留键、id 和作用域取值：约 `32 + 8 × 作用域项数` 字节，`fill` 另外为每个需要改写的行记 24 字节；一百万行、四个作用域表达式约 64 MB。名称只为冲突组里的行再读一次。
 
-错误：`InvalidName`、`NoTables`、`DuplicateTable`、`DuplicateColumn`（任何数据库访问之前）；`TableMissing`、`ColumnMissing`（目录）；`IdNotUnique`、`Refused`（行）；`Database`。`Display` 不含名称；产品 migration 用 `?` 转成 `DbErr` 时，完整报告（每组的 id 和转义后的名称，最多 100 组）写进 `DbErr::Migration`，只经由启动错误的 `operator_detail()` 给运维看。想给出路径而不是 id 的产品先匹配 `Refused` 自己组织报告。
+MySQL 上 `FOR UPDATE` 靠间隙锁挡住插入，而间隙锁只在默认的 `REPEATABLE READ` 下存在：设成 `READ COMMITTED` 时，停机产品之外的写入者在 `fill` 期间仍能插入。
+
+作用域必须和产品之后建的唯一索引里除键以外的部分含义完全一致：这里写 `folder_id`、索引里写 `COALESCE(folder_id, 0)`，`check` 就会放过根目录下的重名，等 schema 已经改了才在建索引时失败。作用域表达式必须是整数；文本或小数表达式会被强制转换，可能把不同的作用域合并，拒绝时列出并不冲突的行。所以产品的迁移测试要在根目录、文件夹和回收站里都放重名的夹具，依次跑 `check`、`fill` 和自己的建索引语句，并期望在任何改动之前就被拒绝、列出全部。
+
+同一次升级还要报告别的冲突时（比如 `aster_forge_auth` 的用户名和邮箱预检），每个检查都跑完、把每个拒绝都报告出来，不要在第一个拒绝处停下（AsterYggdrasil#174）。
+
+`fill` 之前不能建键的唯一索引；在那之前产品实例必须全部停止，旧实例写入的行没有键。
+
+错误：`InvalidName`、`NoTables`、`DuplicateTable`、`DuplicateColumn`（任何数据库访问之前）；`TableMissing`、`ColumnMissing`（目录）；`IdNotUnique`（id 列有重复值，在读行之前）、`Refused`（行）；`Database`。`Display` 不含名称；产品 migration 用 `?` 转成 `DbErr` 时，完整报告（每组的 id 和转义后的名称，最多 100 组、每组最多 20 行）写进 `DbErr::Migration`，只经由启动错误的 `operator_detail()` 给运维看。想给出路径而不是 id 的产品先匹配 `Refused` 自己组织报告。
 
 ## 搜索加速 helper
 

@@ -2,19 +2,14 @@
 //! column ([`aster_forge_validation::name_key`]) of existing rows, after a preflight that refuses
 //! while rows share a key within their scope.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroUsize;
-
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db::bind_limit::items_per_statement;
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_validation::name_key::{FoldedName, NameKey};
-use sea_orm_migration::prelude::{
-    Alias, Expr, ExprTrait as _, LockType, Order, Query, SchemaManager,
-};
-use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
+use sea_orm_migration::prelude::{Expr, SchemaManager};
+use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
 mod error;
+mod plan;
+mod sql;
 #[cfg(test)]
 mod tests;
 
@@ -81,9 +76,29 @@ const NAME_MAX_LEN: usize = 63;
 /// refusal or a failed statement rolls everything back. Idempotent: a rerun finds every key in
 /// place and writes nothing; it also repairs keys written by another folding.
 ///
-/// Both read every row of every table into memory (the id, the name and the scope values). The
-/// stored names may be different spellings of one name, so the unique index on the key can only
-/// be built after `fill`; until then the product's instances must be stopped, since an old
+/// Both read the rows in pages of 10,000 ordered by id (so the id column needs an index) and
+/// keep, per row, only its key, id and scope values: about `32 + 8 × scope` bytes, plus the
+/// writes `fill` collects (24 bytes per row whose key differs). A table of a million rows with
+/// four scope expressions holds about 64 MB; the names are read only for the rows of a group.
+///
+/// On `MySQL` the `FOR UPDATE` reads hold inserts off through gap locks, which exist under the
+/// default `REPEATABLE READ` only: under `READ COMMITTED` a writer outside the stopped product
+/// can still insert during `fill`.
+///
+/// The scope must be exactly the rest of the unique index the product creates after `fill`, in
+/// meaning: an expression that differs (`folder_id` here, `COALESCE(folder_id, 0)` in the
+/// index) lets `check` pass rows the index then refuses, after the schema already changed. Scope
+/// expressions are integers; a text or decimal expression is cast and can merge distinct
+/// scopes, so a refusal may list rows that do not collide. A product's migration test therefore
+/// runs `check`, `fill` and its own index creation on fixtures with duplicates at the root,
+/// in folders and in the trash, and expects the refusal to list them before anything changes.
+///
+/// A product that must report other conflicts in the same upgrade (usernames and emails through
+/// `aster_forge_auth`'s preflight) runs every check and reports every refusal, rather than
+/// stopping at the first.
+///
+/// The stored names may be different spellings of one name, so the unique index on the key can
+/// only be built after `fill`; until then the product's instances must be stopped, since an old
 /// instance writes no key.
 #[derive(Clone, Debug, Default)]
 pub struct NameKeyColumns {
@@ -105,23 +120,6 @@ pub struct NameKeyTable {
 pub struct NameKeyFill {
     /// Rows, across the tables, whose key this run wrote.
     pub written_rows: u64,
-}
-
-/// One row as read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct StoredRow {
-    id: i64,
-    name: Option<String>,
-    scope: Vec<Option<i64>>,
-    /// The stored key, when the key column was read.
-    key: Option<Vec<u8>>,
-}
-
-/// The key one row gets.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct KeyWrite {
-    id: i64,
-    key: Option<NameKey>,
 }
 
 impl NameKeyTable {
@@ -150,175 +148,37 @@ impl NameKeyTable {
         self
     }
 
-    /// Every row, ordered by id; with `key`, the stored key too; with `lock`, `FOR UPDATE`.
-    async fn read_rows<C: ConnectionTrait>(
+    /// The groups with the stored names of their rows.
+    async fn collisions<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
-        key: bool,
-        lock: bool,
-    ) -> Result<Vec<StoredRow>, NameKeyColumnsError> {
-        let mut select = Query::select();
-        select
-            .expr(integer(backend, Expr::col(Alias::new(self.id))))
-            .column(Alias::new(self.name));
-        for expression in &self.scope {
-            select.expr(integer(backend, expression.clone()));
+        groups: Vec<plan::Group>,
+    ) -> Result<Vec<NameKeyCollision>, NameKeyColumnsError> {
+        if groups.is_empty() {
+            return Ok(Vec::new());
         }
-        if key {
-            select.column(Alias::new(self.key));
-        }
-        select
-            .from(Alias::new(self.table))
-            .order_by(Alias::new(self.id), Order::Asc);
-        if lock {
-            select.lock(LockType::Update);
-        }
-        db.query_all_raw(backend.build(&select))
-            .await?
+        let ids: Vec<i64> = groups
             .iter()
-            .map(|row| self.stored_row(row, key))
-            .collect()
-    }
-
-    fn stored_row(&self, row: &QueryResult, key: bool) -> Result<StoredRow, NameKeyColumnsError> {
-        let scope_end = 2 + self.scope.len();
-        Ok(StoredRow {
-            id: row.try_get_by_index::<i64>(0)?,
-            name: row.try_get_by_index::<Option<String>>(1)?,
-            scope: (2..scope_end)
-                .map(|index| row.try_get_by_index::<Option<i64>>(index))
-                .collect::<Result<_, _>>()?,
-            key: if key {
-                row.try_get_by_index::<Option<Vec<u8>>>(scope_end)?
-            } else {
-                None
-            },
-        })
-    }
-
-    /// Adds every group of `rows` sharing a key within a scope to `collisions`; with
-    /// `writes_wanted`, returns the keys that differ from the stored ones (none otherwise). Pure,
-    /// so the decision is tested without a database.
-    fn plan(
-        &self,
-        rows: &[StoredRow],
-        writes_wanted: bool,
-        collisions: &mut Vec<NameKeyCollision>,
-    ) -> Result<Vec<KeyWrite>, NameKeyColumnsError> {
-        let mut ids = BTreeSet::new();
-        let mut holders: BTreeMap<(Vec<i64>, NameKey), Vec<usize>> = BTreeMap::new();
-        let mut writes = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
-            if !ids.insert(row.id) {
-                return Err(NameKeyColumnsError::IdNotUnique {
-                    table: self.table,
-                    id: row.id,
-                });
-            }
-            let key = row.name.as_deref().map(|name| FoldedName::new(name).key());
-            if let Some(key) = key
-                && let Some(scope) = row.scope.iter().copied().collect::<Option<Vec<i64>>>()
-            {
-                holders.entry((scope, key)).or_default().push(index);
-            }
-            let stored = row.key.as_deref();
-            if writes_wanted && stored != key.as_ref().map(|key| key.as_bytes().as_slice()) {
-                writes.push(KeyWrite { id: row.id, key });
-            }
-        }
-        let mut found: Vec<NameKeyCollision> = holders
+            .flat_map(|group| group.ids.iter().copied())
+            .collect();
+        let mut names = self.names(db, backend, &ids).await?;
+        Ok(groups
             .into_iter()
-            .filter(|(_, holders)| holders.len() > 1)
-            .map(|((scope, _), holders)| NameKeyCollision {
+            .map(|group| NameKeyCollision {
                 table: self.table,
-                scope,
-                rows: holders
+                scope: group.scope,
+                rows: group
+                    .ids
                     .into_iter()
-                    .filter_map(|index| rows.get(index))
-                    .map(|row| NamedRow {
-                        id: row.id,
-                        name: row.name.clone().unwrap_or_default(),
+                    .map(|id| NamedRow {
+                        id,
+                        name: names.remove(&id).unwrap_or_default(),
                     })
                     .collect(),
             })
-            .collect();
-        found.sort_by_key(|collision| collision.rows.first().map(|row| row.id));
-        collisions.extend(found);
-        Ok(writes)
+            .collect())
     }
-
-    /// Writes `writes` in statements of as many rows as the backend's bind limit allows, each
-    /// an update joined with a list of `(id, key)` rows, so a statement costs one lookup by id
-    /// per row (a `CASE` over the ids would cost one comparison per listed id per row).
-    async fn write<C: ConnectionTrait>(
-        &self,
-        db: &C,
-        backend: DatabaseBackend,
-        writes: &[KeyWrite],
-    ) -> Result<(), NameKeyColumnsError> {
-        // Two values per row: the id and the key.
-        let per_statement = items_per_statement(backend, NonZeroUsize::MIN.saturating_add(1));
-        for chunk in writes.chunks(per_statement.get()) {
-            let mut values = Vec::with_capacity(chunk.len() * 2);
-            for write in chunk {
-                values.push(Value::from(write.id));
-                values.push(write.key.map_or(Value::Bytes(None), Value::from));
-            }
-            db.execute_raw(Statement::from_sql_and_values(
-                backend,
-                self.update_sql(backend, chunk.len()),
-                values,
-            ))
-            .await?;
-        }
-        Ok(())
-    }
-
-    /// The update of [`Self::write`] for `rows` rows. The names are plain identifiers
-    /// ([`is_plain_identifier`]), so quoting them is enough.
-    fn update_sql(&self, backend: DatabaseBackend, rows: usize) -> String {
-        let (table, id, key) = (self.table, self.id, self.key);
-        match backend {
-            DatabaseBackend::Postgres => {
-                let list = (0..rows)
-                    .map(|row| format!("(${}::bigint, ${}::bytea)", 2 * row + 1, 2 * row + 2))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!(
-                    "UPDATE \"{table}\" SET \"{key}\" = v.k FROM (VALUES {list}) AS v (id, k) \
-                     WHERE \"{table}\".\"{id}\" = v.id"
-                )
-            }
-            // Row constructors in a derived table: MySQL 8.0.19 and later.
-            DatabaseBackend::MySql => {
-                let list = vec!["ROW(?, ?)"; rows].join(", ");
-                format!(
-                    "UPDATE `{table}` JOIN (VALUES {list}) AS v ON `{table}`.`{id}` = v.column_0 \
-                     SET `{table}`.`{key}` = v.column_1"
-                )
-            }
-            // UPDATE ... FROM: SQLite 3.33 and later.
-            _ => {
-                let list = vec!["(?, ?)"; rows].join(", ");
-                format!(
-                    "UPDATE \"{table}\" SET \"{key}\" = v.column2 FROM (VALUES {list}) AS v \
-                     WHERE \"{table}\".\"{id}\" = v.column1"
-                )
-            }
-        }
-    }
-}
-
-/// `expression` as a 64-bit integer on every backend, so any integer column or expression reads
-/// back as `i64` (sqlx's `PostgreSQL` decoding is exact).
-fn integer(backend: DatabaseBackend, expression: Expr) -> Expr {
-    let target = match backend {
-        DatabaseBackend::Postgres => "BIGINT",
-        DatabaseBackend::MySql => "SIGNED",
-        _ => "INTEGER",
-    };
-    expression.cast_as(Alias::new(target))
 }
 
 impl NameKeyColumns {
@@ -353,8 +213,8 @@ impl NameKeyColumns {
         let backend = manager.get_database_backend();
         let mut collisions = Vec::new();
         for table in &self.tables {
-            let rows = table.read_rows(db, backend, false, false).await?;
-            table.plan(&rows, false, &mut collisions)?;
+            let (groups, _) = table.plan(db, backend, false, false).await?.finish();
+            collisions.extend(table.collisions(db, backend, groups).await?);
         }
         refuse(collisions)
     }
@@ -385,11 +245,14 @@ impl NameKeyColumns {
             let mut collisions = Vec::new();
             let mut writes = Vec::with_capacity(self.tables.len());
             for table in &self.tables {
-                let rows = table
-                    .read_rows(txn, backend, true, backend == DatabaseBackend::MySql)
-                    .await?;
-                writes.push(table.plan(&rows, true, &mut collisions)?);
+                let (groups, table_writes) = table
+                    .plan(txn, backend, true, backend == DatabaseBackend::MySql)
+                    .await?
+                    .finish();
+                collisions.extend(table.collisions(txn, backend, groups).await?);
+                writes.push(table_writes);
             }
+            aster_forge_db::pause_point!("name_key_columns.locked");
             refuse(collisions)?;
             let mut written = 0_u64;
             for (table, writes) in self.tables.iter().zip(&writes) {

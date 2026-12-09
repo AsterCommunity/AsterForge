@@ -35,9 +35,14 @@
 //!    text in another form. Without this step the two would get different keys.
 //!
 //! Canonically equivalent names (NFC against NFD, `K` KELVIN SIGN against `K`) always share a
-//! key. The rule is stricter than clients, never looser: `straße` and `strasse` are one name,
-//! which Windows does not think, so a product may refuse a pair a client allows, but it never
-//! stores two names a client considers the same.
+//! key. The rule is stricter than clients: `straße` and `strasse` are one name, which Windows
+//! does not think, so a product may refuse a pair a client allows. It is never looser than
+//! Windows (NTFS upper-cases each character) or macOS (canonical decomposition and case
+//! folding), with one documented exception: U+0345 COMBINING GREEK YPOGEGRAMMENI next to another
+//! combining mark. Upper-casing it gives a spacing capital iota, which changes the order of the
+//! marks, so no rule can follow both Windows and canonical equivalence there: Windows treats
+//! `α` U+0345 U+0301 and `ΑΙ` U+0301 as one name, while their folded forms are `άι` and `αί`.
+//! Compatibility characters stay apart (`Ａ` is not `A`), as on both systems.
 //!
 //! # The key
 //!
@@ -48,16 +53,40 @@
 //!
 //! A collision can only make two different names count as one and refuse the second: the
 //! lookup confirms the folded names, so it never returns the wrong row. With 10^6 names in one
-//! scope the chance of any collision is about 10^-27; finding one pair takes about 2^64 work
-//! and only affects the scope of whoever found it.
+//! scope the chance of any collision is about 10^-27. Crafting a colliding pair takes about 2^64
+//! work, and both names of the pair are the crafter's own choice; blocking a given name someone
+//! else uses takes a second preimage, about 2^128 work. That holds for a single global scope
+//! (player names) too.
+//!
+//! The key is not secret: it is an unsalted hash, so a dictionary of likely names (player names,
+//! common file names) reverses it. Treat a key like the name it stands for; `Debug` prints
+//! neither.
 //!
 //! # Stability
 //!
 //! The keys are stored, so the folding is pinned: ICU4X `icu_normalizer` and `icu_casemap`
-//! 2.4.0 (one Unicode data version for all three steps), exact versions in the workspace, and
-//! the vectors in `tests/name_key.rs`. A different folding is a new tag (`/v2`) and a product
-//! migration that recomputes every stored key (`aster_forge_db_migration::NameKeyColumns`),
-//! never a silent library update.
+//! 2.4.0 and their data crates (`icu_normalizer_data`, `icu_casemap_data`,
+//! `icu_properties_data`), all exactly `=2.4.0` behind feature `name-key`, which carry Unicode
+//! 18.0.0 for all three steps; and the vectors in `tests/name_key.rs`. Unicode's stability
+//! policies freeze the folding of assigned characters, so the vectors cannot see a data update;
+//! the exact pins can. The price for a product: no `icu_normalizer`, `icu_casemap` or their data
+//! above 2.4.x anywhere in its dependency graph (today `idna` asks for `^2.2`). A different
+//! folding or Unicode version is a new tag (`/v2`) and a product migration that recomputes every
+//! stored key (`aster_forge_db_migration::NameKeyColumns`), never a silent library update.
+//!
+//! # In a product's entity
+//!
+//! `NameKey` implements the `sea-orm` value traits (column type `Binary(16)`: `binary(16)` on
+//! `MySQL`, `bytea` on `PostgreSQL`, `blob(16)` on `SQLite`) and `serde` (32 lowercase hex
+//! characters; anything else is refused), so an entity that derives `Serialize` and
+//! `Deserialize` takes the field as it is. Keep it out of API responses and `OpenAPI`:
+//!
+//! ```ignore
+//! /// Case- and form-insensitive key of `name`: `FoldedName::new(&name).key()`.
+//! #[serde(skip_serializing)]
+//! #[cfg_attr(all(debug_assertions, feature = "openapi"), schema(ignore))]
+//! pub name_key: NameKey,
+//! ```
 
 use std::borrow::Cow;
 use std::fmt;
@@ -71,9 +100,9 @@ const KEY_TAG: &[u8] = b"com.astercosm.forge.name_key/v1";
 
 /// The 16-byte key of a [`FoldedName`]: what a unique index holds in place of the name.
 ///
-/// Only [`FoldedName::key`] computes one, and reading a stored key (feature `name-key` adds the
-/// `sea-orm` value traits, column type `binary(16)` / `bytea` / `blob(16)`) accepts exactly 16
-/// bytes. `Debug` prints the bytes as hex.
+/// Only [`FoldedName::key`] computes one; reading a stored key (the `sea-orm` value traits) or a
+/// serialized one (`serde`, 32 lowercase hex characters) accepts exactly 16 bytes. `Debug` prints
+/// no bytes: a key reveals a guessable name (see the module docs).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NameKey([u8; NameKey::LEN]);
 
@@ -95,19 +124,15 @@ impl NameKey {
 
 impl fmt::Debug for NameKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "NameKey({})",
-            aster_forge_crypto::bytes_to_hex(&self.0)
-        )
+        formatter.write_str("NameKey(..)")
     }
 }
 
 /// A name in its folded form (the module's rule) with its [`NameKey`]. Fold the name a product
 /// looks up once, then go by [`Self::key`] and confirm each candidate with [`Self::matches`].
 ///
-/// Two `FoldedName`s are equal when their folded forms are. `Debug` prints the key only: names
-/// can be personal data.
+/// Two `FoldedName`s are equal when their folded forms are. `Debug` prints neither the name nor
+/// its key: names can be personal data, and the key reveals a guessable one.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FoldedName {
     folded: String,
@@ -148,10 +173,7 @@ impl FoldedName {
 
 impl fmt::Debug for FoldedName {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("FoldedName")
-            .field("key", &self.key)
-            .finish_non_exhaustive()
+        formatter.write_str("FoldedName(..)")
     }
 }
 
@@ -169,65 +191,5 @@ fn fold(name: &str) -> String {
         .into_owned()
 }
 
-/// The `sea-orm` value traits: a `NameKey` is an entity field of column type `Binary(16)`
-/// (`binary(16)` on `MySQL`, `bytea` on `PostgreSQL`, `blob(16)` on `SQLite`), written as
-/// bytes and read back only when exactly 16 bytes long.
-mod value {
-    use sea_orm::sea_query::{ArrayType, ColumnType, Nullable, ValueType, ValueTypeErr};
-    use sea_orm::{
-        ActiveValue, ColIdx, DbErr, IntoActiveValue, QueryResult, TryGetError, TryGetable, Value,
-    };
-
-    use super::NameKey;
-
-    impl From<NameKey> for Value {
-        fn from(key: NameKey) -> Self {
-            Self::Bytes(Some(key.0.to_vec()))
-        }
-    }
-
-    impl TryGetable for NameKey {
-        fn try_get_by<I: ColIdx>(res: &QueryResult, index: I) -> Result<Self, TryGetError> {
-            let bytes = Vec::<u8>::try_get_by(res, index)?;
-            Self::from_stored(&bytes).ok_or_else(|| {
-                TryGetError::DbErr(DbErr::Type(
-                    "a stored name key is not 16 bytes long".to_owned(),
-                ))
-            })
-        }
-    }
-
-    impl ValueType for NameKey {
-        fn try_from(value: Value) -> Result<Self, ValueTypeErr> {
-            match value {
-                Value::Bytes(Some(bytes)) => Self::from_stored(&bytes).ok_or(ValueTypeErr),
-                _ => Err(ValueTypeErr),
-            }
-        }
-
-        fn type_name() -> String {
-            "NameKey".to_owned()
-        }
-
-        fn array_type() -> ArrayType {
-            ArrayType::Bytes
-        }
-
-        fn column_type() -> ColumnType {
-            // NameKey::LEN, as the column's declared length.
-            ColumnType::Binary(16)
-        }
-    }
-
-    impl Nullable for NameKey {
-        fn null() -> Value {
-            Value::Bytes(None)
-        }
-    }
-
-    impl IntoActiveValue<Self> for NameKey {
-        fn into_active_value(self) -> ActiveValue<Self> {
-            ActiveValue::Set(self)
-        }
-    }
-}
+mod serde_impl;
+mod value;
