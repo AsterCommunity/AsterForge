@@ -413,6 +413,8 @@ mod list;
 
 #[cfg(feature = "migrations")]
 pub(super) use import::{empty, insert_all};
+#[cfg(all(feature = "mfa", feature = "migrations"))]
+pub(crate) use list::live_ids;
 pub(super) use list::{count, find_many, labels, page, page_deleted, restrict};
 
 #[cfg(all(test, feature = "migrations"))]
