@@ -5,8 +5,9 @@
 //! Why a claim first: a registration with a taken address must answer like one with a free
 //! address, and the free one leaves an account with the name. So the taken one holds the name
 //! ([`AccountStore::hold_in`]) for the store's registration window, and registering the name
-//! again answers "username taken" in both cases. A concurrent registration of the name must wait for the one that holds
-//! it, as it waits for an account insert of the name. On `PostgreSQL` only a conflicting insert
+//! again answers "username taken" in both cases until the upkeep deletes the expired hold. A
+//! concurrent registration of the name must wait for the one that holds it, as it waits for an
+//! account insert of the name. On `PostgreSQL` only a conflicting insert
 //! waits for a row another transaction is inserting, so every `create` claims the name with an
 //! insert into this table before it inserts the account: the claim is the one name-taken check
 //! over accounts and holds.
@@ -53,13 +54,16 @@ pub(super) enum Claim {
     /// No live hold: the name's row is this transaction's, locked, and the clock was read after
     /// its lock.
     Free(DateTime<Utc>),
-    /// A live hold has the name.
+    /// A hold has the name: until the upkeep deletes it, even past its expiry.
     Held,
 }
 
 /// Claims `username`: ensures its row (an epoch placeholder when there is none) and locks it,
-/// waiting for a transaction that claims it too, then reads the clock and tells whether a live
-/// hold has it. The placeholder holds nothing; upkeep deletes it.
+/// waiting for a transaction that claims it too, then reads the clock (the claim's time) and
+/// tells whether a hold has it. The placeholder holds nothing; upkeep deletes it. A hold counts
+/// until the upkeep deletes it, not until its expiry: an account that never activated keeps the
+/// name until the upkeep removes it, and the two go in the same run, so neither frees the name
+/// before the other.
 pub(super) async fn claim(
     txn: &impl InTransaction,
     clock: &Clock,
@@ -72,10 +76,10 @@ pub(super) async fn claim(
     let locked = lock::ensure_locked(txn, placeholder, [Column::Username]).await?;
     aster_forge_db::pause_point!("username_holds.claimed");
     let now = clock.now(&locked).map_err(AccountStoreError::Clock)?;
-    Ok(if locked.into_row().held_until > now {
-        Claim::Held
-    } else {
+    Ok(if locked.into_row().held_until == DateTime::UNIX_EPOCH {
         Claim::Free(now)
+    } else {
+        Claim::Held
     })
 }
 
