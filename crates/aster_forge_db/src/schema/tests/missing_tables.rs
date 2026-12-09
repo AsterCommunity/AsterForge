@@ -35,24 +35,26 @@ async fn it_reads_the_database_not_the_verified_set() {
     );
 }
 
-/// A view or a temporary table of that name is not missing: something of that name exists.
+/// A view or a temporary table of that name is not missing on `SQLite`; an index of that name is
+/// (`pragma_table_list` lists no indexes).
 #[tokio::test]
-async fn anything_of_that_name_is_not_missing() {
+async fn views_and_temporary_tables_are_present_and_indexes_missing() {
     let db = memory().await;
     execute(&db, TOKENS).await;
     execute(
         &db,
         "CREATE VIEW t_view AS SELECT id FROM t_tokens; \
-         CREATE TEMP TABLE t_temp (id integer);",
+         CREATE TEMP TABLE t_temp (id integer); \
+         CREATE INDEX t_index ON t_tokens (id);",
     )
     .await;
     let ready = ready_for(&db, Tokens::tables()).await;
     assert_eq!(
         ready
-            .missing_tables(&["t_view", "t_temp", "t_absent"])
+            .missing_tables(&["t_view", "t_temp", "t_index", "t_absent"])
             .await
             .expect("the catalog"),
-        ["t_absent"]
+        ["t_index", "t_absent"]
     );
 }
 

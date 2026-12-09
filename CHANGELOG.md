@@ -65,8 +65,9 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **`ForgeReady::missing_tables` (#530)** — which of the named tables the database has nothing
   of that name for, whatever the proof verified: one catalog query on the verified connection,
-  resolving names as `verify` does (a view of that name is not missing), in the order asked, no
-  query for no names. For a startup decision that depends on tables another component migrated.
+  resolving names as `verify` does, in the order asked, no query for no names. A table or a view
+  is present on every backend; other objects follow each catalog (`PostgreSQL` any relation,
+  `SQLite` not an index, `MySQL` not a `TEMPORARY` table). For a startup decision that depends on tables another component migrated.
 - **A transaction deadline that frees its locks on the server (#230)** —
   `RetryConfig::within(deadline)` bounds a whole transaction, retries included, in
   `with_transaction_retry` and `with_effects_retry`. When the deadline passes, the runner cancels

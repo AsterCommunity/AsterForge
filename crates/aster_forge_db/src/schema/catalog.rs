@@ -108,8 +108,9 @@ pub(super) async fn inspect<C: ConnectionTrait>(
     })
 }
 
-/// Which of `names` resolve to nothing at all, in their order: a view or another object of that
-/// name is not missing. One catalog query, as [`inspect`] runs it; none for no names.
+/// Which of `names` the catalog query resolves to nothing, in their order (what counts per
+/// backend: `ForgeReady::missing_tables`). One catalog query, as [`inspect`] runs it; none for no
+/// names.
 ///
 /// # Errors
 ///

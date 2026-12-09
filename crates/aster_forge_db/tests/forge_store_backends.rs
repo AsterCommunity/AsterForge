@@ -278,6 +278,44 @@ async fn assert_missing_tables_reads_the_database(db: &DatabaseConnection) {
             .expect("the catalog"),
         ["forge_store_viewed"]
     );
+
+    // Other objects follow each catalog: on `PostgreSQL` an index is a relation, so present; on
+    // `MySQL` `information_schema.tables` lists no `TEMPORARY` table, so it is missing whichever
+    // pool connection created it.
+    match db.get_database_backend() {
+        DatabaseBackend::Postgres => {
+            execute(
+                db,
+                "CREATE INDEX forge_store_indexed ON forge_store_tokens (id)",
+            )
+            .await;
+            assert_eq!(
+                ready
+                    .missing_tables(&["forge_store_indexed"])
+                    .await
+                    .expect("the catalog"),
+                Vec::<&str>::new(),
+                "an index is present on PostgreSQL"
+            );
+            execute(db, "DROP INDEX forge_store_indexed").await;
+        }
+        DatabaseBackend::MySql => {
+            execute(
+                db,
+                "CREATE TEMPORARY TABLE forge_store_temporary (id BIGINT)",
+            )
+            .await;
+            assert_eq!(
+                ready
+                    .missing_tables(&["forge_store_temporary"])
+                    .await
+                    .expect("the catalog"),
+                ["forge_store_temporary"],
+                "a TEMPORARY table is missing on MySQL"
+            );
+        }
+        _ => {}
+    }
 }
 
 /// The check of every required table is one query (#449).
