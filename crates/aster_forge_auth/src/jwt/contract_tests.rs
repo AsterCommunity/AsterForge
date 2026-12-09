@@ -1,10 +1,48 @@
 //! Signed-wire, resource, namespace, time and redaction contracts; no wall-clock sleeps.
-use aster_forge_auth::*;
+use crate::*;
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign};
 use aster_forge_utils::time::ManualClock;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// A signer whose pairs are issued at `at` (Unix seconds): the clock the session store's row
+/// gives in production.
+struct Clocked {
+    signer: JwtSigner,
+    at: i64,
+}
+
+fn clocked(key: JwtKey, domain: JwtDomain, at: i64, ids: Arc<dyn IdSource>) -> Clocked {
+    Clocked {
+        signer: JwtSigner::new(key, domain, ids),
+        at,
+    }
+}
+
+impl Clocked {
+    /// The pair of one session, issued at `self.at`.
+    fn issue(
+        &self,
+        subject: AccountPublicId,
+        session: SessionId,
+        version: SessionVersion,
+        restriction: Restriction,
+        lifetimes: TokenLifetimes,
+    ) -> Result<AuthTokenPair> {
+        let expiry = |lifetime: TokenLifetime| self.at.saturating_add(lifetime.get::<i64>());
+        self.signer.sign_pair(&super::PairClaims {
+            subject,
+            session,
+            version,
+            restriction,
+            refresh_jti: self.signer.next_refresh_jti()?,
+            issued_at: self.at,
+            access_expires_at: expiry(lifetimes.access),
+            refresh_expires_at: expiry(lifetimes.refresh),
+        })
+    }
+}
 
 const NOW: i64 = 1_700_000_000;
 
@@ -26,13 +64,8 @@ const LIFETIMES: TokenLifetimes = TokenLifetimes {
     access: TokenLifetime::secs::<60>(),
     refresh: TokenLifetime::secs::<600>(),
 };
-fn signer(at: i64) -> JwtSigner {
-    JwtSigner::new(
-        JwtKey::hmac(KEY).unwrap(),
-        domain(),
-        Arc::new(fixed(at)),
-        Arc::new(TestIds),
-    )
+fn signer(at: i64) -> Clocked {
+    clocked(JwtKey::hmac(KEY).unwrap(), domain(), at, Arc::new(TestIds))
 }
 fn verifier(at: i64) -> JwtVerifier {
     JwtVerifier::new(
@@ -357,25 +390,13 @@ fn negative_inconsistent_and_overflowing_times_fail_without_panics() {
         value[field] = json!(bad);
         assert_eq!(verify(&value), Err(AuthError::InvalidToken));
     }
-    assert_eq!(
-        signer(-1).issue(
-            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
-                .parse::<AccountPublicId>()
-                .unwrap(),
-            SessionId::new("s").unwrap(),
-            SessionVersion::new(1),
-            Restriction::None,
-            LIFETIMES,
-        ),
-        Err(AuthError::InvalidPolicy)
-    );
-    // The latest reading a clock can return still issues: whole seconds of chrono's range are
+    // The latest time a session row can hold still issues: whole seconds of chrono's range are
     // far inside `i64`, so `now + ttl` cannot overflow.
     let latest = chrono::DateTime::<chrono::Utc>::MAX_UTC;
-    let issued = JwtSigner::new(
+    let issued = clocked(
         JwtKey::hmac(KEY).unwrap(),
         domain(),
-        Arc::new(ManualClock::new(latest)),
+        latest.timestamp(),
         Arc::new(TestIds),
     )
     .issue(
@@ -459,13 +480,7 @@ fn verifier_with_budget(bytes: usize) -> JwtVerifier {
 fn a_pair_over_the_size_budget_is_not_issued() {
     let long = JwtDomain::new("i".repeat(256), "a".repeat(256)).unwrap();
     let issue = |domain: JwtDomain| {
-        JwtSigner::new(
-            JwtKey::hmac(KEY).unwrap(),
-            domain,
-            Arc::new(fixed(NOW)),
-            Arc::new(TestIds),
-        )
-        .issue(
+        clocked(JwtKey::hmac(KEY).unwrap(), domain, NOW, Arc::new(TestIds)).issue(
             "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
                 .parse::<AccountPublicId>()
                 .unwrap(),
@@ -695,10 +710,10 @@ fn access_cannot_carry_a_refresh_identity_and_generation_failures_do_not_leak_pa
         verifier(NOW).verify(&signed(&value), AuthTokenType::Access),
         Err(AuthError::InvalidToken)
     );
-    let failed = JwtSigner::new(
+    let failed = clocked(
         JwtKey::hmac(KEY).unwrap(),
         domain(),
-        Arc::new(fixed(NOW)),
+        NOW,
         Arc::new(FailedIds),
     );
     assert_eq!(
@@ -721,20 +736,14 @@ fn all_secret_bearing_debug_and_error_paths_are_redacted() {
     let verified = verifier(NOW)
         .verify(&pair.refresh_token, AuthTokenType::Refresh)
         .unwrap();
-    let debug = format!(
-        "{pair:?} {verified:?} {:?} {:?}",
-        JwtKey::hmac(KEY).unwrap(),
-        RefreshError::Store("sensitive db input")
-    );
+    let debug = format!("{pair:?} {verified:?} {:?}", JwtKey::hmac(KEY).unwrap());
     for secret in [
         &pair.access_token,
         &pair.refresh_token,
         &pair.refresh_jti.as_str().to_string(),
-        &"sensitive db input".to_string(),
     ] {
         assert!(!debug.contains(secret));
     }
-    assert!(!format!("{}", RefreshError::Store("sensitive db input")).contains("sensitive"));
 }
 
 /// The MAC is checked before any claim is read: a token with a bad signature is

@@ -42,10 +42,4 @@ pub enum AuthError {
     /// Token creation failed without exposing secret material.
     #[error("authentication token creation failed")]
     Encoding,
-    /// The instance's bounded refresh request budget is exhausted.
-    #[error("refresh request budget exhausted")]
-    ResourceLimit,
-    /// Request cancellation or instance shutdown occurred before persistence started.
-    #[error("refresh request cancelled")]
-    Cancelled,
 }

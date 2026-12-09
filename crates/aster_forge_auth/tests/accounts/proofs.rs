@@ -1,6 +1,8 @@
 //! The proofs: which tokens make which session proof, and the password as a first factor.
 
-use aster_forge_auth::accounts::{AccessReviewProof, PasswordChangeProof, SessionProofError};
+use aster_forge_auth::accounts::{
+    AccessReviewProof, PasswordChangeProof, Refresh, SessionProofError,
+};
 use aster_forge_auth::{
     CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff, LoginBackoffPolicy,
 };
@@ -15,39 +17,50 @@ const ALLOWED: [(Restriction, [bool; 3]); 3] = [
     (Restriction::ReviewAccess, [false, false, true]),
 ];
 
-/// Each proof takes an access token of the account at its current session version, with only
-/// the restrictions it allows; a refresh token, another account's token and a token of an ended
-/// session make none.
+/// Sets the stored restriction of every session of `account` (the reset sets `ReviewAccess`,
+/// which no flow of this crate does yet).
+async fn restrict(db: &DatabaseConnection, account: AccountId, name: &str) {
+    execute(
+        db,
+        &format!(
+            "UPDATE {} SET restriction = '{name}' WHERE account_id = {account}",
+            aster_forge_auth::SESSIONS_TABLE
+        ),
+    )
+    .await;
+}
+
+/// The three proofs of `live`, as the account they prove or the refusal.
+fn proofs(live: &LiveRequest) -> [Result<AccountId, SessionProofError>; 3] {
+    [
+        SessionProof::new(live).map(|proof| proof.account()),
+        PasswordChangeProof::new(live).map(|proof| proof.account()),
+        AccessReviewProof::new(live).map(|proof| proof.account()),
+    ]
+}
+
+/// Each proof takes the live session of an access token, with only the restrictions it allows;
+/// a refresh token, a token of an ended session and one of a disabled account make no live
+/// request at all.
 pub(super) async fn session_proofs_take_only_what_they_allow(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
-    let signed_in_at = at(T0);
-    let proofs = |token: &VerifiedToken, account: &Account| {
-        [
-            SessionProof::new(token, account, signed_in_at).map(|proof| proof.account()),
-            PasswordChangeProof::new(token, account, signed_in_at).map(|proof| proof.account()),
-            AccessReviewProof::new(token, account, signed_in_at).map(|proof| proof.account()),
-        ]
-    };
+    let (tokens, _) = live_session(&db, &alice, T0).await;
+    let sessions = sessions_at(&db, T0).await;
     for (restriction, allowed) in ALLOWED {
-        let pair = tokens(&alice, restriction, T0);
-        let access = verified(&pair.access_token, AuthTokenType::Access, T0);
-        assert_eq!(
-            access.claims().restriction,
-            restriction,
-            "the claim round-trips"
-        );
-        let made = proofs(&access, &alice);
-        for (made, allowed) in made.into_iter().zip(allowed) {
+        let name = match restriction {
+            Restriction::None => "none",
+            Restriction::MustChangePassword => "must_change_password",
+            Restriction::ReviewAccess => "review_access",
+        };
+        restrict(&db, alice.id(), name).await;
+        let live = sessions
+            .live(&tokens.access_token)
+            .await
+            .expect("read")
+            .expect("live");
+        assert_eq!(live.restriction(), restriction, "read from the row");
+        for (made, allowed) in proofs(&live).into_iter().zip(allowed) {
             let expected = if allowed {
                 Ok(alice.id())
             } else {
@@ -55,66 +68,59 @@ pub(super) async fn session_proofs_take_only_what_they_allow(backend: Backend) {
             };
             assert_eq!(made, expected, "{restriction:?}");
         }
-        let refresh = verified(&pair.refresh_token, AuthTokenType::Refresh, T0);
-        for made in proofs(&refresh, &alice) {
-            assert_eq!(
-                made,
-                Err(SessionProofError::NotAnAccessToken),
-                "{restriction:?}"
-            );
-        }
-        for made in proofs(&access, &bob) {
-            assert_eq!(
-                made,
-                Err(SessionProofError::OtherAccount),
-                "{restriction:?}"
-            );
-        }
     }
-
-    let access = verified(
-        &tokens(&alice, Restriction::None, T0).access_token,
-        AuthTokenType::Access,
-        T0,
+    assert!(
+        sessions
+            .live(&tokens.refresh_token)
+            .await
+            .expect("read")
+            .is_none(),
+        "a refresh token is no access token"
     );
     bump(&db, &store, alice.id()).await;
-    let current = store
-        .find_public_in(&db, access.claims().sub)
-        .await
-        .expect("find")
-        .expect("alice");
-    for made in proofs(&access, &current) {
-        assert_eq!(made, Err(SessionProofError::Ended));
-    }
+    assert!(
+        sessions
+            .live(&tokens.access_token)
+            .await
+            .expect("read")
+            .is_none(),
+        "sessions ended"
+    );
     close(database, db).await;
 }
 
-/// Recency is the session's sign-in, not the token's issue time, which every refresh
-/// renews. A token refreshed an hour after signing in proves a session, but not a recent one.
+/// Recency is the session's sign-in, kept on its row, not the token's issue time, which every
+/// refresh renews. A session refreshed an hour after signing in is live, but not recent.
 pub(super) async fn a_refreshed_session_is_as_recent_as_its_sign_in(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
+    let (tokens, _) = live_session(&db, &alice, T0).await;
     let refreshed_at = T0 + 3_600;
     clock.set(at(refreshed_at));
-    let refreshed = tokens(&alice, Restriction::None, refreshed_at);
-    let access = verified(&refreshed.access_token, AuthTokenType::Access, refreshed_at);
-    assert_eq!(access.claims().iat, refreshed_at, "a fresh token");
-    let session = SessionProof::new(&access, &alice, at(T0)).expect("a session");
+    let later = sessions_at(&db, refreshed_at).await;
+    let Refresh::Rotated(rotated) = later
+        .refresh(&tokens.refresh_token, LIFETIMES)
+        .await
+        .expect("refresh")
+    else {
+        panic!("the refresh rotates");
+    };
+    let fresh = rotated.into_tokens();
+    let live = later
+        .live(&fresh.access_token)
+        .await
+        .expect("read")
+        .expect("live");
+    let session = SessionProof::new(&live).expect("a session");
     assert_eq!(
         in_session(&db, &store, &session, Recency::Recent).await,
-        None
+        None,
+        "signed in an hour ago"
     );
     assert!(
         in_session(&db, &store, &session, Recency::Any)
             .await
             .is_some()
-    );
-    let again = SessionProof::new(&access, &alice, at(refreshed_at - 60)).expect("a session");
-    assert!(
-        in_session(&db, &store, &again, Recency::Recent)
-            .await
-            .is_some(),
-        "signed in again a minute ago"
     );
     close(database, db).await;
 }
@@ -276,33 +282,38 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
 
 /// A restricted session locks only through the proof its restriction allows: a password change
 /// through `PasswordChangeProof`, the access review through `AccessReviewProof`, and never through
-/// `SessionProof`. A disabled account makes no proof at all.
+/// `SessionProof`. A disabled account's session is refused under the lock and makes no live
+/// request any more.
 pub(super) async fn restricted_sessions_lock_through_their_own_proof(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let token = |restriction| {
-        verified(
-            &tokens(&alice, restriction, T0).access_token,
-            AuthTokenType::Access,
-            T0,
-        )
+    let (tokens, _) = live_session(&db, &alice, T0).await;
+    let sessions = sessions_at(&db, T0).await;
+    let live = async || {
+        sessions
+            .live(&tokens.access_token)
+            .await
+            .expect("read")
+            .expect("live")
     };
-    let must_change = token(Restriction::MustChangePassword);
+    restrict(&db, alice.id(), "must_change_password").await;
+    let must_change = live().await;
     assert_eq!(
-        SessionProof::new(&must_change, &alice, at(T0)),
+        SessionProof::new(&must_change),
         Err(SessionProofError::Restricted)
     );
-    let change = PasswordChangeProof::new(&must_change, &alice, at(T0)).expect("a password change");
+    let change = PasswordChangeProof::new(&must_change).expect("a password change");
     assert_eq!(
         in_session(&db, &store, &change, Recency::Recent).await,
         Some(alice.clone())
     );
-    let review = token(Restriction::ReviewAccess);
+    restrict(&db, alice.id(), "review_access").await;
+    let review = live().await;
     assert_eq!(
-        SessionProof::new(&review, &alice, at(T0)),
+        SessionProof::new(&review),
         Err(SessionProofError::Restricted)
     );
-    let reviewing = AccessReviewProof::new(&review, &alice, at(T0)).expect("an access review");
+    let reviewing = AccessReviewProof::new(&review).expect("an access review");
     assert_eq!(
         in_session(&db, &store, &reviewing, Recency::Any).await,
         Some(alice.clone())
@@ -321,23 +332,13 @@ pub(super) async fn restricted_sessions_lock_through_their_own_proof(backend: Ba
         None,
         "judged again under the lock"
     );
-    let disabled = store
-        .find_in(&db, alice.id())
-        .await
-        .expect("find")
-        .expect("a live account");
-    let full = token(Restriction::None);
-    assert_eq!(
-        SessionProof::new(&full, &disabled, at(T0)),
-        Err(SessionProofError::Ended)
-    );
-    assert_eq!(
-        PasswordChangeProof::new(&must_change, &disabled, at(T0)),
-        Err(SessionProofError::Ended)
-    );
-    assert_eq!(
-        AccessReviewProof::new(&review, &disabled, at(T0)),
-        Err(SessionProofError::Ended)
+    assert!(
+        sessions
+            .live(&tokens.access_token)
+            .await
+            .expect("read")
+            .is_none(),
+        "a disabled account makes no live request"
     );
     close(database, db).await;
 }
