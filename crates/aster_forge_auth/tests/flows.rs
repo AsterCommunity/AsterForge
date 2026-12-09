@@ -55,6 +55,7 @@ use aster_forge_crypto::MasterKey;
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
@@ -109,6 +110,8 @@ struct Record {
     removed: Mutex<Vec<AccountId>>,
     /// Accounts `remove_unactivated_in` keeps.
     keep: Mutex<HashSet<AccountId>>,
+    /// Accounts `remove_unactivated_in` fails for.
+    fail_removal: Mutex<HashSet<AccountId>>,
 }
 
 #[derive(Debug)]
@@ -221,16 +224,35 @@ impl AccountHooks for Hooks {
         std::future::ready(Ok(()))
     }
 
-    fn remove_unactivated_in(
+    /// Removes nothing of its own (the test product has no rows); a kept account first writes to
+    /// it, to show the rollback, and a failing one fails.
+    async fn remove_unactivated_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
-    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
-        let kept = self.0.keep.lock().expect("keep").contains(&account.id());
-        if !kept {
-            self.0.removed.lock().expect("removed").push(account.id());
+    ) -> Result<bool, HookFailed> {
+        if self
+            .0
+            .fail_removal
+            .lock()
+            .expect("fail")
+            .contains(&account.id())
+        {
+            return Err(HookFailed);
         }
-        std::future::ready(Ok(!kept))
+        if self.0.keep.lock().expect("keep").contains(&account.id()) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "UPDATE {ACCOUNTS_TABLE} SET must_change_password = NOT must_change_password \
+                     WHERE id = {}",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed)?;
+            return Ok(false);
+        }
+        self.0.removed.lock().expect("removed").push(account.id());
+        Ok(true)
     }
 
     fn is_retryable(&self, _error: &HookFailed) -> bool {
@@ -497,6 +519,8 @@ async fn contract(backend: Backend) {
     unactivated::activation_links_end_with_the_window(backend).await;
     unactivated::an_account_activated_meanwhile_stays(backend).await;
     unactivated::a_referenced_account_is_skipped(backend).await;
+    unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend).await;
+    unactivated::an_imported_account_is_never_removed(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

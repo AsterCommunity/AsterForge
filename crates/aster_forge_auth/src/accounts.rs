@@ -30,10 +30,11 @@
 //!   instance's email-code requirement is the product's to enforce until Forge has email codes.
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] is the one
-//!   read that counts the others. One exception (feature `account-flows`): an account that never
-//!   activated within its [`RegistrationWindow`] is removed for good
+//!   read that counts the others. One exception (feature `account-flows`): an account a
+//!   registration created that never activated within its [`RegistrationWindow`]
+//!   ([`Account::registration_expires_at`]) is removed for good
 //!   (`AccountFlows::delete_unactivated`), and its username and address are free again; it never
-//!   signed in, so its public id was never handed out.
+//!   signed in, so its public id was never handed out. Imported accounts are never removed so.
 //!
 //! Every transaction that writes runs on `aster_forge_db`'s retrying boundaries over an
 //! [`AuthConnection`](crate::AuthConnection). Issuing a session:

@@ -205,6 +205,98 @@ pub(super) async fn an_account_activated_meanwhile_stays(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Accounts the product keeps and accounts whose removal fails never stall the removal: with
+/// `limit` of them first in id order, the run pages past them and removes the one behind. A kept
+/// account's transaction rolls back, what the hook wrote included.
+pub(super) async fn kept_and_failing_accounts_do_not_stall_the_removal(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    for name in ["kept1", "failing", "removed"] {
+        registered(&world, name).await;
+    }
+    let (kept, failing) = (
+        find(&world, "kept1").await.expect("kept1").id(),
+        find(&world, "failing").await.expect("failing").id(),
+    );
+    world.hooks.0.keep.lock().expect("keep").insert(kept);
+    world
+        .hooks
+        .0
+        .fail_removal
+        .lock()
+        .expect("fail")
+        .insert(failing);
+    world.clock.set(at(T0 + 3600));
+    let (flows, _worker) = world.flows();
+    let removed = flows
+        .delete_unactivated(NonZeroU32::new(2).expect("limit"))
+        .await
+        .expect("a failing account does not fail the run");
+    assert_eq!(
+        (removed.accounts, removed.kept),
+        (1, 1),
+        "the run paged past the kept and the failing account"
+    );
+    assert!(find(&world, "removed").await.is_none());
+    let kept_account = find(&world, "kept1").await.expect("kept1 stays");
+    assert!(
+        !kept_account.must_change_password(),
+        "the kept account's transaction rolled back what the hook wrote"
+    );
+    assert!(find(&world, "failing").await.is_some(), "failing stays");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An imported account awaiting activation has no registration window (47, 2026-12-10): with a
+/// creation time long past, it survives the removal, gets its activation mail with the policy's
+/// lifetime, and activates.
+pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 9, "awaiting_activation", "active").await;
+    let hash: aster_forge_auth::PasswordHash =
+        hasher().hash_password(PASSWORD).await.expect("hash");
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET password_hash = '{}' WHERE id = 9",
+            hash.as_str()
+        ))
+        .await
+        .expect("a password");
+    world.clock.set(at(T0 + 30 * 86_400));
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        flows
+            .delete_unactivated(limit())
+            .await
+            .expect("upkeep")
+            .accounts,
+        0,
+        "an imported account is never a candidate"
+    );
+    assert!(find(&world, "user9").await.is_some());
+    deliver(&world, &[(MailFlow::Activation, "user9")]).await;
+    let mail = world
+        .hooks
+        .mails()
+        .into_iter()
+        .find(|sent| sent.flow == MailFlow::Activation && sent.to == "user9@example.com")
+        .expect("the activation mail");
+    assert_eq!(
+        mail.expires_at,
+        Some(at(T0 + 30 * 86_400 + 3600)),
+        "the policy's lifetime: no window caps it"
+    );
+    assert!(matches!(
+        confirm(&flows, &mail.link, PASSWORD).await,
+        Activation::Activated(_)
+    ));
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A key into the account table the product's hook leaves refuses one account's removal: it is
 /// skipped, and the rest of the run goes on.
 pub(super) async fn a_referenced_account_is_skipped(backend: Backend) {

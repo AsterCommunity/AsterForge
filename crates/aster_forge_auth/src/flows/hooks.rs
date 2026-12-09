@@ -198,10 +198,12 @@ pub trait AccountHooks: Send + Sync + 'static {
 
     /// Removes the product's rows of an account that never activated, before Forge deletes the
     /// account in the same transaction ([`AccountFlows::delete_unactivated`](super::AccountFlows::delete_unactivated)),
-    /// at the `Account` stage: its profile row first (keys into the account table are
-    /// `RESTRICT`), and an audit row if the product keeps one. Return `false`, before deleting
-    /// anything, to keep the account (something was granted to it): the transaction then
-    /// commits what the hook wrote and nothing else.
+    /// at the `Account` stage. Delete, or detach, every row keyed to the account (keys into the
+    /// account table are `RESTRICT`): its profile row, and the audit rows
+    /// [`Self::record_in`] wrote for it; write nothing new. `false` keeps the account (something
+    /// was granted to it): the transaction rolls back, whatever the hook wrote. A kept account
+    /// stays awaiting activation for good: its window has ended, so no activation link is mailed
+    /// or accepted any more; an administrator activates or deletes it.
     fn remove_unactivated_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,

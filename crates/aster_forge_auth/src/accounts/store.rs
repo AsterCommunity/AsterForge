@@ -4,7 +4,7 @@ use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::login::LoginIdentifier;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
@@ -81,12 +81,6 @@ impl AccountStore {
     /// The store's clock.
     pub(super) const fn clock(&self) -> &Clock {
         &self.clock
-    }
-
-    /// The instance's registration window: how long a registration waits for its activation.
-    #[cfg(feature = "account-flows")]
-    pub(crate) const fn window(&self) -> RegistrationWindow {
-        self.window
     }
 
     /// Locks the live account `id`, the first lock of the order. For work that no session
@@ -442,7 +436,14 @@ impl AccountStore {
                 Claim::Held => return Ok(Created::UsernameTaken),
             };
         Ok(
-            match rows::insert(&auth.transaction(), &self.clock, new).await? {
+            match rows::insert(
+                &auth.transaction(),
+                &self.clock,
+                new,
+                TimeDelta::seconds(self.window.get::<i64>()),
+            )
+            .await?
+            {
                 rows::Insert::Inserted(account, now) => Created::Held(NewlyCreated::new(
                     Held::new(auth.account_locked(account.id()), account, now),
                 )),

@@ -21,7 +21,7 @@ use sea_orm::{
 
 use super::error::{AccountStoreError, Result};
 use super::model::{
-    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount,
+    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
 use crate::{AccountId, AccountPublicId, PasswordHash, SessionVersion};
 
@@ -156,20 +156,27 @@ pub(in crate::accounts) async fn lock_unheld(
     Ok(held)
 }
 
-/// The ids of live accounts awaiting activation created at or before `before`, in id order, at
-/// most `limit`: the candidates of the removal of accounts that never activated. A plain read.
+/// The ids of live accounts awaiting activation whose registration window ended at or before
+/// `now`, after `after` in id order, at most `limit`: the candidates of the removal of accounts that
+/// never activated. A plain read. Accounts without a window end (imported ones) are never among
+/// them.
 #[cfg(feature = "account-flows")]
 pub(in crate::accounts) async fn unactivated(
     conn: &impl ConnectionTrait,
-    before: DateTime<Utc>,
+    now: DateTime<Utc>,
+    after: Option<AccountId>,
     limit: u64,
 ) -> Result<Vec<AccountId>> {
     use sea_orm::QueryOrder as _;
-    let ids: Vec<i64> = live()
+    let mut select = live()
         .select_only()
         .column(Column::Id)
         .filter(Column::EmailStanding.eq(EmailStanding::AwaitingActivation.as_str()))
-        .filter(Column::CreatedAt.lte(before))
+        .filter(Column::RegistrationExpiresAt.lte(now));
+    if let Some(after) = after {
+        select = select.filter(Column::Id.gt(after.get()));
+    }
+    let ids: Vec<i64> = select
         .order_by_asc(Column::Id)
         .limit(limit)
         .into_tuple()
@@ -179,15 +186,16 @@ pub(in crate::accounts) async fn unactivated(
 }
 
 /// Deletes the row of the live account `id` for good: the removal of an account that never
-/// activated, which holds its lock and judged it under the lock.
+/// activated, which holds its lock and judged it under the lock. Whether it deleted the row.
 #[cfg(feature = "account-flows")]
-pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<()> {
-    Entity::delete_many()
+pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<bool> {
+    let removed = Entity::delete_many()
         .filter(Column::Id.eq(id.get()))
         .filter(Column::DeletedAt.is_null())
         .exec(txn)
-        .await?;
-    Ok(())
+        .await?
+        .rows_affected;
+    Ok(removed == 1)
 }
 
 /// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked
@@ -232,8 +240,9 @@ pub(super) async fn insert(
     txn: &impl InTransaction,
     clock: &Clock,
     new: NewAccount<'_>,
+    window: TimeDelta,
 ) -> Result<Insert> {
-    insert_with_ids(txn, clock, new, AccountPublicId::generate).await
+    insert_with_ids(txn, clock, new, window, AccountPublicId::generate).await
 }
 
 /// How many times [`insert`] tries, with new generated keys each time.
@@ -244,6 +253,7 @@ async fn insert_with_ids(
     txn: &impl InTransaction,
     clock: &Clock,
     new: NewAccount<'_>,
+    window: TimeDelta,
     mut next_id: impl FnMut() -> AccountPublicId,
 ) -> Result<Insert> {
     for _ in 0..INSERT_ATTEMPTS {
@@ -255,7 +265,7 @@ async fn insert_with_ids(
                 None => continue,
             }
         };
-        return stamp_new(clock, new, public_id, inserted).await;
+        return stamp_new(clock, new, window, public_id, inserted).await;
     }
     Err(AccountStoreError::GeneratedKeyTaken)
 }
@@ -276,6 +286,7 @@ fn new_row(new: NewAccount<'_>, public_id: AccountPublicId) -> ActiveModel {
         deleted_at: Set(None),
         created_at: Set(DateTime::UNIX_EPOCH),
         updated_at: Set(DateTime::UNIX_EPOCH),
+        registration_expires_at: Set(None),
         ..Default::default()
     }
 }
@@ -306,20 +317,41 @@ async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Resul
 async fn stamp_new(
     clock: &Clock,
     new: NewAccount<'_>,
+    window: TimeDelta,
     public_id: AccountPublicId,
     inserted: Inserted<'_, Entity>,
 ) -> Result<Insert> {
     let id = AccountId::new(*inserted.key());
-    let [created_at, _] = inserted
-        .stamp(
-            clock,
-            [
-                (Column::CreatedAt, TimeDelta::zero()),
-                (Column::UpdatedAt, TimeDelta::zero()),
-            ],
-        )
-        .await
-        .map_err(AccountStoreError::AfterInsert)?;
+    // An account a registration creates awaiting activation ends with its registration window.
+    let (created_at, registration_expires_at) = match new.standing {
+        NewStanding::AwaitingActivation => {
+            let [created_at, _, expires_at] = inserted
+                .stamp(
+                    clock,
+                    [
+                        (Column::CreatedAt, TimeDelta::zero()),
+                        (Column::UpdatedAt, TimeDelta::zero()),
+                        (Column::RegistrationExpiresAt, window),
+                    ],
+                )
+                .await
+                .map_err(AccountStoreError::AfterInsert)?;
+            (created_at, Some(expires_at))
+        }
+        NewStanding::Assumed => {
+            let [created_at, _] = inserted
+                .stamp(
+                    clock,
+                    [
+                        (Column::CreatedAt, TimeDelta::zero()),
+                        (Column::UpdatedAt, TimeDelta::zero()),
+                    ],
+                )
+                .await
+                .map_err(AccountStoreError::AfterInsert)?;
+            (created_at, None)
+        }
+    };
     let account = Account {
         id,
         public_id,
@@ -331,6 +363,7 @@ async fn stamp_new(
         must_change_password: new.must_change_password,
         session_version: SessionVersion::new(1),
         created_at,
+        registration_expires_at,
     };
     Ok(Insert::Inserted(account, created_at))
 }
@@ -427,6 +460,7 @@ impl TryFrom<Model> for Account {
                 .map(SessionVersion::new)
                 .ok_or_else(|| corrupt("session_version"))?,
             created_at: row.created_at,
+            registration_expires_at: row.registration_expires_at,
         })
     }
 }

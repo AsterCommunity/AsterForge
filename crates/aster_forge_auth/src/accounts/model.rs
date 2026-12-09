@@ -141,6 +141,7 @@ pub struct Account {
     pub(super) must_change_password: bool,
     pub(super) session_version: SessionVersion,
     pub(super) created_at: DateTime<Utc>,
+    pub(super) registration_expires_at: Option<DateTime<Utc>>,
 }
 
 impl Account {
@@ -210,6 +211,14 @@ impl Account {
     #[must_use]
     pub const fn created_at(&self) -> DateTime<Utc> {
         self.created_at
+    }
+
+    /// When the account is removed if it is still awaiting activation then: a registration's
+    /// window end, set by `AccountStore::create` for an account created awaiting activation.
+    /// `None` for every other account, imported ones included, which are never removed this way.
+    #[must_use]
+    pub const fn registration_expires_at(&self) -> Option<DateTime<Utc>> {
+        self.registration_expires_at
     }
 }
 

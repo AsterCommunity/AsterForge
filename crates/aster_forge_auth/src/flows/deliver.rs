@@ -13,7 +13,7 @@ use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
 use crate::account::stage::{Cooldown, NoAccount, Open, Token};
 use crate::accounts::{
-    Account, AccountLock, AccountStatus, AccountStoreError, EmailStanding, Held,
+    Account, AccountLock, AccountStatus, AccountStore, AccountStoreError, EmailStanding, Held,
 };
 use crate::verification::{
     AllowanceDecision, CooldownSubject, Lifetime, VerificationSubject, VerificationTarget,
@@ -148,7 +148,7 @@ impl<H: AccountHooks> Inner<H> {
         }
         // An account whose registration window passed awaits its removal: no more links.
         if !eligible(flow, &account)
-            || (flow == MailFlow::Activation && self.accounts.window_passed(&held))
+            || (flow == MailFlow::Activation && AccountStore::window_passed(&held))
         {
             return Ok(Outcome::NotEligible);
         }
@@ -227,14 +227,16 @@ impl<H: AccountHooks> Inner<H> {
 
 impl<H: AccountHooks> Inner<H> {
     /// The lifetime of `flow`'s link for `account`: the policy's, and an activation link ends no
-    /// later than the account's registration window, after which the account is removed.
-    fn link_lifetime(&self, flow: MailFlow, mail: &MailPolicy, account: &Account) -> Lifetime {
+    /// later than the account's registration window, after which the account is removed. An
+    /// account without one (imported) keeps the policy's lifetime.
+    fn link_lifetime(flow: MailFlow, mail: &MailPolicy, account: &Account) -> Lifetime {
         let lifetime = mail.lifetime();
-        if flow != MailFlow::Activation {
+        let Some(window_ends) = account
+            .registration_expires_at()
+            .filter(|_| flow == MailFlow::Activation)
+        else {
             return lifetime;
-        }
-        let window_ends =
-            account.created_at() + chrono::TimeDelta::seconds(self.accounts.window().get::<i64>());
+        };
         match lifetime.cap() {
             Some(cap) if cap <= window_ends => lifetime,
             _ => lifetime.not_after(window_ends),
@@ -274,7 +276,11 @@ impl<H: AccountHooks> Inner<H> {
         let token = cooling.advance::<Token>();
         let link = self
             .tokens
-            .mail_link_in(token.auth(), plan, self.link_lifetime(flow, mail, &account))
+            .mail_link_in(
+                token.auth(),
+                plan,
+                Self::link_lifetime(flow, mail, &account),
+            )
             .await?;
         let repeat = link.is_repeat();
         self.hooks

@@ -31,6 +31,12 @@ pub(crate) const DELETED_AT: &str = "deleted_at";
 pub(crate) const CREATED_AT: &str = "created_at";
 /// Last change.
 pub(crate) const UPDATED_AT: &str = "updated_at";
+/// When an account a registration created awaiting activation is removed if it is still not
+/// activated (the registration window's end); `NULL` for every other account.
+pub(crate) const REGISTRATION_EXPIRES_AT: &str = "registration_expires_at";
+/// The removal of accounts that never activated, by their window's end.
+pub(crate) const REGISTRATION_EXPIRY_INDEX: &str =
+    "idx_aster_forge_auth_accounts_registration_expiry";
 /// One account per public id.
 pub(crate) const PUBLIC_ID_INDEX: &str = "idx_aster_forge_auth_accounts_public_id";
 /// One account, live or deleted, per username.
