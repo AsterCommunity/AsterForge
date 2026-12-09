@@ -1561,7 +1561,7 @@ cutover: stop old instances before the new one migrates. (#139)
     that implements it.
   - `ConfigDefinition`'s fields are private. `ConfigKey::definition()` is a `const fn` on
     `&'static self`, so a definition list stays a `static`; the metadata is set with `const`
-    builders (`labels`, `in_category`, `described`, `restart_required`, `sensitive`,
+    builders (`i18n`, `in_category`, `described`, `restart_required`, `sensitive`,
     `visible_to`, `validated_with`) and read with getters named like the old fields (`key()`,
     `value_type()`, `default_storage()`, `category()`, ...). Unset metadata keeps
     `private_system()`'s defaults.
@@ -1601,8 +1601,8 @@ cutover: stop old instances before the new one migrates. (#139)
     which replaced or skipped an invalid stored value at startup too.
   - `aster_forge_config::test_support::assert_setting_round_trips(&KEY, samples)` (feature
     `test-support`) checks that a setting type stores what it reads: each sample parses, its
-    `Display` parses back to an equal value that prints the same text, and so does the key's
-    default. Every Forge setting type is tested with it; call it once per product type.
+    `Display` fits the type's `VALUE_TYPE` and parses back to an equal value that prints the
+    same text, and so does the key's default. Every Forge setting type is tested with it; call it once per product type.
   - Removed: `ConfigDefinition`'s public fields, `ConfigDefinition::private_system()`,
     `ConfigNormalizer` and the `normalize_fn` field, `read_parsed`, `normalize_parsed`,
     `normalize_string_enum_set_selection` (use `parse_string_enum_set_selection`, whose result is

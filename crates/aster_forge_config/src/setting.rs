@@ -25,7 +25,7 @@
 //!     pub static REGISTRY = [
 //!         TRASH_RETENTION_DAYS
 //!             .definition()
-//!             .labels("trash_retention_label", "trash_retention_desc")
+//!             .i18n("trash_retention_label", "trash_retention_desc")
 //!             .in_category("storage")
 //!             .described("Days before deleted items are purged"),
 //!         SIGNUP_OPEN.definition().in_category("auth").described("Whether visitors can sign up"),
@@ -58,7 +58,11 @@ use crate::{
 };
 
 /// A type a runtime setting holds: parsed from its stored text (`FromStr`, whose error never
-/// contains the input) and stored as its `Display`, which `FromStr` reads back. `VALUE_TYPE` is
+/// contains the input, in its `Display` or its `Debug`: the error is the source of
+/// [`ConfigCoreError::InvalidTypedValue`](crate::ConfigCoreError::InvalidTypedValue), whose
+/// `Debug` shows it) and stored as its `Display`, which `FromStr` reads back. The stored form
+/// must fit `VALUE_TYPE` (`true`/`false` for a boolean, a JSON array of strings for a string
+/// array); [`test_support::assert_setting_round_trips`](crate::test_support) checks both. `VALUE_TYPE` is
 /// the stored shape the registry and the admin API know it by.
 ///
 /// Forge implements it for [`Bounded`] and [`FiniteF32`] (numbers), [`Switch`] and `bool`
@@ -210,7 +214,7 @@ impl<T: SettingValue> ConfigKey<T> {
 
     /// The setting's registry definition: its key, value type, default and write check come from
     /// this declaration, the rest is private system metadata to set with the definition's
-    /// builder methods ([`ConfigDefinition::labels`], [`ConfigDefinition::in_category`], ...).
+    /// builder methods ([`ConfigDefinition::i18n`], [`ConfigDefinition::in_category`], ...).
     #[must_use]
     pub const fn definition(&'static self) -> ConfigDefinition {
         ConfigDefinition::of(self.key, T::VALUE_TYPE, self)

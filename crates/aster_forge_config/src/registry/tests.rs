@@ -56,19 +56,19 @@ const DEPENDENT_KEY: ConfigKey<Trimmed> = ConfigKey::new("dependent", default_va
 
 const PRIMARY: ConfigDefinition = PRIMARY_KEY
     .definition()
-    .labels("primary_label", "primary_desc")
+    .i18n("primary_label", "primary_desc")
     .in_category("general")
     .described("primary setting");
 
 const ENABLED: ConfigDefinition = ENABLED_KEY
     .definition()
-    .labels("enabled_label", "enabled_desc")
+    .i18n("enabled_label", "enabled_desc")
     .in_category("general")
     .described("enabled flag");
 
 const DEPENDENT: ConfigDefinition = DEPENDENT_KEY
     .definition()
-    .labels("dependent_label", "dependent_desc")
+    .i18n("dependent_label", "dependent_desc")
     .validated_with(require_enabled)
     .restart_required()
     .sensitive()

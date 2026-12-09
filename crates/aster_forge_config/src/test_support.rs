@@ -2,11 +2,13 @@
 
 use std::fmt::Debug;
 
-use crate::{ConfigKey, SettingValue};
+use crate::{ConfigKey, SettingValue, validate_storage_value};
 
 /// Asserts that a setting type stores what it reads (#512): each of `samples` parses, its
-/// `Display` (the stored form) parses back to an equal value that prints the same text, and
-/// `key`'s default does the same. Call it once per setting type, with the inputs the type
+/// `Display` (the stored form) fits `T::VALUE_TYPE` (a boolean is `true` or `false`, a string
+/// array is a JSON array of strings, ...) and parses back to an equal value that prints the same
+/// text, and `key`'s default does the same. A stored form that does not fit its value type would
+/// make every save fail the registry's output check. Call it once per setting type, with the inputs the type
 /// normalizes (surrounding whitespace, other spellings) among the samples, for example
 /// `assert_setting_round_trips(&TRASH_RETENTION_DAYS, &["7", " 30 ", "0030"])`.
 ///
@@ -46,6 +48,13 @@ where
 {
     let stored = value.to_string();
     let what = format!("{what}, stored as {stored:?},");
+    let fits = validate_storage_value(T::VALUE_TYPE, &stored).map_err(|error| error.to_string());
+    assert!(
+        fits.is_ok(),
+        "{name}: {what} does not fit {}: {}",
+        T::VALUE_TYPE.as_str(),
+        fits.as_ref().err().map_or("", String::as_str)
+    );
     if let Some(read) = parse_or_fail::<T>(name, &what, &stored) {
         assert_eq!(&read, value, "{name}: {what} reads back as another value");
         assert_eq!(

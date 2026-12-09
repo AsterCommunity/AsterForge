@@ -473,3 +473,37 @@ fn forge_setting_types_store_what_they_read() {
     assert_setting_round_trips(&ASSET, &[" /i.svg?v=1 ", "", "https://cdn.example/i.svg"]);
     assert_setting_round_trips(&POLICY, &[r#"[" B@X.example ", "@a.example", ""]"#, "[]"]);
 }
+
+/// A boolean type that stores `on`/`off` reads its own stored form back, but no boolean row can
+/// hold it: the helper refuses it, as the registry's output check would refuse every save.
+#[test]
+#[should_panic(expected = "does not fit boolean")]
+fn the_round_trip_helper_refuses_a_stored_form_that_does_not_fit_its_value_type() {
+    #[derive(Debug, PartialEq)]
+    struct OnOff(bool);
+
+    impl std::str::FromStr for OnOff {
+        type Err = ConfigValueProblem;
+
+        fn from_str(value: &str) -> Result<Self, Self::Err> {
+            match value.trim() {
+                "on" => Ok(Self(true)),
+                "off" => Ok(Self(false)),
+                _ => Err(ConfigValueProblem::NotBoolean),
+            }
+        }
+    }
+
+    impl std::fmt::Display for OnOff {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str(if self.0 { "on" } else { "off" })
+        }
+    }
+
+    impl SettingValue for OnOff {
+        const VALUE_TYPE: ConfigValueType = ConfigValueType::Boolean;
+    }
+
+    const ON_OFF: ConfigKey<OnOff> = ConfigKey::new("on_off", || OnOff(false));
+    crate::test_support::assert_setting_round_trips(&ON_OFF, &["on"]);
+}

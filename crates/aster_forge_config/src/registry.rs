@@ -57,7 +57,7 @@ pub type ConfigDependencyValidator =
 /// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 /// let definition = SIGNUP_OPEN
 ///     .definition()
-///     .labels("signup_open_label", "signup_open_desc")
+///     .i18n("signup_open_label", "signup_open_desc")
 ///     .in_category("auth")
 ///     .described("Whether visitors can sign up")
 ///     .visible_to(ConfigVisibility::Public);
@@ -102,9 +102,10 @@ impl ConfigDefinition {
         }
     }
 
-    /// The frontend i18n keys of the label and the description.
+    /// The frontend i18n keys of the label and the description; [`Self::described`] is the
+    /// backend's own description text.
     #[must_use]
-    pub const fn labels(
+    pub const fn i18n(
         mut self,
         label_i18n_key: &'static str,
         description_i18n_key: &'static str,
