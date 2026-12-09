@@ -381,18 +381,18 @@ pub async fn enforce_if_header<T: DavTarget>(
         };
         let state = match path {
             Some(path) => {
-                let index = match states.iter().position(|(known, _)| *known == path) {
-                    Some(index) => index,
-                    None => {
-                        let state = if path == *request_target.path() {
-                            resolver.resolve_if_state(request_target).await?
-                        } else {
-                            let target = resolver.resolve(&path).await?;
-                            resolver.resolve_if_state(&target).await?
-                        };
-                        states.push((path, state));
-                        states.len() - 1
-                    }
+                let known = states.iter().position(|(known, _)| *known == path);
+                let index = if let Some(index) = known {
+                    index
+                } else {
+                    let state = if path == *request_target.path() {
+                        resolver.resolve_if_state(request_target).await?
+                    } else {
+                        let target = resolver.resolve(&path).await?;
+                        resolver.resolve_if_state(&target).await?
+                    };
+                    states.push((path, state));
+                    states.len() - 1
                 };
                 &states[index].1
             }

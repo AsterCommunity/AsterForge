@@ -94,7 +94,7 @@ impl DavDirectoryEntry for Member {
 
 /// A namespace of collections and files that counts its resolutions and the reads of each target.
 #[derive(Default)]
-struct Files {
+struct Namespace {
     collections: HashSet<String>,
     files: HashSet<String>,
     /// Members of a collection, by its path.
@@ -107,7 +107,7 @@ struct Files {
     page_reads: Mutex<Vec<usize>>,
 }
 
-impl Files {
+impl Namespace {
     fn new(collections: &[&str], files: &[&str]) -> Self {
         Self {
             collections: collections.iter().map(|path| (*path).to_owned()).collect(),
@@ -121,7 +121,7 @@ impl Files {
     }
 }
 
-impl DavFileSystem for Files {
+impl DavFileSystem for Namespace {
     type Target = Counted;
 
     fn resolve<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Counted> {
@@ -157,7 +157,7 @@ impl DavFileSystem for Files {
 }
 
 /// A listing of a resolved collection: each page starts from the target, never from a path.
-impl DavDirectoryEnumerator for Files {
+impl DavDirectoryEnumerator for Namespace {
     type Collection = Counted;
     type Cursor = usize;
     type Entry = Member;
@@ -348,7 +348,7 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
 
 /// Evaluates the request's `If` header against `target`, the request's own resolved target.
 fn evaluate_if(
-    files: &Files,
+    files: &Namespace,
     locks: &Locks<Counted>,
     request: &DavRequestHead,
     target: &Counted,
@@ -373,7 +373,7 @@ fn the_if_header_reads_the_request_target_without_resolving_it() {
         r#"(["wrong"]) (<urn:uuid:alice-lock> ["v1"])"#,
         r#"</webdav/doc.txt> (["wrong"]) </webdav/doc.txt> (<urn:uuid:alice-lock> ["v1"])"#,
     ] {
-        let files = Files::new(&[], &["/doc.txt"]);
+        let files = Namespace::new(&[], &["/doc.txt"]);
         let locks = counted_locks(vec![alices_lock("/doc.txt")]);
         let request = request(DavMethod::Get, "/doc.txt", Some(if_header));
         let target = block_on(files.resolve(&request.target)).expect("the request's resolution");
@@ -397,7 +397,7 @@ fn the_if_header_reads_the_request_target_without_resolving_it() {
 /// name it.
 #[test]
 fn the_if_header_resolves_each_other_resource_once() {
-    let files = Files::new(&["/folder/"], &["/doc.txt", "/other.txt"]);
+    let files = Namespace::new(&["/folder/"], &["/doc.txt", "/other.txt"]);
     let locks = counted_locks(Vec::new());
     let request = request(
         DavMethod::Put,
@@ -425,7 +425,7 @@ fn the_if_header_resolves_each_other_resource_once() {
 /// parent check and the four lock checks read those targets and resolve nothing themselves.
 #[test]
 fn a_move_preflight_resolves_each_of_its_four_resources_once() {
-    let files = Files::new(&["/from/", "/to/"], &["/from/doc.txt"]);
+    let files = Namespace::new(&["/from/", "/to/"], &["/from/doc.txt"]);
     let locks = counted_locks(vec![alices_lock("/from/")]);
     let request = request(
         DavMethod::Move,
@@ -507,7 +507,7 @@ fn a_move_preflight_resolves_each_of_its_four_resources_once() {
 /// to the backend.
 #[test]
 fn unlock_and_refresh_read_the_request_target() {
-    let files = Files::new(&["/locked/"], &[]);
+    let files = Namespace::new(&["/locked/"], &[]);
     let locks = counted_locks(vec![alices_lock("/locked/")]);
     let target = block_on(files.resolve(&path("/locked/"))).expect("the request's resolution");
     let credentials = DavMutationCredentials::without_tokens(alice());
@@ -554,7 +554,7 @@ struct ListingCost {
 /// The listing of a `Depth: 1` PROPFIND of a collection with `members` members, after the request
 /// resolved it once: its `If` header, its metadata, the locks of its members, and its pages.
 fn list(members: usize) -> (ListingCost, Vec<usize>) {
-    let mut files = Files::new(&["/list/"], &[]);
+    let mut files = Namespace::new(&["/list/"], &[]);
     files.members.insert("/list/".to_owned(), members);
     let locks = counted_locks(Vec::new());
     let request = request(DavMethod::Propfind, "/list/", Some("(Not <urn:uuid:none>)"));
