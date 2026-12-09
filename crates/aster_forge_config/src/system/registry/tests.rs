@@ -81,7 +81,7 @@ const DEPENDENT: ConfigDefinition = DEPENDENT_KEY
 
 /// A definition under `key` for the key checks, whatever setting it stands for.
 const fn keyed(key: &'static str) -> ConfigDefinition {
-    ConfigDefinition::of(key, ConfigValueType::String, &PRIMARY_KEY).in_category("general")
+    ConfigDefinition::of(key, ConfigValueType::String, false, &PRIMARY_KEY).in_category("general")
 }
 
 const DUPLICATE: ConfigDefinition = keyed("primary");
@@ -316,7 +316,9 @@ fn registry_converts_registered_and_custom_values_for_storage() {
             .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
             .unwrap(),
         StorageValue::Registered(CheckedValue::new(
-            registry.get("primary").unwrap(),
+            registry.id(),
+            0,
+            "primary",
             "x".to_owned()
         ))
     );
@@ -425,4 +427,77 @@ fn registry_builds_normalized_default_seed_records() {
             },
         ]
     );
+}
+
+/// A setting stored sealed takes only an envelope through the check, is sensitive, and the
+/// request path refuses it whatever the value: plaintext never reaches the store as checked.
+#[test]
+fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
+    use crate::system::SealedSecret;
+
+    const SIGNING_KEY: ConfigKey<SealedSecret> =
+        ConfigKey::new("signing_key", SealedSecret::default);
+    crate::define_config_registry! {
+        static SEALED = [SIGNING_KEY.definition()];
+    }
+    const ENVELOPE: &str = "v1:AAECAwQFBgcICQoL:c2VhbGVk";
+    let lookup = HashMap::<String, String>::new();
+    let definition = SEALED.require("signing_key").unwrap();
+    assert!(definition.is_sealed() && definition.is_sensitive());
+
+    assert_eq!(
+        SEALED
+            .normalize_value(&lookup, "signing_key", ENVELOPE)
+            .unwrap()
+            .as_str(),
+        ENVELOPE
+    );
+    assert_eq!(
+        SEALED
+            .normalize_value(&lookup, "signing_key", "")
+            .unwrap()
+            .as_str(),
+        "",
+        "not set"
+    );
+    for plaintext in [
+        "-----BEGIN PRIVATE KEY-----",
+        "hunter2",
+        " v1:AAECAwQFBgcICQoL:c2VhbGVk",
+    ] {
+        let error = SEALED
+            .normalize_value(&lookup, "signing_key", plaintext)
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigCoreError::InvalidTypedValue { key, .. } if key == "signing_key"),
+            "{error:?}"
+        );
+        assert!(
+            !format!("{error} {error:?}").contains(plaintext.trim()),
+            "{error:?}"
+        );
+    }
+
+    for value in [ENVELOPE, "hunter2"] {
+        let refusals = [
+            SEALED
+                .value_to_storage_for_key(&lookup, "signing_key", &ConfigValue::from(value))
+                .map(|_| ())
+                .unwrap_err(),
+            SEALED
+                .value_to_normalized_storage(&lookup, "signing_key", &ConfigValue::from(value))
+                .map(|_| ())
+                .unwrap_err(),
+        ];
+        for error in refusals {
+            assert!(
+                matches!(&error, ConfigCoreError::SealedSetting { key } if key == "signing_key"),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                "a sealed config setting is written only as an envelope the product sealed"
+            );
+        }
+    }
 }

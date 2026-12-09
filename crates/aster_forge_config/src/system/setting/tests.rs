@@ -8,7 +8,7 @@ use aster_forge_utils::setting::{
 use super::{ConfigKey, MultilineText, SettingValue, StringList};
 use crate::{
     ConfigCoreError, ConfigValueProblem,
-    system::{CheckedValue, ConfigDefinition, ConfigRegistry, ConfigValueType},
+    system::{CheckedValue, ConfigDefinition, ConfigValueType},
 };
 
 enum RetentionDays {}
@@ -33,14 +33,14 @@ const DOMAINS: ConfigKey<StringList> =
 
 crate::define_config_registry! {
     static REGISTRY = [
-    RETENTION.definition(),
-    SIGNUP.definition(),
-    STRICT.definition(),
-    RATIO.definition(),
-    TITLE.definition(),
-    FOOTER.definition(),
-    DOMAINS.definition(),
-];
+        RETENTION.definition(),
+        SIGNUP.definition(),
+        STRICT.definition(),
+        RATIO.definition(),
+        TITLE.definition(),
+        FOOTER.definition(),
+        DOMAINS.definition(),
+    ];
 }
 
 fn stored(key: &str, value: &str) -> HashMap<String, String> {
@@ -401,10 +401,10 @@ fn validation_text_settings_check_and_store_their_canonical_form() {
         ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
     crate::define_config_registry! {
         static VALIDATION_TEXT = [
-        TITLE_TEXT.definition(),
-        FAVICON.definition(),
-        ALLOW.definition(),
-    ];
+            TITLE_TEXT.definition(),
+            FAVICON.definition(),
+            ALLOW.definition(),
+        ];
     }
 
     assert_eq!(
@@ -606,4 +606,19 @@ fn a_str_enum_type_is_a_setting() {
             .unwrap(),
         PreviewEngine::Skin2d
     );
+}
+
+#[test]
+fn a_sealed_secret_stores_what_it_reads() {
+    use crate::system::SealedSecret;
+
+    const SEALED: ConfigKey<SealedSecret> = ConfigKey::new("sealed", SealedSecret::default);
+    crate::testing::assert_setting_round_trips(&SEALED, &["", "v1:AAECAwQFBgcICQoL:c2VhbGVk"]);
+    assert_eq!(
+        format!("{:?}", SealedSecret::default()),
+        "SealedSecret { set: false }"
+    );
+    let set: SealedSecret = "v1:AAECAwQFBgcICQoL:c2VhbGVk".parse().unwrap();
+    assert_eq!(format!("{set:?}"), "SealedSecret { set: true }");
+    assert!(set.envelope().is_some());
 }

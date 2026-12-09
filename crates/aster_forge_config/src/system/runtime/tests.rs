@@ -10,9 +10,7 @@ use super::{
 };
 use crate::{
     ConfigCoreError, Result,
-    system::{
-        CheckedValue, ConfigKey, ConfigRegistry, ConfigSource, ConfigValueType, ConfigVisibility,
-    },
+    system::{CheckedValue, ConfigKey, ConfigSource, ConfigValueType, ConfigVisibility},
 };
 
 pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
@@ -283,12 +281,12 @@ const SCALE: ConfigKey<FiniteF32> = ConfigKey::new("scale", || FiniteF32::try_fr
 
 crate::define_config_registry! {
     static WRITE_REGISTRY = [
-    SWITCH.definition(),
-    STRICT.definition(),
-    INTERVAL.definition(),
-    SUPERSAMPLING.definition(),
-    SCALE.definition(),
-];
+        SWITCH.definition(),
+        STRICT.definition(),
+        INTERVAL.definition(),
+        SUPERSAMPLING.definition(),
+        SCALE.definition(),
+    ];
 }
 
 /// The write path parses the value and stores it in its type's form; a refusal names the key and

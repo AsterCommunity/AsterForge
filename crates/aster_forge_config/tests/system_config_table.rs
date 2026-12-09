@@ -39,12 +39,12 @@ use aster_forge_config::{
     ConfigCoreError, ConfigNotificationError,
     system::{
         CheckedValue, ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigDefinition,
-        ConfigKey, ConfigNotification, ConfigNotificationSource, ConfigRegistry,
-        ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup,
-        ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
-        SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, StorageValue, SyncRuntimeConfig,
-        SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
-        SystemConfigStoreError, SystemConfigUpsert, migrations,
+        ConfigKey, ConfigNotification, ConfigNotificationSource, ConfigReloadMessage,
+        ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
+        ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport,
+        Seeded, StorageValue, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest,
+        SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
+        migrations,
     },
 };
 use aster_forge_db::DbError;
@@ -109,13 +109,13 @@ const TTL: ConfigDefinition = TTL_SETTING
     .validated_with(require_enabled);
 aster_forge_config::define_config_registry! {
     static WRITE_REGISTRY = [
-    TTL,
-    RESTART_TTL_SETTING
-        .definition()
-        .sensitive()
-        .validated_with(require_enabled)
-        .restart_required(),
-];
+        TTL,
+        RESTART_TTL_SETTING
+            .definition()
+            .sensitive()
+            .validated_with(require_enabled)
+            .restart_required(),
+    ];
 }
 const WRITE_CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&WRITE_REGISTRY, &[]);
 
@@ -126,20 +126,20 @@ fn site_name() -> String {
 const SITE_NAME_SETTING: ConfigKey<String> = ConfigKey::new("site_name", site_name);
 const SITE_SECRET_SETTING: ConfigKey<String> = ConfigKey::new("site_secret", site_name);
 
-/// Plain seeded definitions, and a deprecated key the seeding deletes.
 aster_forge_config::define_config_registry! {
+    /// Plain seeded definitions, and a deprecated key the seeding deletes.
     static SEED_REGISTRY = [
-    SITE_NAME_SETTING
-        .definition()
-        .in_category("site")
-        .described("The site name")
-        .visible_to(ConfigVisibility::Public),
-    SITE_SECRET_SETTING
-        .definition()
-        .in_category("site")
-        .described("A secret")
-        .sensitive(),
-];
+        SITE_NAME_SETTING
+            .definition()
+            .in_category("site")
+            .described("The site name")
+            .visible_to(ConfigVisibility::Public),
+        SITE_SECRET_SETTING
+            .definition()
+            .in_category("site")
+            .described("A secret")
+            .sensitive(),
+    ];
 }
 const SEED_CONFIG: SystemConfigStoreConfig =
     SystemConfigStoreConfig::new(&SEED_REGISTRY, &["retired_key"]);

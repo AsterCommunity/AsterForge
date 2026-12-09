@@ -48,14 +48,14 @@ const ARRAY: ConfigDefinition = ARRAY_SETTING
 crate::define_config_registry! {
     static REGISTRY = [PRIMARY, ARRAY];
 }
-/// Another product's registry: the same `primary_key` (another definition of it, a boolean) and
-/// keys the store's registry does not declare.
 crate::define_config_registry! {
+    /// Another product's registry: the same `primary_key` (another definition of it, a
+    /// boolean) and keys the store's registry does not declare.
     static OTHER_REGISTRY = [
-    ConfigKey::<bool>::new(PRIMARY_KEY, || false).definition(),
-    ConfigKey::<String>::new("unknown_config_key", String::new).definition(),
-    ConfigKey::<String>::new("custom.banner", String::new).definition(),
-];
+        ConfigKey::<bool>::new(PRIMARY_KEY, || false).definition(),
+        ConfigKey::<String>::new("unknown_config_key", String::new).definition(),
+        ConfigKey::<String>::new("custom.banner", String::new).definition(),
+    ];
 }
 static DUPLICATE_REGISTRY: ConfigRegistry =
     ConfigRegistry::__from_macro("DUPLICATE_REGISTRY", &[PRIMARY, PRIMARY]);
@@ -562,8 +562,12 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
 async fn rewrites_keep_the_last_editor() {
     let store = sqlite_store().await;
     // A legacy form the write check refuses today, as an older release stored it.
-    let definition = REGISTRY.get(ARRAY_KEY).expect("registered");
-    let legacy = StorageValue::Registered(CheckedValue::new(definition, "a, b".to_owned()));
+    let legacy = StorageValue::Registered(CheckedValue::new(
+        REGISTRY.id(),
+        1,
+        ARRAY_KEY,
+        "a, b".to_owned(),
+    ));
     let edited = store
         .upsert(SystemConfigUpsert {
             updated_by: Some(9),
@@ -705,6 +709,48 @@ async fn a_value_another_registry_made_is_refused() {
         before,
         "nothing was written"
     );
+}
+
+/// One `const` definitions slice, wrapped by two registries: each has its own id, whatever the
+/// build makes of the slice's address, and a store takes the values of its own registry only.
+#[tokio::test]
+async fn two_registries_over_one_const_slice_are_two_registries() {
+    const SHARED: &[ConfigDefinition] = &[PRIMARY, ARRAY];
+    crate::define_config_registry! {
+        static FIRST = SHARED;
+    }
+    crate::define_config_registry! {
+        static SECOND = SHARED;
+    }
+    assert_ne!(FIRST.id(), SECOND.id());
+    assert_eq!(FIRST.id(), FIRST.id(), "an id is stable");
+    let lookup = HashMap::<String, String>::new();
+    let from = |registry: &ConfigRegistry| {
+        registry
+            .normalize_value(&lookup, PRIMARY_KEY, "value")
+            .expect("the check takes the value")
+    };
+    assert_ne!(from(&FIRST), from(&SECOND), "same text, another registry");
+
+    let store = store_on(
+        &memory_db().await,
+        SystemConfigStoreConfig::new(&FIRST, &[]),
+    )
+    .await;
+    let error = store
+        .upsert(upsert(&StorageValue::Registered(from(&SECOND))))
+        .await
+        .expect_err("the other registry's value");
+    assert!(
+        matches!(&error, SystemConfigStoreError::ForeignCheckedValue { key } if key == PRIMARY_KEY),
+        "{error:?}"
+    );
+    assert_eq!(store.find(PRIMARY_KEY).await.expect("find"), None);
+    let written = store
+        .upsert(upsert(&StorageValue::Registered(from(&FIRST))))
+        .await
+        .expect("the store's own registry's value");
+    assert_eq!(written.value, "value");
 }
 
 #[tokio::test]

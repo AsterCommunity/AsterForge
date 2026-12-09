@@ -7,8 +7,8 @@ use std::str::FromStr;
 use aster_forge_config::{
     ConfigCoreError, Result,
     system::{
-        ConfigDefinition, ConfigKey, ConfigRegistry, ConfigValue, ConfigValueLookup,
-        ConfigValueType, SettingValue, StorageValue, StringList,
+        ConfigDefinition, ConfigKey, ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue,
+        StorageValue, StringList,
     },
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, SettingError, Switch};

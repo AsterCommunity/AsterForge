@@ -252,12 +252,14 @@ pub use error::{
 /// ```
 #[macro_export]
 macro_rules! define_config_registry {
-    ($vis:vis static $name:ident = [$($definition:expr),* $(,)?];) => {
+    ($(#[$attribute:meta])* $vis:vis static $name:ident = [$($definition:expr),* $(,)?];) => {
         $crate::define_config_registry! {
+            $(#[$attribute])*
             $vis static $name = &[$($definition),*];
         }
     };
-    ($vis:vis static $name:ident = $definitions:expr;) => {
+    ($(#[$attribute:meta])* $vis:vis static $name:ident = $definitions:expr;) => {
+        $(#[$attribute])*
         $vis static $name: $crate::system::ConfigRegistry = {
             const _: () = $crate::__assert_unique_config_definition_keys($definitions);
             $crate::system::ConfigRegistry::__from_macro(
