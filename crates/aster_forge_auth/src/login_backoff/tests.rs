@@ -1,24 +1,35 @@
 use aster_forge_validation::login::LoginIdentifier;
 
 use super::*;
-use crate::{
-    AuthSetting, BackoffSecondsBounds, BackoffThresholdBounds, BoundedSetting, SettingError,
-};
+use aster_forge_utils::setting::{Bounds, SettingError};
+
+use crate::{BackoffSecondsBounds, BackoffThresholdBounds};
 
 fn ip(value: &str) -> IpAddr {
     value.parse().unwrap()
 }
 
 /// The largest window or delay.
-const MAX: u32 = <BackoffSecondsBounds as BoundedSetting>::MAX;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a backoff lasts at most 30 days: it fits u32"
+)]
+const MAX: u32 = <BackoffSecondsBounds as Bounds>::MAX as u32;
 /// The largest threshold.
-const MAX_THRESHOLD: u32 = <BackoffThresholdBounds as BoundedSetting>::MAX;
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the threshold is at most 16: it fits u32"
+)]
+const MAX_THRESHOLD: u32 = <BackoffThresholdBounds as Bounds>::MAX as u32;
 
 /// Why a policy of these raw values is refused: a value outside its type's range, or the
 /// policy's own cross-field check.
 #[derive(Debug, PartialEq, Eq)]
 enum Refusal {
-    Setting(AuthSetting),
+    /// The threshold is outside its range.
+    Threshold,
+    /// A window or delay is outside its range.
+    Seconds,
     Policy,
 }
 
@@ -29,10 +40,18 @@ fn policy(
     initial: u32,
     cap: u32,
 ) -> std::result::Result<LoginBackoffPolicy, Refusal> {
-    let setting = |error: SettingError| Refusal::Setting(error.setting());
-    let seconds = |value: u32| BackoffSeconds::try_from(value).map_err(setting);
+    // Which setting refused, told by its type rather than by its name.
+    let setting = |error: SettingError| {
+        if error.is_for::<BackoffThreshold>() {
+            Refusal::Threshold
+        } else {
+            assert!(error.is_for::<BackoffSeconds>(), "{error}");
+            Refusal::Seconds
+        }
+    };
+    let seconds = |value: u32| BackoffSeconds::try_from(u64::from(value)).map_err(setting);
     LoginBackoffPolicy::new(
-        BackoffThreshold::try_from(threshold).map_err(setting)?,
+        BackoffThreshold::try_from(u64::from(threshold)).map_err(setting)?,
         seconds(window)?,
         seconds(initial)?,
         seconds(cap)?,
@@ -47,7 +66,7 @@ fn policy(
 fn default_schedule_is_two_to_sixty_seconds_from_the_third_failure() {
     let policy = LoginBackoffPolicy::default();
     assert_eq!(
-        (policy.threshold().get(), policy.window().as_secs()),
+        (policy.threshold().get::<u32>(), policy.window().as_secs()),
         (3, 15 * 60),
         "3 failures within 15 minutes"
     );
@@ -136,19 +155,19 @@ fn delay_never_wraps_for_large_initial_delays() {
 
 #[test]
 fn policy_validation_rejects_and_accepts_every_edge() {
-    use AuthSetting::{BackoffSeconds as Seconds, BackoffThreshold as Threshold};
+    use Refusal::{Seconds, Threshold};
     let max = MAX;
     for (threshold, window, initial, cap, refusal) in [
-        (0, 900, 2, 60, Refusal::Setting(Threshold)),
-        (MAX_THRESHOLD + 1, 900, 2, 60, Refusal::Setting(Threshold)),
-        (u32::MAX, 900, 2, 60, Refusal::Setting(Threshold)),
-        (3, 0, 2, 60, Refusal::Setting(Seconds)),
-        (3, max + 1, 2, 60, Refusal::Setting(Seconds)),
-        (3, u32::MAX, 2, 60, Refusal::Setting(Seconds)),
-        (3, 900, 0, 60, Refusal::Setting(Seconds)),
-        (3, 900, 0, 0, Refusal::Setting(Seconds)),
-        (3, 900, 2, max + 1, Refusal::Setting(Seconds)),
-        (3, 900, 2, u32::MAX, Refusal::Setting(Seconds)),
+        (0, 900, 2, 60, Threshold),
+        (MAX_THRESHOLD + 1, 900, 2, 60, Threshold),
+        (u32::MAX, 900, 2, 60, Threshold),
+        (3, 0, 2, 60, Seconds),
+        (3, max + 1, 2, 60, Seconds),
+        (3, u32::MAX, 2, 60, Seconds),
+        (3, 900, 0, 60, Seconds),
+        (3, 900, 0, 0, Seconds),
+        (3, 900, 2, max + 1, Seconds),
+        (3, 900, 2, u32::MAX, Seconds),
         (3, 900, 10, 9, Refusal::Policy),
         (
             3,
@@ -178,10 +197,10 @@ fn policy_validation_rejects_and_accepts_every_edge() {
             .unwrap_or_else(|_| panic!("{threshold} {window} {initial} {cap}"));
         assert_eq!(
             (
-                policy.threshold().get(),
-                policy.window().as_secs(),
-                policy.initial_delay().as_secs(),
-                policy.max_delay().as_secs()
+                policy.threshold().get::<u32>(),
+                policy.window().get::<u32>(),
+                policy.initial_delay().get::<u32>(),
+                policy.max_delay().get::<u32>()
             ),
             (threshold, window, initial, cap)
         );

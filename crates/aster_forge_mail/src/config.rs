@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use aster_forge_utils::bool_like::parse_bool_like;
+use aster_forge_utils::setting::Switch;
 use aster_forge_validation::ValidationErrorKind;
 use aster_forge_validation::email::NormalizedEmail;
 
@@ -275,15 +275,16 @@ pub fn normalize_mail_name_config_value(value: &str) -> MailConfigResult<String>
     Ok(normalized.to_string())
 }
 
-/// Normalizes a bool-like mail security config value.
+/// Normalizes a mail security config value: an on/off spelling ([`Switch`]), stored as `true` or
+/// `false`.
 ///
 /// # Errors
 ///
 /// Returns [`MailConfigError`] when the supplied value violates the corresponding mail setting contract.
 pub fn normalize_mail_security_config_value(value: &str) -> MailConfigResult<String> {
-    match parse_bool_like(value) {
-        Some(value) => Ok(if value { "true" } else { "false" }.to_string()),
-        None => Err(MailConfigError::new(
+    match value.parse::<Switch>() {
+        Ok(value) => Ok(value.to_string()),
+        Err(_) => Err(MailConfigError::new(
             MailConfigField::Security,
             MailConfigProblem::NotABoolean,
         )),

@@ -9,11 +9,21 @@ use zeroize::Zeroizing;
 use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
 use super::policy::CodePolicy;
 use super::subject::{VerificationPurpose, VerificationSubject};
-use crate::setting::{BoundedSetting as _, CodeDigitsBounds};
+use aster_forge_utils::setting::Bounds as _;
+
+use crate::setting::CodeDigitsBounds;
 
 /// The fewest digits of a code, for reading entered codes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "CodeDigits is at most 10: it fits usize"
+)]
 const MIN_CODE_DIGITS: usize = CodeDigitsBounds::MIN as usize;
 /// The most digits of a code, for reading entered codes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "CodeDigits is at most 10: it fits usize"
+)]
 const MAX_CODE_DIGITS: usize = CodeDigitsBounds::MAX as usize;
 
 /// Bytes of randomness in a link secret.
@@ -146,7 +156,7 @@ impl std::fmt::Debug for CodeHashKey {
 pub(super) fn generate_code(policy: CodePolicy) -> Zeroizing<String> {
     let mut rng = rand::rng();
     let mut code = Zeroizing::new(String::with_capacity(MAX_CODE_DIGITS));
-    for _ in 0..policy.digits().get() {
+    for _ in 0..policy.digits().get::<u32>() {
         code.push(char::from(b'0' + rng.random_range(0..10_u8)));
     }
     code

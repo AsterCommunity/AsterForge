@@ -55,7 +55,7 @@ HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::mini
 
 ## 有界设置
 
-auth 从产品配置接收的每个时长和数量都是一个类型，范围写在类型里（`Bounded<S>`，#475）。API 只接受这些类型，所以没有检查过的数字到不了 Forge：
+auth 从产品配置接收的每个时长和数量都是一个类型，范围写在类型里（#475）。它们是 `aster_forge_utils::setting::Bounded<B>` 加 auth 自己的范围标记类型（`TokenLifetimeBounds` 等），和产品自己的有界设置是同一个类型（#478）。API 只接受这些类型，所以没有检查过的数字到不了 Forge：
 
 | 类型 | 范围 | 用在 |
 | --- | --- | --- |
@@ -83,9 +83,14 @@ struct AuthConfig { password_hash_max_concurrency: PasswordHashConcurrency }
 
 // 运行时配置存的是字符串：保存时的 normalize 和加载都用 FromStr。
 let access: TokenLifetime = stored.parse()?; // SettingError：哪个设置、允许的范围，不带输入
+
+// 读取：as_secs() 是 u64 秒数；get::<T>() 按任意装得下范围的整数类型读，装不下的编译不过。
+let jobs: usize = HASH_JOBS.get();
 ```
 
-存储的值解析不了时：**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值并记 WARN。不要在启动时退回默认值。`aster_forge_config` 还没有这样的读取函数，见 #478。
+`SettingError` 的 `setting()` 是设置名（给消息用）；要按设置分支用 `error.is_for::<BackoffThreshold>()`，按类型判断，不比较名字。
+
+运行时配置用 `aster_forge_config::read_parsed` 读，放在 `DerivedConfig` 里（#478）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
 
 ## JWT 线格式
 

@@ -103,7 +103,7 @@ fn at(seconds: i64) -> DateTime<Utc> {
 }
 
 fn period(secs: u32) -> CooldownPeriod {
-    CooldownPeriod::try_from(secs).expect("period")
+    CooldownPeriod::try_from(u64::from(secs)).expect("period")
 }
 
 fn cooling(secs: u64) -> CooldownDecision {

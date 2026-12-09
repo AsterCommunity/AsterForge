@@ -96,11 +96,11 @@ fn at(seconds: i64) -> DateTime<Utc> {
 }
 
 fn ttl(seconds: u32) -> Lifetime {
-    Lifetime::new(TokenTtl::try_from(seconds).expect("ttl"))
+    Lifetime::new(TokenTtl::try_from(u64::from(seconds)).expect("ttl"))
 }
 
 fn policy(attempts: u32) -> CodePolicy {
-    let attempts = CodeAttempts::try_from(attempts).expect("attempts");
+    let attempts = CodeAttempts::try_from(u64::from(attempts)).expect("attempts");
     CodePolicy::new(CodeDigits::new::<6>(), attempts, ttl(600))
 }
 

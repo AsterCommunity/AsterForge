@@ -181,8 +181,8 @@ impl CredentialLimits {
     }
 
     /// Whether `text` is within `limit`. A limit is at most 64 KiB, so it fits `usize`.
-    const fn within(text: &str, limit: InputBytes) -> bool {
-        text.len() <= limit.get() as usize
+    fn within(text: &str, limit: InputBytes) -> bool {
+        text.len() <= limit.get::<usize>()
     }
 }
 

@@ -25,7 +25,7 @@ pub async fn retry_after_is_clamped_to_the_maximum_delay(
     else {
         unreachable!()
     };
-    assert!((1..=u64::from(BackoffSecondsBounds::MAX)).contains(&retry_after_seconds));
+    assert!((1..=BackoffSecondsBounds::MAX).contains(&retry_after_seconds));
 }
 
 /// Two instances sharing a cache share buckets (as two servers on one Redis do), including the
@@ -373,7 +373,6 @@ pub async fn longest_accepted_durations_still_back_off(
         aster_forge_auth::BackoffSeconds::try_from(longest).unwrap(),
     )
     .unwrap();
-    let initial = u64::from(initial);
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&cache),

@@ -21,21 +21,6 @@ fn empty_default_value() -> String {
 pub trait ConfigValueLookup {
     /// Returns the current storage string for `key`.
     fn get_config_value(&self, key: &str) -> Option<String>;
-
-    /// Records that a reader (`read_positive_u64` and the other `read_*` helpers) refused the
-    /// stored value of `key` and used its default, and says whether this is the first refusal of
-    /// `key` since the values were loaded. The reader logs the first at WARN and the repeats at
-    /// DEBUG, so an invalid value warns once per load instead of on every read.
-    ///
-    /// The runtime snapshots ([`SyncConfigSnapshot`](crate::SyncConfigSnapshot),
-    /// [`AsyncConfigSnapshot`](crate::AsyncConfigSnapshot)) track it per load: every clone of a
-    /// snapshot shares the record, and a reload, or an `apply` or `remove` of the key, starts it
-    /// afresh. The default tracks nothing and returns `true`, so a lookup without loads (a map,
-    /// a closure) warns on every refusal.
-    fn first_refusal(&self, key: &str) -> bool {
-        let _ = key;
-        true
-    }
 }
 
 impl<S: BuildHasher> ConfigValueLookup for HashMap<String, String, S> {
@@ -270,6 +255,13 @@ impl ConfigRegistry {
     ) -> Result<String> {
         let definition = self.require(key)?;
         validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))?;
+        // A boolean is stored as exactly `true` or `false`, which every reader (`bool`, `Switch`)
+        // and normalizer takes as it is; the structure check accepts surrounding whitespace.
+        let value = if definition.value_type == ConfigValueType::Boolean {
+            value.trim()
+        } else {
+            value
+        };
 
         let normalized = match definition.normalize_fn {
             Some(normalize) => normalize(lookup, key, value)?,

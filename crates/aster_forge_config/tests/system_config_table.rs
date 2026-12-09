@@ -42,7 +42,7 @@ use aster_forge_config::{
     ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
     SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, SyncRuntimeConfig, SystemConfigEntry,
     SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
-    SystemConfigUpsert, migrations, normalize_bounded_u64_config_value,
+    SystemConfigUpsert, migrations, normalize_parsed,
 };
 use aster_forge_db::DbError;
 use aster_forge_db::lock_wait::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
@@ -54,6 +54,7 @@ use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
     run_product_migrations,
 };
+use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds};
 use common::{Backend, NoProduct, lock, migrate_config, second_connection};
 use futures::FutureExt;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -66,12 +67,21 @@ const COORDINATION_TIMEOUT: Duration = Duration::from_mins(1);
 
 // --- Registries -------------------------------------------------------------------------------
 
+/// The test setting's range: 1 to 60 seconds.
+enum TtlBounds {}
+impl Bounds for TtlBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 60;
+    const NAME: &'static str = "ttl (seconds)";
+}
+impl DurationBounds for TtlBounds {}
+
 fn normalize_ttl(
-    _: &dyn ConfigValueLookup,
+    lookup: &dyn ConfigValueLookup,
     key: &str,
     value: &str,
 ) -> aster_forge_config::Result<String> {
-    normalize_bounded_u64_config_value(key, value, 1, 60)
+    normalize_parsed::<Bounded<TtlBounds>>(lookup, key, value)
 }
 
 /// The dependency validator's own refusal.
