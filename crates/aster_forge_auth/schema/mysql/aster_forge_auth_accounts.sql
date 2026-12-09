@@ -4,6 +4,7 @@
 -- entry com.astercosm.forge.auth.accounts/m20261208_000001_accounts
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
+-- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
 -- current schema
 item KEY `idx_aster_forge_auth_accounts_created` (`deleted_at`,`created_at`,`id`)
 item KEY `idx_aster_forge_auth_accounts_status` (`deleted_at`,`status`,`created_at`,`id`)

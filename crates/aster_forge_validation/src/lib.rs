@@ -31,6 +31,7 @@ pub mod identity;
 /// Case- and form-insensitive name keys for unique names (feature `name-key`).
 #[cfg(feature = "name-key")]
 pub mod name_key;
+mod unicode;
 
 /// Result type returned by validation helpers.
 pub type Result<T> = std::result::Result<T, ValidationError>;

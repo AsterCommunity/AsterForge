@@ -1,9 +1,11 @@
 //! Why [`super::NameKeyColumns`] refused or failed, and what a refusal lists.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use aster_forge_db::DbError;
 use sea_orm_migration::prelude::DbErr;
+
+use crate::RefusalReport;
 
 /// Why [`super::NameKeyColumns::check`] or [`super::NameKeyColumns::fill`] refused or failed.
 /// Every error leaves the keys as they were.
@@ -102,56 +104,52 @@ impl From<NameKeyColumnsError> for DbErr {
 }
 
 impl NameKeyColumnsError {
-    /// `Display`, and for [`Self::Refused`] the listed groups, one per line, at most
-    /// [`REPORT_LINES`] of them and [`REPORT_ROWS`] rows of each, then how many more the error
-    /// holds. Stored names are written escaped (`{:?}`), so a name with a line break cannot forge
-    /// a line.
+    /// `Display`, and for [`Self::Refused`] the listed groups as a [`RefusalReport`]: at most
+    /// [`crate::REFUSAL_REPORT_LINES`] groups and [`REPORT_ROWS`] rows of each, then how many
+    /// more the error holds. Stored names are written escaped (`{:?}`).
     fn report(&self) -> String {
-        let mut report = self.to_string();
         let Self::Refused { collisions } = self else {
-            return report;
+            return self.to_string();
         };
-        report.push_str(
-            ". Rename the listed rows so that their names differ in more than case and Unicode \
-             form, then start again",
-        );
-        for collision in collisions.iter().take(REPORT_LINES) {
-            let _ = write!(
-                report,
-                "\n- {} scope {:?}:",
-                collision.table, collision.scope
-            );
-            for (index, row) in collision.rows.iter().take(REPORT_ROWS).enumerate() {
-                let separator = if index == 0 { "" } else { "," };
-                // Writing to a String cannot fail.
-                let _ = write!(report, "{separator} id {} ({:?})", row.id, row.name);
-            }
-            if let Some(more) = collision
-                .rows
-                .len()
-                .checked_sub(REPORT_ROWS)
-                .filter(|more| *more > 0)
-            {
-                let _ = write!(report, ", and {more} more rows");
-            }
-        }
-        if let Some(more) = collisions
-            .len()
-            .checked_sub(REPORT_LINES)
-            .filter(|more| *more > 0)
-        {
-            let _ = write!(report, "\n- and {more} more");
-        }
-        report
+        RefusalReport::new(format!(
+            "{self}. Rename the listed rows so that their names differ in more than case and \
+             Unicode form, then start again"
+        ))
+        .list("- ", collisions.iter().map(CollisionLine))
+        .into_string()
     }
 }
 
-/// The most listed groups [`NameKeyColumnsError`]'s `DbErr` report writes; the error itself
-/// holds them all.
-pub(super) const REPORT_LINES: usize = 100;
-
 /// The most rows of one group [`NameKeyColumnsError`]'s `DbErr` report writes.
 pub(super) const REPORT_ROWS: usize = 20;
+
+/// One group's line of the report: its table and scope, then its rows, at most [`REPORT_ROWS`]
+/// of them, then how many more. Private: it writes stored names, which only the report may.
+struct CollisionLine<'a>(&'a NameKeyCollision);
+
+impl fmt::Display for CollisionLine<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let collision = self.0;
+        write!(
+            formatter,
+            "{} scope {:?}:",
+            collision.table, collision.scope
+        )?;
+        for (index, row) in collision.rows.iter().take(REPORT_ROWS).enumerate() {
+            let separator = if index == 0 { "" } else { "," };
+            write!(formatter, "{separator} id {} ({:?})", row.id, row.name)?;
+        }
+        if let Some(more) = collision
+            .rows
+            .len()
+            .checked_sub(REPORT_ROWS)
+            .filter(|more| *more > 0)
+        {
+            write!(formatter, ", and {more} more rows")?;
+        }
+        Ok(())
+    }
+}
 
 /// Rows of one table that share a name key within one scope. `Debug` leaves the names out.
 #[derive(Clone, Debug, PartialEq, Eq)]

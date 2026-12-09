@@ -123,7 +123,11 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
-    let accounts = AccountStore::connect(&ready).expect("account store");
+    let accounts = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("account store");
     let store = token_store(&ready);
     let policy = CodePolicy::new(
         CodeDigits::new::<6>(),
@@ -276,7 +280,11 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
-    let accounts = AccountStore::connect(&ready).expect("account store");
+    let accounts = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("account store");
     let keys = MfaSecretKeys::new(MasterKey::generate());
     let store = MfaStore::connect_with(&ready, keys.clone()).expect("store");
     let totp_import = TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock.clone()));
