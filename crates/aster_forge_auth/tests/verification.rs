@@ -7,7 +7,9 @@
 //! - **Issue**: no secret in any column, codes keyed (not a plain SHA-256), supersession, re-issue
 //!   after consumption, purpose and subject binding, the account witness.
 //! - **Mailing again**: a live link is mailed again until half its lifetime; a new target, binding
-//!   or link key, or a plan whose issue was replaced, gives a new link.
+//!   or link key, a revoked or expired link gives a new link; the mail judges the locked row, not
+//!   the plan (also two concurrent resends paused between plan and lock, `PostgreSQL` and
+//!   `MySQL`).
 //! - **Expiry and attempts**: `expires_at - 1` live and `expires_at` dead, the lifetime cap,
 //!   attempt counting, malformed codes, a rollback restoring an attempt.
 //! - **Concurrency**: one winner among concurrent consumers; concurrent issues all complete; the
@@ -370,7 +372,8 @@ async fn contract(backend: Backend) {
     a_live_link_is_mailed_again_until_half_its_lifetime(backend).await;
     a_changed_target_issues_a_new_link(backend).await;
     a_key_change_issues_a_new_link(backend).await;
-    a_stale_plan_issues_a_new_link(backend).await;
+    a_dead_link_is_never_mailed_again(backend).await;
+    a_stale_plan_mails_the_link_on_the_row(backend).await;
     purpose_and_subject_bind_tokens(backend).await;
     account_subjects_need_their_account_held(backend).await;
     tokens_expire_exactly_at_expires_at(backend).await;
@@ -400,6 +403,7 @@ async fn sqlite_verification() {
 async fn postgres_verification() {
     contract(Backend::Postgres).await;
     the_clock_is_read_after_the_lock(Backend::Postgres).await;
+    concurrent_resends_share_one_link(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -407,6 +411,7 @@ async fn postgres_verification() {
 async fn mysql_verification() {
     contract(Backend::MySql).await;
     the_clock_is_read_after_the_lock(Backend::MySql).await;
+    concurrent_resends_share_one_link(Backend::MySql).await;
 }
 
 // --- Schema snapshots ---------------------------------------------------------------------------
@@ -489,8 +494,11 @@ use issuing::{
     links_are_single_use_and_never_stored, purpose_and_subject_bind_tokens,
     the_set_makes_the_store_ready,
 };
+#[cfg(feature = "database-container-tests")]
+use remailing::concurrent_resends_share_one_link;
 use remailing::{
-    a_changed_target_issues_a_new_link, a_key_change_issues_a_new_link,
-    a_live_link_is_mailed_again_until_half_its_lifetime, a_stale_plan_issues_a_new_link,
+    a_changed_target_issues_a_new_link, a_dead_link_is_never_mailed_again,
+    a_key_change_issues_a_new_link, a_live_link_is_mailed_again_until_half_its_lifetime,
+    a_stale_plan_mails_the_link_on_the_row,
 };
 use snapshots::list_reads_every_token_of_a_purpose;

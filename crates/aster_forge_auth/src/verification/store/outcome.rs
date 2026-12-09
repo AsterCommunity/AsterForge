@@ -116,23 +116,26 @@ impl FoundLink {
     }
 }
 
-/// What [`VerificationTokenStore::mail_link_in`](super::VerificationTokenStore::mail_link_in) is to do, read by
-/// [`VerificationTokenStore::plan_link_in`](super::VerificationTokenStore::plan_link_in) before the product decides its mail allowance, which
-/// counts a link mailed again apart from a new one.
+/// What [`VerificationTokenStore::plan_link_in`](super::VerificationTokenStore::plan_link_in)
+/// read before the product's mail allowance: whether the live link would be mailed again, and
+/// the purpose, subject and target that
+/// [`VerificationTokenStore::mail_link_in`](super::VerificationTokenStore::mail_link_in) then
+/// mails for, judging again on the locked row.
 #[derive(Debug)]
 #[must_use]
 pub struct LinkPlan {
     pub(super) purpose: VerificationPurpose,
     pub(super) subject: VerificationSubject,
     pub(super) target: Option<VerificationTarget>,
-    pub(super) again: Option<IssueId>,
+    pub(super) repeat: bool,
 }
 
 impl LinkPlan {
-    /// Whether the live link is to be mailed again; otherwise a new one is to be issued.
+    /// Whether the live link would be mailed again (a repeat for the allowance); otherwise a new
+    /// one would be issued. The mail decides on the locked row ([`IssuedLink::is_repeat`]).
     #[must_use]
     pub const fn is_repeat(&self) -> bool {
-        self.again.is_some()
+        self.repeat
     }
 }
 

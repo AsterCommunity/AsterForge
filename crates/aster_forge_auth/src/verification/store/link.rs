@@ -20,25 +20,24 @@ use crate::AuthTxn;
 use crate::account::stage::{Holder, Token};
 
 impl VerificationTokenStore {
-    /// What [`Self::mail_link_in`] is to do for `purpose`, `subject` and `target`: mail the live
-    /// link again, or issue a new one. It mails it again only when the link
+    /// Whether [`Self::mail_link_in`] would mail the live link of `purpose`, `subject` and
+    /// `target` again rather than issue a new one, judged on the row as read now, for the
+    /// product's mail allowance, which counts a link mailed again apart from a new one
+    /// ([`LinkPlan::is_repeat`]). The rule is [`Self::mail_link_in`]'s, which judges again on
+    /// the locked row and decides.
     ///
-    /// - is live, with more than half of its lifetime (issue to expiry) left;
-    /// - has the same target and binding, compared exactly: a change of either always issues a
-    ///   new link;
-    /// - derives from the store's [`LinkKey`](crate::verification::LinkKey): after a key change it no longer does, and a new
-    ///   link is issued.
-    ///
-    /// Call it in the transaction holding the account (for an account subject), before the
-    /// product's mail allowance, which counts a link mailed again apart from a new one. It reads
-    /// the token without locking it: only a transaction holding the account writes an account's
-    /// tokens. Its clock reading takes no lock; [`Self::mail_link_in`] checks again under the
-    /// row's lock.
+    /// Call it before the allowance. Its lock stage is free (it locks nothing), only the order
+    /// matters. In the transaction holding the account (for an account subject) the read is
+    /// current, since every writer of the account's tokens holds the account; for a flow subject
+    /// another request may write the row before the mail locks it. Its clock reading takes no
+    /// lock.
     ///
     /// # Errors
     ///
-    /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) for an account subject the transaction does
-    /// not hold; [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
+    /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld)
+    /// for an account subject the transaction does not hold;
+    /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
+    /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
     pub async fn plan_link_in<S, H: Holder>(
         &self,
         txn: &AuthTxn<'_, S, H>,
@@ -56,38 +55,53 @@ impl VerificationTokenStore {
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(clock_error)?;
-        let again = row
-            .filter(|row| {
-                let left = row.expires_at - now;
-                self.is_mailable(row, purpose, subject, target, now)
-                    && left > (row.expires_at - row.issued_at) / 2
-            })
-            .map(|row| IssueId::stored(row.issue_id));
+        let repeat = row.is_some_and(|row| self.mails_again(&row, purpose, subject, target, now));
         Ok(LinkPlan {
             purpose: purpose.clone(),
             subject: subject.clone(),
             target: target.cloned(),
-            again,
+            repeat,
         })
     }
 
-    /// Mails a link as `plan` says: the live link again when it is still the issue the plan read
-    /// and still live under the row's lock (its expiry unchanged), or else a new link, superseding
-    /// any token there. A new link expires at `min(now + lifetime, lifetime's not_after)`
-    /// (microseconds, [`Lifetime::not_after`] truncated to them), with `now` read from the
-    /// store's clock after the row lock. [`IssuedLink::is_repeat`] tells which it was.
+    /// Mails a link for `plan`'s purpose, subject and target, judged on the row under its lock
+    /// with the clock read after the lock, whatever the plan read before. The live link is mailed
+    /// again when it
+    ///
+    /// - is live, with more than half of its lifetime (issue to expiry) left;
+    /// - has the same target and binding, compared exactly: a change of either always issues a
+    ///   new link;
+    /// - derives from the store's [`LinkKey`](crate::verification::LinkKey): after a key change
+    ///   it no longer does.
+    ///
+    /// A repeat changes nothing stored: the same secret, issue and expiry. Otherwise a new link
+    /// supersedes any token there; it expires at `min(now + lifetime, lifetime's not_after)`
+    /// (microseconds, [`Lifetime::not_after`] truncated to them). [`IssuedLink::is_repeat`] tells
+    /// which it was. So a request never ends a link another request just mailed, whoever planned
+    /// what.
+    ///
+    /// The plan and the mail differ only when the row changed between them (another
+    /// transaction wrote it, possible only without the account lock) or the link crossed half
+    /// its lifetime in between. A planned new link that is mailed again spends a new-link slot of
+    /// the allowance on a repeat; a planned repeat that becomes a new link is a link counted as a
+    /// repeat. Every mail is counted once either way, so the links issued and mailed stay within
+    /// the new-link and repeat limits together.
     ///
     /// Mail the secret only after the transaction call returned `Ok` (committed). Give each mail
     /// an idempotency key of its own, not the [`IssueId`]: a link mailed again has the same one.
     ///
     /// # Errors
     ///
-    /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) for an account subject the transaction does
-    /// not hold; [`VerificationStoreError::InvalidEntry`](crate::verification::VerificationStoreError::InvalidEntry) when the lifetime's cap is not after `now`
-    /// (field [`VerificationField::NotAfter`](crate::verification::VerificationField::NotAfter)); [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
-    /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database). Return the error from the callback so the
-    /// transaction rolls back; a timeout around this call too (see the type's docs), or the
-    /// commit could keep a dead placeholder row. [`Self::issue_code_in`] writes the same way.
+    /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld)
+    /// for an account subject the transaction does not hold;
+    /// [`VerificationStoreError::InvalidEntry`](crate::verification::VerificationStoreError::InvalidEntry)
+    /// when the lifetime's cap is not after `now` (field
+    /// [`VerificationField::NotAfter`](crate::verification::VerificationField::NotAfter));
+    /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
+    /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
+    /// Return the error from the callback so the transaction rolls back; a timeout around this
+    /// call too (see the type's docs), or the commit could keep a dead placeholder row.
+    /// [`Self::issue_code_in`] writes the same way.
     pub async fn mail_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
@@ -98,24 +112,23 @@ impl VerificationTokenStore {
             purpose,
             subject,
             target,
-            again,
+            repeat: _,
         } = plan;
         let (purpose, subject, target) = (&purpose, &subject, target.as_ref());
         check_holder(txn, subject)?;
         let db = &txn.transaction();
+        aster_forge_db::pause_point!("verification_tokens.mail");
         let ensured = ensure_locked(db, purpose, subject).await?;
         let now = self.clock.now(&ensured).map_err(clock_error)?;
-        if let Some(again) = again
-            && ensured.issue_id == again.as_str()
-            && self.is_mailable(&ensured, purpose, subject, target, now)
-        {
+        if self.mails_again(&ensured, purpose, subject, target, now) {
             aster_forge_logging::debug!(
                 purpose = purpose.as_str(),
                 "verification link mailed again"
             );
+            let issue_id = IssueId::stored(ensured.issue_id.clone());
             return Ok(IssuedLink {
-                secret: LinkSecret::derive(&self.link_key, purpose, subject, &again),
-                issue_id: again,
+                secret: LinkSecret::derive(&self.link_key, purpose, subject, &issue_id),
+                issue_id,
                 expires_at: ensured.expires_at,
                 repeat: true,
             });
@@ -139,8 +152,9 @@ impl VerificationTokenStore {
         })
     }
 
-    /// Whether `row` holds a live link of `target` whose secret this store derives.
-    fn is_mailable(
+    /// Whether `row` holds a link to mail again at `now`: a live link of `target` whose secret
+    /// this store derives, with more than half of its lifetime left.
+    fn mails_again(
         &self,
         row: &token::Model,
         purpose: &VerificationPurpose,
@@ -150,9 +164,11 @@ impl VerificationTokenStore {
     ) -> bool {
         let same_target = row.target.as_deref() == target.map(VerificationTarget::value)
             && row.binding.as_deref() == target.and_then(VerificationTarget::binding);
+        let more_than_half_left = row.expires_at - now > (row.expires_at - row.issued_at) / 2;
         let issue_id = IssueId::stored(row.issue_id.clone());
         row.kind == LINK
             && live(row, now)
+            && more_than_half_left
             && same_target
             && aster_forge_crypto::constant_time_eq(
                 LinkSecret::derive(&self.link_key, purpose, subject, &issue_id)

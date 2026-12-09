@@ -1,5 +1,8 @@
 //! Mailing a live link again: the same link while more than half its lifetime is left and its
-//! target, binding and key are unchanged; a new link otherwise, never a dead one.
+//! target, binding and key are unchanged; a new link otherwise, never a dead one. The mail judges
+//! the row it locked, whatever the plan read.
+
+use aster_forge_auth::verification::LinkPlan;
 
 use super::*;
 
@@ -146,39 +149,152 @@ pub(super) async fn a_key_change_issues_a_new_link(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A plan that read a live link which was replaced before the mail (another transaction issued a
-/// new one meanwhile, same target: possible for a flow subject, whose plan holds no account)
-/// issues a new link under the row's lock. Mailing "again" there would send the planned issue's
-/// secret, which no longer verifies.
-pub(super) async fn a_stale_plan_issues_a_new_link(backend: Backend) {
+/// A link that is dead when the mail locks its row is never mailed again: after a revocation,
+/// and after its expiry, a request gets a new link.
+pub(super) async fn a_dead_link_is_never_mailed_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    let revoked = issue_link(&db, &store, ALICE, &RESET, None).await;
+    let was_live = as_account!(&db, ALICE, |subject, token| store
+        .revoke_in(token, &RESET, &subject))
+    .expect("revoke");
+    assert!(was_live);
+    let after_revoke = issue_link(&db, &store, ALICE, &RESET, None).await;
+    assert!(!after_revoke.is_repeat(), "revoked: a new link");
+    assert_ne!(after_revoke.issue_id(), revoked.issue_id());
+
+    clock.set(T0 + 600);
+    let after_expiry = issue_link(&db, &store, ALICE, &RESET, None).await;
+    assert!(!after_expiry.is_repeat(), "expired: a new link");
+    assert_ne!(after_expiry.issue_id(), after_revoke.issue_id());
+    assert!(
+        confirm_link(&db, &store, &RESET, after_expiry.secret().expose())
+            .await
+            .is_some()
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The mail judges the row it locked, not the plan: a plan read before another request wrote the
+/// row (possible for a flow subject, whose plan holds no account) mails the link that request
+/// left, whichever way the plan went.
+pub(super) async fn a_stale_plan_mails_the_link_on_the_row(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let flow = VerificationSubject::flow(&[9; 32]);
-    let first = mail_flow(&db, &store, &flow).await;
+    let planned = mail_flow(&db, &store, &flow).await;
 
-    let plan =
-        anonymous!(&db, |token| store.plan_link_in(&token, &RESET, &flow, None)).expect("plan");
+    // A plan of a repeat, mailed once the planned link has crossed half its lifetime: judged on
+    // the locked row, a new link (the plan alone would mail a link with too little time left).
+    let plan = plan_flow(&db, &store, &flow).await;
     assert!(plan.is_repeat(), "the plan read the live link");
-    // Half the lifetime has gone: the next mail replaces the planned issue, same target.
     clock.set(T0 + 300);
-    let replaced = mail_flow(&db, &store, &flow).await;
-    assert!(!replaced.is_repeat());
-
     let mailed = anonymous!(&db, |token| store.mail_link_in(&token, plan, ttl(600))).expect("mail");
-    assert!(!mailed.is_repeat(), "the planned issue is gone: a new link");
-    assert_ne!(mailed.issue_id(), first.issue_id());
-    assert_ne!(mailed.issue_id(), replaced.issue_id());
+    assert!(
+        !mailed.is_repeat(),
+        "planned repeat, half gone under the lock: a new link"
+    );
+    assert_ne!(mailed.issue_id(), planned.issue_id());
+
+    // A plan of a new link, then another request issues one: that one is mailed again, so the
+    // plan's request never ends the link the other just mailed.
+    clock.set(T0 + 600);
+    let plan = plan_flow(&db, &store, &flow).await;
+    assert!(
+        !plan.is_repeat(),
+        "half of the fresh link's lifetime has gone"
+    );
+    let other = mail_flow(&db, &store, &flow).await;
+    assert!(!other.is_repeat());
+    let mailed = anonymous!(&db, |token| store.mail_link_in(&token, plan, ttl(600))).expect("mail");
+    assert!(
+        mailed.is_repeat(),
+        "planned new: the other request's link again"
+    );
+    assert_eq!(mailed.issue_id(), other.issue_id());
     assert!(
         store
-            .find_link(&RESET, mailed.secret())
+            .find_link(&RESET, other.secret())
             .await
             .expect("find")
             .is_some(),
-        "and it verifies"
+        "the other request's link still verifies"
     );
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// Two resends of a flow's link at once, after half its lifetime (`PostgreSQL` and `MySQL`): both
+/// plan a new link and pause between the plan and the row lock (`verification_tokens.mail`). The
+/// first issues the new link; the second, judging the row it then locks, mails that same link
+/// again. The link mailed first stays valid, and the allowance counted two new links for one
+/// (stricter, never more). `SQLite` serializes the two transactions from `BEGIN IMMEDIATE`, so
+/// the second cannot plan before the first commits.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn concurrent_resends_share_one_link(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    let flow = VerificationSubject::flow(&[9; 32]);
+    let earlier = mail_flow(&db, &store, &flow).await;
+    clock.set(T0 + 300);
+
+    let scenario = Scenario::new();
+    let point = scenario.arm("verification_tokens.mail").expect("arm");
+    let mut connections = independent_connections(&database, 2).await;
+    let resend = |connection: DatabaseConnection| {
+        let (store, flow) = (store.clone(), flow.clone());
+        async move {
+            let outcome = anonymous!(&connection, |token| async {
+                let plan = store.plan_link_in(&token, &RESET, &flow, None).await?;
+                let planned_repeat = plan.is_repeat();
+                let issued = store.mail_link_in(&token, plan, ttl(600)).await?;
+                Ok::<_, VerificationStoreError>((planned_repeat, issued))
+            });
+            connection.close().await.expect("close");
+            outcome
+        }
+    };
+    let first = scenario.spawn("first", resend(connections.remove(0)));
+    let first_planned = point.reached().await.expect("the first resend planned");
+    let second = scenario.spawn("second", resend(connections.remove(0)));
+    let second_planned = point.reached().await.expect("the second resend planned");
+    first_planned.release();
+    let (first_plan, first) = first.join().await.expect("first").expect("mail");
+    second_planned.release();
+    let (second_plan, second) = second.join().await.expect("second").expect("mail");
+
+    assert!(!first_plan && !second_plan, "both planned a new link");
+    assert!(!first.is_repeat(), "the first issued it");
+    assert!(
+        second.is_repeat(),
+        "the second mailed it again, judged on the locked row"
+    );
+    assert_eq!(second.issue_id(), first.issue_id());
+    assert_eq!(second.secret().expose(), first.secret().expose());
+    assert_ne!(first.issue_id(), earlier.issue_id());
+    assert!(
+        store
+            .find_link(&RESET, first.secret())
+            .await
+            .expect("find")
+            .is_some(),
+        "the link mailed first stays valid"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Plans a link for the flow `flow` in an anonymous transaction.
+async fn plan_flow(
+    db: &DatabaseConnection,
+    store: &VerificationTokenStore,
+    flow: &VerificationSubject,
+) -> LinkPlan {
+    anonymous!(db, |token| store.plan_link_in(&token, &RESET, flow, None)).expect("plan")
 }
 
 /// Mails a link for the flow `flow` in an anonymous transaction.
