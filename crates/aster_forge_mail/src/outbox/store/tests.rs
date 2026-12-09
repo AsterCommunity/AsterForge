@@ -25,7 +25,7 @@ use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxDispatchConfig,
     MailOutboxDispatchContext, MailOutboxRetryPolicy, MailOutboxStatus, MailRuntimeSettings,
-    MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload,
+    MailSupersede, MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload,
 };
 
 /// A product without migrations of its own.
@@ -136,6 +136,7 @@ fn create_request() -> MailOutboxCreate {
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
         payload_json: StoredMailPayload::from("{\"code\":\"123456\"}".to_string()),
+        supersede: MailSupersede::Never,
     }
 }
 

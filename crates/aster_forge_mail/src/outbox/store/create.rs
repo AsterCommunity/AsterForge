@@ -6,10 +6,12 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::sea_query::{Expr, ExprTrait as _};
+use sea_orm::{ActiveEnum, ColumnTrait, EntityTrait, QueryFilter, QuerySelect, Set};
 
 use super::digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
 use super::entity::{ActiveModel, Column, Entity, KeyColumn};
+use super::supersede::{SUPERSEDE_KEY_BYTES, supersede_key};
 use super::{
     MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxStoreError, Result,
     database,
@@ -50,13 +52,46 @@ pub struct MailOutboxCreate {
     pub to_name: Option<String>,
     /// Stored template payload JSON.
     pub payload_json: StoredMailPayload,
+    /// Whether this mail replaces the unsent mails of the same purpose to the same recipient
+    /// (#149). Not part of the request digest: a retry with the same key and content is the same
+    /// mail whatever this says.
+    pub supersede: MailSupersede,
+}
+
+/// Whether an enqueued mail replaces the unsent mails before it (#149).
+///
+/// With [`Self::Unsent`], the create marks every unsent row (pending or retry) with the same
+/// purpose (template code) and recipient (the normalized address, so case and Unicode spellings
+/// agree) as [`MailOutboxStatus::Superseded`], in the create's transaction: its payload is
+/// cleared and it is never claimed. A row a dispatcher already claimed is not recalled, so both
+/// may go out (delivery is at least once). "Only the newest survives" is exact when the caller
+/// serializes its enqueues for one recipient, as the account flows do under the account lock;
+/// two concurrent enqueues that each commit before seeing the other may both stay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailSupersede {
+    /// The mail replaces nothing: an invitation, a notice, any mail each of which matters.
+    Never,
+    /// The mail replaces the unsent mails of its purpose to its recipient: a verification link
+    /// or code mailed again makes the older one obsolete.
+    Unsent,
 }
 
 impl MailOutboxCreate {
     /// The request as every backend stores it, validated.
     fn into_stored(self) -> Result<StoredMailOutbox> {
         validate_create(&self)?;
-        Ok(StoredMailOutbox::new(self))
+        let supersede = match self.supersede {
+            MailSupersede::Never => None,
+            MailSupersede::Unsent => Some(
+                supersede_key(&self.template_code, &self.to_address).map_err(|problem| {
+                    MailOutboxStoreError::InvalidEntry {
+                        field: MailOutboxField::RecipientAddress,
+                        problem,
+                    }
+                })?,
+            ),
+        };
+        Ok(StoredMailOutbox::new(self, supersede))
     }
 }
 
@@ -71,21 +106,30 @@ const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 struct StoredMailOutbox {
     request: MailOutboxCreate,
     digest: [u8; REQUEST_DIGEST_BYTES],
+    supersede: Option<[u8; SUPERSEDE_KEY_BYTES]>,
 }
 
 impl StoredMailOutbox {
-    fn new(request: MailOutboxCreate) -> Self {
+    fn new(request: MailOutboxCreate, supersede: Option<[u8; SUPERSEDE_KEY_BYTES]>) -> Self {
         let digest = request_digest(&RequestFields {
             template_code: request.template_code.as_str(),
             to_address: &request.to_address,
             to_name: request.to_name.as_deref(),
             payload_json: request.payload_json.as_ref(),
         });
-        Self { request, digest }
+        Self {
+            request,
+            digest,
+            supersede,
+        }
     }
 
     fn into_active_model(self) -> ActiveModel {
-        let Self { request, digest } = self;
+        let Self {
+            request,
+            digest,
+            supersede,
+        } = self;
         ActiveModel {
             id: sea_orm::ActiveValue::NotSet,
             idempotency_key: Set(KeyColumn(request.idempotency_key)),
@@ -105,6 +149,7 @@ impl StoredMailOutbox {
             updated_at: Set(UNSTAMPED),
             state_version: Set(0),
             claimed_by: Set(None),
+            supersede_key: Set(supersede.map(|key| key.to_vec())),
         }
     }
 
@@ -166,9 +211,63 @@ pub(super) async fn create_row(
         )
         .await
         .map_err(MailOutboxStoreError::AfterInsert)?;
+    if let Some(key) = stored.supersede {
+        supersede_unsent(txn, id, &key, now).await?;
+    }
     // Test hook: the row is written and stamped in `txn`; only the outcome is left to return.
     aster_forge_db::pause_point!("mail_outbox_create.stamped");
     Ok(MailOutboxCreateOutcome::Created(stored.into_entry(id, now)))
+}
+
+/// Marks the unsent rows (pending or retry) with `key`, other than the new row `id`, as
+/// superseded (#149): payload cleared, claim fields cleared, state version moved on, stamped
+/// `now`. One `UPDATE` in the create's transaction; a claimed row is not touched, and a claim
+/// racing this statement matches nothing once the status and version moved.
+async fn supersede_unsent(
+    txn: &impl InTransaction,
+    id: i64,
+    key: &[u8; SUPERSEDE_KEY_BYTES],
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let superseded = Entity::update_many()
+        .col_expr(
+            Column::Status,
+            Expr::value(MailOutboxStatus::Superseded.to_value()),
+        )
+        .col_expr(
+            Column::PayloadJson,
+            Expr::value(StoredMailPayload::CLEARED_JSON),
+        )
+        .col_expr(
+            Column::ProcessingStartedAt,
+            Expr::value(Option::<DateTime<Utc>>::None),
+        )
+        .col_expr(
+            Column::ClaimStaleAt,
+            Expr::value(Option::<DateTime<Utc>>::None),
+        )
+        .col_expr(Column::UpdatedAt, Expr::value(now))
+        // The next version of each row, wrapping like `next_state_version`.
+        .col_expr(
+            Column::StateVersion,
+            Expr::case(Expr::col(Column::StateVersion).eq(i64::MAX), i64::MIN)
+                .finally(Expr::col(Column::StateVersion).add(1))
+                .into(),
+        )
+        .filter(Column::SupersedeKey.eq(key.to_vec()))
+        .filter(Column::Status.is_in([MailOutboxStatus::Pending, MailOutboxStatus::Retry]))
+        .filter(Column::Id.ne(id))
+        .exec(txn)
+        .await
+        .map_err(database)?;
+    if superseded.rows_affected > 0 {
+        aster_forge_logging::debug!(
+            mail_outbox_id = id,
+            superseded = superseded.rows_affected,
+            "an enqueued mail superseded unsent mail outbox rows"
+        );
+    }
+    Ok(())
 }
 
 /// The stored row holding `stored`'s key, if it was created from the same request. Runs only

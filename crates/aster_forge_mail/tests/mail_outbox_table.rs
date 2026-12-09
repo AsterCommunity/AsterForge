@@ -135,8 +135,8 @@ use aster_forge_mail::{
     MailOutboxDispatchContext, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
     MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore,
     MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender,
-    MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload, legacy, memory_sender,
-    memory_sender_ref, migrations,
+    MailSupersede, MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload, legacy,
+    memory_sender, memory_sender_ref, migrations,
 };
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -169,6 +169,7 @@ fn request(to_address: &str) -> MailOutboxCreate {
         to_address: to_address.to_owned(),
         to_name: Some("Operator".to_owned()),
         payload_json: StoredMailPayload::from(r#"{"code":"123456"}"#.to_owned()),
+        supersede: MailSupersede::Never,
     }
 }
 

@@ -59,6 +59,9 @@ pub enum MailOutboxFieldProblem {
     /// The value contains a byte other than a lowercase ASCII letter, a digit or `_` (template
     /// codes).
     InvalidCharacter,
+    /// The value is not an email address `aster_forge_validation::NormalizedEmail` accepts (the
+    /// recipient of a mail that supersedes, whose key is the normalized address, #149).
+    NotAnEmailAddress,
 }
 
 impl fmt::Display for MailOutboxFieldProblem {
@@ -68,6 +71,7 @@ impl fmt::Display for MailOutboxFieldProblem {
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::InvalidStart => formatter.write_str("must start with a lowercase ASCII letter"),
             Self::InvalidCharacter => formatter.write_str("may contain only a-z, 0-9 and '_'"),
+            Self::NotAnEmailAddress => formatter.write_str("must be an email address"),
         }
     }
 }
@@ -147,13 +151,17 @@ pub enum MailOutboxStatus {
     /// Row exhausted retry policy.
     #[cfg_attr(feature = "store", sea_orm(string_value = "failed"))]
     Failed,
+    /// A later mail of the same purpose to the same recipient replaced the row before it was
+    /// sent (#149): never claimed, its payload cleared.
+    #[cfg_attr(feature = "store", sea_orm(string_value = "superseded"))]
+    Superseded,
 }
 
 impl MailOutboxStatus {
     /// Returns whether the status is terminal.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Sent | Self::Failed)
+        matches!(self, Self::Sent | Self::Failed | Self::Superseded)
     }
 }
 
