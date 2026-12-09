@@ -44,6 +44,9 @@ pub(super) struct Model {
     pub(super) created_at: DateTimeUtc,
     /// Last change, rehashes aside.
     pub(super) updated_at: DateTimeUtc,
+    /// When the account is removed if it is still awaiting activation: set by a registration,
+    /// `None` for every other account (imported ones included).
+    pub(super) registration_expires_at: Option<DateTimeUtc>,
 }
 
 /// No relations.

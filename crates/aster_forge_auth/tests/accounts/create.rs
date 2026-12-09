@@ -353,3 +353,155 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
     assert_eq!(row_count(&db).await, 4);
     close(database, db).await;
 }
+
+/// Why a holder's transaction ended without committing.
+#[cfg(feature = "database-container-tests")]
+#[derive(Debug)]
+enum Ended {
+    Store(AccountStoreError),
+    RolledBack,
+}
+
+#[cfg(feature = "database-container-tests")]
+impl From<aster_forge_db::DbError> for Ended {
+    fn from(error: aster_forge_db::DbError) -> Self {
+        Self::Store(AccountStoreError::from(error))
+    }
+}
+
+#[cfg(feature = "database-container-tests")]
+impl From<AccountStoreError> for Ended {
+    fn from(error: AccountStoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+#[cfg(feature = "database-container-tests")]
+impl std::fmt::Display for Ended {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => write!(formatter, "the holder's create failed: {error}"),
+            Self::RolledBack => formatter.write_str("the holder rolled back"),
+        }
+    }
+}
+
+/// Creates `username` (`<username>@example.com`) in its own transaction on `db`.
+#[cfg(feature = "database-container-tests")]
+async fn create_on(db: &DatabaseConnection, store: &AccountStore, username: &str) {
+    let (username, email, password) = (
+        name(username),
+        address(&format!("{username}@example.com")),
+        hash("pw").await,
+    );
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let created = store
+            .create(
+                auth,
+                NewAccount {
+                    username: &username,
+                    email: &email,
+                    password: &password,
+                    standing: NewStanding::Assumed,
+                    must_change_password: false,
+                },
+            )
+            .await?;
+        assert!(matches!(created, Created::Held(_)), "a new account");
+        Ok::<_, AccountStoreError>(())
+    })
+    .await
+    .expect("created");
+}
+
+/// The first-account rows, by their `created_at`.
+#[cfg(feature = "database-container-tests")]
+async fn first_account_rows(db: &DatabaseConnection) -> Vec<DateTime<Utc>> {
+    db.query_all_raw(Statement::from_string(
+        db.get_database_backend(),
+        "SELECT created_at FROM aster_forge_auth_first_account",
+    ))
+    .await
+    .expect("query")
+    .iter()
+    .map(|row| row.try_get_by_index(0).expect("created_at"))
+    .collect()
+}
+
+/// Two first accounts at once (`PostgreSQL` and `MySQL`): the second one's first-account write
+/// waits for the first transaction. After its commit there is one row, the first account's;
+/// after its rollback, the second writes its own. Either way the second account is created.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn concurrent_first_accounts_record_once(backend: Backend) {
+    for commits in [true, false] {
+        let (database, db, _store, clock) = open(backend).await;
+        let mut connections = independent_connections(&database, 2).await;
+        let second = connections.pop().expect("second");
+        let first = connections.pop().expect("first");
+        let first_store = ready_store(&first, clock.clone()).await;
+        let second_store = ready_store(&second, clock.clone()).await;
+        let (created, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let holding = {
+            let (created, release) = (created.clone(), release.clone());
+            let (username, email, password) = (
+                name("alice"),
+                address("alice@example.com"),
+                hash("pw").await,
+            );
+            tokio::spawn(async move {
+                let ended = with_transaction(&AuthConnection::new(&first), async |auth| {
+                    let made = first_store
+                        .create(
+                            auth,
+                            NewAccount {
+                                username: &username,
+                                email: &email,
+                                password: &password,
+                                standing: NewStanding::Assumed,
+                                must_change_password: false,
+                            },
+                        )
+                        .await?;
+                    assert!(matches!(made, Created::Held(_)), "alice is new");
+                    created.notify_one();
+                    release.notified().await;
+                    if commits {
+                        Ok(())
+                    } else {
+                        Err(Ended::RolledBack)
+                    }
+                })
+                .await;
+                first.close().await.expect("close");
+                ended
+            })
+        };
+        created.notified().await;
+        clock.set(at(T0 + 60));
+        let session = Session::of(&second).await.unwrap().expect("not SQLite");
+        let mut task = tokio::spawn(async move {
+            create_on(&second, &second_store, "bobby").await;
+            second.close().await.expect("close");
+        });
+        wait_for_lock_waiter(
+            &db,
+            &[session],
+            &mut task,
+            "the second first account waits for the first",
+        )
+        .await;
+        release.notify_one();
+        let ended = holding.await.expect("holding");
+        assert_eq!(ended.is_ok(), commits, "{ended:?}");
+        task.await.expect("bobby is created");
+        assert_eq!(
+            first_account_rows(&db).await,
+            [at(if commits { T0 } else { T0 + 60 })],
+            "one row: the first account's when it committed, else the second's"
+        );
+        close(database, db).await;
+    }
+}

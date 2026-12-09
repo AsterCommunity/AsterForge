@@ -116,17 +116,73 @@ cutover: stop old instances before the new one migrates. (#139)
   a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
   a hold counts until the upkeep deletes it, not until it expires),
   and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
-  witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
-  holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
-  names no account and holds no address. A refused `create` reads the taken keys with shared
-  locks. Until never-activated accounts are removed after the same window, waiting out the
-  window still tells a taken address from a free one.
+  witness of a new account. The upkeep of holds is `AccountFlows::delete_unactivated` (below);
+  there is no separate `delete_expired_holds`, so a hold is never freed apart from its
+  registration's account. A hold names no account and holds no address. A refused `create` reads
+  the taken keys with shared locks.
   - **Sign-in sees only accounts that may sign in (47, 2026-12-09):** `find_login_in`, the
     verifier's lookup, leaves out an account awaiting activation or a claim, or disabled, as it
     does an unknown name: the dummy hash runs, the failure counts toward the backoff, and the
     answer is the same, so a right password never resets the backoff for such an account.
     Products show a standing "Not activated yet? Send the activation link again" hint on the
     sign-in page.
+
+- **Accounts that never activated are removed (#230)** — feature `flows`.
+  `AccountStore::create` gives an account created awaiting activation a window end, the claim
+  plus the `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
+  `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`),
+  and holds its name until the same end, exactly as `hold_in` holds the name of a registration
+  with a taken address. Every other account, imported ones included, has no window and is never
+  removed this way (47, 2026-12-10). The end only makes an account eligible: the next run of
+  `AccountFlows::delete_unactivated(limit)` removes it. That run is the products' one registration
+  upkeep and the one way a held name is freed: it deletes the placeholders (which hold nothing),
+  then reads the holds expired at its start in the order `(held_until, username)` and releases
+  them one transaction each until `limit` names are freed. A release locks the hold
+  (`SKIP LOCKED`, judged again under the lock), then the account with the name, if any
+  (waiting for an activation, a delivery or an administrator that holds it, so its owner cannot
+  delay the release; judged again); an account still awaiting activation past its window is removed
+  (the product's rows through the new `AccountHooks::remove_unactivated_in`, which may keep it,
+  rolling everything back; then its allowance slots, its links and the row itself, for good), an
+  activated one keeps the name; then the hold is deleted. A limit, a backlog or an interruption
+  cuts the order at one place, so a name registered with a free address and one registered with a
+  taken address are freed in the same run. A release whose hook fails, or whose account row's
+  delete the database refuses with an integrity error, is skipped with a WARN; any other error
+  ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
+  link ends no later than its account's window, and none is mailed after it: a delivery for an
+  account past its window is refused before it locks the account.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
+  Release notes for the product upgrade: accounts registered after it and not activated within
+  the window are removed; imported accounts awaiting activation stay until activated, reset or
+  opened by an administrator.
+  - **First-run setup stays closed (#230):** `AccountStore::any_ever_in` reads the one row of the
+    new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
+    transaction of the first account's `create` or import and never deleted, instead of the
+    account rows, so removing the last account, one that never activated, does not offer
+    first-run setup again. The entry writes the row from the earliest account on a database
+    that already has account rows.
+
+- **Registration that doesn't reveal a taken address, and the activation with the password
+  (#230)** — feature `flows`. Both registrations have the same shape and answer alike:
+  `AccountStore::create` claims the username first; with a free address it inserts the account
+  and `AccountFlows::activation_mail(&created)` names the mail; with a taken one
+  (`Created::EmailTaken(TakenAddress)`) `hold_taken_address_in(taken)` holds the username for the
+  registration window, so registering it again answers "username taken" either way. After
+  the commit `queue_registration_mail(mail, ctx)` queues the activation mail or the owner's notice
+  (its own allowance, `ADDRESS_TAKEN_NOTICE`, by address) for the worker; a lost activation mail
+  leaves the account awaiting activation until "send the activation mail again" within the
+  window, and a lost notice is not sent again (there is no account to send it for). Residual: one small write
+  against another may differ in timing. `confirm_activation(link, password, source, ctx)`
+  activates only with the account's password (D1), checked with the product's verifier and its
+  backoff, and answers `Activation::{Activated(FirstFactor), ActivatedSignInAnotherWay,
+  LinkNotValid, WrongPassword, Backoff}`; a wrong password is audited
+  (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
+  registration and no activation mail; a link mailed before still activates.
+  - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
+    `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
+    `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;
+    `FlowPolicy::new` takes the notices' `Allowance`; `FlowError` is public.
+  - `FoundLink::target` gives what a found link carries, to compare with the account under its
+    lock.
 
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
@@ -137,6 +193,7 @@ cutover: stop old instances before the new one migrates. (#139)
   integrity error. Unique and foreign-key violations the driver names keep their kinds;
   `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
   class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
+
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
@@ -247,7 +304,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
     `GeneratedKeyTaken`).
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
-    sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
+    sees; only `any_ever_in` counts it (it reads a record of the first account, not the rows). Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
   - "Confirm it's you" in place: `reverify(auth, &SessionProof)` is `ReverifyLock::Pending` when,
     under the account's lock, the session is live; else `SignInAgain`. The second-factor step
