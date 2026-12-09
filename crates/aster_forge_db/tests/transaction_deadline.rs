@@ -19,6 +19,12 @@ use sea_orm::{
 
 const DEADLINE: Duration = Duration::from_millis(500);
 
+/// Runs a transaction-control statement (`BEGIN`, `ROLLBACK`) outside the prepared-statement
+/// protocol, which `MySQL` refuses them through (1295).
+async fn control(db: &DatabaseConnection, sql: &str) {
+    db.execute_unprepared_sql(sql, None).await.expect(sql);
+}
+
 /// One connection, so the statements below run on one session.
 async fn session(url: &str) -> DatabaseConnection {
     let mut options = ConnectOptions::new(url);
@@ -85,7 +91,7 @@ async fn on_a_server(url: &str) {
     let db = Database::connect(url).await.expect("connect");
     tables(&db).await;
     let holder = session(url).await;
-    holder.execute_sql("BEGIN").await.expect("begin");
+    control(&holder, "BEGIN").await;
     holder
         .execute_sql("SELECT id FROM profiles WHERE id = 1 FOR UPDATE")
         .await
@@ -98,13 +104,13 @@ async fn on_a_server(url: &str) {
     )
     .await;
     let probe = session(url).await;
-    probe.execute_sql("BEGIN").await.expect("begin");
+    control(&probe, "BEGIN").await;
     probe
         .execute_sql("SELECT id FROM accounts WHERE id = 1 FOR UPDATE NOWAIT")
         .await
         .expect("the account row is free while the holder still holds the profile");
-    probe.execute_sql("ROLLBACK").await.expect("rollback");
-    holder.execute_sql("ROLLBACK").await.expect("rollback");
+    control(&probe, "ROLLBACK").await;
+    control(&holder, "ROLLBACK").await;
     for connection in [probe, holder, db] {
         connection.close().await.expect("close");
     }
@@ -121,7 +127,7 @@ async fn an_exhausted_pool_still_cancels(url: &str) {
     options.max_connections(2).min_connections(2);
     let db = Database::connect(options).await.expect("connect");
     let holder = session(url).await;
-    holder.execute_sql("BEGIN").await.expect("begin");
+    control(&holder, "BEGIN").await;
     holder
         .execute_sql("SELECT id FROM profiles WHERE id = 1 FOR UPDATE")
         .await
@@ -132,13 +138,13 @@ async fn an_exhausted_pool_still_cancels(url: &str) {
         cut_account(&db, 2, wait, Duration::from_secs(2)),
     );
     let probe = session(url).await;
-    probe.execute_sql("BEGIN").await.expect("begin");
+    control(&probe, "BEGIN").await;
     probe
         .execute_sql("SELECT id FROM accounts WHERE id IN (1, 2) FOR UPDATE NOWAIT")
         .await
         .expect("both rows are free while the holder still holds");
-    probe.execute_sql("ROLLBACK").await.expect("rollback");
-    holder.execute_sql("ROLLBACK").await.expect("rollback");
+    control(&probe, "ROLLBACK").await;
+    control(&holder, "ROLLBACK").await;
     for connection in [probe, holder, db] {
         connection.close().await.expect("close");
     }
@@ -150,7 +156,7 @@ async fn an_exhausted_pool_still_cancels(url: &str) {
 async fn the_cut_attempt_never_commits(url: &str) {
     let db = Database::connect(url).await.expect("connect");
     let holder = session(url).await;
-    holder.execute_sql("BEGIN").await.expect("begin");
+    control(&holder, "BEGIN").await;
     holder
         .execute_sql("SELECT id FROM profiles WHERE id = 1 FOR UPDATE")
         .await
@@ -189,7 +195,7 @@ async fn the_cut_attempt_never_commits(url: &str) {
             .expect("read");
         assert!(rows.is_empty(), "{id}: rolled back, never committed");
     }
-    holder.execute_sql("ROLLBACK").await.expect("rollback");
+    control(&holder, "ROLLBACK").await;
     for connection in [holder, db] {
         connection.close().await.expect("close");
     }
@@ -268,7 +274,7 @@ async fn sqlite_a_cut_transaction_holds_nothing() {
         Duration::from_millis(500),
     )
     .await;
-    holder.execute_sql("ROLLBACK").await.expect("rollback");
+    control(&holder, "ROLLBACK").await;
     let started = Instant::now();
     let writer = session(database.url()).await;
     writer
