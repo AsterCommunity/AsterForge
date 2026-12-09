@@ -109,7 +109,8 @@ pub(super) async fn no_secret_leaves_the_import(backend: Backend) {
     let error = import(&db, &store, vec![record])
         .await
         .expect_err("refused");
-    let text = format!("{error} {error:?} {}", DbErr::from(error));
+    let shown = format!("{error} {error:?}");
+    let text = format!("{shown} {}", DbErr::from(error));
     assert!(
         text.contains("account 999") && text.contains("no live account"),
         "the account and the problem: {text}"

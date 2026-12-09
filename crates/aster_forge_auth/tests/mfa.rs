@@ -585,8 +585,8 @@ async fn contract(backend: Backend) {
     secrets_are_bound_to_their_account_and_slot(backend).await;
     key_rotation_reseals_on_acceptance(backend).await;
     concurrent_verifications_of_one_code_have_one_winner(backend).await;
-    a_product_secret_is_imported(backend).await;
     the_import_judges_every_record_before_writing(backend).await;
+    a_product_secret_is_imported(backend).await;
     no_secret_leaves_the_import(backend).await;
     drive_factors_are_imported_from_its_tables(backend).await;
     an_imported_secret_keeps_the_product_replay_state(backend).await;
