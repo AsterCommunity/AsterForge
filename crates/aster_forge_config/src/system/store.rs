@@ -34,7 +34,7 @@ use sea_orm::{
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
-use crate::registry::ConfigSeedRecord;
+use crate::system::registry::ConfigSeedRecord;
 use crate::{
     ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType,
     ConfigVisibility, SystemConfigEntry,

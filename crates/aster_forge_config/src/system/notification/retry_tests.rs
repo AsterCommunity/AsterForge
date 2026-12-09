@@ -336,7 +336,7 @@ async fn filtered_notifications_do_not_schedule_retries() {
     tick(5000).await;
     assert_eq!(
         store.reloads(),
-        [] as [crate::notification::message::ConfigReloadMessage; 0]
+        [] as [crate::system::notification::message::ConfigReloadMessage; 0]
     );
     assert_eq!(store.reconciles(), 1);
     assert_eq!(worker.reload_observer.snapshot().len(), 2);

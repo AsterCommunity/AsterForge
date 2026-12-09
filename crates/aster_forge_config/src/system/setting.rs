@@ -151,7 +151,7 @@ impl FromStr for StringList {
     type Err = ConfigValueProblem;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        crate::value::string_array(value).map(Self)
+        crate::system::value::string_array(value).map(Self)
     }
 }
 

@@ -4,7 +4,7 @@
 //! master keys) that nobody configured. [`ensure_generated_secrets`] fills in
 //! each missing one with a freshly generated value and persists it to the
 //! configuration file, so the next start reads the same value. The file is
-//! rewritten through [`config_file`]'s write path (comments
+//! rewritten through [`write`](super::write)'s write path (comments
 //! kept, sidecar lock, atomic and durable replace, links and read-only files
 //! refused); in addition:
 //!
@@ -43,9 +43,9 @@ use aster_forge_logging::StartupNotes;
 
 use toml_edit::{DocumentMut, value};
 
-use crate::config_file::{self, ConfigFileError, Pauses, Rewrite, TomlPosition};
+use crate::file::write::{self, ConfigFileError, Pauses, Rewrite, TomlPosition};
 #[cfg(test)]
-use crate::config_file::{lock_path, parent_dir};
+use crate::file::write::{lock_path, parent_dir};
 
 #[cfg(unix)]
 mod file_access;
@@ -166,10 +166,10 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 ///
 /// `env_sets_key` reports whether the environment sets the key at a path
 /// (`&["auth", "mfa_secret_key"]`) as the product reads it, as
-/// `config_migrations::migrate_config` asks it too:
+/// `migrations::migrate_config` asks it too:
 /// a product that loads through config-rs's
 /// `Environment::with_prefix(prefix).separator("__")` passes `|path| keys.sets(path)`
-/// with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false` when it
+/// with `keys` an [`EnvironmentKeys::from_process`](crate::file::environment::EnvironmentKeys::from_process), and `|_| false` when it
 /// reads no environment. It is a parameter so tests do not touch the process
 /// environment.
 ///
@@ -220,7 +220,7 @@ fn ensure_with_pauses(
         template: parse_template(template, secrets)?,
         env_sets_key,
     };
-    let rewritten = config_file::rewrite(path, &missing, None, pauses)?;
+    let rewritten = write::rewrite(path, &missing, None, pauses)?;
     #[cfg(unix)]
     let file_access = rewritten
         .opened
@@ -239,7 +239,7 @@ fn ensure_with_pauses(
         access.note(path, notes);
     }
     if let Some(kind) = rewritten.unsynced_directory {
-        notes.warn(config_file::unsynced_directory_notice(path, kind));
+        notes.warn(write::unsynced_directory_notice(path, kind));
     }
     Ok(GeneratedSecretsReport {
         content: rewritten.content,
@@ -252,9 +252,9 @@ fn ensure_with_pauses(
 /// file exposes it all the same.
 #[cfg(unix)]
 fn holds_a_secret(secrets: &[GeneratedSecret<'_>], content: &str, file: &Path) -> bool {
-    config_file::parse(file, content).is_ok_and(|document| {
+    write::parse(file, content).is_ok_and(|document| {
         secrets.iter().any(|secret| {
-            config_file::table(&document, secret.table, file)
+            write::table(&document, secret.table, file)
                 .ok()
                 .flatten()
                 .is_some_and(|table| is_present(table.get(secret.key)))
@@ -335,7 +335,7 @@ impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
             return Ok(true);
         };
         for secret in self.to_write() {
-            let table = config_file::table(document, secret.table, file)?;
+            let table = write::table(document, secret.table, file)?;
             if !is_present(table.and_then(|table| table.get(secret.key))) {
                 return Ok(true);
             }
@@ -355,7 +355,7 @@ impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
         };
         let mut written = Vec::new();
         for secret in self.to_write() {
-            let table = config_file::table_mut(&mut document, secret.table, file)?;
+            let table = write::table_mut(&mut document, secret.table, file)?;
             if is_present(table.get(secret.key)) {
                 continue;
             }

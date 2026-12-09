@@ -127,8 +127,8 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 ```
 
 ```rust
-use aster_forge_config::environment::EnvironmentKeys;
-use aster_forge_config::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
+use aster_forge_config::file::environment::EnvironmentKeys;
+use aster_forge_config::file::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
 
 let generate_key = || aster_forge_crypto::MasterKey::generate().expose_secret().to_string();
 // 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
@@ -170,7 +170,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(n
 - 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
 - 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。给运维的说明放进调用方的 `aster_forge_logging::StartupNotes`（只有 key 和文件，从不含值）：INFO 是创建了文件（`created <file> with the default configuration`）、每个生成的 key（`generated auth.mfa_secret_key and saved it in <file>`）、收紧了权限；WARN 是权限改不了、使用前目录 fsync 失败。`Logging::init` 必须接收这个收集器，装好 subscriber 后按级别输出，所以调用方忘不掉；没到达日志的说明在收集器 drop 时打印到 stderr。返回的 `GeneratedSecretsReport` 只剩调用方真正要用的：`content()`（要加载的内容）、`created()`、`written()`。
-- 错误类型是 `GeneratedSecretsError`：`Template(TemplateError)`，以及 `File(ConfigFileError)`。上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
+- 错误类型是 `GeneratedSecretsError`：`Template(TemplateError)`，以及 `File(ConfigFileError)`。上面的写入规则属于 `file::write` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
 
 - `config-migrations`：启动时把运维的 `config.toml` 迁移到改名、改形或删除后的 key，而不是拒绝启动、让每个实例手工改文件（#415）。产品按顺序声明迁移，在加载和校验配置之前、`ensure_generated_secrets` 之前调用 `migrate_config`（这样改名的密钥是被搬走，而不是重新生成）：
 
@@ -179,10 +179,10 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", fea
 ```
 
 ```rust
-use aster_forge_config::config_migrations::{
+use aster_forge_config::file::migrations::{
     ConfigMigration, ConfigMigrations, LEGACY_LOGGING_OUTPUTS, migrate_config,
 };
-use aster_forge_config::environment::EnvironmentKeys;
+use aster_forge_config::file::environment::EnvironmentKeys;
 
 // TODO(1.0): config.toml keys of releases before the Forge adoption; remove when every supported
 // upgrade starts from a release that writes the new keys (#399).
@@ -213,7 +213,7 @@ migrate_config(
 - 声明都是 `'static` 的（产品的 `const` 列表）：`ConfigMigration`、`SectionTransform`、`TransformRefusal` 只持有 `&'static` 数据，所以拒绝错误用类型化字段（`ConfigKeyPath`、`EnvironmentFix`、`&'static str`）指明 key，不复制文本。
 - 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除，启动说明里给出原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
 - 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
-- 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `config_file` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
+- 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `file::write` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
 - 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行，返回 `()`。给运维的说明放进调用方的 `StartupNotes`：INFO 是每条生效的迁移（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`，key 路径和原因，从不含值）和备份（`saved the previous <file> as <backup>`），WARN 是读取路径上目录 fsync 失败。
 - 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_read_only(path, plan, env_sets_key, &mut notes) -> Result<Option<String>, _>`：读文件，按同样规则在内存里迁移并返回内容，下次启动会生效的迁移逐条作为 INFO 说明放进 notes，不备份、不写文件、不取锁；文件不存在返回 `None`，是否算错误由产品决定；目录等非普通文件是 `ConfigFileError::NotARegularFile`，读失败是 `Io`。产品不再自己读文件、自己处理 `NotFound`。
 
@@ -250,6 +250,8 @@ if let Some(collision) = environment.collisions().next() {
 产品保留字段名、环境变量名、哪些 secret 需要生成以及旧明文值的升级。生成的 key 再交给 `aster_forge_crypto::MasterKey::new` 校验（见 `aster_forge_crypto`）。
 
 ## 模块地图
+
+两个领域：`config.toml` 文件领域在公开模块 `aster_forge_config::file` 下（`write` 唯一写入路径、`migrations` 键迁移、`generated_secrets` 生成密钥、`environment` 环境变量键）；数据库里的运行时系统配置都从 crate 根导出。
 
 主要 API 分组：
 

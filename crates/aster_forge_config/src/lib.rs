@@ -6,6 +6,11 @@
 //! Product crates still own their config keys, localized labels, domain-specific
 //! setting types, and any derived runtime state that is built from configuration values.
 //!
+//! The crate has two domains. [`file`] is the product's `config.toml`: its write path, key
+//! migrations, generated secrets, environment keys and section validation. The runtime system
+//! configuration stored in the database (definitions, values, snapshots, the table, its Forge
+//! migrations and reload notifications) is reached from the crate root.
+//!
 //! Features beyond the core:
 //!
 //! - `store`: the `aster_forge_system_config` table, owned by this crate (RFC 0001):
@@ -13,11 +18,11 @@
 //!   this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
-//! - `generated-secrets`: `generated_secrets`: secrets generated on first start and written back
-//!   to `config.toml`.
-//! - `config-migrations`: `config_migrations`: declared migrations of renamed, reshaped and
+//! - `generated-secrets`: `file::generated_secrets`: secrets generated on first start and written
+//!   back to `config.toml`.
+//! - `config-migrations`: `file::migrations`: declared migrations of renamed, reshaped and
 //!   removed `config.toml` keys, applied at startup. Both rewrite the file through
-//!   `config_file`'s write path.
+//!   `file::write`, its one write path.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `SystemConfigStore::delete_any`,
 //!   which deletes a system row too, for tests simulating a lost row, and
 //!   `test_support::assert_setting_round_trips`, which checks a setting type stores what it reads.
@@ -170,39 +175,21 @@ where
 /// ```
 pub use aster_forge_config_macros::ValidateConfig;
 
-#[cfg(any(feature = "generated-secrets", feature = "config-migrations"))]
-pub mod config_file;
-#[cfg(feature = "config-migrations")]
-pub mod config_migrations;
-#[cfg(feature = "db")]
-mod database;
-pub mod environment;
 mod error;
-#[cfg(feature = "generated-secrets")]
-pub mod generated_secrets;
-mod logging;
-#[cfg(feature = "migrations")]
-mod migrations;
-mod notification;
-mod registry;
-mod runtime;
-mod setting;
-#[cfg(feature = "store")]
-mod store;
-mod system_config;
+pub mod file;
+mod system;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-mod value;
 
 pub use error::{
     BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
     ConfigSettingProblem, ConfigValueProblem, LoaderError, Result,
 };
 #[cfg(feature = "migrations")]
-pub use migrations::{legacy, migrations};
+pub use system::migrations::{legacy, migrations};
 #[cfg(feature = "redis-pubsub")]
-pub use notification::RedisConfigChangeNotifier;
-pub use notification::{
+pub use system::notification::RedisConfigChangeNotifier;
+pub use system::notification::{
     CONFIG_CHECK_INTERVAL, CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS,
     ConfigChangeEvent, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
     ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation,
@@ -212,23 +199,23 @@ pub use notification::{
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
     decode_config_reload_transport_payload, handle_config_reload_notification,
 };
-pub use registry::{
+pub use system::registry::{
     ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
     ConfigValueLookup,
 };
-pub use runtime::{
+pub use system::runtime::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
     Loaded, RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
 };
-pub use setting::{ConfigKey, MultilineText, SettingValue, StringList};
+pub use system::setting::{ConfigKey, MultilineText, SettingValue, StringList};
 #[cfg(feature = "store")]
-pub use store::{
+pub use system::store::{
     ConfigAudience, ConfigSensitivity, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded,
     SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
     SystemConfigUpsert,
 };
-pub use system_config::{PresentedSystemConfig, SystemConfigEntry};
-pub use value::{
+pub use system::record::{PresentedSystemConfig, SystemConfigEntry};
+pub use system::value::{
     ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
     parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,
     validate_storage_value,

@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
-use crate::setting::StoredSetting;
+use crate::system::setting::StoredSetting;
 use crate::{
     ConfigCoreError, ConfigDefinitionProblem, ConfigSource, ConfigValue, ConfigValueType,
     ConfigVisibility, Result, SystemConfigEntry, validate_storage_value,

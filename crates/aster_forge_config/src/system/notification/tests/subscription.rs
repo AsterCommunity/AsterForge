@@ -14,7 +14,7 @@ async fn disabled_config_sync_publish_is_noop() {
 
 #[tokio::test(start_paused = true)]
 async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
-    let table = Arc::new(crate::notification::check_tests::Table::default());
+    let table = Arc::new(crate::system::notification::check_tests::Table::default());
     let worker_table = table.clone();
     let runtime = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
     let shutdown = CancellationToken::new();

@@ -81,7 +81,7 @@ impl FileAccess {
 /// content is reported.
 #[cfg(unix)]
 pub(super) fn restrict(
-    opened: &crate::config_file::OpenedFile,
+    opened: &crate::file::write::OpenedFile,
     service_user: u32,
 ) -> Option<FileAccess> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};

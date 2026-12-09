@@ -7,7 +7,7 @@ use chrono::{TimeZone as _, Utc};
 use aster_forge_logging::{Level, StartupNotes};
 
 use super::*;
-use crate::environment::EnvironmentKeys;
+use crate::file::environment::EnvironmentKeys;
 
 const NO_NOTES: [(Level, String); 0] = [];
 
@@ -506,7 +506,7 @@ fn wrong_declarations_are_refused() {
 #[cfg(feature = "generated-secrets")]
 #[test]
 fn a_renamed_secret_is_moved_before_secrets_are_generated() {
-    use crate::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
+    use crate::file::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
 
     let directory = TestTempDir::new("config-migrations-then-secrets");
     let path = config(&directory, "[auth]\nmfa_secret_key = \"kept\"\n");

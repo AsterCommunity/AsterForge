@@ -1,6 +1,6 @@
 //! Which configuration keys the environment sets, read as config-rs reads it: the one answer to
 //! the `env_sets_key` question `generated_secrets::ensure_generated_secrets` and
-//! `config_migrations::migrate_config` ask, and to which variables collide on one key
+//! `migrations::migrate_config` ask, and to which variables collide on one key
 //! ([`EnvironmentKeys::collisions`]).
 
 use std::collections::BTreeMap;

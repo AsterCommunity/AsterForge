@@ -180,7 +180,7 @@ async fn lagged_subscription_reconnects_and_reconciles_without_reload_observatio
 
     assert_eq!(
         reload_observer.snapshot(),
-        [] as [crate::notification::supervisor::ConfigReloadObservation; 0]
+        [] as [crate::system::notification::supervisor::ConfigReloadObservation; 0]
     );
     shutdown.cancel();
     worker.await.unwrap().unwrap();

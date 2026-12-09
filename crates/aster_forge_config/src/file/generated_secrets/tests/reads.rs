@@ -323,7 +323,7 @@ fn an_override_in_any_spelling_config_rs_reads_skips_the_secret() {
         "generated".to_string()
     };
     let environment =
-        crate::environment::EnvironmentKeys::from_names("ASTER", ["aster__auth.mfa_secret_key"]);
+        crate::file::environment::EnvironmentKeys::from_names("ASTER", ["aster__auth.mfa_secret_key"]);
 
     let report = ensure_generated_secrets(
         &path,

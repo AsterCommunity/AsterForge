@@ -17,7 +17,7 @@
 //! where they match: a file that already has the new shape is read and left alone, so the step
 //! runs on every start. When something applies, the previous content is first saved to
 //! `<file>.bak-<UTC timestamp>` (private, next to the file), then the file is rewritten through
-//! [`config_file`]'s write path (comments kept, sidecar lock, atomic and
+//! [`write`](super::write)'s write path (comments kept, sidecar lock, atomic and
 //! durable replace, links and read-only files refused).
 //!
 //! [`migrate_config`] runs before the configuration is loaded, so before logging is set up from
@@ -29,7 +29,7 @@
 //!
 //! Environment variables are never rewritten: a variable that sets an old key refuses startup with
 //! [`ConfigMigrationError::Environment`], which names what replaces it. Whether the environment
-//! sets a key is the product's question, answered by its own mapping; [`EnvironmentKeys`](crate::environment::EnvironmentKeys) answers
+//! sets a key is the product's question, answered by its own mapping; [`EnvironmentKeys`](crate::file::environment::EnvironmentKeys) answers
 //! it as config-rs's `Environment` source reads the variables. Every refusal names the
 //! keys that need a manual edit.
 //!
@@ -42,13 +42,13 @@ use std::path::{Path, PathBuf};
 use aster_forge_logging::StartupNotes;
 use toml_edit::{DocumentMut, Entry, Key, TableLike};
 
-use crate::config_file::{self, ConfigFileError, Pauses, Rewrite};
+use crate::file::write::{self, ConfigFileError, Pauses, Rewrite};
 
 mod logging;
 
 pub use logging::LEGACY_LOGGING_OUTPUTS;
 
-use crate::environment::ENVIRONMENT_SEPARATOR;
+use crate::file::environment::ENVIRONMENT_SEPARATOR;
 
 /// One declared change to the configuration file. Key paths are table names then the key:
 /// `&["auth", "mfa_secret_key"]` is `mfa_secret_key` in `[auth]`. Declarations are `'static`
@@ -348,7 +348,7 @@ pub enum DeclarationProblem {
 /// reports whether the environment sets the key at a path (`&["auth", "mfa_secret_key"]`) as the
 /// product reads it: a product that loads through config-rs's
 /// `Environment::with_prefix(prefix).separator("__")` passes
-/// `|path| keys.sets(path)` with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false`
+/// `|path| keys.sets(path)` with `keys` an [`EnvironmentKeys::from_process`](crate::file::environment::EnvironmentKeys::from_process), and `|_| false`
 /// when it reads no environment. It is a parameter so tests do not touch the process
 /// environment. `clock` names the backup. A missing
 /// file needs no migration. Blocks while another process holds the configuration's lock.
@@ -380,7 +380,7 @@ pub fn migrate_config(
         notes.info(format!("saved the previous {file} as {}", backup.display()));
     }
     if let Some(kind) = migrated.unsynced_directory {
-        notes.warn(config_file::unsynced_directory_notice(path, kind));
+        notes.warn(write::unsynced_directory_notice(path, kind));
     }
     Ok(())
 }
@@ -394,7 +394,7 @@ fn run_migrations(
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
     let rewritten =
-        config_file::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
+        write::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
     Ok(Migrated {
         applied: rewritten.applied.unwrap_or_default(),
         backup: rewritten.backup,
@@ -411,7 +411,7 @@ fn run_migrations(
 /// at INFO.
 ///
 /// ```no_run
-/// use aster_forge_config::config_migrations::{ConfigMigrations, migrate_config_read_only};
+/// use aster_forge_config::file::migrations::{ConfigMigrations, migrate_config_read_only};
 /// use aster_forge_config::environment::EnvironmentKeys;
 ///
 /// # fn load(path: &std::path::Path, plan: &ConfigMigrations<'_>) -> Result<(), Box<dyn std::error::Error>> {
@@ -438,10 +438,10 @@ pub fn migrate_config_read_only(
 ) -> Result<Option<String>, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
-    let Some(config_file::ConfigFile { content, .. }) = config_file::read_config(path)? else {
+    let Some(write::ConfigFile { content, .. }) = write::read_config(path)? else {
         return Ok(None);
     };
-    let mut document = config_file::parse(path, &content)?;
+    let mut document = write::parse(path, &content)?;
     let applied = Migrations(plan).run(&mut document, path)?;
     if applied.is_empty() {
         return Ok(Some(content));
@@ -517,7 +517,7 @@ fn rename(
     let (Some(from), Some(to)) = (ConfigKeyPath::of(from), ConfigKeyPath::of(to)) else {
         return Ok(None);
     };
-    let Some(decor) = config_file::table(document, from.table, file)?
+    let Some(decor) = write::table(document, from.table, file)?
         .and_then(|table| table.get_key_value(from.key))
         .map(|(key, _)| key.leaf_decor().clone())
     else {
@@ -528,18 +528,18 @@ fn rename(
         from,
         to,
     };
-    if config_file::table(document, to.table, file)?.is_some_and(|table| table.contains_key(to.key))
+    if write::table(document, to.table, file)?.is_some_and(|table| table.contains_key(to.key))
     {
         return Err(conflict());
     }
-    let Some(item) = config_file::existing_table_mut(document, from.table, file)?
+    let Some(item) = write::existing_table_mut(document, from.table, file)?
         .and_then(|table| table.remove(from.key))
     else {
         return Ok(None);
     };
     let mut new_key = Key::new(to.key);
     *new_key.leaf_decor_mut() = decor;
-    match config_file::table_mut(document, to.table, file)?.entry_format(&new_key) {
+    match write::table_mut(document, to.table, file)?.entry_format(&new_key) {
         Entry::Vacant(entry) => {
             entry.insert(item);
         }
@@ -558,7 +558,7 @@ fn remove(
     let Some(key) = ConfigKeyPath::of(key) else {
         return Ok(None);
     };
-    let removed = config_file::existing_table_mut(document, key.table, file)?
+    let removed = write::existing_table_mut(document, key.table, file)?
         .and_then(|table| table.remove(key.key))
         .is_some();
     Ok(removed.then(|| format!("removed {key} ({reason})")))
@@ -570,7 +570,7 @@ fn apply_transform(
     transform: &SectionTransform,
     file: &Path,
 ) -> Result<Option<String>, ConfigMigrationError> {
-    let Some(table) = config_file::existing_table_mut(document, transform.table, file)? else {
+    let Some(table) = write::existing_table_mut(document, transform.table, file)? else {
         return Ok(None);
     };
     let present = transform

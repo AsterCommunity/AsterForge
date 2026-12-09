@@ -1,6 +1,6 @@
 //! The one write path for the product's `config.toml`.
 //!
-//! `generated_secrets` (feature `generated-secrets`) and `config_migrations` (feature
+//! `generated_secrets` (feature `generated-secrets`) and `migrations` (feature
 //! `config-migrations`) both rewrite the
 //! configuration file at startup, and both go through this module:
 //!
