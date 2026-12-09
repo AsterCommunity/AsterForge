@@ -143,11 +143,11 @@ pub enum SessionsConnectError {
     /// The accounts domain's tables are not verified ready.
     #[error("the session store's tables are not ready")]
     NotReady(#[source] StoreNotReady),
-    /// A table's foreign key into the sessions table does not delete with the session: the
-    /// cleanup would fail on every ended session with such a row. Make it `ON DELETE CASCADE`.
+    /// A table's foreign key into the sessions or pending sign-in table does not delete with the
+    /// row: the cleanup would fail on every ended row with extras. Make it `ON DELETE CASCADE`.
     #[error(
-        "the foreign key {constraint} of {table} into the sessions table is ON DELETE {on_delete}, \
-         not CASCADE"
+        "the foreign key {constraint} of {table} into a Forge session table is ON DELETE \
+         {on_delete}, not CASCADE"
     )]
     ExtrasNotCascading {
         /// The referencing table.
@@ -158,7 +158,7 @@ pub enum SessionsConnectError {
         on_delete: ForeignKeyAction,
     },
     /// The catalog query failed.
-    #[error("the foreign keys into the sessions table could not be looked up")]
+    #[error("the foreign keys into the session tables could not be looked up")]
     Catalog(#[source] DbError),
 }
 
@@ -214,9 +214,9 @@ impl std::fmt::Display for ForeignKeyAction {
 
 impl Sessions {
     /// The session store for the database `ready` verified, signing and verifying with `tokens`.
-    /// It reads the database's catalog once: every foreign key into the sessions table (the
-    /// products' per-session extras) must be `ON DELETE CASCADE`, or the cleanup could never
-    /// delete an ended session that has extras. Connect it at startup.
+    /// It reads the database's catalog once: every foreign key into the sessions or pending
+    /// sign-in table (the products' extras) must be `ON DELETE CASCADE`, or the cleanup could
+    /// never delete an ended row that has extras. Connect it at startup.
     ///
     /// # Errors
     ///
@@ -544,16 +544,18 @@ impl Sessions {
             .collect())
     }
 
-    /// Deletes up to `limit` ended sessions (revoked or expired), in id order, in batches each
-    /// committed on its own. A batch reads its candidates without a lock, locks their accounts
-    /// that no other transaction holds (`SKIP LOCKED`; `SQLite` serializes writers) and deletes
-    /// those accounts' candidates by primary key, checking again that they ended. It waits for no
-    /// one and locks no live session: a sign-in, a refresh or a version bump never waits for it,
-    /// and an account someone holds is cleaned on the next run. Returns how many it deleted.
+    /// Deletes up to `limit` ended sessions (revoked or expired), then up to `limit` expired
+    /// pending sign-ins, in id order, in batches each committed on its own. A batch reads its
+    /// candidates without a lock, locks their accounts that no other transaction holds
+    /// (`SKIP LOCKED`, one primary-key lookup each; `SQLite` serializes writers) and deletes those
+    /// accounts' candidates still there by primary key, checking again that they ended. It waits
+    /// for no one and locks no live row: a sign-in, a refresh or a version bump never waits for
+    /// it, an account someone holds is cleaned on the next run, and of two cleanups at once
+    /// neither waits for the other. Returns how many rows it deleted in all.
     ///
-    /// A product table that keys its per-session extras to this table has `ON DELETE CASCADE` on
-    /// that key ([`Self::connect`] refuses any other), so the extras go with their session. Two
-    /// cleanups at once never wait for each other: an account one holds, the other skips.
+    /// A product table that keys its extras to the sessions or pending sign-in table has
+    /// `ON DELETE CASCADE` on that key ([`Self::connect`] refuses any other), so the extras go with
+    /// their row.
     ///
     /// # Errors
     ///
@@ -561,6 +563,18 @@ impl Sessions {
     /// an error stay deleted.
     pub async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
         cleanup::delete_expired(&self.db, &self.clock, limit).await
+    }
+
+    /// The pending sign-in of `token` (the second request of a sign-in), read without a lock on
+    /// this store's connection, before the transaction that continues it
+    /// ([`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in)): look up outside,
+    /// lock first inside. `None` for an unknown token.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`].
+    pub async fn find_pending(&self, token: &str) -> Result<Option<super::PendingLookup>> {
+        Ok(super::pending::find(&self.db, token).await?)
     }
 
     pub(super) const fn tokens(&self) -> &SessionTokens {

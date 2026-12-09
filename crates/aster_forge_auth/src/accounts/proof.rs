@@ -19,9 +19,6 @@ pub(crate) enum Factors {
     FirstOnly,
     /// A passkey asserted with user verification: both factors at once.
     Both,
-    /// A first factor the product recorded for its second-factor step: signed in only with a
-    /// second factor passed.
-    AwaitsSecond,
 }
 
 /// Whether the product's `WebAuthn` verification of a passkey assertion required user
@@ -82,20 +79,6 @@ impl FirstFactor {
         )
     }
 
-    /// The first factor a product recorded in its own second-factor flow row, with the session
-    /// version it passed at ([`Self::session_version`]). It signs in only with a second factor
-    /// passed in the same transaction (`MfaStore::second_factor_in`, feature `mfa`), never on its
-    /// own. That the first factor passed is the product's word, as for a passkey: the product
-    /// keeps the flow row. Forge issuing the recorded first factor itself is a follow-up.
-    #[must_use]
-    pub const fn from_mfa_flow(account: AccountId, session_version: SessionVersion) -> Self {
-        Self {
-            account,
-            session_version,
-            factors: Factors::AwaitsSecond,
-        }
-    }
-
     const fn of(account: &Account, factors: Factors) -> Self {
         Self {
             account: account.id(),
@@ -110,7 +93,7 @@ impl FirstFactor {
         self.account
     }
 
-    /// The session version the factor passed at, for the product's second-factor flow row.
+    /// The session version the factor passed at.
     #[must_use]
     pub const fn session_version(&self) -> SessionVersion {
         self.session_version

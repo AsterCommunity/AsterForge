@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
 use super::proof::SessionProof;
-use super::sign_in::{InPlace, PendingSignIn};
+use super::sign_in::{Continued, InPlace, PendingSignIn};
 use crate::account::{AuthTxn, Precedes, stage};
 use crate::{AccountId, SessionId};
 
@@ -129,6 +129,18 @@ pub enum SignInLock<'t> {
     /// The account is gone, disabled or awaiting activation or a claim, or its sessions were ended
     /// after the factor passed. Nothing was written.
     Refused,
+}
+
+/// What [`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in) decided.
+#[derive(Debug)]
+#[must_use]
+pub enum ContinuedLock<'t> {
+    /// The pending sign-in is current: it waits for its second factor in this transaction, at the
+    /// `Flow` stage, with its row locked.
+    Pending(PendingSignIn<'t, stage::Flow, Continued>),
+    /// The token is unknown or used, the sign-in expired, the account's sessions were ended since
+    /// the first factor passed, or it may no longer sign in: sign in again. Nothing was written.
+    SignInAgain,
 }
 
 /// What [`AccountStore::lock_session`](super::AccountStore::lock_session) decided.

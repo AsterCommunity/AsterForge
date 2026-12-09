@@ -1653,6 +1653,16 @@ cutover: stop old instances before the new one migrates. (#139)
   - `reverify` writes the session's sign-in time itself: `Reverified` has `held()`, `session()`,
     `signed_in_at()` and `into_held()`, no `into_parts`. `NoSecondFactors::sign_in` is async.
   - `bump_session_version` revokes every live session row of the account.
+  - Pending sign-ins in `aster_forge_auth_pending_sign_ins` (a new migration entry,
+    `m20261209_000002_pending_sign_ins`): `MfaStore::second_factor_in` answers
+    `SignInDecision::SecondFactorNeeded(PendingToken)` after starting one, and
+    `Sessions::find_pending(&token)` looks it up before the transaction and
+    `AccountStore::continue_sign_in(auth, &lookup)` locks the account first, then the row, at the
+    `Flow` stage (`ContinuedLock`). A code of the account's active TOTP completes it and deletes
+    the row; without TOTP by then the step answers `SignInDecision::SignInAgain`, spending
+    nothing. It ends with the account's sessions or its disabling, at
+    `PENDING_SIGN_IN_LIFETIME` (5 minutes), and beyond `PENDING_SIGN_INS_KEPT` (5) per account. `FirstFactor::from_mfa_flow` is removed. The startup
+    cascade check and `delete_expired` cover the table.
   - Bearer sessions for launchers (`SessionCredential::Bearer`, in the same table):
     `issue_bearer_in(signed_in, lifetime, keep)` stores only the token's SHA-256 and revokes the
     account's oldest live bearer sessions beyond `keep` (`BearerSessions`, 1 to 100), and refuses

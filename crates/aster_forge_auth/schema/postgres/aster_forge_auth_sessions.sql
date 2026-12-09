@@ -3,6 +3,7 @@
 -- and records the released schema, which never changes.
 -- entry com.astercosm.forge.auth.accounts/m20261208_000001_accounts
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
+-- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- current schema
 column account_id bigint NOT NULL
 column created_at timestamp with time zone NOT NULL

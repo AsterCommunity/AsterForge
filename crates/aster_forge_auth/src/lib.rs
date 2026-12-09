@@ -45,8 +45,8 @@ mod time;
 
 #[cfg(feature = "store")]
 pub use account::{
-    ACCOUNT_PROFILES_TABLE, ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn, Precedes,
-    SESSIONS_TABLE, stage,
+    ACCOUNT_PROFILES_TABLE, ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn,
+    PENDING_SIGN_INS_TABLE, Precedes, SESSIONS_TABLE, stage,
 };
 pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
 pub use error::{AuthError, Result};

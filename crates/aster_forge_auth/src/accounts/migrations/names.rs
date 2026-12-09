@@ -84,3 +84,27 @@ pub(crate) const SESSIONS_TOKEN_HASH_INDEX: &str = "idx_aster_forge_auth_session
 pub(crate) const SESSIONS_KIND_CHECK: &str = "ck_aster_forge_auth_sessions_kind";
 /// The account a session belongs to.
 pub(crate) const SESSIONS_ACCOUNT_KEY: &str = "fk_aster_forge_auth_sessions_account_id";
+
+/// `aster_forge_auth_pending_sign_ins`.
+pub(crate) const PENDING_TABLE: &str = crate::PENDING_SIGN_INS_TABLE;
+/// The pending sign-in's id.
+pub(crate) const PENDING_ID: &str = "id";
+/// Its token, hashed (SHA-256, hex).
+pub(crate) const PENDING_TOKEN_HASH: &str = "token_hash";
+/// The account signing in.
+pub(crate) const PENDING_ACCOUNT_ID: &str = "account_id";
+/// The account's session version when the first factor passed.
+pub(crate) const PENDING_SESSION_VERSION: &str = "session_version";
+/// When the first factor passed.
+pub(crate) const PENDING_CREATED_AT: &str = "created_at";
+/// When the pending sign-in ends.
+pub(crate) const PENDING_EXPIRES_AT: &str = "expires_at";
+/// The unique index on the token hash.
+pub(crate) const PENDING_TOKEN_HASH_INDEX: &str =
+    "idx_aster_forge_auth_pending_sign_ins_token_hash";
+/// Pending sign-ins by account, for the cap.
+pub(crate) const PENDING_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_pending_sign_ins_account";
+/// Pending sign-ins by expiry, for the cleanup.
+pub(crate) const PENDING_EXPIRY_INDEX: &str = "idx_aster_forge_auth_pending_sign_ins_expiry";
+/// The account a pending sign-in belongs to.
+pub(crate) const PENDING_ACCOUNT_KEY: &str = "fk_aster_forge_auth_pending_sign_ins_account_id";

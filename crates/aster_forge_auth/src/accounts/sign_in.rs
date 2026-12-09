@@ -91,9 +91,22 @@ impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
     }
 
     /// Completes the sign-in: only the second-factor step calls it, once the second factor
-    /// passed or the account needs none. Confirming in place writes the session's sign-in time.
+    /// passed or the account needs none. Confirming in place writes the session's sign-in time;
+    /// a continued sign-in deletes its pending row.
     pub(crate) async fn complete(self) -> Result<P::Done<'t>, aster_forge_db::DbError> {
         purpose::Complete::complete(self.purpose, self.held).await
+    }
+
+    /// What to answer when a code is needed: a new sign-in starts its pending row.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn needed(self) -> Result<P::Needed, aster_forge_db::DbError> {
+        purpose::Complete::needed(self.purpose, self.held).await
+    }
+
+    /// The sign-in can never complete: a continued one deletes its pending row.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn abandon(self) -> Result<(), aster_forge_db::DbError> {
+        purpose::Complete::abandon(self.purpose, self.held).await
     }
 }
 
@@ -141,8 +154,7 @@ impl std::fmt::Debug for SecondFactorInput<'_> {
 #[derive(Clone, Copy)]
 pub enum ReverifyInput<'a> {
     /// A first factor of this account at its current version: a password
-    /// ([`FirstFactor::password`]) or a passkey ([`FirstFactor::passkey`]). One recorded for a
-    /// second-factor step ([`FirstFactor::from_mfa_flow`]) confirms nothing.
+    /// ([`FirstFactor::password`]) or a passkey ([`FirstFactor::passkey`]).
     FirstFactor(&'a FirstFactor),
     /// A TOTP code.
     Totp(&'a str),
@@ -159,8 +171,8 @@ impl std::fmt::Debug for ReverifyInput<'_> {
     }
 }
 
-/// What a pending sign-in completes into, and with which input: [`NewSession`] with a
-/// [`SecondFactorInput`], [`InPlace`] with a [`ReverifyInput`]. Sealed.
+/// What a pending sign-in completes into, and with which input: [`NewSession`] and
+/// [`Continued`] with a [`SecondFactorInput`], [`InPlace`] with a [`ReverifyInput`]. Sealed.
 pub trait SignInPurpose: purpose::Complete {}
 
 /// The seal of [`SignInPurpose`], and what only the second-factor step calls.
@@ -174,22 +186,29 @@ pub(crate) mod purpose {
         Accept,
         /// Complete when the account has no active TOTP; else ask for the code.
         UnlessTotp,
-        /// Ask for the code: nothing passes without one.
-        AskForCode,
         /// Check a TOTP code.
         Totp(&'a str),
         /// Check a recovery code.
         RecoveryCode(&'a str),
+        /// A continued sign-in: with the account's active TOTP, ask for the code or check the
+        /// one given; without one, the sign-in waited for a factor that is gone, so start over,
+        /// spending nothing.
+        Pending(super::SecondFactorInput<'a>),
         /// Refuse.
         Refuse,
     }
 
     /// What a sign-in of this purpose takes and gives.
-    pub trait Complete {
+    pub trait Complete: Sized {
         /// What the user gives at the second-factor step.
         type Input<'a>: Copy;
         /// [`super::SignedIn`] or [`super::Reverified`].
         type Done<'t>: std::fmt::Debug;
+        /// What the user is to bring back when a code is needed: a new sign-in's
+        /// [`PendingToken`](crate::accounts::PendingToken); nothing for a continued sign-in or a
+        /// confirmation in place, which already have their own.
+        #[cfg(feature = "mfa")]
+        type Needed: std::fmt::Debug;
 
         /// What the step is to do with `input`, on `account` as read under its lock.
         fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a>;
@@ -199,6 +218,23 @@ pub(crate) mod purpose {
             self,
             held: Held<'_, stage::Mfa>,
         ) -> impl Future<Output = Result<Self::Done<'_>, aster_forge_db::DbError>> + Send;
+
+        /// What to answer when a code is needed, on `held`: a new sign-in starts its pending row.
+        #[cfg(feature = "mfa")]
+        fn needed(
+            self,
+            held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<Self::Needed, aster_forge_db::DbError>> + Send;
+
+        /// The sign-in can never complete (the factor it waited for is gone): a continued
+        /// sign-in deletes its pending row on `held`; nothing for the others.
+        #[cfg(feature = "mfa")]
+        fn abandon(
+            self,
+            _held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+            std::future::ready(Ok(()))
+        }
     }
 }
 
@@ -220,18 +256,15 @@ impl SignInPurpose for NewSession {}
 impl purpose::Complete for NewSession {
     type Input<'a> = SecondFactorInput<'a>;
     type Done<'t> = SignedIn<'t>;
+    #[cfg(feature = "mfa")]
+    type Needed = super::PendingToken;
 
     fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match (self.factors, input) {
             (Factors::Both, _) => Plan::Accept,
-            (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::Totp(code)) => {
-                Plan::Totp(code)
-            }
-            (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::RecoveryCode(code)) => {
-                Plan::RecoveryCode(code)
-            }
+            (Factors::FirstOnly, SecondFactorInput::Totp(code)) => Plan::Totp(code),
+            (Factors::FirstOnly, SecondFactorInput::RecoveryCode(code)) => Plan::RecoveryCode(code),
             (Factors::FirstOnly, SecondFactorInput::None) => Plan::UnlessTotp,
-            (Factors::AwaitsSecond, SecondFactorInput::None) => Plan::AskForCode,
         }
     }
 
@@ -240,6 +273,72 @@ impl purpose::Complete for NewSession {
         held: Held<'_, stage::Mfa>,
     ) -> impl Future<Output = Result<SignedIn<'_>, aster_forge_db::DbError>> + Send {
         std::future::ready(Ok(SignedIn { held }))
+    }
+
+    #[cfg(feature = "mfa")]
+    async fn needed(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<super::PendingToken, aster_forge_db::DbError> {
+        super::pending::start(&held.auth().transaction(), held.account(), held.locked_at()).await
+    }
+}
+
+/// A sign-in continued from its pending row ([`super::AccountStore::continue_sign_in`]): the
+/// first factor passed in an earlier request, so it completes into a [`SignedIn`] only with a code
+/// ([`SecondFactorInput::Totp`] or [`SecondFactorInput::RecoveryCode`]) of the account's active
+/// TOTP, and completing deletes the row, so the token signs in once. When the account no longer
+/// has TOTP, the step answers "sign in again" without taking an attempt.
+#[derive(Debug)]
+pub struct Continued {
+    pending: String,
+}
+
+impl Continued {
+    pub(super) const fn new(pending: String) -> Self {
+        Self { pending }
+    }
+}
+
+impl<S> PendingSignIn<'_, S, Continued> {
+    /// The pending sign-in's id, for the product's extras row.
+    #[must_use]
+    pub fn pending_id(&self) -> &str {
+        &self.purpose.pending
+    }
+}
+
+impl SignInPurpose for Continued {}
+
+impl purpose::Complete for Continued {
+    type Input<'a> = SecondFactorInput<'a>;
+    type Done<'t> = SignedIn<'t>;
+    #[cfg(feature = "mfa")]
+    type Needed = ();
+
+    fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
+        Plan::Pending(input)
+    }
+
+    async fn complete(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<SignedIn<'_>, aster_forge_db::DbError> {
+        super::pending::delete(&held.auth().transaction(), &self.pending).await?;
+        Ok(SignedIn { held })
+    }
+
+    #[cfg(feature = "mfa")]
+    fn needed(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    #[cfg(feature = "mfa")]
+    async fn abandon(self, held: Held<'_, stage::Mfa>) -> Result<(), aster_forge_db::DbError> {
+        Ok(super::pending::delete(&held.auth().transaction(), &self.pending).await?)
     }
 }
 
@@ -261,6 +360,8 @@ impl SignInPurpose for InPlace {}
 impl purpose::Complete for InPlace {
     type Input<'a> = ReverifyInput<'a>;
     type Done<'t> = Reverified<'t>;
+    #[cfg(feature = "mfa")]
+    type Needed = ();
 
     fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match input {
@@ -273,7 +374,6 @@ impl purpose::Complete for InPlace {
             ReverifyInput::FirstFactor(factor) => match factor.factors {
                 Factors::Both => Plan::Accept,
                 Factors::FirstOnly => Plan::UnlessTotp,
-                Factors::AwaitsSecond => Plan::Refuse,
             },
             ReverifyInput::Totp(code) => Plan::Totp(code),
         }
@@ -300,6 +400,14 @@ impl purpose::Complete for InPlace {
             session: self.session,
             signed_in_at,
         })
+    }
+
+    #[cfg(feature = "mfa")]
+    fn needed(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 
@@ -427,9 +535,9 @@ impl NoSecondFactors {
     }
 
     /// Completes `pending` (a new session or a confirmation in place) with `input`: a password
-    /// or a passkey does. A first factor recorded for a second-factor step
-    /// ([`FirstFactor::from_mfa_flow`]), a code, or a first factor of another account or version
-    /// does not: there is no second factor to pass. Nothing is written either way.
+    /// or a passkey does. A code, a continued sign-in ([`Continued`]), or a first factor of
+    /// another account or version does not: there is no second factor to pass. Nothing is written
+    /// either way.
     ///
     /// # Errors
     ///
@@ -442,7 +550,7 @@ impl NoSecondFactors {
     ) -> Result<Option<P::Done<'t>>, super::AccountStoreError> {
         match pending.plan(input) {
             Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
-            Plan::AskForCode | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),
+            Plan::Pending(_) | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),
         }
     }
 }

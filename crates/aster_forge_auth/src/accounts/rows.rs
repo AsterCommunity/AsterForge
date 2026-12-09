@@ -36,6 +36,7 @@ pub(super) fn tables() -> Vec<TableSpec> {
     vec![
         TableSpec::of::<Entity>(),
         TableSpec::of::<super::sessions::entity::Entity>(),
+        TableSpec::of::<super::pending::entity::Entity>(),
     ]
 }
 

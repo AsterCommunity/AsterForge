@@ -15,7 +15,11 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE, aster_forge_auth::SESSIONS_TABLE]
+        [
+            TABLE,
+            aster_forge_auth::SESSIONS_TABLE,
+            aster_forge_auth::PENDING_SIGN_INS_TABLE
+        ]
     );
     let store = AccountStore::connect(&ready).expect("store");
     assert!(
@@ -43,7 +47,8 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
         error.unverified(),
         [
             SchemaGap::Table(TABLE),
-            SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE)
+            SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE),
+            SchemaGap::Table(aster_forge_auth::PENDING_SIGN_INS_TABLE)
         ]
     );
     assert!(

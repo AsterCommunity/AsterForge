@@ -70,14 +70,6 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     assert_eq!(passkey.account(), alice.id());
     assert_eq!(passkey.session_version(), alice.session_version());
     assert_eq!(signed_in(&db, &store, &passkey).await, Some(alice.clone()));
-    let from_flow = FirstFactor::from_mfa_flow(alice.id(), alice.session_version());
-    assert_eq!(
-        (from_flow.account(), from_flow.session_version()),
-        (passkey.account(), passkey.session_version()),
-        "the same account and version, recorded in a flow row"
-    );
-    assert_ne!(from_flow, passkey, "but awaiting its second factor");
-    assert!(signed_in(&db, &store, &from_flow).await.is_some());
 
     bump(&db, &store, alice.id()).await;
     assert_eq!(
@@ -378,15 +370,6 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
         .await,
         Some(alice.id()),
         "one factor is enough without second factors"
-    );
-    assert_eq!(
-        complete(&FirstFactor::from_mfa_flow(
-            alice.id(),
-            alice.session_version()
-        ))
-        .await,
-        None,
-        "a recorded first factor never signs in alone"
     );
     close(database, db).await;
 }

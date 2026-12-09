@@ -8,20 +8,21 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
 use super::held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, HeldSession,
-    HoldsAccount, ReverifyLock, SessionLock, SignInLock,
+    AccountLock, Actor, AdminHeld, AdminLock, ContinuedLock, Created, DeletedHeld, DeletedLock,
+    Held, HeldSession, HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
 };
 use super::model::{Account, LoginAccount, NewAccount};
+use super::pending::PendingLookup;
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
-use super::sign_in::{InPlace, NewSession, PendingSignIn};
+use super::sign_in::{Continued, InPlace, NewSession, PendingSignIn};
 use crate::ACCOUNTS_DOMAIN;
-use crate::account::stage::{NoAccount, Open};
+use crate::account::stage::{self, NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
@@ -107,6 +108,63 @@ impl AccountStore {
                 None => SignInLock::Refused,
             },
         )
+    }
+
+    /// Continues the pending sign-in `found` ([`Sessions::find_pending`](super::Sessions::find_pending),
+    /// on the connection before this transaction), to complete it in this transaction with the
+    /// second factor. The account's lock is the first statement; then the row is locked by its key
+    /// at the `Flow` stage and checked again (the token, the account, the version, the expiry). It
+    /// is [`ContinuedLock::SignInAgain`] when:
+    ///
+    /// - the row is gone: completed by another request (a token signs in once), dropped as the
+    ///   oldest beyond [`PENDING_SIGN_INS_KEPT`](super::PENDING_SIGN_INS_KEPT), or cleaned;
+    /// - it expired ([`PENDING_SIGN_IN_LIFETIME`](super::PENDING_SIGN_IN_LIFETIME));
+    /// - the account's session version moved since the first factor passed (a password change,
+    ///   "sign out everywhere");
+    /// - the account may no longer sign in.
+    ///
+    /// In the last three the row can never complete, so it is deleted in this transaction, with
+    /// the product's extras: commit, and the token then finds nothing.
+    ///
+    /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at the `Flow`
+    /// stage, then hand the code to the second-factor step (`MfaStore::second_factor_in`, feature
+    /// `mfa`). Completing deletes the row; a wrong code or a spent budget leaves it for another try.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn continue_sign_in<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        found: &PendingLookup,
+    ) -> Result<ContinuedLock<'t>> {
+        let Some(held) = self.hold(auth, found.account).await? else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let held = held.advance::<stage::Flow>();
+        let txn = held.auth().transaction();
+        let aster_forge_db::lock::LockedOne::Found(row) =
+            super::pending::lock(&txn, &found.id).await?
+        else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let row = row.into_row();
+        if row.token_hash != found.token_hash || row.account_id != held.account().id().get() {
+            return Ok(ContinuedLock::SignInAgain);
+        }
+        let account = held.account();
+        let current = account.may_sign_in()
+            && u64::try_from(row.session_version).ok() == Some(account.session_version().value())
+            && held.locked_at() < row.expires_at;
+        if !current {
+            // It can never complete: gone now, with the product's extras, not at its expiry.
+            super::pending::delete(&txn, &row.id).await?;
+            return Ok(ContinuedLock::SignInAgain);
+        }
+        Ok(ContinuedLock::Pending(PendingSignIn::new(
+            held,
+            Continued::new(row.id),
+        )))
     }
 
     /// Locks the account of a session, then the session's own row (`FOR UPDATE`), for something

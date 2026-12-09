@@ -12,11 +12,12 @@ use aster_forge_auth::{
     TokenLifetimes,
 };
 
+use super::pending::{continued, started};
 use super::*;
 
 /// What a test transaction can fail with.
 #[derive(Debug)]
-enum StepError {
+pub(super) enum StepError {
     Database(aster_forge_db::DbError),
     Accounts(AccountStoreError),
     Mfa(MfaStoreError),
@@ -91,7 +92,7 @@ async fn account(store: &Stores, db: &DatabaseConnection, id: AccountId) -> Acco
 }
 
 /// On an account with TOTP every first factor needs a code or a recovery code, except a passkey
-/// asserted with user verification; a recorded first factor needs one as well.
+/// asserted with user verification; a sign-in continued from its pending row takes either.
 pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
@@ -105,17 +106,11 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
     let alice = account(&store, &db, ALICE).await;
     let one_factor = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
     let both = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
-    let recorded = FirstFactor::from_mfa_flow(alice.id(), alice.session_version());
 
     assert_eq!(
         sign_in(&db, &store, &one_factor, SecondFactorInput::None, &budget).await,
         "second_factor_needed",
         "a first factor alone, TOTP active: the code is asked for"
-    );
-    assert_eq!(
-        sign_in(&db, &store, &recorded, SecondFactorInput::None, &budget).await,
-        "second_factor_needed",
-        "a recorded first factor alone, TOTP active"
     );
     assert_eq!(
         sign_in(&db, &store, &both, SecondFactorInput::None, &budget).await,
@@ -148,13 +143,15 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
         "completed",
         "a first factor and the code"
     );
+    let pending = started(&db, &store, &store.accounts, &one_factor).await;
     assert_eq!(
-        sign_in(
+        continued(
             &db,
             &store,
-            &recorded,
-            SecondFactorInput::Totp(&right),
-            &budget
+            &store.accounts,
+            &pending,
+            ALICE,
+            SecondFactorInput::Totp(&right)
         )
         .await,
         "rejected",
@@ -163,49 +160,45 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
     clock.advance(STEP);
     let next = raw_code_at(FIXED, T0 + STEP);
     assert_eq!(
-        sign_in(
+        continued(
             &db,
             &store,
-            &recorded,
-            SecondFactorInput::Totp(&next),
-            &budget
+            &store.accounts,
+            &pending,
+            ALICE,
+            SecondFactorInput::Totp(&next)
         )
         .await,
         "completed",
-        "a recorded first factor and the next code"
+        "a continued sign-in and the next code"
     );
+    let pending = started(&db, &store, &store.accounts, &one_factor).await;
     assert_eq!(
-        sign_in(
+        continued(
             &db,
             &store,
-            &recorded,
-            SecondFactorInput::RecoveryCode(&recovery),
-            &budget
+            &store.accounts,
+            &pending,
+            ALICE,
+            SecondFactorInput::RecoveryCode(&recovery)
         )
         .await,
         "completed",
-        "a recorded first factor and a recovery code"
+        "a continued sign-in and a recovery code"
     );
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// On an account without TOTP a first factor alone signs in (a staged enrolment is no second
-/// factor yet), but a first factor recorded for a second-factor step never does on its own.
-pub(super) async fn a_recorded_first_factor_never_signs_in_alone(backend: Backend) {
+/// On an account without TOTP a first factor alone signs in, and a staged enrolment is no second
+/// factor yet: no pending sign-in starts.
+pub(super) async fn without_totp_a_first_factor_signs_in_alone(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     let bob = account(&store, &db, BOB).await;
     let one_factor = FirstFactor::passkey(&bob, PasskeyVerification::PresenceOnly);
-    let recorded = FirstFactor::from_mfa_flow(bob.id(), bob.session_version());
-
-    assert_eq!(
-        sign_in(&db, &store, &recorded, SecondFactorInput::None, &budget).await,
-        "second_factor_needed",
-        "a recorded first factor alone, no second factor: never signed in"
-    );
     assert_eq!(
         sign_in(&db, &store, &one_factor, SecondFactorInput::None, &budget).await,
         "completed",
@@ -218,9 +211,16 @@ pub(super) async fn a_recorded_first_factor_never_signs_in_alone(backend: Backen
         "a staged enrolment is no second factor yet"
     );
     assert_eq!(
-        sign_in(&db, &store, &recorded, SecondFactorInput::None, &budget).await,
-        "second_factor_needed",
-        "still not with a staged enrolment"
+        scalar::<i64>(
+            &db,
+            &format!(
+                "SELECT COUNT(*) FROM {} WHERE account_id = {BOB}",
+                aster_forge_auth::PENDING_SIGN_INS_TABLE
+            )
+        )
+        .await,
+        Some(0),
+        "no pending sign-in"
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -275,7 +275,6 @@ pub(super) async fn the_step_keeps_the_budget_and_the_version(backend: Backend) 
         "and was not spent"
     );
 
-    let stale = FirstFactor::from_mfa_flow(alice.id(), alice.session_version());
     execute(
         &db,
         &format!(
@@ -289,7 +288,7 @@ pub(super) async fn the_step_keeps_the_budget_and_the_version(backend: Backend) 
         sign_in(
             &db,
             &store,
-            &stale,
+            &one_factor,
             SecondFactorInput::Totp(&next),
             &ample().await
         )

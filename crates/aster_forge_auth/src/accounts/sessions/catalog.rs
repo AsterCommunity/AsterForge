@@ -1,12 +1,13 @@
 //! The startup check of [`Sessions::connect`](super::Sessions::connect): the database's tables as
-//! the session store needs them, and every foreign key into the sessions table cascading.
+//! the session store needs them, and every foreign key into the sessions and pending sign-in
+//! tables cascading.
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 
 use super::ForeignKeyAction;
-use crate::{ACCOUNTS_DOMAIN, SESSIONS_TABLE};
+use crate::{ACCOUNTS_DOMAIN, PENDING_SIGN_INS_TABLE, SESSIONS_TABLE};
 
 /// The verified connection and the process's clock: the account and session tables, checked as
 /// every `ForgeStore` is.
@@ -41,9 +42,26 @@ pub(super) struct NotCascading {
     pub(super) on_delete: ForeignKeyAction,
 }
 
-/// The first foreign key into the sessions table, in the database's catalog, whose delete action
-/// is not `CASCADE`, if any.
+/// The tables products key their extras to.
+const KEYED: [&str; 2] = [SESSIONS_TABLE, PENDING_SIGN_INS_TABLE];
+
+/// The first foreign key into the sessions or pending sign-in table, in the database's catalog,
+/// whose delete action is not `CASCADE`, if any.
 pub(super) async fn not_cascading(db: &DatabaseConnection) -> Result<Option<NotCascading>, DbErr> {
+    for table in KEYED {
+        if let Some(key) = not_cascading_into(db, table).await? {
+            return Ok(Some(key));
+        }
+    }
+    Ok(None)
+}
+
+/// The first foreign key into `table` whose delete action is not `CASCADE`, if any. A Forge
+/// table's own keys point at the account table, never into these.
+async fn not_cascading_into(
+    db: &DatabaseConnection,
+    table: &str,
+) -> Result<Option<NotCascading>, DbErr> {
     let backend = db.get_database_backend();
     let query = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
@@ -54,7 +72,7 @@ pub(super) async fn not_cascading(db: &DatabaseConnection) -> Result<Option<NotC
              ELSE c.confdeltype::text END \
              FROM pg_constraint c WHERE c.contype = 'f' AND c.confrelid = to_regclass($1) \
              ORDER BY 1, 2",
-            [SESSIONS_TABLE.into()],
+            [table.into()],
         ),
         DatabaseBackend::MySql => Statement::from_sql_and_values(
             backend,
@@ -62,7 +80,7 @@ pub(super) async fn not_cascading(db: &DatabaseConnection) -> Result<Option<NotC
              FROM information_schema.REFERENTIAL_CONSTRAINTS \
              WHERE CONSTRAINT_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = ? \
              ORDER BY TABLE_NAME, CONSTRAINT_NAME",
-            [SESSIONS_TABLE.into()],
+            [table.into()],
         ),
         _ => Statement::from_sql_and_values(
             backend,
@@ -70,7 +88,7 @@ pub(super) async fn not_cascading(db: &DatabaseConnection) -> Result<Option<NotC
              FROM sqlite_master m, pragma_foreign_key_list(m.name) f \
              WHERE m.type = 'table' AND f.\"table\" = ? COLLATE NOCASE \
              GROUP BY m.name, f.id ORDER BY m.name, f.id",
-            [SESSIONS_TABLE.into()],
+            [table.into()],
         ),
     };
     for row in db.query_all_raw(query).await? {
@@ -83,7 +101,7 @@ pub(super) async fn not_cascading(db: &DatabaseConnection) -> Result<Option<NotC
             "SET DEFAULT" => ForeignKeyAction::SetDefault,
             _ => {
                 return Err(DbErr::Custom(
-                    "a foreign key into the sessions table has a delete action no backend names"
+                    "a foreign key into a session table has a delete action no backend names"
                         .to_owned(),
                 ));
             }
