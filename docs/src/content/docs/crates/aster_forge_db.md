@@ -525,6 +525,8 @@ let file = transaction::with_transaction_retry(
 正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。`with_retry` 不看
 `deadline`，它用自己的 `attempt_timeout`。
 
+每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
+
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
 失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
 数据库错误，其余一律返回 `DbError::CommitOutcomeUnknown`。

@@ -71,8 +71,11 @@ impl RetryConfig {
     /// commits: it rolls back even if its callback returns `Ok` (it swallowed the cancelled
     /// statement's error, or it waited off the database), and the runner returns
     /// [`DbError::PastDeadline`] and retries no more. The cancel reaches only this transaction's
-    /// session: the runner holds its connection until the transaction ends. A cancel, its
-    /// connect included, gets 5 seconds; then the transaction is dropped, which does not free its
+    /// session: the runner holds its connection until the transaction ends. Each cancel opens a
+    /// connection of its own, so the server needs headroom: room for as many cancels as
+    /// transactions with a deadline may be cut at once, above the sum of every process's pool
+    /// size; without it a cancel finds no slot (logged as such) and falls back to the drop. A
+    /// cancel, its connect included, gets 5 seconds; then the transaction is dropped, which does not free its
     /// locks on the server until its statement ends (a pooler that rewrites `KILL`, such as
     /// `ProxySQL`, ends up here; `PgBouncer` passes the cancel on). `SQLite` has no cancel: the
     /// runner drops the transaction at the deadline, and the statement in flight ends within the

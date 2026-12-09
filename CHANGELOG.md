@@ -69,7 +69,9 @@ cutover: stop old instances before the new one migrates. (#139)
   the statement in flight from a fresh connection outside the pool (`PostgreSQL`
   `pg_cancel_backend`, `MySQL` `KILL QUERY`), so the transaction rolls back and its locks go at
   once, even with every pool connection waiting; from the deadline on the attempt never commits,
-  whatever its callback returns. Dropping the future
+  whatever its callback returns. Each cancel opens its own connection, so the server needs connection headroom above
+  the sum of the pools' sizes; without it the cancel finds no slot (logged) and falls back to the
+  drop. Dropping the future
   alone leaves the server statement running and the locks held. The runner then returns
   `DbError::PastDeadline` (never retried; `commit_in_flight` when the cut hit the `COMMIT`). The
   cancel reaches only that transaction's connection, read once after `BEGIN`. `SQLite` has no
