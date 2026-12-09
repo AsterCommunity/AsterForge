@@ -353,7 +353,10 @@ pub async fn begin<C: BeginTransaction>(db: &C) -> Result<C::Transaction> {
 /// evidence that the server rolled back (it may have committed), and a
 /// classified database error when the failure is known to have rolled back:
 /// a deadlock or serialization failure, and, on `PostgreSQL` and `SQLite`, an
-/// integrity constraint checked at `COMMIT` (a deferred key, #575).
+/// integrity constraint checked at `COMMIT` (a deferred key, #575). On
+/// `PostgreSQL` any error the server answers to `COMMIT` means it did not
+/// commit; only a lost connection (no answer) leaves the outcome unknown, so
+/// never count `ConnectionLost` as a rollback.
 pub async fn commit<T>(txn: T) -> Result<()>
 where
     T: sea_orm::TransactionSession + sea_orm::ConnectionTrait,
