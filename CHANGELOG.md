@@ -1621,6 +1621,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_tasks` laid out by domain (#551)** — the 21 private root modules are grouped by
+  domain: `queue` (the durable task queue: `consumer`, `dispatch`, `ensure`, `execution`,
+  `heartbeat`, `lease`, `registry`, `retry`, `spec`, `steps`), `scheduled` (scheduled runtime
+  tasks: `dedupe`, `key`, `metadata`, `schedule`, `store`, `migrations`) and `runtime` (`loops`,
+  `component`, `wakeup`, `temp`); `schedule.rs` is split into its types, the leased group and
+  the runner. The modules stay private and every item keeps its one path at the crate root, so no
+  public path changes. Pure move: no behaviour change.
 - **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
   #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
   their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,
