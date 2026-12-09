@@ -68,7 +68,7 @@ fn config() -> MailOutboxDispatchConfig {
 fn settings() -> MailRuntimeSettings {
     MailRuntimeSettings {
         smtp_host: "smtp.example.com".to_owned(),
-        smtp_port: 587,
+        smtp_port: aster_forge_mail::SmtpPort::new::<587>(),
         smtp_username: String::new(),
         smtp_password: String::new(),
         from_address: "noreply@example.com".to_owned(),

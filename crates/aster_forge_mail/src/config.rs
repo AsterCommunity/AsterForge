@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use aster_forge_utils::setting::Switch;
+use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, Switch};
 use aster_forge_validation::ValidationErrorKind;
 use aster_forge_validation::email::NormalizedEmail;
 
@@ -23,7 +23,7 @@ pub const MAIL_TEMPLATE_MAX_BODY_LEN: usize = 64 * 1024;
 pub const MAIL_FROM_NAME_MAX_LEN: usize = 128;
 
 /// Default SMTP port used by Aster services when runtime config is absent.
-pub const DEFAULT_MAIL_SMTP_PORT: u16 = 587;
+pub const DEFAULT_MAIL_SMTP_PORT: SmtpPort = SmtpPort::new::<587>();
 
 /// Default SMTP encryption policy used by Aster services when runtime config is absent.
 pub const DEFAULT_MAIL_SECURITY: bool = true;
@@ -41,7 +41,7 @@ pub struct MailRuntimeSettings {
     /// SMTP relay host.
     pub smtp_host: String,
     /// SMTP relay port.
-    pub smtp_port: u16,
+    pub smtp_port: SmtpPort,
     /// Optional SMTP username.
     pub smtp_username: String,
     /// Optional SMTP password.
@@ -87,7 +87,7 @@ impl fmt::Debug for MailRuntimeSettings {
         formatter
             .debug_struct("MailRuntimeSettings")
             .field("smtp_host", smtp_host)
-            .field("smtp_port", smtp_port)
+            .field("smtp_port", &smtp_port.get::<u16>())
             .field("smtp_username", smtp_username)
             .field(
                 "smtp_password",
@@ -123,8 +123,6 @@ impl MailConfigError {
 pub enum MailConfigField {
     /// [`normalize_smtp_host_config_value`].
     SmtpHost,
-    /// [`normalize_smtp_port_config_value`].
-    SmtpPort,
     /// [`normalize_mail_address_config_value`].
     FromAddress,
     /// [`normalize_mail_name_config_value`].
@@ -143,7 +141,6 @@ impl MailConfigField {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::SmtpHost => "smtp_host",
-            Self::SmtpPort => "smtp_port",
             Self::FromAddress => "from_address",
             Self::FromName => "from_name",
             Self::Security => "security",
@@ -177,9 +174,6 @@ pub enum MailConfigProblem {
         /// The maximum length in bytes.
         max_bytes: usize,
     },
-    /// The value is not an integer from 1 to 65535.
-    #[error("must be an integer between 1 and 65535")]
-    NotAPort,
     /// The value is not one of the accepted boolean spellings.
     #[error("must be true or false (also 1/0, yes/no, on/off)")]
     NotABoolean,
@@ -192,11 +186,41 @@ pub enum MailConfigProblem {
 /// Result type returned by shared mail configuration helpers.
 pub type MailConfigResult<T> = std::result::Result<T, MailConfigError>;
 
-/// Parses an SMTP port from a storage string.
-#[must_use]
-pub fn parse_smtp_port(value: &str) -> Option<u16> {
-    value.trim().parse::<u16>().ok().filter(|port| *port > 0)
+/// The range of an SMTP port: 1 to 65535.
+#[derive(Debug)]
+pub enum SmtpPortBounds {}
+
+impl Bounds for SmtpPortBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 65_535;
+    const NAME: &'static str = "SMTP port";
 }
+
+impl CountBounds for SmtpPortBounds {}
+
+/// An SMTP port: 1 to 65535, used as a `u16` with `get::<u16>()`. A product reads the stored
+/// value with `aster_forge_config::read_parsed::<SmtpPort>` and normalizes a saved one with
+/// `aster_forge_config::normalize_parsed::<SmtpPort>`, like any typed setting (#478, #505); a
+/// value that does not parse refuses startup instead of falling back to a default.
+///
+/// ```
+/// use aster_forge_mail::SmtpPort;
+///
+/// let port: SmtpPort = " 465 ".parse()?;
+/// assert_eq!(port.get::<u16>(), 465);
+/// assert_eq!(
+///     "0".parse::<SmtpPort>().unwrap_err().to_string(),
+///     "SMTP port must be between 1 and 65535"
+/// );
+/// # Ok::<(), aster_forge_utils::setting::SettingError>(())
+/// ```
+///
+/// A constant out of range does not compile:
+///
+/// ```compile_fail,E0080
+/// const NONE: aster_forge_mail::SmtpPort = aster_forge_mail::SmtpPort::new::<0>();
+/// ```
+pub type SmtpPort = Bounded<SmtpPortBounds>;
 
 /// Normalizes an SMTP host value.
 ///
@@ -218,21 +242,6 @@ pub fn normalize_smtp_host_config_value(value: &str) -> MailConfigResult<String>
         ));
     }
     Ok(normalized)
-}
-
-/// Normalizes an SMTP port value.
-///
-/// # Errors
-///
-/// Returns [`MailConfigError`] when the supplied value violates the corresponding mail setting contract.
-pub fn normalize_smtp_port_config_value(value: &str) -> MailConfigResult<String> {
-    let Some(port) = parse_smtp_port(value) else {
-        return Err(MailConfigError::new(
-            MailConfigField::SmtpPort,
-            MailConfigProblem::NotAPort,
-        ));
-    };
-    Ok(port.to_string())
 }
 
 /// Normalizes a sender email address value.
@@ -340,10 +349,10 @@ fn normalize_multiline(value: &str) -> String {
 mod tests {
     use super::{
         DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailConfigError, MailConfigField,
-        MailConfigProblem, MailRuntimeSettings, normalize_mail_address_config_value,
+        MailConfigProblem, MailRuntimeSettings, SmtpPort, normalize_mail_address_config_value,
         normalize_mail_name_config_value, normalize_mail_security_config_value,
         normalize_mail_template_body_config_value, normalize_mail_template_subject_config_value,
-        normalize_smtp_host_config_value, normalize_smtp_port_config_value, parse_smtp_port,
+        normalize_smtp_host_config_value,
     };
 
     #[test]
@@ -355,10 +364,6 @@ mod tests {
                 MailConfigField::SmtpHost,
                 MailConfigProblem::ContainsWhitespace
             )
-        );
-        assert_eq!(
-            normalize_smtp_port_config_value("0"),
-            refused(MailConfigField::SmtpPort, MailConfigProblem::NotAPort)
         );
         assert_eq!(
             normalize_mail_address_config_value("secret-user@example"),
@@ -410,13 +415,28 @@ mod tests {
         assert!(normalize_smtp_host_config_value("smtp example.com").is_err());
     }
 
+    /// The port is a whole number from 1 to 65535, read back as it is stored.
     #[test]
-    fn smtp_port_normalizer_accepts_valid_ports_only() {
-        assert_eq!(parse_smtp_port("587"), Some(587));
-        assert_eq!(parse_smtp_port("0"), None);
-        assert_eq!(parse_smtp_port("65536"), None);
-        assert_eq!(normalize_smtp_port_config_value(" 465 ").unwrap(), "465");
-        assert!(normalize_smtp_port_config_value("0").is_err());
+    fn an_smtp_port_is_one_to_65535() {
+        for (text, port) in [
+            ("587", 587_u16),
+            (" 465 ", 465),
+            ("1", 1),
+            ("65535", 65_535),
+        ] {
+            let parsed: SmtpPort = text.parse().unwrap();
+            assert_eq!(parsed.get::<u16>(), port, "{text:?}");
+            assert_eq!(parsed.to_string(), port.to_string());
+        }
+        for text in ["0", "65536", "-1", "smtp", ""] {
+            let error = text.parse::<SmtpPort>().unwrap_err();
+            assert!(error.is_for::<SmtpPort>(), "{text:?}: {error}");
+            assert!(
+                error.to_string().starts_with("SMTP port must be"),
+                "{error}"
+            );
+        }
+        assert_eq!(DEFAULT_MAIL_SMTP_PORT.get::<u16>(), 587);
     }
 
     #[test]
@@ -448,7 +468,7 @@ mod tests {
     fn mail_runtime_settings_debug_hides_the_password_and_keeps_the_rest() {
         let mut settings = MailRuntimeSettings {
             smtp_host: "smtp.example.com".to_string(),
-            smtp_port: 2525,
+            smtp_port: SmtpPort::new::<2525>(),
             smtp_username: "relay-user".to_string(),
             smtp_password: "hunter2-smtp".to_string(),
             from_address: "ops@example.com".to_string(),
