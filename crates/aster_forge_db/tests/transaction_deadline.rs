@@ -13,7 +13,9 @@ use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
 use aster_forge_test::temp::SqliteTestDatabase;
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use sea_orm::{
+    ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
+};
 
 const DEADLINE: Duration = Duration::from_millis(500);
 
@@ -28,7 +30,7 @@ async fn tables(db: &DatabaseConnection) {
     for sql in [
         "CREATE TABLE accounts (id INTEGER NOT NULL PRIMARY KEY)",
         "CREATE TABLE profiles (id INTEGER NOT NULL PRIMARY KEY)",
-        "INSERT INTO accounts (id) VALUES (1)",
+        "INSERT INTO accounts (id) VALUES (1), (2)",
         "INSERT INTO profiles (id) VALUES (1)",
     ] {
         db.execute_sql(sql).await.expect(sql);
@@ -39,14 +41,20 @@ async fn tables(db: &DatabaseConnection) {
 /// another session blocks). It ends past its deadline, never retried, and it took less than the
 /// deadline plus `slack`.
 async fn cut(db: &DatabaseConnection, wait: &'static str, slack: Duration) {
+    cut_account(db, 1, wait, slack).await;
+}
+
+/// [`cut`], locking `account`.
+async fn cut_account(db: &DatabaseConnection, account: i64, wait: &'static str, slack: Duration) {
     let started = Instant::now();
+    let lock = format!("UPDATE accounts SET id = id WHERE id = {account}");
+    let lock = lock.as_str();
     let result = with_transaction_retry(
         db,
         &RetryConfig::deadlock().within(DEADLINE),
         |Attempt { txn, .. }| {
             Box::pin(async move {
-                txn.execute_sql("UPDATE accounts SET id = id WHERE id = 1")
-                    .await?;
+                txn.execute_sql(lock).await?;
                 txn.execute_sql(wait).await?;
                 Ok::<_, DbError>(())
             })
@@ -100,6 +108,127 @@ async fn on_a_server(url: &str) {
     for connection in [probe, holder, db] {
         connection.close().await.expect("close");
     }
+    an_exhausted_pool_still_cancels(url).await;
+    the_cut_attempt_never_commits(url).await;
+    a_cancel_of_an_idle_session_changes_nothing(url).await;
+}
+
+/// Every connection of the pool waits on the holder's lock: the cancels come from fresh
+/// connections outside it, so both transactions end at the deadline, not after the pool's acquire
+/// timeout, and their rows are free while the holder still holds.
+async fn an_exhausted_pool_still_cancels(url: &str) {
+    let mut options = ConnectOptions::new(url);
+    options.max_connections(2).min_connections(2);
+    let db = Database::connect(options).await.expect("connect");
+    let holder = session(url).await;
+    holder.execute_sql("BEGIN").await.expect("begin");
+    holder
+        .execute_sql("SELECT id FROM profiles WHERE id = 1 FOR UPDATE")
+        .await
+        .expect("hold the profile");
+    let wait = "SELECT id FROM profiles WHERE id = 1 FOR UPDATE";
+    tokio::join!(
+        cut_account(&db, 1, wait, Duration::from_secs(2)),
+        cut_account(&db, 2, wait, Duration::from_secs(2)),
+    );
+    let probe = session(url).await;
+    probe.execute_sql("BEGIN").await.expect("begin");
+    probe
+        .execute_sql("SELECT id FROM accounts WHERE id IN (1, 2) FOR UPDATE NOWAIT")
+        .await
+        .expect("both rows are free while the holder still holds");
+    probe.execute_sql("ROLLBACK").await.expect("rollback");
+    holder.execute_sql("ROLLBACK").await.expect("rollback");
+    for connection in [probe, holder, db] {
+        connection.close().await.expect("close");
+    }
+}
+
+/// Past the deadline, an attempt never commits, whatever its callback makes of the cancel: one
+/// that waits off the database (idle in its transaction) and one that swallows the cancelled
+/// statement's error both return `Ok`, and both roll back with `PastDeadline`.
+async fn the_cut_attempt_never_commits(url: &str) {
+    let db = Database::connect(url).await.expect("connect");
+    let holder = session(url).await;
+    holder.execute_sql("BEGIN").await.expect("begin");
+    holder
+        .execute_sql("SELECT id FROM profiles WHERE id = 1 FOR UPDATE")
+        .await
+        .expect("hold the profile");
+    for (id, swallow) in [(10, false), (11, true)] {
+        let result = with_transaction_retry(
+            &db,
+            &RetryConfig::deadlock().within(DEADLINE),
+            |Attempt { txn, .. }| {
+                Box::pin(async move {
+                    txn.execute_sql(&format!("INSERT INTO accounts (id) VALUES ({id})"))
+                        .await?;
+                    if swallow {
+                        let _ = txn
+                            .execute_sql("SELECT id FROM profiles WHERE id = 1 FOR UPDATE")
+                            .await;
+                    } else {
+                        tokio::time::sleep(DEADLINE * 3).await;
+                    }
+                    Ok::<_, DbError>(())
+                })
+            },
+            |_: &DbError| true,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(DbError::PastDeadline { .. })),
+            "{id}: {result:?}"
+        );
+        let rows = db
+            .query_all_raw(Statement::from_string(
+                db.get_database_backend(),
+                format!("SELECT id FROM accounts WHERE id = {id}"),
+            ))
+            .await
+            .expect("read");
+        assert!(rows.is_empty(), "{id}: rolled back, never committed");
+    }
+    holder.execute_sql("ROLLBACK").await.expect("rollback");
+    for connection in [holder, db] {
+        connection.close().await.expect("close");
+    }
+}
+
+/// A cancel that finds its session idle does nothing: `PostgreSQL` discards it, and `KILL QUERY`
+/// has no statement to end. The session's next statement runs.
+async fn a_cancel_of_an_idle_session_changes_nothing(url: &str) {
+    let idle = session(url).await;
+    let other = session(url).await;
+    let backend = idle.get_database_backend();
+    let (id_sql, cancel) = match backend {
+        DatabaseBackend::Postgres => ("SELECT pg_backend_pid()", "SELECT pg_cancel_backend"),
+        _ => ("SELECT CONNECTION_ID()", "KILL QUERY"),
+    };
+    let row = idle
+        .query_one_raw(Statement::from_string(backend, id_sql))
+        .await
+        .expect("id")
+        .expect("a row");
+    let id = match backend {
+        DatabaseBackend::Postgres => i64::from(row.try_get_by_index::<i32>(0).expect("pid")),
+        _ => i64::try_from(row.try_get_by_index::<u64>(0).expect("id")).expect("id"),
+    };
+    let sql = match backend {
+        DatabaseBackend::Postgres => format!("{cancel}({id})"),
+        _ => format!("{cancel} {id}"),
+    };
+    other
+        .execute_unprepared_sql(&sql, None)
+        .await
+        .expect("the cancel");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    idle.execute_sql("SELECT 1")
+        .await
+        .expect("the idle session's next statement runs");
+    for connection in [idle, other] {
+        connection.close().await.expect("close");
+    }
 }
 
 #[tokio::test]
@@ -132,7 +261,7 @@ async fn sqlite_a_cut_transaction_holds_nothing() {
         .execute_sql("BEGIN IMMEDIATE")
         .await
         .expect("hold the database");
-    // Its first write waits for the holder's write lock: dropped at the deadline.
+    // Its BEGIN IMMEDIATE waits for the holder's write lock: dropped at the deadline.
     cut(
         &db,
         "UPDATE profiles SET id = id WHERE id = 1",

@@ -66,8 +66,10 @@ cutover: stop old instances before the new one migrates. (#139)
 - **A transaction deadline that frees its locks on the server (#230)** —
   `RetryConfig::within(deadline)` bounds a whole transaction, retries included, in
   `with_transaction_retry` and `with_effects_retry`. When the deadline passes, the runner cancels
-  the statement in flight from another pool connection (`PostgreSQL` `pg_cancel_backend`, `MySQL`
-  `KILL QUERY`), so the transaction rolls back and its locks go at once. Dropping the future
+  the statement in flight from a fresh connection outside the pool (`PostgreSQL`
+  `pg_cancel_backend`, `MySQL` `KILL QUERY`), so the transaction rolls back and its locks go at
+  once, even with every pool connection waiting; from the deadline on the attempt never commits,
+  whatever its callback returns. Dropping the future
   alone leaves the server statement running and the locks held. The runner then returns
   `DbError::PastDeadline` (never retried; `commit_in_flight` when the cut hit the `COMMIT`). The
   cancel reaches only that transaction's connection, read once after `BEGIN`. `SQLite` has no
