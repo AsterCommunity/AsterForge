@@ -179,22 +179,18 @@ impl AccountStore {
             aster_forge_logging::debug!(reason = "factor", "reverify refused");
             return Ok(ReverifyLock::SignInAgain);
         }
-        Ok(
-            match self
-                .hold_signed_in(auth, session.account, session.session_version)
-                .await?
-            {
-                Some(held) => ReverifyLock::Pending(PendingSignIn::new(
-                    held,
-                    by.factors,
-                    InPlace::new(session.session.clone()),
-                )),
-                None => {
-                    aster_forge_logging::debug!(reason = "session", "reverify refused");
-                    ReverifyLock::SignInAgain
-                }
-            },
-        )
+        let Some(held) = self
+            .hold_signed_in(auth, session.account, session.session_version)
+            .await?
+        else {
+            aster_forge_logging::debug!(reason = "session", "reverify refused");
+            return Ok(ReverifyLock::SignInAgain);
+        };
+        Ok(ReverifyLock::Pending(PendingSignIn::new(
+            held,
+            by.factors,
+            InPlace::new(session.session.clone()),
+        )))
     }
 
     /// Locks the target of an administrative change and the account acting on it, in ascending id

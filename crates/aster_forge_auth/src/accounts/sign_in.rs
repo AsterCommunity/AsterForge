@@ -87,7 +87,8 @@ impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
     }
 
     /// The witness, for the second-factor step's own reads and writes.
-    pub(crate) const fn auth(&self) -> &AuthTxn<'t, stage::Mfa> {
+    #[cfg(feature = "mfa")]
+    pub(crate) const fn step_auth(&self) -> &AuthTxn<'t, stage::Mfa> {
         self.held.auth()
     }
 
@@ -229,7 +230,6 @@ pub struct Reverified<'t> {
 impl<'t> Reverified<'t> {
     /// The account's lock, the session and its new sign-in time (the clock read after the
     /// account's lock), for the product's update of that one session row.
-    #[must_use]
     pub fn into_parts(self) -> (Held<'t, stage::Mfa>, SessionId, DateTime<Utc>) {
         (self.held, self.session, self.signed_in_at)
     }

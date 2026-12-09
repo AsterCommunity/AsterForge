@@ -90,7 +90,7 @@ impl MfaStore {
         input: SecondFactorInput<'_>,
         budget: &SecondFactorBudget,
     ) -> Result<SignInDecision<'t, P>> {
-        let auth = pending.auth();
+        let auth = pending.step_auth();
         let checked = match (pending.factors(), input) {
             (Factors::Both, _) => SecondFactorOutcome::Accepted,
             (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::Totp(code)) => {

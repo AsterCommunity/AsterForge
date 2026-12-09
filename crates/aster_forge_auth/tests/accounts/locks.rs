@@ -316,7 +316,7 @@ pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Ba
             .await
             .expect("an uncommitted change");
         let mut deciding = tokio::spawn({
-            let (store, waiter) = (store.clone(), waiter.clone());
+            let (store, waiter, session) = (store.clone(), waiter.clone(), session.clone());
             async move {
                 if judge_session {
                     in_session(&waiter, &store, &session, Recency::Any).await
