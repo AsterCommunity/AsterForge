@@ -1621,6 +1621,17 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
+  targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
+  db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
+  db_migration, cache, metrics, http and validation. Filters on the old targets (`RUST_LOG`, log
+  queries) need the new paths, for example:
+  - `aster_forge_cache::redis_cache` → `aster_forge_cache::backend::redis`;
+  - `aster_forge_runtime::lease` → `aster_forge_runtime::lease::supervisor`;
+  - `aster_forge_tasks::consumer` → `aster_forge_tasks::queue::consumer`;
+  - `aster_forge_tasks::schedule` → `aster_forge_tasks::scheduled::schedule::run`.
+
+  A filter on a crate (`aster_forge_tasks=debug`) is unchanged.
 - **`aster_forge_auth` laid out by domain, one path per item, its features named after the domains
   (breaking for every import and every feature list, #548)** — `src/` is grouped into
   `credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification` and `flows`,
