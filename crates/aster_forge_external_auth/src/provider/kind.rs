@@ -1,8 +1,4 @@
 //! Product-neutral provider kinds, protocol tags, and connector options.
-//!
-//! Application crates still own their external-auth tables and migrations. Products that persist
-//! the shared provider kind and protocol values can enable the optional `sea-orm` feature and use
-//! these enums directly as active enum fields without copying the wire contract.
 
 #[cfg(feature = "sea-orm")]
 use sea_orm::entity::prelude::*;
@@ -19,6 +15,10 @@ use utoipa::ToSchema;
 pub const EXTERNAL_AUTH_TYPE_STORAGE_LEN: u32 = 32;
 
 /// Built-in external authentication provider kinds.
+///
+/// Application crates still own their external-auth tables and migrations. Products that persist
+/// the shared provider kind and protocol values can enable the optional `sea-orm` feature and use
+/// these enums directly as active enum fields without copying the wire contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
 #[cfg_attr(feature = "sea-orm", derive(EnumIter, DeriveActiveEnum))]

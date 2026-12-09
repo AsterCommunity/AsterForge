@@ -1,9 +1,4 @@
 //! Product-neutral mail runtime configuration.
-//!
-//! Product crates still own the concrete configuration keys, default values and API error
-//! mapping. This module keeps the mail settings' types (each the rule and the stored form of one
-//! setting, declared by a product as an `aster_forge_config::system::ConfigKey`), plus the product-neutral
-//! runtime settings model used by shared sender implementations.
 
 use std::fmt;
 
@@ -42,6 +37,11 @@ pub const DEFAULT_MAIL_SECURITY: bool = true;
 ///
 /// `Debug` never prints the password: it shows `Some(<redacted>)` when one is set (by the same
 /// trim rule as [`Self::is_ready_for_delivery`]) and `None` otherwise.
+///
+/// Product crates still own the concrete configuration keys, default values and API error
+/// mapping. This crate keeps the mail settings' types (each the rule and the stored form of one
+/// setting, declared by a product as an `aster_forge_config::system::ConfigKey`) and this
+/// product-neutral runtime settings model, which the shared sender implementations use.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MailRuntimeSettings {
     /// SMTP relay host.

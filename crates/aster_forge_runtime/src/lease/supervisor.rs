@@ -1,52 +1,4 @@
 //! Runtime lease supervision for multi-instance services.
-//!
-//! A runtime lease protects process-level singleton groups such as schedulers,
-//! cleanup loops, outbox dispatchers, and other background producers that must
-//! run on only one service instance at a time. It is intentionally separate
-//! from task-row processing leases: task leases protect one persisted work item,
-//! while runtime leases decide which process is allowed to start a whole worker
-//! group.
-//!
-//! The storage backend is abstracted by [`RuntimeLeaseStore`]. Database-backed
-//! services use `RuntimeLeaseDbStore` (feature `store`); tests and other
-//! deployments can provide their own implementation. The supervisor remains
-//! conservative: if renewal fails or ownership is lost, it cancels the leased
-//! workload before trying to acquire the lease again.
-//!
-//! # Guarantees
-//!
-//! The lease alone is advisory. A leader whose renewal stalls (slow or locked
-//! database, process pause, clock skew between hosts) can keep running work
-//! after another instance has taken over. Two mechanisms narrow and close
-//! that window:
-//!
-//! - **Local deadline.** Every successful acquisition or renewal sets a
-//!   deadline on the monotonic clock: the instant the request was sent, plus
-//!   the TTL, minus the safety margin. When the deadline passes before a
-//!   renewal succeeds, the supervisor cancels the workload token and stops the
-//!   workload without waiting for the pending renewal call. Cancellation is
-//!   cooperative: a workload that checks the token before each new unit of
-//!   work stops starting new work at that point, while one that does not may
-//!   still start work until `stop_workload` returns, and running work keeps
-//!   running until the workload's own stop path ends it (for
-//!   `BackgroundTasks`, abort after its shutdown grace). The deadline narrows the
-//!   two-leader window but cannot close it for a write that is already in
-//!   flight.
-//! - **Fencing token.** Every acquisition increments the lease generation;
-//!   renewal never does. The workload receives a [`RuntimeLeaseFence`] for its
-//!   acquisition. A side-effecting write that checks the fence in the same
-//!   transaction (see `RuntimeLeaseDbStore::check_fence_in`, feature `store`)
-//!   is rejected once another acquisition has happened, which closes the
-//!   window for guarded writes. Unguarded writes have no such protection.
-//!
-//! # Time
-//!
-//! The supervisor reads no wall clock: its deadlines are monotonic. The store reads the
-//! wall-clock time it compares and writes from its own clock when it serves a call
-//! (`RuntimeLeaseDbStore`: the clock set on the `ForgeReady` it was connected from), and dates
-//! an acquisition or renewal to expire at [`runtime_lease_expires_at`] of that reading. That
-//! reading follows the instant the request was sent, so the stored expiry is never earlier than
-//! the local deadline assumes.
 
 use std::future::Future;
 use std::time::Duration;
@@ -337,6 +289,54 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
 /// `generation` of this process's latest acquisition once it has one. Acquisition failures are
 /// edge-triggered: the first of a run is a WARN, repeats are DEBUG, and the first acquisition
 /// attempt that reaches the store again is an INFO.
+///
+/// A runtime lease protects process-level singleton groups such as schedulers,
+/// cleanup loops, outbox dispatchers, and other background producers that must
+/// run on only one service instance at a time. It is intentionally separate
+/// from task-row processing leases: task leases protect one persisted work item,
+/// while runtime leases decide which process is allowed to start a whole worker
+/// group.
+///
+/// The storage backend is abstracted by [`RuntimeLeaseStore`]. Database-backed
+/// services use `RuntimeLeaseDbStore` (feature `store`); tests and other
+/// deployments can provide their own implementation. The supervisor remains
+/// conservative: if renewal fails or ownership is lost, it cancels the leased
+/// workload before trying to acquire the lease again.
+///
+/// # Guarantees
+///
+/// The lease alone is advisory. A leader whose renewal stalls (slow or locked
+/// database, process pause, clock skew between hosts) can keep running work
+/// after another instance has taken over. Two mechanisms narrow and close
+/// that window:
+///
+/// - **Local deadline.** Every successful acquisition or renewal sets a
+///   deadline on the monotonic clock: the instant the request was sent, plus
+///   the TTL, minus the safety margin. When the deadline passes before a
+///   renewal succeeds, the supervisor cancels the workload token and stops the
+///   workload without waiting for the pending renewal call. Cancellation is
+///   cooperative: a workload that checks the token before each new unit of
+///   work stops starting new work at that point, while one that does not may
+///   still start work until `stop_workload` returns, and running work keeps
+///   running until the workload's own stop path ends it (for
+///   `BackgroundTasks`, abort after its shutdown grace). The deadline narrows the
+///   two-leader window but cannot close it for a write that is already in
+///   flight.
+/// - **Fencing token.** Every acquisition increments the lease generation;
+///   renewal never does. The workload receives a [`RuntimeLeaseFence`] for its
+///   acquisition. A side-effecting write that checks the fence in the same
+///   transaction (see `RuntimeLeaseDbStore::check_fence_in`, feature `store`)
+///   is rejected once another acquisition has happened, which closes the
+///   window for guarded writes. Unguarded writes have no such protection.
+///
+/// # Time
+///
+/// The supervisor reads no wall clock: its deadlines are monotonic. The store reads the
+/// wall-clock time it compares and writes from its own clock when it serves a call
+/// (`RuntimeLeaseDbStore`: the clock set on the `ForgeReady` it was connected from), and dates
+/// an acquisition or renewal to expire at [`runtime_lease_expires_at`] of that reading. That
+/// reading follows the instant the request was sent, so the stored expiry is never earlier than
+/// the local deadline assumes.
 pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, StopFut>(
     store: Store,
     config: RuntimeLeaseConfig,

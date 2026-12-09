@@ -1,22 +1,5 @@
 //! Lists of accounts: what a product filters them by, a set of ids it contributes, the order and
 //! cursor of a page, and what a page and a label hold.
-//!
-//! One side orders and pages; the other contributes a set of account ids:
-//!
-//! - **Forge orders** (a sort key of the account table): [`AccountStore::page_in`] with an
-//!   [`AccountFilter`], and an [`AccountScope`] for the product's own conditions (a role, a team).
-//! - **The product orders** (a column of its own, say storage used): its own query, with
-//!   [`AccountFilter::restrict`] on its account column, then [`AccountStore::find_many_in`] for
-//!   the account fields of the page.
-//!
-//! Every list sees live accounts only. A row holding a value the store never writes is set aside
-//! and reported ([`UnreadableAccount`]), so the rest of the list still shows. Run a page, its
-//! count ([`AccountStore::count_in`](super::AccountStore::count_in), the one way to count) and
-//! the product's own reads in one `aster_forge_db::transaction::with_read_snapshot`, so they
-//! agree.
-//!
-//! [`AccountStore::page_in`]: super::AccountStore::page_in
-//! [`AccountStore::find_many_in`]: super::AccountStore::find_many_in
 
 use aster_forge_db::sort::SortOrder;
 use chrono::{DateTime, Utc};

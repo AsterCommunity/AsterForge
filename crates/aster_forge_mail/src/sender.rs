@@ -1,8 +1,4 @@
 //! Product-neutral mail sender implementations.
-//!
-//! This module owns the repeated mechanics for in-memory test delivery and SMTP delivery through
-//! `lettre`. Product crates still decide how runtime settings are read, how delivery errors map to
-//! their API error model, which test email copy they send, and how deliveries are audited.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -95,6 +91,10 @@ pub type MailSendResult<T> = std::result::Result<T, MailDeliveryError>;
 /// [`MailDeliveryError::NotConfigured`] and [`MailDeliveryError::TimedOut`], both retried by the
 /// outbox; it has no way to report a permanent refusal yet, which needs a Forge variant once
 /// such a sender exists.
+///
+/// This crate's senders own the repeated mechanics for in-memory test delivery and SMTP delivery
+/// through `lettre`. Product crates still decide how runtime settings are read, how delivery errors
+/// map to their API error model, which test email copy they send, and how deliveries are audited.
 #[async_trait]
 pub trait MailSender: Send + Sync {
     /// Sends a fully rendered message.

@@ -1,8 +1,4 @@
 //! Product-neutral health report models and runner.
-//!
-//! The types in this module describe component health and aggregate status.
-//! Product crates decide which components to probe and how to map the report
-//! into HTTP responses, task results, metrics, or admin UI payloads.
 
 mod registry;
 mod report;

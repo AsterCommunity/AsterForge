@@ -1,8 +1,4 @@
 //! Product-neutral mail message models.
-//!
-//! These types describe the message envelope and rendered body passed between product mail
-//! services, outbox workers, and test senders. They intentionally do not include product error
-//! types, audit context, persistence metadata, or delivery state.
 
 use std::fmt;
 
@@ -24,6 +20,10 @@ pub struct MailRecipient {
 ///
 /// `Debug` shows the envelope and the idempotency key but never the subject or the bodies, which
 /// can carry one-time codes and links.
+///
+/// It and [`MailRecipient`] describe the message envelope and rendered body passed between product
+/// mail services, outbox workers, and test senders. They intentionally do not include product error
+/// types, audit context, persistence metadata, or delivery state.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MailMessage {
     /// Sender mailbox.

@@ -1,22 +1,4 @@
 //! SQL written as text, recorded in the database query metrics (#191).
-//!
-//! `SeaORM` reports `execute_raw` and its query methods to the metric callback that
-//! [`Database::connect(..).metrics(..)`](crate::DatabaseOpen::metrics) installs, but not
-//! `ConnectionTrait::execute_unprepared`, and it keeps that callback private. [`ExecuteSql`] is
-//! the one way Forge runs SQL text, on any `ConnectionTrait`: a connection, a transaction
-//! (`DatabaseTransaction`, [`TransactionRef`](crate::transaction::TransactionRef)) or a
-//! migration's `SchemaManagerConnection`.
-//!
-//! - [`ExecuteSql::execute_sql`] runs one statement through the prepared-statement protocol. The
-//!   connection's own callback records it, exactly like a query builder's statement. Use it for
-//!   everything that protocol carries, which is nearly everything.
-//! - [`ExecuteSql::execute_unprepared_sql`] runs SQL the prepared-statement protocol refuses: a
-//!   `PostgreSQL` or `MySQL` script of several statements, and `MySQL` statements outside that
-//!   protocol (error 1295: `LOCK TABLES`, `UNLOCK TABLES`, `CREATE TRIGGER`, `DROP TRIGGER`, `SHUTDOWN`). The callback
-//!   cannot be reached from outside `SeaORM`, so the caller passes the recorder the handles were
-//!   opened with.
-//!
-//! Both return `SeaORM`'s `DbErr` unchanged; recording never alters the result.
 
 use crate::metrics::{DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric};
 use sea_orm::{ConnectionTrait, DbErr, ExecResult, Statement};
@@ -27,6 +9,24 @@ use std::time::Instant;
 ///
 /// Implemented for every `ConnectionTrait`; bring it into scope with
 /// `use aster_forge_db::ExecuteSql`.
+///
+/// `SeaORM` reports `execute_raw` and its query methods to the metric callback that
+/// [`Database::connect(..).metrics(..)`](crate::DatabaseOpen::metrics) installs, but not
+/// `ConnectionTrait::execute_unprepared`, and it keeps that callback private. `ExecuteSql` is
+/// the one way Forge runs SQL text, on any `ConnectionTrait`: a connection, a transaction
+/// (`DatabaseTransaction`, [`TransactionRef`](crate::transaction::TransactionRef)) or a
+/// migration's `SchemaManagerConnection`.
+///
+/// - [`ExecuteSql::execute_sql`] runs one statement through the prepared-statement protocol. The
+///   connection's own callback records it, exactly like a query builder's statement. Use it for
+///   everything that protocol carries, which is nearly everything.
+/// - [`ExecuteSql::execute_unprepared_sql`] runs SQL the prepared-statement protocol refuses: a
+///   `PostgreSQL` or `MySQL` script of several statements, and `MySQL` statements outside that
+///   protocol (error 1295: `LOCK TABLES`, `UNLOCK TABLES`, `CREATE TRIGGER`, `DROP TRIGGER`,
+///   `SHUTDOWN`). The callback cannot be reached from outside `SeaORM`, so the caller passes the
+///   recorder the handles were opened with.
+///
+/// Both return `SeaORM`'s `DbErr` unchanged; recording never alters the result.
 ///
 /// ```no_run
 /// use aster_forge_db::ExecuteSql;
