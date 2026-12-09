@@ -155,7 +155,14 @@ cutover: stop old instances before the new one migrates. (#139)
     locked, judged as the import would, `updated_at` set). New
     accounts continue after the legacy table's id high-water mark (sequence, `AUTO_INCREMENT`,
     `sqlite_sequence`), so a deleted user's id never names a new account. `Display` and `Debug` of
-    the report types never print an address.
+    the report types never print an address. `reshape(manager)`, its own recorded migration after
+    the import, turns the legacy table into the product's profile table
+    `aster_forge_auth::ACCOUNT_PROFILES_TABLE` (`account_profiles`): the moved columns dropped and
+    `id` made a key to the account table (one statement), `id`'s own counter removed, renamed;
+    each step judged from the catalog, so a rerun continues after a crash on `MySQL`
+    (`ReshapeOutcome::{Reshaped, AlreadyReshaped}`). Refused before any change:
+    `ProfilesTableExists`, `MissingAccounts`, `SequenceInUse` (`PostgreSQL`), `ForeignKeysOn` and
+    `TriggersOnUsers` (`SQLite`).
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
 - **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`

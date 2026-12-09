@@ -54,6 +54,13 @@ pub const ACCOUNTS_DOMAIN: aster_forge_db::schema::ReverseDns =
 #[cfg(feature = "store")]
 pub const ACCOUNTS_TABLE: &str = "aster_forge_auth_accounts";
 
+/// The products' profile table (feature `store`): what remains of a product's legacy `users` once
+/// the account import moved the account columns out (`accounts::import::AccountImport::reshape`),
+/// keyed by the account's `id`. A product table, not a Forge one; products name it from here in
+/// their entity and their migrations.
+#[cfg(feature = "store")]
+pub const ACCOUNT_PROFILES_TABLE: &str = "account_profiles";
+
 pub use public_id::{AccountPublicId, AccountPublicIdError};
 pub use session_version::SessionVersion;
 #[cfg(feature = "store")]

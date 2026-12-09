@@ -64,6 +64,52 @@ pub enum AccountImportError {
         /// Every table with a row referencing an account, by name.
         tables: Vec<String>,
     },
+    /// The reshape found both the legacy users table and the profile table
+    /// (`ACCOUNT_PROFILES_TABLE`): the product has a table of that name already. Nothing changed.
+    #[error(
+        "both the legacy users table and the profile table exist; rename or drop the other one"
+    )]
+    ProfilesTableExists,
+    /// Legacy ids without an account (at most 100 listed): the account import did not run, or
+    /// the legacy table gained rows after it. The reshape's key to the account table would refuse
+    /// them. Nothing changed.
+    #[error("{count} rows of {table} have no account; run the account import first", count = .ids.len())]
+    MissingAccounts {
+        /// The legacy users table.
+        table: &'static str,
+        /// The ids without an account, ascending.
+        ids: Vec<i64>,
+    },
+    /// On `PostgreSQL`, other columns' defaults draw from the sequence of the legacy table's `id`,
+    /// which the reshape drops (a profile's id is its account's). Every such column is listed
+    /// (`schema.table.column`); the product gives them their own sequence first. Nothing changed.
+    #[error(
+        "the id sequence of {table} is also the default of {columns:?}; give them their own first"
+    )]
+    SequenceInUse {
+        /// The legacy users table.
+        table: &'static str,
+        /// The other columns drawing from it.
+        columns: Vec<String>,
+    },
+    /// On `SQLite`, foreign key enforcement is on: the table rebuild would delete or detach the
+    /// product's rows that reference the legacy table. Run the reshape from a product migration
+    /// (`run_product_migrations` turns enforcement off for them); it never changes the setting
+    /// itself. Nothing changed.
+    #[error(
+        "foreign key enforcement is on; run the reshape from a product migration, which runs \
+         with it off"
+    )]
+    ForeignKeysOn,
+    /// On `SQLite`, triggers are defined on the legacy users table, which the table rebuild would
+    /// drop. The product drops them (or moves them to the profile table) first. Nothing changed.
+    #[error("{table} has triggers {triggers:?}, which the rebuild would drop; drop them first")]
+    TriggersOnUsers {
+        /// The legacy users table.
+        table: &'static str,
+        /// The triggers, by name.
+        triggers: Vec<String>,
+    },
     /// Legacy rows hold values no account can have; every one is listed in the report, with a
     /// fix where one can be proposed. Nothing changed.
     #[error("{} legacy account values cannot be imported; nothing changed", .0.refused.len())]
