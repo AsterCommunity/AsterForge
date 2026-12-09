@@ -12,8 +12,7 @@ use crate::{
         DavTarget,
     },
     wire::headers::{
-        DavIfEvaluationError, DavProtocolError, IfHeader, enforce_if_header,
-        enforce_if_header_with_backends,
+        DavIfEvaluationError, DavProtocolError, enforce_if_header, enforce_if_header_with_backends,
     },
     wire::request::DavMethod,
 };
@@ -211,75 +210,45 @@ pub fn plan_http_conditionals(
 /// Enforces `WebDAV` `If` first, then applies the RFC 9110 HTTP conditional planner.
 ///
 /// Tagged destination/resource conditions therefore fail with `WebDAV` `412` before the
-/// request-target HTTP conditions are considered. Product code still chooses the metadata
-/// snapshot passed to the HTTP planner.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The public conditional planner mirrors the RFC evaluation inputs explicitly."
-)]
+/// request-target HTTP conditions are considered. The `If` header, the origin and the method come
+/// from `request`'s head; `headers` are the request's HTTP headers. Product code still chooses the
+/// metadata snapshot passed to the HTTP planner.
 ///
 /// # Errors
 ///
 /// Returns an error when DAV `If` or HTTP conditional evaluation fails.
 pub async fn plan_conditionals<T: DavTarget>(
-    if_header: Option<&IfHeader>,
     resolver: &dyn DavIfStateResolver<Target = T>,
-    request_target: &T,
+    request: &DavRequestResource<'_, T>,
     prefix: &str,
-    request_scheme: &str,
-    request_host: &str,
-    method: DavMethod,
     headers: &HeaderMap,
     resource: DavConditionalResource<'_>,
 ) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
-    enforce_if_header(
-        if_header,
-        resolver,
-        request_target,
-        prefix,
-        request_scheme,
-        request_host,
-    )
-    .await
-    .map_err(map_if_error)?;
-    plan_http_conditionals(method, headers, resource).map_err(map_plan_error)
+    enforce_if_header(resolver, request, prefix)
+        .await
+        .map_err(map_if_error)?;
+    plan_http_conditionals(request.head().method, headers, resource).map_err(map_plan_error)
 }
 
 /// Enforces `WebDAV` `If` through the canonical backend ports, then applies HTTP conditions.
 ///
 /// This has the same WebDAV-first ordering as [`plan_conditionals`].
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The backend-aware planner keeps filesystem and lock ports explicit at the boundary."
-)]
 ///
 /// # Errors
 ///
 /// Returns an error when backend state lookup or conditional evaluation fails.
 pub async fn plan_conditionals_with_backends<T: DavTarget>(
-    if_header: Option<&IfHeader>,
     filesystem: &dyn DavFileSystem<Target = T>,
     lock_system: &dyn DavLockSystem<Target = T>,
-    request: &DavRequestResource<T>,
+    request: &DavRequestResource<'_, T>,
     prefix: &str,
-    request_scheme: &str,
-    request_host: &str,
-    method: DavMethod,
     headers: &HeaderMap,
     resource: DavConditionalResource<'_>,
 ) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
-    enforce_if_header_with_backends(
-        if_header,
-        filesystem,
-        lock_system,
-        request,
-        prefix,
-        request_scheme,
-        request_host,
-    )
-    .await
-    .map_err(map_if_error)?;
-    plan_http_conditionals(method, headers, resource).map_err(map_plan_error)
+    enforce_if_header_with_backends(filesystem, lock_system, request, prefix)
+        .await
+        .map_err(map_if_error)?;
+    plan_http_conditionals(request.head().method, headers, resource).map_err(map_plan_error)
 }
 
 fn map_if_error(error: DavIfEvaluationError) -> DavConditionalEvaluationError {

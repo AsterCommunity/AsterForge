@@ -24,17 +24,17 @@ use aster_forge_webdav::{
         DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
         DavDirectoryPageRequest, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavTarget, DavWriteError,
-        FsError, FsFuture, LsFuture,
+        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveFuture,
+        DavTarget, DavWriteError, FsError, FsFuture, LsFuture,
     },
     ports::credential::{
         DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
     },
     wire::headers::{
-        DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, DavTreeDepth,
-        enforce_if_header_with_backends, parse_if_header,
+        DavIfEvaluationError, DavProtocolErrorKind, DavTreeDepth, enforce_if_header_with_backends,
+        parse_if_header,
     },
-    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
+    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};
@@ -129,10 +129,10 @@ impl Namespace {
     }
 }
 
-impl DavFileSystem for Namespace {
+impl DavResolve for Namespace {
     type Target = Counted;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Counted> {
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, Counted> {
         // Walks from the root as an id-keyed backend does, and stops at the first missing
         // collection with an unmapped target.
         let mut ancestors = Vec::new();
@@ -155,7 +155,9 @@ impl DavFileSystem for Namespace {
         };
         Box::pin(async move { Ok(target) })
     }
+}
 
+impl DavFileSystem for Namespace {
     fn metadata<'a>(&'a self, target: &'a Counted) -> FsFuture<'a, Box<dyn DavMetaData>> {
         self.metadata_reads.lock().unwrap().push(target.resolution);
         let path = target.path.as_str();
@@ -386,45 +388,35 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
         headers.insert("If", HeaderValue::from_str(value).expect("If value"));
         parse_if_header(&headers).expect("If grammar")
     });
-    DavRequestHead {
-        method,
-        target: path(target),
-        origin: DavRequestOrigin {
-            scheme: "https".to_owned(),
-            host: "dav.example".to_owned(),
-        },
-        depth: None,
-        overwrite: DavOverwrite::Allowed,
-        destination: None,
-        if_header,
-    }
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let uri: http::Uri = format!("{PREFIX}{target}").parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
+    let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
+        .expect("request head");
+    head.method = method;
+    head.if_header = if_header;
+    head
 }
 
 /// Resolves the request's own resource, once, as the product does at the start of a request.
-fn resolve_request(files: &Namespace, request: &DavRequestHead) -> DavRequestResource<Counted> {
-    let target = DavRequestTarget {
-        target: request.target.clone(),
-        origin: request.origin.clone(),
-        mount_path: PREFIX,
-    };
-    block_on(DavRequestResource::resolve(files, &target)).expect("the request's resolution")
+fn resolve_request<'h>(
+    files: &Namespace,
+    request: &'h DavRequestHead,
+) -> DavRequestResource<'h, Counted> {
+    block_on(DavRequestResource::resolve(files, request)).expect("the request's resolution")
 }
 
 /// Evaluates the request's `If` header against its own resource.
 fn evaluate_if(
     files: &Namespace,
     locks: &Locks<Counted>,
-    request: &DavRequestHead,
-    resource: &DavRequestResource<Counted>,
+    resource: &DavRequestResource<'_, Counted>,
 ) -> Result<(), DavIfEvaluationError> {
     block_on(enforce_if_header_with_backends(
-        request.if_header.as_ref(),
-        files,
-        locks,
-        resource,
-        PREFIX,
-        &request.origin.scheme,
-        &request.origin.host,
+        files, locks, resource, PREFIX,
     ))
 }
 
@@ -442,7 +434,7 @@ fn the_if_header_reads_the_request_target_without_resolving_it() {
         let resource = resolve_request(&files, &request);
 
         assert_eq!(
-            evaluate_if(&files, &locks, &request, &resource),
+            evaluate_if(&files, &locks, &resource),
             Ok(()),
             "{if_header}"
         );
@@ -471,11 +463,7 @@ fn the_if_header_matches_the_request_collection_in_either_spelling() {
         let request = request(DavMethod::Put, requested, Some(&if_header));
         let resource = resolve_request(&files, &request);
 
-        assert_eq!(
-            evaluate_if(&files, &locks, &request, &resource),
-            Ok(()),
-            "{tagged}"
-        );
+        assert_eq!(evaluate_if(&files, &locks, &resource), Ok(()), "{tagged}");
         assert_eq!(files.resolved(), [requested], "{tagged}");
     }
 }
@@ -492,12 +480,13 @@ fn a_path_below_a_missing_collection_is_unmapped_and_its_parent_conflicts() {
     let needs_state = request_with(r#"</webdav/missing/new.txt> (["v1"])"#);
     let resource = resolve_request(&files, &needs_state);
     assert!(matches!(
-        evaluate_if(&files, &locks, &needs_state, &resource),
+        evaluate_if(&files, &locks, &resource),
         Err(DavIfEvaluationError::Protocol(error))
             if error.kind() == DavProtocolErrorKind::PreconditionFailed
     ));
     let negated = request_with(r#"</webdav/missing/new.txt> (Not ["v1"])"#);
-    assert_eq!(evaluate_if(&files, &locks, &negated, &resource), Ok(()));
+    let resource = resolve_request(&files, &negated);
+    assert_eq!(evaluate_if(&files, &locks, &resource), Ok(()));
 
     let put = request(DavMethod::Put, "/missing/new.txt", None);
     let target = resolve_request(&files, &put);
@@ -524,7 +513,7 @@ fn the_if_header_resolves_each_other_resource_once() {
     );
     let resource = resolve_request(&files, &request);
 
-    assert_eq!(evaluate_if(&files, &locks, &request, &resource), Ok(()));
+    assert_eq!(evaluate_if(&files, &locks, &resource), Ok(()));
 
     assert_eq!(files.resolved(), ["/doc.txt", "/other.txt", "/folder/"]);
     assert_eq!(*files.metadata_reads.lock().unwrap(), [1, 2]);
@@ -566,10 +555,9 @@ fn a_move_preflight_resolves_each_of_its_four_resources_once() {
         enforce_parent_collection(&files, &destination_parent)
             .await
             .expect("the destination's parent is a collection");
-        let credentials =
-            resolve_mutation_credentials(&request, alice(), &files, &locks, &source, PREFIX)
-                .await
-                .expect("If is true");
+        let credentials = resolve_mutation_credentials(alice(), &files, &locks, &source, PREFIX)
+            .await
+            .expect("If is true");
         // A MOVE changes its source, its destination and both parents; the transfer checks the
         // members.
         enforce_unlocked(&locks, source.target(), DavTreeDepth::Zero, &credentials)
@@ -629,7 +617,6 @@ fn unlock_and_refresh_read_the_request_target() {
 
     block_on(unlock(&locks, target, TOKEN, &credentials)).expect("alice removes her lock");
     let credentials = block_on(resolve_mutation_credentials(
-        &refreshing,
         alice(),
         &files,
         &locks,
@@ -670,10 +657,9 @@ fn a_lock_acquisition_reads_the_request_resource_once() {
             .prepare_lock(resource.target())
             .await
             .expect("room for a lock");
-        let credentials =
-            resolve_mutation_credentials(&request, alice(), &files, &locks, &resource, PREFIX)
-                .await
-                .expect("no If header");
+        let credentials = resolve_mutation_credentials(alice(), &files, &locks, &resource, PREFIX)
+            .await
+            .expect("no If header");
         // A lock on an unmapped URL creates a resource, which changes the parent.
         let parent = resolve_parent(&files, resource.target())
             .await
@@ -725,7 +711,7 @@ fn list(members: usize) -> (ListingCost, Vec<usize>) {
     let locks = counted_locks(Vec::new());
     let request = request(DavMethod::Propfind, "/list/", Some("(Not <urn:uuid:none>)"));
     let resource = resolve_request(&files, &request);
-    assert_eq!(evaluate_if(&files, &locks, &request, &resource), Ok(()));
+    assert_eq!(evaluate_if(&files, &locks, &resource), Ok(()));
     let target = resource.target();
     let listed = block_on(async {
         files.metadata(target).await.expect("the collection exists");

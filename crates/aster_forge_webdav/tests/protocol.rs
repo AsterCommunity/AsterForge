@@ -7,7 +7,8 @@ use std::time::Duration;
 use aster_forge_webdav::{
     path::{DavPath, DavPathError, child_relative_path, href_for_relative, parent_relative_path},
     ports::backend::{
-        DavBackendError, DavBackendErrorKind, DavIfResourceState, DavIfStateResolver, DavTarget,
+        DavBackendError, DavBackendErrorKind, DavIfResourceState, DavIfStateResolver,
+        DavRequestResource, DavResolve, DavResolveFuture, DavTarget,
     },
     wire::headers::{
         DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, Depth, IfHeader,
@@ -45,8 +46,32 @@ impl DavTarget for PathTarget {
     }
 }
 
-fn request_target(path: &str) -> PathTarget {
-    PathTarget(DavPath::new(path).expect("request path"))
+/// A request head for `path`, parsed as a transport does.
+fn request_target(path: &str) -> DavRequestHead {
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let uri: Uri = format!("/webdav{path}").parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    DavRequestHead::parse_known_method(DavMethod::Put, &target, &HeaderMap::new())
+        .expect("request head")
+}
+
+/// Evaluates `if_header` as the `If` header of the request `head`.
+fn evaluate(
+    resolver: &MockIfStateResolver,
+    head: &DavRequestHead,
+    if_header: Option<&IfHeader>,
+) -> Result<(), DavIfEvaluationError> {
+    let mut head = head.clone();
+    head.if_header = if_header.cloned();
+    futures::executor::block_on(async {
+        let resource = DavRequestResource::resolve(resolver, &head)
+            .await
+            .map_err(DavBackendError::from)?;
+        enforce_if_header(resolver, &resource, "/webdav").await
+    })
 }
 
 #[derive(Default)]
@@ -56,14 +81,16 @@ struct MockIfStateResolver {
     calls: Mutex<Vec<String>>,
 }
 
-#[async_trait]
-impl DavIfStateResolver for MockIfStateResolver {
+impl DavResolve for MockIfStateResolver {
     type Target = PathTarget;
 
-    async fn resolve(&self, path: &DavPath) -> Result<PathTarget, DavBackendError> {
-        Ok(PathTarget(path.clone()))
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
+        Box::pin(async move { Ok(PathTarget(path.clone())) })
     }
+}
 
+#[async_trait]
+impl DavIfStateResolver for MockIfStateResolver {
     async fn resolve_if_state(
         &self,
         target: &PathTarget,
@@ -470,26 +497,12 @@ fn if_evaluator_uses_or_between_lists_and_and_inside_each_list() {
     };
     let matching =
         parsed_if(r#"(<urn:uuid:missing>) (<urn:uuid:one> ["etag-1"] Not <urn:uuid:other>)"#);
-    futures::executor::block_on(enforce_if_header(
-        Some(&matching),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ))
-    .expect("one complete state list should satisfy the header");
+    evaluate(&resolver, &target, Some(&matching))
+        .expect("one complete state list should satisfy the header");
 
     let mismatched = parsed_if(r#"(<urn:uuid:one> ["other"])"#);
-    let error = futures::executor::block_on(enforce_if_header(
-        Some(&mismatched),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ))
-    .expect_err("every condition in one list must match");
+    let error = evaluate(&resolver, &target, Some(&mismatched))
+        .expect_err("every condition in one list must match");
     assert!(matches!(
         error,
         DavIfEvaluationError::Protocol(error)
@@ -520,38 +533,16 @@ fn if_evaluator_uses_or_between_tagged_resource_groups() {
         ..MockIfStateResolver::default()
     };
     let matching = parsed_if(r"</webdav/a.txt> (<urn:uuid:a>) </webdav/b.txt> (<urn:uuid:b>)");
-    futures::executor::block_on(enforce_if_header(
-        Some(&matching),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ))
-    .expect("all tagged resource groups match");
+    evaluate(&resolver, &target, Some(&matching)).expect("all tagged resource groups match");
 
     let partially_matching =
         parsed_if(r"</webdav/a.txt> (<urn:uuid:a>) </webdav/b.txt> (<urn:uuid:wrong>)");
-    futures::executor::block_on(enforce_if_header(
-        Some(&partially_matching),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ))
-    .expect("one matching tagged-list production satisfies the complete If header");
+    evaluate(&resolver, &target, Some(&partially_matching))
+        .expect("one matching tagged-list production satisfies the complete If header");
 
     let mismatched =
         parsed_if(r"</webdav/a.txt> (<urn:uuid:wrong-a>) </webdav/b.txt> (<urn:uuid:wrong-b>)");
-    let error = futures::executor::block_on(enforce_if_header(
-        Some(&mismatched),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ));
+    let error = evaluate(&resolver, &target, Some(&mismatched));
     assert!(matches!(
         error,
         Err(DavIfEvaluationError::Protocol(error))
@@ -564,27 +555,13 @@ fn if_evaluator_scopes_tagged_uris_before_calling_the_product_resolver() {
     let target = request_target("/request.txt");
     let resolver = MockIfStateResolver::default();
     let outside_origin = parsed_if(r"<https://other.example/webdav/a.txt> (Not <urn:x>)");
-    futures::executor::block_on(enforce_if_header(
-        Some(&outside_origin),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ))
-    .expect("negated state should match an out-of-scope resource");
+    evaluate(&resolver, &target, Some(&outside_origin))
+        .expect("negated state should match an out-of-scope resource");
     assert!(resolver.calls.lock().expect("call log lock").is_empty());
 
     let decoded = parsed_if(r"</webdav/current%20file.txt> (Not <urn:x>)");
-    futures::executor::block_on(enforce_if_header(
-        Some(&decoded),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ))
-    .expect("mount-scoped percent-encoded path should resolve");
+    evaluate(&resolver, &target, Some(&decoded))
+        .expect("mount-scoped percent-encoded path should resolve");
     assert_eq!(
         resolver.calls.lock().expect("call log lock").as_slice(),
         ["/current file.txt"]
@@ -596,14 +573,7 @@ fn if_evaluator_separates_protocol_and_backend_failures() {
     let target = request_target("/request.txt");
     let invalid = parsed_if(r"<https:/broken> (Not <urn:x>)");
     let resolver = MockIfStateResolver::default();
-    let error = futures::executor::block_on(enforce_if_header(
-        Some(&invalid),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ));
+    let error = evaluate(&resolver, &target, Some(&invalid));
     assert!(matches!(
         error,
         Err(DavIfEvaluationError::Protocol(error))
@@ -615,14 +585,7 @@ fn if_evaluator_separates_protocol_and_backend_failures() {
         ..MockIfStateResolver::default()
     };
     let header = parsed_if(r"(Not <urn:x>)");
-    let error = futures::executor::block_on(enforce_if_header(
-        Some(&header),
-        &resolver,
-        &target,
-        "/webdav",
-        "https",
-        "dav.example",
-    ));
+    let error = evaluate(&resolver, &target, Some(&header));
     assert!(matches!(
         error,
         Err(DavIfEvaluationError::Backend(error))
@@ -744,7 +707,7 @@ fn request_head_parses_method_specific_contract() {
     let request = DavRequestHead::parse_known_method(method, &target, &request_headers)
         .expect("COPY request head should parse");
 
-    assert_eq!(request.target.as_str(), "/source.txt");
+    assert_eq!(request.target().as_str(), "/source.txt");
     assert_eq!(request.origin.scheme, "https");
     assert_eq!(request.origin.host, "dav.example");
     assert_eq!(request.depth, Some(Depth::Zero));
@@ -816,7 +779,7 @@ fn request_head_accepts_a_root_mount() {
     .expect("root-mounted WebDAV should accept descendant paths");
     let request = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
         .expect("root-mounted WebDAV should accept descendant paths");
-    assert_eq!(request.target.as_str(), "/folder/source.txt");
+    assert_eq!(request.target().as_str(), "/folder/source.txt");
 }
 
 #[test]
