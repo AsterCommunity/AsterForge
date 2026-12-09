@@ -1,13 +1,19 @@
 //! One deferred request, in one transaction: the account under its lock, the product's profile
-//! and admission, the allowance, the link, the mail and the audit.
+//! and admission, the allowance, the link, the mail and the audit, all within
+//! [`DELIVERY_DEADLINE`].
+
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_validation::login::LoginIdentifier;
+use rand::RngExt as _;
 
 use super::Inner;
 use super::error::FlowError;
-use super::hooks::{AccountHooks, LinkMail, MailFlow};
+use super::hooks::{AccountHooks, LinkAudit, LinkMail, MailFlow};
 use super::policy::{MailPolicy, purpose};
 use super::queue::Request;
 use crate::account::stage::{Cooldown, NoAccount, Open, Token};
@@ -16,6 +22,103 @@ use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
+
+/// How long one delivery may take: its transaction from the account's lock to the commit, the
+/// product's hooks and any deadlock retry included. A delivery past it is rolled back (the account,
+/// its allowance slots and its link row are free again at once) and dropped, with one WARN naming
+/// the flow and the stage it was in; it is not retried. Past it at the `commit` stage, the commit
+/// may have landed: the WARN says so by its stage. Forge writes the outbox and audit rows itself,
+/// so a delivery takes milliseconds; the deadline bounds what a profile or admission hook that
+/// waits on the network would otherwise hold: the account's row, against its sign-in and its
+/// password change, one of the worker's two delivery slots, and a database connection.
+pub const DELIVERY_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The idempotency key of one delivery's outbox and audit rows: the flow and 128 random bits, so a
+/// link mailed again is a mail and an entry of its own. A deadlock retry draws a new one: the
+/// rolled-back attempt left no row. A commit whose outcome is lost is not retried.
+fn delivery_key(flow: MailFlow) -> IdempotencyKey {
+    let mut bytes = [0_u8; 16];
+    rand::rng().fill(&mut bytes[..]);
+    let key = format!(
+        "aster-forge-auth:{}:{}",
+        flow.as_str(),
+        data_encoding::HEXLOWER.encode(&bytes)
+    );
+    IdempotencyKey::parse(&key).unwrap_or_else(|_| unreachable!("a short ASCII key"))
+}
+
+/// Where a delivery is, for the WARN of one past [`DELIVERY_DEADLINE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Stage {
+    Lock,
+    Profile,
+    Admission,
+    Allowance,
+    Link,
+    Mail,
+    Audit,
+    Commit,
+}
+
+impl Stage {
+    const ALL: [Self; 8] = [
+        Self::Lock,
+        Self::Profile,
+        Self::Admission,
+        Self::Allowance,
+        Self::Link,
+        Self::Mail,
+        Self::Audit,
+        Self::Commit,
+    ];
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lock => "lock",
+            Self::Profile => "profile",
+            Self::Admission => "admission",
+            Self::Allowance => "allowance",
+            Self::Link => "link",
+            Self::Mail => "mail",
+            Self::Audit => "audit",
+            Self::Commit => "commit",
+        }
+    }
+}
+
+/// The stage a delivery reached, shared with the deadline that may cut it.
+struct Progress(AtomicU8);
+
+impl Progress {
+    const fn new() -> Self {
+        Self(AtomicU8::new(Stage::Lock as u8))
+    }
+
+    fn reach(&self, stage: Stage) {
+        self.0.store(stage as u8, Ordering::Relaxed);
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::ALL
+            .get(usize::from(self.0.load(Ordering::Relaxed)))
+            .copied()
+            .unwrap_or(Stage::Lock)
+    }
+}
+
+/// Why a request was dropped.
+enum Dropped<E> {
+    Failed(FlowError<E>),
+    /// Past [`DELIVERY_DEADLINE`], at this stage: rolled back.
+    PastDeadline(Stage),
+}
+
+impl<E> From<FlowError<E>> for Dropped<E> {
+    fn from(error: FlowError<E>) -> Self {
+        Self::Failed(error)
+    }
+}
 
 /// How a request ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,15 +188,21 @@ impl<H: AccountHooks> Inner<H> {
                 outcome = outcome.as_str(),
                 "account flow request decided"
             ),
-            Err(error) => aster_forge_logging::warn!(
+            Err(Dropped::Failed(error)) => aster_forge_logging::warn!(
                 flow = flow.as_str(),
                 error = &error as &dyn std::error::Error,
                 "account flow request dropped"
             ),
+            Err(Dropped::PastDeadline(stage)) => aster_forge_logging::warn!(
+                flow = flow.as_str(),
+                stage = stage.as_str(),
+                deadline_ms = u64::try_from(DELIVERY_DEADLINE.as_millis()).unwrap_or(u64::MAX),
+                "account flow request dropped: its delivery passed the deadline and was rolled back"
+            ),
         }
     }
 
-    async fn decide(&self, request: &Request<H::Context>) -> Result<Outcome, FlowError<H::Error>> {
+    async fn decide(&self, request: &Request<H::Context>) -> Result<Outcome, Dropped<H::Error>> {
         let policy = self.policy();
         if !policy.takes(request.flow) {
             return Ok(Outcome::Disabled);
@@ -107,15 +216,20 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::Unknown);
         };
         let id = found.account().id();
-        with_transaction_retry(
+        let progress = Progress::new();
+        // Dropping the transaction's future at the deadline rolls it back.
+        let delivery = with_transaction_retry(
             &AuthConnection::new(self.db()),
             &RetryConfig::deadlock(),
             |Attempt { txn, .. }| {
-                Box::pin(self.attempt(txn, id, request, policy.mail(request.flow)))
+                Box::pin(self.attempt(txn, id, request, policy.mail(request.flow), &progress))
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
-        )
-        .await
+        );
+        match tokio::time::timeout(DELIVERY_DEADLINE, delivery).await {
+            Ok(outcome) => Ok(outcome?),
+            Err(_) => Err(Dropped::PastDeadline(progress.stage())),
+        }
     }
 
     async fn attempt(
@@ -124,8 +238,10 @@ impl<H: AccountHooks> Inner<H> {
         id: AccountId,
         request: &Request<H::Context>,
         mail: &MailPolicy,
+        progress: &Progress,
     ) -> Result<Outcome, FlowError<H::Error>> {
         let flow = request.flow;
+        progress.reach(Stage::Lock);
         let AccountLock::Held(held) = self.accounts.lock(auth, id).await? else {
             return Ok(Outcome::Unknown);
         };
@@ -137,6 +253,7 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::NotEligible);
         }
         let hooks = &self.hooks;
+        progress.reach(Stage::Profile);
         let Some(profile) = hooks
             .lock_profile_in(held.auth(), &account)
             .await
@@ -144,6 +261,7 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(Outcome::NoProfile);
         };
+        progress.reach(Stage::Admission);
         if !hooks
             .admits_in(held.auth(), &account, &profile, flow)
             .await
@@ -159,6 +277,7 @@ impl<H: AccountHooks> Inner<H> {
             .plan_link_in(held.auth(), purpose, &subject, Some(&target))
             .await?;
         let cooling = held.advance::<Cooldown>();
+        progress.reach(Stage::Allowance);
         let decision = self
             .cooldowns
             .try_take_in(
@@ -172,28 +291,44 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::AllowanceUsedUp);
         }
         let token = cooling.advance::<Token>();
+        progress.reach(Stage::Link);
         let link = self
             .tokens
             .mail_link_in(token.auth(), plan, mail.lifetime())
             .await?;
         let repeat = link.is_repeat();
-        hooks
-            .send_mail_in(
-                token.auth(),
-                LinkMail {
+        let key = delivery_key(flow);
+        progress.reach(Stage::Mail);
+        let outbox_row = hooks
+            .link_mail(
+                &LinkMail {
                     flow,
                     account: &account,
                     link: link.secret(),
                     expires_at: link.expires_at(),
                     repeat,
+                    key: &key,
                 },
+                &request.context,
             )
-            .await
             .map_err(FlowError::Hook)?;
-        hooks
-            .record_in(token.auth(), &account, flow, &request.context)
-            .await
+        let db = token.auth().transaction();
+        // The key is this delivery's own and new: the row is created, never already present.
+        let _ = self.outbox.create_in(&db, outbox_row).await?;
+        progress.reach(Stage::Audit);
+        let audit_row = hooks
+            .link_audit(
+                &LinkAudit {
+                    flow,
+                    account: &account,
+                    repeat,
+                    key: &key,
+                },
+                &request.context,
+            )
             .map_err(FlowError::Hook)?;
+        let _ = self.audit.create_in(&db, audit_row).await?;
+        progress.reach(Stage::Commit);
         Ok(Outcome::Mailed { repeat })
     }
 }

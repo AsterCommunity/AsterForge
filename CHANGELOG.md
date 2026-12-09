@@ -68,13 +68,19 @@ cutover: stop old instances before the new one migrates. (#139)
   parse, queue and return without database work, the same for every address;
   `DeferredMailWorker::run` delivers each request in one transaction (the account locked first,
   the product's profile and admission through `AccountHooks`, the allowance of a new link or the
-  live one again, the link, the mail and the audit), two at a time, retrying a deadlock three
-  times, isolating a panic and draining on shutdown. `FlowStores::connect` takes the three stores
-  from one `ForgeReady`; `FlowPolicy` holds the lifetimes, the allowances and `PasswordSignIn`
-  (with it off, a reset is refused on the request path, and a queued one dropped), and
-  `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
-  dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
-  again.
+  live one again, the link, then the outbox row and the audit row), two at a time, retrying a
+  deadlock three times, isolating a panic and draining on shutdown. The product composes the two
+  rows in the synchronous `AccountHooks::link_mail` and `link_audit` (no transaction, nothing to
+  wait on), keyed by a fresh idempotency key per delivery; Forge writes them with
+  `MailOutboxStore::create_in` and `AuditLogStore::create_in` in the delivery's transaction, so a
+  mail is queued only if the delivery commits. A delivery is bounded by `DELIVERY_DEADLINE` (10 s,
+  the whole transaction): past it, it is rolled back and dropped with one WARN naming the stage,
+  not retried. `FlowStores::connect` takes the account, link, allowance, outbox and audit stores
+  from one `ForgeReady` and the process's `RuntimeId`; `FlowPolicy` holds the lifetimes, the
+  allowances and `PasswordSignIn` (with it off, a reset is refused on the request path, and a
+  queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a
+  full queue, a request dropped after its retries or past the deadline, a killed process) wrote
+  nothing and took no allowance; the user asks again.
 
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI

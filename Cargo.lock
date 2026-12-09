@@ -583,11 +583,13 @@ dependencies = [
 name = "aster_forge_auth"
 version = "0.1.0-beta.1"
 dependencies = [
+ "aster_forge_audit",
  "aster_forge_cache",
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_db_migration",
  "aster_forge_logging",
+ "aster_forge_mail",
  "aster_forge_test",
  "aster_forge_utils",
  "aster_forge_validation",

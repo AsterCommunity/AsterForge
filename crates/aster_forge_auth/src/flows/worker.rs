@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use aster_forge_logging::Instrument as _;
 use tokio::task::JoinSet;
 
 use super::Inner;
@@ -46,7 +47,8 @@ impl<H: AccountHooks> DeferredMailWorker<H> {
     /// stops the worker too: from then on every request is refused.
     ///
     /// What is lost: a request refused because the queue was full, a request dropped after three
-    /// retries (a deadlock) or an error, and the waiting requests when the process is killed.
+    /// retries (a deadlock), an error or [`DELIVERY_DEADLINE`](super::DELIVERY_DEADLINE), and the
+    /// waiting requests when the process is killed.
     /// None of them wrote anything or took any allowance; the user asks again.
     #[must_use = "spawn the worker's future at once: requests are accepted from this call on"]
     pub fn run(
@@ -67,7 +69,9 @@ impl<H: AccountHooks> DeferredMailWorker<H> {
                         break;
                     };
                     let inner = Arc::clone(inner);
-                    running.spawn(async move { inner.deliver(request).await });
+                    // Its WARNs go where the worker's go.
+                    running
+                        .spawn(async move { inner.deliver(request).await }.with_current_dispatch());
                 }
                 if stopping && running.is_empty() {
                     break;

@@ -8,11 +8,12 @@
 //! - **The worker decides, in one transaction per request.** [`DeferredMailWorker::run`] looks
 //!   the account up, locks it, checks its state, asks the product ([`AccountHooks`]) for its
 //!   profile and admission, takes the flow's allowance (a new link or the live one again, as
-//!   `VerificationTokenStore::plan_link_in` says), mails the link and records it: all of it, or
-//!   none.
+//!   `VerificationTokenStore::plan_link_in` says), and writes the mail to the outbox and the
+//!   entry to the audit log, both composed by the product: all of it, or none, within
+//!   [`DELIVERY_DEADLINE`].
 //! - **What can be lost, and what that costs.** A request refused because the queue was full
-//!   (answered as accepted), one dropped after three retries or another error, and those waiting
-//!   when the process is killed: none of them wrote anything or took any allowance, and the user
+//!   (answered as accepted), one dropped after three retries, another error or the deadline,
+//!   and those waiting when the process is killed: none of them wrote anything or took any allowance, and the user
 //!   asks again.
 //!
 //! | State of the account | Password reset | Activation mail |
@@ -25,7 +26,12 @@
 //! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | as above |
 //!
 //! ```ignore
-//! let stores = FlowStores::connect(&ready, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
+//! let stores = FlowStores::connect(
+//!     &ready,
+//!     TokenKeys::derive(&master_key),
+//!     CooldownKey::derive(&master_key),
+//!     runtime_id, // the process's, as the outbox dispatcher's
+//! )?;
 //! let (flows, worker) = AccountFlows::new(stores, hooks, policy);
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
@@ -39,7 +45,10 @@
 
 use std::sync::{Arc, RwLock};
 
+use aster_forge_audit::AuditLogStore;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
+use aster_forge_mail::MailOutboxStore;
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::login::LoginIdentifier;
 use sea_orm::DatabaseConnection;
@@ -54,8 +63,9 @@ mod policy;
 mod queue;
 mod worker;
 
+pub use deliver::DELIVERY_DEADLINE;
 pub use error::RequestRefused;
-pub use hooks::{AccountHooks, LinkMail, MailFlow};
+pub use hooks::{AccountHooks, LinkAudit, LinkMail, MailFlow};
 pub use policy::{ACTIVATION, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use worker::DeferredMailWorker;
@@ -63,31 +73,38 @@ pub use worker::DeferredMailWorker;
 use queue::{Pushed, Queue, Request};
 
 /// The stores the flows write, connected from one `ForgeReady`, so the flows' transactions and
-/// every store are on the one database.
+/// every store are on the one database: the accounts, the links, the allowances, and the mail
+/// outbox and the audit log the deliveries write.
 #[derive(Clone, Debug)]
 pub struct FlowStores {
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
+    outbox: MailOutboxStore,
+    audit: AuditLogStore,
 }
 
 impl FlowStores {
-    /// The account, link and allowance stores of `ready`, with the link keys and the allowance
-    /// key ([`TokenKeys::derive`] and [`CooldownKey::derive`] from the master key, say).
+    /// The account, link, allowance, mail outbox and audit stores of `ready`, with the link keys
+    /// and the allowance key ([`TokenKeys::derive`] and [`CooldownKey::derive`] from the master
+    /// key, say) and the process's runtime id (the outbox store's; the flows only insert rows).
     ///
     /// # Errors
     ///
-    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account and
-    /// verification migration sets.
+    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account, verification,
+    /// mail and audit migration sets.
     pub fn connect(
         ready: &ForgeReady,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
+        instance: RuntimeId,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
             accounts: AccountStore::connect(ready)?,
             tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
             cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
+            outbox: MailOutboxStore::connect_with(ready, instance)?,
+            audit: AuditLogStore::connect(ready)?,
         })
     }
 }
@@ -97,6 +114,8 @@ pub(crate) struct Inner<H: AccountHooks> {
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
+    outbox: MailOutboxStore,
+    audit: AuditLogStore,
     hooks: H,
     policy: RwLock<Arc<FlowPolicy>>,
     queue: Queue<H::Context>,
@@ -148,6 +167,8 @@ impl<H: AccountHooks> AccountFlows<H> {
             accounts: stores.accounts,
             tokens: stores.tokens,
             cooldowns: stores.cooldowns,
+            outbox: stores.outbox,
+            audit: stores.audit,
             hooks,
             policy: RwLock::new(Arc::new(policy)),
             queue: Queue::new(),

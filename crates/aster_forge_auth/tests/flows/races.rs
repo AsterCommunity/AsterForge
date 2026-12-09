@@ -51,7 +51,7 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
         .expect("commit the change");
     running.drain().await;
     assert_eq!(
-        world.hooks.mails(),
+        world.mails().await,
         [],
         "no longer named so: nothing mailed"
     );

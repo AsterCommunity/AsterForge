@@ -620,11 +620,12 @@ feature `account-flows`（隐含 `accounts`、`verification`、`credentials`）�
 - **请求路径不碰数据库**：`AccountFlows::request_password_reset(email, ctx)` 和 `request_activation(identifier, ctx)` 不是 `async`，只解析输入、入队、返回，对任何地址（存在与否）都一样。可能的拒绝是 `RequestRefused::{Disabled, Malformed, WorkerStopped}`：密码登录关闭时重置直接 `Disabled`（不解析地址），输入不合法是 `Malformed`，worker 没在运行是 `WorkerStopped`（对所有人都是 503）。
 - **队列**：最多 `DEFERRED_QUEUE_CAPACITY`（1024）个等待中的请求，每个（流程, 地址或用户名）只占一项。队列满时照样回答"已接受"，这一段只记一条 WARN。worker 没在运行时的拒绝也是这一段只记一条 ERROR，worker 启动时记一条 INFO 带上之前拒绝的次数。
 - **worker**：`DeferredMailWorker::run(shutdown)` 调用时就开始接受请求，返回的 future 要立刻 spawn。两个请求并发，每个一个任务、一个事务；死锁或可重试的 hook 错误重试三次后丢弃；panic 被隔离、记录，worker 继续；收到 shutdown 后拒绝新请求、把排着的送完再结束；future 被丢弃也会停止。
-- **一个请求一个事务**：事务外按地址或用户名查账号，事务里第一条语句锁账号；确认仍叫这个名字、状态适合这个流程；`lock_profile_in`、`admits_in`；规划链接（还有效的再发一次或新签）；按 `is_repeat` 取重发或新链接的额度；寄链接，`send_mail_in`、`record_in`。要么全部提交，要么什么都没有。
+- **一个请求一个事务**：事务外按地址或用户名查账号，事务里第一条语句锁账号；确认仍叫这个名字、状态适合这个流程；`lock_profile_in`、`admits_in`；规划链接（还有效的再发一次或新签）；按 `is_repeat` 取重发或新链接的额度；写链接；产品用 `link_mail`、`link_audit` 组好发件箱行和审计行，Forge 在同一个事务里用 `aster_forge_mail`、`aster_forge_audit` 的 `create_in` 写入。要么全部提交，要么什么都没有。
+- **投递时限**：`DELIVERY_DEADLINE`（10 秒）覆盖整个投递事务，从锁账号到提交，产品的 hook 和死锁重试都算在内。超时就回滚（账号行、额度槽和链接行立刻释放）并丢弃，记一条 WARN，写明流程和卡在哪一步（`stage`），不重试；`stage` 为 `commit` 时提交可能已经生效。邮件和审计由 Forge 自己写，组装它们的两个 hook 是同步的、拿不到事务，不可能在投递里发信；时限兜住的是 `lock_profile_in`、`admits_in` 里的网络调用，否则会在整个调用期间占着账号行（挡住这个账号的登录和改密码）、两个投递槽之一和一个数据库连接。
 - **状态**：重置寄给待激活、未核实、已假定、已证明的账号；激活邮件只寄给待激活的账号；待认领、停用、没有 profile、不被接纳、额度用完、已经不叫这个名字的都不寄。
-- **会丢什么**：队列满时的请求、重试后被丢弃的请求、进程被杀时排着的请求。它们都没写任何东西，也没占额度，用户再申请一次即可。
-- **配置**：`FlowStores::connect(&ready, TokenKeys, CooldownKey)` 从同一个 `ForgeReady` 连三个 store，事务和 store 不可能落在两个库上。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`；`AccountFlows::set_policy` 运行时替换，已经排队的重置在密码登录关闭后被丢弃。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`。
-- **hook**（`AccountHooks`，都在事务里，没有默认实现）：`lock_profile_in`、`admits_in`（`Account` 阶段），`send_mail_in(LinkMail)`、`record_in`（`Token` 阶段），`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
+- **会丢什么**：队列满时的请求、重试后被丢弃的请求、超过投递时限的请求、进程被杀时排着的请求。它们都没写任何东西，也没占额度，用户再申请一次即可。
+- **配置**：`FlowStores::connect(&ready, TokenKeys, CooldownKey, RuntimeId)` 从同一个 `ForgeReady` 连账号、链接、额度、发件箱和审计五个 store，事务和 store 不可能落在两个库上；`RuntimeId` 是发件箱 store 的进程标识（投递只插行）。产品的迁移要带上账号、验证、`aster_forge_mail` 和 `aster_forge_audit` 的迁移集。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`；`AccountFlows::set_policy` 运行时替换，已经排队的重置在密码登录关闭后被丢弃。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`。
+- **hook**（`AccountHooks`，没有默认实现，出错整个投递回滚）：`lock_profile_in`、`admits_in`（异步，`Account` 阶段，在事务里读产品自己的行）；`link_mail(&LinkMail, &Context) -> MailOutboxCreate`、`link_audit(&LinkAudit, &Context) -> AuditLogCreate`（同步，不拿事务，只组行），幂等键用 `idempotency_key()`，每次投递 Forge 新生成一个，重发的链接也是单独一封信、一条审计；`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
 
 ## 决策日志
 

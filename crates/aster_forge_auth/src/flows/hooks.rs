@@ -2,16 +2,19 @@
 
 use std::future::Future;
 
+use aster_forge_audit::AuditLogCreate;
+use aster_forge_mail::MailOutboxCreate;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use crate::AuthTxn;
-use crate::account::stage::{Account as AccountStage, Token};
+use crate::account::stage::Account as AccountStage;
 use crate::accounts::Account;
 use crate::verification::LinkSecret;
 
 /// The flow a deferred request runs.
-/// Exhaustive on purpose: a product's `send_mail_in` and `record_in` match every flow, so a new
-/// one is a compile error there rather than a wrong template.
+/// Exhaustive on purpose: a product's `link_mail` and `link_audit` match every flow, so a new one
+/// is a compile error there rather than a wrong template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MailFlow {
     /// A password reset link, to the account's address.
@@ -31,14 +34,15 @@ impl MailFlow {
     }
 }
 
-/// A link mail for [`AccountHooks::send_mail_in`]: the product renders its template and queues
-/// it, in the transaction. `Debug` hides the link.
+/// A link mail for [`AccountHooks::link_mail`] to compose into the product's outbox row.
+/// `Debug` hides the link.
 pub struct LinkMail<'a> {
     pub(super) flow: MailFlow,
     pub(super) account: &'a Account,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) repeat: bool,
+    pub(super) key: &'a IdempotencyKey,
 }
 
 impl LinkMail<'_> {
@@ -66,11 +70,53 @@ impl LinkMail<'_> {
         self.expires_at
     }
 
-    /// Whether the live link is mailed again (`true`) or a new one (`false`). The same link may
-    /// be mailed several times: give every mail an idempotency key of its own.
+    /// Whether the live link is mailed again (`true`) or a new one (`false`).
     #[must_use]
     pub const fn is_repeat(&self) -> bool {
         self.repeat
+    }
+
+    /// The outbox row's idempotency key: this delivery's own, so a link mailed again is a mail
+    /// of its own. Use it as [`MailOutboxCreate::idempotency_key`].
+    #[must_use]
+    pub const fn idempotency_key(&self) -> &IdempotencyKey {
+        self.key
+    }
+}
+
+/// The audit entry of a mailed link, for [`AccountHooks::link_audit`] to compose.
+#[derive(Debug)]
+pub struct LinkAudit<'a> {
+    pub(super) flow: MailFlow,
+    pub(super) account: &'a Account,
+    pub(super) repeat: bool,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl LinkAudit<'_> {
+    /// Which flow's link was mailed.
+    #[must_use]
+    pub const fn flow(&self) -> MailFlow {
+        self.flow
+    }
+
+    /// The account, as read under its lock.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+
+    /// Whether the live link was mailed again (`true`) or a new one (`false`).
+    #[must_use]
+    pub const fn is_repeat(&self) -> bool {
+        self.repeat
+    }
+
+    /// The audit row's idempotency key: this delivery's own. Use it as
+    /// [`AuditLogCreate::idempotency_key`].
+    #[must_use]
+    pub const fn idempotency_key(&self) -> &IdempotencyKey {
+        self.key
     }
 }
 
@@ -85,13 +131,17 @@ impl std::fmt::Debug for LinkMail<'_> {
     }
 }
 
-/// The product's part of the account flows, all inside the flow's transaction: its profile row,
-/// its admission rules, its mail and its audit. No method has a default body; an error rolls the
-/// whole transaction back.
+/// The product's part of the account flows. No method has a default body; an error rolls the
+/// whole delivery back.
 ///
-/// The methods run under the account's lock, in this order: [`Self::lock_profile_in`] and
-/// [`Self::admits_in`] at the `Account` stage, then (after the allowance and the link)
-/// [`Self::send_mail_in`] and [`Self::record_in`] at the `Token` stage.
+/// Under the account's lock, in this order: [`Self::lock_profile_in`] and [`Self::admits_in`]
+/// read the product's rows at the `Account` stage, in the transaction; then, after the allowance
+/// and the link, [`Self::link_mail`] and [`Self::link_audit`] compose the outbox row and the
+/// audit row, which Forge writes in the same transaction (`aster_forge_mail` and
+/// `aster_forge_audit`). The two compose hooks are synchronous and get no transaction: they cannot
+/// wait on anything, so a mail is never sent from inside the delivery. The two reading hooks can;
+/// keep them to the product's own rows: the whole delivery must end within
+/// [`DELIVERY_DEADLINE`](super::DELIVERY_DEADLINE), or it is rolled back and dropped.
 pub trait AccountHooks: Send + Sync + 'static {
     /// The product's error. [`Self::is_retryable`] tells which ones running the transaction
     /// again may cure.
@@ -119,22 +169,31 @@ pub trait AccountHooks: Send + Sync + 'static {
         flow: MailFlow,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
-    /// Queues `mail` in the product's outbox, in the transaction, so it is sent only if the
-    /// transaction commits.
-    fn send_mail_in(
+    /// The outbox row of `mail`: the product's template code and payload (the link's URL built
+    /// from [`LinkMail::link`], its expiry), to [`Account::email`], keyed by
+    /// [`LinkMail::idempotency_key`]. Forge inserts it in the delivery's transaction, so it is
+    /// sent (by the outbox dispatcher, after the commit) only if the delivery commits.
+    ///
+    /// # Errors
+    ///
+    /// The product's error, when it cannot compose the mail; the delivery rolls back.
+    fn link_mail(
         &self,
-        txn: &AuthTxn<'_, Token>,
-        mail: LinkMail<'_>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
-
-    /// Writes the audit row of a mailed link, in the transaction.
-    fn record_in(
-        &self,
-        txn: &AuthTxn<'_, Token>,
-        account: &Account,
-        flow: MailFlow,
+        mail: &LinkMail<'_>,
         context: &Self::Context,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    ) -> Result<MailOutboxCreate, Self::Error>;
+
+    /// The audit row of a mailed link, keyed by [`LinkAudit::idempotency_key`], from the request's
+    /// `context` (the client address, say). Forge inserts it in the delivery's transaction.
+    ///
+    /// # Errors
+    ///
+    /// The product's error, when it cannot compose the entry; the delivery rolls back.
+    fn link_audit(
+        &self,
+        audit: &LinkAudit<'_>,
+        context: &Self::Context,
+    ) -> Result<AuditLogCreate, Self::Error>;
 
     /// Whether running the whole transaction again may cure `error` (a deadlock in the product's
     /// statements, say). Three retries at most.
