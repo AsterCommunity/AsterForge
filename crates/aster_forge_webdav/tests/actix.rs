@@ -329,7 +329,7 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
         .to_http_request();
     let target = aster_forge_webdav::transport::actix::request_target(&unknown, "/webdav")
         .expect("unknown method target should parse");
-    assert_eq!(target.target.as_str(), "/folder/file.txt");
+    assert_eq!(target.target().as_str(), "/folder/file.txt");
     assert!(
         aster_forge_webdav::transport::actix::request_head(&unknown, "/webdav")
             .expect("target should parse")

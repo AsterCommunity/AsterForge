@@ -15,7 +15,7 @@ use crate::{
     path::DavPath,
     ports::credential::{DavMutationCredentials, DavPrincipalId},
     wire::headers::DavTreeDepth,
-    wire::request::DavRequestTarget,
+    wire::request::DavRequestHead,
     wire::xml::DavXmlFragment,
 };
 
@@ -234,8 +234,7 @@ pub struct DavIfResourceState {
     pub lock_tokens: Vec<String>,
 }
 
-/// A resource of one request, resolved once by its backend ([`DavFileSystem::resolve`],
-/// [`DavIfStateResolver::resolve`]).
+/// A resource of one request, resolved once by its backend ([`DavResolve::resolve`]).
 ///
 /// The ports that read a resource take this value instead of a [`DavPath`], so a backend that
 /// stores resources by id turns a path into a resource once per request, and a second resolution of
@@ -251,31 +250,88 @@ pub trait DavTarget: Send + Sync {
     fn path(&self) -> &DavPath;
 }
 
+/// Why a path could not be resolved. There is no "not found": every path in the mount resolves
+/// ([`DavResolve::resolve`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DavResolveError {
+    /// The adapter may not look at the namespace for this principal.
+    #[error("the namespace may not be read")]
+    Forbidden,
+    /// The path names something the adapter cannot represent, such as a name its storage rejects.
+    #[error("the path cannot be represented")]
+    InvalidInput,
+    /// The adapter could not read the namespace.
+    #[error("the namespace could not be read")]
+    Internal,
+}
+
+impl From<DavResolveError> for DavBackendError {
+    fn from(error: DavResolveError) -> Self {
+        Self::new(match error {
+            DavResolveError::Forbidden => DavBackendErrorKind::Forbidden,
+            DavResolveError::InvalidInput => DavBackendErrorKind::InvalidInput,
+            DavResolveError::Internal => DavBackendErrorKind::Internal,
+        })
+    }
+}
+
+/// Pinned future returned by [`DavResolve::resolve`].
+pub type DavResolveFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, DavResolveError>> + Send + 'a>>;
+
+/// Turns a path into the backend's resolved resource: the one port that resolves, shared by
+/// [`DavFileSystem`] and [`DavIfStateResolver`].
+pub trait DavResolve: Send + Sync {
+    /// The resolved resource the backend's read ports take.
+    type Target: DavTarget;
+
+    /// Resolves `path` once for the request. Every later read of the resource takes the result.
+    ///
+    /// Every path in the mount resolves. A path that maps to nothing, **also one below a missing
+    /// collection**, resolves to an unmapped target, whose metadata is [`FsError::NotFound`] and
+    /// whose `If` state has no entity tag. An adapter that looks paths up by id stops its walk at
+    /// the first missing segment and returns that unmapped target: the protocol answers for it
+    /// are the engine's (412 for an `If` condition that needs state, 409 for a missing parent,
+    /// RFC 4918 §9.3.1, §9.7.1), and the parent's locks still apply to it. [`DavResolveError`]
+    /// has no "not found" for that reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure when the adapter cannot read the namespace or may not look at it.
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, Self::Target>;
+}
+
 /// The resource a request names in its own URL, resolved once: the one its untagged `If` lists and
 /// its own checks apply to.
 ///
-/// Only [`Self::resolve`] builds one, from the request's [`DavRequestTarget`]. A destination, a
-/// parent or a resource named by an `If` tag is a plain [`DavFileSystem::Target`], so it cannot
-/// stand in where the request's own resource is meant.
+/// Only [`Self::resolve`] builds one, from the parsed request it belongs to, and it keeps that
+/// request: the functions that evaluate the request's `If` header take only this value, so the
+/// header and the resource cannot come from different requests. A destination, a parent or a
+/// resource named by an `If` tag is a plain [`DavResolve::Target`] and cannot stand in for it.
 #[derive(Debug)]
-pub struct DavRequestResource<T> {
+pub struct DavRequestResource<'h, T> {
+    head: &'h DavRequestHead,
     target: T,
 }
 
-impl<T: DavTarget> DavRequestResource<T> {
-    /// Resolves the request's own path through `filesystem`, once for the request.
+impl<'h, T: DavTarget> DavRequestResource<'h, T> {
+    /// Resolves the target of `head` through `resolver`, once for the request.
     ///
     /// # Errors
     ///
     /// Returns the backend's failure when it cannot resolve the path.
     pub async fn resolve(
-        filesystem: &dyn DavFileSystem<Target = T>,
-        request: &DavRequestTarget<'_>,
-    ) -> FsResult<Self> {
-        filesystem
-            .resolve(&request.target)
-            .await
-            .map(|target| Self { target })
+        resolver: &dyn DavResolve<Target = T>,
+        head: &'h DavRequestHead,
+    ) -> Result<Self, DavResolveError> {
+        let target = resolver.resolve(head.target()).await?;
+        Ok(Self { head, target })
+    }
+
+    /// The parsed request the resource belongs to.
+    #[must_use]
+    pub const fn head(&self) -> &'h DavRequestHead {
+        self.head
     }
 
     /// The resolved resource, for the ports that read it.
@@ -287,20 +343,7 @@ impl<T: DavTarget> DavRequestResource<T> {
 
 /// Product adapter used while evaluating `WebDAV` `If` conditions.
 #[async_trait]
-pub trait DavIfStateResolver: Send + Sync {
-    /// The resolved resource that [`Self::resolve_if_state`] reads.
-    type Target: DavTarget;
-
-    /// Resolves a resource named by a tagged `If` list.
-    ///
-    /// A path that maps to nothing still resolves, also below a missing collection: its state has
-    /// no entity tag. See [`DavFileSystem::resolve`].
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the adapter cannot read the namespace.
-    async fn resolve(&self, path: &DavPath) -> Result<Self::Target, DavBackendError>;
-
+pub trait DavIfStateResolver: DavResolve {
     /// Reads the protocol-visible `If` state of one resolved resource.
     ///
     /// # Errors
@@ -578,24 +621,7 @@ pub struct DavProp {
 /// COPY, MOVE and DELETE go through [`crate::methods::mutation::DavMutationPort`]. Dead properties have no port: a
 /// product reads them by its own resource identity, in one query for each directory page, and
 /// writes them in a transaction that checks the request's credentials again.
-pub trait DavFileSystem: Send + Sync {
-    /// The resolved resource that [`Self::metadata`] and the request's [`DavLockSystem`] read.
-    type Target: DavTarget;
-
-    /// Resolves `path` once for the request. Every later read of the resource takes the result.
-    ///
-    /// Every path in the mount resolves. A path that maps to nothing, **also one below a missing
-    /// collection**, resolves to an unmapped target, whose [`Self::metadata`] is
-    /// [`FsError::NotFound`]. An adapter that looks paths up by id stops its walk at the first
-    /// missing segment and returns that unmapped target, not an error: the protocol answers for
-    /// it are the engine's (412 for an `If` condition that needs state, 409 for a missing parent,
-    /// RFC 4918 §9.3.1, §9.7.1), and the parent's locks still apply to it.
-    ///
-    /// # Errors
-    ///
-    /// Returns a failure only when the adapter cannot read the namespace or may not look at it;
-    /// never [`FsError::NotFound`]. The engine passes any failure on as a backend failure.
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Self::Target>;
+pub trait DavFileSystem: DavResolve {
     /// Reads protocol-visible metadata for one resolved resource.
     fn metadata<'a>(&'a self, target: &'a Self::Target) -> FsFuture<'a, Box<dyn DavMetaData>>;
     /// Creates the collection at `path` and checks the parent's locks again in the same
@@ -834,7 +860,7 @@ impl<'a, T> DavLockRenewal<'a, T> {
 /// The methods that list locks may include expired ones, which Forge drops by [`Self::now`]. In
 /// their own transactions, `lock` and `refresh` check expiry themselves.
 pub trait DavLockSystem: Send + Sync {
-    /// The resolved resource the lock reads take: the request's [`DavFileSystem::Target`].
+    /// The resolved resource the lock reads take: the request's [`DavResolve::Target`].
     type Target: DavTarget;
 
     /// Reads the clock that lock timeouts are measured with.

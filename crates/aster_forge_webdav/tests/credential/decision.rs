@@ -310,7 +310,7 @@ fn trailing_slashes_do_not_separate_lock_roots() {
     assert_eq!(
         block_on(enforce_unlocked(
             &locks,
-            &on(&request.target),
+            &on(&request.target()),
             INF,
             &credentials
         )),

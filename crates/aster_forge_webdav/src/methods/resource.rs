@@ -6,7 +6,9 @@ use http::{HeaderValue, StatusCode};
 use crate::wire::response::no_store_empty_response;
 use crate::{
     path::{DavPath, href_for_dav_path},
-    ports::backend::{DavBackendError, DavFileSystem, DavResourceKind, DavTarget, FsError},
+    ports::backend::{
+        DavBackendError, DavFileSystem, DavResolveError, DavResourceKind, DavTarget, FsError,
+    },
     wire::headers::{DavOverwrite, DavTreeDepth, Depth},
     wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
     wire::response::DavResponse,
@@ -97,7 +99,7 @@ impl<T> DavParent<T> {
 }
 
 /// Resolves the canonical parent of `target`. A missing parent resolves too, unmapped
-/// ([`DavFileSystem::resolve`]), and [`enforce_parent_collection`] answers it with 409.
+/// ([`DavResolve::resolve`](crate::ports::backend::DavResolve::resolve)), and [`enforce_parent_collection`] answers it with 409.
 ///
 /// # Errors
 ///
@@ -105,7 +107,7 @@ impl<T> DavParent<T> {
 pub async fn resolve_parent<T: DavTarget>(
     filesystem: &dyn DavFileSystem<Target = T>,
     target: &T,
-) -> Result<DavParent<T>, FsError> {
+) -> Result<DavParent<T>, DavResolveError> {
     let parent = match target.path().parent() {
         Some(parent) => Some(filesystem.resolve(&parent).await?),
         None => None,
