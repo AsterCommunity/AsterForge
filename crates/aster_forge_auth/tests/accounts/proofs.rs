@@ -1,11 +1,12 @@
 //! The proofs: which tokens make which session proof, and the password as a first factor.
 
 use aster_forge_auth::credentials::{
-    CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
+    CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff, LoginBackoffPolicy,
 };
 use aster_forge_auth::sessions::{
     AccessReviewProof, PasswordChangeProof, Refresh, SessionProofError,
 };
+use aster_forge_utils::time::TimeSource;
 use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::*;
@@ -181,6 +182,102 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
             "{login}: a deleted account is unknown"
         );
     }
+    close(database, db).await;
+}
+
+/// At sign-in an account that may not sign in is absent (47, 2026-12-09): with its right password,
+/// one awaiting activation, one awaiting a claim and a disabled one get what an unknown name gets,
+/// attempt for attempt, the backoff starting on the same attempt; the right password never resets
+/// it. One that may sign in is accepted.
+pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend: Backend) {
+    let (database, db, store, clock) = open(backend).await;
+    let _alice = alice(&db, &store).await;
+    for (username, standing) in [
+        ("aaron", NewStanding::AwaitingActivation),
+        ("claire", NewStanding::Assumed),
+        ("dennis", NewStanding::Assumed),
+    ] {
+        let _made = create_with(
+            &db,
+            &store,
+            username,
+            &format!("{username}@example.com"),
+            standing,
+        )
+        .await
+        .account();
+    }
+    execute(
+        &db,
+        &format!("UPDATE {TABLE} SET email_standing = 'awaiting_claim' WHERE username = 'claire'"),
+    )
+    .await;
+    execute(
+        &db,
+        &format!("UPDATE {TABLE} SET status = 'disabled' WHERE username = 'dennis'"),
+    )
+    .await;
+    let backoff = LoginBackoff::new(
+        Arc::new(aster_forge_cache::MemoryCache::new(
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+        )),
+        "test-login",
+        LoginBackoffPolicy::default(),
+        clock.clone() as Arc<dyn TimeSource>,
+    );
+    let verifier = CredentialVerifier::new(hasher(), backoff, POLICY)
+        .await
+        .expect("verifier");
+    let outcomes = async |identifier: &str| {
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let outcome = verifier
+                .verify(
+                    CredentialAttempt {
+                        identifier,
+                        password: "pw",
+                        source: "192.0.2.1".parse().expect("address"),
+                    },
+                    |identifier: &LoginIdentifier| {
+                        let (identifier, store, db) =
+                            (identifier.clone(), store.clone(), db.clone());
+                        async move { store.find_login_in(&db, &identifier).await }
+                    },
+                )
+                .await
+                .expect("verify");
+            seen.push(match outcome {
+                CredentialOutcome::Accepted(_) => "accepted".to_owned(),
+                CredentialOutcome::Rejected(rejection) => rejection.reason().as_str().to_owned(),
+                CredentialOutcome::Backoff { .. } => "backoff".to_owned(),
+            });
+        }
+        seen
+    };
+    let unknown = outcomes("nobody").await;
+    assert_eq!(
+        unknown,
+        [
+            "unknown_account",
+            "unknown_account",
+            "unknown_account",
+            "backoff"
+        ],
+        "an unknown name backs off on the fourth attempt"
+    );
+    for name in ["aaron", "claire", "dennis"] {
+        assert_eq!(
+            outcomes(name).await,
+            unknown,
+            "{name} with its right password"
+        );
+    }
+    assert_eq!(
+        outcomes("alice").await[0],
+        "accepted",
+        "an account that may sign in is accepted"
+    );
     close(database, db).await;
 }
 

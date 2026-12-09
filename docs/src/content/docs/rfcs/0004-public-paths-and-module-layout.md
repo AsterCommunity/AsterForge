@@ -5,7 +5,7 @@ title: "RFC 0004：每个公开项只有一条公开路径，模块文件与模�
 | 字段 | 值 |
 | --- | --- |
 | 编号 | RFC 0004 |
-| 状态 | 已接受（2026-12-10） |
+| 状态 | 已实施（2026-12-10） |
 | 日期 | 2026-12-10 |
 | 跟踪 issue | [#561](https://github.com/AsterCommunity/AsterForge/issues/561) |
 | 相关 | RFC 0001（#178）、epic #558（#548–#557） |
@@ -82,12 +82,13 @@ Forge crate 的每个公开项**只有一条公开路径**。crate 要么通过�
 
 ## 落实
 
-守卫 `scripts/ci/check-public-paths.py` 在 `rust.yml` 的 policies job 里运行。它用 tree-sitter 读取每个 `src/`，遇到以下三种情况就失败：
+守卫 `scripts/ci/check-public-paths.py` 在 `rust.yml` 的 policies job 里运行。它用 tree-sitter 读取每个 `src/`，遇到以下四种情况就失败：
 - `pub use` re-export 了同一位置声明的 `pub mod` 里的东西（规则 1）；
+- 并列声明的两个模块，名字只差一个 `s`，或者一个是另一个加前缀（`<other>_`）或加后缀（`_<other>`）（规则 4）。判断依据是模块树（同一个文件或同一个内联模块里的 `mod` 声明），不是文件名。测试模块（`#[cfg(test)]`、`tests`、`*_tests`，以及测试文件里声明的模块）不受此限。按设计就相关的一对模块列在守卫的 `ALLOWED_PAIRS` 表里，并写明理由，例如 middleware 的 `metrics` / `metrics_auth`。表里某一对如果已经不存在，CI 会失败，所以这张表只记现存的组合；
 - `src/` 里的模块用了 `#[path]`（规则 5）；
 - 存在 `mod.rs` 文件（规则 5）。
 
-规则 2、3、4、6 要靠判断，由 review 负责。守卫分不清什么是领域、什么是工具。
+规则 2、3、6 要靠判断，由 review 负责；名字检查看不出来的规则 4 情况（两个意思几乎相同的名字）也一样。守卫分不清什么是领域、什么是工具。
 
 还违反守卫规则的 crate 列在守卫的 `PENDING` 表里，每个都附上它的布局 issue。这些 crate 的问题只打印、不让 CI 失败；如果表里某个 crate 已经没有问题了，CI 会失败，直到把这一项删掉。这张表只减不增：修好某个 crate 的 PR 同时删掉它那一项，不许新增条目。
 

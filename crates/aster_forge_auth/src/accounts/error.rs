@@ -48,6 +48,10 @@ pub enum AccountStoreError {
     /// rolls back. `StampError::Database` may be retryable.
     #[error("the new account's times could not be set")]
     AfterInsert(#[source] StampError),
+    /// The username row `create` claimed was not there to hold: nothing was held. Return it, so
+    /// the transaction rolls back.
+    #[error("the claimed username could not be held")]
+    ClaimLost,
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
     /// classification.
     #[error("the account database operation failed")]

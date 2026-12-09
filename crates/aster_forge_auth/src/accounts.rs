@@ -19,10 +19,29 @@
 //!
 //! Every transaction that writes runs on `aster_forge_db`'s retrying boundaries over an
 //! [`AuthConnection`](crate::AuthConnection).
+//!
+//! # Lists
+//!
+//! One side orders and pages; the other contributes a set of account ids:
+//!
+//! - **Forge orders** (a sort key of the account table): [`AccountStore::page_in`] with an
+//!   [`AccountFilter`], and an [`AccountScope`] for the product's own conditions (a role, a team).
+//! - **The product orders** (a column of its own, say storage used): its own query, with
+//!   [`AccountFilter::restrict`] on its account column, then [`AccountStore::find_many_in`] for
+//!   the account fields of the page.
+//!
+//! Every list sees live accounts only. A row holding a value the store never writes is set aside
+//! and reported ([`UnreadableAccount`]), so the rest of the list still shows. Run a page, its count
+//! ([`AccountStore::count_in`](crate::accounts::AccountStore::count_in), the one way to count) and
+//! the product's own reads in one `aster_forge_db::transaction::with_read_snapshot`, so they agree.
+//!
+//! [`AccountStore::page_in`]: crate::accounts::AccountStore::page_in
+//! [`AccountStore::find_many_in`]: crate::accounts::AccountStore::find_many_in
 
 pub(crate) mod entity;
 mod error;
 mod held;
+mod holds;
 #[cfg(feature = "migrations")]
 pub mod import;
 mod list;
@@ -35,9 +54,13 @@ mod store;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 
+pub use crate::shared::setting::{RegistrationWindow, RegistrationWindowBounds};
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
-pub use held::{AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount};
+pub use held::{
+    AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount, NewlyCreated,
+    TakenAddress,
+};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,

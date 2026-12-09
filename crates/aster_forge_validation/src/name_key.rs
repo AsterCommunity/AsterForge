@@ -66,8 +66,10 @@
 //!
 //! The keys are stored, so the folding is pinned: ICU4X `icu_normalizer` and `icu_casemap`
 //! 2.4.0 and their data crates (`icu_normalizer_data`, `icu_casemap_data`,
-//! `icu_properties_data`), all exactly `=2.4.0` behind feature `name-key`, which carry Unicode
-//! 18.0.0 for all three steps; and the vectors in `tests/name_key.rs`. Unicode's stability
+//! `icu_properties_data`), all exactly `=2.4.0`, which carry Unicode 18.0.0 for all three steps;
+//! and the vectors in `tests/name_key.rs`. `icu_normalizer` and its data are the crate's one
+//! normalizer, in every build (file names and email addresses compose with it too, #513); the
+//! others come with feature `name-key`. Unicode's stability
 //! policies freeze the folding of assigned characters, so the vectors cannot see a data update;
 //! the exact pins can. The price for a product: no `icu_normalizer`, `icu_casemap` or their data
 //! above 2.4.x anywhere in its dependency graph (today `idna` asks for `^2.2`). A different
@@ -97,7 +99,8 @@ use std::fmt;
 
 use aster_forge_crypto::Sha256Hasher;
 use icu_casemap::CaseMapperBorrowed;
-use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+
+use crate::unicode::{nfc, nfd};
 
 /// The tag in front of every key's hash input; its version names the folding rule.
 const KEY_TAG: &[u8] = b"com.astercosm.forge.name_key/v1";
@@ -183,16 +186,14 @@ impl fmt::Debug for FoldedName {
 
 /// NFD, full case folding, `ı` to `i`, NFC: the module's rule.
 fn fold(name: &str) -> String {
-    let decomposed = DecomposingNormalizerBorrowed::new_nfd().normalize(name);
+    let decomposed = nfd(name);
     let folded = CaseMapperBorrowed::new().fold_string(&decomposed);
     let folded: Cow<'_, str> = if folded.contains('\u{131}') {
         Cow::Owned(folded.replace('\u{131}', "i"))
     } else {
         folded
     };
-    ComposingNormalizerBorrowed::new_nfc()
-        .normalize(&folded)
-        .into_owned()
+    nfc(&folded).into_owned()
 }
 
 mod serde_impl;

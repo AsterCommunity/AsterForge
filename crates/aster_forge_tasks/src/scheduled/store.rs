@@ -1,19 +1,4 @@
 //! Database-backed scheduled task catalog and claim store (feature `store`).
-//!
-//! Scheduled task rows persist product runtime schedules across process restarts and coordinate
-//! due-work claims across service instances. The table `aster_forge_scheduled_tasks` belongs to
-//! this crate's domain ([`DOMAIN`]): its entity is crate-private, its migration entries are
-//! `crate::migrations()` (feature `migrations`), and products reach it only through
-//! [`ScheduledTaskDbStore`], the [`ScheduledTaskStore`] implementation built from a verified
-//! `ForgeReady`. The name keeps the `Db` suffix because [`ScheduledTaskStore`] is the
-//! backend-neutral contract; this is its database implementation. Product crates still own task
-//! names, intervals, execution bodies, and outcome records.
-//!
-//! The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
-//! call, before the call's statements. Every write is one autocommitted statement that takes no
-//! lock first, so no lock witness precedes the reading: it is [`Clock::now_unlocked`] with
-//! [`WaitBound::RowLocksOf`] the other single-statement writes of the same row, which hold its
-//! lock only for their own statement.
 
 use std::time::Duration;
 
@@ -169,6 +154,21 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 /// ```compile_fail,E0412
 /// fn row(_: aster_forge_tasks::Model) {}
 /// ```
+///
+/// Scheduled task rows persist product runtime schedules across process restarts and coordinate
+/// due-work claims across service instances. The table `aster_forge_scheduled_tasks` belongs to
+/// this crate's domain ([`DOMAIN`]): its entity is crate-private, its migration entries are
+/// `crate::migrations()` (feature `migrations`), and products reach it only through
+/// [`ScheduledTaskDbStore`], the [`ScheduledTaskStore`] implementation built from a verified
+/// `ForgeReady`. The name keeps the `Db` suffix because [`ScheduledTaskStore`] is the
+/// backend-neutral contract; this is its database implementation. Product crates still own task
+/// names, intervals, execution bodies, and outcome records.
+///
+/// The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
+/// call, before the call's statements. Every write is one autocommitted statement that takes no
+/// lock first, so no lock witness precedes the reading: it is [`Clock::now_unlocked`] with
+/// [`WaitBound::RowLocksOf`] the other single-statement writes of the same row, which hold its
+/// lock only for their own statement.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskDbStore {
     db: DatabaseConnection,

@@ -239,7 +239,7 @@ fn the_report_lists_every_group_escaped_and_display_lists_none() {
     let DbErr::Migration(report) = DbErr::from(many) else {
         panic!("a refusal becomes DbErr::Migration");
     };
-    assert_eq!(report.lines().count(), 1 + super::error::REPORT_LINES + 1);
+    assert_eq!(report.lines().count(), 1 + crate::REFUSAL_REPORT_LINES + 1);
     assert!(report.ends_with("- and 2 more"), "{report}");
 
     // A group of many rows lists the first ones and how many more.
