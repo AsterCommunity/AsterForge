@@ -14,6 +14,8 @@ async fn seed_refused(db: &DatabaseConnection) {
     "frozen".clone_into(&mut unknown_status.status);
     let mut no_sessions = Legacy::new(6, "frida");
     no_sessions.session_version = 0;
+    let mut at_the_largest = Legacy::new(9, "ivan").email("ivan@x.example");
+    at_the_largest.session_version = i64::MAX;
     let mut bad_public_id = Legacy::new(7, "gina");
     // Version 1, not 4.
     bad_public_id.public_uuid = Some(public_uuid(7).replacen("4000", "1000", 1));
@@ -29,6 +31,7 @@ async fn seed_refused(db: &DatabaseConnection) {
             no_sessions,
             bad_public_id,
             Legacy::new(8, "hugo").email("CAROL@x.example"),
+            at_the_largest,
         ],
     )
     .await;
@@ -117,6 +120,13 @@ pub(super) async fn a_refusal_lists_every_value_and_changes_nothing(backend: Bac
                 },
                 None,
             ),
+            refused(
+                9,
+                ImportField::SessionVersion,
+                &i64::MAX.to_string(),
+                ImportProblem::AtTheLargest,
+                Some(AccountFix::ResetSessionVersion),
+            ),
         ]
     );
     let Err(AccountImportError::Refused(again)) = import(Shape::Yggdrasil).run(&manager).await
@@ -171,7 +181,16 @@ pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend
         account(&store, &db, 5).await.status(),
         AccountStatus::Active
     );
-    assert_eq!(account(&store, &db, 6).await.session_version().value(), 1);
+    assert_eq!(
+        account(&store, &db, 6).await.session_version().value(),
+        2,
+        "reset to 1, then moved on by one"
+    );
+    assert_eq!(
+        account(&store, &db, 9).await.session_version().value(),
+        2,
+        "the largest one, reset the same way"
+    );
     assert_ne!(
         account(&store, &db, 7)
             .await

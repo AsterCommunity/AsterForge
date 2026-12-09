@@ -59,7 +59,11 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     let bert = account(&store, &db, 2).await;
     assert_eq!(bert.status(), AccountStatus::Disabled);
     assert!(bert.must_change_password());
-    assert_eq!(bert.session_version().value(), 7);
+    assert_eq!(
+        bert.session_version().value(),
+        8,
+        "moved on by one: every token issued before the upgrade ends"
+    );
     let carl = account(&store, &db, 3).await;
     assert_eq!(
         (carl.standing(), carl.has_password()),
