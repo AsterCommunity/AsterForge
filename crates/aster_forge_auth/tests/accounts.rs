@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, NewAccount,
-    NewStanding, NoSecondFactors, PasskeyVerification, Recency, SessionKind, SessionLock,
-    SessionProof, SignInLock,
+    NewStanding, NoSecondFactors, PasskeyVerification, Recency, SecondFactorInput, SessionKind,
+    SessionLock, SessionProof, SignInLock,
 };
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::{
@@ -318,6 +318,16 @@ fn jwt_domain() -> JwtDomain {
 
 /// A token pair for `account`'s current session version, issued at `issued`.
 fn tokens(account: &Account, restriction: Restriction, issued: i64) -> AuthTokenPair {
+    tokens_of(account, "session-1", restriction, issued)
+}
+
+/// The tokens of the session `session` of `account`.
+fn tokens_of(
+    account: &Account,
+    session: &str,
+    restriction: Restriction,
+    issued: i64,
+) -> AuthTokenPair {
     JwtSigner::new(
         JwtKey::hmac(KEY).expect("key"),
         jwt_domain(),
@@ -326,7 +336,7 @@ fn tokens(account: &Account, restriction: Restriction, issued: i64) -> AuthToken
     )
     .issue(
         account.public_id(),
-        SessionId::new("session-1").expect("session id"),
+        SessionId::new(session).expect("session id"),
         account.session_version(),
         restriction,
         LIFETIMES,
@@ -378,6 +388,9 @@ async fn contract(backend: Backend) {
     session_proofs_take_only_what_they_allow(backend).await;
     a_refreshed_session_is_as_recent_as_its_sign_in(backend).await;
     restricted_sessions_lock_through_their_own_proof(backend).await;
+    a_reverified_session_counts_as_just_signed_in(backend).await;
+    reverify_refuses_what_sign_in_would(backend).await;
+    only_the_confirmed_session_moves(backend).await;
     a_password_passes_through_the_verifier(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
@@ -410,6 +423,7 @@ async fn sqlite_accounts() {
 async fn postgres_accounts() {
     contract(Backend::Postgres).await;
     recency_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
+    reverify_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::Postgres).await;
     the_rehash_waits_for_a_password_change(Backend::Postgres).await;
     administrators_lock_in_ascending_id_order(Backend::Postgres).await;
@@ -423,6 +437,7 @@ async fn postgres_accounts() {
 async fn mysql_accounts() {
     contract(Backend::MySql).await;
     recency_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
+    reverify_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::MySql).await;
     the_rehash_waits_for_a_password_change(Backend::MySql).await;
     administrators_lock_in_ascending_id_order(Backend::MySql).await;
@@ -445,6 +460,8 @@ mod locks;
 mod product_role;
 #[path = "accounts/proofs.rs"]
 mod proofs;
+#[path = "accounts/reverify.rs"]
+mod reverify;
 #[path = "accounts/schema.rs"]
 mod schema;
 #[path = "accounts/writes.rs"]
@@ -482,11 +499,18 @@ use locks::{
 };
 #[cfg(feature = "database-container-tests")]
 use locks::{
-    a_lock_decides_on_what_committed_while_it_waited, recency_reads_the_clock_after_the_lock_wait,
+    a_lock_decides_on_what_committed_while_it_waited, hold_the_account,
+    recency_reads_the_clock_after_the_lock_wait,
 };
 use proofs::{
     a_password_passes_through_the_verifier, a_refreshed_session_is_as_recent_as_its_sign_in,
     restricted_sessions_lock_through_their_own_proof, session_proofs_take_only_what_they_allow,
+};
+#[cfg(feature = "database-container-tests")]
+use reverify::reverify_reads_the_clock_after_the_lock_wait;
+use reverify::{
+    a_reverified_session_counts_as_just_signed_in, only_the_confirmed_session_moves,
+    reverify_refuses_what_sign_in_would,
 };
 use schema::{
     a_corrupt_row_is_refused_not_guessed, compared_columns_are_byte_exact,

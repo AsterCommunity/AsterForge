@@ -122,7 +122,7 @@ cutover: stop old instances before the new one migrates. (#139)
     nobody in (`must_use`, not `Clone`; no transaction before the `Flow` stage, where the product
     locks its own flow row). Only the second-factor step under the same account lock turns it
     into a `SignedIn`: `MfaStore::second_factor_in(pending, SecondFactorInput, &budget)`
-    (`SignInDecision`: `SignedIn`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
+    (`SignInDecision`: `Completed`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
     `NoSecondFactors::sign_in` in a product without second factors (`NoSecondFactors::connect`
     asks the database catalog and refuses when Forge's second-factor tables exist, whatever set
     the component verified; it decides at startup, so turning on second factors means restarting
@@ -143,6 +143,19 @@ cutover: stop old instances before the new one migrates. (#139)
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
+  - "Confirm it's you" in place: `reverify(auth, &SessionProof)` is `ReverifyLock::Pending` when,
+    under the account's lock, the session is live; else `SignInAgain`. The second-factor step
+    completes it with a `ReverifyInput` (`PendingSignIn<'t, S, P>` with the sealed `SignInPurpose`:
+    `NewSession` takes a `SecondFactorInput` and completes into `SignedIn`, `InPlace` takes a
+    `ReverifyInput` and completes into `Reverified`; `SecondFactorInput` moves to `accounts`). The
+    live session counts as one factor: an account with TOTP confirms with a code alone (one
+    attempt of the budget first) or a passkey with user verification, never with a password alone
+    (`SecondFactorNeeded`) or a recovery code; one without confirms with a password or a passkey,
+    never with a code. `Reverified` (not
+    `Clone`, `must_use`) gives the lock, the session (the token's `sid`, which `SessionProof` now
+    keeps; the proofs are `Clone`, no longer `Copy`) and its new sign-in time, the clock read under
+    the lock, for the product's update of exactly that one live session row in the same
+    transaction. The session version does not move: nobody is signed out.
   - Administration: `lock_for_admin(auth, &Actor, target, Recency)` locks the acting account and
     the target in ascending id order (once when they are the same) and judges the actor's session
     under its lock first, recency on the clock read after both locks (`Actor::Offline` has no

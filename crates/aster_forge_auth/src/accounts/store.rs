@@ -9,7 +9,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 use super::error::{AccountStoreError, Result};
 use super::held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
+    HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
@@ -17,9 +17,9 @@ use super::list::{
 };
 use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
-use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
+use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
-use super::sign_in::PendingSignIn;
+use super::sign_in::{InPlace, NewSession, PendingSignIn};
 use crate::ACCOUNTS_DOMAIN;
 use crate::account::stage::{NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
@@ -101,7 +101,9 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => SignInLock::Pending(PendingSignIn::new(held, by.factors)),
+                Some(held) => {
+                    SignInLock::Pending(PendingSignIn::new(held, NewSession::new(by.factors)))
+                }
                 None => SignInLock::Refused,
             },
         )
@@ -117,7 +119,9 @@ impl AccountStore {
     /// [`AccessReviewProof`](super::AccessReviewProof) for the access review. A restricted session makes only the last two.
     ///
     /// Insert everything that gives access in this transaction: with [`Recency::Recent`] a passkey
-    /// or an app password, with [`Recency::Any`] a share.
+    /// or an app password, with [`Recency::Any`] a share. Before the insert, read the session's own
+    /// row again in this transaction (`FOR SHARE`) and stop when it is revoked: one session can be
+    /// signed out without moving the version, which this lock does not see.
     ///
     /// # Errors
     ///
@@ -143,6 +147,43 @@ impl AccountStore {
                 _ => SessionLock::SignInAgain,
             },
         )
+    }
+
+    /// "Confirm it's you" in a live session: the user is to prove again who they are, and the
+    /// session is to count as just signed in. It is [`ReverifyLock::Pending`] when, under the
+    /// account's lock, the session is live (its version is current and the account may sign in);
+    /// else [`ReverifyLock::SignInAgain`], with nothing written.
+    ///
+    /// The pending confirmation is completed by the second-factor step in this transaction
+    /// (`MfaStore::second_factor_in`, or
+    /// [`NoSecondFactors::sign_in`](super::NoSecondFactors::sign_in)) with what the user gave, a
+    /// [`ReverifyInput`](super::ReverifyInput): the live session already counts as one factor, so
+    /// an account with TOTP confirms with its code alone (or a passkey with user verification),
+    /// and one without confirms with a password or a passkey. Only that step gives the
+    /// [`Reverified`](super::Reverified) the product moves this session's sign-in time with; the
+    /// session version does not move, so no session ends. Then the product repeats the action
+    /// that asked for a recent sign-in.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn reverify<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        session: &SessionProof,
+    ) -> Result<ReverifyLock<'t>> {
+        let session = session.proven();
+        let Some(held) = self
+            .hold_signed_in(auth, session.account, session.session_version)
+            .await?
+        else {
+            aster_forge_logging::debug!(reason = "session", "reverify refused");
+            return Ok(ReverifyLock::SignInAgain);
+        };
+        Ok(ReverifyLock::Pending(PendingSignIn::new(
+            held,
+            InPlace::new(session.session.clone()),
+        )))
     }
 
     /// Locks the target of an administrative change and the account acting on it, in ascending id

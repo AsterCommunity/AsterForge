@@ -227,7 +227,7 @@ pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
 
 /// Holds the row lock on account `id` on `holder`: `FOR UPDATE` in an open transaction.
 #[cfg(feature = "database-container-tests")]
-async fn hold_the_account(
+pub(super) async fn hold_the_account(
     holder: &DatabaseConnection,
     id: AccountId,
 ) -> sea_orm::DatabaseTransaction {
@@ -316,7 +316,7 @@ pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Ba
             .await
             .expect("an uncommitted change");
         let mut deciding = tokio::spawn({
-            let (store, waiter) = (store.clone(), waiter.clone());
+            let (store, waiter, session) = (store.clone(), waiter.clone(), session.clone());
             async move {
                 if judge_session {
                     in_session(&waiter, &store, &session, Recency::Any).await
@@ -363,7 +363,7 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
                 return Ok::<_, AccountStoreError>(None);
             };
             Ok(no_second
-                .sign_in(pending.advance::<Mfa>())
+                .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
                 .map(|signed_in| signed_in.held().account().id()))
         })
         .await

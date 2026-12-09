@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
 use super::proof::SessionProof;
-use super::sign_in::PendingSignIn;
+use super::sign_in::{InPlace, PendingSignIn};
 use crate::AccountId;
 use crate::account::{AuthTxn, Precedes, stage};
 
@@ -102,6 +102,19 @@ pub enum SessionLock<'t> {
     Held(Held<'t>),
     /// The session has ended, or the user signed in too long ago: ask them to sign in again.
     /// Nothing was written.
+    SignInAgain,
+}
+
+/// What [`AccountStore::reverify`](super::AccountStore::reverify) decided.
+#[derive(Debug)]
+#[must_use]
+pub enum ReverifyLock<'t> {
+    /// The first factor still counts for this live session: the confirmation waits for the
+    /// second-factor step in this transaction, which alone completes it into a
+    /// [`Reverified`](super::Reverified).
+    Pending(PendingSignIn<'t, stage::Account, InPlace>),
+    /// The session has ended, the account may no longer sign in, the factor passed before its
+    /// sessions were ended, or it is another account's: ask them to sign in. Nothing was written.
     SignInAgain,
 }
 

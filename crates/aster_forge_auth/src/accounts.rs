@@ -32,7 +32,7 @@
 //! };
 //! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
 //! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
-//!     SignInDecision::SignedIn(signed_in) => signed_in,
+//!     SignInDecision::Completed(signed_in) => signed_in,
 //!     SignInDecision::SecondFactorNeeded => return Ok(SignIn::AskForTheCode),
 //!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
 //!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
@@ -67,7 +67,7 @@ mod store;
 pub use error::AccountStoreError;
 pub use held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
+    HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
@@ -79,11 +79,14 @@ pub use migrations::migrations;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
-#[cfg(feature = "mfa")]
-pub(crate) use proof::Factors;
 pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
 };
-pub use sign_in::{NoSecondFactors, NoSecondFactorsError, PendingSignIn, SignedIn};
+#[cfg(feature = "mfa")]
+pub(crate) use sign_in::purpose::Plan;
+pub use sign_in::{
+    InPlace, NewSession, NoSecondFactors, NoSecondFactorsError, PendingSignIn, Reverified,
+    ReverifyInput, SecondFactorInput, SignInPurpose, SignedIn,
+};
 pub use store::AccountStore;

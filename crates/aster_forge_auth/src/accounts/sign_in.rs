@@ -1,5 +1,6 @@
-//! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] once
-//! the second-factor step completed it, and [`NoSecondFactors`] for a product without them.
+//! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] (a new
+//! session) or [`Reverified`] (in place) once the second-factor step completed it, and
+//! [`NoSecondFactors`] for a product without second factors.
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaCheckError, SchemaGap};
@@ -7,18 +8,22 @@ use chrono::{DateTime, Utc};
 
 use super::held::Held;
 use super::model::Account;
-use super::proof::Factors;
+use super::proof::{Factors, FirstFactor};
+use crate::SessionId;
 use crate::account::{AuthTxn, Precedes, stage};
+use purpose::Plan;
 
 mod probe;
 #[cfg(all(test, feature = "mfa"))]
 mod tests;
 
-/// A first factor that still counts, on its account locked by
-/// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor), at stage `S` of
-/// the lock order. It signs nobody in: only the second-factor step completes it, in the same
-/// transaction (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors::sign_in`]),
-/// at the `Mfa` stage. Dropping it completes nothing.
+/// A sign-in waiting for its second-factor step, on its account locked by
+/// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor) (a new session,
+/// [`NewSession`]) or [`AccountStore::reverify`](super::AccountStore::reverify) (in place,
+/// [`InPlace`]), at stage `S` of the lock order. It signs nobody in: only the second-factor step
+/// completes it, in the same transaction (`MfaStore::second_factor_in` with feature `mfa`, or
+/// [`NoSecondFactors::sign_in`]), at the `Mfa` stage, with the purpose's input
+/// ([`SignInPurpose`]). Dropping it completes nothing.
 ///
 /// Between the two steps a product locks its own flow row at the `Flow` stage, where
 /// [`Self::auth`] gives the transaction; before it, there is none.
@@ -37,14 +42,14 @@ mod tests;
 /// ```
 #[derive(Debug)]
 #[must_use = "a pending sign-in completes only through the second-factor step"]
-pub struct PendingSignIn<'t, S = stage::Account> {
+pub struct PendingSignIn<'t, S = stage::Account, P = NewSession> {
     held: Held<'t, S>,
-    factors: Factors,
+    purpose: P,
 }
 
-impl<'t, S> PendingSignIn<'t, S> {
-    pub(super) const fn new(held: Held<'t, S>, factors: Factors) -> Self {
-        Self { held, factors }
+impl<'t, S, P> PendingSignIn<'t, S, P> {
+    pub(super) const fn new(held: Held<'t, S>, purpose: P) -> Self {
+        Self { held, purpose }
     }
 
     /// The account, as read under the lock.
@@ -61,28 +66,219 @@ impl<'t, S> PendingSignIn<'t, S> {
 
     /// Moves forward to stage `Next` of the lock order: `Flow` for the product's flow row,
     /// `Mfa` for the second-factor step.
-    pub fn advance<Next>(self) -> PendingSignIn<'t, Next>
+    pub fn advance<Next>(self) -> PendingSignIn<'t, Next, P>
     where
         S: Precedes<Next>,
     {
         PendingSignIn {
             held: self.held.advance(),
-            factors: self.factors,
+            purpose: self.purpose,
         }
-    }
-
-    /// The lock and what the first factor proves, for the second-factor step.
-    pub(crate) fn into_parts(self) -> (Held<'t, S>, Factors) {
-        (self.held, self.factors)
     }
 }
 
-impl<'t> PendingSignIn<'t, stage::Flow> {
+impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
+    /// What the second-factor step is to do with `input`, judged on the account under the lock.
+    pub(crate) fn plan<'a>(&self, input: P::Input<'a>) -> Plan<'a> {
+        purpose::Complete::plan(&self.purpose, self.held.account(), input)
+    }
+
+    /// The witness, for the second-factor step's own reads and writes.
+    #[cfg(feature = "mfa")]
+    pub(crate) const fn step_auth(&self) -> &AuthTxn<'t, stage::Mfa> {
+        self.held.auth()
+    }
+
+    /// Completes the sign-in: only the second-factor step calls it, once the second factor
+    /// passed or the account needs none.
+    pub(crate) fn complete(self) -> P::Done<'t> {
+        purpose::Complete::complete(self.purpose, self.held)
+    }
+}
+
+impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
     /// The witness at the `Flow` stage, for the product's own flow row
     /// ([`AuthTxn::transaction`]).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, stage::Flow> {
         self.held.auth()
+    }
+}
+
+/// What the user gave for the second factor of a new session (`MfaStore::second_factor_in` with
+/// feature `mfa`, or [`NoSecondFactors::sign_in`]).
+#[derive(Clone, Copy)]
+pub enum SecondFactorInput<'a> {
+    /// Nothing yet: enough only for an account without a second factor.
+    None,
+    /// A TOTP code (`MfaStore::verify_totp_in`).
+    Totp(&'a str),
+    /// A recovery code (`MfaStore::use_recovery_code_in`).
+    RecoveryCode(&'a str),
+}
+
+impl std::fmt::Debug for SecondFactorInput<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::None => "None",
+            Self::Totp(_) => "Totp(..)",
+            Self::RecoveryCode(_) => "RecoveryCode(..)",
+        })
+    }
+}
+
+/// What a signed-in user gives to confirm in place who they are
+/// ([`AccountStore::reverify`](super::AccountStore::reverify)). The live session already counts as
+/// one factor (47, 2026-12-09), so:
+///
+/// | Account | Confirms | Refused |
+/// |---|---|---|
+/// | With active TOTP | [`Self::Totp`] alone, taking one attempt of the budget first; a passkey with user verification | a password or a passkey with presence only ("ask for the code"); a recovery code, which is for a lost device: sign out and sign in with it |
+/// | Without a second factor | a password (through the `CredentialVerifier`, with its backoff); a passkey | a code |
+///
+/// Whether the account has TOTP is read under its lock.
+#[derive(Clone, Copy)]
+pub enum ReverifyInput<'a> {
+    /// A first factor of this account at its current version: a password
+    /// ([`FirstFactor::password`]) or a passkey ([`FirstFactor::passkey`]). One recorded for a
+    /// second-factor step ([`FirstFactor::from_mfa_flow`]) confirms nothing.
+    FirstFactor(&'a FirstFactor),
+    /// A TOTP code.
+    Totp(&'a str),
+}
+
+impl std::fmt::Debug for ReverifyInput<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FirstFactor(factor) => {
+                formatter.debug_tuple("FirstFactor").field(factor).finish()
+            }
+            Self::Totp(_) => formatter.write_str("Totp(..)"),
+        }
+    }
+}
+
+/// What a pending sign-in completes into, and with which input: [`NewSession`] with a
+/// [`SecondFactorInput`], [`InPlace`] with a [`ReverifyInput`]. Sealed.
+pub trait SignInPurpose: purpose::Complete {}
+
+/// The seal of [`SignInPurpose`], and what only the second-factor step calls.
+pub(crate) mod purpose {
+    use super::{Account, Held, stage};
+
+    /// What the second-factor step does, judged under the account's lock.
+    #[derive(Clone, Copy)]
+    pub enum Plan<'a> {
+        /// Complete.
+        Accept,
+        /// Complete when the account has no active TOTP; else ask for the code.
+        UnlessTotp,
+        /// Ask for the code: nothing passes without one.
+        AskForCode,
+        /// Check a TOTP code.
+        Totp(&'a str),
+        /// Check a recovery code.
+        RecoveryCode(&'a str),
+        /// Refuse.
+        Refuse,
+    }
+
+    /// What a sign-in of this purpose takes and gives.
+    pub trait Complete {
+        /// What the user gives at the second-factor step.
+        type Input<'a>: Copy;
+        /// [`super::SignedIn`] or [`super::Reverified`].
+        type Done<'t>: std::fmt::Debug;
+
+        /// What the step is to do with `input`, on `account` as read under its lock.
+        fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a>;
+
+        /// Completes the sign-in on `held`.
+        fn complete(self, held: Held<'_, stage::Mfa>) -> Self::Done<'_>;
+    }
+}
+
+/// A sign-in that issues a new session ([`super::AccountStore::lock_first_factor`]): it completes
+/// into a [`SignedIn`], with a [`SecondFactorInput`].
+#[derive(Debug)]
+pub struct NewSession {
+    factors: Factors,
+}
+
+impl NewSession {
+    pub(super) const fn new(factors: Factors) -> Self {
+        Self { factors }
+    }
+}
+
+impl SignInPurpose for NewSession {}
+
+impl purpose::Complete for NewSession {
+    type Input<'a> = SecondFactorInput<'a>;
+    type Done<'t> = SignedIn<'t>;
+
+    fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
+        match (self.factors, input) {
+            (Factors::Both, _) => Plan::Accept,
+            (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::Totp(code)) => {
+                Plan::Totp(code)
+            }
+            (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::RecoveryCode(code)) => {
+                Plan::RecoveryCode(code)
+            }
+            (Factors::FirstOnly, SecondFactorInput::None) => Plan::UnlessTotp,
+            (Factors::AwaitsSecond, SecondFactorInput::None) => Plan::AskForCode,
+        }
+    }
+
+    fn complete(self, held: Held<'_, stage::Mfa>) -> SignedIn<'_> {
+        SignedIn { held }
+    }
+}
+
+/// A signed-in user confirming in place who they are ([`super::AccountStore::reverify`]): it
+/// completes into a [`Reverified`] for their session, with a [`ReverifyInput`].
+#[derive(Debug)]
+pub struct InPlace {
+    session: SessionId,
+}
+
+impl InPlace {
+    pub(super) const fn new(session: SessionId) -> Self {
+        Self { session }
+    }
+}
+
+impl SignInPurpose for InPlace {}
+
+impl purpose::Complete for InPlace {
+    type Input<'a> = ReverifyInput<'a>;
+    type Done<'t> = Reverified<'t>;
+
+    fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a> {
+        match input {
+            ReverifyInput::FirstFactor(factor)
+                if factor.account != account.id()
+                    || factor.session_version != account.session_version() =>
+            {
+                Plan::Refuse
+            }
+            ReverifyInput::FirstFactor(factor) => match factor.factors {
+                Factors::Both => Plan::Accept,
+                Factors::FirstOnly => Plan::UnlessTotp,
+                Factors::AwaitsSecond => Plan::Refuse,
+            },
+            ReverifyInput::Totp(code) => Plan::Totp(code),
+        }
+    }
+
+    fn complete(self, held: Held<'_, stage::Mfa>) -> Reverified<'_> {
+        let signed_in_at = held.locked_at();
+        Reverified {
+            held,
+            session: self.session,
+            signed_in_at,
+        }
     }
 }
 
@@ -103,10 +299,6 @@ pub struct SignedIn<'t> {
 }
 
 impl<'t> SignedIn<'t> {
-    pub(crate) const fn new(held: Held<'t, stage::Mfa>) -> Self {
-        Self { held }
-    }
-
     /// The account's lock, at the `Mfa` stage, for the session's insert.
     #[must_use = "insert the session through the lock's transaction"]
     pub const fn held(&self) -> &Held<'t, stage::Mfa> {
@@ -116,6 +308,37 @@ impl<'t> SignedIn<'t> {
     /// The account's lock, to move on to later stages.
     pub fn into_held(self) -> Held<'t, stage::Mfa> {
         self.held
+    }
+}
+
+/// A signed-in user confirmed in place who they are, with what [`ReverifyInput`] accepts for the
+/// account, under its lock in this transaction, for the session it names. The session version did not move, so no session ends.
+///
+/// Move only this session's sign-in time, in this transaction, with what [`Self::into_parts`]
+/// gives: `UPDATE <sessions> SET signed_in_at = <signed_in_at> WHERE id = <session> AND
+/// account_id = <account> AND <not revoked>`, and roll back unless exactly one row changed (a
+/// session revoked on its own is gone). Only the second-factor step makes one; it can't leave the
+/// transaction's callback.
+///
+/// ```compile_fail,E0277
+/// # fn copied<T: Clone>(_: &T) {}
+/// # fn reverified(reverified: aster_forge_auth::accounts::Reverified<'_>) {
+/// copied(&reverified);
+/// # }
+/// ```
+#[derive(Debug)]
+#[must_use = "move the session's sign-in time in this transaction"]
+pub struct Reverified<'t> {
+    held: Held<'t, stage::Mfa>,
+    session: SessionId,
+    signed_in_at: DateTime<Utc>,
+}
+
+impl<'t> Reverified<'t> {
+    /// The account's lock, the session and its new sign-in time (the clock read after the
+    /// account's lock), for the product's update of that one session row.
+    pub fn into_parts(self) -> (Held<'t, stage::Mfa>, SessionId, DateTime<Utc>) {
+        (self.held, self.session, self.signed_in_at)
     }
 }
 
@@ -168,15 +391,19 @@ impl NoSecondFactors {
         }
     }
 
-    /// Completes `pending`: a password or a passkey signs in. A first factor recorded for a
-    /// second-factor step ([`FirstFactor::from_mfa_flow`](super::FirstFactor::from_mfa_flow))
+    /// Completes `pending` (a new session or a confirmation in place) with `input`: a password
+    /// or a passkey does. A first factor recorded for a second-factor step
+    /// ([`FirstFactor::from_mfa_flow`]), a code, or a first factor of another account or version
     /// does not: there is no second factor to pass. Nothing is written either way.
     #[must_use]
-    pub fn sign_in<'t>(&self, pending: PendingSignIn<'t, stage::Mfa>) -> Option<SignedIn<'t>> {
-        let (held, factors) = pending.into_parts();
-        match factors {
-            Factors::FirstOnly | Factors::Both => Some(SignedIn::new(held)),
-            Factors::AwaitsSecond => None,
+    pub fn sign_in<'t, P: SignInPurpose>(
+        &self,
+        pending: PendingSignIn<'t, stage::Mfa, P>,
+        input: P::Input<'_>,
+    ) -> Option<P::Done<'t>> {
+        match pending.plan(input) {
+            Plan::Accept | Plan::UnlessTotp => Some(pending.complete()),
+            Plan::AskForCode | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => None,
         }
     }
 }
