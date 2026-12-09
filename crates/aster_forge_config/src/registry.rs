@@ -414,8 +414,9 @@ impl ConfigRegistry {
 
     /// Converts an API-facing value into normalized storage for a known key.
     ///
-    /// Converts according to the registered type, then runs [`Self::normalize_value`]. Secret
-    /// encoding, persistence, audit, snapshot updates, and notification remain caller-owned.
+    /// Converts according to the registered type, then runs [`Self::normalize_value`]. Sealing a
+    /// secret (before the check, see [`Self::normalize_value`]), persistence, audit, snapshot
+    /// updates, and notification remain caller-owned.
     ///
     /// # Errors
     ///
@@ -442,9 +443,10 @@ impl ConfigRegistry {
     /// ([`StorageValue::Custom`], as [`Self::custom_value`] makes), leaving their validation,
     /// visibility, permissions, and persistence policy to the product crate.
     /// For registered keys the order is type conversion, input structure validation, parsing as
-    /// the setting's type, output structure validation, then dependency validation. Secret
-    /// encoding must follow this pipeline; this method does not persist values or update runtime
-    /// state.
+    /// the setting's type, output structure validation, then dependency validation. A setting
+    /// stored sealed is not written through here: the product checks the plaintext, seals it and
+    /// passes the envelope to [`Self::normalize_value`]. This method does not persist values or
+    /// update runtime state.
     ///
     /// # Errors
     ///

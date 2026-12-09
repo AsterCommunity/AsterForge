@@ -375,7 +375,7 @@ pub const SITE_NAME: ConfigKey<SiteName> =
 - **秘密**：以密封形式存的设置按密封形式检查，设置类型就是信封的类型。产品先按自己的规则检查明文、密封，再把信封交给 `normalize_value`。
 - **lookup**：请求路径用运行时快照；启动播种与修复用同一事务里的已存行：`SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`，不另建 lookup 类型。
 
-校验和转换不执行数据库写入、审计、快照更新或通知。需要加密的配置先对明文执行完整校验，再由产品编码为 storage envelope；不要把密文再次送进明文的写入检查。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
+校验和转换不执行数据库写入、审计、快照更新或通知。以密封形式存的配置由产品先检查明文、密封，再把信封交给 `normalize_value` 检查；不要把明文交给只接受信封的设置类型。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
 
 ## 默认值 seed
 
@@ -386,21 +386,29 @@ pub const SITE_NAME: ConfigKey<SiteName> =
 推荐的系统配置更新顺序：
 
 1. 产品检查权限、key 是否允许直接更新，以及 system key 是否禁止修改 visibility。
-2. 用 `ConfigRegistry::value_to_storage_for_key()` 转换 API 值并完成已注册 key 的完整校验，得到 `StorageValue`；custom key 的领域规则由产品补充。
-3. 以密封形式存的秘密：产品检查明文、密封，再用 `normalize_value` 检查信封，得到它的 `CheckedValue`。`is_sensitive` 仅控制脱敏，不会自动加密。
+2. 按设置分两支得到 `StorageValue`：
+   - 普通设置和 custom key：用 `ConfigRegistry::value_to_storage_for_key()` 转换 API 值并完成已注册 key 的完整校验；custom key 的领域规则由产品补充。
+   - 以密封形式存的秘密：产品先按自己的规则检查明文、密封，再用 `normalize_value` 检查信封，得到它的 `CheckedValue`。明文不进只接受信封的设置类型。
+3. `is_sensitive` 仅控制脱敏，不会自动加密：密封由第 2 步的产品分支负责。
 4. 在同一个数据库事务中调用 `SystemConfigStore::upsert_in()` 写入这个值，并记录产品审计；秘密审计值使用脱敏 helper。
-5. 提交事务。任何校验、编码、写入、审计或提交失败都不能提前更新快照或发布通知。
+5. 提交事务。任何校验、密封、写入、审计或提交失败都不能提前更新快照或发布通知。
 6. 从已提交记录生成本进程 runtime 值，按产品需要解码秘密，再更新 snapshot 和派生状态；尊重 `requires_restart`。
 7. 多进程部署时发布仅含 key 的 reload 通知。
 
 custom key 不在 registry 中，通常按产品策略固定为 string 类型，并由产品自己决定 visibility 和权限边界。
 
-产品 service 示例（`authorize_config_write`、`encode_config_storage`、`write_config_audit` 和 `decode_runtime_row` 均由产品实现；`ProductError` 在产品边界接收 Forge 错误）：
+产品 service 示例（`authorize_config_write`、`is_sealed_secret`、`seal_config_secret`、`write_config_audit` 和 `decode_runtime_row` 均由产品实现；`ProductError` 在产品边界接收 Forge 错误）：
 
 ```rust
 authorize_config_write(actor, key, visibility)?;
 let lookup = runtime_config.snapshot();
-let value = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?;
+let value: aster_forge_config::StorageValue = if is_sealed_secret(key) {
+    // Product rules on the plaintext, then the seal; the registry checks the envelope.
+    let envelope = seal_config_secret(key, &value)?;
+    CONFIG_REGISTRY.normalize_value(&lookup, key, &envelope)?.into()
+} else {
+    CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?
+};
 let saved = aster_forge_db::transaction::with_transaction(
     writer_db,
     async |txn| -> Result<aster_forge_config::SystemConfigEntry, ProductError> {
