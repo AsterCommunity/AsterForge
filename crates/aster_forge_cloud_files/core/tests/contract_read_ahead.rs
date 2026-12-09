@@ -50,8 +50,8 @@ struct Behaviour {
     fail_next: usize,
     /// Answers with bytes of another revision.
     wrong_revision: bool,
-    /// Requests for chunk 1 (offset 1 KiB) wait for a permit of this gate.
-    gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Requests at this offset wait for a permit of this gate.
+    gate: Option<(Arc<tokio::sync::Semaphore>, u64)>,
 }
 
 struct Backend {
@@ -89,9 +89,10 @@ impl Backend {
         requests
     }
 
-    fn gate(&self) -> Arc<tokio::sync::Semaphore> {
+    /// Holds requests at `offset` until the returned gate gets permits.
+    fn gate(&self, offset: u64) -> Arc<tokio::sync::Semaphore> {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        self.behaviour.lock().unwrap().gate = Some(Arc::clone(&gate));
+        self.behaviour.lock().unwrap().gate = Some((Arc::clone(&gate), offset));
         gate
     }
 }
@@ -118,7 +119,7 @@ impl CloudContentBackend for Backend {
             behaviour.fail_next = behaviour.fail_next.saturating_sub(1);
             (fail, behaviour.wrong_revision, behaviour.gate.clone())
         };
-        if let Some(gate) = gate.filter(|_| range.offset() == KIB) {
+        if let Some((gate, _)) = gate.filter(|(_, offset)| *offset == range.offset()) {
             gate.acquire().await.unwrap().forget();
         }
         if fail {
@@ -173,7 +174,7 @@ async fn settle() {
 #[tokio::test]
 async fn sequential_reads_fetch_each_chunk_once() {
     let backend = Backend::new(10 * 64 * KIB + 100);
-    let read_ahead = ReadAhead::new(policy(64 * KIB, 0), 64 * KIB, spawn);
+    let read_ahead = ReadAhead::new(policy(64 * KIB, 0), 128 * KIB, spawn);
     let reader = reader(&backend, &read_ahead);
     let mut offset = 0;
     while offset < backend.size {
@@ -267,18 +268,43 @@ async fn read_ahead_starts_on_the_second_sequential_read_and_ramps_up() {
     assert_eq!(read_ahead.budget_used(), 0);
 }
 
-/// A read away from where the last one ended does not read ahead, and neither does a read inside
-/// the previous chunk that does not continue the last read.
+/// Reads that start more than a chunk away from where the last ones ended do not read ahead.
 #[tokio::test]
 async fn random_reads_do_not_read_ahead() {
     let backend = Backend::new(16 * KIB);
     let read_ahead = ReadAhead::new(policy(KIB, 4), 64 * KIB, spawn);
     let reader = reader(&backend, &read_ahead);
-    reader.read(10 * KIB, 100).await.unwrap();
-    reader.read(10 * KIB + 500, 100).await.unwrap();
-    reader.read(2 * KIB, 100).await.unwrap();
-    settle().await;
-    assert_eq!(backend.requests(), [(2 * KIB, KIB), (10 * KIB, KIB)]);
+    for offset in [10 * KIB, 2 * KIB, 14 * KIB, 12 * KIB + 1000] {
+        reader.read(offset, 100).await.unwrap();
+        settle().await;
+    }
+    assert_eq!(
+        backend.requests(),
+        [
+            (2 * KIB, KIB),
+            (10 * KIB, KIB),
+            (12 * KIB, KIB),
+            (14 * KIB, KIB)
+        ]
+    );
+}
+
+/// The kernel may send the pieces of one large read out of order: a read that starts within one
+/// chunk of where the last ones ended, before or after, continues them and keeps the ramp.
+#[tokio::test]
+async fn reordered_pieces_of_a_sequential_read_keep_the_ramp() {
+    let backend = Backend::new(16 * KIB);
+    let read_ahead = ReadAhead::new(policy(KIB, 4), 64 * KIB, spawn);
+    let reader = reader(&backend, &read_ahead);
+    for offset in [512, 0, KIB] {
+        reader.read(offset, 512).await.unwrap();
+        settle().await;
+    }
+    assert_eq!(
+        backend.requests(),
+        [(0, KIB), (KIB, KIB), (2 * KIB, KIB), (3 * KIB, KIB)],
+        "the second piece arrived first, and the third read still reads 2 ahead"
+    );
 }
 
 /// Every buffered byte of every reader counts against one budget, whatever the number of
@@ -366,11 +392,11 @@ async fn idle_readers_do_not_starve_a_new_sequential_reader() {
 }
 
 /// Read-ahead no read has asked for is cancelled when its reader closes and when the reader
-/// moves past it; its budget returns at once.
+/// jumps, forward or backward; its slot and budget return at once.
 #[tokio::test]
 async fn read_ahead_is_cancelled_on_close_and_seek() {
     let backend = Backend::new(64 * KIB);
-    let gate = backend.gate();
+    let gate = backend.gate(KIB);
     let read_ahead = ReadAhead::new(policy(KIB, 1), 64 * KIB, spawn);
     let first = reader(&backend, &read_ahead);
     first.read(0, 10).await.unwrap();
@@ -392,17 +418,42 @@ async fn read_ahead_is_cancelled_on_close_and_seek() {
     assert_eq!(read_ahead.prefetches_in_flight(), 0);
     assert_eq!(read_ahead.budget_used(), 0);
 
-    // A sequential reader that moves on from chunk 0 to chunk 5 drops chunk 1, still in flight.
+    // A forward jump from chunk 0 to chunk 5 cancels chunk 1, still in flight. It can only
+    // finish through the gate, which stays closed.
     let second = reader(&backend, &read_ahead);
     second.read(0, 10).await.unwrap();
     second.read(10, 10).await.unwrap();
     settle().await;
     assert_eq!(backend.active.load(Ordering::SeqCst), 1);
     second.read(5 * KIB, 10).await.unwrap();
-    second.read(5 * KIB + 10, 10).await.unwrap();
     settle().await;
-    // Chunk 1 can only finish through the gate, which stays closed: it was cancelled.
-    assert_eq!(backend.active.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        backend.active.load(Ordering::SeqCst),
+        0,
+        "cancelled on a forward jump"
+    );
+    assert_eq!(read_ahead.prefetches_in_flight(), 0);
+    drop(second);
+    drop(gate);
+
+    // A backward jump cancels the read-ahead ahead of the old position.
+    let gate = backend.gate(9 * KIB);
+    let third = reader(&backend, &read_ahead);
+    third.read(8 * KIB, 10).await.unwrap();
+    third.read(8 * KIB + 10, 10).await.unwrap();
+    settle().await;
+    assert_eq!(
+        backend.active.load(Ordering::SeqCst),
+        1,
+        "chunk 9 is in flight"
+    );
+    third.read(0, 10).await.unwrap();
+    settle().await;
+    assert_eq!(
+        backend.active.load(Ordering::SeqCst),
+        0,
+        "cancelled on a backward jump"
+    );
     assert_eq!(read_ahead.prefetches_in_flight(), 0);
     drop(gate);
 }
@@ -412,7 +463,7 @@ async fn read_ahead_is_cancelled_on_close_and_seek() {
 #[tokio::test]
 async fn read_ahead_requests_stay_within_the_cap() {
     let backend = Backend::new(64 * KIB);
-    let gate = backend.gate();
+    let gate = backend.gate(KIB);
     let capped = ReadAheadPolicy::new(NonZeroU64::new(KIB).unwrap(), 4, 2).unwrap();
     let read_ahead = ReadAhead::new(capped, 64 * KIB, spawn);
     let readers: Vec<_> = (0..4).map(|_| reader(&backend, &read_ahead)).collect();
@@ -481,6 +532,18 @@ async fn a_failed_read_ahead_is_retried_by_the_read() {
         [(0, KIB), (KIB, KIB)],
         "the read-ahead ran and failed"
     );
+    // Read-ahead does not ask for the failed chunk again; only a read that needs it does.
+    reader.read(20, 10).await.unwrap();
+    reader.read(30, 10).await.unwrap();
+    settle().await;
+    assert_eq!(
+        backend
+            .requests()
+            .iter()
+            .filter(|request| request.0 == KIB)
+            .count(),
+        1
+    );
     assert_eq!(
         reader.read(KIB, 10).await.unwrap().as_ref(),
         content(KIB, 10).as_slice()
@@ -509,21 +572,28 @@ async fn another_revision_is_refused() {
     ));
 }
 
-/// A budget below one chunk buffers nothing: reads still work, each fetching its chunk.
+/// A budget below two chunks (0 included, as a writable mount uses) buffers nothing: each read
+/// fetches exactly its own range, as without read-ahead, and nothing is read ahead.
 #[tokio::test]
-async fn a_budget_below_one_chunk_buffers_nothing() {
-    let backend = Backend::new(2 * KIB);
-    let read_ahead = ReadAhead::new(policy(KIB, 4), KIB - 1, spawn);
-    let reader = reader(&backend, &read_ahead);
-    for offset in [0, 10, 20] {
+async fn a_budget_below_two_chunks_reads_only_the_requested_range() {
+    for budget in [0, KIB, 2 * KIB - 1] {
+        let backend = Backend::new(4 * KIB);
+        let read_ahead = ReadAhead::new(policy(KIB, 4), budget, spawn);
+        let reader = reader(&backend, &read_ahead);
+        for offset in [0, 10, 20, KIB - 5] {
+            assert_eq!(
+                reader.read(offset, 10).await.unwrap().as_ref(),
+                content(offset, 10).as_slice()
+            );
+            settle().await;
+            assert_eq!(read_ahead.budget_used(), 0);
+        }
         assert_eq!(
-            reader.read(offset, 10).await.unwrap().as_ref(),
-            content(offset, 10).as_slice()
+            backend.requests(),
+            [(0, 10), (10, 10), (20, 10), (KIB - 5, 5), (KIB, 5)],
+            "budget {budget}"
         );
-        settle().await;
-        assert_eq!(read_ahead.budget_used(), 0);
     }
-    assert_eq!(backend.requests(), [(0, KIB), (0, KIB), (0, KIB)]);
 }
 
 /// The policy's bounds, exactly at and one past each limit, and its narrowing to session

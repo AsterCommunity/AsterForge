@@ -57,9 +57,11 @@ impl CacheState {
         self.tick
     }
 
-    /// The live entry at `key`, marked used now; a failed entry is dropped instead.
+    /// The entry at `key`, marked used now. A failed entry is dropped when a read `needed` it,
+    /// so that read fetches it again; for read-ahead it counts as present, so a failing backend
+    /// is not asked again on every read.
     pub(super) fn touch(&mut self, key: ChunkKey, needed: bool) -> Option<ChunkFuture> {
-        if self.entries.get(&key).is_some_and(Entry::failed) {
+        if needed && self.entries.get(&key).is_some_and(Entry::failed) {
             self.remove(key);
             return None;
         }
@@ -120,6 +122,20 @@ impl CacheState {
             if let Some(abort) = entry.abort {
                 abort.abort();
             }
+        }
+    }
+
+    /// Cancels `reader`'s read-ahead no read has asked for outside `keep` (inclusive): a reader
+    /// that jumped no longer needs it.
+    pub(super) fn cancel_unread(&mut self, reader: u64, keep: (u64, u64)) {
+        let keys: Vec<ChunkKey> = self
+            .entries
+            .range((reader, 0)..=(reader, u64::MAX))
+            .filter(|(key, entry)| entry.abort.is_some() && !(keep.0..=keep.1).contains(&key.1))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in keys {
+            self.remove(key);
         }
     }
 

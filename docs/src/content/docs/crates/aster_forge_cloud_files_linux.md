@@ -93,7 +93,7 @@ let filesystem = LinuxReadOnlyFilesystem::new(engine, runtime.handle().clone(), 
 
 ### 分块读取与预读（#453）
 
-每个打开的文件句柄有一个 core `ContentReader`：kernel 的小块 `read`（默认最大 128 KiB）不再各自变成一次远端请求，而是按整块（`ReadAheadPolicy`，默认 1 MiB）向 backend 取；同一句柄第二次顺序读起，再让后面的块（1、2、4，默认最多 4 块）在途，让一次请求的延迟和其他块的传输重叠。所有句柄缓冲的字节合计不超过 `ReadAhead` 的预算，空闲句柄的块最先被淘汰；预读请求合计不超过 `max_prefetches`；句柄关闭、跳读或 mount 卸载时未被读过的预读会被取消。详见 core 文档的“分块读取与预读”。
+每个打开的文件句柄有一个 core `ContentReader`：kernel 的小块 `read`（默认最大 128 KiB）不再各自变成一次远端请求，而是按整块（`ReadAheadPolicy`，默认 1 MiB）向 backend 取；同一句柄第二次连续的读起（允许乱序到达的相邻几段），再让后面的块（1、2、4，默认最多 4 块）在途，让一次请求的延迟和其他块的传输重叠。所有句柄缓冲的字节合计不超过 `ReadAhead` 的预算，空闲句柄的块最先被淘汰；预读请求合计不超过 `max_prefetches`；句柄关闭、跳读或 mount 卸载时未被读过的预读会被取消。详见 core 文档的“分块读取与预读”。
 
 只读 mount 仍对每个文件句柄设置 `FOPEN_DIRECT_IO`。kernel page cache 和它的文件大小（`i_size`）属于 inode，而每个句柄读的是它 open 时的 revision 和大小：远端文件大小变化、属性刷新后，经 page cache 的旧句柄读取会在新大小处截断，或在 kernel 处理短读时被补零并缩小 `i_size`。直接 I/O 下每次读都由句柄自己的 `ContentReader` 回答，不受共享 `i_size` 影响。吞吐来自预读，不依赖 page cache；重复读同一文件会再次请求远端，这是保持每个句柄 revision 一致的代价。
 
@@ -101,7 +101,7 @@ let filesystem = LinuxReadOnlyFilesystem::new(engine, runtime.handle().clone(), 
 
 `LinuxWritableEngine` 包装只读 engine，并要求调用方注入 `LinuxWritebackStore`。首次打开文件时会读取完整、revision-bound 的远端内容；store 可以从该内容建立 staging，也可以重新打开同一 item 已存在的 dirty staging。所有 writable mount 文件句柄都经过 store，因此文件关闭后再次只读打开仍会看到当前 dirty bytes，而不是旧远端 revision。
 
-**当前限制：** writable mount 打开一个干净文件时（只读 open 也一样）会把整个远端 revision 读进一个 `Bytes` 再交给 `LinuxWritebackStore::open_existing`，内存占用等于文件大小，open 要等整个文件读完。分块读取需要改 store port（分块写入 base、"base 完成"步骤、半完成的 base 永远不被当作 dirty snapshot 恢复），将和第一个实现 `LinuxWritebackStore` 的产品一起按真实调用点设计（#509）。writable mount 内部的只读 engine 不使用预读，传入的 `ReadAhead` 预算可以为 0。
+**当前限制：** writable mount 打开一个干净文件时（只读 open 也一样）会把整个远端 revision 读进一个 `Bytes` 再交给 `LinuxWritebackStore::open_existing`，内存占用等于文件大小，open 要等整个文件读完。分块读取需要改 store port（分块写入 base、"base 完成"步骤、半完成的 base 永远不被当作 dirty snapshot 恢复），将和第一个实现 `LinuxWritebackStore` 的产品一起按真实调用点设计（#509）。writable mount 内部的只读 engine 不读文件内容，传入预算为 0 的 `ReadAhead` 即可（预算低于两块时每次读只取请求的范围）。
 
 ```rust
 use std::sync::Arc;

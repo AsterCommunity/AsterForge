@@ -12,17 +12,22 @@
 //! used chunks of any reader is not kept (a read still gets its bytes; a read-ahead chunk is not
 //! fetched). So the bound holds with any number of open readers, idle ones included: an idle
 //! reader's chunks are the first evicted. Beyond the budget, only the chunks of reads in flight
-//! are held, by those reads.
+//! are held, by those reads. Under pressure the eviction can also take another active reader's
+//! read-ahead (cancelled, fetched again when needed) or a chunk a read is still awaiting (that
+//! read keeps it; a second read of it may request it again). A budget below two chunks
+//! buffers nothing: each read fetches exactly its own range.
 //!
 //! **Requests.** Read-ahead requests in flight are capped across all readers
 //! ([`ReadAheadPolicy::max_prefetches`]); a reader that finds no free slot reads ahead less. A
-//! read-ahead chunk no read has asked for is cancelled when it is dropped: when the reader seeks
-//! away, when the cache evicts it, and when the reader closes (or the mount goes away with it).
+//! read-ahead chunk no read has asked for is cancelled when it is dropped: when the reader jumps
+//! elsewhere (or moves more than a chunk past it), when the cache evicts it, and when the reader
+//! closes (or the mount goes away with it).
 //!
 //! **Revisions and errors.** A reader serves exactly one [`ContentRevision`], like every other
 //! content read: it never mixes bytes of two revisions, and a backend that no longer serves the
 //! revision fails the read. A chunk whose fetch failed is never served: the next read that needs
-//! it fetches it again, so a failed read-ahead costs a request, not an error.
+//! it fetches it again, so a failed read-ahead costs a request, not an error. Read-ahead does
+//! not ask for a failed chunk again; only a read that needs it does.
 
 use std::{
     num::NonZeroU64,
@@ -121,7 +126,8 @@ impl ReadAheadPolicy {
 
     /// This policy within a session's limits: a chunk no larger than `max_transfer_chunk`, and
     /// read-ahead requests (one reader's, and all readers' together) below
-    /// `max_in_flight_requests`, so one request slot is always left for a read that needs bytes.
+    /// `max_in_flight_requests`, so read-ahead alone never takes the session's whole request
+    /// limit. Reads that need bytes go through the platform's own request limit beside it.
     #[must_use]
     pub fn within(self, limits: &CloudFilesLimits) -> Self {
         let chunk_bytes = limits
@@ -185,8 +191,8 @@ impl std::fmt::Debug for ReadAhead {
 
 impl ReadAhead {
     /// Readers under `policy`, buffering at most `budget_bytes` together, with read-ahead
-    /// fetches run by `spawner`. A budget below one chunk buffers nothing: every read fetches
-    /// its chunks again, and nothing is read ahead.
+    /// fetches run by `spawner`. A budget below two chunks buffers nothing: every read fetches
+    /// exactly the bytes it asks for, as without read-ahead, and nothing is read ahead.
     #[must_use]
     pub fn new(policy: ReadAheadPolicy, budget_bytes: u64, spawner: ReadAheadSpawner) -> Self {
         Self {
@@ -306,27 +312,36 @@ impl ContentReader {
         let needed = self.plan(offset, end, first, (end - 1) / chunk);
         let mut parts = Vec::with_capacity(needed.len());
         for result in
-            join_all(needed.into_iter().map(|(index, future)| {
-                future.map(move |result| result.map(|bytes| (index, bytes)))
+            join_all(needed.into_iter().map(|(start, future)| {
+                future.map(move |result| result.map(|bytes| (start, bytes)))
             }))
             .await
         {
             parts.push(result?);
         }
-        Ok(assemble(&parts, offset, end, chunk))
+        Ok(assemble(&parts, offset, end))
     }
 
     /// How far to read ahead after a read of `[offset, end)`: nothing until the second read in a
-    /// row that continues where the last one ended, then 1, 2, 4, ... chunks up to the policy.
+    /// row that continues the last ones, then 1, 2, 4, ... chunks up to the policy. A read
+    /// continues them when it starts within one chunk of where they ended, either side: the
+    /// kernel may send the pieces of one large application read out of order.
     fn advance(&self, offset: u64, end: u64) -> (bool, u64) {
+        let chunk = self.policy.chunk_bytes.get();
         let mut cursor = self.cursor.lock().unwrap_or_else(PoisonError::into_inner);
-        let sequential = cursor.next_offset == Some(offset);
+        let sequential = cursor
+            .next_offset
+            .is_some_and(|next| offset.abs_diff(next) <= chunk);
         cursor.run = if sequential {
             cursor.run.saturating_add(1)
         } else {
             0
         };
-        cursor.next_offset = Some(end);
+        cursor.next_offset = Some(if sequential {
+            cursor.next_offset.map_or(end, |next| next.max(end))
+        } else {
+            end
+        });
         let ahead = match cursor.run {
             0 => 0,
             run => 1_u64 << (run - 1).min(15),
@@ -337,26 +352,39 @@ impl ContentReader {
     /// Finds or fetches the chunks a read of `[offset, end)` needs, and starts the read-ahead.
     fn plan(&self, offset: u64, end: u64, first: u64, last: u64) -> Vec<(u64, ChunkFuture)> {
         let (sequential, ahead) = self.advance(offset, end);
+        // Below two chunks there is no room to keep a chunk beside the next one: read only what
+        // each read asks for, as without read-ahead, and read nothing ahead.
+        let buffering = self.cache.limit >= self.policy.chunk_bytes.get().saturating_mul(2);
+        let ahead = if buffering { ahead } else { 0 };
         let last_chunk = (self.size - 1) / self.policy.chunk_bytes;
         let mut cache = self.cache.lock();
         let plan = cache.begin();
         if sequential {
-            // Chunks behind a sequential reader are not read again.
-            cache.remove_reader_below(self.id, first);
+            // Chunks more than one chunk behind a sequential reader are not read again.
+            cache.remove_reader_below(self.id, first.saturating_sub(1));
+        } else {
+            // A jump: read-ahead nobody has read yet is no longer on the reader's way.
+            cache.cancel_unread(self.id, (first, last));
         }
+        let chunk = self.policy.chunk_bytes.get();
         let mut needed = Vec::with_capacity(usize::try_from(last - first + 1).unwrap_or(1));
         for index in first..=last {
             let key = (self.id, index);
-            let future = cache.touch(key, true).unwrap_or_else(|| {
-                let future = self.fetch(index).shared();
-                let bytes = self.chunk_len(index);
-                // Kept for the next read only if it fits; the read holds it either way.
-                if cache.make_room(bytes, self.cache.limit, plan) {
-                    cache.insert(key, future.clone(), bytes, None);
-                }
-                future
-            });
-            needed.push((index, future));
+            let chunk_start = index.saturating_mul(chunk);
+            let part = if let Some(future) = cache.touch(key, true) {
+                (chunk_start, future)
+            } else if buffering && cache.make_room(self.chunk_len(index), self.cache.limit, plan) {
+                // The whole chunk, kept for the next reads.
+                let future = self.fetch(chunk_start, self.chunk_len(index)).shared();
+                cache.insert(key, future.clone(), self.chunk_len(index), None);
+                (chunk_start, future)
+            } else {
+                // No room to keep it: fetch only the bytes this read needs.
+                let start = chunk_start.max(offset);
+                let stop = (chunk_start + self.chunk_len(index)).min(end);
+                (start, self.fetch(start, stop - start).shared())
+            };
+            needed.push(part);
         }
         for index in last.saturating_add(1)..=last.saturating_add(ahead).min(last_chunk) {
             let key = (self.id, index);
@@ -370,7 +398,7 @@ impl ContentReader {
             let Some(slot) = self.cache.try_prefetch_slot() else {
                 break;
             };
-            let (fetch, abort) = abortable(self.fetch(index));
+            let (fetch, abort) = abortable(self.fetch(index.saturating_mul(chunk), bytes));
             let future: ChunkFuture = fetch
                 // Cancelled only while no read has asked for it, so no read awaits this error;
                 // a later read finds the chunk gone and fetches it again.
@@ -396,10 +424,9 @@ impl ContentReader {
         chunk.min(self.size.saturating_sub(start))
     }
 
-    fn fetch(&self, index: u64) -> BoxFuture<'static, ContentReadResult<Bytes>> {
+    fn fetch(&self, start: u64, length: u64) -> BoxFuture<'static, ContentReadResult<Bytes>> {
         let backend = Arc::clone(&self.backend);
-        let start = index.saturating_mul(self.policy.chunk_bytes.get());
-        let range = ByteRange::new(start, self.chunk_len(index));
+        let range = ByteRange::new(start, length);
         let key = self.key.clone();
         let revision = self.revision.clone();
         let size = self.size;
@@ -413,10 +440,9 @@ impl ContentReader {
     }
 }
 
-/// The bytes of `[offset, end)` from consecutive chunks starting at chunk `parts[0].0`.
-fn assemble(parts: &[(u64, Bytes)], offset: u64, end: u64, chunk: u64) -> Bytes {
-    let slice = |index: u64, bytes: &Bytes| {
-        let start = index.saturating_mul(chunk);
+/// The bytes of `[offset, end)` from consecutive parts, each with the file offset it starts at.
+fn assemble(parts: &[(u64, Bytes)], offset: u64, end: u64) -> Bytes {
+    let slice = |start: u64, bytes: &Bytes| {
         let from = usize::try_from(offset.saturating_sub(start)).unwrap_or(usize::MAX);
         let to = usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX);
         bytes.slice(from.min(bytes.len())..to.min(bytes.len()))

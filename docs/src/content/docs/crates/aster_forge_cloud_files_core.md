@@ -484,11 +484,11 @@ let reader = ContentReader::new(backend, key, revision, size, &read_ahead);
 let bytes = reader.read(offset, length).await?; // 只在文件末尾少于 length
 ```
 
-- 策略：`ReadAheadPolicy::new(chunk_bytes, chunks_ahead, max_prefetches)`。块上限 `MAX_READ_AHEAD_CHUNK_BYTES`（64 MiB），单个读者预读上限 `MAX_READ_AHEAD_CHUNKS`（64），超出返回 `CloudFilesCoreError::InvalidReadAheadPolicy`；`max_prefetches` 是所有读者合计的预读请求上限。`DEFAULT` 是 1 MiB 块、单读者最多预读 4 块、合计 16 个预读请求。`within(&limits)` 把块收紧到 `max_transfer_chunk`，把两种预读上限收紧到 `max_in_flight_requests - 1`，给需要字节的读留一个请求位。
-- 何时预读：一次读不预读（比如只读文件头）。从上一次读结束处继续的第二次读开始预读，之后依次 1、2、4 块，直到策略上限，不超过文件末尾。不连续的读把计数清零。
-- 内存：同一个 `ReadAhead` 下所有读者缓冲的每一块都在一个共享缓存里，字节数永远不超过预算；放不下的块先按最近最少使用淘汰（任何读者的，空闲读者的块最先被淘汰），仍放不下就不缓存（读照样拿到字节，预读块则不发起）。所以这个上界与打开的读者数量无关。预算之外只有在途的读持有它们自己的块。预算小于一块时什么都不缓存，也不预读。
-- 取消：没有任何读请求过的预读块被丢弃时会取消其后台请求：读者跳走（顺序读者丢弃身后的块）、缓存淘汰、读者关闭（mount 卸载时读者随之关闭）。
-- revision 与失败：每个请求都是 `ContentReadRequest::range` 加 `validate_response`，backend 返回别的 revision、偏移或长度时是 `ContentReadError::Contract`，backend 自身失败是 `ContentReadError::Backend`。失败的块从不被返回：下一次需要它的读会重新请求，所以预读失败只多一次请求，不会让没有请求它的读报错。
+- 策略：`ReadAheadPolicy::new(chunk_bytes, chunks_ahead, max_prefetches)`。块上限 `MAX_READ_AHEAD_CHUNK_BYTES`（64 MiB），单个读者预读上限 `MAX_READ_AHEAD_CHUNKS`（64），超出返回 `CloudFilesCoreError::InvalidReadAheadPolicy`；`max_prefetches` 是所有读者合计的预读请求上限。`DEFAULT` 是 1 MiB 块、单读者最多预读 4 块、合计 16 个预读请求。`within(&limits)` 把块收紧到 `max_transfer_chunk`，把两种预读上限收紧到 `max_in_flight_requests - 1`，让预读本身永远占不满会话的请求上限；需要字节的读走平台自己的请求上限。
+- 何时预读：一次读不预读（比如只读文件头）。从第二次连续的读开始预读，之后依次 1、2、4 块，直到策略上限，不超过文件末尾。起点离前面的读结束处在一块以内（前后都算）就是连续的：kernel 可能乱序发出一次大读的几段。更远的读把计数清零。
+- 内存：同一个 `ReadAhead` 下所有读者缓冲的每一块都在一个共享缓存里，字节数永远不超过预算；放不下的块先按最近最少使用淘汰（任何读者的，但不淘汰本次读正在用的块；空闲读者的块最先被淘汰），仍放不下就不缓存（读照样拿到字节，预读块则不发起）。所以这个上界与打开的读者数量无关。预算之外只有在途的读持有它们自己的块。压力大时淘汰也可能取消别的活跃读者的预读（需要时再取），或丢掉一个读还在等的块（那个读自己持有它，另一个读可能再请求一次）。预算小于两块时什么都不缓存、不预读，每次读只取自己请求的范围，和没有预读时一样（writable mount 用预算 0）。
+- 取消：没有任何读请求过的预读块被丢弃时会取消其后台请求：读者跳走（向前或向后，或顺序读者越过它一块以上）、缓存淘汰、读者关闭（mount 卸载时读者随之关闭）。
+- revision 与失败：每个请求都是 `ContentReadRequest::range` 加 `validate_response`，backend 返回别的 revision、偏移或长度时是 `ContentReadError::Contract`，backend 自身失败是 `ContentReadError::Backend`。失败的块从不被返回：下一次需要它的读会重新请求，所以预读失败只多一次请求，不会让没有请求它的读报错。预读不会再次请求失败的块，只有需要它的读会，所以出错的 backend 不会在每次读时被预读重复请求。
 - runtime：core 不持有 runtime。`ReadAheadSpawner` 是平台传入的函数指针（Linux：`spawn_read_ahead`，在当前 Tokio runtime 上执行）；不执行 future 的 spawner 只会关闭后台预读。
 - `read` 的 `length` 应当是 native 读大小（FUSE 的 `max_read`）：一次读在返回前持有它覆盖的所有块。
 
