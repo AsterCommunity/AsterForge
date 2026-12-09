@@ -190,13 +190,13 @@ pub(super) async fn a_hold_taken_during_upkeep_survives(backend: Backend) {
 
 /// Holds `username` (registered with alice's taken address) in a transaction on `conn` that stays
 /// open until `release` is notified; `held` is notified once the hold is written, or once the
-/// name is only claimed when not `hold`.
+/// name is only claimed when not `then_hold`.
 #[cfg(feature = "database-container-tests")]
 fn hold_open(
     conn: DatabaseConnection,
     store: AccountStore,
     username: &'static str,
-    hold: bool,
+    then_hold: bool,
     held: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
 ) -> tokio::task::JoinHandle<()> {
@@ -222,7 +222,7 @@ fn hold_open(
             else {
                 panic!("alice's address is taken");
             };
-            if hold {
+            if then_hold {
                 store.hold_in(taken).await?;
             }
             held.notify_one();
