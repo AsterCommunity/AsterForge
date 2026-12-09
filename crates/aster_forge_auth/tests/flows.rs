@@ -36,7 +36,7 @@ use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_auth::accounts::{Account, AccountStore};
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, DELIVERY_DEADLINE, DeferredMailWorker, FlowPolicy, FlowStores,
+    AccountFlows, AccountHooks, DeferredMailWorker, DeliveryDeadline, FlowPolicy, FlowStores,
     LinkAudit, LinkMail, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
 };
 use aster_forge_auth::stage::Account as AccountStage;
@@ -46,6 +46,7 @@ use aster_forge_auth::verification::{
 };
 use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
 use aster_forge_crypto::MasterKey;
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
@@ -92,6 +93,9 @@ struct Record {
     /// When set, `admits_in` waits for a permit: holds a delivery under the account's lock.
     admission_gate: Mutex<Option<Arc<Semaphore>>>,
     admissions_entered: AtomicU32,
+    /// `lock_profile_in` locks the product's profile row (`product_profiles`, by account id):
+    /// a hook that waits on the database.
+    profile_row_lock: std::sync::atomic::AtomicBool,
     /// `lock_profile_in` sleeps this long first: a hook that waits on the network.
     profile_sleep: Mutex<Option<std::time::Duration>>,
     /// `link_audit` fails, not retryably, this many more times.
@@ -126,10 +130,19 @@ impl AccountHooks for Hooks {
 
     async fn lock_profile_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
     ) -> Result<Option<()>, HookFailed> {
         self.0.profile_locks.fetch_add(1, Ordering::SeqCst);
+        if self.0.profile_row_lock.load(Ordering::SeqCst) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "SELECT id FROM product_profiles WHERE id = {} FOR UPDATE",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+        }
         let gate = self.0.gate.lock().expect("gate").clone();
         if let Some(gate) = gate {
             let _permit = gate.acquire().await.expect("gate");
@@ -569,6 +582,7 @@ async fn sqlite_flows() {
 async fn postgres_flows() {
     contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
+    races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -576,6 +590,7 @@ async fn postgres_flows() {
 async fn mysql_flows() {
     contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
+    races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
 }
 
 #[path = "flows/losses.rs"]

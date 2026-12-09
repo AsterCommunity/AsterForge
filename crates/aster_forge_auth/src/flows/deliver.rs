@@ -1,11 +1,12 @@
 //! One deferred request, in one transaction: the account under its lock, the product's profile
 //! and admission, the allowance, the link, the mail and the audit, all within
-//! [`DELIVERY_DEADLINE`].
+//! the policy's [`DeliveryDeadline`](super::DeliveryDeadline).
 
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
+use aster_forge_db::DbError;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
@@ -25,16 +26,6 @@ use crate::verification::{
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
 
-/// How long one delivery may take: its transaction from the account's lock to the commit, the
-/// product's hooks and any deadlock retry included. A delivery past it is rolled back (the account,
-/// its allowance slots and its link row are free again at once) and dropped, with one WARN naming
-/// the flow and the stage it was in; it is not retried. Past it at the `commit` stage, the commit
-/// may have landed: the WARN says so by its stage. Forge writes the outbox and audit rows itself,
-/// so a delivery takes milliseconds; the deadline bounds what a profile or admission hook that
-/// waits on the network would otherwise hold: the account's row, against its sign-in and its
-/// password change, one of the worker's two delivery slots, and a database connection.
-pub const DELIVERY_DEADLINE: Duration = Duration::from_secs(10);
-
 /// The idempotency key of one delivery's outbox and audit rows: the flow and 128 random bits, so a
 /// link mailed again is a mail and an entry of its own. A deadlock retry draws a new one: the
 /// rolled-back attempt left no row. A commit whose outcome is lost is not retried. This departs on
@@ -51,7 +42,7 @@ fn delivery_key(flow: MailFlow) -> Result<IdempotencyKey, IdempotencyKeyError> {
     ))
 }
 
-/// Where a delivery is, for the WARN of one past [`DELIVERY_DEADLINE`].
+/// Where a delivery is, for the WARN of one past its deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Stage {
@@ -122,8 +113,12 @@ impl Progress {
 /// Why a request was dropped.
 enum Dropped<E> {
     Failed(FlowError<E>),
-    /// Past [`DELIVERY_DEADLINE`], at this stage: rolled back.
-    PastDeadline(Stage),
+    /// Past its deadline, at this stage: the statement in flight cancelled on the server and the
+    /// delivery rolled back (at `commit`, the commit may have landed).
+    PastDeadline {
+        stage: Stage,
+        deadline: Duration,
+    },
 }
 
 impl<E> From<FlowError<E>> for Dropped<E> {
@@ -205,10 +200,10 @@ impl<H: AccountHooks> Inner<H> {
                 error = &error as &dyn std::error::Error,
                 "account flow request dropped"
             ),
-            Err(Dropped::PastDeadline(stage)) => aster_forge_logging::warn!(
+            Err(Dropped::PastDeadline { stage, deadline }) => aster_forge_logging::warn!(
                 flow = flow.as_str(),
                 stage = stage.as_str(),
-                deadline_ms = u64::try_from(DELIVERY_DEADLINE.as_millis()).unwrap_or(u64::MAX),
+                deadline_ms = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
                 "account flow request dropped: its delivery passed the deadline and was rolled back"
             ),
         }
@@ -230,9 +225,11 @@ impl<H: AccountHooks> Inner<H> {
         };
         let id = found.account().id();
         let progress = Progress::new();
-        // Dropping the transaction's future at the deadline rolls it back.
+        // Past it, the runner cancels the statement in flight on the server, so the account's
+        // row and the connection are free at once, not when a hook's wait ends.
+        let deadline = Duration::from_secs(policy.delivery_deadline().as_secs());
         let connection = AuthConnection::new(self.db());
-        let retry = RetryConfig::deadlock();
+        let retry = RetryConfig::deadlock().within(deadline);
         let delivery = with_transaction_retry(
             &connection,
             &retry,
@@ -255,9 +252,13 @@ impl<H: AccountHooks> Inner<H> {
                 retryable
             },
         );
-        match tokio::time::timeout(DELIVERY_DEADLINE, delivery).await {
-            Ok(outcome) => Ok(outcome?),
-            Err(_) => Err(Dropped::PastDeadline(progress.stage())),
+        match delivery.await {
+            Ok(outcome) => Ok(outcome),
+            Err(FlowError::Database(DbError::PastDeadline { .. })) => Err(Dropped::PastDeadline {
+                stage: progress.stage(),
+                deadline,
+            }),
+            Err(error) => Err(Dropped::Failed(error)),
         }
     }
 

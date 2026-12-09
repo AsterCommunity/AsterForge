@@ -253,7 +253,7 @@ pub(super) async fn forge_owns_the_key_and_the_recipient(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A delivery whose hook waits past [`DELIVERY_DEADLINE`] (a product's profile lock that waits
+/// A delivery whose hook waits past its deadline (a product's profile lock that waits
 /// on the network, say) is rolled back and dropped, with one WARN naming the stage, and not
 /// retried: the account is free again, and no slot, link, outbox row or audit row is left. The
 /// next request is delivered (`SQLite`: the deadline is real time).
@@ -261,10 +261,11 @@ pub(super) async fn a_delivery_past_the_deadline_is_rolled_back() {
     let (database, db) = Backend::Sqlite.open().await;
     let world = world(db).await;
     seed(&world.db, 1, "assumed", "active").await;
-    *world.hooks.0.profile_sleep.lock().expect("sleep") =
-        Some(DELIVERY_DEADLINE + std::time::Duration::from_secs(1));
+    *world.hooks.0.profile_sleep.lock().expect("sleep") = Some(std::time::Duration::from_secs(2));
     let logs = CapturedLogs::new();
-    let (flows, worker) = world.flows();
+    let (flows, worker) = world.flows_with(
+        policy(PasswordSignIn::Enabled).with_delivery_deadline(DeliveryDeadline::secs::<1>()),
+    );
     let (stop, stopped) = oneshot::channel::<()>();
     let run = worker.run(async move {
         let _ = stopped.await;
@@ -288,6 +289,7 @@ pub(super) async fn a_delivery_past_the_deadline_is_rolled_back() {
         .collect();
     assert_eq!(dropped.len(), 1, "one WARN");
     assert_eq!(dropped[0].field("stage"), Some("profile"));
+    assert_eq!(dropped[0].field("deadline_ms"), Some("1000"));
     assert_eq!(dropped[0].field("flow"), Some("password_reset"));
     assert_eq!(
         world.hooks.0.profile_locks.load(Ordering::SeqCst),

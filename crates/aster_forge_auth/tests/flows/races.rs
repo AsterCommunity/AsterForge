@@ -1,6 +1,5 @@
 //! Races with the product's own writes (`PostgreSQL` and `MySQL`).
 
-use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use database_support::independent_connections;
 
@@ -58,6 +57,69 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
     assert_eq!(world.reset_slots(1).await, 0, "and no allowance taken");
     holder.close().await.expect("close");
     worker_db.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A profile hook that waits on the database (the product's profile row, held by another
+/// transaction) is cut at the deadline on the server: the statement is cancelled, so the account's
+/// row is free while the other transaction still holds the profile, not once it lets go. Nothing is
+/// mailed and no allowance is taken.
+pub(super) async fn a_profile_wait_is_cancelled_at_the_deadline(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "assumed", "active").await;
+    for sql in [
+        "CREATE TABLE product_profiles (id BIGINT NOT NULL PRIMARY KEY)",
+        "INSERT INTO product_profiles (id) VALUES (1)",
+    ] {
+        world.db.execute_sql(sql).await.expect(sql);
+    }
+    world.hooks.0.profile_row_lock.store(true, Ordering::SeqCst);
+    let mut connections = independent_connections(&database, 2).await;
+    let probe = connections.pop().expect("probe");
+    let holder = connections.pop().expect("holder");
+    let holding = aster_forge_db::transaction::begin(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql("SELECT id FROM product_profiles WHERE id = 1 FOR UPDATE")
+        .await
+        .expect("hold the profile");
+    let (flows, worker) = world.flows_with(
+        policy(PasswordSignIn::Enabled).with_delivery_deadline(DeliveryDeadline::secs::<1>()),
+    );
+    let running = start(worker);
+    let started = std::time::Instant::now();
+    flows
+        .request_password_reset("user1@example.com", "request")
+        .expect("queued");
+    running.drain().await;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(3),
+        "cut at the deadline by the cancel, not by the grace period: {:?}",
+        started.elapsed()
+    );
+    let probing = aster_forge_db::transaction::begin(&probe)
+        .await
+        .expect("begin");
+    probing
+        .execute_sql(&format!(
+            "SELECT id FROM {ACCOUNTS_TABLE} WHERE id = 1 FOR UPDATE NOWAIT"
+        ))
+        .await
+        .expect("the account is free while the profile is still held");
+    aster_forge_db::transaction::rollback(probing)
+        .await
+        .expect("rollback");
+    aster_forge_db::transaction::rollback(holding)
+        .await
+        .expect("rollback");
+    assert_eq!(world.mails().await, []);
+    assert_eq!(world.reset_slots(1).await, 0, "no allowance taken");
+    for connection in [probe, holder] {
+        connection.close().await.expect("close");
+    }
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -10,7 +10,7 @@
 //!   profile and admission, takes the flow's allowance (a new link or the live one again, as
 //!   `VerificationTokenStore::plan_link_in` says), and writes the mail to the outbox and the
 //!   entry to the audit log, both composed by the product: all of it, or none, within
-//!   [`DELIVERY_DEADLINE`].
+//!   the policy's [`DeliveryDeadline`].
 //! - **What can be lost, and what that costs.** A request refused because the queue was full
 //!   (answered as accepted), one dropped after three retries, another error or the deadline,
 //!   and those waiting when the process is killed: none of them wrote anything or took any allowance, and the user
@@ -63,10 +63,12 @@ mod policy;
 mod queue;
 mod worker;
 
-pub use deliver::DELIVERY_DEADLINE;
+pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
 pub use error::RequestRefused;
 pub use hooks::{AccountHooks, LinkAudit, LinkMail, MailFlow};
-pub use policy::{ACTIVATION, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn};
+pub use policy::{
+    ACTIVATION, DEFAULT_DELIVERY_DEADLINE, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use worker::DeferredMailWorker;
 

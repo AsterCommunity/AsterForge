@@ -47,7 +47,7 @@ impl<H: AccountHooks> DeferredMailWorker<H> {
     /// stops the worker too: from then on every request is refused.
     ///
     /// What is lost: a request refused because the queue was full, a request dropped after three
-    /// retries (a deadlock), an error or [`DELIVERY_DEADLINE`](super::DELIVERY_DEADLINE), and the
+    /// retries (a deadlock), an error or the policy's [`DeliveryDeadline`](super::DeliveryDeadline), and the
     /// waiting requests when the process is killed.
     /// None of them wrote anything or took any allowance; the user asks again.
     #[must_use = "spawn the worker's future at once: requests are accepted from this call on"]

@@ -141,7 +141,7 @@ impl std::fmt::Debug for LinkMail<'_> {
 /// transaction (`aster_forge_mail` and `aster_forge_audit`). The two compose hooks are synchronous and get no transaction: they cannot
 /// wait on anything, so a mail is never sent from inside the delivery. The two reading hooks can;
 /// keep them to the product's own rows: the whole delivery must end within
-/// [`DELIVERY_DEADLINE`](super::DELIVERY_DEADLINE), or it is rolled back and dropped.
+/// the policy's [`DeliveryDeadline`](super::DeliveryDeadline), or it is rolled back and dropped.
 pub trait AccountHooks: Send + Sync + 'static {
     /// The product's error. [`Self::is_retryable`] tells which ones running the transaction
     /// again may cure.

@@ -4,6 +4,7 @@ use aster_forge_db::schema::ReverseDns;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
+use crate::shared::setting::DeliveryDeadline;
 use crate::verification::{Allowance, Lifetime, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
@@ -68,7 +69,11 @@ pub struct FlowPolicy {
     password_sign_in: PasswordSignIn,
     password_reset: MailPolicy,
     activation: MailPolicy,
+    delivery_deadline: DeliveryDeadline,
 }
+
+/// The delivery deadline of a [`FlowPolicy`] that does not set one: 10 seconds.
+pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
 
 impl FlowPolicy {
     /// A policy of these parts.
@@ -84,7 +89,22 @@ impl FlowPolicy {
             password_sign_in,
             password_reset,
             activation,
+            delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
         }
+    }
+
+    /// This policy with another delivery deadline: how long one delivery's transaction may take,
+    /// from the account's lock to the commit, the product's hooks and any deadlock retry included
+    /// ([`DEFAULT_DELIVERY_DEADLINE`] otherwise). Past it, the statement in flight is cancelled on
+    /// the server, the delivery rolls back and is dropped.
+    #[must_use]
+    pub fn with_delivery_deadline(mut self, deadline: DeliveryDeadline) -> Self {
+        self.delivery_deadline = deadline;
+        self
+    }
+
+    pub(super) const fn delivery_deadline(&self) -> DeliveryDeadline {
+        self.delivery_deadline
     }
 
     pub(super) const fn usernames(&self) -> &UsernamePolicy {
