@@ -11,8 +11,9 @@
 //! `microsoft`, and `qq` must be enabled explicitly.
 //!
 //! The public paths are the domain modules: [`provider`] (kinds, options, the driver trait, the
-//! registry and the normalization of settings), [`providers`] (the built-in drivers), [`flow`]
-//! (the values a sign-in passes to and from a driver) and `store` (the tables, feature `store`).
+//! registry, the normalization of settings, and the built-in drivers as its feature-gated
+//! submodules `provider::{oidc, oauth2, github, google, microsoft, qq}`), [`flow`] (the values a
+//! sign-in passes to and from a driver) and `store` (the tables, feature `store`).
 //! The root keeps only the crate-wide error types.
 //!
 //! Features for the external auth tables (RFC 0001), owned by this crate under the domain
@@ -43,7 +44,6 @@
 mod error;
 pub mod flow;
 pub mod provider;
-pub mod providers;
 #[cfg(feature = "store")]
 pub mod store;
 #[cfg(all(test, feature = "migrations"))]

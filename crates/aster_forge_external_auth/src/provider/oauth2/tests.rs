@@ -197,7 +197,7 @@ async fn userinfo_error_includes_safe_provider_diagnostics() {
     let mut provider = provider();
     provider.userinfo_url = Some(format!("http://127.0.0.1:{}/userinfo", addr.port()));
     provider.outbound_http_client = Some(
-        crate::providers::test_support::http_builder()
+        crate::provider::test_support::http_builder()
             .build()
             .expect("HTTP client should build"),
     );

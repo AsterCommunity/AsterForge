@@ -5,7 +5,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Before Making Changes
 
 - Read `Cargo.toml`, `src/lib.rs`, `src/provider/driver.rs`, `src/provider/kind.rs`, `src/flow.rs`, the target provider, the registry, and `tests/registry.rs`.
-- Shape (RFC 0004): a crate with several domains. The public paths are the domain modules `provider` (kinds, options, the driver trait, the registry; `provider::normalize`), `providers` (the built-in drivers), `flow` (the values a sign-in passes to and from a driver) and `store` (the tables, their migration set `store::migrations()` and `store::legacy`). Their files are private and re-exported by the domain module; the root keeps only the crate-wide error types.
+- Shape (RFC 0004): a crate with several domains. The public paths are the domain modules `provider` (kinds, options, the driver trait, the registry; `provider::normalize`; the built-in drivers as feature-gated submodules `provider::{oidc, oauth2, github, google, microsoft, qq}`, RFC 0004 rule 3), `flow` (the values a sign-in passes to and from a driver) and `store` (the tables, their migration set `store::migrations()` and `store::legacy`). Their other files are private and re-exported by the domain module; the root keeps only the crate-wide error types.
 - Provider protocols and endpoints can drift. Check official provider, OIDC, or OAuth specifications before implementation, and keep product account-binding logic out of this crate.
 
 ## Ownership Boundaries

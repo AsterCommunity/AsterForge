@@ -3,7 +3,7 @@
 use super::*;
 use crate::ProviderFailure;
 use crate::ProviderFailureClass::{self, Invalid, Refused, Unavailable};
-use crate::providers::test_support::{http_builder, serve_once};
+use crate::provider::test_support::{http_builder, serve_once};
 
 /// Runs `step` against a server that answers with HTTP 200 and `body`, as QQ does (its JSON has
 /// the content type `text/html`).

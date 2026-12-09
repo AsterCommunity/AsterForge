@@ -14,17 +14,17 @@ use super::driver::{
 };
 use super::kind::ExternalAuthProviderKind;
 #[cfg(feature = "github")]
-use crate::providers::github::GitHubProviderDriver;
+use crate::provider::github::GitHubProviderDriver;
 #[cfg(feature = "google")]
-use crate::providers::google::GoogleProviderDriver;
+use crate::provider::google::GoogleProviderDriver;
 #[cfg(feature = "microsoft")]
-use crate::providers::microsoft::MicrosoftProviderDriver;
+use crate::provider::microsoft::MicrosoftProviderDriver;
 #[cfg(feature = "oauth2")]
-use crate::providers::oauth2::OAuth2ProviderDriver;
+use crate::provider::oauth2::OAuth2ProviderDriver;
 #[cfg(feature = "oidc")]
-use crate::providers::oidc::OidcProviderDriver;
+use crate::provider::oidc::OidcProviderDriver;
 #[cfg(feature = "qq")]
-use crate::providers::qq::QqProviderDriver;
+use crate::provider::qq::QqProviderDriver;
 use crate::{ExternalAuthError, Result};
 
 /// Registry of external authentication provider drivers keyed by provider kind.

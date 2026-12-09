@@ -128,7 +128,7 @@ async fn injected_token_exchange_preserves_form_authentication_and_validates_tok
         provider.token_url = Some(url);
         provider.client_secret = secret.then(|| "request-secret".into());
         provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
+            crate::provider::test_support::http_builder()
                 .no_proxy()
                 .user_agent("TokenProduct/42")
                 .build()
@@ -201,7 +201,7 @@ async fn injected_transport_preserves_product_ua_and_redirect() {
     let mut provider = crate::provider::tests_for_transport_config();
     provider.outbound_http_user_agent = Some("must-not-override-product".into());
     provider.outbound_http_client = Some(
-        crate::providers::test_support::http_builder()
+        crate::provider::test_support::http_builder()
             .no_proxy()
             .user_agent("Product/42")
             .build()
@@ -218,12 +218,12 @@ async fn injected_transport_preserves_product_ua_and_redirect() {
 async fn injected_transport_preserves_product_timeout() {
     let mut provider = crate::provider::tests_for_transport_config();
     provider.outbound_http_client = Some(
-        crate::providers::test_support::http_builder()
+        crate::provider::test_support::http_builder()
             .no_proxy()
             .timeout(std::time::Duration::from_millis(50))
             .build()
             .unwrap(),
     );
     let client = oauth2_http_client(&provider).unwrap();
-    crate::providers::test_support::assert_injected_timeout(client).await;
+    crate::provider::test_support::assert_injected_timeout(client).await;
 }

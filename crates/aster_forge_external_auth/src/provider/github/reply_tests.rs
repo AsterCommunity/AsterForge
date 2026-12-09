@@ -8,8 +8,8 @@ use serde_json::json;
 
 use super::*;
 use crate::ProviderFailureClass::{self, Invalid, Refused, Unavailable};
-use crate::providers::oauth2::fetch_userinfo;
-use crate::providers::test_support::http_builder;
+use crate::provider::oauth2::fetch_userinfo;
+use crate::provider::test_support::http_builder;
 use crate::{OAuth2ErrorCode, ProviderFailure, ProviderReply};
 
 /// How one endpoint answers: a status, its headers and a JSON body.

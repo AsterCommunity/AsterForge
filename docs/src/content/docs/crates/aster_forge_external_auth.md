@@ -97,7 +97,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 核心类型
 
-公开路径是各领域模块（RFC 0004）：`provider`（kind、协议、选项、driver trait、registry，以及 `provider::normalize`）、`providers`（内置 driver）、`flow`（一次登录在产品和 driver 之间传递的值：`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`）、`store`（表、`store::migrations()`、`store::legacy`）。根上只保留整个 crate 共用的错误类型。
+公开路径是各领域模块（RFC 0004）：`provider`（kind、协议、选项、driver trait、registry、`provider::normalize`，以及按 feature 编译的内置 driver 子模块 `provider::{oidc, oauth2, github, google, microsoft, qq}`）、`flow`（一次登录在产品和 driver 之间传递的值：`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`）、`store`（表、`store::migrations()`、`store::legacy`）。根上只保留整个 crate 共用的错误类型。
 
 驱动层：
 

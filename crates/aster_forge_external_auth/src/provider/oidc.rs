@@ -542,13 +542,13 @@ pub(super) fn profile_from_id_token(
 #[cfg(test)]
 mod injected_transport_tests {
     use super::*;
-    use crate::providers::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, serve_once};
+    use crate::provider::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, serve_once};
 
     fn loopback_provider(issuer: String) -> ExternalAuthProviderConfig {
         let mut provider = crate::provider::tests_for_transport_config();
         provider.issuer_url = Some(issuer);
         provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
+            crate::provider::test_support::http_builder()
                 .no_proxy()
                 .build()
                 .unwrap(),
@@ -652,7 +652,7 @@ mod injected_transport_tests {
         });
         let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
+            crate::provider::test_support::http_builder()
                 .no_proxy()
                 .user_agent("OidcProduct/42")
                 .build()
@@ -686,7 +686,7 @@ mod injected_transport_tests {
         let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("must-not-override-product".into());
         provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
+            crate::provider::test_support::http_builder()
                 .no_proxy()
                 .user_agent("Product/42")
                 .build()
@@ -703,13 +703,13 @@ mod injected_transport_tests {
     async fn injected_transport_preserves_product_timeout() {
         let mut provider = crate::provider::tests_for_transport_config();
         provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
+            crate::provider::test_support::http_builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_millis(50))
                 .build()
                 .unwrap(),
         );
         let client = oidc_http_client(&provider).unwrap();
-        crate::providers::test_support::assert_injected_timeout(client.client).await;
+        crate::provider::test_support::assert_injected_timeout(client.client).await;
     }
 }
