@@ -92,12 +92,22 @@ impl HmacSha256Key {
     /// cannot occur in the parts, or [`crate::Sha256Hasher::update_framed`]-style lengths).
     #[must_use]
     pub fn mac_hex(&self, parts: &[&[u8]]) -> String {
+        crate::bytes_to_hex(&self.mac(parts)[..])
+    }
+
+    /// HMAC-SHA-256 over the concatenation of `parts`, as the 32 tag bytes, zeroed on drop: for a
+    /// tag that is itself a secret (a link secret derived from its inputs), never stored. The
+    /// parts are not framed ([`Self::mac_hex`]).
+    #[must_use]
+    pub fn mac(&self, parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
         // A block-sized key is HMAC's padded key as is, so this cannot fail.
         let mut mac = <Hmac<Sha256> as KeyInit>::new((&**self.0).into());
         for part in parts {
             mac.update(part);
         }
-        crate::bytes_to_hex(&mac.finalize().into_bytes())
+        let mut tag = Zeroizing::new([0_u8; 32]);
+        tag.copy_from_slice(&mac.finalize().into_bytes());
+        tag
     }
 }
 

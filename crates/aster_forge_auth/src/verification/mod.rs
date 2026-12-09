@@ -3,9 +3,10 @@
 //!
 //! - [`VerificationTokenStore`] owns `aster_forge_auth_verification_tokens` (domain
 //!   [`DOMAIN`], `com.astercosm.forge.auth`). It issues a link or a code per
-//!   [`VerificationPurpose`] and [`VerificationSubject`] (issuing again supersedes), finds a
-//!   link without a lock so the product learns whom it is for, and consumes links and codes
-//!   once. Secrets are stored only as hashes.
+//!   [`VerificationPurpose`] and [`VerificationSubject`] (issuing again supersedes; a live link
+//!   is mailed again rather than replaced), finds a link without a lock so the product learns
+//!   whom it is for, and consumes links and codes once. Secrets are stored only as hashes; a
+//!   link's secret is derived under the [`LinkKey`], so only the key's holder can mail it again.
 //! - [`CooldownStore`] owns `aster_forge_auth_verification_cooldowns` (same domain): how often
 //!   something is sent per purpose and [`CooldownSubject`] (an address, an account or a flow).
 //!   A start is all or nothing, never extends a running cooldown, and commits or rolls back
@@ -31,8 +32,8 @@
 //! ```no_run
 //! # use aster_forge_auth::stage::{Cooldown, Token};
 //! # use aster_forge_auth::verification::{
-//! #     CodeHashKey, CooldownDecision, CooldownKey, CooldownPeriod, CooldownStore,
-//! #     CooldownStoreError, CooldownSubject, IssueId, Lifetime, LinkSecret, TokenTtl,
+//! #     CooldownDecision, CooldownKey, CooldownPeriod, CooldownStore,
+//! #     CooldownStoreError, CooldownSubject, Lifetime, LinkSecret, TokenKeys, TokenTtl,
 //! #     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
 //! # use aster_forge_auth::accounts::{AccountLock, AccountStore, AccountStoreError};
@@ -72,7 +73,7 @@
 //! }
 //! impl std::error::Error for AppError {}
 //! # async fn set_password(_: &impl ConnectionTrait, _: AccountId, _: &str) -> Result<(), AppError> { Ok(()) }
-//! # async fn send_reset_mail(_: &str, _: &IssueId) {}
+//! # async fn send_reset_mail(_: &str, _: chrono::DateTime<chrono::Utc>) {}
 //! # async fn example(
 //! #     db: DatabaseConnection, ready: ForgeReady, accounts: AccountStore, master_key: MasterKey,
 //! #     reset_cooldown: CooldownPeriod, account: AccountId, email: NormalizedEmail,
@@ -84,16 +85,17 @@
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
 //! // extended and the process's `Clock` passed (the stores read that clock); `reset_cooldown` is
 //! // a `CooldownPeriod` parsed from the configuration.
-//! let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
+//! let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
 //! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
 //!
-//! // Request: lock the account, start the address's cooldown, then issue (superseding an
-//! // earlier link). While the address cools down nothing is issued or sent.
+//! // Request: lock the account, plan the link (the live one again, or a new one), start the
+//! // address's cooldown, then mail. While the address cools down nothing is issued or sent.
 //! let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<_, AppError> {
 //!     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
 //!         return Ok(None);
 //!     };
 //!     let subject = VerificationSubject::account_of(held.auth())?;
+//!     let plan = tokens.plan_link_in(held.auth(), &RESET, &subject, None).await?;
 //!     let cooling = held.advance::<Cooldown>();
 //!     let address = [CooldownSubject::Address(&email)];
 //!     let decision = cooldowns
@@ -104,11 +106,13 @@
 //!     }
 //!     let token = cooling.advance::<Token>();
 //!     let lifetime = Lifetime::new(TokenTtl::secs::<3600>());
-//!     Ok(Some(tokens.issue_link_in(token.auth(), &RESET, &subject, None, lifetime).await?))
+//!     Ok(Some(tokens.mail_link_in(token.auth(), plan, lifetime).await?))
 //! })
 //! .await?;
+//! // Mail after the commit, naming the expiry; a repeat mails the same link, so each mail gets
+//! // an idempotency key of its own.
 //! if let Some(issued) = issued {
-//!     send_reset_mail(issued.secret().expose(), issued.issue_id()).await;
+//!     send_reset_mail(issued.secret().expose(), issued.expires_at()).await;
 //! }
 //!
 //! // Confirmation: find the link, lock its account, consume it.
@@ -155,14 +159,14 @@ pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreEr
 pub use migrations::migrations;
 pub use policy::{CodePolicy, Lifetime};
 pub use secret::{
-    CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_SECRET_CHARS, LinkSecret,
-    MAX_CODE_HASH_KEY_BYTES, MIN_CODE_HASH_KEY_BYTES,
+    CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_KEY_LABEL, LINK_SECRET_CHARS, LinkKey,
+    LinkSecret, MAX_TOKEN_KEY_BYTES, MIN_TOKEN_KEY_BYTES, TokenKeys,
 };
 #[cfg(feature = "test-support")]
 pub use store::VerificationTokenSnapshot;
 pub use store::{
-    CodeVerdict, DOMAIN, FoundLink, IssuedCode, IssuedLink, PendingVerification, VerificationKind,
-    VerificationRecord, VerificationTokenStore,
+    CodeVerdict, DOMAIN, FoundLink, IssuedCode, IssuedLink, LinkPlan, PendingVerification,
+    VerificationKind, VerificationRecord, VerificationTokenStore,
 };
 pub use subject::{
     MAX_SUBJECT_BYTES, MAX_TARGET_BYTES, VerificationPurpose, VerificationSubject,

@@ -18,8 +18,8 @@ use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondF
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
     CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, CooldownDecision, CooldownKey,
-    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenTtl, VerificationPurpose,
-    VerificationSubject, VerificationTokenStore,
+    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, LinkKey, TokenKeys, TokenTtl,
+    VerificationPurpose, VerificationSubject, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
@@ -96,19 +96,23 @@ async fn issue_code_and_link(
         let code = store
             .issue_code_in(token, &EMAIL_CODE, &subject, None, policy)
             .await?;
+        let plan = store.plan_link_in(token, &RESET, &subject, None).await?;
         let link = store
-            .issue_link_in(
-                token,
-                &RESET,
-                &subject,
-                None,
-                Lifetime::new(TokenTtl::secs::<60>()),
-            )
+            .mail_link_in(token, plan, Lifetime::new(TokenTtl::secs::<60>()))
             .await?;
         Ok::<_, aster_forge_auth::verification::VerificationStoreError>((code, link))
     })
     .await
     .expect("issue")
+}
+
+/// The token store under fixed keys.
+fn token_store(ready: &ForgeReady) -> VerificationTokenStore {
+    let keys = TokenKeys::new(
+        CodeHashKey::new(&[0x42; 32]).expect("key"),
+        LinkKey::new(&[0x24; 32]).expect("link key"),
+    );
+    VerificationTokenStore::connect_with(ready, keys).expect("store")
 }
 
 #[tokio::test]
@@ -117,9 +121,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
     let accounts = AccountStore::connect(&ready).expect("account store");
-    let store =
-        VerificationTokenStore::connect_with(&ready, CodeHashKey::new(&[0x42; 32]).expect("key"))
-            .expect("store");
+    let store = token_store(&ready);
     let policy = CodePolicy::new(
         CodeDigits::new::<6>(),
         CodeAttempts::new::<3>(),
