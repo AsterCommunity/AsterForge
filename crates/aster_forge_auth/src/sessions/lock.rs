@@ -30,7 +30,7 @@ impl<'t> HeldSession<'t> {
     }
 
     /// The account's lock.
-    #[must_use]
+    #[must_use = "the lock is borrowed to act under it"]
     pub const fn held(&self) -> &Held<'t> {
         &self.held
     }
