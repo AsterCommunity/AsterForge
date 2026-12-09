@@ -308,7 +308,12 @@ fn trailing_slashes_do_not_separate_lock_roots() {
     let request = request(DavMethod::Delete, "/locked/", Some(&if_header));
     let credentials = credentials(&locks, &request, principal(ALICE)).expect("If is true");
     assert_eq!(
-        block_on(enforce_unlocked(&locks, &request.target, INF, &credentials)),
+        block_on(enforce_unlocked(
+            &locks,
+            &on(&request.target),
+            INF,
+            &credentials
+        )),
         Ok(())
     );
     assert_eq!(path("/").segments().count(), 0);

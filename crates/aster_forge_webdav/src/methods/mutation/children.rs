@@ -16,7 +16,10 @@ use super::{
     backend_status,
 };
 
-pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>(
+pub(super) async fn read_children<
+    E: DavDirectoryEnumerator<Collection = DavPath>,
+    C: DavCancellation,
+>(
     enumerator: &E,
     path: &DavPath,
     cancellation: &C,

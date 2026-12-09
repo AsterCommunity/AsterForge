@@ -7,8 +7,9 @@ use http::header::{ETAG, HeaderName, IF_MODIFIED_SINCE, IF_UNMODIFIED_SINCE, LAS
 use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::{
-    path::DavPath,
-    ports::backend::{DavBackendError, DavFileSystem, DavIfStateResolver, DavLockSystem},
+    ports::backend::{
+        DavBackendError, DavFileSystem, DavIfStateResolver, DavLockSystem, DavTarget,
+    },
     wire::headers::{
         DavIfEvaluationError, DavProtocolError, IfHeader, enforce_if_header,
         enforce_if_header_with_backends,
@@ -219,10 +220,10 @@ pub fn plan_http_conditionals(
 /// # Errors
 ///
 /// Returns an error when DAV `If` or HTTP conditional evaluation fails.
-pub async fn plan_conditionals(
+pub async fn plan_conditionals<T: DavTarget>(
     if_header: Option<&IfHeader>,
-    resolver: &dyn DavIfStateResolver,
-    request_path: &DavPath,
+    resolver: &dyn DavIfStateResolver<Target = T>,
+    request_target: &T,
     prefix: &str,
     request_scheme: &str,
     request_host: &str,
@@ -233,7 +234,7 @@ pub async fn plan_conditionals(
     enforce_if_header(
         if_header,
         resolver,
-        request_path,
+        request_target,
         prefix,
         request_scheme,
         request_host,
@@ -254,11 +255,11 @@ pub async fn plan_conditionals(
 /// # Errors
 ///
 /// Returns an error when backend state lookup or conditional evaluation fails.
-pub async fn plan_conditionals_with_backends(
+pub async fn plan_conditionals_with_backends<T: DavTarget>(
     if_header: Option<&IfHeader>,
-    filesystem: &dyn DavFileSystem,
-    lock_system: &dyn DavLockSystem,
-    request_path: &DavPath,
+    filesystem: &dyn DavFileSystem<Target = T>,
+    lock_system: &dyn DavLockSystem<Target = T>,
+    request_target: &T,
     prefix: &str,
     request_scheme: &str,
     request_host: &str,
@@ -270,7 +271,7 @@ pub async fn plan_conditionals_with_backends(
         if_header,
         filesystem,
         lock_system,
-        request_path,
+        request_target,
         prefix,
         request_scheme,
         request_host,

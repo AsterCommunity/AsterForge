@@ -16,7 +16,13 @@ struct Backend<'l> {
 }
 
 impl DavFileSystem for Backend<'_> {
-    fn metadata<'a>(&'a self, _path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
+    type Target = PathTarget;
+
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, PathTarget> {
+        Box::pin(async move { Ok(on(path)) })
+    }
+
+    fn metadata<'a>(&'a self, _target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
         Box::pin(async { Err(FsError::NotFound) })
     }
 
@@ -61,13 +67,7 @@ fn a_lock_first_seen_by_the_mkcol_transaction_answers_like_the_check_before_it()
         let before = Locks::default();
         let after = Locks::new(vec![lock("/locked/", TOKEN, Some(ALICE))]);
         let credentials = credentials(&before, &request, principal(BOB)).expect("If is true");
-        let check = |locks| {
-            block_on(enforce_parent_unlocked(
-                locks,
-                &request.target,
-                &credentials,
-            ))
-        };
+        let check = |locks| block_on(parent_unlocked(locks, &request.target, &credentials));
 
         assert_eq!(check(&before), Ok(()));
         let backend = Backend { locks: &after.held };

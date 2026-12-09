@@ -6,7 +6,7 @@ use http::{HeaderValue, StatusCode};
 use crate::wire::response::no_store_empty_response;
 use crate::{
     path::{DavPath, href_for_dav_path},
-    ports::backend::{DavBackendError, DavFileSystem, DavResourceKind, FsError},
+    ports::backend::{DavBackendError, DavFileSystem, DavResourceKind, DavTarget, FsError},
     wire::headers::{DavOverwrite, DavTreeDepth, Depth},
     wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
     wire::response::DavResponse,
@@ -77,25 +77,45 @@ pub fn validate_collection_create_target(path: &str) -> Result<(), DavMutationPl
     }
 }
 
+/// Resolves the canonical parent of `target`; `None` for the mount root, which has none.
+///
+/// A mutation checks its parent twice, as a collection ([`enforce_parent_collection`]) and for
+/// locks ([`enforce_unlocked`](crate::methods::lock::enforce_unlocked) at
+/// [`DavTreeDepth::Zero`]). Resolve the parent once and pass the result to both.
+///
+/// # Errors
+///
+/// Returns the backend's failure when it cannot resolve the parent path.
+pub async fn resolve_parent<T: DavTarget>(
+    filesystem: &dyn DavFileSystem<Target = T>,
+    target: &T,
+) -> Result<Option<T>, FsError> {
+    match target.path().parent() {
+        Some(parent) => filesystem.resolve(&parent).await.map(Some),
+        None => Ok(None),
+    }
+}
+
 /// Requires the canonical parent of a mutation target to exist as a collection.
 ///
-/// The DAV mount root is an implicit collection and does not require a backend lookup. A target
-/// without a parent identifies the mount root itself and is rejected for mutation.
+/// `parent` is the result of [`resolve_parent`]. The DAV mount root is an implicit collection and
+/// does not require a metadata lookup. A target without a parent identifies the mount root itself
+/// and is rejected for mutation.
 ///
 /// # Errors
 ///
 /// Returns a typed failure when parent metadata lookup fails or the parent is unsuitable.
-pub async fn enforce_parent_collection(
-    filesystem: &dyn DavFileSystem,
-    target: &DavPath,
+pub async fn enforce_parent_collection<T: DavTarget>(
+    filesystem: &dyn DavFileSystem<Target = T>,
+    parent: Option<&T>,
 ) -> Result<(), DavParentCollectionError> {
-    let Some(parent) = target.parent() else {
+    let Some(parent) = parent else {
         return Err(DavParentCollectionError::MethodNotAllowed);
     };
-    if parent == DavPath::root() {
+    if *parent.path() == DavPath::root() {
         return Ok(());
     }
-    match filesystem.metadata(&parent).await {
+    match filesystem.metadata(parent).await {
         Ok(metadata) if metadata.is_dir() => Ok(()),
         Ok(_) | Err(FsError::NotFound) => Err(DavParentCollectionError::Conflict),
         Err(error) => Err(DavParentCollectionError::Backend(error.into())),

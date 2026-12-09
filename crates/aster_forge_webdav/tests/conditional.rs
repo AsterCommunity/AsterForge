@@ -9,7 +9,7 @@ use aster_forge_webdav::{
         DavConditionalResource, DavRangeEvaluation, plan_conditionals, plan_http_conditionals,
     },
     path::DavPath,
-    ports::backend::{DavBackendError, DavIfResourceState, DavIfStateResolver},
+    ports::backend::{DavBackendError, DavIfResourceState, DavIfStateResolver, DavTarget},
     wire::headers::DavProtocolErrorKind,
     wire::request::DavMethod,
     wire::response::protocol_error_response,
@@ -520,13 +520,32 @@ fn response_validator_contract_covers_success_and_conditional_statuses() {
     assert!(created_headers.is_empty());
 }
 
+/// A target that holds only its path.
+struct PathTarget(DavPath);
+
+impl DavTarget for PathTarget {
+    fn path(&self) -> &DavPath {
+        &self.0
+    }
+}
+
+fn target(path: &str) -> PathTarget {
+    PathTarget(DavPath::new(path).expect("path"))
+}
+
 struct FixedResolver(DavIfResourceState);
 
 #[async_trait]
 impl DavIfStateResolver for FixedResolver {
+    type Target = PathTarget;
+
+    async fn resolve(&self, path: &DavPath) -> Result<PathTarget, DavBackendError> {
+        Ok(PathTarget(path.clone()))
+    }
+
     async fn resolve_if_state(
         &self,
-        _path: &DavPath,
+        _target: &PathTarget,
     ) -> Result<DavIfResourceState, DavBackendError> {
         Ok(self.0.clone())
     }
@@ -536,9 +555,15 @@ struct FailingResolver;
 
 #[async_trait]
 impl DavIfStateResolver for FailingResolver {
+    type Target = PathTarget;
+
+    async fn resolve(&self, path: &DavPath) -> Result<PathTarget, DavBackendError> {
+        Ok(PathTarget(path.clone()))
+    }
+
     async fn resolve_if_state(
         &self,
-        _path: &DavPath,
+        _target: &PathTarget,
     ) -> Result<DavIfResourceState, DavBackendError> {
         Err(DavBackendError::new(
             aster_forge_webdav::ports::backend::DavBackendErrorKind::Internal,
@@ -554,7 +579,7 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
     ))
     .expect("If grammar")
     .expect("If header");
-    let request_path = DavPath::new("/file.txt").expect("path");
+    let request_path = target("/file.txt");
     let invalid_http = headers(IF_MATCH, "bare-etag");
 
     let failing_resolver = FixedResolver(DavIfResourceState {
@@ -619,7 +644,7 @@ fn combined_entrypoint_preserves_backend_errors() {
     let error = futures::executor::block_on(plan_conditionals(
         Some(&if_header),
         &FailingResolver,
-        &DavPath::new("/file.txt").expect("path"),
+        &target("/file.txt"),
         "/webdav",
         "https",
         "dav.example",
@@ -644,7 +669,7 @@ fn tagged_webdav_if_and_request_target_http_conditions_keep_separate_scopes() {
     ))
     .expect("If grammar")
     .expect("If header");
-    let request_path = DavPath::new("/source.txt").expect("path");
+    let request_path = target("/source.txt");
     let resolver = FixedResolver(DavIfResourceState {
         etag: Some("destination".to_owned()),
         lock_tokens: Vec::new(),

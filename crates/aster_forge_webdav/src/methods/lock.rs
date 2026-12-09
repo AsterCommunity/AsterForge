@@ -13,7 +13,7 @@ use crate::{
     path::{DavPath, href_for_dav_path},
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavLock, DavLockError, DavLockRefusal,
-        DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavWriteError,
+        DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavTarget, DavWriteError,
     },
     ports::credential::{DavLockFacts, DavMutationCredentials, DavPrincipal},
     wire::headers::{DavProtocolError, DavTreeDepth, parse_lock_timeout},
@@ -69,17 +69,21 @@ pub enum DavLockPlanError {
 
 /// Rejects a mutation unless `credentials` satisfy every lock that conflicts with it.
 ///
+/// A mutation also changes the parent of what it creates, moves or removes: check the parent's
+/// target ([`resolve_parent`](crate::methods::resource::resolve_parent)) at
+/// [`DavTreeDepth::Zero`] as well.
+///
 /// # Errors
 ///
 /// Returns a typed failure when lock lookup fails or a conflicting lock is not satisfied.
-pub async fn enforce_unlocked(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
+pub async fn enforce_unlocked<T: DavTarget>(
+    lock_system: &dyn DavLockSystem<Target = T>,
+    target: &T,
     depth: DavTreeDepth,
     credentials: &DavMutationCredentials,
 ) -> Result<(), DavWriteError> {
     let now = lock_system.now()?;
-    let conflicts = lock_system.conflicting_locks(path, depth).await?;
+    let conflicts = lock_system.conflicting_locks(target, depth).await?;
     let roots = conflicts
         .iter()
         .map(|lock| lock.path.segments().collect::<Vec<_>>())
@@ -89,32 +93,14 @@ pub async fn enforce_unlocked(
         .zip(&roots)
         .map(|(lock, root)| DavLockFacts::new(lock, root))
         .collect::<Vec<_>>();
-    let target = path.segments().collect::<Vec<_>>();
-    match credentials.blocking_lock(&target, depth, &facts, now) {
+    let segments = target.path().segments().collect::<Vec<_>>();
+    match credentials.blocking_lock(&segments, depth, &facts, now) {
         Some(blocking) => Err(blocking.refusal(&conflicts[blocking.index()].path).into()),
         None => Ok(()),
     }
 }
 
-/// Applies [`enforce_unlocked`] to the canonical parent of a mutation target.
-///
-/// # Errors
-///
-/// Returns a typed failure when the parent lock lookup fails or its lock is not satisfied.
-pub async fn enforce_parent_unlocked(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
-    credentials: &DavMutationCredentials,
-) -> Result<(), DavWriteError> {
-    match path.parent() {
-        Some(parent) => {
-            enforce_unlocked(lock_system, &parent, DavTreeDepth::Zero, credentials).await
-        }
-        None => Ok(()),
-    }
-}
-
-/// Removes the lock with `token` for an UNLOCK request to `path`.
+/// Removes the lock with `token` for an UNLOCK request to `target`.
 ///
 /// RFC 4918 §9.11 takes the token from the `Lock-Token` header, not from `If`. The creator may
 /// remove the lock, and so may a principal that [`DavLockSystem::may_remove_lock`] accepts. A lock
@@ -122,16 +108,16 @@ pub async fn enforce_parent_unlocked(
 ///
 /// # Errors
 ///
-/// Returns [`DavLockError::TokenMismatch`] when no visible lock with this token covers `path`
+/// Returns [`DavLockError::TokenMismatch`] when no visible lock with this token covers `target`
 /// (409), [`DavLockError::Forbidden`] when the principal may not remove it (403, §9.11.1), and the
 /// backend's error otherwise.
-pub async fn unlock(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
+pub async fn unlock<T: DavTarget>(
+    lock_system: &dyn DavLockSystem<Target = T>,
+    target: &T,
     token: &str,
     credentials: &DavMutationCredentials,
 ) -> Result<(), DavLockError> {
-    let lock = covering_lock(lock_system, path, token).await?;
+    let lock = covering_lock(lock_system, target, token).await?;
     let allowed = credentials.created(lock.creator.as_ref())
         || match (credentials.principal(), &lock.creator) {
             (DavPrincipal::Authenticated(principal), Some(_)) => lock_system
@@ -143,45 +129,45 @@ pub async fn unlock(
     if !allowed {
         return Err(DavLockError::Forbidden);
     }
-    lock_system.unlock(DavLockRemoval { path, token }).await
+    lock_system.unlock(DavLockRemoval { target, token }).await
 }
 
-/// Refreshes the lock with `token` for a LOCK request without a body to `path`.
+/// Refreshes the lock with `token` for a LOCK request without a body to `target`.
 ///
 /// Only the creator may refresh a lock, with the token submitted in `If` (RFC 4918 §9.10.2).
 ///
 /// # Errors
 ///
-/// Returns [`DavLockError::TokenMismatch`] when no visible lock with this token covers `path`
+/// Returns [`DavLockError::TokenMismatch`] when no visible lock with this token covers `target`
 /// (412, §9.10.6), [`DavLockError::Forbidden`] when the request does not satisfy the lock (403),
 /// and the backend's error otherwise.
-pub async fn refresh_lock(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
+pub async fn refresh_lock<T: DavTarget>(
+    lock_system: &dyn DavLockSystem<Target = T>,
+    target: &T,
     token: &str,
     timeout: Option<Duration>,
     credentials: &DavMutationCredentials,
 ) -> Result<DavLock, DavLockError> {
-    let lock = covering_lock(lock_system, path, token).await?;
+    let lock = covering_lock(lock_system, target, token).await?;
     if !credentials.satisfies(&lock.token, lock.creator.as_ref()) {
         return Err(DavLockError::Forbidden);
     }
     lock_system
-        .refresh(DavLockRenewal { path, token }, timeout)
+        .refresh(DavLockRenewal { target, token }, timeout)
         .await
 }
 
-/// Finds the visible lock with `token` that covers `path`.
+/// Finds the visible lock with `token` that covers `target`.
 ///
 /// A token names one lock for all time (RFC 4918 §6.5) and a lock's creator never changes, so a
 /// decision about the creator made here still holds when the backend acts on the token.
-async fn covering_lock(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
+async fn covering_lock<T: DavTarget>(
+    lock_system: &dyn DavLockSystem<Target = T>,
+    target: &T,
     token: &str,
 ) -> Result<DavLock, DavLockError> {
     let locks = lock_system
-        .discover(path)
+        .discover(target)
         .await
         .and_then(|locks| active_locks(lock_system, locks))
         .map_err(|error| lookup_error(&error))?;
@@ -207,17 +193,17 @@ fn lookup_error(error: &DavBackendError) -> DavLockError {
 /// # Errors
 ///
 /// Returns a backend error when the lock state or the time cannot be read.
-pub async fn member_locks(
-    lock_system: &dyn DavLockSystem,
-    collection: &DavPath,
+pub async fn member_locks<T: DavTarget>(
+    lock_system: &dyn DavLockSystem<Target = T>,
+    collection: &T,
 ) -> Result<Vec<DavLock>, DavBackendError> {
     let locks = lock_system.discover_members(collection).await?;
     active_locks(lock_system, locks)
 }
 
 /// Drops expired locks (RFC 4918 §6.6), so that no backend has to.
-pub(crate) fn active_locks(
-    lock_system: &dyn DavLockSystem,
+pub(crate) fn active_locks<T: DavTarget>(
+    lock_system: &dyn DavLockSystem<Target = T>,
     mut locks: Vec<DavLock>,
 ) -> Result<Vec<DavLock>, DavBackendError> {
     let now = lock_system.now()?;

@@ -122,20 +122,21 @@ impl Enumerator {
 }
 
 impl DavDirectoryEnumerator for Enumerator {
+    type Collection = DavPath;
     type Cursor = usize;
     type Entry = Entry;
 
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     {
-        if self.failures.contains(request.path.as_str()) {
+        if self.failures.contains(request.collection.as_str()) {
             return std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Internal)));
         }
         let entries = self
             .entries
-            .get(request.path.as_str())
+            .get(request.collection.as_str())
             .cloned()
             .unwrap_or_default();
         let start = request.cursor.copied().unwrap_or(0);

@@ -11,7 +11,7 @@ use crate::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem,
-        FsError,
+        DavTarget, FsError,
     },
 };
 use aster_forge_utils::http_validators;
@@ -351,13 +351,17 @@ pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProto
 /// Conditions inside one list are AND-connected. Lists for one resource and tagged resource
 /// productions across the complete header are OR-connected.
 ///
+/// Untagged lists, and tagged lists naming the request's own path, read `request_target`, which
+/// the request resolved already. Every other resource the header names is resolved once and read
+/// once, however many lists name it.
+///
 /// # Errors
 ///
 /// Returns an error when resource state lookup fails or no submitted state list matches.
-pub async fn enforce_if_header(
+pub async fn enforce_if_header<T: DavTarget>(
     if_header: Option<&IfHeader>,
-    resolver: &dyn DavIfStateResolver,
-    request_path: &DavPath,
+    resolver: &dyn DavIfStateResolver<Target = T>,
+    request_target: &T,
     prefix: &str,
     request_scheme: &str,
     request_host: &str,
@@ -366,21 +370,38 @@ pub async fn enforce_if_header(
         return Ok(());
     };
 
+    let unmapped = DavIfResourceState::default();
+    let mut states: Vec<(DavPath, DavIfResourceState)> = Vec::new();
     for group in &if_header.groups {
         let path = match group.tagged_path.as_deref() {
             Some(tagged_path) => {
                 tagged_dav_path(prefix, tagged_path, request_scheme, request_host)?
             }
-            None => Some(request_path.clone()),
+            None => Some(request_target.path().clone()),
         };
-        let state = match path.as_ref() {
-            Some(path) => resolver.resolve_if_state(path).await?,
-            None => DavIfResourceState::default(),
+        let state = match path {
+            Some(path) => {
+                let index = match states.iter().position(|(known, _)| *known == path) {
+                    Some(index) => index,
+                    None => {
+                        let state = if path == *request_target.path() {
+                            resolver.resolve_if_state(request_target).await?
+                        } else {
+                            let target = resolver.resolve(&path).await?;
+                            resolver.resolve_if_state(&target).await?
+                        };
+                        states.push((path, state));
+                        states.len() - 1
+                    }
+                };
+                &states[index].1
+            }
+            None => &unmapped,
         };
         if group
             .lists
             .iter()
-            .any(|list| evaluate_if_state_list(list, &state))
+            .any(|list| evaluate_if_state_list(list, state))
         {
             return Ok(());
         }
@@ -397,11 +418,11 @@ pub async fn enforce_if_header(
 /// # Errors
 ///
 /// Returns an error when filesystem or lock state lookup fails, or conditions do not match.
-pub async fn enforce_if_header_with_backends(
+pub async fn enforce_if_header_with_backends<T: DavTarget>(
     if_header: Option<&IfHeader>,
-    filesystem: &dyn DavFileSystem,
-    lock_system: &dyn DavLockSystem,
-    request_path: &DavPath,
+    filesystem: &dyn DavFileSystem<Target = T>,
+    lock_system: &dyn DavLockSystem<Target = T>,
+    request_target: &T,
     prefix: &str,
     request_scheme: &str,
     request_host: &str,
@@ -413,7 +434,7 @@ pub async fn enforce_if_header_with_backends(
     enforce_if_header(
         if_header,
         &resolver,
-        request_path,
+        request_target,
         prefix,
         request_scheme,
         request_host,
@@ -421,23 +442,26 @@ pub async fn enforce_if_header_with_backends(
     .await
 }
 
-struct BackendIfStateResolver<'a> {
-    filesystem: &'a dyn DavFileSystem,
-    lock_system: &'a dyn DavLockSystem,
+struct BackendIfStateResolver<'a, T> {
+    filesystem: &'a dyn DavFileSystem<Target = T>,
+    lock_system: &'a dyn DavLockSystem<Target = T>,
 }
 
 #[async_trait]
-impl DavIfStateResolver for BackendIfStateResolver<'_> {
-    async fn resolve_if_state(
-        &self,
-        path: &DavPath,
-    ) -> Result<DavIfResourceState, DavBackendError> {
-        let etag = match self.filesystem.metadata(path).await {
+impl<T: DavTarget> DavIfStateResolver for BackendIfStateResolver<'_, T> {
+    type Target = T;
+
+    async fn resolve(&self, path: &DavPath) -> Result<T, DavBackendError> {
+        Ok(self.filesystem.resolve(path).await?)
+    }
+
+    async fn resolve_if_state(&self, target: &T) -> Result<DavIfResourceState, DavBackendError> {
+        let etag = match self.filesystem.metadata(target).await {
             Ok(metadata) => metadata.etag(),
             Err(FsError::NotFound) => None,
             Err(error) => return Err(error.into()),
         };
-        let lock_tokens = active_locks(self.lock_system, self.lock_system.discover(path).await?)?
+        let lock_tokens = active_locks(self.lock_system, self.lock_system.discover(target).await?)?
             .into_iter()
             .map(|lock| lock.token)
             .collect();

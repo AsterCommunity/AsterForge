@@ -5,14 +5,13 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
-    methods::lock::{
-        enforce_parent_unlocked, enforce_unlocked, member_locks, refresh_lock, unlock,
-    },
+    methods::lock::{enforce_unlocked, member_locks, refresh_lock, unlock},
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavWriteError, FsError, FsFuture, LsFuture,
+        DavLockScope, DavLockSystem, DavMetaData, DavTarget, DavWriteError, FsError, FsFuture,
+        LsFuture,
     },
     ports::credential::{
         DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
@@ -44,10 +43,43 @@ const MUTATING_METHODS: [DavMethod; 8] = [
     DavMethod::Lock,
 ];
 
+/// A target that holds only its path: these backends look everything up by path.
+struct PathTarget(DavPath);
+
+impl DavTarget for PathTarget {
+    fn path(&self) -> &DavPath {
+        &self.0
+    }
+}
+
+fn on(path: &DavPath) -> PathTarget {
+    PathTarget(path.clone())
+}
+
+/// The parent check of a mutation: its parent at depth 0, and nothing for the mount root.
+async fn parent_unlocked(
+    locks: &Locks,
+    path: &DavPath,
+    credentials: &DavMutationCredentials,
+) -> Result<(), DavWriteError> {
+    match path.parent() {
+        Some(parent) => {
+            enforce_unlocked(locks, &on(&parent), DavTreeDepth::Zero, credentials).await
+        }
+        None => Ok(()),
+    }
+}
+
 struct NoFiles;
 
 impl DavFileSystem for NoFiles {
-    fn metadata<'a>(&'a self, _path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
+    type Target = PathTarget;
+
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, PathTarget> {
+        Box::pin(async move { Ok(on(path)) })
+    }
+
+    fn metadata<'a>(&'a self, _target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
         Box::pin(async { Err(FsError::NotFound) })
     }
 
@@ -114,6 +146,8 @@ impl Locks {
 }
 
 impl DavLockSystem for Locks {
+    type Target = PathTarget;
+
     fn now(&self) -> Result<SystemTime, DavBackendError> {
         Ok(NOW)
     }
@@ -125,7 +159,10 @@ impl DavLockSystem for Locks {
         Box::pin(async { Err(DavLockError::Backend) })
     }
 
-    fn unlock<'a>(&'a self, removal: DavLockRemoval<'a>) -> LsFuture<'a, Result<(), DavLockError>> {
+    fn unlock<'a>(
+        &'a self,
+        removal: DavLockRemoval<'a, PathTarget>,
+    ) -> LsFuture<'a, Result<(), DavLockError>> {
         self.removed
             .lock()
             .unwrap()
@@ -135,7 +172,7 @@ impl DavLockSystem for Locks {
 
     fn refresh<'a>(
         &'a self,
-        renewal: DavLockRenewal<'a>,
+        renewal: DavLockRenewal<'a, PathTarget>,
         _timeout: Option<Duration>,
     ) -> LsFuture<'a, Result<DavLock, DavLockError>> {
         self.refreshed
@@ -145,7 +182,7 @@ impl DavLockSystem for Locks {
         let lock = self
             .held
             .iter()
-            .find(|lock| lock.token == renewal.token() && lock.covers(renewal.path()))
+            .find(|lock| lock.token == renewal.token() && lock.covers(renewal.target().path()))
             .cloned();
         Box::pin(async { lock.ok_or(DavLockError::TokenMismatch) })
     }
@@ -158,15 +195,19 @@ impl DavLockSystem for Locks {
         Box::pin(async move { Ok(self.administrator == Some(principal.as_str())) })
     }
 
-    fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.touching(path, DavTreeDepth::Zero);
+    fn discover<'a>(
+        &'a self,
+        target: &'a PathTarget,
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
+        let locks = self.touching(target.path(), DavTreeDepth::Zero);
         Box::pin(async { locks })
     }
 
     fn discover_members<'a>(
         &'a self,
-        collection: &'a DavPath,
+        collection: &'a PathTarget,
     ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
+        let collection = collection.path();
         self.queries
             .lock()
             .unwrap()
@@ -175,11 +216,12 @@ impl DavLockSystem for Locks {
         Box::pin(async { locks })
     }
 
-    fn conflicting_locks(
-        &self,
-        path: &DavPath,
+    fn conflicting_locks<'a>(
+        &'a self,
+        target: &'a PathTarget,
         depth: DavTreeDepth,
-    ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
+        let path = target.path();
         self.queries
             .lock()
             .unwrap()
@@ -247,7 +289,12 @@ fn credentials(
     principal: DavPrincipal,
 ) -> Result<DavMutationCredentials, DavIfEvaluationError> {
     block_on(resolve_mutation_credentials(
-        request, principal, &NoFiles, locks, "/webdav",
+        request,
+        principal,
+        &NoFiles,
+        locks,
+        &on(&request.target),
+        "/webdav",
     ))
 }
 
@@ -257,15 +304,11 @@ fn passes(locks: &Locks, method: DavMethod, if_header: Option<&str>, who: DavPri
     let credentials = credentials(locks, &request, who).expect("If is true");
     let target = block_on(enforce_unlocked(
         locks,
-        &request.target,
+        &on(&request.target),
         DavTreeDepth::Zero,
         &credentials,
     ));
-    let parent = block_on(enforce_parent_unlocked(
-        locks,
-        &request.target,
-        &credentials,
-    ));
+    let parent = block_on(parent_unlocked(locks, &request.target, &credentials));
     for result in [&target, &parent] {
         if let Err(error) = result {
             assert!(
@@ -388,7 +431,7 @@ fn rfc4918_7_4_membership_and_member_content_need_their_own_locks() {
         assert_eq!(
             block_on(enforce_unlocked(
                 &locks,
-                target,
+                &on(target),
                 DavTreeDepth::Zero,
                 &credentials
             ))
@@ -397,7 +440,7 @@ fn rfc4918_7_4_membership_and_member_content_need_their_own_locks() {
             "{if_header}"
         );
         assert_eq!(
-            block_on(enforce_parent_unlocked(&locks, target, &credentials)).is_ok(),
+            block_on(parent_unlocked(&locks, target, &credentials)).is_ok(),
             membership,
             "{if_header}"
         );
@@ -413,7 +456,7 @@ fn guards_pass_the_operation_scope_to_the_backend() {
         assert_eq!(
             block_on(enforce_unlocked(
                 &locks,
-                &path("/a/b/"),
+                &on(&path("/a/b/")),
                 depth,
                 &credentials
             )),
@@ -421,11 +464,7 @@ fn guards_pass_the_operation_scope_to_the_backend() {
         );
     }
     assert_eq!(
-        block_on(enforce_parent_unlocked(
-            &locks,
-            &path("/a/b/"),
-            &credentials
-        )),
+        block_on(parent_unlocked(&locks, &path("/a/b/"), &credentials)),
         Ok(())
     );
     assert_eq!(
@@ -446,7 +485,7 @@ fn deep_operations_need_the_locks_of_members() {
     let check = |depth| {
         block_on(enforce_unlocked(
             &locks,
-            &path("/tree/"),
+            &on(&path("/tree/")),
             depth,
             &credentials,
         ))
@@ -479,7 +518,7 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
         assert_eq!(
             block_on(enforce_unlocked(
                 &locks,
-                &request.target,
+                &on(&request.target),
                 DavTreeDepth::Zero,
                 &credentials
             )),
@@ -513,7 +552,7 @@ fn rfc4918_6_6_expired_locks_do_not_count() {
     assert!(matches!(
         block_on(refresh_lock(
             &own,
-            &request.target,
+            &on(&request.target),
             TOKEN,
             None,
             &credentials
@@ -521,11 +560,11 @@ fn rfc4918_6_6_expired_locks_do_not_count() {
         Err(DavLockError::TokenMismatch)
     ));
     assert!(matches!(
-        block_on(unlock(&own, &request.target, TOKEN, &credentials)),
+        block_on(unlock(&own, &on(&request.target), TOKEN, &credentials)),
         Err(DavLockError::TokenMismatch)
     ));
     assert!(
-        block_on(member_locks(&own, &request.target))
+        block_on(member_locks(&own, &on(&request.target)))
             .expect("member locks")
             .is_empty()
     );
@@ -544,7 +583,7 @@ fn member_locks_serve_a_whole_listing() {
         lock("/list/a", "urn:uuid:a", Some(BOB)),
         lock("/elsewhere", "urn:uuid:elsewhere", Some(BOB)),
     ]);
-    let found = block_on(member_locks(&locks, &path("/list/"))).expect("member locks");
+    let found = block_on(member_locks(&locks, &on(&path("/list/")))).expect("member locks");
     let tokens = |member: &str| {
         found
             .iter()
@@ -614,21 +653,17 @@ fn guards_skip_the_mount_root_parent_and_fail_closed() {
     };
     let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
     assert_eq!(
-        block_on(enforce_parent_unlocked(
-            &locks,
-            &DavPath::root(),
-            &credentials
-        )),
+        block_on(parent_unlocked(&locks, &DavPath::root(), &credentials)),
         Ok(())
     );
     for result in [
         block_on(enforce_unlocked(
             &locks,
-            &path("/a"),
+            &on(&path("/a")),
             DavTreeDepth::Zero,
             &credentials,
         )),
-        block_on(enforce_parent_unlocked(&locks, &path("/a"), &credentials)),
+        block_on(parent_unlocked(&locks, &path("/a"), &credentials)),
     ] {
         assert!(matches!(result, Err(DavWriteError::Backend(_))));
     }
@@ -641,7 +676,7 @@ fn guards_skip_the_mount_root_parent_and_fail_closed() {
             failure: Some(kind),
             ..Locks::default()
         };
-        let error = block_on(unlock(&locks, &path("/a"), TOKEN, &credentials)).unwrap_err();
+        let error = block_on(unlock(&locks, &on(&path("/a")), TOKEN, &credentials)).unwrap_err();
         assert_eq!(matches!(error, DavLockError::Forbidden), forbidden);
         assert_eq!(matches!(error, DavLockError::Backend), !forbidden);
     }
@@ -665,7 +700,12 @@ fn rfc4918_9_11_1_unlock_needs_the_creator_or_the_privilege() {
             ..Locks::new(vec![lock("/locked/", TOKEN, creator)])
         };
         let credentials = DavMutationCredentials::without_tokens(who.clone());
-        let result = block_on(unlock(&locks, &path("/locked/member"), TOKEN, &credentials));
+        let result = block_on(unlock(
+            &locks,
+            &on(&path("/locked/member")),
+            TOKEN,
+            &credentials,
+        ));
         if allowed {
             assert!(result.is_ok(), "{who:?}");
             assert_eq!(locks.removed(), [TOKEN]);
@@ -695,7 +735,7 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
         let credentials = credentials(&locks, &request, who.clone()).expect("If is true");
         let result = block_on(refresh_lock(
             &locks,
-            &request.target,
+            &on(&request.target),
             TOKEN,
             None,
             &credentials,
@@ -746,7 +786,7 @@ fn rfc4918_9_10_2_refresh_needs_the_submitted_token() {
     assert!(matches!(
         block_on(refresh_lock(
             &locks,
-            &path("/locked/"),
+            &on(&path("/locked/")),
             TOKEN,
             None,
             &credentials
@@ -763,13 +803,13 @@ fn rfc4918_9_11_1_a_lock_that_does_not_cover_the_request_is_a_mismatch() {
     let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
     for (target, token) in [("/elsewhere", TOKEN), ("/locked/", "urn:uuid:unknown")] {
         assert!(matches!(
-            block_on(unlock(&locks, &path(target), token, &credentials)),
+            block_on(unlock(&locks, &on(&path(target)), token, &credentials)),
             Err(DavLockError::TokenMismatch)
         ));
         assert!(matches!(
             block_on(refresh_lock(
                 &locks,
-                &path(target),
+                &on(&path(target)),
                 token,
                 None,
                 &credentials

@@ -267,12 +267,13 @@ impl RecordingEnumerator {
 }
 
 impl DavDirectoryEnumerator for RecordingEnumerator {
+    type Collection = DavPath;
     type Cursor = u64;
     type Entry = TestEntry;
 
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     {
         self.calls

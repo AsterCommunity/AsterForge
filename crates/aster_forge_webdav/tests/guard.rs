@@ -8,12 +8,13 @@ use aster_forge_webdav::{
         DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalResource,
         plan_conditionals_with_backends,
     },
-    methods::resource::{DavParentCollectionError, enforce_parent_collection},
+    methods::resource::{DavParentCollectionError, enforce_parent_collection, resolve_parent},
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavWriteError, FsError, FsFuture, LsFuture,
+        DavLockScope, DavLockSystem, DavMetaData, DavTarget, DavWriteError, FsError, FsFuture,
+        LsFuture,
     },
     ports::credential::{DavMutationCredentials, DavPrincipalId},
     wire::headers::{
@@ -22,6 +23,19 @@ use aster_forge_webdav::{
     wire::request::DavMethod,
 };
 use http::header::{HeaderMap, HeaderValue};
+
+/// A target that holds only its path: these backends look everything up by path.
+struct PathTarget(DavPath);
+
+impl DavTarget for PathTarget {
+    fn path(&self) -> &DavPath {
+        &self.0
+    }
+}
+
+fn target(path: &str) -> PathTarget {
+    PathTarget(DavPath::new(path).expect("test target path"))
+}
 
 #[derive(Clone)]
 struct TestMeta {
@@ -59,7 +73,14 @@ struct TestFileSystem {
 }
 
 impl DavFileSystem for TestFileSystem {
-    fn metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
+    type Target = PathTarget;
+
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, PathTarget> {
+        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    }
+
+    fn metadata<'a>(&'a self, target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
+        let path = target.path();
         Box::pin(async move {
             if let Some(error) = self.failures.get(path.as_str()) {
                 return Err(*error);
@@ -90,11 +111,16 @@ struct TestLockSystem {
 }
 
 impl DavLockSystem for TestLockSystem {
+    type Target = PathTarget;
+
     fn now(&self) -> Result<SystemTime, DavBackendError> {
         Ok(SystemTime::UNIX_EPOCH)
     }
 
-    fn prepare_lock(&self, _path: &DavPath) -> LsFuture<'_, Result<(), DavLockPreflightError>> {
+    fn prepare_lock<'a>(
+        &'a self,
+        _target: &'a PathTarget,
+    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
         Box::pin(async { Ok(()) })
     }
 
@@ -107,20 +133,24 @@ impl DavLockSystem for TestLockSystem {
 
     fn unlock<'a>(
         &'a self,
-        _removal: DavLockRemoval<'a>,
+        _removal: DavLockRemoval<'a, PathTarget>,
     ) -> LsFuture<'a, Result<(), DavLockError>> {
         Box::pin(async { Err(DavLockError::TokenMismatch) })
     }
 
     fn refresh<'a>(
         &'a self,
-        _renewal: DavLockRenewal<'a>,
+        _renewal: DavLockRenewal<'a, PathTarget>,
         _timeout: Option<Duration>,
     ) -> LsFuture<'a, Result<DavLock, DavLockError>> {
         Box::pin(async { Err(DavLockError::TokenMismatch) })
     }
 
-    fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
+    fn discover<'a>(
+        &'a self,
+        target: &'a PathTarget,
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
+        let path = target.path();
         let failure = self.discovery_failure;
         let discovered = self
             .discovered
@@ -135,16 +165,16 @@ impl DavLockSystem for TestLockSystem {
 
     fn discover_members<'a>(
         &'a self,
-        _collection: &'a DavPath,
+        _collection: &'a PathTarget,
     ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
         Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
     }
 
-    fn conflicting_locks(
-        &self,
-        _path: &DavPath,
+    fn conflicting_locks<'a>(
+        &'a self,
+        _target: &'a PathTarget,
         _depth: DavTreeDepth,
-    ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
         Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
     }
 }
@@ -164,7 +194,7 @@ fn lock(path: &str, token: &str) -> DavLock {
 
 #[test]
 fn backend_conditional_entrypoint_covers_success_backend_and_representation_failures() {
-    let path = DavPath::new("/file.txt").expect("path");
+    let path = target("/file.txt");
     let mut if_headers = HeaderMap::new();
     if_headers.insert("If", HeaderValue::from_static("([\"v1\"])"));
     let if_header = parse_if_header(&if_headers)
@@ -173,7 +203,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
     let mut filesystem = TestFileSystem::default();
     filesystem
         .etags
-        .insert(path.as_str().to_owned(), "v1".to_owned());
+        .insert(path.path().as_str().to_owned(), "v1".to_owned());
     let locks = TestLockSystem::default();
     let resource = DavConditionalResource {
         exists: true,
@@ -198,7 +228,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
 
     filesystem
         .failures
-        .insert(path.as_str().to_owned(), FsError::GeneralFailure);
+        .insert(path.path().as_str().to_owned(), FsError::GeneralFailure);
     let error = futures::executor::block_on(plan_conditionals_with_backends(
         Some(&if_header),
         &filesystem,
@@ -290,7 +320,7 @@ fn if_header(value: &'static str) -> aster_forge_webdav::wire::headers::IfHeader
 #[test]
 fn backend_if_resolver_combines_filesystem_etag_and_lock_tokens() {
     futures::executor::block_on(async {
-        let path = DavPath::new("/a.txt").expect("test path");
+        let path = target("/a.txt");
         let filesystem = TestFileSystem {
             etags: HashMap::from([("/a.txt".to_owned(), "etag-a".to_owned())]),
             ..TestFileSystem::default()
@@ -318,7 +348,7 @@ fn backend_if_resolver_combines_filesystem_etag_and_lock_tokens() {
 #[test]
 fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
     futures::executor::block_on(async {
-        let path = DavPath::new("/a.txt").expect("test path");
+        let path = target("/a.txt");
         let failing = TestFileSystem {
             failures: HashMap::from([("/a.txt".to_owned(), FsError::Forbidden)]),
             ..TestFileSystem::default()
@@ -373,6 +403,17 @@ fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
     });
 }
 
+/// Resolves the parent of `path` once and checks it as a collection, as a mutation does.
+async fn parent_collection(
+    filesystem: &TestFileSystem,
+    path: &str,
+) -> Result<(), DavParentCollectionError> {
+    let parent = resolve_parent(filesystem, &target(path))
+        .await
+        .expect("test parent resolution");
+    enforce_parent_collection(filesystem, parent.as_ref()).await
+}
+
 #[test]
 fn parent_collection_guard_covers_root_collection_missing_and_backend_boundaries() {
     futures::executor::block_on(async {
@@ -382,28 +423,22 @@ fn parent_collection_guard_covers_root_collection_missing_and_backend_boundaries
             failures: HashMap::from([("/private/".to_owned(), FsError::Forbidden)]),
         };
 
-        let root_error =
-            enforce_parent_collection(&filesystem, &DavPath::new("/").expect("mount root"))
-                .await
-                .expect_err("the mount root cannot be created below itself");
+        let root_error = parent_collection(&filesystem, "/")
+            .await
+            .expect_err("the mount root cannot be created below itself");
         assert!(matches!(
             root_error,
             DavParentCollectionError::MethodNotAllowed
         ));
 
         assert!(
-            enforce_parent_collection(&filesystem, &DavPath::new("/new.txt").expect("root child"))
-                .await
-                .is_ok(),
+            parent_collection(&filesystem, "/new.txt").await.is_ok(),
             "the implicit mount root is a valid parent"
         );
         assert!(
-            enforce_parent_collection(
-                &filesystem,
-                &DavPath::new("/folder/new.txt").expect("nested child"),
-            )
-            .await
-            .is_ok(),
+            parent_collection(&filesystem, "/folder/new.txt")
+                .await
+                .is_ok(),
             "an existing collection is a valid parent"
         );
         let literal_filesystem = TestFileSystem {
@@ -411,31 +446,22 @@ fn parent_collection_guard_covers_root_collection_missing_and_backend_boundaries
             ..TestFileSystem::default()
         };
         assert!(
-            enforce_parent_collection(
-                &literal_filesystem,
-                &DavPath::new("/folder%252F/new.txt").expect("literal percent parent target"),
-            )
-            .await
-            .is_ok(),
+            parent_collection(&literal_filesystem, "/folder%252F/new.txt")
+                .await
+                .is_ok(),
             "canonical literal percent parents must not be parsed as encoded request input"
         );
 
-        for target in ["/file/new.txt", "/missing/new.txt"] {
-            let response = enforce_parent_collection(
-                &filesystem,
-                &DavPath::new(target).expect("mutation target"),
-            )
-            .await
-            .expect_err("a file or missing resource cannot be a collection parent");
+        for path in ["/file/new.txt", "/missing/new.txt"] {
+            let response = parent_collection(&filesystem, path)
+                .await
+                .expect_err("a file or missing resource cannot be a collection parent");
             assert!(matches!(response, DavParentCollectionError::Conflict));
         }
 
-        let response = enforce_parent_collection(
-            &filesystem,
-            &DavPath::new("/private/new.txt").expect("forbidden parent"),
-        )
-        .await
-        .expect_err("backend errors must retain their protocol classification");
+        let response = parent_collection(&filesystem, "/private/new.txt")
+            .await
+            .expect_err("backend errors must retain their protocol classification");
         assert!(matches!(
             response,
             DavParentCollectionError::Backend(error)
