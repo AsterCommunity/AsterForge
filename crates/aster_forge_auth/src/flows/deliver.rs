@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
-use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_validation::login::LoginIdentifier;
 use rand::RngExt as _;
 
@@ -35,16 +35,16 @@ pub const DELIVERY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The idempotency key of one delivery's outbox and audit rows: the flow and 128 random bits, so a
 /// link mailed again is a mail and an entry of its own. A deadlock retry draws a new one: the
-/// rolled-back attempt left no row. A commit whose outcome is lost is not retried.
-fn delivery_key(flow: MailFlow) -> IdempotencyKey {
+/// rolled-back attempt left no row. A commit whose outcome is lost is not retried. The prefix, a
+/// flow name and 32 hex digits always make a valid key; an error would end the delivery.
+fn delivery_key(flow: MailFlow) -> Result<IdempotencyKey, IdempotencyKeyError> {
     let mut bytes = [0_u8; 16];
     rand::rng().fill(&mut bytes[..]);
-    let key = format!(
+    IdempotencyKey::parse(&format!(
         "aster-forge-auth:{}:{}",
         flow.as_str(),
         data_encoding::HEXLOWER.encode(&bytes)
-    );
-    IdempotencyKey::parse(&key).unwrap_or_else(|_| unreachable!("a short ASCII key"))
+    ))
 }
 
 /// Where a delivery is, for the WARN of one past [`DELIVERY_DEADLINE`].
@@ -219,9 +219,11 @@ impl<H: AccountHooks> Inner<H> {
         let id = found.account().id();
         let progress = Progress::new();
         // Dropping the transaction's future at the deadline rolls it back.
+        let connection = AuthConnection::new(self.db());
+        let retry = RetryConfig::deadlock();
         let delivery = with_transaction_retry(
-            &AuthConnection::new(self.db()),
-            &RetryConfig::deadlock(),
+            &connection,
+            &retry,
             |Attempt { txn, .. }| {
                 Box::pin(self.attempt(txn, id, request, policy.mail(request.flow), &progress))
             },
@@ -298,7 +300,7 @@ impl<H: AccountHooks> Inner<H> {
             .mail_link_in(token.auth(), plan, mail.lifetime())
             .await?;
         let repeat = link.is_repeat();
-        let key = delivery_key(flow);
+        let key = delivery_key(flow)?;
         progress.reach(Stage::Mail);
         let outbox_row = hooks
             .link_mail(

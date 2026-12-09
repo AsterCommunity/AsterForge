@@ -4,6 +4,7 @@ use aster_forge_audit::AuditLogStoreError;
 use aster_forge_db::DbError;
 use aster_forge_db::lock::StampError;
 use aster_forge_mail::MailOutboxStoreError;
+use aster_forge_utils::idempotency_key::IdempotencyKeyError;
 
 use crate::accounts::AccountStoreError;
 use crate::verification::{CooldownStoreError, VerificationStoreError};
@@ -40,6 +41,8 @@ pub(super) enum FlowError<E> {
     Outbox(#[from] MailOutboxStoreError),
     #[error("the audit log store failed")]
     Audit(#[from] AuditLogStoreError),
+    #[error("the delivery's idempotency key was refused")]
+    DeliveryKey(#[from] IdempotencyKeyError),
     #[error("the transaction failed")]
     Database(#[from] DbError),
     #[error("a product hook failed")]
@@ -54,16 +57,20 @@ impl<E> FlowError<E> {
             Self::Accounts(error) => error.is_retryable(),
             Self::Tokens(VerificationStoreError::Database(error))
             | Self::Cooldowns(CooldownStoreError::Database(error))
-            | Self::Database(error) => error.is_retryable(),
-            Self::Outbox(
+            | Self::Outbox(
                 MailOutboxStoreError::Database(error)
                 | MailOutboxStoreError::AfterInsert(StampError::Database(error)),
             )
             | Self::Audit(
                 AuditLogStoreError::Database(error)
                 | AuditLogStoreError::AfterInsert(StampError::Database(error)),
-            ) => error.is_retryable(),
-            Self::Tokens(_) | Self::Cooldowns(_) | Self::Outbox(_) | Self::Audit(_) => false,
+            )
+            | Self::Database(error) => error.is_retryable(),
+            Self::Tokens(_)
+            | Self::Cooldowns(_)
+            | Self::Outbox(_)
+            | Self::Audit(_)
+            | Self::DeliveryKey(_) => false,
             Self::Hook(error) => hook(error),
         }
     }
