@@ -137,8 +137,8 @@ impl std::fmt::Debug for LinkMail<'_> {
 /// Under the account's lock, in this order: [`Self::lock_profile_in`] and [`Self::admits_in`]
 /// read the product's rows at the `Account` stage, in the transaction; then, after the allowance
 /// and the link, [`Self::link_mail`] and [`Self::link_audit`] compose the outbox row and the
-/// audit row, which Forge writes in the same transaction (`aster_forge_mail` and
-/// `aster_forge_audit`). The two compose hooks are synchronous and get no transaction: they cannot
+/// audit row (unless the product's audit scope declines it), which Forge writes in the same
+/// transaction (`aster_forge_mail` and `aster_forge_audit`). The two compose hooks are synchronous and get no transaction: they cannot
 /// wait on anything, so a mail is never sent from inside the delivery. The two reading hooks can;
 /// keep them to the product's own rows: the whole delivery must end within
 /// [`DELIVERY_DEADLINE`](super::DELIVERY_DEADLINE), or it is rolled back and dropped.
@@ -186,6 +186,11 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// The audit row of a mailed link, keyed by [`LinkAudit::idempotency_key`], from the request's
     /// `context` (the client address, say). Forge inserts it in the delivery's transaction.
     ///
+    /// `None` when the product's audit scope declines the entry, read from its own configuration
+    /// snapshot (audit off, or this action outside the recorded actions): Forge writes no audit row
+    /// and still mails the link. That is the only reason to return `None`; an entry the product
+    /// cannot compose is an error.
+    ///
     /// # Errors
     ///
     /// The product's error, when it cannot compose the entry; the delivery rolls back.
@@ -193,7 +198,7 @@ pub trait AccountHooks: Send + Sync + 'static {
         &self,
         audit: &LinkAudit<'_>,
         context: &Self::Context,
-    ) -> Result<AuditLogCreate, Self::Error>;
+    ) -> Result<Option<AuditLogCreate>, Self::Error>;
 
     /// Whether running the whole transaction again may cure `error` (a deadlock in the product's
     /// statements, say). Three retries at most.

@@ -327,7 +327,10 @@ impl<H: AccountHooks> Inner<H> {
                 &request.context,
             )
             .map_err(FlowError::Hook)?;
-        let _ = self.audit.create_in(&db, audit_row).await?;
+        // `None`: the product's audit scope declined the entry; the link is mailed all the same.
+        if let Some(audit_row) = audit_row {
+            let _ = self.audit.create_in(&db, audit_row).await?;
+        }
         progress.reach(Stage::Commit);
         Ok(Outcome::Mailed { repeat })
     }

@@ -625,7 +625,7 @@ feature `account-flows`（隐含 `accounts`、`verification`、`credentials`）�
 - **状态**：重置寄给待激活、未核实、已假定、已证明的账号；激活邮件只寄给待激活的账号；待认领、停用、没有 profile、不被接纳、额度用完、已经不叫这个名字的都不寄。
 - **会丢什么**：队列满时的请求、重试后被丢弃的请求、超过投递时限的请求、进程被杀时排着的请求。它们都没写任何东西，也没占额度，用户再申请一次即可。
 - **配置**：`FlowStores::connect(&ready, TokenKeys, CooldownKey, RuntimeId)` 从同一个 `ForgeReady` 连账号、链接、额度、发件箱和审计五个 store，事务和 store 不可能落在两个库上；`RuntimeId` 是发件箱 store 的进程标识（投递只插行）。产品的迁移要带上账号、验证、`aster_forge_mail` 和 `aster_forge_audit` 的迁移集。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`；`AccountFlows::set_policy` 运行时替换，已经排队的重置在密码登录关闭后被丢弃。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`。
-- **hook**（`AccountHooks`，没有默认实现，出错整个投递回滚）：`lock_profile_in`、`admits_in`（异步，`Account` 阶段，在事务里读产品自己的行）；`link_mail(&LinkMail, &Context) -> MailOutboxCreate`、`link_audit(&LinkAudit, &Context) -> AuditLogCreate`（同步，不拿事务，只组行），幂等键用 `idempotency_key()`，每次投递 Forge 新生成一个，重发的链接也是单独一封信、一条审计；`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
+- **hook**（`AccountHooks`，没有默认实现，出错整个投递回滚）：`lock_profile_in`、`admits_in`（异步，`Account` 阶段，在事务里读产品自己的行）；`link_mail(&LinkMail, &Context) -> MailOutboxCreate`、`link_audit(&LinkAudit, &Context) -> Option<AuditLogCreate>`（同步，不拿事务，只组行；产品按自己的审计范围配置（总开关和动作掩码）拒绝记录时返回 `None`，Forge 不写审计行、照样寄信，这是返回 `None` 的唯一理由），幂等键用 `idempotency_key()`，每次投递 Forge 新生成一个，重发的链接也是单独一封信、一条审计；`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
 
 ## 决策日志
 

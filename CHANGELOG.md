@@ -71,7 +71,8 @@ cutover: stop old instances before the new one migrates. (#139)
   live one again, the link, then the outbox row and the audit row), two at a time, retrying a
   deadlock three times, isolating a panic and draining on shutdown. The product composes the two
   rows in the synchronous `AccountHooks::link_mail` and `link_audit` (no transaction, nothing to
-  wait on), keyed by a fresh idempotency key per delivery; Forge writes them with
+  wait on; `link_audit` returns `None` when the product's audit scope declines the entry, and the
+  link is mailed without one), keyed by a fresh idempotency key per delivery; Forge writes them with
   `MailOutboxStore::create_in` and `AuditLogStore::create_in` in the delivery's transaction, so a
   mail is queued only if the delivery commits. A delivery is bounded by `DELIVERY_DEADLINE` (10 s,
   the whole transaction): past it, it is rolled back and dropped with one WARN naming the stage,

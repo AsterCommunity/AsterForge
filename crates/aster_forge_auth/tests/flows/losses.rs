@@ -198,6 +198,34 @@ pub(super) async fn a_mailed_link_writes_its_outbox_and_audit_rows(backend: Back
     database.cleanup().await;
 }
 
+/// A product whose audit scope declines the entry (`link_audit` returns `None`) still gets its
+/// link mailed: an outbox row, no audit row, the slot taken.
+pub(super) async fn a_declined_audit_still_mails(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "assumed", "active").await;
+    world.hooks.0.audit_off.store(true, Ordering::SeqCst);
+    deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+    assert_eq!(
+        world
+            .mails()
+            .await
+            .into_iter()
+            .map(|sent| sent.to)
+            .collect::<Vec<_>>(),
+        ["user1@example.com"],
+        "mailed: the declined audit does not hold the mail back"
+    );
+    assert_eq!(
+        world.audits().await,
+        [],
+        "no audit row: the scope declined it"
+    );
+    assert_eq!(world.reset_slots(1).await, 1, "the slot taken");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A delivery whose hook waits past [`DELIVERY_DEADLINE`] (a product's profile lock that waits
 /// on the network, say) is rolled back and dropped, with one WARN naming the stage, and not
 /// retried: the account is free again, and no slot, link, outbox row or audit row is left. The

@@ -96,6 +96,8 @@ struct Record {
     profile_sleep: Mutex<Option<std::time::Duration>>,
     /// `link_audit` fails, not retryably, this many more times.
     failing_audits: AtomicU32,
+    /// The product's audit scope declines every entry (audit off): `link_audit` returns `None`.
+    audit_off: std::sync::atomic::AtomicBool,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
@@ -195,13 +197,16 @@ impl AccountHooks for Hooks {
         &self,
         audit: &LinkAudit<'_>,
         context: &&'static str,
-    ) -> Result<AuditLogCreate, HookFailed> {
+    ) -> Result<Option<AuditLogCreate>, HookFailed> {
         let failing = self.0.failing_audits.load(Ordering::SeqCst);
         if failing > 0 {
             self.0.failing_audits.store(failing - 1, Ordering::SeqCst);
             return Err(HookFailed { retryable: false });
         }
-        Ok(AuditLogCreate {
+        if self.0.audit_off.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        Ok(Some(AuditLogCreate {
             idempotency_key: audit.idempotency_key().clone(),
             user_id: audit.account().id().get(),
             action: action(audit.flow()).to_owned(),
@@ -211,7 +216,7 @@ impl AccountHooks for Hooks {
             details: None,
             ip_address: None,
             user_agent: Some((*context).to_owned()),
-        })
+        }))
     }
 
     fn is_retryable(&self, error: &HookFailed) -> bool {
@@ -523,6 +528,7 @@ async fn contract(backend: Backend) {
     losses::a_dropped_worker_rolls_its_delivery_back(backend).await;
     losses::a_failing_audit_rolls_the_mail_back(backend).await;
     losses::a_mailed_link_writes_its_outbox_and_audit_rows(backend).await;
+    losses::a_declined_audit_still_mails(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
