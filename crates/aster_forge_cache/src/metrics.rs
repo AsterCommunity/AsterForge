@@ -37,6 +37,9 @@ pub enum CacheEvent {
     ///
     /// [`CacheBackendFailurePolicy::FallbackToMemory`]: crate::CacheBackendFailurePolicy::FallbackToMemory
     StartupFellBackToMemory,
+    /// Group deletes Redis had not confirmed grew past their bound and were replaced by the
+    /// invalidation of their root groups: nothing is lost, but more is invalidated than asked.
+    GroupDeletesCollapsed,
 }
 
 /// Why the Redis fallback circuit opened.

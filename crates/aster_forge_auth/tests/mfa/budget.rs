@@ -326,7 +326,23 @@ impl CacheBackend for RedisDown {
 
     async fn delete(&self, _key: &str) {}
 
-    async fn invalidate_prefix(&self, _prefix: &str) {}
+    async fn lookup_in_group(
+        &self,
+        _group: &aster_forge_cache::CacheGroup,
+        _leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        aster_forge_cache::GroupLookup::uncached()
+    }
+    async fn fill_in_group(
+        &self,
+        _fill: aster_forge_cache::GroupFill,
+        _value: Vec<u8>,
+        _ttl_secs: Option<u64>,
+    ) -> bool {
+        false
+    }
+    async fn delete_in_group(&self, _group: &aster_forge_cache::CacheGroup, _leaves: &[&str]) {}
+    async fn invalidate_group(&self, _group: &aster_forge_cache::CacheGroup) {}
 }
 
 /// While Redis is down, the budget applies the fallback the product chose: `Local` keeps checking

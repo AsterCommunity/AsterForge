@@ -15,7 +15,9 @@
     feature = "verification",
     feature = "mfa"
 ))]
-use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, DurationBounds};
+use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
+#[cfg(any(feature = "jwt", feature = "login-backoff", feature = "verification"))]
+use aster_forge_utils::setting::DurationBounds;
 
 // The settings. Each marker is uninhabited: it only names a setting and its range.
 

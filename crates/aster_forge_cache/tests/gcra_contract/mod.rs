@@ -315,7 +315,9 @@ pub async fn the_byte_api_cannot_reach_buckets(cache: Arc<dyn CacheBackend>, pre
     cache.set_bytes(&key, b"0".to_vec(), Some(60)).await;
     cache.delete(&key).await;
     cache.delete_many(std::slice::from_ref(&key)).await;
-    cache.invalidate_prefix("").await;
+    cache
+        .invalidate_group(&aster_forge_cache::CacheGroup::new("isolated"))
+        .await;
     assert_eq!(
         acquire(&cache, &key, limit, &clock).await,
         limited(Duration::from_mins(1))
