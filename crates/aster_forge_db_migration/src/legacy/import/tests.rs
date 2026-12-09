@@ -109,7 +109,7 @@ fn computed_columns_are_not_derived_in_sql() {
         );
         assert_eq!(
             import.source_value(backend, "digest"),
-            format!("s.{}", super::quote(backend, "digest")),
+            format!("s.{}", super::sql::quote(backend, "digest")),
             "{backend:?}"
         );
     }

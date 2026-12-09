@@ -1,7 +1,7 @@
 //! Driver races on `PostgreSQL` and `MySQL` (feature `database-container-tests`).
 
 use super::*;
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_test::database::TestDatabase;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -122,7 +122,7 @@ pub(super) async fn assert_contenders_queued_behind_a_row_lock_have_one_winner(
     acquired_at: DateTime<Utc>,
     contenders: [&'static str; 2],
 ) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     reset(db).await;
     let store = races_store(db).await;
@@ -304,7 +304,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
     database: &TestDatabase,
     db: &DatabaseConnection,
 ) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     reset(db).await;
     let store = races_store(db).await;

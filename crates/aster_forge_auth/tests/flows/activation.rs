@@ -350,7 +350,7 @@ pub(super) async fn an_unparseable_username_cannot_activate(backend: Backend) {
 /// confirmation waits for the lock (seen in the lock-wait view), then finds the version moved.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) {
-    use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
     let (database, db) = backend.open().await;
@@ -411,7 +411,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
 /// the link gone and rolls both back. "Link not valid", nothing written.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
-    use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
     let (database, db) = backend.open().await;

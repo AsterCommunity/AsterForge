@@ -8,16 +8,27 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavBodyError, DavCapabilityDeclaration,
-    DavCompatibilityCapabilities, DavComplianceClasses, DavConditionalPlanError, DavDownloadBody,
-    DavDownloadMethod, DavDownloadOpenError, DavDownloadPlanError, DavLockingCapability,
-    DavMetaData, DavMethod, DavMethodSet, DavMultiRangeLimits, DavMultiRangePolicy,
-    DavOpenedDownload, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
-    DavRangeLimitBehavior, DavRepresentation, DavRequestHead, DavRequestOrigin, DavResourceState,
-    DavResponseBody, DavSearchCapabilities, DavWriteCapabilities, DavWritePrecondition,
-    DavXmlError, backend_error_response, body_error_response, conditional_plan_error_response,
-    method_not_allowed_response, options_response, plan_capabilities, propfind_xml_error_response,
-    protocol_error_response, range_not_satisfiable_response,
+    discovery::capability::{
+        DavCapabilityDeclaration, DavCompatibilityCapabilities, DavComplianceClasses,
+        DavLockingCapability, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
+        DavResourceState, DavSearchCapabilities, DavWriteCapabilities, DavWritePrecondition,
+        plan_capabilities,
+    },
+    methods::conditional::DavConditionalPlanError,
+    methods::property::propfind_xml_error_response,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavDownloadOpenError, DavMetaData, DavOpenedDownload,
+        DavRepresentation,
+    },
+    wire::request::{DavMethod, DavMethodSet, DavRequestHead, DavRequestOrigin},
+    wire::response::{
+        DavBodyError, DavDownloadBody, DavDownloadMethod, DavDownloadPlanError,
+        DavMultiRangeLimits, DavMultiRangePolicy, DavRangeLimitBehavior, DavResponseBody,
+        backend_error_response, body_error_response, conditional_plan_error_response,
+        method_not_allowed_response, options_response, protocol_error_response,
+        range_not_satisfiable_response,
+    },
+    wire::xml::DavXmlError,
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -155,7 +166,7 @@ impl DavMetaData for &TestRepresentation {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(representation_time())
     }
 
@@ -167,7 +178,7 @@ impl DavMetaData for &TestRepresentation {
         None
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(representation_time())
     }
 }
@@ -177,7 +188,7 @@ impl DavMetaData for &MultipartRepresentation {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(representation_time())
     }
 
@@ -193,7 +204,7 @@ impl DavMetaData for &MultipartRepresentation {
         Some("text/plain")
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(representation_time())
     }
 }
@@ -268,7 +279,7 @@ impl DavMetaData for Metadata<'_> {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(self.modified)
     }
 
@@ -284,7 +295,7 @@ impl DavMetaData for Metadata<'_> {
         Some(self.content_type)
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(self.modified)
     }
 }
@@ -300,12 +311,12 @@ impl DavRepresentation for Metadata<'_> {
 
 /// What a test reads from a plan.
 struct Planned {
-    response: aster_forge_webdav::DavResponse,
+    response: aster_forge_webdav::wire::response::DavResponse,
     body: DavDownloadBody,
 }
 
-impl From<aster_forge_webdav::DavDownloadPlan<Metadata<'_>>> for Planned {
-    fn from(plan: aster_forge_webdav::DavDownloadPlan<Metadata<'_>>) -> Self {
+impl From<aster_forge_webdav::wire::response::DavDownloadPlan<Metadata<'_>>> for Planned {
+    fn from(plan: aster_forge_webdav::wire::response::DavDownloadPlan<Metadata<'_>>) -> Self {
         Self {
             response: plan.response,
             body: plan.download.body().clone(),
@@ -327,7 +338,8 @@ fn plan_download_response(
         etag,
         modified,
     };
-    aster_forge_webdav::plan_download_response(headers, method, representation).map(Planned::from)
+    aster_forge_webdav::wire::response::plan_download_response(headers, method, representation)
+        .map(Planned::from)
 }
 
 fn plan_download_response_with_multi_range(
@@ -345,7 +357,7 @@ fn plan_download_response_with_multi_range(
         etag,
         modified,
     };
-    aster_forge_webdav::plan_download_response_with_multi_range(
+    aster_forge_webdav::wire::response::plan_download_response_with_multi_range(
         headers,
         method,
         representation,
@@ -358,12 +370,12 @@ fn plan_download_response_with_multi_range(
 fn plan_open<R: DavRepresentation>(
     representation: R,
     range: Option<&'static str>,
-) -> aster_forge_webdav::DavDownloadPlan<R> {
+) -> aster_forge_webdav::wire::response::DavDownloadPlan<R> {
     let mut headers = HeaderMap::new();
     if let Some(range) = range {
         headers.insert(RANGE, HeaderValue::from_static(range));
     }
-    aster_forge_webdav::plan_download_response_with_multi_range(
+    aster_forge_webdav::wire::response::plan_download_response_with_multi_range(
         &headers,
         DavDownloadMethod::Get,
         representation,
@@ -372,7 +384,7 @@ fn plan_open<R: DavRepresentation>(
     .expect("download plan")
 }
 
-fn full_capability_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
+fn full_capability_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
     static PATCH_FORMATS: [DavPatchFormat; 1] = [DavPatchFormat {
         media_type: "application/merge-patch+json",
         body_policy: DavPatchBodyPolicy::Bounded { maximum: 4096 },
@@ -380,9 +392,9 @@ fn full_capability_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
     }];
     plan_capabilities(DavCapabilityDeclaration {
         resource: DavResourceState::File,
-        versioning: aster_forge_webdav::DavVersioningCapabilities {
-            state: aster_forge_webdav::DavVersioningState::CheckedIn,
-            ..aster_forge_webdav::DavVersioningCapabilities::default()
+        versioning: aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
+            state: aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn,
+            ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
         },
         methods: DavMethodSet::from_methods(&[
             DavMethod::Options,
@@ -401,8 +413,8 @@ fn full_capability_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
             DavMethod::VersionControl,
         ]),
         locking: DavLockingCapability::Class2,
-        extensions: aster_forge_webdav::DavExtensionSet::from_packages(&[
-            aster_forge_webdav::DavExtensionPackage::VersionControl,
+        extensions: aster_forge_webdav::discovery::extension::DavExtensionSet::from_packages(&[
+            aster_forge_webdav::discovery::extension::DavExtensionPackage::VersionControl,
         ]),
         search: DavSearchCapabilities::default(),
         compatibility: DavCompatibilityCapabilities {

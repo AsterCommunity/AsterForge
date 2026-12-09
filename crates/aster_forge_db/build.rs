@@ -3,10 +3,10 @@
 //! see `publish_backends`, #293).
 //!
 //! The `test-support` feature (also implied by `database-container-tests`) makes `pause_point!`
-//! live and exposes the `interleave` scenario API and commit-failure injection. Those hooks belong
-//! in test binaries only. A product that enables the feature through its normal `[dependencies]`
-//! instead of `[dev-dependencies]` gets them compiled into its shipping binary through Cargo
-//! feature unification, so a release-profile build with the feature fails here.
+//! live and exposes the `testing::interleave` scenario API and commit-failure injection. Those
+//! hooks belong in test binaries only. A product that enables the feature through its normal
+//! `[dependencies]` instead of `[dev-dependencies]` gets them compiled into its shipping binary
+//! through Cargo feature unification, so a release-profile build with the feature fails here.
 //!
 //! # What is detected
 //!
@@ -85,7 +85,7 @@ fn violation_message(escape_hatch: Option<&str>) -> Vec<String> {
          build"
             .to_owned(),
         "`test-support` (also implied by `database-container-tests`) compiles live pause points, \
-         the `interleave` scenario API and commit-failure injection into the binary"
+         the `testing::interleave` scenario API and commit-failure injection into the binary"
             .to_owned(),
         "enable it only through `[dev-dependencies]`, never through `[dependencies]` of a crate \
          that ships"

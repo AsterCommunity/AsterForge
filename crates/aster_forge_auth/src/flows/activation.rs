@@ -11,15 +11,15 @@ use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
-use crate::account::stage::{Cooldown, NoAccount, Open, Token};
-use crate::accounts::{
-    Account, AccountLock, AccountStatus, EmailStanding, FirstFactor, Held, LoginAccount,
+use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding, Held, LoginAccount};
+use crate::credentials::{
+    CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejectionReason,
+    VerifiedCredential,
 };
+use crate::sign_in::FirstFactor;
+use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{CooldownSubject, FoundLink, LinkSecret, VerificationSubject};
-use crate::{
-    AuthConnection, AuthTxn, CredentialAttempt, CredentialError, CredentialOutcome,
-    CredentialRejectionReason, SessionVersion, VerifiedCredential,
-};
+use crate::{AuthConnection, AuthTxn, SessionVersion};
 
 /// The answer to [`AccountFlows::confirm_activation`].
 #[derive(Debug)]

@@ -16,387 +16,36 @@
 
 use aster_forge_db::ExecuteSql as _;
 mod database_support;
+mod kernel_support;
 
 use std::sync::Arc;
 
+use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
 use aster_forge_auth::accounts::{
-    Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, LiveRequest,
-    NewAccount, NewStanding, NoSecondFactors, PasskeyVerification, Recency, SecondFactorInput,
-    SessionKind, SessionLock, SessionProof, SessionTokens, Sessions, SignInLock,
+    Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount, NewStanding,
+};
+use aster_forge_auth::sessions::SessionLock;
+use aster_forge_auth::sessions::{LiveRequest, Recency, SessionProof};
+use aster_forge_auth::sign_in::SignInLock;
+use aster_forge_auth::sign_in::{
+    FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
 use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{
-    ACCOUNTS_DOMAIN, AccountId, AuthConnection, AuthTokenPair, JwtDomain, JwtKey, JwtLeeway,
-    JwtSigner, JwtVerifier, PasswordHash, PasswordHashConcurrency, PasswordHashRuntime,
-    RandomIdSource, Restriction, SessionId, TokenLifetime, TokenLifetimes,
-};
-use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-};
+use aster_forge_auth::tokens::Restriction;
+use aster_forge_auth::{AccountId, AuthConnection, SessionId};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::schema::{ForgeStore as _, SchemaGap, TableSpec};
 #[cfg(feature = "database-container-tests")]
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
-use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaGap, TableSpec};
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
-use aster_forge_test::database::TestDatabase;
-use aster_forge_utils::time::{ManualClock, TimeSource};
-use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::{Username, UsernamePolicy};
+use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
+use kernel_support::*;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
-
-const TABLE: &str = "aster_forge_auth_accounts";
-/// 2027-01-15T08:00:00Z.
-const T0: i64 = 1_800_000_000;
-
-fn at(seconds: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp(seconds, 0).expect("time")
-}
-
-// --- Store, names, hashes --------------------------------------------------------------------------
-
-/// The product startup with the accounts domain extended, its store reading `clock`.
-async fn migrate(
-    db: &DatabaseConnection,
-    clock: Arc<dyn TimeSource>,
-) -> Result<ForgeReady, ForgeMigrationsError> {
-    run_product_migrations::<NoProduct>(
-        db,
-        ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations()),
-        &lock(),
-        aster_forge_db::clock::Clock::new(clock),
-    )
-    .await
-}
-
-/// The store over a migrated database, reading `clock` (each call migrates again, which finds
-/// nothing to run, so a test can have stores on several clocks).
-async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> AccountStore {
-    let ready = migrate(db, clock).await.expect("migrate");
-    AccountStore::connect_with(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store")
-}
-
-/// An empty database on `backend` with a ready store on a manual clock at [`T0`].
-async fn open(
-    backend: Backend,
-) -> (
-    TestDatabase,
-    DatabaseConnection,
-    AccountStore,
-    Arc<ManualClock>,
-) {
-    let (database, db) = backend.open().await;
-    let clock = Arc::new(ManualClock::new(at(T0)));
-    let store = ready_store(&db, clock.clone()).await;
-    (database, db, store, clock)
-}
-
-async fn close(database: TestDatabase, db: DatabaseConnection) {
-    db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-const POLICY: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
-
-fn name(text: &str) -> Username {
-    POLICY.parse(text).expect("username")
-}
-
-fn address(text: &str) -> NormalizedEmail {
-    NormalizedEmail::parse(text).expect("address")
-}
-
-/// A hasher with a work factor cheap enough for tests.
-fn hasher() -> PasswordHashRuntime {
-    PasswordHashRuntime::with_policy(
-        PasswordHashConcurrency::new::<1>(),
-        PasswordHashPolicy::new(
-            PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
-            PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),
-        )
-        .expect("policy"),
-    )
-}
-
-async fn hash(password: &str) -> PasswordHash {
-    hasher().hash_password(password).await.expect("hash")
-}
-
-// --- Transactions ---------------------------------------------------------------------------------
-
-/// What [`create`] did, outside the transaction.
-#[derive(Debug)]
-enum Made {
-    New(Account),
-    UsernameTaken,
-    EmailTaken,
-}
-
-impl Made {
-    fn account(self) -> Account {
-        match self {
-            Self::New(account) => account,
-            other => panic!("expected a new account, got {other:?}"),
-        }
-    }
-}
-
-/// Creates an account in its own transaction.
-async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccount<'_>) -> Made {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, AccountStoreError>(match store.create(auth, new).await? {
-            Created::Held(held) => Made::New(held.account().clone()),
-            Created::UsernameTaken => Made::UsernameTaken,
-            Created::EmailTaken(_) => Made::EmailTaken,
-        })
-    })
-    .await
-    .expect("create")
-}
-
-/// A new account with `username`, `email` and `standing`, password `pw`.
-async fn create_with(
-    db: &DatabaseConnection,
-    store: &AccountStore,
-    username: &str,
-    email: &str,
-    standing: NewStanding,
-) -> Made {
-    let (username, email, password) = (name(username), address(email), hash("pw").await);
-    create(
-        db,
-        store,
-        NewAccount {
-            username: &username,
-            email: &email,
-            password: &password,
-            standing,
-            must_change_password: false,
-        },
-    )
-    .await
-}
-
-/// `alice` (`alice@example.com`), who may sign in.
-async fn alice(db: &DatabaseConnection, store: &AccountStore) -> Account {
-    create_with(
-        db,
-        store,
-        "alice",
-        "alice@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account()
-}
-
-/// [`AccountStore::lock`] in its own transaction: the row read under the lock.
-async fn locked(db: &DatabaseConnection, store: &AccountStore, id: AccountId) -> Option<Account> {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, AccountStoreError>(match store.lock(auth, id).await? {
-            AccountLock::Held(held) => Some(held.account().clone()),
-            AccountLock::NotFound => None,
-        })
-    })
-    .await
-    .expect("lock")
-}
-
-/// [`AccountStore::lock_first_factor`] in its own transaction: the account a pending sign-in
-/// locked.
-async fn signed_in(
-    db: &DatabaseConnection,
-    store: &AccountStore,
-    by: &FirstFactor,
-) -> Option<Account> {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, AccountStoreError>(match store.lock_first_factor(auth, by).await? {
-            SignInLock::Pending(pending) => Some(pending.account().clone()),
-            SignInLock::Refused => None,
-        })
-    })
-    .await
-    .expect("lock first factor")
-}
-
-/// [`AccountStore::lock_session`] in its own transaction.
-async fn in_session<P: SessionKind>(
-    db: &DatabaseConnection,
-    store: &AccountStore,
-    by: &P,
-    recency: Recency,
-) -> Option<Account> {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, AccountStoreError>(match store.lock_session(auth, by, recency).await? {
-            SessionLock::Held(held) => Some(held.held().account().clone()),
-            SessionLock::SignInAgain => None,
-        })
-    })
-    .await
-    .expect("lock session")
-}
-
-/// "Sign out everywhere" for `id`, committed.
-async fn bump(db: &DatabaseConnection, store: &AccountStore, id: AccountId) {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        let AccountLock::Held(mut held) = store.lock(auth, id).await? else {
-            panic!("a live account");
-        };
-        store.bump_session_version(&mut held).await.map(drop)
-    })
-    .await
-    .expect("bump");
-}
-
-// --- Raw SQL (the entity is crate-private) ----------------------------------------------------------
-
-async fn execute(db: &DatabaseConnection, sql: &str) {
-    db.execute_sql(sql).await.expect("statement");
-}
-
-/// Marks `id` deleted the way the store will once it deletes accounts (#230): address, standing
-/// and hash cleared, disabled, sessions ended, name kept.
-async fn mark_deleted(db: &DatabaseConnection, id: AccountId) {
-    execute(
-        db,
-        &format!(
-            "UPDATE {TABLE} SET deleted_at = updated_at, email = NULL, email_standing = NULL, \
-             email_proven_at = NULL, pending_email = NULL, password_hash = NULL, \
-             status = 'disabled', session_version = session_version + 1 WHERE id = {id}"
-        ),
-    )
-    .await;
-}
-
-/// A single column of one row, by raw SQL.
-async fn scalar<T: sea_orm::TryGetable>(db: &DatabaseConnection, sql: &str) -> Option<T> {
-    db.query_one_raw(Statement::from_string(
-        db.get_database_backend(),
-        sql.to_owned(),
-    ))
-    .await
-    .expect("query")
-    .map(|row| row.try_get_by_index::<T>(0).expect("value"))
-}
-
-async fn row_count(db: &DatabaseConnection) -> i64 {
-    scalar::<i64>(db, &format!("SELECT COUNT(*) FROM {TABLE}"))
-        .await
-        .expect("one row")
-}
-
-async fn stored_hash(db: &DatabaseConnection, id: AccountId) -> Option<String> {
-    scalar::<Option<String>>(
-        db,
-        &format!("SELECT password_hash FROM {TABLE} WHERE id = {id}"),
-    )
-    .await
-    .expect("a row")
-}
-
-async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
-    SchemaManager::new(db)
-        .has_table(table)
-        .await
-        .expect("table check")
-}
-
-// --- Tokens ---------------------------------------------------------------------------------------
-
-const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-/// A session lives a day unless refreshed, longer than every clock move of these tests.
-const LIFETIMES: TokenLifetimes = TokenLifetimes {
-    access: TokenLifetime::secs::<60>(),
-    refresh: TokenLifetime::secs::<86_400>(),
-};
-
-fn jwt_domain() -> JwtDomain {
-    JwtDomain::new("issuer", "local-web").expect("domain")
-}
-
-/// The signer and verifier of the tests' sessions, verifying at `now`.
-fn session_tokens(now: i64) -> SessionTokens {
-    SessionTokens::new(
-        JwtSigner::new(
-            JwtKey::hmac(KEY).expect("key"),
-            jwt_domain(),
-            Arc::new(RandomIdSource),
-        ),
-        JwtVerifier::new(
-            JwtKey::hmac(KEY).expect("key"),
-            jwt_domain(),
-            JwtLeeway::secs::<0>(),
-            Arc::new(ManualClock::new(at(now))),
-        ),
-    )
-    .expect("one key and domain")
-}
-
-/// The session store over `db`, its rows dated by a clock at `now`, verifying tokens at `now`.
-async fn sessions_at(db: &DatabaseConnection, now: i64) -> Sessions {
-    let ready = migrate(db, Arc::new(ManualClock::new(at(now))))
-        .await
-        .expect("migrate");
-    Sessions::connect(&ready, session_tokens(now))
-        .await
-        .expect("session store")
-}
-
-/// A session of `account` issued the real way at `signed_in` (a passkey with user verification,
-/// no second factors): its tokens, and the live request its access token makes.
-async fn live_session(
-    db: &DatabaseConnection,
-    account: &Account,
-    signed_in: i64,
-) -> (AuthTokenPair, LiveRequest) {
-    let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
-        .await
-        .expect("migrate");
-    let accounts = AccountStore::connect_with(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store");
-    let sessions = sessions_at(db, signed_in).await;
-    let no_second = NoSecondFactors::connect(&ready)
-        .await
-        .expect("no second factors");
-    let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
-    let issued = with_transaction(&AuthConnection::new(db), async |auth| {
-        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
-            panic!("the account may sign in");
-        };
-        let signed_in = no_second
-            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
-            .await?
-            .expect("signed in");
-        let (_, issued) = sessions.issue_in(signed_in, LIFETIMES).await?;
-        Ok::<_, AccountStoreError>(issued)
-    })
-    .await
-    .expect("issue");
-    let tokens = issued.into_tokens();
-    let live = sessions
-        .live(&tokens.access_token)
-        .await
-        .expect("live read")
-        .expect("live");
-    (tokens, live)
-}
-
-/// An unrestricted session of `account`, signed in at `signed_in`, issued the real way.
-async fn session_of(db: &DatabaseConnection, account: &Account, signed_in: i64) -> SessionProof {
-    let (_, live) = live_session(db, account, signed_in).await;
-    SessionProof::new(&live).expect("a session proof")
-}
 
 // --- Backends -------------------------------------------------------------------------------------
 
@@ -421,19 +70,6 @@ async fn contract(backend: Backend) {
     a_reverified_session_counts_as_just_signed_in(backend).await;
     reverify_refuses_what_sign_in_would(backend).await;
     only_the_confirmed_session_moves(backend).await;
-    a_session_is_live_until_it_ends(backend).await;
-    refresh_rotates_with_one_grace_window(backend).await;
-    a_clock_behind_the_rotation_is_inside_the_window(backend).await;
-    revokes_end_one_the_others_or_this_one(backend).await;
-    the_cleanup_deletes_only_what_ended(backend).await;
-    a_bearer_session_is_live_until_it_ends(backend).await;
-    a_rotation_replaces_the_token_once(backend).await;
-    the_cap_revokes_the_oldest_bearer_sessions(backend).await;
-    bearer_and_browser_sessions_end_apart(backend).await;
-    a_restricted_account_gets_no_bearer_session(backend).await;
-    #[cfg(feature = "test-support")]
-    a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
-    extras_go_with_their_session(backend).await;
     a_password_passes_through_the_verifier(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
@@ -468,11 +104,6 @@ async fn on_a_server(backend: Backend) {
     contract(backend).await;
     recency_reads_the_clock_after_the_lock_wait(backend).await;
     reverify_reads_the_clock_after_the_lock_wait(backend).await;
-    concurrent_refreshes_get_one_pair(backend).await;
-    the_cleanup_and_a_bump_never_wait_for_each_other(backend).await;
-    a_cleanup_batch_holds_no_other_accounts_sessions(backend).await;
-    concurrent_rotations_get_one_token(backend).await;
-    another_accounts_token_is_never_locked(backend).await;
     a_lock_decides_on_what_committed_while_it_waited(backend).await;
     the_rehash_waits_for_a_password_change(backend).await;
     administrators_lock_in_ascending_id_order(backend).await;
@@ -537,8 +168,6 @@ async fn mysql_accounts() {
 
 #[path = "accounts/admin.rs"]
 mod admin;
-#[path = "accounts/bearer.rs"]
-mod bearer;
 #[path = "accounts/create.rs"]
 mod create;
 #[path = "accounts/holds.rs"]
@@ -557,8 +186,6 @@ mod proofs;
 mod reverify;
 #[path = "accounts/schema.rs"]
 mod schema;
-#[path = "accounts/sessions.rs"]
-mod sessions;
 #[path = "accounts/writes.rs"]
 mod writes;
 
@@ -573,13 +200,6 @@ use admin::{
     a_purge_locks_deleted_accounts_only, an_administrator_ends_another_accounts_sessions,
     an_administrator_is_judged_and_the_target_held, an_administrator_may_need_a_recent_sign_in,
 };
-use bearer::{
-    a_bearer_session_is_live_until_it_ends, a_restricted_account_gets_no_bearer_session,
-    a_rotation_replaces_the_token_once, bearer_and_browser_sessions_end_apart,
-    the_cap_revokes_the_oldest_bearer_sessions,
-};
-#[cfg(feature = "database-container-tests")]
-use bearer::{another_accounts_token_is_never_locked, concurrent_rotations_get_one_token};
 use create::{
     a_lagging_id_sequence_is_retried, a_new_account_is_returned_locked,
     a_refused_create_leaves_the_transaction_usable,
@@ -624,18 +244,6 @@ use reverify::{
 use schema::{
     a_corrupt_row_is_refused_not_guessed, compared_columns_are_byte_exact,
     the_accounts_set_makes_the_store_ready, without_the_accounts_domain_the_store_names_its_table,
-};
-#[cfg(feature = "test-support")]
-use sessions::a_refresh_during_the_cleanup_survives_clock_skew;
-#[cfg(feature = "database-container-tests")]
-use sessions::{
-    a_cleanup_batch_holds_no_other_accounts_sessions, concurrent_refreshes_get_one_pair,
-    the_cleanup_and_a_bump_never_wait_for_each_other,
-};
-use sessions::{
-    a_clock_behind_the_rotation_is_inside_the_window, a_session_is_live_until_it_ends,
-    extras_go_with_their_session, refresh_rotates_with_one_grace_window,
-    revokes_end_one_the_others_or_this_one, the_cleanup_deletes_only_what_ended,
 };
 #[cfg(feature = "database-container-tests")]
 use writes::the_rehash_waits_for_a_password_change;

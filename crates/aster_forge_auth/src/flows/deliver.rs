@@ -11,10 +11,10 @@ use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, FlowMail, LinkMail, MailFlow};
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
-use crate::account::stage::{Cooldown, NoAccount, Open, Token};
 use crate::accounts::{
     Account, AccountLock, AccountStatus, AccountStoreError, EmailStanding, Held,
 };
+use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
 };

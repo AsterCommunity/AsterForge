@@ -3,9 +3,13 @@
 use std::fmt::Write as _;
 
 use aster_forge_webdav::{
-    DavMultiStatusItem, DavMultiStatusLimits, DavProp, DavPropStat, DavPropertyElement,
-    DavPropertyPatchAction, DavXmlElement, DavXmlError, DavXmlFragment, DavXmlNode,
-    dav_multistatus_bytes, parse_lock_request, parse_propfind_request, parse_proppatch_request,
+    ports::backend::DavProp,
+    wire::multistatus::{DavMultiStatusLimits, dav_multistatus_bytes},
+    wire::xml::response::{DavMultiStatusItem, DavPropStat},
+    wire::xml::{
+        DavPropertyElement, DavPropertyPatchAction, DavXmlElement, DavXmlError, DavXmlFragment,
+        DavXmlNode, parse_lock_request, parse_propfind_request, parse_proppatch_request,
+    },
 };
 use aster_forge_xml::BorrowedDocument;
 

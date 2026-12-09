@@ -1,5 +1,5 @@
 //! The mail runtime settings as setting types (#512): a product declares each as an
-//! `aster_forge_config::ConfigKey` of the type, which checks a saved value and reads a stored one.
+//! `aster_forge_config::system::ConfigKey` of the type, which checks a saved value and reads a stored one.
 //!
 //! Each type's `FromStr` is the rule, and its `Display` is the stored form, the same text the
 //! normalizers these types replace stored: an existing row parses as it is and is never rewritten.
@@ -8,7 +8,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use aster_forge_config::{ConfigValueType, SettingValue};
+use aster_forge_config::system::{ConfigValueType, SettingValue};
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::{

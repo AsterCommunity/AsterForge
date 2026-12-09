@@ -101,3 +101,140 @@ fn file_cannot_replace_the_mount_root() {
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(port.commands(), Vec::<DavMutationCommand>::new());
 }
+
+#[test]
+fn file_replacement_deletes_destination_collection_postorder_before_transfer() {
+    futures::executor::block_on(async {
+        let enumerator = Enumerator::default()
+            .with("/to/", vec![Entry::collection("nested")])
+            .with("/to/nested/", vec![Entry::file("old.txt")]);
+        let port = Port::default();
+        let outcome = execute_recursive_mutation(
+            DavMutationRequest {
+                operation: DavMutationOperation::Copy,
+                source: DavPath::new("/from.txt").unwrap(),
+                source_kind: DavResourceKind::File,
+                destination: Some(DavPath::new("/to/").unwrap()),
+                destination_kind: Some(DavResourceKind::Collection),
+                destination_existed: true,
+                overwrite: DavOverwrite::Allowed,
+                depth: DavTreeDepth::Zero,
+            },
+            &enumerator,
+            &port,
+            &DavNeverCancelled,
+            limits(8, 8, 2, 3, 8),
+        )
+        .await;
+
+        assert!(outcome.is_complete_success());
+        let commands = port.commands();
+        let leaf = commands
+            .iter()
+            .position(|command| command.source.as_str() == "/to/nested/old.txt")
+            .unwrap();
+        let nested = commands
+            .iter()
+            .position(|command| command.source.as_str() == "/to/nested/")
+            .unwrap();
+        let root = commands
+            .iter()
+            .position(|command| command.source.as_str() == "/to/")
+            .unwrap();
+        let transfer = commands
+            .iter()
+            .position(|command| command.step == DavMutationStepKind::CopyFile)
+            .unwrap();
+        assert!(leaf < nested && nested < root && root < transfer);
+    });
+}
+
+#[test]
+fn failed_collection_replacement_does_not_transfer_file() {
+    futures::executor::block_on(async {
+        let enumerator = Enumerator::default().with("/to/", vec![Entry::file("locked.txt")]);
+        let locked_path = "/to/locked.txt";
+        let locked = DavPath::new(locked_path).unwrap();
+        let port = Port::default().failing(
+            locked_path,
+            DavMutationStepError::locked(
+                DavMutationTargetRole::Destination,
+                DavLockRefusal::TokenNotSubmitted { lock_root: locked },
+            ),
+        );
+        let outcome = execute_recursive_mutation(
+            DavMutationRequest {
+                operation: DavMutationOperation::Move,
+                source: DavPath::new("/from.txt").unwrap(),
+                source_kind: DavResourceKind::File,
+                destination: Some(DavPath::new("/to/").unwrap()),
+                destination_kind: Some(DavResourceKind::Collection),
+                destination_existed: true,
+                overwrite: DavOverwrite::Allowed,
+                depth: DavTreeDepth::Zero,
+            },
+            &enumerator,
+            &port,
+            &DavNeverCancelled,
+            limits(8, 8, 2, 2, 8),
+        )
+        .await;
+
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(
+            port.commands()
+                .iter()
+                .all(|command| command.step != DavMutationStepKind::MoveFile)
+        );
+        assert_eq!(
+            mutation_outcome_response("/webdav", &outcome, DavMultiStatusLimits::default())
+                .unwrap()
+                .status,
+            StatusCode::MULTI_STATUS
+        );
+    });
+}
+
+#[test]
+fn matching_file_replaces_destination_collection_and_siblings_continue() {
+    futures::executor::block_on(async {
+        let enumerator = Enumerator::default()
+            .with(
+                "/source/",
+                vec![Entry::file("same"), Entry::file("sibling.txt")],
+            )
+            .with("/destination/", vec![Entry::collection("same")])
+            .with("/destination/same/", vec![Entry::file("old.txt")]);
+        let port = Port::default();
+        let outcome = execute_recursive_mutation(
+            request(DavMutationOperation::Copy),
+            &enumerator,
+            &port,
+            &DavNeverCancelled,
+            limits(16, 16, 4, 4, 8),
+        )
+        .await;
+
+        assert!(outcome.is_complete_success());
+        let commands = port.commands();
+        let collection_delete = commands
+            .iter()
+            .position(|command| {
+                command.step == DavMutationStepKind::DeleteCollection
+                    && command.source.as_str() == "/destination/same/"
+            })
+            .unwrap();
+        let matching_transfer = commands
+            .iter()
+            .position(|command| {
+                command.step == DavMutationStepKind::CopyFile
+                    && command.source.as_str() == "/source/same"
+            })
+            .unwrap();
+        assert!(collection_delete < matching_transfer);
+        assert!(commands.iter().any(|command| {
+            command.step == DavMutationStepKind::CopyFile
+                && command.source.as_str() == "/source/sibling.txt"
+        }));
+    });
+}

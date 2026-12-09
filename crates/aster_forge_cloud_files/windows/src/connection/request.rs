@@ -170,7 +170,7 @@ impl WindowsPreflightRequest {
             return Ok(());
         }
         self.acknowledged = true;
-        crate::native_connection::complete_preflight(&self.snapshot, failure, approved)
+        crate::native::connection::complete_preflight(&self.snapshot, failure, approved)
     }
 }
 

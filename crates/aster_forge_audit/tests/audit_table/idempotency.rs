@@ -167,7 +167,7 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
 /// rolls back with it, so nothing is stored and a retry records exactly one entry. A retry after
 /// a commit whose response was lost finds the row instead (`the_same_request_twice_is_one_row`).
 pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backend: Backend) {
-    use aster_forge_db::interleave::{InterleaveError, Scenario};
+    use aster_forge_db::testing::interleave::{InterleaveError, Scenario};
 
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;

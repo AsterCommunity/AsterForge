@@ -438,8 +438,8 @@ async fn the_model_derives_serde(db: &DatabaseConnection) {
 /// misses a row nor leaves one without its key behind its back.
 #[cfg(feature = "database-container-tests")]
 async fn writers_wait_for_the_fill(handle: &TestDatabase) {
-    use aster_forge_db::interleave::Scenario;
-    use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+    use aster_forge_db::testing::interleave::Scenario;
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use sea_orm_migration::sea_orm::{ConnectOptions, Database};
 
     let db = handle.connect().await;

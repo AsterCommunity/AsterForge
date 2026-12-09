@@ -5,8 +5,8 @@ use std::future::Future;
 use chrono::{DateTime, Utc};
 
 use crate::AuthTxn;
-use crate::account::stage::{Account as AccountStage, Token};
 use crate::accounts::Account;
+use crate::stage::{Account as AccountStage, Token};
 use crate::verification::LinkSecret;
 
 /// The flow a deferred request runs.

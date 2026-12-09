@@ -3,7 +3,8 @@
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
-use super::{LegacyImport, LegacyImportError, quote};
+use super::sql::quote;
+use super::{LegacyImport, LegacyImportError};
 
 /// A foreign key of the Forge table: its `column` names a row of `table` by `parent_column`.
 /// Rows of an imported table whose parent is not there yet are refused before anything changes

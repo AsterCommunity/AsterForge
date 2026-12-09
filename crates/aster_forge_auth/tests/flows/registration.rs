@@ -1,8 +1,8 @@
 //! Registration (§3.2): one transaction that claims the name and inserts the account or holds the
 //! name, then one mail queued after the commit; a taken address answered as a free one.
 
-use aster_forge_auth::PasswordHash;
 use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
+use aster_forge_auth::credentials::PasswordHash;
 use aster_forge_auth::flows::FlowError;
 use aster_forge_db::DbError;
 use aster_forge_validation::email::NormalizedEmail;

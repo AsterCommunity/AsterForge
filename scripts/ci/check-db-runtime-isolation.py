@@ -20,16 +20,17 @@ import os
 import subprocess
 import sys
 
-# Domain crates that own tables (RFC 0001), checked with `--features store` plus each set of
-# capabilities whose tables they own (every set is its own build: `""` is `store` alone) and the
-# non-database backend features the crate needs to build (empty: none).
+# Domain crates that own tables (RFC 0001), checked with `--features store` (or the crate's own
+# `"store"` feature) plus each set of capabilities whose tables they own (every set is its own
+# build: `""` is the store feature alone) and the non-database backend features the crate needs to
+# build (empty: none).
 DOMAIN_CRATES = {
     "aster_forge_audit": {"capabilities": [""], "backend": ""},
     "aster_forge_config": {"capabilities": [""], "backend": ""},
-    # The lock-order witness alone, with the account table of the `accounts` capability, with the
-    # MFA tables of the `mfa` capability, and with the verification token and cooldown tables of
-    # the `verification` capability.
-    "aster_forge_auth": {"capabilities": ["", "accounts", "mfa", "verification"], "backend": ""},
+    # Its store feature is `accounts` (the account table and the lock-order witness), alone, with
+    # the MFA tables of the `mfa` capability, and with the verification token and cooldown tables
+    # of the `verification` capability.
+    "aster_forge_auth": {"store": "accounts", "capabilities": ["", "mfa", "verification"], "backend": ""},
     # The identity and flow tables; no provider driver (they need an HTTP client).
     "aster_forge_external_auth": {"capabilities": [""], "backend": ""},
     # Builds without an SMTP TLS backend (#163), so its store alone reaches no TLS at all.
@@ -89,8 +90,8 @@ def database_tls_in_manifest(packages, package):
     ]
 
 
-def check_domain(packages, package, capability_sets, backend):
-    builds = [",".join(filter(None, ["store", capabilities, backend])) for capabilities in capability_sets]
+def check_domain(packages, package, store, capability_sets, backend):
+    builds = [",".join(filter(None, [store, capabilities, backend])) for capabilities in capability_sets]
     if not backend:
         return [check(package, features, FORBIDDEN + TLS + DRIVERS) for features in builds]
     return [
@@ -109,7 +110,9 @@ def main():
         *(
             failure
             for package, domain in DOMAIN_CRATES.items()
-            for failure in check_domain(packages, package, domain["capabilities"], domain["backend"])
+            for failure in check_domain(
+                packages, package, domain.get("store", "store"), domain["capabilities"], domain["backend"]
+            )
         ),
     ]
     failures = [failure for failure in failures if failure]

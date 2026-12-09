@@ -1,10 +1,11 @@
-//! Adopting product secrets, stored timestamp ranges and label validation.
+//! Importing product secrets, stored timestamp ranges and label validation.
 
 use super::*;
 
 /// A product's own secret, decrypted with its key and context (here `AsterDrive`'s v1 fixture),
-/// is adopted as the active secret and verifies; a secret of the wrong size is refused.
-pub(super) async fn a_product_secret_is_adopted(backend: Backend) {
+/// is imported as the active secret and verifies; a secret of the wrong size is refused with
+/// nothing written.
+pub(super) async fn a_product_secret_is_imported(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
@@ -16,13 +17,16 @@ pub(super) async fn a_product_secret_is_adopted(backend: Backend) {
     )
     .expect("AsterDrive's fixture");
     let enabled = chrono::DateTime::from_timestamp(T0 - 86_400, 0).expect("time");
-    in_txn!(store, &db, ALICE, |auth| store.adopt_totp_secret_in(
-        auth,
-        &drive_secret,
-        enabled,
-        None
-    ))
-    .expect("adopt");
+    assert_eq!(
+        import(
+            &db,
+            &store,
+            vec![imported(ALICE, &drive_secret, enabled, None)]
+        )
+        .await
+        .expect("import"),
+        TotpImportOutcome::Imported { factors: 1 }
+    );
     assert_eq!(
         verify(
             &db,
@@ -39,44 +43,37 @@ pub(super) async fn a_product_secret_is_adopted(backend: Backend) {
         Some(enabled)
     );
     for length in [15, 65] {
-        let error = committed!(store, &db, BOB, |auth| store.adopt_totp_secret_in(
-            auth,
-            &vec![1_u8; length],
-            enabled,
-            None
-        ))
+        let error = import(
+            &db,
+            &store,
+            vec![imported(BOB, &vec![1_u8; length], enabled, None)],
+        )
+        .await
         .expect_err("wrong size");
-        assert!(
-            matches!(
-                error,
-                MfaStoreError::InvalidEntry {
-                    field: MfaField::AdoptedSecret,
-                    problem: MfaFieldProblem::OutOfRange { min: 16, max: 64 }
-                }
-            ),
-            "{error:?}"
+        let TotpImportError::Refused(report) = &error else {
+            panic!("refused: {error:?}");
+        };
+        assert_eq!(
+            report.refused[0].problem,
+            TotpImportProblem::SecretSize { bytes: length },
+            "a secret of {length} bytes"
         );
     }
     assert_eq!(
-        store.status(BOB).await.expect("status").totp_enabled_at,
-        None
-    );
-    assert_eq!(
         count_rows(&db, TOTP_TABLE, BOB).await,
         0,
-        "an InvalidEntry is refused before the factor row's lock, so not even an empty row stays"
+        "judged before anything is written"
     );
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// The product's replay state is carried over: a code the product accepted just before the
-/// import (the latest step in its used-step records is the high-water mark) is rejected after
-/// it, and the next step's code is accepted. Without a mark the same code is accepted, which is
-/// why `None` needs the product's TOTP verification stopped for 90 s first. A mark after the
-/// current window is refused after the factor row's lock: rolled back, nothing stays; committed
-/// anyway, only the empty factor row the lock inserted stays, and no factor.
-pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
+/// import (the latest step in its used-step records is the mark) is refused after it, and the
+/// next step's code is accepted. Without a mark the same code is accepted, which is why `None`
+/// needs the product's TOTP verification stopped for 90 s first. A mark after the current window
+/// is refused before anything is written.
+pub(super) async fn an_imported_secret_keeps_the_product_replay_state(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0 + 7);
     let store = ready_store(&db, clock.clone()).await;
@@ -86,13 +83,19 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
     // The product accepted the code of the current step, then the import runs.
     let accepted = raw_code_at(FIXED, clock.now());
     let next = raw_code_at(FIXED, clock.now() + STEP);
-    in_txn!(store, &db, ALICE, |auth| store.adopt_totp_secret_in(
-        auth,
-        FIXED,
-        enabled,
-        Some(current)
-    ))
-    .expect("adopt with the product's mark");
+    let carol = AccountId::new(9);
+    let last = TotpStep::new(current.get() + 1).expect("step");
+    import(
+        &db,
+        &store,
+        vec![
+            imported(ALICE, FIXED, enabled, Some(current)),
+            imported(BOB, FIXED, enabled, None),
+            imported(carol, FIXED, enabled, Some(last)),
+        ],
+    )
+    .await
+    .expect("import");
     assert_eq!(
         verify(&db, &store, ALICE, &budget, &accepted).await,
         SecondFactorOutcome::Rejected,
@@ -102,66 +105,36 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
         verify(&db, &store, ALICE, &budget, &next).await,
         SecondFactorOutcome::Accepted
     );
-    // Without a mark the replay marker starts empty.
-    in_txn!(store, &db, BOB, |auth| store
-        .adopt_totp_secret_in(auth, FIXED, enabled, None))
-    .expect("adopt without a mark");
     assert_eq!(
         verify(&db, &store, BOB, &budget, &accepted).await,
-        SecondFactorOutcome::Accepted
+        SecondFactorOutcome::Accepted,
+        "without a mark the replay marker starts empty"
     );
-    // The last step of the window is a valid mark; one after it is not.
-    let carol = AccountId::new(9);
-    let last = TotpStep::new(current.get() + 1).expect("step");
-    in_txn!(store, &db, carol, |auth| store.adopt_totp_secret_in(
-        auth,
-        FIXED,
-        enabled,
-        Some(last)
-    ))
-    .expect("the window's last step");
     assert_eq!(
         verify(&db, &store, carol, &budget, &next).await,
-        SecondFactorOutcome::Rejected
+        SecondFactorOutcome::Rejected,
+        "the window's last step is a valid mark"
     );
     let dave = AccountId::new(10);
     let after = TotpStep::new(current.get() + 2).expect("step");
-    let error = in_txn!(store, &db, dave, |auth| store.adopt_totp_secret_in(
-        auth,
-        FIXED,
-        enabled,
-        Some(after)
-    ))
+    let error = import(
+        &db,
+        &store,
+        vec![imported(dave, FIXED, enabled, Some(after))],
+    )
+    .await
     .expect_err("after the window");
-    assert!(
-        matches!(error, MfaStoreError::AdoptedStepAfterTheWindow),
-        "{error:?}"
-    );
-    assert_eq!(count_rows(&db, TOTP_TABLE, dave).await, 0, "rolled back");
-    let error = committed!(store, &db, dave, |auth| store.adopt_totp_secret_in(
-        auth,
-        FIXED,
-        enabled,
-        Some(after)
-    ))
-    .expect_err("after the window");
-    assert!(
-        matches!(error, MfaStoreError::AdoptedStepAfterTheWindow),
-        "{error:?}"
+    let TotpImportError::Refused(report) = &error else {
+        panic!("refused: {error:?}");
+    };
+    assert_eq!(
+        report.refused[0].problem,
+        TotpImportProblem::StepAfterTheWindow
     );
     assert_eq!(
         count_rows(&db, TOTP_TABLE, dave).await,
-        1,
-        "committed anyway: the empty factor row the lock inserted"
-    );
-    assert_eq!(
-        store.status(dave).await.expect("status"),
-        MfaStatus {
-            totp_enabled_at: None,
-            totp_enrollment_staged: false,
-            recovery_codes_remaining: 0
-        },
-        "and no factor"
+        0,
+        "nothing written, not even an empty factor row"
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -169,7 +142,7 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
 
 /// Timestamps stay in the one range every backend stores, the shared check's 1000-01-01T00:00:00
 /// to `LATEST_STORABLE` (9999-12-31T23:59:59.499999, `MySQL`'s documented `DATETIME` range, the
-/// strictest): an adopted `enabled_at` at both bounds is stored and read back exactly, one
+/// strictest): an imported `enabled_at` at both bounds is stored and read back exactly, one
 /// microsecond outside is refused, and so is one inside a leap second; a clock before the epoch,
 /// or so late that an enrolment's expiry would pass `LATEST_STORABLE` (by one microsecond), is
 /// `Clock`, with nothing written.
@@ -180,52 +153,52 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let secret = [3_u8; 20];
     let first = chrono::DateTime::from_timestamp_micros(-30_610_224_000_000_000).expect("time");
     let last = chrono::DateTime::from_timestamp_micros(253_402_300_799_499_999).expect("time");
+    import(
+        &db,
+        &store,
+        vec![
+            imported(ALICE, &secret, first, None),
+            imported(BOB, &secret, last, None),
+        ],
+    )
+    .await
+    .expect("the bounds are stored");
     for (account, at) in [(ALICE, first), (BOB, last)] {
-        in_txn!(store, &db, account, |auth| store
-            .adopt_totp_secret_in(auth, &secret, at, None))
-        .expect("a bound is stored");
         assert_eq!(
             store.status(account).await.expect("status").totp_enabled_at,
             Some(at)
-        );
-    }
-    for at in [
-        first - chrono::Duration::microseconds(1),
-        last + chrono::Duration::microseconds(1),
-    ] {
-        let error = committed!(store, &db, AccountId::new(9), |auth| store
-            .adopt_totp_secret_in(auth, &secret, at, None))
-        .expect_err("outside the stored range");
-        assert!(
-            matches!(
-                error,
-                MfaStoreError::InvalidEntry {
-                    field: MfaField::AdoptedEnabledAt,
-                    problem: MfaFieldProblem::Timestamp(
-                        TimestampProblem::BeforeYear1000 | TimestampProblem::AfterYear9999
-                    )
-                }
-            ),
-            "{error:?}"
         );
     }
     let leap = chrono::NaiveDate::from_ymd_opt(2016, 12, 31)
         .and_then(|date| date.and_hms_nano_opt(23, 59, 59, 1_000_000_000))
         .expect("leap second")
         .and_utc();
-    let error = committed!(store, &db, AccountId::new(9), |auth| store
-        .adopt_totp_secret_in(auth, &secret, leap, None))
-    .expect_err("inside a leap second");
-    assert!(
-        matches!(
-            error,
-            MfaStoreError::InvalidEntry {
-                field: MfaField::AdoptedEnabledAt,
-                problem: MfaFieldProblem::Timestamp(TimestampProblem::LeapSecond)
-            }
+    for (at, expected) in [
+        (
+            first - chrono::Duration::microseconds(1),
+            TimestampProblem::BeforeYear1000,
         ),
-        "{error:?}"
-    );
+        (
+            last + chrono::Duration::microseconds(1),
+            TimestampProblem::AfterYear9999,
+        ),
+        (leap, TimestampProblem::LeapSecond),
+    ] {
+        let error = import(
+            &db,
+            &store,
+            vec![imported(AccountId::new(9), &secret, at, None)],
+        )
+        .await
+        .expect_err("outside the stored range");
+        let TotpImportError::Refused(report) = &error else {
+            panic!("refused: {error:?}");
+        };
+        assert_eq!(
+            report.refused[0].problem,
+            TotpImportProblem::EnabledAt(expected)
+        );
+    }
     // The latest microsecond to stage: its enrolment expiry is exactly `LATEST_STORABLE`; one
     // microsecond later is `Clock`.
     let ttl = chrono::TimeDelta::from_std(TOTP_ENROLLMENT_TTL).expect("ttl");

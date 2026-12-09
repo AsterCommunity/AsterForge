@@ -229,8 +229,8 @@ pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) 
 /// the insert, while the clock moves on, stamps the later reading. A reading no backend stores
 /// fails the stamp as `AfterInsert`, and the transaction rolls the row back.
 pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
     use aster_forge_db::lock::StampError;
+    use aster_forge_db::testing::interleave::Scenario;
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(10, 0));
