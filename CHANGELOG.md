@@ -99,8 +99,8 @@ cutover: stop old instances before the new one migrates. (#139)
   (`com.astercosm.forge.auth.accounts`), apart from `com.astercosm.forge.auth`: a product that
   uses accounts gets no verification tables, and one that uses verification gets no account table.
   - `AccountStore` (`ForgeStore`, `connect`): `lock(auth, id)` (`Held` or `NotFound`),
-    `lock_first_factor(auth, &FirstFactor)` (`Held` or `Refused`: the account may not sign in, or
-    its session version moved since the factor passed), `lock_session(auth, &proof, Recency)`
+    `lock_first_factor(auth, &FirstFactor)` (`Pending` or `Refused`: the account may not sign in,
+    or its session version moved since the factor passed), `lock_session(auth, &proof, Recency)`
     (`Held` or `SignInAgain`, judged under the lock; the proof is any `SessionKind`; `Recent` is a
     sign-in at most `RECENT_SIGN_IN`, 10 minutes, from the clock read after the lock), and
     `create(auth, NewAccount)` (`Held`, `UsernameTaken` or `EmailTaken`; it inserts without
@@ -113,11 +113,28 @@ cutover: stop old instances before the new one migrates. (#139)
     one statement that replaces the hash only while it is the one the login read.
   - Reads: `find_in`, `find_public_in` (a token's `sub`), `find_login_in` (the
     `CredentialVerifier` lookup, returning `LoginAccount`) and `any_ever_in`.
-  - Proofs: `FirstFactor` (`password`, `passkey`, `from_mfa_flow`) issues a session and nothing
-    else; `SessionProof` (an unrestricted access token of the account at its current version),
+  - Proofs: `FirstFactor` (`password`, `passkey(&account, PasskeyVerification)`,
+    `from_mfa_flow`) starts a sign-in and nothing else; `SessionProof` (an unrestricted access token of the account at its current version),
     `PasswordChangeProof` (also `MustChangePassword`) and `AccessReviewProof` (also the new
     `Restriction::ReviewAccess`) take the session's sign-in time, not the token's `iat`, refuse an
     account that may no longer sign in, and are the sealed `SessionKind`s `lock_session` takes.
+  - The second factor is the kernel's: `lock_first_factor` gives a `PendingSignIn`, which signs
+    nobody in (`must_use`, not `Clone`; no transaction before the `Flow` stage, where the product
+    locks its own flow row). Only the second-factor step under the same account lock turns it
+    into a `SignedIn`: `MfaStore::second_factor_in(pending, SecondFactorInput, &budget)`
+    (`SignInDecision`: `SignedIn`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
+    `NoSecondFactors::sign_in` in a product without second factors (`NoSecondFactors::connect`
+    asks the database catalog and refuses when Forge's second-factor tables exist, whatever set
+    the component verified; it decides at startup, so turning on second factors means restarting
+    every component). An account with TOTP needs a code
+    or a recovery code after a password or a passkey with presence only; a passkey asserted with
+    user verification (`PasskeyVerification::UserVerified`) counts as both factors, on the
+    product's word: Forge does not verify WebAuthn assertions (#529). A first factor recorded for
+    a second-factor step (`from_mfa_flow`) signs in only with a second factor passed; that the
+    first factor passed is the product's word too, until Forge issues the recorded first factor
+    itself. The
+    guarantee covers TOTP and recovery codes; an instance's email-code requirement stays the
+    product's until Forge has email codes.
   - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
     `Unchecked`, `Assumed`, `Proven { at }`), `NewStanding` (only `AwaitingActivation` and
     `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`,

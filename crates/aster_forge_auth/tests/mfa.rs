@@ -572,6 +572,11 @@ async fn contract(backend: Backend) {
     // `confirmation_reads_the_clock_after_the_lock_wait`): on SQLite the order is structural.
     compared_columns_are_byte_exact(backend).await;
     the_spent_step_is_bound_to_the_secret_read(backend).await;
+    a_totp_account_needs_its_second_factor(backend).await;
+    a_recorded_first_factor_never_signs_in_alone(backend).await;
+    the_step_keeps_the_budget_and_the_version(backend).await;
+    a_dropped_pending_sign_in_completes_nothing(backend).await;
+    no_second_factors_is_refused_with_the_mfa_tables(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -605,6 +610,8 @@ mod locking;
 mod recovery;
 #[path = "mfa/schema.rs"]
 mod schema;
+#[path = "mfa/sign_in.rs"]
+mod sign_in;
 #[path = "mfa/totp.rs"]
 mod totp;
 
@@ -634,6 +641,11 @@ use schema::{
     mfa_without_accounts_is_refused, the_auth_and_mfa_domains_extend_together,
     the_factor_tables_reference_accounts, the_mfa_set_makes_the_store_ready,
     without_the_mfa_domain_the_store_names_both_tables,
+};
+use sign_in::{
+    a_dropped_pending_sign_in_completes_nothing, a_recorded_first_factor_never_signs_in_alone,
+    a_totp_account_needs_its_second_factor, no_second_factors_is_refused_with_the_mfa_tables,
+    the_step_keeps_the_budget_and_the_version,
 };
 use totp::{
     concurrent_verifications_of_one_code_have_one_winner, enrolment_expires_exactly_at_300_seconds,

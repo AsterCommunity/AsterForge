@@ -20,8 +20,10 @@ use std::sync::Arc;
 
 use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, NewAccount,
-    NewStanding, Recency, SessionKind, SessionLock, SessionProof, SignInLock,
+    NewStanding, NoSecondFactors, PasskeyVerification, Recency, SessionKind, SessionLock,
+    SessionProof, SignInLock,
 };
+use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::{
     ACCOUNTS_DOMAIN, AccountId, AuthConnection, AuthTokenPair, AuthTokenType, JwtDomain, JwtKey,
     JwtLeeway, JwtSigner, JwtVerifier, PasswordHash, PasswordHashConcurrency, PasswordHashRuntime,
@@ -203,7 +205,8 @@ async fn locked(db: &DatabaseConnection, store: &AccountStore, id: AccountId) ->
     .expect("lock")
 }
 
-/// [`AccountStore::lock_first_factor`] in its own transaction.
+/// [`AccountStore::lock_first_factor`] in its own transaction: the account a pending sign-in
+/// locked.
 async fn signed_in(
     db: &DatabaseConnection,
     store: &AccountStore,
@@ -211,7 +214,7 @@ async fn signed_in(
 ) -> Option<Account> {
     with_transaction(&AuthConnection::new(db), async |auth| {
         Ok::<_, AccountStoreError>(match store.lock_first_factor(auth, by).await? {
-            SignInLock::Held(held) => Some(held.account().clone()),
+            SignInLock::Pending(pending) => Some(pending.account().clone()),
             SignInLock::Refused => None,
         })
     })
@@ -370,6 +373,7 @@ async fn contract(backend: Backend) {
     a_lagging_id_sequence_is_retried(backend).await;
     a_lock_finds_live_accounts_only(backend).await;
     a_first_factor_counts_only_at_its_version(backend).await;
+    without_second_factors_a_first_factor_signs_in(backend).await;
     a_session_is_judged_under_the_lock(backend).await;
     session_proofs_take_only_what_they_allow(backend).await;
     a_refreshed_session_is_as_recent_as_its_sign_in(backend).await;
@@ -474,7 +478,7 @@ use lists_edges::{
 };
 use locks::{
     a_first_factor_counts_only_at_its_version, a_lock_finds_live_accounts_only,
-    a_session_is_judged_under_the_lock,
+    a_session_is_judged_under_the_lock, without_second_factors_a_first_factor_signs_in,
 };
 #[cfg(feature = "database-container-tests")]
 use locks::{

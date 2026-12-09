@@ -150,7 +150,16 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
         };
         assert_eq!(credential.account().account(), &alice);
         let factor = FirstFactor::password(&credential);
-        assert_eq!(factor, FirstFactor::passkey(&alice));
+        assert_eq!(
+            factor,
+            FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly),
+            "a password is one factor, as a passkey with presence only is"
+        );
+        assert_ne!(
+            factor,
+            FirstFactor::passkey(&alice, PasskeyVerification::UserVerified),
+            "a passkey with user verification is two"
+        );
         assert_eq!(signed_in(&db, &store, &factor).await, Some(alice.clone()));
     }
     assert!(matches!(
