@@ -5,8 +5,10 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
+-- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_accounts_created" ON "aster_forge_auth_accounts" ( "deleted_at" , "created_at" , "id" )
+index CREATE INDEX "idx_aster_forge_auth_accounts_registration_expiry" ON "aster_forge_auth_accounts" ( "registration_expires_at" )
 index CREATE INDEX "idx_aster_forge_auth_accounts_status" ON "aster_forge_auth_accounts" ( "deleted_at" , "status" , "created_at" , "id" )
 index CREATE UNIQUE INDEX "idx_aster_forge_auth_accounts_email" ON "aster_forge_auth_accounts" ( "email" )
 index CREATE UNIQUE INDEX "idx_aster_forge_auth_accounts_public_id" ON "aster_forge_auth_accounts" ( "public_id" )
@@ -21,6 +23,7 @@ table def "must_change_password" "boolean" NOT NULL
 table def "password_hash" "varchar" ( 255 )
 table def "pending_email" "varchar" ( 254 )
 table def "public_id" "varchar" ( 36 ) NOT NULL
+table def "registration_expires_at" "timestamp_with_timezone_text"
 table def "session_version" "integer" NOT NULL
 table def "status" "varchar" ( 16 ) NOT NULL
 table def "updated_at" "timestamp_with_timezone_text" NOT NULL

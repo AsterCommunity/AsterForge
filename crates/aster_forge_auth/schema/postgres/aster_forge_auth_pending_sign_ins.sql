@@ -5,6 +5,7 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
+-- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- current schema
 column account_id bigint NOT NULL
 column created_at timestamp with time zone NOT NULL

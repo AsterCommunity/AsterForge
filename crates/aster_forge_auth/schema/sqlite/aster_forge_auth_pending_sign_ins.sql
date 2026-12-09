@@ -5,6 +5,7 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
+-- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_pending_sign_ins_account" ON "aster_forge_auth_pending_sign_ins" ( "account_id" , "created_at" )
 index CREATE INDEX "idx_aster_forge_auth_pending_sign_ins_expiry" ON "aster_forge_auth_pending_sign_ins" ( "expires_at" )
