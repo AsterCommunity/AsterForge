@@ -1,6 +1,7 @@
 //! Read-only file reads through `ContentReader` (#453): chunked backend requests, one revision
-//! per handle.
+//! per handle, and the throughput benchmark through `read_file`.
 
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +28,9 @@ struct ChangingBackend {
     /// The current revision name, and the size of its content.
     current: Mutex<(String, u64)>,
     requests: Mutex<Vec<(String, u64, u64)>>,
+    /// Per-request latency, then a link of this many bytes per second shared by all requests.
+    latency: Option<(Duration, u64)>,
+    link: tokio::sync::Mutex<()>,
 }
 
 /// Every byte of revision `name` at `offset`: the revision's first letter shifted by the offset.
@@ -36,6 +40,10 @@ fn byte(name: &str, offset: u64) -> u8 {
 
 impl ChangingBackend {
     fn new(size: u64) -> Arc<Self> {
+        Self::with_latency(size, None)
+    }
+
+    fn with_latency(size: u64, latency: Option<(Duration, u64)>) -> Arc<Self> {
         let scope = CloudScope::new(
             CloudNamespaceId::new("page-cache").unwrap(),
             CloudRootId::new("root").unwrap(),
@@ -53,6 +61,8 @@ impl ChangingBackend {
             file_key: CloudItemKey::new(scope, CloudItemId::new("file").unwrap()),
             current: Mutex::new(("a1".to_owned(), size)),
             requests: Mutex::new(Vec::new()),
+            latency,
+            link: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -147,6 +157,12 @@ impl CloudContentBackend for ChangingBackend {
             .lock()
             .unwrap()
             .push((name.clone(), range.offset(), range.length()));
+        if let Some((latency, bytes_per_second)) = self.latency {
+            tokio::time::sleep(latency).await;
+            let _link = self.link.lock().await;
+            let micros = range.length() * 1_000_000 / bytes_per_second;
+            tokio::time::sleep(Duration::from_micros(micros)).await;
+        }
         let size = request.expected_size();
         let end = (range.offset() + range.length()).min(size);
         let bytes: Vec<u8> = (range.offset()..end)
@@ -235,4 +251,83 @@ async fn sequential_reads_reach_the_backend_in_chunks() {
         .map(|index| ("a1".to_owned(), index * MIB, MIB))
         .collect();
     assert_eq!(requests, chunks);
+}
+
+/// Virtual time to read the whole file sequentially through `read_file` in `read` sized reads,
+/// as the FUSE mount does.
+async fn sequential_read_time(
+    backend: &Arc<ChangingBackend>,
+    read_ahead: ReadAhead,
+    read: u32,
+) -> Duration {
+    let engine = backend.engine(read_ahead);
+    let handle = engine.open_file(file_inode()).await.unwrap();
+    let size = backend.current.lock().unwrap().1;
+    let started = tokio::time::Instant::now();
+    let mut offset = 0;
+    while offset < size {
+        let bytes = engine
+            .read_file(file_inode(), handle, offset, read)
+            .await
+            .unwrap();
+        assert_eq!(bytes[0], byte("a1", offset));
+        offset += u64::from(read);
+    }
+    started.elapsed()
+}
+
+#[expect(
+    clippy::print_stdout,
+    reason = "benchmark: prints the numbers for the PR with --nocapture"
+)]
+fn report(size: u64, per_read: Duration, chunked: Duration, read_ahead: Duration) {
+    let mib = f64::from(u32::try_from(size / MIB).unwrap());
+    let rate = |elapsed: Duration| mib / elapsed.as_secs_f64();
+    println!(
+        "read_file, sequential 64 MiB in 128 KiB reads, 20 ms per request, 100 MiB/s link: \
+         one request per read {per_read:?} ({:.1} MiB/s); 1 MiB chunks, no read-ahead \
+         {chunked:?} ({:.1} MiB/s); 1 MiB chunks with read-ahead {read_ahead:?} ({:.1} MiB/s)",
+        rate(per_read),
+        rate(chunked),
+        rate(read_ahead)
+    );
+}
+
+/// The benchmark #453 asks for, through the engine's `read_file` and `spawn_read_ahead` as the
+/// mount ships them: a 64 MiB file read sequentially in 128 KiB reads (FUSE's default maximum),
+/// from a backend with 20 ms per request and a 100 MiB/s link shared by all requests, in virtual
+/// time. One request per read (the mount before #453) against whole 1 MiB chunks without
+/// read-ahead, and with the default read-ahead: at least ten times faster.
+#[tokio::test(start_paused = true)]
+async fn sequential_read_is_an_order_of_magnitude_faster() {
+    const SIZE: u64 = 64 * MIB;
+    const READ: u32 = 128 * 1024;
+    let link = Some((Duration::from_millis(20), 100 * MIB));
+    let per_read_policy =
+        ReadAheadPolicy::new(NonZeroU64::new(u64::from(READ)).unwrap(), 0, 0).unwrap();
+    let chunk_policy = ReadAheadPolicy::new(ReadAheadPolicy::DEFAULT.chunk_bytes(), 0, 0).unwrap();
+    let per_read = sequential_read_time(
+        &ChangingBackend::with_latency(SIZE, link),
+        ReadAhead::new(per_read_policy, 0, spawn_read_ahead),
+        READ,
+    )
+    .await;
+    let chunked = sequential_read_time(
+        &ChangingBackend::with_latency(SIZE, link),
+        ReadAhead::new(chunk_policy, 64 * MIB, spawn_read_ahead),
+        READ,
+    )
+    .await;
+    let read_ahead = sequential_read_time(
+        &ChangingBackend::with_latency(SIZE, link),
+        ReadAhead::new(ReadAheadPolicy::DEFAULT, 64 * MIB, spawn_read_ahead),
+        READ,
+    )
+    .await;
+    report(SIZE, per_read, chunked, read_ahead);
+    assert!(
+        read_ahead * 10 <= per_read,
+        "{per_read:?} vs {read_ahead:?}"
+    );
+    assert!(read_ahead < chunked, "{chunked:?} vs {read_ahead:?}");
 }

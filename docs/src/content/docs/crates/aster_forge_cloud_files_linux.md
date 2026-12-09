@@ -93,7 +93,7 @@ let filesystem = LinuxReadOnlyFilesystem::new(engine, runtime.handle().clone(), 
 
 ### 分块读取与预读（#453）
 
-每个打开的文件句柄有一个 core `ContentReader`：kernel 的小块 `read`（默认最大 128 KiB）不再各自变成一次远端请求，而是按整块（`ReadAheadPolicy`，默认 1 MiB）向 backend 取，顺序读时再保持后面 `chunks_ahead` 块（默认 4）在途，让一次请求的延迟和其他块的传输重叠。内存有两层上界：一个读者只保留当前读需要的块加预读窗口，读过的块随窗口前移释放；所有读者的预读块共享 `ReadAhead` 的字节预算（预读请求结束前它占用的预算不会释放，读者关闭也一样），预算不足时只是少预读。失败的块会被丢弃，下一次读重新请求。`ReadAheadPolicy::within(&limits)` 按会话的 `max_transfer_chunk` 和 `max_in_flight_requests` 收紧策略。
+每个打开的文件句柄有一个 core `ContentReader`：kernel 的小块 `read`（默认最大 128 KiB）不再各自变成一次远端请求，而是按整块（`ReadAheadPolicy`，默认 1 MiB）向 backend 取；同一句柄第二次顺序读起，再让后面的块（1、2、4，默认最多 4 块）在途，让一次请求的延迟和其他块的传输重叠。所有句柄缓冲的字节合计不超过 `ReadAhead` 的预算，空闲句柄的块最先被淘汰；预读请求合计不超过 `max_prefetches`；句柄关闭、跳读或 mount 卸载时未被读过的预读会被取消。详见 core 文档的“分块读取与预读”。
 
 只读 mount 仍对每个文件句柄设置 `FOPEN_DIRECT_IO`。kernel page cache 和它的文件大小（`i_size`）属于 inode，而每个句柄读的是它 open 时的 revision 和大小：远端文件大小变化、属性刷新后，经 page cache 的旧句柄读取会在新大小处截断，或在 kernel 处理短读时被补零并缩小 `i_size`。直接 I/O 下每次读都由句柄自己的 `ContentReader` 回答，不受共享 `i_size` 影响。吞吐来自预读，不依赖 page cache；重复读同一文件会再次请求远端，这是保持每个句柄 revision 一致的代价。
 

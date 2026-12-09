@@ -31,8 +31,7 @@ futures.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-# `test-util`: the read-ahead benchmark runs in paused (virtual) time.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["sync"] }
 
 [lints]
 workspace = true

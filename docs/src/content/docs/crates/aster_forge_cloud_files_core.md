@@ -478,17 +478,19 @@ range request offset 等于 EOF 时可以返回 empty bytes；offset 超过 EOF 
 ```rust
 use aster_forge_cloud_files_core::{ContentReader, ReadAhead, ReadAheadPolicy};
 
-// 一个 provider 一个 ReadAhead：策略、所有读者共享的预读字节预算、后台执行预读的 spawner。
+// 一个 provider 一个 ReadAhead：策略、所有读者共享的块缓存（字节数不超过预算）、后台执行预读的 spawner。
 let read_ahead = ReadAhead::new(ReadAheadPolicy::DEFAULT.within(&limits), 64 << 20, spawner);
 let reader = ContentReader::new(backend, key, revision, size, &read_ahead);
 let bytes = reader.read(offset, length).await?; // 只在文件末尾少于 length
 ```
 
-- 块大小与预读块数：`ReadAheadPolicy::new(chunk_bytes, chunks_ahead)`，上限 `MAX_READ_AHEAD_CHUNK_BYTES`（64 MiB）与 `MAX_READ_AHEAD_CHUNKS`（64），超出返回 `CloudFilesCoreError::InvalidReadAheadPolicy`；`DEFAULT` 是 1 MiB × 4。`within(&limits)` 把块收紧到 `max_transfer_chunk`，把预读收紧到 `max_in_flight_requests - 1`。
-- 内存：一个读者只保留当前读需要的块和其后的预读块；预读块另外占用 `ReadAhead` 的共享预算，拿不到预算就少预读。读需要的块不等预算，由在途读数量约束。
-- 顺序判断：读从上一次读结束处开始，或落在窗口里已有的块上，才预读。随机读只取需要的块。
-- revision：每个请求都是 `ContentReadRequest::range` 加 `validate_response`，backend 返回别的 revision、偏移或长度时是 `ContentReadError::Contract`，backend 自身失败是 `ContentReadError::Backend`；失败的块被丢弃，下次读重新请求。
+- 策略：`ReadAheadPolicy::new(chunk_bytes, chunks_ahead, max_prefetches)`。块上限 `MAX_READ_AHEAD_CHUNK_BYTES`（64 MiB），单个读者预读上限 `MAX_READ_AHEAD_CHUNKS`（64），超出返回 `CloudFilesCoreError::InvalidReadAheadPolicy`；`max_prefetches` 是所有读者合计的预读请求上限。`DEFAULT` 是 1 MiB 块、单读者最多预读 4 块、合计 16 个预读请求。`within(&limits)` 把块收紧到 `max_transfer_chunk`，把两种预读上限收紧到 `max_in_flight_requests - 1`，给需要字节的读留一个请求位。
+- 何时预读：一次读不预读（比如只读文件头）。从上一次读结束处继续的第二次读开始预读，之后依次 1、2、4 块，直到策略上限，不超过文件末尾。不连续的读把计数清零。
+- 内存：同一个 `ReadAhead` 下所有读者缓冲的每一块都在一个共享缓存里，字节数永远不超过预算；放不下的块先按最近最少使用淘汰（任何读者的，空闲读者的块最先被淘汰），仍放不下就不缓存（读照样拿到字节，预读块则不发起）。所以这个上界与打开的读者数量无关。预算之外只有在途的读持有它们自己的块。预算小于一块时什么都不缓存，也不预读。
+- 取消：没有任何读请求过的预读块被丢弃时会取消其后台请求：读者跳走（顺序读者丢弃身后的块）、缓存淘汰、读者关闭（mount 卸载时读者随之关闭）。
+- revision 与失败：每个请求都是 `ContentReadRequest::range` 加 `validate_response`，backend 返回别的 revision、偏移或长度时是 `ContentReadError::Contract`，backend 自身失败是 `ContentReadError::Backend`。失败的块从不被返回：下一次需要它的读会重新请求，所以预读失败只多一次请求，不会让没有请求它的读报错。
 - runtime：core 不持有 runtime。`ReadAheadSpawner` 是平台传入的函数指针（Linux：`spawn_read_ahead`，在当前 Tokio runtime 上执行）；不执行 future 的 spawner 只会关闭后台预读。
+- `read` 的 `length` 应当是 native 读大小（FUSE 的 `max_read`）：一次读在返回前持有它覆盖的所有块。
 
 Windows Cloud Files 与 Apple File Provider 不使用它：两者都把内容水合进本地文件，之后的读取是本地 I/O；CFAPI 的取数范围由系统给出，File Provider 的块大小由调用 `read_content_chunk` 的一方决定。
 

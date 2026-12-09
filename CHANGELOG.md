@@ -1549,11 +1549,14 @@ cutover: stop old instances before the new one migrates. (#139)
   the read-only FUSE mount was one backend request (128 KiB kernel reads under
   `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.
   `aster_forge_cloud_files_core` adds `ContentReader` (one revision of one file, read in whole
-  chunks, the next chunks kept in flight while a reader moves forward), `ReadAhead` (policy, a
-  byte budget shared by every reader and held until each read-ahead fetch finishes, a spawner),
-  `ReadAheadPolicy` (default 1 MiB chunks, 4 ahead; `within(&limits)`), `ContentReadError` and
-  `CloudFilesCoreError::InvalidReadAheadPolicy`. In a model of a 64 MiB read with 20 ms per
-  request and a 100 MiB/s link, the reader is at least ten times faster (contract benchmark).
+  chunks; from the second sequential read on, the next 1, 2, 4 chunks kept in flight),
+  `ReadAhead` (policy, one chunk cache for all readers whose bytes never exceed the budget,
+  least recently used chunks evicted first, a spawner), `ReadAheadPolicy` (default 1 MiB chunks,
+  up to 4 ahead per reader, 16 read-ahead requests in all; `within(&limits)`), `ContentReadError`
+  and `CloudFilesCoreError::InvalidReadAheadPolicy`. Read-ahead no read asked for is cancelled on
+  seek, eviction and close, and a failed read-ahead is fetched again by the read that needs it.
+  In a model of a 64 MiB read with 20 ms per request and a 100 MiB/s link, `read_file` is at
+  least ten times faster (benchmark in the Linux contract tests).
   The Linux read-only engine reads through it. `FOPEN_DIRECT_IO` stays: the kernel page cache and
   its file size belong to the inode, and a remote size change would cut or zero-fill an older
   handle's reads. Writable opens still read the whole file (#509).

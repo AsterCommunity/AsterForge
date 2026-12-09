@@ -3,41 +3,46 @@
 //! A native read is small (FUSE asks for 4 KiB to 1 MiB at a time) and a backend request is
 //! slow (a round trip, often an HTTP range request). Reading each native request straight from
 //! the backend makes a sequential read of a large file as slow as its request latency allows.
-//! [`ContentReader`] fetches whole chunks instead, serves native reads from them, and while a
-//! reader moves forward keeps the next few chunks in flight, so the latency of one overlaps the
-//! transfer of the others.
+//! [`ContentReader`] fetches whole chunks instead and serves native reads from them; once a
+//! reader has read sequentially twice it keeps the next chunks in flight (1, then 2, then 4, up
+//! to the policy), so the latency of one overlaps the transfer of the others.
 //!
-//! Memory is bounded twice. One reader keeps only the chunks of its current window: the chunks
-//! a read needs, and the read-ahead chunks after them; chunks behind a sequential reader are
-//! dropped. Read-ahead chunks also take bytes from the budget of their [`ReadAhead`], shared by
-//! every reader of a provider, and a reader that cannot get them simply reads ahead less. Chunks
-//! a read needs never wait for the budget: they are bounded by the reads in flight. A read-ahead
-//! fetch the window has already dropped (the reader seeked away) still runs to its end; its bytes
-//! are freed when it finishes, and its budget bytes with them.
+//! **Memory.** Every buffered chunk of every reader of one [`ReadAhead`] lives in one cache whose
+//! bytes never exceed the budget: a chunk that does not fit after evicting the least recently
+//! used chunks of any reader is not kept (a read still gets its bytes; a read-ahead chunk is not
+//! fetched). So the bound holds with any number of open readers, idle ones included: an idle
+//! reader's chunks are the first evicted. Beyond the budget, only the chunks of reads in flight
+//! are held, by those reads.
 //!
-//! A reader serves exactly one [`ContentRevision`], like every other content read: it never
-//! mixes bytes of two revisions, and a backend that no longer serves the revision fails the
-//! read. A failed chunk is forgotten, so the next read of it asks the backend again.
+//! **Requests.** Read-ahead requests in flight are capped across all readers
+//! ([`ReadAheadPolicy::max_prefetches`]); a reader that finds no free slot reads ahead less. A
+//! read-ahead chunk no read has asked for is cancelled when it is dropped: when the reader seeks
+//! away, when the cache evicts it, and when the reader closes (or the mount goes away with it).
+//!
+//! **Revisions and errors.** A reader serves exactly one [`ContentRevision`], like every other
+//! content read: it never mixes bytes of two revisions, and a backend that no longer serves the
+//! revision fails the read. A chunk whose fetch failed is never served: the next read that needs
+//! it fetches it again, so a failed read-ahead costs a request, not an error.
 
 use std::{
-    collections::BTreeMap,
     num::NonZeroU64,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use bytes::{Bytes, BytesMut};
 use futures::{
     FutureExt,
-    future::{BoxFuture, Shared},
+    future::{BoxFuture, abortable, join_all},
 };
 
 use crate::{
-    ByteRange, CloudBackendError, CloudContentBackend, CloudFilesCoreError, CloudFilesLimits,
-    CloudItemKey, ContentReadRequest, ContentRevision,
+    ByteRange, CloudBackendError, CloudBackendErrorKind, CloudContentBackend, CloudFilesCoreError,
+    CloudFilesLimits, CloudItemKey, ContentReadRequest, ContentRevision,
 };
+
+mod cache;
+
+use cache::{ChunkFuture, SharedCache};
 
 /// Why a [`ContentReader`] read failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -56,7 +61,7 @@ pub type ContentReadResult<T> = std::result::Result<T, ContentReadError>;
 
 /// Largest chunk a [`ReadAheadPolicy`] accepts: a chunk is held in memory whole.
 pub const MAX_READ_AHEAD_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
-/// Most chunks a [`ReadAheadPolicy`] keeps in flight ahead of a reader.
+/// Most chunks a [`ReadAheadPolicy`] keeps in flight ahead of one reader.
 pub const MAX_READ_AHEAD_CHUNKS: u16 = 64;
 
 /// Runs a read-ahead fetch in the background, on the caller's runtime. Core owns no runtime: a
@@ -65,30 +70,38 @@ pub const MAX_READ_AHEAD_CHUNKS: u16 = 64;
 /// needs it.
 pub type ReadAheadSpawner = fn(BoxFuture<'static, ()>);
 
-/// How a [`ContentReader`] fetches: chunk size and how many chunks it keeps ahead.
+/// How [`ContentReader`]s fetch: chunk size, how far one reader reads ahead, and how many
+/// read-ahead requests all readers of one [`ReadAhead`] keep in flight together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadAheadPolicy {
     chunk_bytes: NonZeroU64,
     chunks_ahead: u16,
+    max_prefetches: u16,
 }
 
 impl ReadAheadPolicy {
-    /// 1 MiB chunks, 4 ahead: at most 4 MiB read ahead per reader, 5 requests in flight.
+    /// 1 MiB chunks, up to 4 ahead of one reader, 16 read-ahead requests in flight in all.
     pub const DEFAULT: Self = Self {
         chunk_bytes: match NonZeroU64::new(1024 * 1024) {
             Some(bytes) => bytes,
             None => NonZeroU64::MIN,
         },
         chunks_ahead: 4,
+        max_prefetches: 16,
     };
 
-    /// A policy of `chunk_bytes` chunks, `chunks_ahead` of them fetched ahead of a sequential
-    /// reader (`0` fetches only what reads need, in whole chunks).
+    /// A policy of `chunk_bytes` chunks, up to `chunks_ahead` of them fetched ahead of a
+    /// sequential reader (`0` fetches only what reads need, in whole chunks), and at most
+    /// `max_prefetches` read-ahead requests in flight across all readers.
     /// # Errors
     ///
     /// Returns an error when the chunk is larger than [`MAX_READ_AHEAD_CHUNK_BYTES`] or more
     /// than [`MAX_READ_AHEAD_CHUNKS`] chunks would be ahead.
-    pub fn new(chunk_bytes: NonZeroU64, chunks_ahead: u16) -> crate::Result<Self> {
+    pub fn new(
+        chunk_bytes: NonZeroU64,
+        chunks_ahead: u16,
+        max_prefetches: u16,
+    ) -> crate::Result<Self> {
         if chunk_bytes.get() > MAX_READ_AHEAD_CHUNK_BYTES {
             return Err(CloudFilesCoreError::InvalidReadAheadPolicy {
                 reason: "chunk exceeds the read-ahead chunk limit",
@@ -102,26 +115,27 @@ impl ReadAheadPolicy {
         Ok(Self {
             chunk_bytes,
             chunks_ahead,
+            max_prefetches,
         })
     }
 
     /// This policy within a session's limits: a chunk no larger than `max_transfer_chunk`, and
-    /// no more requests in flight for one read-ahead window than `max_in_flight_requests`.
+    /// read-ahead requests (one reader's, and all readers' together) below
+    /// `max_in_flight_requests`, so one request slot is always left for a read that needs bytes.
     #[must_use]
     pub fn within(self, limits: &CloudFilesLimits) -> Self {
         let chunk_bytes = limits
             .max_transfer_chunk
             .and_then(|limit| NonZeroU64::new(u64::try_from(limit.get()).unwrap_or(u64::MAX)))
             .map_or(self.chunk_bytes, |limit| limit.min(self.chunk_bytes));
-        let chunks_ahead = limits
+        let requests = limits
             .max_in_flight_requests
-            .map_or(self.chunks_ahead, |limit| {
-                let ahead = u16::try_from(limit.get().saturating_sub(1)).unwrap_or(u16::MAX);
-                ahead.min(self.chunks_ahead)
-            });
+            .map(|limit| u16::try_from(limit.get().saturating_sub(1)).unwrap_or(u16::MAX));
         Self {
             chunk_bytes,
-            chunks_ahead,
+            chunks_ahead: requests.map_or(self.chunks_ahead, |cap| cap.min(self.chunks_ahead)),
+            max_prefetches: requests
+                .map_or(self.max_prefetches, |cap| cap.min(self.max_prefetches)),
         }
     }
 
@@ -131,10 +145,16 @@ impl ReadAheadPolicy {
         self.chunk_bytes
     }
 
-    /// How many chunks are kept ahead of a sequential reader.
+    /// How many chunks are kept ahead of one sequential reader, at most.
     #[must_use]
     pub const fn chunks_ahead(self) -> u16 {
         self.chunks_ahead
+    }
+
+    /// How many read-ahead requests all readers keep in flight together, at most.
+    #[must_use]
+    pub const fn max_prefetches(self) -> u16 {
+        self.max_prefetches
     }
 }
 
@@ -144,12 +164,12 @@ impl Default for ReadAheadPolicy {
     }
 }
 
-/// Read-ahead for every [`ContentReader`] of one provider: the policy, the byte budget all their
-/// read-ahead chunks share, and the spawner that runs read-ahead fetches. Clones share the budget.
+/// The readers of one provider: their policy, the chunk cache they share (its bytes never exceed
+/// the budget) and the spawner that runs read-ahead fetches. Clones share the cache.
 #[derive(Clone)]
 pub struct ReadAhead {
     policy: ReadAheadPolicy,
-    budget: Arc<ReadAheadBudget>,
+    cache: Arc<SharedCache>,
     spawner: ReadAheadSpawner,
 }
 
@@ -158,23 +178,20 @@ impl std::fmt::Debug for ReadAhead {
         formatter
             .debug_struct("ReadAhead")
             .field("policy", &self.policy)
-            .field("budget_bytes", &self.budget.limit)
+            .field("budget_bytes", &self.cache.limit)
             .finish_non_exhaustive()
     }
 }
 
 impl ReadAhead {
-    /// Read-ahead under `policy`, its chunks holding at most `budget_bytes` together, fetched in
-    /// the background by `spawner`. A budget below one chunk disables read-ahead; reads still
-    /// fetch whole chunks.
+    /// Readers under `policy`, buffering at most `budget_bytes` together, with read-ahead
+    /// fetches run by `spawner`. A budget below one chunk buffers nothing: every read fetches
+    /// its chunks again, and nothing is read ahead.
     #[must_use]
     pub fn new(policy: ReadAheadPolicy, budget_bytes: u64, spawner: ReadAheadSpawner) -> Self {
         Self {
             policy,
-            budget: Arc::new(ReadAheadBudget {
-                limit: budget_bytes,
-                used: AtomicU64::new(0),
-            }),
+            cache: Arc::new(SharedCache::new(budget_bytes, policy.max_prefetches)),
             spawner,
         }
     }
@@ -185,70 +202,24 @@ impl ReadAhead {
         self.policy
     }
 
-    /// Bytes held by read-ahead chunks of every reader now.
+    /// Bytes buffered by all readers now: never more than the budget.
     #[must_use]
     pub fn budget_used(&self) -> u64 {
-        self.budget.used.load(Ordering::Acquire)
+        self.cache.lock().used()
+    }
+
+    /// Read-ahead requests in flight now: never more than the policy's `max_prefetches`.
+    #[must_use]
+    pub fn prefetches_in_flight(&self) -> u16 {
+        self.cache.prefetches_in_flight()
     }
 }
 
-/// The bytes all read-ahead chunks of a [`ReadAhead`] may hold together.
-#[derive(Debug)]
-struct ReadAheadBudget {
-    limit: u64,
-    used: AtomicU64,
-}
-
-impl ReadAheadBudget {
-    fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<Arc<BudgetPermit>> {
-        let mut used = self.used.load(Ordering::Acquire);
-        loop {
-            let next = used
-                .checked_add(bytes)
-                .filter(|total| *total <= self.limit)?;
-            match self
-                .used
-                .compare_exchange_weak(used, next, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => break,
-                Err(actual) => used = actual,
-            }
-        }
-        Some(Arc::new(BudgetPermit {
-            budget: Arc::clone(self),
-            bytes,
-        }))
-    }
-}
-
-/// Bytes of a read-ahead budget held by one read-ahead chunk. The window and the background fetch
-/// share it, so the bytes return only once the chunk has left the window *and* its fetch has
-/// finished: a reader that moves on or closes cannot free budget its fetch still uses.
-#[derive(Debug)]
-struct BudgetPermit {
-    budget: Arc<ReadAheadBudget>,
-    bytes: u64,
-}
-
-impl Drop for BudgetPermit {
-    fn drop(&mut self) {
-        self.budget.used.fetch_sub(self.bytes, Ordering::AcqRel);
-    }
-}
-
-type ChunkFuture = Shared<BoxFuture<'static, ContentReadResult<Bytes>>>;
-
-struct Chunk {
-    future: ChunkFuture,
-    /// Held while a read-ahead chunk waits ahead of the reader; dropped once a read needs it.
-    /// The background fetch holds its own share until it finishes.
-    permit: Option<Arc<BudgetPermit>>,
-}
-
-struct Window {
-    chunks: BTreeMap<u64, Chunk>,
-    /// Where the last read ended: a read starting there continues a sequential run.
-    next_offset: u64,
+/// Where a reader is: the end of its last read, and how many reads in a row continued it.
+#[derive(Default)]
+struct Cursor {
+    next_offset: Option<u64>,
+    run: u32,
 }
 
 /// Chunked reads of one content revision with bounded read-ahead (see the module docs).
@@ -258,9 +229,10 @@ pub struct ContentReader {
     revision: ContentRevision,
     size: u64,
     policy: ReadAheadPolicy,
-    budget: Arc<ReadAheadBudget>,
+    cache: Arc<SharedCache>,
     spawner: ReadAheadSpawner,
-    window: Mutex<Window>,
+    id: u64,
+    cursor: Mutex<Cursor>,
 }
 
 impl std::fmt::Debug for ContentReader {
@@ -273,9 +245,16 @@ impl std::fmt::Debug for ContentReader {
     }
 }
 
+/// Closing a reader drops its buffered chunks and cancels its read-ahead.
+impl Drop for ContentReader {
+    fn drop(&mut self) {
+        self.cache.lock().remove_reader_below(self.id, u64::MAX);
+    }
+}
+
 impl ContentReader {
-    /// A reader of `revision` of `key`, `size` bytes long as its metadata reports, reading
-    /// ahead as `read_ahead` allows.
+    /// A reader of `revision` of `key`, `size` bytes long as its metadata reports, sharing the
+    /// cache and read-ahead of `read_ahead`.
     #[must_use]
     pub fn new(
         backend: Arc<dyn CloudContentBackend>,
@@ -290,12 +269,10 @@ impl ContentReader {
             revision,
             size,
             policy: read_ahead.policy,
-            budget: Arc::clone(&read_ahead.budget),
+            cache: Arc::clone(&read_ahead.cache),
             spawner: read_ahead.spawner,
-            window: Mutex::new(Window {
-                chunks: BTreeMap::new(),
-                next_offset: 0,
-            }),
+            id: read_ahead.cache.reader_id(),
+            cursor: Mutex::new(Cursor::default()),
         }
     }
 
@@ -312,7 +289,8 @@ impl ContentReader {
     }
 
     /// Reads up to `length` bytes at `offset`: fewer only at the end of the file, none at or
-    /// past it.
+    /// past it. A read holds the chunks it covers until it returns, so `length` should be a
+    /// native read size (FUSE's `max_read`), not a whole file.
     /// # Errors
     ///
     /// Returns the backend's failure, or [`ContentReadError::Contract`] when the backend answered
@@ -325,87 +303,91 @@ impl ContentReader {
         let end = offset.saturating_add(length).min(self.size);
         let chunk = self.policy.chunk_bytes.get();
         let first = offset / chunk;
-        let last = (end - 1) / chunk;
-        let needed = self.plan(offset, end, first, last);
+        let needed = self.plan(offset, end, first, (end - 1) / chunk);
         let mut parts = Vec::with_capacity(needed.len());
-        for (index, future) in needed {
-            match future.clone().await {
-                Ok(bytes) => parts.push((index, bytes)),
-                Err(error) => {
-                    self.forget(index, &future);
-                    return Err(error);
-                }
-            }
+        for result in
+            join_all(needed.into_iter().map(|(index, future)| {
+                future.map(move |result| result.map(|bytes| (index, bytes)))
+            }))
+            .await
+        {
+            parts.push(result?);
         }
         Ok(assemble(&parts, offset, end, chunk))
     }
 
-    /// Updates the window for a read of `[offset, end)` and returns the chunks it needs.
-    fn plan(&self, offset: u64, end: u64, first: u64, last: u64) -> Vec<(u64, ChunkFuture)> {
-        let chunk = self.policy.chunk_bytes.get();
-        let ahead = u64::from(self.policy.chunks_ahead);
-        let last_chunk = (self.size - 1) / chunk;
-        let mut window = self.lock();
-        let sequential = offset == window.next_offset || window.chunks.contains_key(&first);
-        window.next_offset = end;
-        // Keep only this read's chunks and the ones ahead of it: memory stays bounded however
-        // the reader moves.
-        let keep_until = last.saturating_add(ahead);
-        window
-            .chunks
-            .retain(|index, _| *index >= first && *index <= keep_until);
-        let mut needed = Vec::with_capacity(usize::try_from(last - first + 1).unwrap_or(1));
-        for index in first..=last {
-            let future = if let Some(existing) = window.chunks.get_mut(&index) {
-                // Read now: bounded by the reads in flight, no longer by the budget.
-                existing.permit = None;
-                existing.future.clone()
-            } else {
-                let future = self.fetch(index);
-                window.chunks.insert(
-                    index,
-                    Chunk {
-                        future: future.clone(),
-                        permit: None,
-                    },
-                );
-                future
-            };
-            needed.push((index, future));
-        }
-        if sequential {
-            for index in last.saturating_add(1)..=keep_until.min(last_chunk) {
-                if window.chunks.contains_key(&index) {
-                    continue;
-                }
-                let Some(permit) = self.budget.try_reserve(self.chunk_len(index)) else {
-                    break;
-                };
-                let future = self.fetch(index);
-                let fetch_permit = Arc::clone(&permit);
-                (self.spawner)(future.clone().map(move |_| drop(fetch_permit)).boxed());
-                window.chunks.insert(
-                    index,
-                    Chunk {
-                        future,
-                        permit: Some(permit),
-                    },
-                );
-            }
-        }
-        needed
+    /// How far to read ahead after a read of `[offset, end)`: nothing until the second read in a
+    /// row that continues where the last one ended, then 1, 2, 4, ... chunks up to the policy.
+    fn advance(&self, offset: u64, end: u64) -> (bool, u64) {
+        let mut cursor = self.cursor.lock().unwrap_or_else(PoisonError::into_inner);
+        let sequential = cursor.next_offset == Some(offset);
+        cursor.run = if sequential {
+            cursor.run.saturating_add(1)
+        } else {
+            0
+        };
+        cursor.next_offset = Some(end);
+        let ahead = match cursor.run {
+            0 => 0,
+            run => 1_u64 << (run - 1).min(15),
+        };
+        (sequential, ahead.min(u64::from(self.policy.chunks_ahead)))
     }
 
-    /// Drops a failed chunk, unless a later read already replaced it, so it is fetched again.
-    fn forget(&self, index: u64, failed: &ChunkFuture) {
-        let mut window = self.lock();
-        if window
-            .chunks
-            .get(&index)
-            .is_some_and(|chunk| chunk.future.ptr_eq(failed))
-        {
-            window.chunks.remove(&index);
+    /// Finds or fetches the chunks a read of `[offset, end)` needs, and starts the read-ahead.
+    fn plan(&self, offset: u64, end: u64, first: u64, last: u64) -> Vec<(u64, ChunkFuture)> {
+        let (sequential, ahead) = self.advance(offset, end);
+        let last_chunk = (self.size - 1) / self.policy.chunk_bytes.get();
+        let mut cache = self.cache.lock();
+        let plan = cache.begin();
+        if sequential {
+            // Chunks behind a sequential reader are not read again.
+            cache.remove_reader_below(self.id, first);
         }
+        let mut needed = Vec::with_capacity(usize::try_from(last - first + 1).unwrap_or(1));
+        for index in first..=last {
+            let key = (self.id, index);
+            let future = cache.touch(key, true).unwrap_or_else(|| {
+                let future = self.fetch(index).shared();
+                let bytes = self.chunk_len(index);
+                // Kept for the next read only if it fits; the read holds it either way.
+                if cache.make_room(bytes, self.cache.limit, plan) {
+                    cache.insert(key, future.clone(), bytes, None);
+                }
+                future
+            });
+            needed.push((index, future));
+        }
+        for index in last.saturating_add(1)..=last.saturating_add(ahead).min(last_chunk) {
+            let key = (self.id, index);
+            if cache.touch(key, false).is_some() {
+                continue;
+            }
+            let bytes = self.chunk_len(index);
+            if !cache.make_room(bytes, self.cache.limit, plan) {
+                break;
+            }
+            let Some(slot) = self.cache.try_prefetch_slot() else {
+                break;
+            };
+            let (fetch, abort) = abortable(self.fetch(index));
+            let future: ChunkFuture = fetch
+                // Cancelled only while no read has asked for it, so no read awaits this error;
+                // a later read finds the chunk gone and fetches it again.
+                .map(|result| {
+                    result.unwrap_or_else(|_| {
+                        Err(
+                            CloudBackendError::new(CloudBackendErrorKind::TemporarilyUnavailable)
+                                .into(),
+                        )
+                    })
+                })
+                .boxed()
+                .shared();
+            (self.spawner)(future.clone().map(move |_| drop(slot)).boxed());
+            cache.insert(key, future, bytes, Some(abort));
+        }
+        needed
     }
 
     fn chunk_len(&self, index: u64) -> u64 {
@@ -414,7 +396,7 @@ impl ContentReader {
         chunk.min(self.size.saturating_sub(start))
     }
 
-    fn fetch(&self, index: u64) -> ChunkFuture {
+    fn fetch(&self, index: u64) -> BoxFuture<'static, ContentReadResult<Bytes>> {
         let backend = Arc::clone(&self.backend);
         let start = index.saturating_mul(self.policy.chunk_bytes.get());
         let range = ByteRange::new(start, self.chunk_len(index));
@@ -428,13 +410,6 @@ impl ContentReader {
             Ok(response.into_parts().2)
         }
         .boxed()
-        .shared()
-    }
-
-    fn lock(&self) -> MutexGuard<'_, Window> {
-        self.window
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
