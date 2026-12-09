@@ -1575,6 +1575,21 @@ cutover: stop old instances before the new one migrates. (#139)
     return a `ConfigValueProblem`, for a product type's `FromStr` (the key comes from the
     `ConfigKey`). `parse_string_enum_set_selection` takes the authoritative order and returns the
     items in it; an item `parse` knows but the order leaves out is refused as unknown.
+  - Forge's own text settings are types too, so no product wraps Forge's normalizers:
+    `aster_forge_mail::{SmtpHost, MailFromAddress, MailFromName, MailTemplateSubject,
+    MailTemplateBody}` (`aster_forge_mail` now depends on `aster_forge_config`, default features
+    off) and `aster_forge_utils::avatar::GravatarBaseUrl` and `aster_forge_utils::url::PublicSiteOrigins`
+    (their `SettingValue` impls live in `aster_forge_config`, as `Bounded`'s do). Each stores
+    exactly the text the normalizer it replaces stored, so existing rows parse as they are and
+    nothing is rewritten on upgrade. Removed with them: the six
+    `aster_forge_mail::normalize_*_config_value` functions (the mail security setting is a
+    `ConfigKey<Switch>`), `MailConfigResult`, `MailConfigField::Security`,
+    `MailConfigProblem::NotABoolean`, `normalize_gravatar_base_url_config_value`,
+    `gravatar_base_url_or_default`, `parse_public_site_origins`,
+    `normalize_public_site_origins_config_value` and `runtime_public_site_origins_with` (the last
+    two readers skipped an invalid stored value or entry; a stored value that does not parse now
+    follows #478's rule: refused at startup, the last good value kept while running).
+    `parse_public_site_origin_entries` is private.
   - Removed: `ConfigDefinition`'s public fields, `ConfigDefinition::private_system()`,
     `ConfigNormalizer` and the `normalize_fn` field, `read_parsed`, `normalize_parsed`,
     `normalize_string_enum_set_selection` (use `parse_string_enum_set_selection`, whose result is
@@ -1586,6 +1601,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `KEY.read(values)?` in `DerivedConfig` build functions. Map `InvalidTypedValue` to the
     validation error. A number or boolean definition that had no normalizer now refuses a value
     its type refuses, where it used to store any finite number or any boolean.
+  - **A plain `String` (and `MultilineText`) setting is stored as given:** no trimming, no case
+    folding. A definition whose normalizer trimmed or canonicalized its text (a site URL, CORS
+    origins, an email domain list, a mail subject) needs a type of its own that does it, or the
+    rule is silently lost. A `StringList` is stored as compact JSON (`[ "a" ]` becomes `["a"]`).
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.
 - **Only `AccountStore` locks an account into an auth transaction (breaking, #230)** —

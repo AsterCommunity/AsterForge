@@ -237,7 +237,7 @@ impl ConfigValue {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError`] when the stored string does not match the declared value type.
-    /// Like [`parse_string_array_config_value`], the error names the value type and the shape
+    /// Like [`StringList`](crate::StringList), the error names the value type and the shape
     /// problem but never quotes the stored value.
     pub fn from_storage(value_type: impl Into<ConfigValueType>, value: String) -> Result<Self> {
         let value_type = value_type.into();

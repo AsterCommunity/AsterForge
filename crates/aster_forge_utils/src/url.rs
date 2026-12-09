@@ -367,7 +367,7 @@ const PUBLIC_SITE_URL: &str = "public_site_url";
 /// # Errors
 ///
 /// Returns an error when the input is empty or is not a JSON array of strings.
-pub fn parse_public_site_origin_entries(value: &str) -> Result<Vec<String>> {
+fn parse_public_site_origin_entries(value: &str) -> Result<Vec<String>> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(invalid(PUBLIC_SITE_URL, UrlProblem::NotOriginArray));
@@ -403,68 +403,65 @@ pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
     })
 }
 
-/// Parses, normalizes, and de-duplicates configured public site origins while preserving order.
+/// The public site origins setting: concrete origins (no wildcard, path, query or fragment),
+/// normalized, de-duplicated in the order given and stored as a JSON array of strings. Blank
+/// entries are dropped; an empty value is refused (an empty list is stored as `[]`).
 ///
-/// # Errors
+/// A product declares it as an `aster_forge_config::ConfigKey<PublicSiteOrigins>`, which checks a
+/// saved value and reads the stored one; the stored form is the one the earlier normalizer wrote,
+/// so existing rows parse as they are.
 ///
-/// Returns an error when the value is not a JSON string array or any non-blank entry is not a valid
-/// concrete public-site origin.
-pub fn parse_public_site_origins(value: &str) -> Result<Vec<String>> {
-    let mut origins = Vec::new();
-    for origin in parse_public_site_origin_entries(value)? {
-        let normalized = normalize_public_site_origin(&origin)?;
-        if !origins.contains(&normalized) {
-            origins.push(normalized);
-        }
+/// ```
+/// use aster_forge_utils::url::PublicSiteOrigins;
+///
+/// let origins: PublicSiteOrigins =
+///     r#"[" HTTPS://Forge.Example.com/ ", "", "https://forge.example.com"]"#.parse()?;
+/// assert_eq!(origins.as_slice(), ["https://forge.example.com"]);
+/// assert_eq!(origins.to_string(), r#"["https://forge.example.com"]"#);
+/// # Ok::<(), aster_forge_utils::UtilsError>(())
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PublicSiteOrigins(Vec<String>);
+
+impl PublicSiteOrigins {
+    /// The origins, in order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[String] {
+        &self.0
     }
 
-    Ok(origins)
+    /// The origins, in order.
+    #[must_use]
+    pub fn into_vec(self) -> Vec<String> {
+        self.0
+    }
 }
 
-/// Normalizes a public-site URL config value into canonical JSON.
-///
-/// # Errors
-///
-/// Returns an error when origin parsing or normalization fails.
-pub fn normalize_public_site_origins_config_value(value: &str) -> Result<String> {
-    let origins = parse_public_site_origins(value)?;
-    // A JSON array of strings always serializes; `Value`'s `Display` is infallible.
-    Ok(serde_json::Value::from(origins).to_string())
-}
+impl std::str::FromStr for PublicSiteOrigins {
+    type Err = UtilsError;
 
-/// Parses runtime public-site origins, ignoring invalid entries individually.
-///
-/// The `on_invalid` callback receives invalid entries or whole-value parse failures so product
-/// crates can log with their own config key and context.
-pub fn runtime_public_site_origins_with<F>(value: Option<&str>, mut on_invalid: F) -> Vec<String>
-where
-    F: FnMut(Option<&str>, &UtilsError),
-{
-    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
-        return Vec::new();
-    };
-
-    let entries = match parse_public_site_origin_entries(value) {
-        Ok(entries) => entries,
-        Err(error) => {
-            on_invalid(None, &error);
-            return Vec::new();
-        }
-    };
-
-    let mut origins = Vec::new();
-    for origin in entries {
-        match normalize_public_site_origin(&origin) {
-            Ok(normalized) => {
-                if !origins.contains(&normalized) {
-                    origins.push(normalized);
-                }
+    /// # Errors
+    ///
+    /// Returns [`UtilsError::InvalidUrl`] when the value is empty, is not a JSON array of strings,
+    /// or an entry is not a concrete public-site origin.
+    fn from_str(value: &str) -> Result<Self> {
+        let mut origins = Vec::new();
+        for origin in parse_public_site_origin_entries(value)? {
+            let normalized = normalize_public_site_origin(&origin)?;
+            if !origins.contains(&normalized) {
+                origins.push(normalized);
             }
-            Err(error) => on_invalid(Some(&origin), &error),
         }
+        Ok(Self(origins))
     }
+}
 
-    origins
+impl std::fmt::Display for PublicSiteOrigins {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A list of strings always serializes.
+        let json = serde_json::to_string(&self.0).map_err(|_| std::fmt::Error)?;
+        formatter.write_str(&json)
+    }
 }
 
 /// Selects the configured public-site origin that matches the current request, falling back to the
@@ -505,9 +502,9 @@ pub fn join_origin_and_path(base: &str, path: &str) -> String {
 mod tests {
     use super::UrlProblem;
     use super::{
-        HttpBaseUrlOptions, has_http_scheme, is_https_or_loopback_http, normalize_http_base_url,
-        normalize_origin, normalize_public_site_origins_config_value, parse_public_site_origins,
-        parse_url, public_site_origin_for_request, url_with_credentials,
+        HttpBaseUrlOptions, PublicSiteOrigins, has_http_scheme, is_https_or_loopback_http,
+        normalize_http_base_url, normalize_origin, parse_url, public_site_origin_for_request,
+        url_with_credentials,
     };
     use crate::UtilsError;
     use percent_encoding::percent_decode_str;
@@ -788,22 +785,33 @@ mod tests {
 
     #[test]
     fn public_site_origins_are_normalized_and_deduplicated() {
+        let origins: PublicSiteOrigins =
+            r#"[" HTTPS://Forge.EXAMPLE.com/ ","https://Panel.example.com","https://forge.example.com"]"#
+                .parse()
+                .unwrap();
+        let stored = origins.to_string();
         assert_eq!(
-            normalize_public_site_origins_config_value(
-                r#"[" HTTPS://Forge.EXAMPLE.com/ ","https://Panel.example.com","https://forge.example.com"]"#
-            )
-            .unwrap(),
+            stored,
             r#"["https://forge.example.com","https://panel.example.com"]"#
         );
+        // The stored form parses back unchanged, so an existing row is never rewritten.
+        assert_eq!(stored.parse::<PublicSiteOrigins>().unwrap(), origins);
         assert_eq!(
-            parse_public_site_origins(
-                r#"["https://forge.example.com","","https://api.example.com"]"#
-            )
-            .unwrap(),
+            r#"["https://forge.example.com","","https://api.example.com"]"#
+                .parse::<PublicSiteOrigins>()
+                .unwrap()
+                .into_vec(),
             vec![
                 "https://forge.example.com".to_string(),
                 "https://api.example.com".to_string()
             ]
+        );
+        assert_eq!(PublicSiteOrigins::default().to_string(), "[]");
+        assert!(
+            "[]".parse::<PublicSiteOrigins>()
+                .unwrap()
+                .as_slice()
+                .is_empty()
         );
     }
 
@@ -819,7 +827,7 @@ mod tests {
             (r#""https://forge.example.com""#, UrlProblem::NotOriginArray),
             ("", UrlProblem::NotOriginArray),
         ] {
-            let error = normalize_public_site_origins_config_value(value).unwrap_err();
+            let error = value.parse::<PublicSiteOrigins>().unwrap_err();
             assert_eq!(
                 error,
                 UtilsError::InvalidUrl {

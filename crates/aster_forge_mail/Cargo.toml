@@ -127,6 +127,8 @@ runtime-component = [
 # The request digest of an outbox row (#232) and the Message-ID derived from its key (#239),
 # length-framed SHA-256 (RFC 0001: hashing only through crypto).
 aster_forge_crypto = { workspace = true, features = ["sha256"] }
+# `SettingValue` for the mail settings' types (#512); no Redis, no TLS (default features off).
+aster_forge_config.workspace = true
 # Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }

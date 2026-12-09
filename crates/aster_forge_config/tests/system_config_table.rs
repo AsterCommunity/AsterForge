@@ -92,9 +92,9 @@ fn require_enabled(
     Ok(())
 }
 
-const TTL_SETTING: ConfigKey<Bounded<TtlBounds>> = ConfigKey::new("ttl", || Bounded::secs::<5>());
+const TTL_SETTING: ConfigKey<Bounded<TtlBounds>> = ConfigKey::new("ttl", Bounded::secs::<5>);
 const RESTART_TTL_SETTING: ConfigKey<Bounded<TtlBounds>> =
-    ConfigKey::new("restart_ttl", || Bounded::secs::<5>());
+    ConfigKey::new("restart_ttl", Bounded::secs::<5>);
 
 /// A sensitive bounded number with a dependency on the custom key `enabled`: the write
 /// boundary's subject. Its rows are written by the tests, never seeded.

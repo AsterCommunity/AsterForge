@@ -21,7 +21,7 @@ impl Bounds for RetentionDays {
 impl CountBounds for RetentionDays {}
 
 const RETENTION: ConfigKey<Bounded<RetentionDays>> =
-    ConfigKey::new("retention_days", || Bounded::new::<7>());
+    ConfigKey::new("retention_days", Bounded::new::<7>);
 const SIGNUP: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || true);
 const RATIO: ConfigKey<FiniteF32> = ConfigKey::new("ratio", || FiniteF32::try_from(0.5).unwrap());
@@ -201,7 +201,7 @@ fn write_check_stores_the_parsed_value_as_the_type_displays_it() {
 fn write_check_refuses_with_the_key_and_the_typed_cause() {
     let lookup = HashMap::<String, String>::new();
 
-    for refused in ["0", "3651", "-3", "secret"] {
+    for refused in ["0", "3651", "-3", "2.5"] {
         let error = REGISTRY
             .normalize_value(&lookup, "retention_days", refused)
             .unwrap_err();
@@ -217,10 +217,26 @@ fn write_check_refuses_with_the_key_and_the_typed_cause() {
             error.to_string(),
             "config retention_days is not a valid value of its setting type"
         );
-        let text = chain_text(&error);
-        assert!(!text.contains("secret"), "{text}");
-        assert!(text.starts_with("config retention_days"), "{text}");
+        assert!(chain_text(&error).starts_with("config retention_days"));
     }
+
+    // Text that is not a number never reaches the type: the structure check refuses it, and
+    // neither refusal quotes the value.
+    let error = REGISTRY
+        .normalize_value(&lookup, "retention_days", "secret")
+        .unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigCoreError::InvalidValue {
+            problem: ConfigValueProblem::NotFiniteNumber,
+            ..
+        }
+    ));
+    assert!(!chain_text(&error).contains("secret"));
+    let error = REGISTRY
+        .normalize_value(&lookup, "retention_days", "-3")
+        .unwrap_err();
+    assert!(!format!("{} {error:?}", chain_text(&error)).contains("-3"));
 
     // A refusal the storage shape already catches keeps its structural classification.
     assert!(matches!(
@@ -292,4 +308,59 @@ fn config_key_debug_shows_only_the_key() {
     let debug = format!("{DOMAINS:?}");
     assert!(debug.contains("\"domains\""), "{debug}");
     assert!(!debug.contains("example.com"), "{debug}");
+}
+
+/// Forge's own text settings keep the stored forms their normalizers wrote: what is stored parses
+/// back unchanged.
+#[test]
+fn forge_text_settings_check_and_store_their_canonical_form() {
+    use aster_forge_utils::avatar::{DEFAULT_GRAVATAR_BASE_URL, GravatarBaseUrl};
+    use aster_forge_utils::url::PublicSiteOrigins;
+
+    const GRAVATAR: ConfigKey<GravatarBaseUrl> =
+        ConfigKey::new("gravatar_base_url", GravatarBaseUrl::default);
+    const SITE: ConfigKey<PublicSiteOrigins> =
+        ConfigKey::new("public_site_url", PublicSiteOrigins::default);
+    static FORGE_TEXT: ConfigRegistry =
+        ConfigRegistry::new(&[GRAVATAR.definition(), SITE.definition()]);
+
+    assert_eq!(GRAVATAR.definition().value_type(), ConfigValueType::String);
+    assert_eq!(SITE.definition().value_type(), ConfigValueType::StringArray);
+    assert_eq!(
+        GRAVATAR.definition().default_storage(),
+        DEFAULT_GRAVATAR_BASE_URL
+    );
+    assert_eq!(SITE.definition().default_storage(), "[]");
+
+    let lookup = HashMap::<String, String>::new();
+    let saved = FORGE_TEXT
+        .normalize_value(
+            &lookup,
+            "public_site_url",
+            r#"[" HTTPS://A.example/ ", ""]"#,
+        )
+        .unwrap();
+    assert_eq!(saved, r#"["https://a.example"]"#);
+    assert_eq!(
+        FORGE_TEXT
+            .normalize_value(&lookup, "public_site_url", &saved)
+            .unwrap(),
+        saved
+    );
+    assert_eq!(
+        SITE.read(&stored("public_site_url", &saved))
+            .unwrap()
+            .as_slice(),
+        ["https://a.example"]
+    );
+    assert!(matches!(
+        FORGE_TEXT.normalize_value(&lookup, "public_site_url", r#"["*"]"#),
+        Err(ConfigCoreError::InvalidTypedValue { .. })
+    ));
+    assert_eq!(
+        FORGE_TEXT
+            .normalize_value(&lookup, "gravatar_base_url", " https://m.example/avatar/ ")
+            .unwrap(),
+        "https://m.example/avatar"
+    );
 }

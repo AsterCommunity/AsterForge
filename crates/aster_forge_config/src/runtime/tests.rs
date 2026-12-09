@@ -42,6 +42,7 @@ impl AsyncConfigStore for StaticStore {
 
 #[tokio::test]
 async fn reload_replaces_snapshot_and_reports_changes() {
+    const ENABLED: ConfigKey<Switch> = ConfigKey::new("enabled", || Switch::from(false));
     let runtime_config = AsyncRuntimeConfig::new();
 
     let changes = runtime_config
@@ -50,7 +51,6 @@ async fn reload_replaces_snapshot_and_reports_changes() {
         .unwrap();
 
     assert_eq!(changes.len(), 1);
-    const ENABLED: ConfigKey<Switch> = ConfigKey::new("enabled", || Switch::from(false));
     assert_eq!(
         ENABLED
             .read(&runtime_config.snapshot().await)
@@ -214,15 +214,17 @@ impl Bounds for Supersampling {
 }
 impl CountBounds for Supersampling {}
 
-const POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("positive", || Bounded::new::<1>());
-const MISSING: ConfigKey<Bounded<Positive>> = ConfigKey::new("missing", || Bounded::new::<1>());
-const ZERO: ConfigKey<Bounded<NonNegative>> = ConfigKey::new("zero", || Bounded::new::<9>());
-const ZERO_POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("zero", || Bounded::new::<1>());
+const POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("positive", Bounded::new::<1>);
+const MISSING: ConfigKey<Bounded<Positive>> = ConfigKey::new("missing", Bounded::new::<1>);
+const ZERO: ConfigKey<Bounded<NonNegative>> = ConfigKey::new("zero", Bounded::new::<9>);
+const ZERO_POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("zero", Bounded::new::<1>);
 const SWITCH: ConfigKey<Switch> = ConfigKey::new("switch", || Switch::from(false));
 const SWITCH_STRICT: ConfigKey<bool> = ConfigKey::new("switch", || false);
 const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
 const FINITE: ConfigKey<FiniteF32> = ConfigKey::new("finite", || FiniteF32::try_from(1.0).unwrap());
 const POSITIVE_TEXT: ConfigKey<String> = ConfigKey::new("positive", String::new);
+const BOUNDED: ConfigKey<Bounded<Supersampling>> = ConfigKey::new("bounded", Bounded::new::<2>);
+const TOO_LARGE: ConfigKey<Bounded<Supersampling>> = ConfigKey::new("too_large", Bounded::new::<2>);
 
 /// A stored value is parsed into its type; a missing key is the default; an invalid value is an
 /// error naming the key, with the type's rule as its source and never the stored text.
@@ -260,10 +262,6 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
         }
     );
 
-    const BOUNDED: ConfigKey<Bounded<Supersampling>> =
-        ConfigKey::new("bounded", || Bounded::new::<2>());
-    const TOO_LARGE: ConfigKey<Bounded<Supersampling>> =
-        ConfigKey::new("too_large", || Bounded::new::<2>());
     for setting in [BOUNDED, TOO_LARGE] {
         let refused = setting.read(&lookup).unwrap_err();
         let chain = format!(
@@ -276,9 +274,9 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
     assert!(SWITCH_STRICT.read(&lookup).is_err(), "bool is strict");
 }
 
-const INTERVAL: ConfigKey<Bounded<Positive>> = ConfigKey::new("interval", || Bounded::new::<1>());
+const INTERVAL: ConfigKey<Bounded<Positive>> = ConfigKey::new("interval", Bounded::new::<1>);
 const SUPERSAMPLING: ConfigKey<Bounded<Supersampling>> =
-    ConfigKey::new("supersampling", || Bounded::new::<2>());
+    ConfigKey::new("supersampling", Bounded::new::<2>);
 const SCALE: ConfigKey<FiniteF32> = ConfigKey::new("scale", || FiniteF32::try_from(1.0).unwrap());
 
 static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
@@ -306,7 +304,7 @@ fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
     for (key, value, rule) in [
         (
             "supersampling",
-            "secret-5",
+            "2.5",
             "supersampling must be a whole number",
         ),
         (
@@ -314,7 +312,8 @@ fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
             "5",
             "supersampling must be between 1 and 4",
         ),
-        ("scale", "NaN", "number must be a finite number"),
+        // Finite as a number, infinite as an `f32`.
+        ("scale", "1e39", "number must be a finite number"),
     ] {
         let error = normalize(key, value).unwrap_err();
         assert!(

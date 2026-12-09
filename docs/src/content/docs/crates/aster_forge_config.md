@@ -297,7 +297,7 @@ impl CountBounds for RetentionDays {}
 
 pub const SITE_NAME: ConfigKey<String> = ConfigKey::new("site_name", || "Aster".to_owned());
 pub const TRASH_RETENTION_DAYS: ConfigKey<Bounded<RetentionDays>> =
-    ConfigKey::new("trash_retention_days", || Bounded::new::<7>());
+    ConfigKey::new("trash_retention_days", Bounded::new::<7>);
 
 aster_forge_config::define_config_registry! {
     pub static CONFIG_REGISTRY = [

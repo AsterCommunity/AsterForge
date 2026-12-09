@@ -2,14 +2,13 @@
 //!
 //! This module keeps the product-neutral parts of Gravatar handling: the normalized
 //! email hash, the conventional URL shape used by Aster services, the default base
-//! URL, validation of a configured base URL and the runtime fallback to the default.
-//! Product crates still own the config key that stores the base URL (and map
-//! [`UtilsError`](crate::UtilsError) where they register it), avatar source policy, upload handling,
-//! route paths, cache headers, and which sizes they expose.
+//! URL and the base URL setting ([`GravatarBaseUrl`]).
+//! Product crates still own the config key that stores the base URL, avatar source policy,
+//! upload handling, route paths, cache headers, and which sizes they expose.
 
 use md5::{Digest, Md5};
 
-use crate::Result;
+use crate::UtilsError;
 use crate::url::{HttpBaseUrlOptions, normalize_http_base_url};
 
 /// Default Gravatar base URL used by Aster services.
@@ -32,36 +31,59 @@ pub fn gravatar_url(email: &str, size: u32, base_url: &str) -> String {
     format!("{base}/{hash}?d=identicon&s={size}&r=g")
 }
 
-/// Normalizes a Gravatar base URL configuration value.
+/// The Gravatar base URL setting: an absolute HTTP(S) base URL without query or fragment, stored
+/// without a trailing slash. An empty value is [`DEFAULT_GRAVATAR_BASE_URL`], which is also the
+/// default.
 ///
-/// Empty values fall back to [`DEFAULT_GRAVATAR_BASE_URL`]. Non-empty values
-/// must be absolute HTTP(S) base URLs without query or fragment components.
+/// A product declares it as an `aster_forge_config::ConfigKey<GravatarBaseUrl>`, which checks a
+/// saved value and reads the stored one; the stored form is the one the earlier normalizer wrote,
+/// so existing rows parse as they are.
 ///
-/// # Errors
+/// ```
+/// use aster_forge_utils::avatar::{DEFAULT_GRAVATAR_BASE_URL, GravatarBaseUrl};
 ///
-/// Returns [`UtilsError::InvalidUrl`](crate::UtilsError::InvalidUrl) when the Gravatar base URL
-/// is malformed or unsupported.
-pub fn normalize_gravatar_base_url_config_value(value: &str) -> Result<String> {
-    normalize_http_base_url(
-        value,
-        "gravatar_base_url",
-        HttpBaseUrlOptions::optional_without_query_fragment(),
-    )
-    .map(|normalized| normalized.unwrap_or_else(|| DEFAULT_GRAVATAR_BASE_URL.to_string()))
+/// let url: GravatarBaseUrl = " https://mirror.example/avatar/ ".parse()?;
+/// assert_eq!(url.as_str(), "https://mirror.example/avatar");
+/// assert_eq!("".parse::<GravatarBaseUrl>()?.as_str(), DEFAULT_GRAVATAR_BASE_URL);
+/// assert!("https://mirror.example/avatar?x=1".parse::<GravatarBaseUrl>().is_err());
+/// # Ok::<(), aster_forge_utils::UtilsError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GravatarBaseUrl(String);
+
+impl GravatarBaseUrl {
+    /// The base URL, as it is stored.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-/// Returns a normalized Gravatar base URL or [`DEFAULT_GRAVATAR_BASE_URL`].
-#[must_use]
-pub fn gravatar_base_url_or_default(value: Option<&str>) -> String {
-    let normalized = value
-        .unwrap_or(DEFAULT_GRAVATAR_BASE_URL)
-        .trim()
-        .trim_end_matches('/')
-        .to_string();
-    if normalized.is_empty() {
-        DEFAULT_GRAVATAR_BASE_URL.to_string()
-    } else {
-        normalized
+impl Default for GravatarBaseUrl {
+    fn default() -> Self {
+        Self(DEFAULT_GRAVATAR_BASE_URL.to_owned())
+    }
+}
+
+impl std::str::FromStr for GravatarBaseUrl {
+    type Err = UtilsError;
+
+    /// # Errors
+    ///
+    /// Returns [`UtilsError::InvalidUrl`] when the base URL is malformed or unsupported.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        normalize_http_base_url(
+            value,
+            "gravatar_base_url",
+            HttpBaseUrlOptions::optional_without_query_fragment(),
+        )
+        .map(|normalized| normalized.map_or_else(Self::default, Self))
+    }
+}
+
+impl std::fmt::Display for GravatarBaseUrl {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
     }
 }
 
@@ -77,10 +99,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DEFAULT_GRAVATAR_BASE_URL, gravatar_base_url_or_default, gravatar_hash, gravatar_url,
-        normalize_gravatar_base_url_config_value,
-    };
+    use super::{DEFAULT_GRAVATAR_BASE_URL, GravatarBaseUrl, gravatar_hash, gravatar_url};
     use crate::UtilsError;
 
     #[test]
@@ -104,15 +123,21 @@ mod tests {
     }
 
     #[test]
-    fn gravatar_base_url_normalization_accepts_empty_and_http_base_urls() {
+    fn gravatar_base_url_accepts_empty_and_http_base_urls() {
+        let stored = |value: &str| value.parse::<GravatarBaseUrl>().unwrap().to_string();
+        assert_eq!(stored("  "), DEFAULT_GRAVATAR_BASE_URL);
         assert_eq!(
-            normalize_gravatar_base_url_config_value("  ").unwrap(),
-            DEFAULT_GRAVATAR_BASE_URL
-        );
-        assert_eq!(
-            normalize_gravatar_base_url_config_value(" https://mirror.example/avatar/ ").unwrap(),
+            stored(" https://mirror.example/avatar/ "),
             "https://mirror.example/avatar"
         );
+        assert_eq!(
+            GravatarBaseUrl::default().as_str(),
+            DEFAULT_GRAVATAR_BASE_URL
+        );
+        // The stored form parses back unchanged, so an existing row is never rewritten.
+        for value in [DEFAULT_GRAVATAR_BASE_URL, "https://mirror.example/avatar"] {
+            assert_eq!(stored(value), value);
+        }
         for rejected in [
             "ftp://example.com/avatar",
             "https://example.com/avatar?x=1",
@@ -120,7 +145,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    normalize_gravatar_base_url_config_value(rejected),
+                    rejected.parse::<GravatarBaseUrl>(),
                     Err(UtilsError::InvalidUrl {
                         field: "gravatar_base_url",
                         ..
@@ -129,21 +154,5 @@ mod tests {
                 "{rejected} should be rejected as an invalid value"
             );
         }
-    }
-
-    #[test]
-    fn gravatar_base_url_reader_defaults_blank_values() {
-        assert_eq!(
-            gravatar_base_url_or_default(None),
-            DEFAULT_GRAVATAR_BASE_URL
-        );
-        assert_eq!(
-            gravatar_base_url_or_default(Some("   ")),
-            DEFAULT_GRAVATAR_BASE_URL
-        );
-        assert_eq!(
-            gravatar_base_url_or_default(Some("https://mirror.example/avatar/")),
-            "https://mirror.example/avatar"
-        );
     }
 }

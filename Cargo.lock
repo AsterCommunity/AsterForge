@@ -885,6 +885,7 @@ dependencies = [
 name = "aster_forge_mail"
 version = "0.1.0-beta.1"
 dependencies = [
+ "aster_forge_config",
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_db_migration",

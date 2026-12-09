@@ -43,39 +43,33 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - 具体 SeaORM repository。
 - 具体 payload enum、业务 URL 生成和本地化文案。
 
-## Config Normalization
+## 邮件设置类型
 
 模块：`aster_forge_mail::config`
 
-主要类型和函数：
+主要类型：
 
 - `MailConfigError { field: MailConfigField, problem: MailConfigProblem }`
-- `MailConfigResult<T>`
 - `MailRuntimeSettings`
+- `SmtpHost`、`MailFromAddress`、`MailFromName`、`MailTemplateSubject`、`MailTemplateBody`（#512）
 - `SmtpPort`（`Bounded<SmtpPortBounds>`，1 到 65535）
-- `normalize_smtp_host_config_value(value)`
-- `normalize_mail_address_config_value(value)`
-- `normalize_mail_name_config_value(value)`
-- `normalize_mail_security_config_value(value)`
-- `normalize_mail_template_subject_config_value(value)`
-- `normalize_mail_template_body_config_value(value)`
 - `DEFAULT_MAIL_SMTP_PORT`
 - `DEFAULT_MAIL_SECURITY`
 - `MAIL_TEMPLATE_MAX_SUBJECT_LEN`
 - `MAIL_TEMPLATE_MAX_BODY_LEN`
 - `MAIL_FROM_NAME_MAX_LEN`
 
-这些 helper 只处理产品无关的存储值规范化：
+每个邮件设置是一个类型，实现 `aster_forge_config::SettingValue`：产品把设置声明成 `ConfigKey<SmtpHost>` 等（#512），保存时按类型的 `FromStr` 检查并存它的 `Display`，读取时解析成这个类型，`as_str()` / `into_string()` 取出存储的文本。存储形式和原来的 `normalize_*_config_value` 写的完全一样，已有的行原样能解析，升级不会重写。规则：
 
-- SMTP host 会 trim、转小写，空值表示未配置，非空值不能包含空白字符。
+- `SmtpHost` 会 trim、转小写，空值表示未配置，非空值不能包含空白字符。
 - SMTP port 是类型化设置 `SmtpPort`（#505）：`1..=65535` 的整数，按 `get::<u16>()` 使用。产品把端口设置声明成 `aster_forge_config::ConfigKey<SmtpPort>`（#512），读取和保存都按这个类型，和其他类型化设置一样：存储的值解析不了时拒绝启动，不会退回默认值。拒绝是 `aster_forge_utils::setting::SettingError`（`SMTP port must be between 1 and 65535`）。
-- sender address 会 trim、转小写，空值表示未配置，非空值必须符合 Aster 轻量 email 规则。
-- sender name 会 trim，最长 128 字节。
-- mail security 接受 `true/false`、`1/0`、`yes/no`、`on/off`，存储为 `true` / `false`。
-- template subject 会 trim，不能为空，不能包含换行，最长 255 字节。
-- template body 会把 CRLF/CR 规范化成 LF，不能为空，最长 64 KiB。
+- `MailFromAddress` 会 trim、转小写，空值表示未配置，非空值必须符合 Aster 轻量 email 规则。
+- `MailFromName` 会 trim，最长 128 字节。
+- 加密开关是 `ConfigKey<aster_forge_utils::setting::Switch>`（boolean 类型的定义，存 `true` / `false`）；原来的 `normalize_mail_security_config_value` 已删除。
+- `MailTemplateSubject` 会 trim，不能为空，不能包含换行，最长 255 字节。
+- `MailTemplateBody`（multiline）会把 CRLF/CR 规范化成 LF，不能为空，最长 64 KiB。
 
-拒绝时返回 `MailConfigError { field, problem }`：`field` 是 `MailConfigField`（`SmtpHost`、`FromAddress`、`FromName`、`Security`、`TemplateSubject`、`TemplateBody`，`as_str()` 给出 snake_case 标签），`problem` 是 `MailConfigProblem`（`Empty`、`ContainsWhitespace`、`MultipleLines`、`TooLong { max_bytes }`、`NotABoolean`、`InvalidEmail(ValidationErrorKind)`）。`Display` 只写设置名和规则（如 `invalid mail setting from_name: must be at most 128 bytes`），从不包含取值，也不包含产品的配置 key：模板 normalizer 不再接收 `key`，产品自己把错误挂到 key 上（例如 `ConfigCoreError::rejected_value(key, error)`）。
+拒绝时返回 `MailConfigError { field, problem }`：`field` 是 `MailConfigField`（`SmtpHost`、`FromAddress`、`FromName`、`TemplateSubject`、`TemplateBody`，`as_str()` 给出 snake_case 标签），`problem` 是 `MailConfigProblem`（`Empty`、`ContainsWhitespace`、`MultipleLines`、`TooLong { max_bytes }`、`InvalidEmail(ValidationErrorKind)`）。`Display` 只写设置名和规则（如 `invalid mail setting from_name: must be at most 128 bytes`），从不包含取值，也不包含产品的配置 key：key 由 `ConfigKey` 加上，registry 的拒绝是 `ConfigCoreError::InvalidTypedValue`，source 就是这个 `MailConfigError`。
 
 `MailRuntimeSettings` 是发送前的产品无关 SMTP 设置快照：
 
@@ -87,18 +81,22 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 
 产品侧仍然负责：
 
-- 配置 key、默认值、敏感标记和前端 schema；
-- 从自己的 runtime config 读取并构造 `MailRuntimeSettings`；
+- 配置 key（每个设置一个 `ConfigKey`）、默认值、敏感标记和前端 schema；
+- 用这些 `ConfigKey` 读取并构造 `MailRuntimeSettings`；
 - 是否允许在业务流程中静默跳过未配置 SMTP；
 - `MailConfigError` 到产品 API 错误码的映射。
 
 示例：
 
 ```rust
-fn normalize_mail_security(key: &str, value: &str) -> ConfigCoreResult<String> {
-    aster_forge_mail::normalize_mail_security_config_value(value)
-        .map_err(|error| ConfigCoreError::rejected_value(key, error))
-}
+use aster_forge_config::ConfigKey;
+use aster_forge_mail::{MailTemplateSubject, SmtpHost};
+use aster_forge_utils::setting::Switch;
+
+pub const MAIL_SMTP_HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
+pub const MAIL_SECURITY: ConfigKey<Switch> = ConfigKey::new("mail_security", || Switch::from(true));
+pub const PASSWORD_RESET_SUBJECT: ConfigKey<MailTemplateSubject> =
+    ConfigKey::new("mail_template_password_reset_subject", default_password_reset_subject);
 ```
 
 ## Cargo

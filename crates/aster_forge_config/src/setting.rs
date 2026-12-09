@@ -18,7 +18,7 @@
 //! impl CountBounds for RetentionDays {}
 //!
 //! pub const TRASH_RETENTION_DAYS: ConfigKey<Bounded<RetentionDays>> =
-//!     ConfigKey::new("trash_retention_days", || Bounded::new::<7>());
+//!     ConfigKey::new("trash_retention_days", Bounded::new::<7>);
 //! pub const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 //!
 //! define_config_registry! {
@@ -46,7 +46,9 @@ use std::error::Error;
 use std::fmt::{self, Display};
 use std::str::FromStr;
 
+use aster_forge_utils::avatar::GravatarBaseUrl;
 use aster_forge_utils::setting::{Bounded, Bounds, FiniteF32, Switch};
+use aster_forge_utils::url::PublicSiteOrigins;
 
 use crate::{
     BoxedError, ConfigDefinition, ConfigReadError, ConfigValueLookup, ConfigValueProblem,
@@ -58,9 +60,11 @@ use crate::{
 /// the stored shape the registry and the admin API know it by.
 ///
 /// Forge implements it for [`Bounded`] and [`FiniteF32`] (numbers), [`Switch`] and `bool`
-/// (booleans; `bool` takes only `true` and `false`), `String`, [`MultilineText`] and
-/// [`StringList`]. A setting with rules of its own (an origin list, an enum selection) is a type
-/// of the product's with its own `FromStr`, `Display` and `VALUE_TYPE`.
+/// (booleans; `bool` takes only `true` and `false`), `String` and [`MultilineText`] (stored as
+/// given), [`StringList`], and Forge's own settings: [`GravatarBaseUrl`] and [`PublicSiteOrigins`]
+/// here, the mail settings in `aster_forge_mail`. A setting with rules of its own (an origin list,
+/// an enum selection, a trimmed text) is a type of the product's with its own `FromStr`, `Display`
+/// and `VALUE_TYPE`.
 pub trait SettingValue: FromStr<Err: Error + Send + Sync + 'static> + Display + 'static {
     /// How the value is stored and shown.
     const VALUE_TYPE: ConfigValueType;
@@ -82,8 +86,18 @@ impl SettingValue for bool {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::Boolean;
 }
 
+/// Stored exactly as given: no trimming. A text with rules (trimmed, lower-cased, bounded) is a
+/// type of its own.
 impl SettingValue for String {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl SettingValue for GravatarBaseUrl {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl SettingValue for PublicSiteOrigins {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
 }
 
 /// A multi-line text, stored as it is.
