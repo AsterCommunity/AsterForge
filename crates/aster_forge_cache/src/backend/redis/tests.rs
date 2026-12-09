@@ -273,7 +273,7 @@ impl RedisClient for Arc<FakeRedisClient> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let stored = buckets.get(key).copied().filter(|tat| *tat > now);
-        let Some(step) = crate::gcra::step(stored, now, limit) else {
+        let Some(step) = crate::rate::gcra::step(stored, now, limit) else {
             return Ok(None);
         };
         Ok(Some(match (step.decision, step.new_tat) {
@@ -467,17 +467,17 @@ fn gcra_limit(period: Duration, burst: u32) -> crate::GcraLimit {
 }
 
 fn manual_clock(micros: u64) -> aster_forge_utils::time::ManualClock {
-    crate::gcra::tests::manual_clock(micros)
+    crate::rate::gcra::tests::manual_clock(micros)
 }
 
 fn cache_with_recorder() -> (
     RedisCacheInner<Arc<FakeRedisClient>>,
     Arc<FakeRedisClient>,
-    Arc<crate::gcra::tests::CountingRecorder>,
+    Arc<crate::rate::gcra::tests::CountingRecorder>,
 ) {
     let redis = Arc::new(FakeRedisClient::default());
     redis.server_now.store(GCRA_T0, Ordering::SeqCst);
-    let recorder = Arc::new(crate::gcra::tests::CountingRecorder::default());
+    let recorder = Arc::new(crate::rate::gcra::tests::CountingRecorder::default());
     (
         RedisCacheInner::new(
             redis.clone(),
@@ -489,7 +489,7 @@ fn cache_with_recorder() -> (
     )
 }
 
-fn other_events(recorder: &crate::gcra::tests::CountingRecorder) -> Vec<crate::CacheEvent> {
+fn other_events(recorder: &crate::rate::gcra::tests::CountingRecorder) -> Vec<crate::CacheEvent> {
     std::mem::take(&mut *recorder.others.lock().unwrap())
 }
 
@@ -503,6 +503,6 @@ fn expire_cooldown<R: RedisClient>(cache: &RedisCacheInner<R>) {
         .mark_failure(past, REDIS_CACHE_FALLBACK_COOLDOWN);
 }
 
-fn events(recorder: &crate::gcra::tests::CountingRecorder) -> Vec<crate::GcraEvent> {
+fn events(recorder: &crate::rate::gcra::tests::CountingRecorder) -> Vec<crate::GcraEvent> {
     std::mem::take(&mut *recorder.events.lock().unwrap())
 }

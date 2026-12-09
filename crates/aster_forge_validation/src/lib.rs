@@ -24,17 +24,13 @@ use std::borrow::Cow;
 pub mod display;
 /// Email validation and normalization helpers.
 pub mod email;
-/// Email allow/block list normalization and matching helpers.
-pub mod email_policy;
 /// File and folder name validation helpers.
 pub mod filename;
-/// Login identifiers: a username or an email address.
-pub mod login;
+/// Usernames and login identifiers.
+pub mod identity;
 /// Case- and form-insensitive name keys for unique names (feature `name-key`).
 #[cfg(feature = "name-key")]
 pub mod name_key;
-/// Case-insensitive usernames under a product policy.
-pub mod username;
 
 /// Result type returned by validation helpers.
 pub type Result<T> = std::result::Result<T, ValidationError>;

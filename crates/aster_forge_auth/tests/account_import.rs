@@ -33,7 +33,7 @@ use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::ManualClock;
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};

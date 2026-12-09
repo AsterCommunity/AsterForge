@@ -50,7 +50,7 @@ use aster_forge_utils::avatar::GravatarBaseUrl;
 use aster_forge_utils::setting::{Bounded, Bounds, FiniteF32, Switch};
 use aster_forge_utils::url::PublicSiteOrigins;
 use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
-use aster_forge_validation::email_policy::EmailPolicyList;
+use aster_forge_validation::email::policy::EmailPolicyList;
 
 use crate::{
     BoxedError, ConfigValueProblem,

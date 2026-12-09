@@ -241,7 +241,7 @@ fn create() -> MetricResult<MetricsProvider> {
 
 ready 是实际端点结果 0/1；diagnostic health 独立保持 healthy=0/degraded=1/unhealthy=2。task retry 的已确认转换同时增加 retry counter。heap 转成 bytes，kind 为 allocated/peak_or_resident。OTLP exporter 累计成功/失败改为 ObservableCounter，不反复累加快照。
 
-库提供 schema 与记录入口，不会自动拦截全部 HTTP/SQL/auth 流程。产品须显式接入 middleware、数据库 adapter、任务状态转换和认证流程。auth recorder 只接收有限的 action/status/reason，不拥有产品登录策略或用户身份。histogram 精确桶定义可通过 `provider.descriptors()` 或 `src/shared.rs` 查询；变更桶、名称、labels 和单位均应视作监控 schema 变更。
+库提供 schema 与记录入口，不会自动拦截全部 HTTP/SQL/auth 流程。产品须显式接入 middleware、数据库 adapter、任务状态转换和认证流程。auth recorder 只接收有限的 action/status/reason，不拥有产品登录策略或用户身份。histogram 精确桶定义可通过 `provider.descriptors()` 或 `src/infrastructure.rs` 查询；变更桶、名称、labels 和单位均应视作监控 schema 变更。
 
 ## Runtime 与关闭
 

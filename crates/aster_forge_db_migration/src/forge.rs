@@ -157,7 +157,7 @@ impl ForgeMigrationSet {
         &self.domain
     }
 
-    /// The entries, in order (`test_support`'s schema snapshots run them one by one).
+    /// The entries, in order (`testing`'s schema snapshots run them one by one).
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn entries(&self) -> &[Arc<dyn MigrationTrait>] {
         &self.entries

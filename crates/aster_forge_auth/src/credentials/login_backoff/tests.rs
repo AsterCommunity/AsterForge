@@ -1,4 +1,4 @@
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::*;
 use aster_forge_utils::setting::{Bounds, SettingError};
@@ -242,7 +242,7 @@ fn sources_bucket_ipv6_by_slash_64_and_keep_ipv4_whole() {
 fn id(identifier: &str) -> LoginIdentifier {
     LoginIdentifier::parse(
         identifier,
-        &aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16,
+        &aster_forge_validation::identity::username::UsernamePolicy::ASCII_4_TO_16,
     )
     .unwrap()
 }
@@ -366,7 +366,7 @@ fn exact_keys_are_the_namespace_and_the_value_as_given() {
 /// Spellings that do not parse never become a key: the caller has no identifier to pass.
 #[test]
 fn unparsable_identifiers_cannot_reach_a_key() {
-    let policy = aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16;
+    let policy = aster_forge_validation::identity::username::UsernamePolicy::ASCII_4_TO_16;
     for raw in [
         "al",
         "al ice",

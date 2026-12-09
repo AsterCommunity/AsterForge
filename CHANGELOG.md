@@ -74,6 +74,15 @@ cutover: stop old instances before the new one migrates. (#139)
   cancel and is dropped at the deadline. New `DatabaseErrorKind::QueryCancelled`: `PostgreSQL`
   `57014`, `MySQL` `1317` and `3024`. **Breaking:** `RetryConfig` gains the public `deadline`
   field, so struct literals add `deadline: None` or `..RetryConfig::deadlock()`.
+- **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
+  other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
+  (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE
+  `HY000`), and every `SQLite` `SQLITE_CONSTRAINT` (19) code. It
+  covers a `SQLite` `ON DELETE RESTRICT` key, which `SQLite` reports as
+  `SQLITE_CONSTRAINT_TRIGGER` (1811) rather than its foreign-key code, and a trigger that raises an
+  integrity error. Unique and foreign-key violations the driver names keep their kinds;
+  `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
+  class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
@@ -1639,6 +1648,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
+  targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
+  db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
+  db_migration, cache, metrics, http and validation. Filters on the old targets (`RUST_LOG`, log
+  queries) need the new paths, for example:
+  - `aster_forge_cache::redis_cache` → `aster_forge_cache::backend::redis`;
+  - `aster_forge_runtime::lease` → `aster_forge_runtime::lease::supervisor`;
+  - `aster_forge_tasks::consumer` → `aster_forge_tasks::queue::consumer`;
+  - `aster_forge_tasks::schedule` → `aster_forge_tasks::scheduled::schedule::run`.
+
+  A filter on a crate (`aster_forge_tasks=debug`) is unchanged.
+- **`aster_forge_validation` identity and `aster_forge_db_migration` test support moved (breaking,
+  #557)** — `aster_forge_validation::login` → `aster_forge_validation::identity::login` and
+  `aster_forge_validation::username` → `aster_forge_validation::identity::username`;
+  `aster_forge_db_migration::test_support` → `aster_forge_db_migration::testing` (RFC 0004: test
+  support lives under `testing`). The items keep their names. Pure move: no behaviour change.
 - **`aster_forge_auth` laid out by domain, one path per item, its features named after the domains
   (breaking for every import and every feature list, #548)** — `src/` is grouped into
   `credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification` and `flows`,
@@ -1674,6 +1699,23 @@ cutover: stop old instances before the new one migrates. (#139)
   name what you use (`features = ["tokens"]` for what `jwt` gave by default; `password` alone
   stays for a consumer that only hashes). The test targets `account` and the sessions part of
   `accounts` are now `txn` and `sessions`.
+- **`aster_forge_cache`, `aster_forge_metrics`, `aster_forge_http`, `aster_forge_validation`,
+  `aster_forge_observability`, `aster_forge_process` and `aster_forge_storage_core` laid out
+  (breaking for two module paths, #557)**:
+  - `aster_forge_validation::email_policy` → `aster_forge_validation::email::policy`. The crate's
+    `src/tests.rs` is split into each module's `tests.rs`.
+  - `aster_forge_storage_core`'s modules `object_key` and `s3_config` become private; their items
+    keep their root paths (`aster_forge_storage_core::object_key::normalize_object_key` →
+    `aster_forge_storage_core::normalize_object_key`).
+  - Private modules only, no public path changes:
+    - `aster_forge_cache`: `backend/{memory, redis, reservation}` and `rate/{gcra, limiter}`.
+      The `CacheBackend` trait, `CacheExt` and `create_cache` move out of `lib.rs` into
+      `backend.rs`.
+    - `aster_forge_metrics`: `shared.rs` → `infrastructure.rs`, and the inline tests of `lib.rs`
+      and `otlp.rs` move to files.
+    - `aster_forge_http`: `reqwest_client.rs` → `buffered.rs`.
+    - `aster_forge_observability` and `aster_forge_process`: no `mod.rs`.
+  - Pure move: no behaviour change.
 - **`aster_forge_cloud_files_*` same-named modules untangled; core items have one path (breaking
   for core module paths, #556)** — `aster_forge_cloud_files_core` has one domain, so its items
   are public at the root only: its 17 modules are now private, and module paths such as

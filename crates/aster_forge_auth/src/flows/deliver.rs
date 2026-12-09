@@ -10,7 +10,7 @@ use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 use rand::RngExt as _;
 
 use super::Inner;

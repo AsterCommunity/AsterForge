@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::{Username, UsernamePolicy};
+use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 use chrono::{DateTime, Utc};
 
 use super::report::{

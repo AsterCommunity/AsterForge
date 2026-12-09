@@ -7,8 +7,8 @@
 //! product's own and returns the verified `ForgeReady`. Domain crates write their entries with
 //! [`CreateForgeTable`] and the frozen [`ddl`] helpers. The [`legacy`] module holds the import
 //! mechanics domain crates use to move products off their pre-`aster_forge_` tables. The
-//! `test-support` feature (dev-dependencies only) adds `test_support`, the identifier and schema-equals-entity checks
-//! every domain runs on its entries.
+//! `test-support` feature (dev-dependencies only) adds `testing`, the identifier and
+//! schema-equals-entity checks every domain runs on its entries.
 #![cfg_attr(
     not(test),
     deny(
@@ -27,7 +27,7 @@ pub mod legacy;
 mod operator_detail;
 mod product;
 #[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
+pub mod testing;
 
 /// The proof [`run_product_migrations`] returns, re-exported for products that build their
 /// stores from it.

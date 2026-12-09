@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::CacheGroup;
-use crate::redis_cache::RedisOperation;
-use crate::redis_cache::pending::PENDING_DELETES_CAP;
+use crate::backend::redis::RedisOperation;
+use crate::backend::redis::pending::PENDING_DELETES_CAP;
 
 async fn fill<R: RedisClient>(
     cache: &RedisCacheInner<R>,

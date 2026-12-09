@@ -4,7 +4,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Before Making Changes
 
-- Read `Cargo.toml`, `src/lib.rs`, `src/provider.rs`, `src/instruments.rs`, `src/shared.rs` and `src/otlp.rs` when relevant. Also read allocator, health and adapter documentation.
+- Read `Cargo.toml`, `src/lib.rs`, `src/provider.rs`, `src/instruments.rs`, `src/infrastructure.rs` and `src/otlp.rs` when relevant. Also read allocator, health and adapter documentation.
 - Before adding a metric, write down the cardinality bound for every label. If the bound is unknowable, the label is probably tomorrow's monitoring incident.
 
 ## Ownership Boundaries
