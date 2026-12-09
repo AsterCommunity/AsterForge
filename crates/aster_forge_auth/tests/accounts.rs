@@ -231,7 +231,7 @@ async fn in_session<P: SessionKind>(
 ) -> Option<Account> {
     with_transaction(&AuthConnection::new(db), async |auth| {
         Ok::<_, AccountStoreError>(match store.lock_session(auth, by, recency).await? {
-            SessionLock::Held(held, _) => Some(held.account().clone()),
+            SessionLock::Held(held) => Some(held.held().account().clone()),
             SessionLock::SignInAgain => None,
         })
     })

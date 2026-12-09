@@ -410,7 +410,8 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
                 JwtLeeway::secs::<0>(),
                 system,
             ),
-        ),
+        )
+        .expect("one key and domain"),
     )
     .expect("session store");
     let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);

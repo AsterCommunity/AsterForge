@@ -43,11 +43,11 @@ pub(super) async fn bumping_the_session_version_ends_sessions(backend: Backend) 
     );
 
     let (returned, held_version) = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let SessionLock::Held(held, _) = store.lock_session(auth, &session, Recency::Any).await?
+        let SessionLock::Held(held) = store.lock_session(auth, &session, Recency::Any).await?
         else {
             panic!("a live session");
         };
-        let mut held = held.advance::<aster_forge_auth::stage::Token>();
+        let mut held = held.into_held().advance::<aster_forge_auth::stage::Token>();
         let returned = store.bump_session_version(&mut held).await?;
         Ok::<_, AccountStoreError>((returned, held.account().session_version()))
     })

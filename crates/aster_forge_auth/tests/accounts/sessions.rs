@@ -236,6 +236,16 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     let (this, this_live) = live_session(&db, &alice, T0).await;
     let (second, _) = live_session(&db, &alice, T0).await;
     let (third, third_live) = live_session(&db, &alice, T0).await;
+    let bob = create_with(
+        &db,
+        &store,
+        "bobby",
+        "bob@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    let (bobs, _) = live_session(&db, &bob, T0).await;
     let proof = SessionProof::new(&this_live).expect("a proof");
     let sessions = sessions_at(&db, T0).await;
 
@@ -262,6 +272,10 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     assert_eq!(others, 1, "only the second one was still live");
     assert!(!is_live(&db, &second.access_token, T0).await);
     assert!(is_live(&db, &this.access_token, T0).await, "this one stays");
+    assert!(
+        is_live(&db, &bobs.access_token, T0).await,
+        "another account's session stays"
+    );
 
     let signed_out = with_transaction(&AuthConnection::new(&db), async |auth| {
         let SessionLock::Held(held) = store.lock_session(auth, &proof, Recency::Any).await? else {
