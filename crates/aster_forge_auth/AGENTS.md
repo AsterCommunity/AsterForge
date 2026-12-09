@@ -41,6 +41,8 @@ cargo test -p aster_forge_auth --no-default-features --features database-contain
 bash scripts/test-auth-features.sh
 ```
 
+产品的 TOTP 因子只经 `mfa::TotpImport` 导入：先判定全部记录、有拒绝就什么都不写，再一个事务写入；不要加回逐账号的公开导入入口（`adopt_totp_secret_in` 已删除，写入步骤 `store/adopt.rs` 是 crate 私有的），也不要让拒绝、错误或日志带 secret（`TotpImportSecret` 没有显示值的 `Debug`）。导入不删产品的表。
+
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 
 JWT 相关模块（jwt、ids、refresh、coordinator）由默认 `jwt` feature 启用。关闭默认 feature 后，密码验证、退避和 credentials 可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。

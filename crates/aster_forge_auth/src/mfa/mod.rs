@@ -66,6 +66,8 @@
 
 mod budget;
 #[cfg(feature = "migrations")]
+mod import;
+#[cfg(feature = "migrations")]
 mod migrations;
 mod recovery;
 mod store;
@@ -73,6 +75,11 @@ mod totp;
 
 pub use crate::setting::{RecoveryCodeCount, RecoveryCodeCountBounds};
 pub use budget::{SecondFactorBudget, SecondFactorBudgetError};
+#[cfg(feature = "migrations")]
+pub use import::{
+    ImportedTotp, TotpImport, TotpImportError, TotpImportOutcome, TotpImportProblem,
+    TotpImportReport, TotpImportSecret, TotpRefusal,
+};
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
 pub use recovery::{DEFAULT_RECOVERY_CODES, RECOVERY_CODE_CHARS, RecoveryCodes};

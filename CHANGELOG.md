@@ -1592,6 +1592,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **TOTP import judged before writing (breaking, #230)** — `mfa::TotpImport` (features `mfa` and
+  `migrations`) is the one way a product imports its own TOTP factors, in its adoption migration
+  after the account import. The product decrypts its rows with its own key and hands over
+  `ImportedTotp` records (account, `TotpImportSecret`, `enabled_at`, the latest step it
+  accepted); `TotpImportSecret` has no `Debug` or `Display` of its value and is zeroed on drop.
+  Every record is judged before anything is written (`TotpImportProblem::{Duplicate,
+  UnknownAccount, FactorExists, SecretSize, EnabledAt, StepAfterTheWindow}`, refusals carry the
+  account and the problem, never a secret), then all are written in one transaction; a rerun after
+  they were written is `AlreadyImported`. The import deletes nothing of the product's.
+  `MfaStore::adopt_totp_secret_in` is removed, with `MfaField::{AdoptedSecret,
+  AdoptedEnabledAt}`, `MfaFieldProblem::{Timestamp, OutOfRange}` and
+  `MfaStoreError::AdoptedStepAfterTheWindow`.
+
 - **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
   there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
   comparisons on these columns give the same order on all three backends (prefix queries use the

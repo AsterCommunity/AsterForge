@@ -14,7 +14,10 @@ use std::sync::Arc;
 
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
+use aster_forge_auth::mfa::{
+    ImportedTotp, MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome, TotpImport,
+    TotpImportSecret,
+};
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
     CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, CooldownDecision, CooldownKey,
@@ -272,8 +275,9 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
     let accounts = AccountStore::connect(&ready).expect("account store");
-    let store =
-        MfaStore::connect_with(&ready, MfaSecretKeys::new(MasterKey::generate())).expect("store");
+    let keys = MfaSecretKeys::new(MasterKey::generate());
+    let store = MfaStore::connect_with(&ready, keys.clone()).expect("store");
+    let totp_import = TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock.clone()));
     let limiter = GcraLimiter::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
         RedisEvictionPolicy::RequireNoEviction,
@@ -295,18 +299,18 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let logs = CapturedLogs::new();
 
     logs.capture_future(async {
-        with_transaction(&AuthConnection::new(&db), async |auth| {
-            store
-                .adopt_totp_secret_in(
-                    hold(&accounts, auth, ALICE).await.advance::<Mfa>().auth(),
-                    FIXED,
+        totp_import
+            .run(
+                &sea_orm_migration::SchemaManager::new(&db),
+                vec![ImportedTotp::new(
+                    ALICE,
+                    TotpImportSecret::new(FIXED.to_vec()),
                     at(T0),
                     None,
-                )
-                .await
-        })
-        .await
-        .expect("adopt");
+                )],
+            )
+            .await
+            .expect("import");
         for expected in [SecondFactorOutcome::Rejected.as_str(), "limited"] {
             let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
