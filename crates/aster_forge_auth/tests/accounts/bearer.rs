@@ -459,14 +459,9 @@ pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
                 .await?
                 .is_some();
             let invalidated = sessions.revoke_bearer_in(&held, &token).await?;
-            let probed: Result<(), aster_forge_db::DbError> =
-                with_transaction(&probe, async |txn| {
-                    txn.execute_sql(&lock_now)
-                        .await
-                        .map(|_| ())
-                        .map_err(aster_forge_db::DbError::from)
-                })
-                .await;
+            // One statement on its own connection, outside any transaction: it locks or fails
+            // at once.
+            let probed = probe.execute_sql(&lock_now).await.map(|_| ());
             Ok::<_, AccountStoreError>((rotated, invalidated, probed))
         })
         .await

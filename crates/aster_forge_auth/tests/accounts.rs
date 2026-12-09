@@ -452,42 +452,38 @@ async fn sqlite_accounts() {
     contract(Backend::Sqlite).await;
 }
 
+/// Everything a `PostgreSQL` or `MySQL` server runs: the contract, then the tests that need row
+/// locks a second connection can see.
+#[cfg(feature = "database-container-tests")]
+async fn on_a_server(backend: Backend) {
+    contract(backend).await;
+    recency_reads_the_clock_after_the_lock_wait(backend).await;
+    reverify_reads_the_clock_after_the_lock_wait(backend).await;
+    concurrent_refreshes_get_one_pair(backend).await;
+    the_cleanup_and_a_bump_never_wait_for_each_other(backend).await;
+    a_cleanup_batch_holds_no_other_accounts_sessions(backend).await;
+    concurrent_rotations_get_one_token(backend).await;
+    another_accounts_token_is_never_locked(backend).await;
+    a_lock_decides_on_what_committed_while_it_waited(backend).await;
+    the_rehash_waits_for_a_password_change(backend).await;
+    administrators_lock_in_ascending_id_order(backend).await;
+    a_deletion_that_commits_while_the_purge_waits_is_held(backend).await;
+    an_administrator_whose_sessions_end_while_waiting_signs_in_again(backend).await;
+    the_administrator_reads_the_clock_after_both_locks(backend).await;
+}
+
+// Boxed: in a debug build these futures are larger than a test thread's 2 MiB stack holds once
+// the test pins them on it.
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_accounts() {
-    contract(Backend::Postgres).await;
-    recency_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
-    reverify_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
-    concurrent_refreshes_get_one_pair(Backend::Postgres).await;
-    the_cleanup_and_a_bump_never_wait_for_each_other(Backend::Postgres).await;
-    a_cleanup_batch_holds_no_other_accounts_sessions(Backend::Postgres).await;
-    concurrent_rotations_get_one_token(Backend::Postgres).await;
-    another_accounts_token_is_never_locked(Backend::Postgres).await;
-    a_lock_decides_on_what_committed_while_it_waited(Backend::Postgres).await;
-    the_rehash_waits_for_a_password_change(Backend::Postgres).await;
-    administrators_lock_in_ascending_id_order(Backend::Postgres).await;
-    a_deletion_that_commits_while_the_purge_waits_is_held(Backend::Postgres).await;
-    an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::Postgres).await;
-    the_administrator_reads_the_clock_after_both_locks(Backend::Postgres).await;
+    Box::pin(on_a_server(Backend::Postgres)).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_accounts() {
-    contract(Backend::MySql).await;
-    recency_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
-    reverify_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
-    concurrent_refreshes_get_one_pair(Backend::MySql).await;
-    the_cleanup_and_a_bump_never_wait_for_each_other(Backend::MySql).await;
-    a_cleanup_batch_holds_no_other_accounts_sessions(Backend::MySql).await;
-    concurrent_rotations_get_one_token(Backend::MySql).await;
-    another_accounts_token_is_never_locked(Backend::MySql).await;
-    a_lock_decides_on_what_committed_while_it_waited(Backend::MySql).await;
-    the_rehash_waits_for_a_password_change(Backend::MySql).await;
-    administrators_lock_in_ascending_id_order(Backend::MySql).await;
-    a_deletion_that_commits_while_the_purge_waits_is_held(Backend::MySql).await;
-    an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::MySql).await;
-    the_administrator_reads_the_clock_after_both_locks(Backend::MySql).await;
+    Box::pin(on_a_server(Backend::MySql)).await;
 }
 
 #[path = "accounts/admin.rs"]
