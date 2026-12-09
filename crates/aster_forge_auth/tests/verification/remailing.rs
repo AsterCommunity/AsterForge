@@ -136,37 +136,23 @@ pub(super) async fn a_key_change_issues_a_new_link(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A plan that read a live link which was replaced before the mail (another transaction issued
-/// one for a new target meanwhile: possible for a flow subject, whose plan holds no account)
-/// issues a new link under the row's lock rather than mailing the replaced one.
+/// A plan that read a live link which was replaced before the mail (another transaction issued a
+/// new one meanwhile, same target: possible for a flow subject, whose plan holds no account)
+/// issues a new link under the row's lock. Mailing "again" there would send the planned issue's
+/// secret, which no longer verifies.
 pub(super) async fn a_stale_plan_issues_a_new_link(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let flow = VerificationSubject::flow(&[9; 32]);
-    let target = VerificationTarget::new("new@example.com").expect("target");
-    let first = anonymous!(&db, |token| mail_link(
-        &store,
-        &token,
-        &RESET,
-        &flow,
-        None,
-        ttl(600)
-    ))
-    .expect("first");
+    let first = mail_flow(&db, &store, &flow).await;
 
     let plan =
         anonymous!(&db, |token| store.plan_link_in(&token, &RESET, &flow, None)).expect("plan");
     assert!(plan.is_repeat(), "the plan read the live link");
-    let replaced = anonymous!(&db, |token| mail_link(
-        &store,
-        &token,
-        &RESET,
-        &flow,
-        Some(&target),
-        ttl(600)
-    ))
-    .expect("replaced");
+    // Half the lifetime has gone: the next mail replaces the planned issue, same target.
+    clock.set(T0 + 300);
+    let replaced = mail_flow(&db, &store, &flow).await;
     assert!(!replaced.is_repeat());
 
     let mailed = anonymous!(&db, |token| store.mail_link_in(&token, plan, ttl(600))).expect("mail");
@@ -183,4 +169,21 @@ pub(super) async fn a_stale_plan_issues_a_new_link(backend: Backend) {
     );
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// Mails a link for the flow `flow` in an anonymous transaction.
+async fn mail_flow(
+    db: &DatabaseConnection,
+    store: &VerificationTokenStore,
+    flow: &VerificationSubject,
+) -> IssuedLink {
+    anonymous!(db, |token| mail_link(
+        store,
+        &token,
+        &RESET,
+        flow,
+        None,
+        ttl(600)
+    ))
+    .expect("mail")
 }

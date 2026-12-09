@@ -121,14 +121,14 @@ impl FoundLink {
 /// counts a link mailed again apart from a new one.
 #[derive(Debug)]
 #[must_use]
-pub struct LinkPlan<'a> {
-    pub(super) purpose: &'a VerificationPurpose,
-    pub(super) subject: &'a VerificationSubject,
-    pub(super) target: Option<&'a VerificationTarget>,
+pub struct LinkPlan {
+    pub(super) purpose: VerificationPurpose,
+    pub(super) subject: VerificationSubject,
+    pub(super) target: Option<VerificationTarget>,
     pub(super) again: Option<IssueId>,
 }
 
-impl LinkPlan<'_> {
+impl LinkPlan {
     /// Whether the live link is to be mailed again; otherwise a new one is to be issued.
     #[must_use]
     pub const fn is_repeat(&self) -> bool {

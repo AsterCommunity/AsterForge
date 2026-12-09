@@ -39,13 +39,13 @@ impl VerificationTokenStore {
     ///
     /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) for an account subject the transaction does
     /// not hold; [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub async fn plan_link_in<'a, S, H: Holder>(
+    pub async fn plan_link_in<S, H: Holder>(
         &self,
         txn: &AuthTxn<'_, S, H>,
-        purpose: &'a VerificationPurpose,
-        subject: &'a VerificationSubject,
-        target: Option<&'a VerificationTarget>,
-    ) -> Result<LinkPlan<'a>> {
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        target: Option<&VerificationTarget>,
+    ) -> Result<LinkPlan> {
         check_holder(txn, subject)?;
         let row = token::Entity::find()
             .filter(key(subject, purpose))
@@ -64,9 +64,9 @@ impl VerificationTokenStore {
             })
             .map(|row| IssueId::stored(row.issue_id));
         Ok(LinkPlan {
-            purpose,
-            subject,
-            target,
+            purpose: purpose.clone(),
+            subject: subject.clone(),
+            target: target.cloned(),
             again,
         })
     }
@@ -91,7 +91,7 @@ impl VerificationTokenStore {
     pub async fn mail_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
-        plan: LinkPlan<'_>,
+        plan: LinkPlan,
         lifetime: Lifetime,
     ) -> Result<IssuedLink> {
         let LinkPlan {
@@ -100,6 +100,7 @@ impl VerificationTokenStore {
             target,
             again,
         } = plan;
+        let (purpose, subject, target) = (&purpose, &subject, target.as_ref());
         check_holder(txn, subject)?;
         let db = &txn.transaction();
         let ensured = ensure_locked(db, purpose, subject).await?;
