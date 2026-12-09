@@ -39,7 +39,13 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
     .expect("no domain");
     let error = AccountStore::connect(&ready).expect_err("accounts not extended");
     assert_eq!(error.domain(), &ACCOUNTS_DOMAIN);
-    assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
+    assert_eq!(
+        error.unverified(),
+        [
+            SchemaGap::Table(TABLE),
+            SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE)
+        ]
+    );
     assert!(
         error
             .to_string()
