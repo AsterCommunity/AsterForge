@@ -80,7 +80,6 @@ pub(super) async fn claim(
 }
 
 /// Holds `username`, which this transaction claimed, until `until`.
-#[cfg(feature = "account-flows")]
 pub(super) async fn hold(
     txn: &impl InTransaction,
     username: &str,

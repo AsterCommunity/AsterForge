@@ -60,6 +60,18 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Username holds (breaking, #230)** — a registration with a taken address can hold the name it
+  tried, so registering the name again answers "username taken" as it would after a registration
+  with a free address. `AccountStore::create` first claims the username in the new
+  `aster_forge_auth_username_holds` (accounts domain, a new migration entry: extend
+  `accounts::migrations()` again), one upsert whose row lock makes a concurrent `create` of the
+  name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
+  `TakenAddress`, which `AccountStore::hold_in(taken, lifetime)` turns into a hold (one update),
+  and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
+  witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
+  holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
+  names no account and holds no address.
+
 - **Registration that doesn't reveal a taken address, and the activation with the password
   (#230)** — feature `account-flows`. Both registrations have the same shape and answer alike:
   `AccountStore::create` claims the username first; with a free address it inserts the account
@@ -75,10 +87,6 @@ cutover: stop old instances before the new one migrates. (#139)
   LinkNotValid, WrongPassword, Backoff}`; a wrong password is audited
   (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
   registration and no activation mail; a link mailed before still activates.
-  - **Breaking:** `Created::EmailTaken` carries a `TakenAddress`, and `Created::Held` a
-    `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`). The accounts domain
-    gains `aster_forge_auth_username_holds` (a new migration entry; extend
-    `accounts::migrations()` again) and its upkeep, `AccountStore::delete_expired_holds(limit)`.
   - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
     `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
     `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;

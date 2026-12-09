@@ -84,7 +84,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         let email: NormalizedEmail = self
             .inner
             .accounts
-            .hold_in(taken, activation.lifetime().ttl())
+            .hold_in(
+                taken,
+                std::time::Duration::from_secs(activation.lifetime().ttl().get::<u64>()),
+            )
             .await?;
         Ok(RegistrationMail {
             flow: MailFlow::AddressTaken,

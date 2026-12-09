@@ -2,7 +2,6 @@
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
-#[cfg(feature = "account-flows")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::login::LoginIdentifier;
 use chrono::{DateTime, Utc};
@@ -337,19 +336,28 @@ impl AccountStore {
         Ok(next)
     }
 
-    /// Holds the name a registration with a taken address claimed for `lifetime` from its claim,
-    /// in its transaction (the account flows: the activation link's lifetime). Returns the
-    /// address, for the owner's notice.
-    #[cfg(feature = "account-flows")]
-    pub(crate) async fn hold_in(
+    /// Holds the username a registration with a taken address claimed, in its transaction, for
+    /// `lifetime` from the claim: until then `create` answers [`Created::UsernameTaken`] for it,
+    /// as it would after a registration with a free address. One update of the row the claim
+    /// locked. Returns the address, for a notice to its owner. The account flows hold it for the
+    /// activation link's lifetime (`AccountFlows::hold_taken_address_in`); a hold expires and
+    /// [`Self::delete_expired_holds`] removes it.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Clock`] when the claim plus `lifetime` is a time the store cannot
+    /// write, and [`AccountStoreError::Database`]. Return it, so the transaction rolls back.
+    pub async fn hold_in(
         &self,
         taken: TakenAddress<'_>,
-        lifetime: crate::setting::TokenTtl,
+        lifetime: std::time::Duration,
     ) -> Result<NormalizedEmail> {
-        let until = aster_forge_utils::time::storable(
-            taken.claimed_at + chrono::TimeDelta::seconds(lifetime.get::<i64>()),
-        )
-        .map_err(AccountStoreError::Clock)?;
+        let until = chrono::TimeDelta::from_std(lifetime)
+            .ok()
+            .and_then(|lifetime| taken.claimed_at.checked_add_signed(lifetime))
+            .ok_or(aster_forge_utils::time::TimestampProblem::AfterYear9999)
+            .and_then(aster_forge_utils::time::storable)
+            .map_err(AccountStoreError::Clock)?;
         holds::hold(&taken.auth.transaction(), &taken.username, until).await?;
         Ok(taken.email)
     }

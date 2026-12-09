@@ -1,8 +1,6 @@
 //! Registration (§3.2): one transaction that claims the name and inserts the account or holds the
 //! name, then one mail queued after the commit; a taken address answered as a free one.
 
-use std::num::NonZeroU32;
-
 use aster_forge_auth::PasswordHash;
 use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
 use aster_forge_auth::flows::FlowError;
@@ -205,16 +203,14 @@ pub(super) async fn a_stopped_worker_still_registers_and_a_resend_mails(backend:
     database.cleanup().await;
 }
 
-/// The probe "register (name, an address), then the name again" answers alike whether the address
-/// was free or taken: "check your mail", then "username taken" (design §5.1, 47 2026-12-09). The
-/// taken address's owner gets a notice. Once the hold expired, upkeep deletes it and the
-/// placeholders every registration leaves, keeps a live hold, and the name registers again.
-pub(super) async fn a_taken_address_holds_the_name(backend: Backend) {
+/// The probe "register (name, an address), then the name again" answers alike through the flows
+/// whether the address was free or taken: "check your mail", then "username taken" (design §5.1,
+/// 47 2026-12-09); the taken address's owner gets a notice, and no account is made. The hold's
+/// expiry and upkeep are the store's (`tests/accounts/holds.rs`).
+pub(super) async fn a_taken_address_answers_as_a_free_one(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     registered(&world, "alice").await;
-
-    // Free address, then the name again.
     assert_eq!(
         answer(&world, "carol", "carol@example.com").await,
         Answer::CheckYourMail
@@ -223,7 +219,6 @@ pub(super) async fn a_taken_address_holds_the_name(backend: Backend) {
         answer(&world, "carol", "carol2@example.com").await,
         Answer::UsernameTaken
     );
-    // Taken address, then the name again: the same answers.
     assert_eq!(
         answer(&world, "bobby", "alice@example.com").await,
         Answer::CheckYourMail
@@ -237,36 +232,8 @@ pub(super) async fn a_taken_address_holds_the_name(backend: Backend) {
     assert_eq!(
         answer(&world, "bobby", "bobby@example.com").await,
         Answer::UsernameTaken,
-        "the hold answers as an account would"
+        "the flows hold the name"
     );
-
-    // The hold lives as long as an activation link (an hour here).
-    world.clock.set(at(T0 + 3600));
-    assert_eq!(
-        answer(&world, "erin", "alice@example.com").await,
-        Answer::CheckYourMail,
-        "a hold taken now"
-    );
-    let deleted = world
-        .accounts
-        .delete_expired_holds(NonZeroU32::new(100).expect("limit"))
-        .await
-        .expect("upkeep");
-    assert_eq!(
-        deleted, 3,
-        "alice's and carol's placeholders and bobby's expired hold; erin's lives"
-    );
-    assert_eq!(
-        answer(&world, "erin", "erin@example.com").await,
-        Answer::UsernameTaken,
-        "a live hold survives the upkeep"
-    );
-    assert_eq!(
-        answer(&world, "bobby", "bobby@example.com").await,
-        Answer::CheckYourMail,
-        "an expired hold frees the name"
-    );
-    assert!(find(&world, "bobby").await.is_some());
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -300,115 +267,6 @@ pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Back
         2,
         "the owner's activation resend still goes: the notices took none of it"
     );
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// A registration of a name another registration holds, still uncommitted, waits for it and then
-/// answers "username taken", as it would for an account being inserted (`PostgreSQL` and `MySQL`;
-/// `SQLite` serializes writers). Without the claim first, `PostgreSQL` would not see the
-/// uncommitted hold and the second registration would create the account.
-#[cfg(feature = "database-container-tests")]
-pub(super) async fn a_concurrent_registration_of_a_held_name_waits(backend: Backend) {
-    use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
-    use database_support::independent_connections;
-    use tokio::sync::Notify;
-
-    let (database, db) = backend.open().await;
-    let world = world(db).await;
-    registered(&world, "alice").await;
-    let mut connections = independent_connections(&database, 2).await;
-    let second = connections.pop().expect("second");
-    let first = connections.pop().expect("first");
-    let (first_ready, second_ready) = (
-        ready_on(&first, &world.clock).await,
-        ready_on(&second, &world.clock).await,
-    );
-    let (flows, _worker) = AccountFlows::new(
-        flow_stores(&first_ready),
-        world.credentials.clone(),
-        world.hooks.clone(),
-        policy(PasswordSignIn::Enabled),
-    );
-    let first_accounts = AccountStore::connect(&first_ready).expect("accounts");
-    let (held, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
-    let holding = {
-        let (held, release, hash) = (held.clone(), release.clone(), hash.clone());
-        tokio::spawn(async move {
-            let username = UsernamePolicy::ASCII_4_TO_16.parse("bobby").expect("name");
-            let email = NormalizedEmail::parse("alice@example.com").expect("address");
-            let mail = with_transaction(&AuthConnection::new(&first), async |auth| {
-                let Created::EmailTaken(taken) = first_accounts
-                    .create(
-                        auth,
-                        NewAccount {
-                            username: &username,
-                            email: &email,
-                            password: &hash,
-                            standing: NewStanding::AwaitingActivation,
-                            must_change_password: false,
-                        },
-                    )
-                    .await
-                    .map_err(FlowError::<HookFailed>::Accounts)?
-                else {
-                    panic!("alice's address is taken");
-                };
-                let mail = flows.hold_taken_address_in(taken).await?;
-                held.notify_one();
-                release.notified().await;
-                Ok::<_, FlowError<HookFailed>>(mail)
-            })
-            .await
-            .expect("the hold commits");
-            // No worker runs: the notice is lost, as the test needs no mail.
-            flows.queue_registration_mail(mail, "register");
-            first.close().await.expect("close");
-        })
-    };
-    held.notified().await;
-    let session = Session::of(&second).await.unwrap().expect("not SQLite");
-    let second_accounts = AccountStore::connect(&second_ready).expect("accounts");
-    let mut task = tokio::spawn(async move {
-        let username = UsernamePolicy::ASCII_4_TO_16.parse("bobby").expect("name");
-        let email = NormalizedEmail::parse("bobby@example.com").expect("address");
-        let taken = with_transaction(&AuthConnection::new(&second), async |auth| {
-            Ok::<_, aster_forge_auth::accounts::AccountStoreError>(matches!(
-                second_accounts
-                    .create(
-                        auth,
-                        NewAccount {
-                            username: &username,
-                            email: &email,
-                            password: &hash,
-                            standing: NewStanding::AwaitingActivation,
-                            must_change_password: false,
-                        },
-                    )
-                    .await?,
-                Created::UsernameTaken
-            ))
-        })
-        .await
-        .expect("create");
-        second.close().await.expect("close");
-        taken
-    });
-    wait_for_lock_waiter(
-        &world.db,
-        &[session],
-        &mut task,
-        "the second registration waits",
-    )
-    .await;
-    release.notify_one();
-    holding.await.expect("holding");
-    assert!(
-        task.await.expect("task"),
-        "the held name answers \"username taken\""
-    );
-    assert!(find(&world, "bobby").await.is_none(), "no account");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -459,7 +459,7 @@ async fn contract(backend: Backend) {
     losses::a_dropped_worker_rolls_its_delivery_back(backend).await;
     registration::registration_mails_the_link_after_the_commit(backend).await;
     registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
-    registration::a_taken_address_holds_the_name(backend).await;
+    registration::a_taken_address_answers_as_a_free_one(backend).await;
     registration::taken_address_notices_have_their_own_allowance(backend).await;
     activation::the_activation_needs_the_password(backend).await;
     activation::the_activation_clears_the_allowance(backend).await;
@@ -491,7 +491,6 @@ async fn postgres_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
-    registration::a_concurrent_registration_of_a_held_name_waits(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -501,7 +500,6 @@ async fn mysql_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
-    registration::a_concurrent_registration_of_a_held_name_waits(Backend::MySql).await;
 }
 
 #[path = "flows/activation.rs"]

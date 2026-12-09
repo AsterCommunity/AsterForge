@@ -122,15 +122,12 @@ pub enum Created<'t> {
 }
 
 /// A registration whose address a live account has, in the creating transaction, which claimed
-/// its username: only [`AccountStore::create`](super::AccountStore::create) gives one. With
-/// feature `account-flows`, `AccountFlows::hold_taken_address_in` holds the name with it, so
+/// its username: only [`AccountStore::create`](super::AccountStore::create) gives one.
+/// [`AccountStore::hold_in`](super::AccountStore::hold_in) holds the name with it (with feature
+/// `account-flows`, `AccountFlows::hold_taken_address_in`), so
 /// registering the name again answers "username taken" as it would after a registration with a
 /// free address. `Debug` hides the name and the address.
 #[must_use = "the name is claimed until the transaction ends; hold it, or answer \"already in use\""]
-#[cfg_attr(
-    not(feature = "account-flows"),
-    expect(dead_code, reason = "the account flows hold the name with it")
-)]
 pub struct TakenAddress<'t> {
     pub(super) auth: AuthTxn<'t, stage::Open, stage::NoAccount>,
     pub(super) username: String,
