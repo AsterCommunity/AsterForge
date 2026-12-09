@@ -1526,9 +1526,6 @@ cutover: stop old instances before the new one migrates. (#139)
   serves prefix `LIKE`. The unreleased Forge entries that use it change in place, and the
   PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects the collation on
   PostgreSQL.
-  `LegacyImport` compares a text target column with the legacy column under an explicit
-  `COLLATE "C"` on PostgreSQL (two implicit collations cannot be compared there). A product query
-  that compares a `binary_key` column with another text column does the same.
 
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.
