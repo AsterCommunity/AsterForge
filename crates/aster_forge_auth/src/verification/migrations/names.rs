@@ -52,14 +52,19 @@ pub(crate) const COOLDOWN_TABLE: &str = "aster_forge_auth_verification_cooldowns
 /// The keyed digest of the cooldown's subject (primary key part 1, so an
 /// account's cooldowns of every purpose are one key range).
 pub(crate) const SUBJECT_DIGEST: &str = "subject_digest";
-/// When the next start is allowed.
+/// The period of the allowance window the slot belongs to, in seconds (primary key part 3).
+pub(crate) const PERIOD_SECS: &str = "period_secs";
+/// The slot's number within its window, from 0 (primary key part 4).
+pub(crate) const SLOT: &str = "slot";
+/// When the slot is free again.
 pub(crate) const AVAILABLE_AT: &str = "available_at";
 /// Every cooldown column, in table order.
 #[cfg(test)]
-pub(crate) const COOLDOWN_COLUMNS: &[&str] = &[SUBJECT_DIGEST, PURPOSE, AVAILABLE_AT];
-/// The cooldown primary key (`subject_digest`, `purpose`), named as `SeaORM` names an entity's
-/// composite key.
+pub(crate) const COOLDOWN_COLUMNS: &[&str] =
+    &[SUBJECT_DIGEST, PURPOSE, PERIOD_SECS, SLOT, AVAILABLE_AT];
+/// The cooldown primary key (`subject_digest`, `purpose`, `period_secs`, `slot`), named as
+/// `SeaORM` names an entity's composite key.
 pub(crate) const COOLDOWN_PRIMARY_KEY: &str = "pk-aster_forge_auth_verification_cooldowns";
-/// Cleanup of cooldowns that ended.
+/// Cleanup of slots that are free again.
 pub(crate) const AVAILABLE_AT_INDEX: &str =
     "idx_aster_forge_auth_verification_cooldowns_available_at";

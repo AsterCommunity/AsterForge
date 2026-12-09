@@ -92,6 +92,7 @@ fn verification_settings_have_their_documented_ranges() {
         range::<CooldownPeriodBounds>(),
         (1, DAY, "cooldown period (seconds)")
     );
+    assert_eq!(range::<AllowanceCountBounds>(), (1, 16, "allowance count"));
     assert_eq!(
         range::<CodeDigitsBounds>(),
         (6, 10, "verification code digits")

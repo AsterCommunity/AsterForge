@@ -1,4 +1,4 @@
-//! One-time verification tokens and the cooldowns between sends (feature `verification`), in
+//! One-time verification tokens and the mail allowances between sends (feature `verification`), in
 //! Forge-owned tables, for account activation, password reset, email change and email codes.
 //!
 //! - [`VerificationTokenStore`] owns `aster_forge_auth_verification_tokens` (domain
@@ -8,9 +8,11 @@
 //!   whom it is for, and consumes links and codes once. Secrets are stored only as hashes; a
 //!   link's secret is derived under the [`LinkKey`], so only the key's holder can mail it again.
 //! - [`CooldownStore`] owns `aster_forge_auth_verification_cooldowns` (same domain): how often
-//!   something is sent per purpose and [`CooldownSubject`] (an address, an account or a flow).
-//!   A start is all or nothing, never extends a running cooldown, and commits or rolls back
-//!   with the send's transaction. Subjects are stored only as keyed digests ([`CooldownKey`]).
+//!   something is sent per purpose and [`CooldownSubject`] (an address, an account, a flow, or
+//!   a requester and an address), as an [`Allowance`] of windows (`count` per `period`) whose
+//!   takes are stored slots. A take is all or nothing across windows and subjects, never
+//!   extends a wait, and commits or rolls back with the send's transaction. Subjects are stored
+//!   only as keyed digests ([`CooldownKey`]).
 //! - The stores read the clock set on the `ForgeReady` they were connected from, only after the
 //!   row lock (`aster_forge_db::clock::Clock`, #286).
 //! - Every write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at
@@ -19,20 +21,20 @@
 //!   product's own writes and the token's commit or roll back together. An account subject is built only from a
 //!   transaction that holds the account ([`VerificationSubject::account_of`]), which only the account
 //!   store's locks give (feature `accounts`, which `verification` implies).
-//! - Deleting an account deletes both its tokens and its cooldowns in the deleting transaction
+//! - Deleting an account deletes both its tokens and its allowance slots in the deleting transaction
 //!   ([`CooldownStore::delete_account_in`], then [`VerificationTokenStore::delete_account_in`]):
 //!   a later account with the same id would inherit what is left.
 //! - `migrations()` (with feature `migrations`) is the auth domain's migration set (both
 //!   tables); connecting a store without it fails at startup naming the table.
 //!
 //! The product keeps what the token means (which purposes exist, what confirming one changes),
-//! which subjects cool down and for how long, the mail, the URL and its error answers (a
-//! cooling-down request may answer exactly as a sent one).
+//! which subjects are limited and how much, the mail, the URL and its error answers (a request
+//! over its allowance may answer exactly as a sent one).
 //!
 //! ```no_run
 //! # use aster_forge_auth::stage::{Cooldown, Token};
 //! # use aster_forge_auth::verification::{
-//! #     CooldownDecision, CooldownKey, CooldownPeriod, CooldownStore,
+//! #     Allowance, AllowanceDecision, CooldownKey, CooldownStore,
 //! #     CooldownStoreError, CooldownSubject, Lifetime, LinkSecret, TokenKeys, TokenTtl,
 //! #     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
@@ -76,20 +78,20 @@
 //! # async fn send_reset_mail(_: &str, _: chrono::DateTime<chrono::Utc>) {}
 //! # async fn example(
 //! #     db: DatabaseConnection, ready: ForgeReady, accounts: AccountStore, master_key: MasterKey,
-//! #     reset_cooldown: CooldownPeriod, account: AccountId, email: NormalizedEmail,
+//! #     reset_allowance: Allowance, account: AccountId, email: NormalizedEmail,
 //! #     link: &str, new_password_hash: &str,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
 //! const RESET: VerificationPurpose =
 //!     VerificationPurpose::new(ReverseDns::new("com.example.product.password-reset"));
 //!
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
-//! // extended and the process's `Clock` passed (the stores read that clock); `reset_cooldown` is
-//! // a `CooldownPeriod` parsed from the configuration.
+//! // extended and the process's `Clock` passed (the stores read that clock); `reset_allowance`
+//! // is an `Allowance` built from the configuration (one a minute and four an hour, say).
 //! let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
 //! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
 //!
-//! // Request: lock the account, plan the link (the live one again, or a new one), start the
-//! // address's cooldown, then mail. While the address cools down nothing is issued or sent.
+//! // Request: lock the account, plan the link (the live one again, or a new one), take the
+//! // address's allowance, then mail. While the allowance is used up nothing is issued or sent.
 //! let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<_, AppError> {
 //!     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
 //!         return Ok(None);
@@ -99,9 +101,9 @@
 //!     let cooling = held.advance::<Cooldown>();
 //!     let address = [CooldownSubject::Address(&email)];
 //!     let decision = cooldowns
-//!         .try_start_in(cooling.auth(), &RESET, &address, reset_cooldown)
+//!         .try_take_in(cooling.auth(), &RESET, &address, &reset_allowance)
 //!         .await?;
-//!     if let CooldownDecision::CoolingDown { .. } = decision {
+//!     if let AllowanceDecision::UsedUp { .. } = decision {
 //!         return Ok(None);
 //!     }
 //!     let token = cooling.advance::<Token>();
@@ -150,9 +152,12 @@ mod subject;
 pub use crate::setting::{
     CodeAttempts, CodeAttemptsBounds, CodeDigits, CodeDigitsBounds, TokenTtl, TokenTtlBounds,
 };
+#[cfg(feature = "test-support")]
+pub use cooldown::AllowanceSlotSnapshot;
 pub use cooldown::{
-    COOLDOWN_KEY_LABEL, CooldownDecision, CooldownField, CooldownKey, CooldownPeriod,
-    CooldownPeriodBounds, CooldownStore, CooldownStoreError, CooldownSubject,
+    Allowance, AllowanceCount, AllowanceCountBounds, AllowanceDecision, AllowanceWindow,
+    COOLDOWN_KEY_LABEL, CooldownField, CooldownKey, CooldownPeriod, CooldownPeriodBounds,
+    CooldownStore, CooldownStoreError, CooldownSubject, MAX_ALLOWANCE_WINDOWS,
 };
 pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreError};
 #[cfg(feature = "migrations")]
