@@ -2114,9 +2114,8 @@ cutover: stop old instances before the new one migrates. (#139)
     and `SettingValue::SEALED`. A sealed setting is sensitive, its check accepts only an
     envelope (plaintext is `InvalidTypedValue`), and `value_to_storage_for_key` /
     `value_to_normalized_storage` refuse it with the new `ConfigCoreError::SealedSetting`: the
-    product checks the plaintext, seals it and passes the envelope to `normalize_value`.
-    `aster_forge_crypto` adds feature `secret-envelope-format` with `SecretEnvelope`, the
-    envelope's format checked without a key (the one parser of it; `decrypt_secret` uses it).
+    product checks the plaintext, seals it and passes the envelope to `normalize_value`. The
+    check is `aster_forge_crypto::SecretEnvelope` (feature `secret-envelope-format`, under Added).
   - Check against a lookup read in the writing transaction. Startup seeding and legacy repair
     check against the stored rows (repair a setting others depend on first):
     `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.
