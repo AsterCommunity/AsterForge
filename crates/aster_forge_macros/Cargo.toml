@@ -16,28 +16,17 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
-# CI test sets (RFC 0002): the opt-ins against the real sea-orm and utoipa, each alone and both
-# together. `doctests` runs the default build's doctests: an opt-in without its feature does not
-# compile, and the schema's error follows its predicate.
+# CI test sets (RFC 0002). `doctests` runs the default build's doctests: the schema opt-in
+# without its feature does not compile, and its error follows its predicate. `utoipa` checks the
+# schema against the real utoipa derive. The sea-orm column (`DeriveValueType`) runs in the
+# generic set, sea-orm being a dev-dependency.
 [[package.metadata.aster-forge.test]]
 name = "doctests"
 checks = ["doctest"]
 
 [[package.metadata.aster-forge.test]]
-name = "sea-orm"
-features = ["sea-orm"]
-tests = ["lib"]
-checks = ["test", "clippy"]
-
-[[package.metadata.aster-forge.test]]
 name = "utoipa"
 features = ["utoipa"]
-tests = ["lib"]
-checks = ["test", "clippy"]
-
-[[package.metadata.aster-forge.test]]
-name = "all-features"
-all-features = true
 checks = ["test", "doctest", "clippy"]
 
 [package.metadata.docs.rs]
@@ -45,17 +34,15 @@ all-features = true
 
 [features]
 default = []
-# `str_enum!`'s `#[sea_orm(..)]` opt-in: sea-orm's `EnumIter` and `DeriveActiveEnum` from the
-# declared values (#524). The consumer also depends on sea-orm and imports its prelude.
-sea-orm = ["dep:sea-orm"]
 # `str_enum!`'s `#[schema_cfg(..)]` opt-in: utoipa's `PartialSchema` and `ToSchema` (#524).
 utoipa = ["dep:utoipa"]
 
 [dependencies]
-sea-orm = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
+# A `str_enum!` type as a sea-orm column through `DeriveValueType` (#524).
+sea-orm.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
