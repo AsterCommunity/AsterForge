@@ -1621,6 +1621,24 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_cloud_files_*` same-named modules untangled; core items have one path (breaking
+  for core module paths, #556)** — `aster_forge_cloud_files_core` has one domain, so its items
+  are public at the root only: its 17 modules are now private, and module paths such as
+  `aster_forge_cloud_files_core::backend::CloudBackend` or
+  `aster_forge_cloud_files_core::backend_error::CloudBackendError` are gone; import
+  `aster_forge_cloud_files_core::CloudBackend` and the rest from the root, which re-exports every
+  item as before. Inside the crates (no other public path changes):
+  - core: `backend_error` becomes `backend/error`, apart from the crate's own `error`; the upload
+    runner tests move from `#[path = "upload_runner_tests.rs"]` to `upload/runner_tests.rs`.
+  - windows: the CFAPI FFI is grouped under `native/`: `native.rs` becomes `native/calls.rs` and
+    `native_connection` becomes `native/connection`, so its `snapshot.rs` no longer sits beside
+    the portable `connection/snapshot.rs` under the same parent name. The inline tests of
+    `waiter_registry` move to `waiter_registry/tests.rs`.
+  - linux: the root `namespace` and `remote` (acceptance of namespace changes) move to
+    `acceptance/{namespace, remote}`, apart from `writeback/{namespace, remote}` (applying them).
+
+  Pure move: no behaviour change.
+
 - **`aster_forge_config` laid out by its two domains (breaking, #550)** — the root's 17 flat
   modules are split into two public domain modules, and every item has one path:
   - `aster_forge_config::file` is the product's `config.toml`: `config_file` becomes

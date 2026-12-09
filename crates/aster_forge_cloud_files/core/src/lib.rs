@@ -24,29 +24,28 @@
     )
 )]
 
-pub mod backend;
-pub mod backend_error;
-pub mod cache_write;
-pub mod capabilities;
-pub mod change;
-pub mod content_storage;
-pub mod cursor;
-pub mod error;
-pub mod hydration;
-pub mod identity;
-pub mod item;
-pub mod local_content;
-pub mod mutation;
-pub mod read_ahead;
-pub mod revision;
-pub mod store;
-pub mod upload;
+mod backend;
+mod cache_write;
+mod capabilities;
+mod change;
+mod content_storage;
+mod cursor;
+mod error;
+mod hydration;
+mod identity;
+mod item;
+mod local_content;
+mod mutation;
+mod read_ahead;
+mod revision;
+mod store;
+mod upload;
 
+pub use backend::error::{BackendResult, CloudBackendError, CloudBackendErrorKind, RetryAdvice};
 pub use backend::{
     ByteRange, CloudContentBackend, CloudFilesBackend, CloudMetadataBackend, ContentReadRange,
     ContentReadRequest, ContentReadResponse,
 };
-pub use backend_error::{BackendResult, CloudBackendError, CloudBackendErrorKind, RetryAdvice};
 pub use cache_write::{
     ContentCacheWriteExtent, ContentCacheWriteIntent, ContentCacheWriteOperationId,
     ContentCacheWriteRecord, ContentCacheWriteRecordTransition, ContentCacheWriteState,
