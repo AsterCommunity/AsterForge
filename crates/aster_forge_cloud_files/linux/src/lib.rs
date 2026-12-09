@@ -35,7 +35,7 @@ pub use dispatch::{
 pub use engine::{
     LinuxAttributePolicy, LinuxDirectoryEntry, LinuxDirectoryHandle, LinuxDirectorySnapshot,
     LinuxFileAttributes, LinuxFileHandle, LinuxNode, LinuxNodeKind, LinuxReadOnlyEngine,
-    validate_linux_name,
+    spawn_read_ahead, validate_linux_name,
 };
 pub use error::{
     LinuxCloudFilesError, LinuxErrorCode, Result, backend_error_code, namespace_store_error_code,

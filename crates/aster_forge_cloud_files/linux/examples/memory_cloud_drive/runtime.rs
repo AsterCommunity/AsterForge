@@ -166,7 +166,14 @@ pub fn run() -> ExampleResult<()> {
         .enable_all()
         .build()?;
     runtime.block_on(store.activate_session(&scope, session_generation))?;
-    let readonly = LinuxReadOnlyEngine::new(metadata_backend, inode_table, attributes);
+    // The writable mount reads through its writeback store, so the read-only engine it wraps
+    // never reads ahead: no budget.
+    let read_ahead = aster_forge_cloud_files_core::ReadAhead::new(
+        aster_forge_cloud_files_core::ReadAheadPolicy::DEFAULT,
+        0,
+        aster_forge_cloud_files_linux::spawn_read_ahead,
+    );
+    let readonly = LinuxReadOnlyEngine::new(metadata_backend, inode_table, attributes, read_ahead);
     let engine = runtime.block_on(LinuxWritableEngine::activate_with_namespace(
         readonly,
         store.clone(),

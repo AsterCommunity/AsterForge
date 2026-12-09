@@ -28,6 +28,12 @@ pub enum CloudFilesCoreError {
         /// Right alignment in bytes.
         right: u64,
     },
+    /// A read-ahead policy exceeded its chunk or window limit.
+    #[error("invalid read-ahead policy: {reason}")]
+    InvalidReadAheadPolicy {
+        /// Stable validation reason suitable for deterministic contract tests.
+        reason: &'static str,
+    },
     /// A backend or adapter omitted an invariant required by the core identity contract.
     #[error("required cloud-files capability is missing: {capability}")]
     MissingRequiredCapability {

@@ -7,10 +7,11 @@ use std::{
 };
 
 use aster_forge_cloud_files_core::{
-    ByteRange, CloudFilesBackend, CloudItem, CloudItemKey, CloudItemKind, ContentReadRequest,
-    ContentRevision, PageCursor, SessionGeneration,
+    CloudContentBackend, CloudFilesBackend, CloudItem, CloudItemKey, CloudItemKind,
+    ContentReadError, ContentReadRequest, ContentReader, PageCursor, ReadAhead, SessionGeneration,
 };
 use bytes::Bytes;
+use futures::future::BoxFuture;
 
 use crate::{
     LINUX_ROOT_INODE, LinuxCloudFilesError, LinuxInode, LinuxInodeGeneration, LinuxInodeRecord,
@@ -18,6 +19,15 @@ use crate::{
 };
 
 const FUSE_BLOCK_SIZE: u64 = 512;
+
+/// The read-ahead spawner for Linux: runs a read-ahead fetch on the Tokio runtime the read runs
+/// on (FUSE reads run on the dispatcher's runtime). Outside a runtime it runs nothing, which only
+/// turns read-ahead off.
+pub fn spawn_read_ahead(future: BoxFuture<'static, ()>) {
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        drop(runtime.spawn(future));
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
@@ -405,12 +415,10 @@ impl LinuxDirectorySnapshot {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct OpenFile {
     inode: LinuxInode,
-    key: CloudItemKey,
-    revision: ContentRevision,
-    size: u64,
+    reader: Arc<ContentReader>,
 }
 
 #[derive(Default)]
@@ -433,6 +441,9 @@ impl HandleState {
 
 struct EngineInner<B> {
     backend: Arc<B>,
+    /// The same backend, as the content port file reads use.
+    content: Arc<dyn CloudContentBackend>,
+    read_ahead: ReadAhead,
     inodes: Arc<LinuxInodeTable>,
     attributes: LinuxAttributePolicy,
     handles: Mutex<HandleState>,
@@ -456,14 +467,21 @@ where
     B: CloudFilesBackend + 'static,
 {
     /// Creates a read-only engine from a backend, restored inode table, and attribute policy.
+    /// File reads fetch whole chunks and read ahead as `read_ahead` allows (spawner
+    /// [`spawn_read_ahead`]); a writable mount, which reads through its writeback store, never
+    /// uses it.
     pub fn new(
         backend: Arc<B>,
         inodes: Arc<LinuxInodeTable>,
         attributes: LinuxAttributePolicy,
+        read_ahead: ReadAhead,
     ) -> Self {
+        let content: Arc<dyn CloudContentBackend> = backend.clone();
         Self {
             inner: Arc::new(EngineInner {
                 backend,
+                content,
+                read_ahead,
                 inodes,
                 attributes,
                 handles: Mutex::new(HandleState::default()),
@@ -530,17 +548,16 @@ where
                 reason: "regular file omitted content metadata",
             });
         };
+        let reader = Arc::new(ContentReader::new(
+            Arc::clone(&self.inner.content),
+            item.key().clone(),
+            content.revision().clone(),
+            content.size(),
+            &self.inner.read_ahead,
+        ));
         let mut handles = lock(&self.inner.handles);
         let handle = LinuxFileHandle(handles.allocate()?);
-        handles.files.insert(
-            handle,
-            OpenFile {
-                inode,
-                key: item.key().clone(),
-                revision: content.revision().clone(),
-                size: content.size(),
-            },
-        );
+        handles.files.insert(handle, OpenFile { inode, reader });
         Ok(handle)
     }
 
@@ -589,7 +606,8 @@ where
         ))
     }
 
-    /// Reads an exact range using the revision captured by `open_file`.
+    /// Reads a range of the revision captured by `open_file`: fewer bytes only at its end. Reads
+    /// fetch whole chunks and read ahead (see [`ContentReader`]).
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
@@ -601,7 +619,7 @@ where
         offset: u64,
         size: u32,
     ) -> Result<Bytes> {
-        let opened = {
+        let reader = {
             let handles = lock(&self.inner.handles);
             let Some(opened) = handles.files.get(&handle) else {
                 return Err(LinuxCloudFilesError::StaleHandle);
@@ -609,25 +627,17 @@ where
             if opened.inode != inode {
                 return Err(LinuxCloudFilesError::StaleHandle);
             }
-            opened.clone()
+            Arc::clone(&opened.reader)
         };
-        if size == 0 || offset >= opened.size {
-            return Ok(Bytes::new());
-        }
-        let length = u64::from(size).min(opened.size - offset);
-        let range = ByteRange::new(offset, length).map_err(|_| {
-            LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "validated FUSE range could not be represented by the core model",
-            }
-        })?;
-        let request = ContentReadRequest::range(opened.key, opened.revision, opened.size, range);
-        let response = self.inner.backend.read_content(&request).await?;
-        request.validate_response(&response).map_err(|_| {
-            LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "content response violated the requested revision or range",
-            }
-        })?;
-        Ok(response.into_parts().2)
+        reader
+            .read(offset, u64::from(size))
+            .await
+            .map_err(|error| match error {
+                ContentReadError::Backend(error) => LinuxCloudFilesError::Backend(error),
+                ContentReadError::Contract(_) => LinuxCloudFilesError::InvalidBackendResponse {
+                    reason: "content response violated the requested revision or range",
+                },
+            })
     }
 
     /// Releases one file handle. Releasing the same handle twice reports a stale handle.

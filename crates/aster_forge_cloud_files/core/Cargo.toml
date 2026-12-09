@@ -31,7 +31,7 @@ futures.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [lints]
 workspace = true

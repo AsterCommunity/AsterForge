@@ -78,7 +78,7 @@ async fn engine() -> LinuxReadOnlyEngine<SyntheticBackend> {
     );
     let attributes = LinuxAttributePolicy::new(1000, 1001, 0o444, 0o555, Duration::ZERO)
         .expect("fixture policy should be valid");
-    LinuxReadOnlyEngine::new(backend, table, attributes)
+    LinuxReadOnlyEngine::new(backend, table, attributes, support::read_ahead())
 }
 
 #[test]
@@ -293,6 +293,7 @@ async fn missing_restored_mapping_is_rejected_before_kernel_exposure() {
         backend,
         Arc::new(LinuxInodeTable::new(root_record, []).expect("root table should be valid")),
         LinuxAttributePolicy::default(),
+        support::read_ahead(),
     );
     assert!(matches!(
         engine.lookup(LINUX_ROOT_INODE, "docs").await,

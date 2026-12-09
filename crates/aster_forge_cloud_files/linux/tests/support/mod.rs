@@ -189,3 +189,12 @@ impl CloudFilesBackend for SyntheticBackend {
         }
     }
 }
+
+/// Read-ahead for test engines: the default policy, 16 MiB of budget, the Linux spawner.
+pub fn read_ahead() -> aster_forge_cloud_files_core::ReadAhead {
+    aster_forge_cloud_files_core::ReadAhead::new(
+        aster_forge_cloud_files_core::ReadAheadPolicy::DEFAULT,
+        16 << 20,
+        aster_forge_cloud_files_linux::spawn_read_ahead,
+    )
+}
