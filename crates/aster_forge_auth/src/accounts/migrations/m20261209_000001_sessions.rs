@@ -23,6 +23,11 @@ pub(crate) const ENTRY: CreateForgeTable = CreateForgeTable::new(
             names::SESSIONS_EXPIRY_INDEX,
             &[names::SESSION_REFRESH_EXPIRES_AT],
         ),
+        ForgeIndex::new(
+            names::SESSIONS_TOKEN_HASH_INDEX,
+            &[names::SESSION_TOKEN_HASH],
+        )
+        .unique(),
     ],
 )
 .foreign_keys(&[ACCOUNT_KEY]);
@@ -60,10 +65,14 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(timestamp(backend, names::SESSION_CREATED_AT).not_null())
         .col(timestamp(backend, names::SESSION_REFRESH_EXPIRES_AT).not_null())
         .col(timestamp(backend, names::SESSION_REVOKED_AT).null())
-        // The rotation's fence (`WHERE current_refresh_jti = ?`).
-        .col(binary_key(backend, names::SESSION_CURRENT_REFRESH_JTI, 128).not_null())
-        .col(timestamp(backend, names::SESSION_CURRENT_ISSUED_AT).not_null())
-        .col(timestamp(backend, names::SESSION_CURRENT_ACCESS_EXPIRES_AT).not_null())
+        .col(binary_key(backend, names::SESSION_KIND, 16).not_null())
+        // A bearer session's token, hashed; a browser session has none.
+        .col(binary_key(backend, names::SESSION_TOKEN_HASH, 64).null())
+        // A browser session's current pair (a bearer session has none); the refresh id is the
+        // rotation's fence.
+        .col(binary_key(backend, names::SESSION_CURRENT_REFRESH_JTI, 128).null())
+        .col(timestamp(backend, names::SESSION_CURRENT_ISSUED_AT).null())
+        .col(timestamp(backend, names::SESSION_CURRENT_ACCESS_EXPIRES_AT).null())
         .col(binary_key(backend, names::SESSION_PREVIOUS_REFRESH_JTI, 128).null())
         .col(timestamp(backend, names::SESSION_ROTATED_AT).null())
         .to_owned()

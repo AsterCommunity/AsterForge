@@ -123,3 +123,12 @@ fn the_longest_token_lifetime_never_overflows_an_expiry() {
             .is_some()
     );
 }
+
+#[cfg(feature = "accounts")]
+#[test]
+fn bearer_session_cap_has_its_documented_range() {
+    assert_eq!(
+        range::<BearerSessionsBounds>(),
+        (1, 100, "live bearer sessions per account")
+    );
+}

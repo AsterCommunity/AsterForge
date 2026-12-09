@@ -63,6 +63,8 @@ pub use jwt::{
 };
 #[cfg(feature = "login-backoff")]
 pub use setting::{BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds};
+#[cfg(feature = "accounts")]
+pub use setting::{BearerSessions, BearerSessionsBounds};
 #[cfg(feature = "credentials")]
 pub use setting::{InputBytes, InputBytesBounds};
 #[cfg(feature = "jwt")]

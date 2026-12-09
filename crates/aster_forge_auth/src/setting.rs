@@ -99,6 +99,34 @@ impl CountBounds for TokenBytesBounds {}
 #[cfg(feature = "jwt")]
 pub type TokenBytes = Bounded<TokenBytesBounds>;
 
+/// The live bearer sessions (launchers) one account keeps: 1 to 100. Issuing one more revokes
+/// the oldest beyond it.
+#[cfg(feature = "accounts")]
+#[derive(Debug)]
+pub enum BearerSessionsBounds {}
+
+#[cfg(feature = "accounts")]
+impl Bounds for BearerSessionsBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 100;
+    const NAME: &'static str = "live bearer sessions per account";
+}
+
+#[cfg(feature = "accounts")]
+impl CountBounds for BearerSessionsBounds {}
+
+/// A value of [`BearerSessionsBounds`]. A constant out of range does not compile:
+///
+/// ```compile_fail,E0080
+/// const TOO_LARGE: aster_forge_auth::BearerSessions = aster_forge_auth::BearerSessions::new::<101>();
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TOO_SMALL: aster_forge_auth::BearerSessions = aster_forge_auth::BearerSessions::new::<0>();
+/// ```
+#[cfg(feature = "accounts")]
+pub type BearerSessions = Bounded<BearerSessionsBounds>;
+
 /// The memory-hard password hash jobs one instance runs at once: 1 to 64.
 #[cfg(feature = "password")]
 #[derive(Debug)]

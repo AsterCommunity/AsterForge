@@ -179,7 +179,7 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 store = ["dep:aster_forge_db", "dep:sea-orm"]
 # The account table (domain `com.astercosm.forge.auth.accounts`, `accounts::migrations()` with
 # `migrations`) and its store, with the proofs of a first factor and a session its locks take.
-accounts = ["store", "credentials", "jwt", "dep:chrono"]
+accounts = ["store", "credentials", "jwt", "aster_forge_crypto/sha256", "dep:chrono"]
 # The Forge migration sets of the enabled capabilities, for the component that
 # runs the migrations, and with `accounts` the account import (`accounts::import`).
 migrations = [

@@ -9,7 +9,7 @@ use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::entity::{self as session, Column};
-use super::{IssuedSession, Sessions, after, rows, whole_seconds};
+use super::{IssuedSession, SessionCredential, Sessions, after, rows, whole_seconds};
 use crate::accounts::error::{AccountStoreError, Result};
 use crate::jwt::PairClaims;
 use crate::{AccountId, AuthConnection, AuthTokenType, RefreshJti, TokenClaims, TokenLifetimes};
@@ -132,6 +132,11 @@ impl Sessions {
             account: account.id(),
             column,
         };
+        // A refresh token names only a browser session: the store signs no other.
+        let Some(SessionCredential::Browser) = rows::credential_of(&row.kind) else {
+            return Err(corrupt("kind"));
+        };
+        let current = rows::current_pair(&row).ok_or_else(|| corrupt("current_refresh_jti"))?;
         let restriction =
             rows::restriction_of(&row.restriction).ok_or_else(|| corrupt("restriction"))?;
         let pair = PairOf {
@@ -140,18 +145,19 @@ impl Sessions {
             restriction,
         };
         // Judge reuse and grace, then rotate, sign again or revoke.
-        match judge(&row, presented, now) {
-            Step::Rotate => self.rotate(txn, &row, &pair, now, lifetimes).await,
+        match judge(&row, &current, presented, now) {
+            Step::Rotate => {
+                self.rotate(txn, &row, &current, &pair, now, lifetimes)
+                    .await
+            }
             Step::Again => {
-                let current = RefreshJti::new(row.current_refresh_jti.clone())
-                    .map_err(|_| corrupt("current_refresh_jti"))?;
                 let tokens = self
                     .tokens()
                     .signer
                     .sign_pair(&pair.claims(
-                        current,
-                        row.current_issued_at,
-                        row.current_access_expires_at,
+                        current.jti,
+                        current.issued_at,
+                        current.access_expires_at,
                         row.refresh_expires_at,
                     ))
                     .map_err(AccountStoreError::Signing)?;
@@ -181,6 +187,7 @@ impl Sessions {
         &self,
         txn: &impl InTransaction,
         row: &session::Model,
+        current: &rows::CurrentPair,
         pair: &PairOf<'_>,
         now: DateTime<Utc>,
         lifetimes: TokenLifetimes,
@@ -201,11 +208,11 @@ impl Sessions {
         session::Entity::update_many()
             .col_expr(
                 Column::PreviousRefreshJti,
-                Expr::value(Some(row.current_refresh_jti.clone())),
+                Expr::value(Some(current.jti.as_str().to_owned())),
             )
-            .col_expr(Column::CurrentRefreshJti, Expr::value(next.as_str()))
-            .col_expr(Column::CurrentIssuedAt, Expr::value(issued_at))
-            .col_expr(Column::CurrentAccessExpiresAt, Expr::value(access))
+            .col_expr(Column::CurrentRefreshJti, Expr::value(Some(next.as_str())))
+            .col_expr(Column::CurrentIssuedAt, Expr::value(Some(issued_at)))
+            .col_expr(Column::CurrentAccessExpiresAt, Expr::value(Some(access)))
             .col_expr(Column::RefreshExpiresAt, Expr::value(refresh))
             .col_expr(Column::RotatedAt, Expr::value(Some(now)))
             .filter(Column::Id.eq(row.id.as_str()))
@@ -229,8 +236,13 @@ enum Step {
     Reused,
 }
 
-fn judge(row: &session::Model, presented: &RefreshJti, now: DateTime<Utc>) -> Step {
-    if presented.as_str() == row.current_refresh_jti {
+fn judge(
+    row: &session::Model,
+    current: &rows::CurrentPair,
+    presented: &RefreshJti,
+    now: DateTime<Utc>,
+) -> Step {
+    if presented == &current.jti {
         return Step::Rotate;
     }
     let grace = TimeDelta::from_std(REFRESH_REUSE_GRACE).unwrap_or(TimeDelta::zero());

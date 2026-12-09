@@ -94,8 +94,9 @@ pub use proof::{
     Recency, SessionKind, SessionProof, SessionProofError,
 };
 pub use sessions::{
-    CatalogName, ForeignKeyAction, IssuedSession, LiveRequest, REFRESH_REUSE_GRACE, Refresh,
-    RefreshRefusal, SessionInfo, SessionTokens, SessionTokensError, Sessions, SessionsConnectError,
+    BearerRequest, BearerToken, CatalogName, ForeignKeyAction, IssuedBearer, IssuedSession,
+    LiveRequest, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionCredential, SessionInfo,
+    SessionTokens, SessionTokensError, Sessions, SessionsConnectError,
 };
 #[cfg(feature = "mfa")]
 pub(crate) use sign_in::purpose::Plan;

@@ -417,6 +417,10 @@ async fn contract(backend: Backend) {
     a_clock_behind_the_rotation_is_inside_the_window(backend).await;
     revokes_end_one_the_others_or_this_one(backend).await;
     the_cleanup_deletes_only_what_ended(backend).await;
+    a_bearer_session_is_live_until_it_ends(backend).await;
+    a_rotation_replaces_the_token_once(backend).await;
+    the_cap_revokes_the_oldest_bearer_sessions(backend).await;
+    bearer_and_browser_sessions_end_apart(backend).await;
     #[cfg(feature = "test-support")]
     a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
     extras_go_with_their_session(backend).await;
@@ -456,6 +460,7 @@ async fn postgres_accounts() {
     concurrent_refreshes_get_one_pair(Backend::Postgres).await;
     the_cleanup_and_a_bump_never_wait_for_each_other(Backend::Postgres).await;
     a_cleanup_batch_holds_no_other_accounts_sessions(Backend::Postgres).await;
+    concurrent_rotations_get_one_token(Backend::Postgres).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::Postgres).await;
     the_rehash_waits_for_a_password_change(Backend::Postgres).await;
     administrators_lock_in_ascending_id_order(Backend::Postgres).await;
@@ -473,6 +478,7 @@ async fn mysql_accounts() {
     concurrent_refreshes_get_one_pair(Backend::MySql).await;
     the_cleanup_and_a_bump_never_wait_for_each_other(Backend::MySql).await;
     a_cleanup_batch_holds_no_other_accounts_sessions(Backend::MySql).await;
+    concurrent_rotations_get_one_token(Backend::MySql).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::MySql).await;
     the_rehash_waits_for_a_password_change(Backend::MySql).await;
     administrators_lock_in_ascending_id_order(Backend::MySql).await;
@@ -483,6 +489,8 @@ async fn mysql_accounts() {
 
 #[path = "accounts/admin.rs"]
 mod admin;
+#[path = "accounts/bearer.rs"]
+mod bearer;
 #[path = "accounts/create.rs"]
 mod create;
 #[path = "accounts/lists.rs"]
@@ -514,6 +522,12 @@ use admin::{
 use admin::{
     a_purge_locks_deleted_accounts_only, an_administrator_ends_another_accounts_sessions,
     an_administrator_is_judged_and_the_target_held, an_administrator_may_need_a_recent_sign_in,
+};
+#[cfg(feature = "database-container-tests")]
+use bearer::concurrent_rotations_get_one_token;
+use bearer::{
+    a_bearer_session_is_live_until_it_ends, a_rotation_replaces_the_token_once,
+    bearer_and_browser_sessions_end_apart, the_cap_revokes_the_oldest_bearer_sessions,
 };
 use create::{
     a_lagging_id_sequence_is_retried, a_new_account_is_returned_locked,

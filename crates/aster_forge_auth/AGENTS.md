@@ -49,6 +49,8 @@ refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refre
 
 会话清理（`Sessions::delete_expired`）先不加锁读候选，再在事务里 `SKIP LOCKED` 逐个按主键锁候选所属的账号（不要改成 `IN` 列表：小表上 MySQL 可能整表扫描、锁住所有账号），再读一次哪些候选还在，只按主键删这些，删除时再判断一次已结束。它和其他路径一样先账号后会话行，从不等待，也不锁活着的行或范围（MySQL 的锁定范围扫描会挡住别的账号的 refresh 和登录）。不要改回对会话表直接 `FOR UPDATE SKIP LOCKED` 的范围扫描，也不要去掉删除时的再判断（清理实例时钟走快时，会删掉另一个实例刚刷新的会话）。暂停点 `sessions_cleanup.selected` 和 `sessions_cleanup.deleted` 被 `tests/accounts/sessions.rs` 使用，改名要一起改。产品按 `sid` 存附加信息的表，外键必须 `ON DELETE CASCADE`：`Sessions::connect` 启动时查目录，不是就拒绝启动；不要把它改回产品自己调的测试辅助函数，也不要加回同步的 `connect_with`。
 
+bearer 会话（启动器）和浏览器会话在同一张表里，用 `kind` 区分：不要另建 bearer 凭据表，也不要让 bearer 行满足 `lock_session`、recency 或 reverify（`live_row` 只认浏览器行），不要给 `bearer()` 加缓存。轮换在账号锁下按 hash `FOR UPDATE` 锁行再换 hash，同一个 token 只能轮换一次。
+
 `SessionTokens::new` 在启动时用一对探针 token 做签发再验证的往返，签发器和验证器的 domain 或 key 不一致就拒绝启动（`SessionTokensError`）；不要把它改回不检查的构造函数。`revoke_others_in`、`sign_out_in` 只接受 `HeldSession`（账号锁和它的活会话是一个值），不要加回分别传锁和会话的签名。
 
 会话证明只能从 `Sessions::live` 的结果造出来；不要加回从 token 和账号直接造证明的构造函数，也不要给产品签 token 的公开入口。

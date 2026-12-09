@@ -1653,6 +1653,13 @@ cutover: stop old instances before the new one migrates. (#139)
   - `reverify` writes the session's sign-in time itself: `Reverified` has `held()`, `session()`,
     `signed_in_at()` and `into_held()`, no `into_parts`. `NoSecondFactors::sign_in` is async.
   - `bump_session_version` revokes every live session row of the account.
+  - Bearer sessions for launchers (`SessionCredential::Bearer`, in the same table):
+    `issue_bearer_in(signed_in, lifetime, keep)` stores only the token's SHA-256 and revokes the
+    account's oldest live bearer sessions beyond `keep` (`BearerSessions`, 1 to 100);
+    `bearer(&token)` checks one on every request and makes no session proof;
+    `rotate_bearer_in(&held, &token, lifetime)` replaces the token on the same `sid`, once;
+    `revoke_bearers_in(&held)` signs the launchers out and leaves browser sessions and the version
+    alone. `revoke_others_in` ends other browser sessions only; `list_in` lists both kinds.
   - The account import moves every `session_version` on by one, so every token issued before
     the upgrade ends (also those checking only the version); the largest version is refused
     (`ImportProblem::AtTheLargest`, fix `ResetSessionVersion`).
