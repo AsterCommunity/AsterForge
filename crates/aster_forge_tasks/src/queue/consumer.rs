@@ -367,7 +367,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                     async move {
                         let queue_delay_ms = duration_to_u64_millis_saturating(scheduled.elapsed());
                         aster_forge_logging::trace!("task consumer execution started");
-                        crate::execution::with_queue_delay(
+                        crate::queue::execution::with_queue_delay(
                             queue_delay_ms,
                             runner.execute(task, cancellation),
                         )

@@ -31,7 +31,7 @@ use tokio_util::sync::CancellationToken;
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 
-use crate::runtime::panic_payload_message;
+use crate::runtime::loops::panic_payload_message;
 use crate::{
     BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey,
     periodic_sleep_duration,
@@ -814,7 +814,7 @@ async fn run_scheduled_periodic_iteration<
         renewal_stop.clone(),
     ));
 
-    let started_at = crate::runtime::measured(task.store.clock(), clock_failures, "start");
+    let started_at = crate::runtime::loops::measured(task.store.clock(), clock_failures, "start");
     let started = std::time::Instant::now();
     let outcome = match std::panic::AssertUnwindSafe((task.hooks.task_fn)(task.state.clone()))
         .catch_unwind()
@@ -827,7 +827,7 @@ async fn run_scheduled_periodic_iteration<
             (task.hooks.panic_outcome)(panic_message)
         }
     };
-    let finished_at = crate::runtime::measured(task.store.clock(), clock_failures, "finish");
+    let finished_at = crate::runtime::loops::measured(task.store.clock(), clock_failures, "finish");
 
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
