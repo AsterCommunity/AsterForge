@@ -140,7 +140,8 @@ impl NoSecondFactors {
     /// The step for the database `ready` verified, once its catalog shows none of Forge's
     /// second-factor tables. It asks the database itself, not `ready`'s verified set: a
     /// component that verifies only the account table still sees the TOTP table another one
-    /// migrated.
+    /// migrated. It decides once, here: turning on second factors means restarting every
+    /// component, or one connected before keeps signing in without them.
     ///
     /// # Errors
     ///
