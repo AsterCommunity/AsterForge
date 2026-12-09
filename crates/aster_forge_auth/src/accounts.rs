@@ -31,13 +31,12 @@
 //!   the account fields of the page.
 //!
 //! Every list sees live accounts only. A row holding a value the store never writes is set aside
-//! and reported ([`UnreadableAccount`]), so the rest of the list still shows. Run a page, its
-//! count ([`AccountStore::count_in`](super::AccountStore::count_in), the one way to count) and
-//! the product's own reads in one `aster_forge_db::transaction::with_read_snapshot`, so they
-//! agree.
+//! and reported ([`UnreadableAccount`]), so the rest of the list still shows. Run a page, its count
+//! ([`AccountStore::count_in`](crate::accounts::AccountStore::count_in), the one way to count) and
+//! the product's own reads in one `aster_forge_db::transaction::with_read_snapshot`, so they agree.
 //!
-//! [`AccountStore::page_in`]: super::AccountStore::page_in
-//! [`AccountStore::find_many_in`]: super::AccountStore::find_many_in
+//! [`AccountStore::page_in`]: crate::accounts::AccountStore::page_in
+//! [`AccountStore::find_many_in`]: crate::accounts::AccountStore::find_many_in
 
 pub(crate) mod entity;
 mod error;
