@@ -1,19 +1,22 @@
 //! Every statement on `aster_forge_auth_accounts`. The entity is private to this module, so no
 //! other code can read the table without going through [`live`]: a deleted account is invisible
 //! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`], [`lock_deleted`]
-//! (the purge's lock, which holds deleted accounts only), the page of deleted accounts and the
-//! labels for history are the only reads that see one.
+//! (the purge's lock, which holds deleted accounts only), [`lock_unheld`] (the session cleanup's
+//! lock, which reads ids only), the page of deleted accounts and the labels for history are the
+//! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
+use aster_forge_db::lock::{
+    Inserted, LockedOne, LockingSelect as _, insert_locked, supports_row_locks,
+};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_validation::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
-    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QuerySelect as _,
-    Select, Set,
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QueryOrder as _,
+    QuerySelect as _, Select, Set,
 };
 
 use super::error::{AccountStoreError, Result};
@@ -123,6 +126,25 @@ pub(in crate::accounts) async fn lock(
     };
     let now = clock.now(&row).map_err(AccountStoreError::Clock)?;
     Ok(Some((row.into_row().try_into()?, now)))
+}
+
+/// Locks those of the accounts `ids` no other transaction holds, deleted or not, without waiting
+/// for the others (`FOR UPDATE SKIP LOCKED` on `PostgreSQL` and `MySQL`, by primary key, in id
+/// order; `SQLite` holds the writer lock), and returns the ids it locked. The session cleanup's
+/// lock: an account's lock comes before its session rows on every path.
+pub(in crate::accounts) async fn lock_unheld(
+    txn: &impl InTransaction,
+    ids: impl IntoIterator<Item = i64>,
+) -> Result<Vec<i64>> {
+    let mut select = Entity::find()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::Id.is_in(ids))
+        .order_by_asc(Column::Id);
+    if supports_row_locks(txn.get_database_backend()) {
+        select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
+    }
+    Ok(select.into_tuple().all(txn).await?)
 }
 
 /// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked

@@ -17,6 +17,8 @@ use crate::{AccountId, AuthConnection, AuthTokenType, RefreshJti, TokenClaims, T
 /// How long after a rotation a refresh with the token it replaced gets the same new pair: two
 /// tabs, or a retry after a lost response, refreshing at once (47, 2026-12-09, following RFC
 /// 9700's rotation guidance). After it, presenting the replaced token revokes this session only.
+/// A refresh read on a clock behind the rotation's (another instance, a step back) counts as
+/// inside the window, never as reuse.
 pub const REFRESH_REUSE_GRACE: Duration = Duration::from_secs(10);
 
 /// What [`Sessions::refresh`] did.
@@ -233,8 +235,9 @@ fn judge(row: &session::Model, presented: &RefreshJti, now: DateTime<Utc>) -> St
     let grace = TimeDelta::from_std(REFRESH_REUSE_GRACE).unwrap_or(TimeDelta::zero());
     let within_grace = row.previous_refresh_jti.as_deref() == Some(presented.as_str())
         && row.rotated_at.is_some_and(|rotated| {
-            let age = now - rotated;
-            age >= TimeDelta::zero() && age <= grace
+            // A wall-clock difference can be negative (this instance's clock behind the one that
+            // rotated, or stepped back): it saturates to zero, inside the window.
+            (now - rotated).max(TimeDelta::zero()) <= grace
         });
     if within_grace {
         Step::Again

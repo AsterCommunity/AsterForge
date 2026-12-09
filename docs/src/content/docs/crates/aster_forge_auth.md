@@ -4,7 +4,7 @@ title: "aster_forge_auth"
 
 > API 参考：[docs.rs/aster_forge_auth](https://docs.rs/aster_forge_auth)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-本 crate 拥有产品无关的本地网页会话机制：严格 JWT 签发/验证、AccountPublicId/SessionId/RefreshJti/SessionVersion 类型、refresh 状态决策、有界实例协调和事务感知的存储 port。
+本 crate 拥有产品无关的本地网页会话机制：严格 JWT 签发/验证、AccountPublicId/SessionId/RefreshJti/SessionVersion 类型，以及（`accounts`）Forge 自己的账号表和会话表：签发、每个请求的会话检查、refresh 轮换、吊销、设备列表和清理。
 
 可选 `login-backoff` feature 另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避；`credentials` 提供所有本地密码路径共用的验证入口（见下文）。
 
@@ -13,8 +13,8 @@ title: "aster_forge_auth"
 ## 适用场景
 
 - Drive 的整数账号与 Gate 的 UUID 账号共用 token/refresh 机制，使用独立签名配置和命名空间。
-- 保留服务端会话、账号 generation 和单次 refresh CAS；不为省一次数据库查询放宽撤销或权限承诺。
-- 同进程竞争与跨实例竞争使用同一套拒绝/提交契约。
+- 服务端会话行、账号会话版本和在会话行上的 refresh 轮换；不为省一次数据库查询放宽撤销或权限承诺。
+- 同进程和跨实例的并发 refresh 都在同一把行锁下判断。
 
 ## Cargo 与 Features
 
@@ -25,7 +25,7 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
 aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-`jwt` 是默认 feature，提供 JWT、会话和 refresh 轮换，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
+`jwt` 是默认 feature，提供 JWT 验证，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）；会话、签发和 refresh 轮换在 `accounts` 里。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
 
 只需要 `password`、`login-backoff` 或 `credentials` 的消费者可关闭默认 features，只编译所需能力：
 
@@ -102,7 +102,7 @@ JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求�
 cargo run -p aster_forge_auth --no-default-features --features accounts,migrations --example session_flow
 ```
 
-JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。时间来源是进程唯一的 `Arc<dyn aster_forge_utils::time::TimeSource>`，`JwtSigner::new` / `JwtVerifier::new` 必须传入，与 `aster_forge_db::clock::Clock::new` 用的是同一个（生产 `SystemClock`，测试 utils `test-support` 的 `ManualClock`；#443 起没有自带 `SystemClock` 的 `with_system_clock`），在 auth 边界向下取整为整秒；时钟早于 Unix epoch 时签发和验证返回 `InvalidPolicy`。
+JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。时间来源是进程唯一的 `Arc<dyn aster_forge_utils::time::TimeSource>`，`JwtVerifier::new` 必须传入，与 `aster_forge_db::clock::Clock::new` 用的是同一个（生产 `SystemClock`，测试 utils `test-support` 的 `ManualClock`；#443 起没有自带 `SystemClock` 的 `with_system_clock`），在 auth 边界向下取整为整秒；时钟早于 Unix epoch 时签发和验证返回 `InvalidPolicy`。
 
 `sub` 只能是 `AccountPublicId`（#227）：签发只接受它，验证后的 `TokenClaims::sub` 也是它。它的文本形式只有一种，即小写、带连字符的规范 UUID v4（RFC 9562 变体）；`sub` 是整数 id、大写/无连字符/带花括号/URN 形式的 UUID、或别的版本的 UUID 时，token 一律返回 `InvalidToken`。升级前签发的 token（`sub` 是整数 id）因此全部失效，用户重新登录，没有兼容路径。
 
@@ -112,11 +112,13 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 - **签发**：`sessions.issue_in(signed_in, lifetimes)` 只接受第二因子步骤给出的 `SignedIn`。它插入会话行（登录时间是账号锁之后读到的时钟，restriction 由账号决定：`must_change_password` 是 `MustChangePassword`），签第一对 token，把锁交回给产品写附加信息。`JwtSigner` 只能构造，签名方法是 crate 私有的：产品没法绕过会话签 token。
 - **每个请求**：`sessions.live(&access_token)` 验证 access token，再把会话行和账号一起读出来。会话已吊销或过期、版本变了、账号不能再登录时是 `None`。`SessionProof`、`PasswordChangeProof`、`AccessReviewProof` 只能从它的结果造出来，所以单独登出一台设备，那台设备的 token 下一个请求就失效，产品不用记得额外检查。
-- **加锁**：`lock_session`、`lock_for_admin` 的操作者和 `reverify` 在账号锁之后再读一次会话行，recency 用行里的登录时间判断。`SessionLock::Held(held, live)` 里的 `LiveSession` 是产品插入任何能给人访问权限的东西（passkey、应用密码、分享）时，仓储函数要接受的见证，只有内核能造。
-- **refresh**：`sessions.refresh(&refresh_token, lifetimes)` 在会话行上轮换：先锁账号，再锁行。现行 id 换成新的一对；刚被换掉的 id 在 `REFRESH_REUSE_GRACE`（常量，10 秒）内再来，返回同一对（同样的 claims，从行里重新签）；窗口之后再来，只吊销这个会话（这一族 token），账号的其他会话不受影响（47，2026-12-09，参照 RFC 9700）。Drive 原来的“重用即全部吊销”和 Ygg 的“直接拒绝”都不再存在。
-- **吊销**：`revoke_in(&held, &sid)`（登出一台设备）、`revoke_others_in(&held, &live)`（登出其他设备）、`sign_out_in(&held, &live)`（登出这台）。`bump_session_version`（登出所有设备、管理员结束会话、密码重置）同时吊销账号所有仍有效的会话行。
+- **启动**：`SessionTokens::new(signer, verifier)` 用一对探针 token 做一次签发再验证的往返，domain 不同是 `SessionTokensError::DomainMismatch`，key 不同是 `KeyMismatch`，产品拒绝启动，不会等到运行时所有人都被登出。
+- **加锁**：`lock_session`、`lock_for_admin` 的操作者和 `reverify` 在账号锁之后再锁住并读一次会话行（`FOR UPDATE`），recency 用行里的登录时间判断。`SessionLock::Held(held)` 给出的 `HeldSession` 是账号锁和它的活会话合成的一个值，产品插入任何能给人访问权限的东西（passkey、应用密码、分享）时，仓储函数接受它作为见证，只有内核能造。
+- **refresh**：`sessions.refresh(&refresh_token, lifetimes)` 在会话行上轮换：先锁账号，再锁行。现行 id 换成新的一对；刚被换掉的 id 在 `REFRESH_REUSE_GRACE`（常量，10 秒）内再来，返回同一对（同样的 claims，从行里重新签）；本实例时钟落后于轮换时（实例间偏差、时钟回拨），差值为负，按零算，也在窗口内；窗口之后再来，只吊销这个会话（这一族 token），账号的其他会话不受影响（47，2026-12-09，参照 RFC 9700）。Drive 原来的“重用即全部吊销”和 Ygg 的“直接拒绝”都不再存在。
+- **吊销**：`revoke_in(&held, &sid)`（登出一台设备）、`revoke_others_in(&held_session)`（登出其他设备）、`sign_out_in(&held_session)`（登出这台）；后两个只接受 `HeldSession`，锁和会话不可能属于不同账号。`bump_session_version`（登出所有设备、管理员结束会话、密码重置）同时吊销账号所有仍有效的会话行。
 - **设备列表**：`sessions.list_in(conn, account)` 列出仍有效的会话，产品按 `sid` 拼上自己的附加信息。
-- **清理**：`sessions.delete_expired(limit)` 只删它能锁住的已结束行（`FOR UPDATE SKIP LOCKED`，按 id 顺序，再按键删除）；吊销和版本推进只碰仍有效的行，两者互不等待。
+- **清理**：`sessions.delete_expired(limit)` 分批删除已结束（已吊销或已过期）的行。每批先不加锁读出候选，再在事务里用 `SKIP LOCKED` 锁住候选所属、没人持有的账号，只按主键删这些账号的候选，删除时再判断一次已结束。它和其他路径一样先锁账号再锁会话行，从不等待，也不锁活着的行或范围：别的账号的登录和 refresh 不会等它，被持有的账号留到下一次清理。删除时的再判断让清理实例时钟走快时，也不会删掉另一个实例刚刷新的会话。
+- **产品的附加信息表**：按 `sid` 的外键必须 `ON DELETE CASCADE`，附加信息随会话一起删除；`RESTRICT` 会让每次清理都失败，没有外键则附加信息比会话活得久。产品测试里用 `sessions.extras_key(表, 列)`（`test-support`）断言它是 `ExtrasKey::Cascade`。
 - **升级**：账号导入把每个账号的 `session_version` 加一，所以升级前签发的每个 token（包括只检查版本的，比如 WOPI token）都在升级时失效；版本已经是最大值的行在判定时被拒，修复方式是 `ResetSessionVersion`。
 
 ## 授权与错误边界
@@ -309,9 +311,9 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
         SignInDecision::Rejected => return Ok(SignIn::WrongCode),
         SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
     };
-    let held = signed_in.held();
-    insert_session(&held.auth().transaction(), held.account().id()).await?;
-    Ok(SignIn::Issued)
+    let (held, issued) = sessions.issue_in(signed_in, lifetimes).await?;
+    insert_session_extras(&held.auth().transaction(), issued.session(), &client).await?;
+    Ok(SignIn::Issued(issued.into_tokens()))
 })
 .await?;
 
@@ -320,16 +322,16 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
     let SessionLock::Held(held) = accounts.lock_session(auth, &session, Recency::Recent).await? else {
         return Ok(AddPasskey::SignInAgain);
     };
-    insert_passkey(&held.auth().transaction(), held.account().id(), &credential).await
+    insert_passkey(&held, &credential).await // 仓储函数接受 HeldSession
 })
 .await?;
 ```
 
 - **先查找，事务里先加锁**：按用户名、地址或 token 的 `sub` 查账号（`find_in`、`find_public_in`、`find_login_in`）放在事务之外；事务里 store 的锁是第一条语句，判断用锁下读到的行（`Held::account`）。MySQL 上更早的普通读会固定事务快照，之后的普通读看不到等锁期间提交的修改。`lock`、`lock_first_factor`、`lock_session` 和 `create` 只接受 `AuthTxn<'_, Open, NoAccount>`，返回的 `Held` 带着锁序见证和那一行，只有 store 能造出来，离不开事务回调。时钟在锁之后读一次（`Held::locked_at`）。
 - **锁**：`lock(auth, id)` 是 `Held` 或 `NotFound`，给没有会话授权的工作用（产品自己的 token 刷新在锁下再检查一次旧 token、系统任务）。`lock_first_factor(auth, &FirstFactor)` 在账号可以登录（`active`，且不在等待激活或认领）并且会话版本仍是因子通过时的版本时是 `Pending`，否则 `Refused`。`lock_session(auth, &proof, Recency)` 在锁下判断会话：版本变了、账号不能再登录、或者要求 `Recent` 而登录时间与锁后读到的时钟相差超过 `RECENT_SIGN_IN`（10 分钟，两个方向都算，容许实例间的时钟偏差；窗口在本机时钟上总是到 `signed_in_at + 10 分钟` 为止，所以别的实例时钟走快时，最长约 20 分钟真实时间内仍算 recent）时是 `SignInAgain`。`proof` 是三种证明之一（密封 trait `SessionKind`）。
-- **第二因子由内核把关**：`lock_first_factor` 给出的 `PendingSignIn` 不让任何人登录（`must_use`，不能 `Clone`；`Flow` 阶段之前拿不到事务，产品在 `Flow` 阶段锁自己的流程行）。只有同一把账号锁下的第二因子步骤才把它变成 `SignedIn`：`MfaStore::second_factor_in(pending, SecondFactorInput, &budget)`（`SignInDecision`：`Completed`、`SecondFactorNeeded`、`Rejected`、`Limited`），没有第二因子的产品用 `NoSecondFactors::sign_in`（`NoSecondFactors::connect` 查数据库目录，Forge 的第二因子表存在就拒绝，不管组件验证了哪些表；它只在启动时判断一次，所以启用第二因子要重启所有组件）。有 TOTP 的账号在密码或只验证在场的 passkey 之后还要验证码或恢复码；带用户验证的 passkey（`PasskeyVerification::UserVerified`）算两个因子，这是产品的说法：Forge 不验证 WebAuthn 断言（#529）。为第二因子步骤记下的第一因子（`from_mfa_flow`）只有第二因子通过才能登录；第一因子确实通过了，这一点在 Forge 自己签发记录之前也是产品的说法。签发会话本身（`JwtSigner::issue`、产品插入会话行）还不要求 `SignedIn`，所以产品必须只从 `SignedIn` 签发；Forge 会在后续 PR 里把签发也收进来。这个保证覆盖 TOTP 和恢复码；实例要求的邮件验证码在 Forge 有邮件验证码之前仍由产品把关。丢掉 `PendingSignIn` 什么也不完成。
-- **在原地确认身份**：要求 `Recent` 的操作得到 `SignInAgain` 时，产品在原页面显示“确认是你”，不登出、不换 token。`reverify(auth, &SessionProof)` 在账号锁下检查会话仍有效（版本是当前版本、账号还能登录），是 `ReverifyLock::Pending`，否则 `SignInAgain`，什么都不写。接着用户给出的 `ReverifyInput` 由第二因子步骤（`MfaStore::second_factor_in` 或 `NoSecondFactors::sign_in`）在同一把锁下判断：有效的会话已经算一个因子，所以有 TOTP 的账号只用验证码（先扣一次尝试额度）或带用户验证的 passkey 确认，只给密码是 `SecondFactorNeeded`（让用户输入验证码），恢复码不接受（它是给丢了设备用的：退出后用恢复码登录）；没有第二因子的账号用密码（经 `CredentialVerifier`，带退避）或 passkey 确认，验证码不接受。只有这一步给出 `Reverified`（不能 `Clone`，`must_use`）。`into_parts()` 给出锁、会话（token 的 `sid`，`SessionProof` 现在保存它）和新的登录时间（锁后读到的时钟）：产品在同一事务里只更新这一行仍有效的会话（`UPDATE … WHERE id = 会话 AND account_id = 账号 AND 未吊销`），不是恰好一行就回滚。会话版本不动，所有会话都还有效。
-- **证明**：`FirstFactor` 只用于开始登录（`password(&VerifiedCredential)`、`passkey(&Account, PasskeyVerification)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行、`from_mfa_flow(id, version)`）。已登录用户做的事要 `SessionProof`：只有访问 token、属于这个账号、版本是当前版本且没有 restriction 才能造出来。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受新的 `Restriction::ReviewAccess`。三者的登录时间都取产品 session 行里记录的登录时间（签发会话时写入，用户在原会话里再次确认身份时更新，会话版本和 token 都不变），不用每次刷新都会更新的 `iat`；账号已不能登录时三者都造不出来（`Ended`）。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。证明按请求从会话行现造，不要留着用（后台任务、WebSocket 状态、重试）：单独登出一台设备只吊销它的会话行，不动会话版本，账号锁看不到；所以在 `lock_session` 下插入之前，要在同一事务里再读一次自己的会话行（`FOR SHARE`），已吊销就停下。
+- **第二因子由内核把关**：`lock_first_factor` 给出的 `PendingSignIn` 不让任何人登录（`must_use`，不能 `Clone`；`Flow` 阶段之前拿不到事务，产品在 `Flow` 阶段锁自己的流程行）。只有同一把账号锁下的第二因子步骤才把它变成 `SignedIn`：`MfaStore::second_factor_in(pending, SecondFactorInput, &budget)`（`SignInDecision`：`Completed`、`SecondFactorNeeded`、`Rejected`、`Limited`），没有第二因子的产品用 `NoSecondFactors::sign_in`（`NoSecondFactors::connect` 查数据库目录，Forge 的第二因子表存在就拒绝，不管组件验证了哪些表；它只在启动时判断一次，所以启用第二因子要重启所有组件）。有 TOTP 的账号在密码或只验证在场的 passkey 之后还要验证码或恢复码；带用户验证的 passkey（`PasskeyVerification::UserVerified`）算两个因子，这是产品的说法：Forge 不验证 WebAuthn 断言（#529）。为第二因子步骤记下的第一因子（`from_mfa_flow`）只有第二因子通过才能登录；第一因子确实通过了，这一点在 Forge 自己签发记录之前也是产品的说法。签发会话只接受 `SignedIn`（`Sessions::issue_in`），产品没有别的签发入口。这个保证覆盖 TOTP 和恢复码；实例要求的邮件验证码在 Forge 有邮件验证码之前仍由产品把关。丢掉 `PendingSignIn` 什么也不完成。
+- **在原地确认身份**：要求 `Recent` 的操作得到 `SignInAgain` 时，产品在原页面显示“确认是你”，不登出、不换 token。`reverify(auth, &SessionProof)` 在账号锁下检查会话仍有效（版本是当前版本、账号还能登录），是 `ReverifyLock::Pending`，否则 `SignInAgain`，什么都不写。接着用户给出的 `ReverifyInput` 由第二因子步骤（`MfaStore::second_factor_in` 或 `NoSecondFactors::sign_in`）在同一把锁下判断：有效的会话已经算一个因子，所以有 TOTP 的账号只用验证码（先扣一次尝试额度）或带用户验证的 passkey 确认，只给密码是 `SecondFactorNeeded`（让用户输入验证码），恢复码不接受（它是给丢了设备用的：退出后用恢复码登录）；没有第二因子的账号用密码（经 `CredentialVerifier`，带退避）或 passkey 确认，验证码不接受。只有这一步给出 `Reverified`（不能 `Clone`，`must_use`）。这一步已经把新的登录时间（锁后读到的时钟）写进这个会话的行；`Reverified` 给出锁（`held()`、`into_held()`）、会话（`session()`）和这个时间（`signed_in_at()`），产品不再写会话行。会话版本不动，所有会话都还有效。
+- **证明**：`FirstFactor` 只用于开始登录（`password(&VerifiedCredential)`、`passkey(&Account, PasskeyVerification)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行、`from_mfa_flow(id, version)`）。已登录用户做的事要 `SessionProof`：只能从 `Sessions::live` 的结果造出来（访问 token、会话行仍有效、版本是当前版本），而且会话没有 restriction。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受新的 `Restriction::ReviewAccess`。三者的登录时间都取 Forge 会话行里的登录时间（签发会话时写入，用户在原会话里再次确认身份时更新，会话版本和 token 都不变），不用每次刷新都会更新的 `iat`；会话已结束或账号已不能登录时 `live` 是 `None`，三者都造不出来。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。证明按请求从 `Sessions::live` 现造，不要留着用（后台任务、WebSocket 状态、重试）；留着的证明在 `lock_session` 下也会再锁住并读一次自己的会话行，单独登出的会话是 `SignInAgain`。
 - **创建**：`create(auth, NewAccount)` 不先读，直接插入（`insert_locked`），返回锁住的新账号，或者 `UsernameTaken`（任何账号，包括已删除的）、`EmailTaken`（存活账号）；两者都被占时报告用户名。被拒时什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只调用一次 `create`：被拒会消耗见证，事务还持有占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL，要尽快结束；换个候选名要开新事务。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
 - **写入**：`bump_session_version(&mut Held 或 AdminHeld)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写，返回是否写入；会话保留。
 - **删除只做标记**：账号行永不删除，`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号；`any_ever_in` 是唯一把已删除账号算进去的读，首次安装向导问它，不问存活账号数。删除本身、列表和计数在后续 PR 中加入（#230）。
@@ -618,10 +620,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 - JWT 的必需字段、类型、空/超长/非法 ID、错 key/算法/用途/issuer/audience、未来/过期/nbf/时间溢出、畸形/超大 token、密钥长度和 redaction。
 - JWT/refresh 测试在 Forge HMAC 上执行，三种运行时算法验证固定签发向量（与之前 `jsonwebtoken` 签发的字节一致）、旧 token 互验、最小 key 长度和跨算法/算法族拒绝；受保护头必须恰好是 Forge 签发的 `typ`、`alg`，claims 只接受 Forge 签发的字段，header 和 payload 都必须是 JSON 对象，签名在读取任何 claim 之前校验。
 - 固定向量覆盖三种算法的旧 access/refresh token 和 RFC 7515 A.1，独立消费端检查 JWT 和非 JWT 组合的依赖边界。
-- 同实例真实等待、不同实例 CAS、重启后多轮历史 replay；旧 token 没有第二个成功响应。
-- 显式 stale/reuse 策略、窗口边界、伪造/缺失指纹、跨账号/会话、撤销/过期/禁用/version/restriction。
-- begin/CAS/revoke/audit/commit/重读失败，未提交状态回滚、无 token 泄漏，post-commit 事实不回滚。
-- 资源超限、锁回收、排队到期、显式取消、future drop、shutdown 与实例隔离，使用 gate/barrier/注入时钟而非随意 sleep。
+- 会话（`tests/accounts/sessions.rs`，SQLite、PostgreSQL、MySQL）：domain 或 key 不一致的签发器和验证器在启动时被拒；会话在 refresh 到期、版本推进（同时吊销行）或账号被禁用之前有效；refresh 轮换，被换掉的 token 在宽限窗口末尾仍拿到同一对，晚一秒只吊销这个会话、同账号的其他会话不受影响，时钟落后于轮换时也拿到同一对；吊销一台、其他、这台各自只结束那些行；清理只删已结束的行，清理读出候选之后被另一实例刷新的会话（清理时钟走快）留下，`ON DELETE CASCADE` 的附加信息随会话删除，`extras_key` 分辨 CASCADE、其他动作和没有外键。只在 PostgreSQL 和 MySQL 上跑：同一 token 的两次并发 refresh 拿到同一对、不吊销；清理和版本推进互不等待；清理批次持有事务时，别的账号的 refresh 和新登录不等它（短锁等待）。
 - 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
 - 锁序见证（`tests/account.rs`，SQLite，账号由 `AccountStore` 锁住）：`AuthConnection` 上的事务在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、产品自己声明持有账号、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。

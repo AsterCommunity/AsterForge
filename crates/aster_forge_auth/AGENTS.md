@@ -45,7 +45,11 @@ bash scripts/test-auth-features.sh
 
 JWT 校验（jwt、ids）由默认 `jwt` feature 启用，不带数据库；签发（`JwtSigner` 的签名、`IdSource`）只在 `accounts` 下，由会话 store 调用。关闭默认 feature 后，密码验证、退避和 credentials 可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
 
-refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refresh id 在 `REFRESH_REUSE_GRACE` 内返回同一对，之后只吊销这个会话；不要恢复进程内协调器或按账号全部吊销。
+refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refresh id 在 `REFRESH_REUSE_GRACE` 内返回同一对，之后只吊销这个会话；不要恢复进程内协调器或按账号全部吊销。宽限窗口的年龄是墙钟差，为负（本实例时钟落后于轮换的实例、时钟回拨）时饱和为零、算在窗口内，不要加回 `age >= 0` 的下限。
+
+会话清理（`Sessions::delete_expired`）先不加锁读候选，再在事务里 `SKIP LOCKED` 锁候选所属的账号，只按主键删这些账号的候选，删除时再判断一次已结束。它和其他路径一样先账号后会话行，从不等待，也不锁活着的行或范围（MySQL 的锁定范围扫描会挡住别的账号的 refresh 和登录）。不要改回对会话表直接 `FOR UPDATE SKIP LOCKED` 的范围扫描，也不要去掉删除时的再判断（清理实例时钟走快时，会删掉另一个实例刚刷新的会话）。暂停点 `sessions_cleanup.selected` 和 `sessions_cleanup.deleted` 被 `tests/accounts/sessions.rs` 使用，改名要一起改。产品按 `sid` 存附加信息的表，外键必须 `ON DELETE CASCADE`，产品测试用 `Sessions::extras_key`（`test-support`）断言。
+
+`SessionTokens::new` 在启动时用一对探针 token 做签发再验证的往返，签发器和验证器的 domain 或 key 不一致就拒绝启动（`SessionTokensError`）；不要把它改回不检查的构造函数。`revoke_others_in`、`sign_out_in` 只接受 `HeldSession`（账号锁和它的活会话是一个值），不要加回分别传锁和会话的签名。
 
 会话证明只能从 `Sessions::live` 的结果造出来；不要加回从 token 和账号直接造证明的构造函数，也不要给产品签 token 的公开入口。
 

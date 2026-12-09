@@ -18,9 +18,9 @@
 //! - **Only the kernel writes sessions.** [`Sessions::issue_in`] takes the [`SignedIn`]; the
 //!   refresh rotates on the session row ([`Sessions::refresh`], [`REFRESH_REUSE_GRACE`]); a
 //!   version bump revokes every live session, and [`Sessions`] revokes one, the others or this one.
-//!   The locks read the session row again ([`SessionLock::Held`] carries the [`LiveSession`] the
-//!   product's inserts of anything that gives access take), and recency is judged on its sign-in
-//!   time.
+//!   The locks read the session row again ([`SessionLock::Held`] gives the [`HeldSession`], the
+//!   lock with its live session, that the product's inserts of anything that gives access take),
+//!   and recency is judged on its sign-in time.
 //! - **The second factor is the kernel's.** The account's lock gives a [`PendingSignIn`] that signs
 //!   nobody in; only the second-factor step under the same lock makes a [`SignedIn`]
 //!   (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors`] for a product without
@@ -54,10 +54,10 @@
 //! account's lock as well, or an insert authorised before a password reset lands after it:
 //!
 //! ```ignore
-//! let SessionLock::Held(held, live) = accounts.lock_session(txn, &session, Recency::Recent).await? else {
+//! let SessionLock::Held(held) = accounts.lock_session(txn, &session, Recency::Recent).await? else {
 //!     return Ok(AddPasskey::SignInAgain);
 //! };
-//! insert_passkey(&held.auth().transaction(), &live, ..).await?; // the product's repository takes the live session
+//! insert_passkey(&held, ..).await?; // the product's repository takes the held session
 //! ```
 
 mod error;
@@ -76,7 +76,7 @@ mod store;
 
 pub use error::AccountStoreError;
 pub use held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, HeldSession,
     HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 pub use list::{
@@ -94,8 +94,8 @@ pub use proof::{
     Recency, SessionKind, SessionProof, SessionProofError,
 };
 pub use sessions::{
-    IssuedSession, LiveRequest, LiveSession, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal,
-    SessionInfo, SessionTokens, Sessions,
+    IssuedSession, LiveRequest, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo,
+    SessionTokens, SessionTokensError, Sessions,
 };
 #[cfg(feature = "mfa")]
 pub(crate) use sign_in::purpose::Plan;

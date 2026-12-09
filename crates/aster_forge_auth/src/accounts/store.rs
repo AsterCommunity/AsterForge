@@ -8,7 +8,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
 use super::held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, HeldSession,
     HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 use super::list::{
@@ -19,7 +19,6 @@ use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
-use super::sessions::LiveSession;
 use super::sign_in::{InPlace, NewSession, PendingSignIn};
 use crate::ACCOUNTS_DOMAIN;
 use crate::account::stage::{NoAccount, Open};
@@ -110,19 +109,21 @@ impl AccountStore {
         )
     }
 
-    /// Locks the account of a session, for something its user does. The session is judged under
-    /// the lock: it is [`SessionLock::SignInAgain`] when the account's sessions were ended, the
-    /// account may no longer sign in, or the sign-in is not `recency`.
+    /// Locks the account of a session, then the session's own row (`FOR UPDATE`), for something
+    /// its user does. The session is judged under both: it is [`SessionLock::SignInAgain`] when
+    /// it was revoked or expired, the account's sessions were ended, the account may no longer
+    /// sign in, or the sign-in (the row's sign-in time) is not `recency`.
     ///
     /// `by` is the proof the operation asks for ([`SessionKind`]): a
     /// [`SessionProof`](super::SessionProof) for anything a signed-in user does, a
     /// [`PasswordChangeProof`](super::PasswordChangeProof) for changing the own password, an
-    /// [`AccessReviewProof`](super::AccessReviewProof) for the access review. A restricted session makes only the last two.
+    /// [`AccessReviewProof`](super::AccessReviewProof) for the access review. A restricted
+    /// session makes only the last two.
     ///
-    /// Insert everything that gives access in this transaction: with [`Recency::Recent`] a passkey
-    /// or an app password, with [`Recency::Any`] a share. Before the insert, read the session's own
-    /// row again in this transaction (`FOR SHARE`) and stop when it is revoked: one session can be
-    /// signed out without moving the version, which this lock does not see.
+    /// Insert everything that gives access in this transaction, through the
+    /// [`HeldSession`](super::HeldSession): with [`Recency::Recent`] a passkey or an app password,
+    /// with [`Recency::Any`] a share. A revoke of this session waits for the transaction, so the
+    /// insert can't land after it.
     ///
     /// # Errors
     ///
@@ -153,12 +154,10 @@ impl AccountStore {
         if recency == Recency::Recent && !is_recent(row.signed_in_at, held.locked_at()) {
             return Ok(SessionLock::SignInAgain);
         }
-        let live = LiveSession::new(
-            session.account,
+        Ok(SessionLock::Held(HeldSession::new(
+            held,
             session.session.clone(),
-            session.session_version,
-        );
-        Ok(SessionLock::Held(held, live))
+        )))
     }
 
     /// "Confirm it's you" in a live session: the user is to prove again who they are, and the
@@ -172,7 +171,7 @@ impl AccountStore {
     /// [`ReverifyInput`](super::ReverifyInput): the live session already counts as one factor, so
     /// an account with TOTP confirms with its code alone (or a passkey with user verification),
     /// and one without confirms with a password or a passkey. Only that step gives the
-    /// [`Reverified`](super::Reverified) the product moves this session's sign-in time with; the
+    /// [`Reverified`](super::Reverified), and it writes this session's sign-in time itself; the
     /// session version does not move, so no session ends. Then the product repeats the action
     /// that asked for a recent sign-in.
     ///

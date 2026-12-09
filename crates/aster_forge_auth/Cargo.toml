@@ -63,10 +63,11 @@ checks = ["test", "doctest", "clippy", "doc"]
 
 # The account table, its store and its migrations on SQLite, and the lock-order witness over it
 # (`AuthConnection` commits and rolls back); the doctests hold the proofs' compile-fail cases.
+# `test-support` for the session cleanup's pause points and the extras key check.
 [[package.metadata.aster-forge.test]]
 name = "accounts"
 no-default-features = true
-features = ["accounts", "migrations"]
+features = ["accounts", "migrations", "test-support"]
 tests = ["lib", "accounts", "account"]
 examples = ["session_flow"]
 os = ["linux", "macos", "windows"]

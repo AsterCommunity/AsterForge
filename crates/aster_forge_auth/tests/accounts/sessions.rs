@@ -1,10 +1,18 @@
-//! The session store: issued sessions are live until they end, refresh rotates on the row with
-//! one grace window, revokes end one, the others or this one, and the cleanup deletes only what
-//! ended.
+//! The session store: its signer and verifier agree at startup, issued sessions are live until
+//! they end, refresh rotates on the row with one grace window, revokes end one, the others or this
+//! one, and the cleanup deletes only what ended, with the product's extras, holding no one up.
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::accounts::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo};
+#[cfg(feature = "test-support")]
+use aster_forge_auth::accounts::ExtrasKey;
+use aster_forge_auth::accounts::{
+    REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo, SessionTokensError,
+};
+#[cfg(feature = "test-support")]
+use aster_forge_db::interleave::Scenario;
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::lock_wait::short_lock_waits;
 
 use super::*;
 
@@ -39,6 +47,46 @@ async fn listed(db: &DatabaseConnection, account: AccountId, now: i64) -> Vec<Se
 /// The grace window in whole seconds.
 fn grace() -> i64 {
     <i64 as TryFrom<u64>>::try_from(REFRESH_REUSE_GRACE.as_secs()).expect("seconds")
+}
+
+/// A signer and a verifier that disagree on the domain or the key can't make a session store: the
+/// startup refuses them, naming which.
+#[test]
+fn a_signer_and_a_verifier_that_disagree_are_refused() {
+    let signer = |key: &[u8], domain| {
+        JwtSigner::new(
+            JwtKey::hmac(key).expect("key"),
+            domain,
+            Arc::new(RandomIdSource),
+        )
+    };
+    let verifier = |key: &[u8], domain| {
+        JwtVerifier::new(
+            JwtKey::hmac(key).expect("key"),
+            domain,
+            JwtLeeway::secs::<0>(),
+            Arc::new(ManualClock::new(at(T0))),
+        )
+    };
+    assert!(
+        SessionTokens::new(signer(KEY, jwt_domain()), verifier(KEY, jwt_domain())).is_ok(),
+        "one key and domain"
+    );
+    let other_audience = JwtDomain::new("issuer", "other-web").expect("domain");
+    assert!(
+        matches!(
+            SessionTokens::new(signer(KEY, jwt_domain()), verifier(KEY, other_audience)),
+            Err(SessionTokensError::DomainMismatch)
+        ),
+        "another audience"
+    );
+    assert!(
+        matches!(
+            SessionTokens::new(signer(&[7; 32], jwt_domain()), verifier(KEY, jwt_domain())),
+            Err(SessionTokensError::KeyMismatch(_))
+        ),
+        "another key"
+    );
 }
 
 /// An issued session is live until its refresh expiry, a version bump, or the account's disabling
@@ -152,6 +200,35 @@ pub(super) async fn refresh_rotates_with_one_grace_window(backend: Backend) {
     close(database, db).await;
 }
 
+/// A refresh with the replaced token, read on a clock behind the rotation's (another instance, a
+/// step back), gets the same pair: a negative age saturates to zero, inside the window.
+pub(super) async fn a_clock_behind_the_rotation_is_inside_the_window(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (first, _) = live_session(&db, &alice, T0).await;
+    let rotated_at = T0 + 100;
+    let Refresh::Rotated(second) = refresh_at(&db, &first.refresh_token, rotated_at).await else {
+        panic!("the current token rotates");
+    };
+    let second = second.into_tokens();
+    let Refresh::Rotated(again) =
+        refresh_at(&db, &first.refresh_token, rotated_at - 3 * grace()).await
+    else {
+        panic!("a clock behind the rotation is inside the window, not reuse");
+    };
+    let again = again.into_tokens();
+    assert_eq!(
+        (&again.access_token, &again.refresh_token),
+        (&second.access_token, &second.refresh_token),
+        "the same pair again"
+    );
+    assert!(
+        is_live(&db, &second.access_token, rotated_at).await,
+        "nothing revoked"
+    );
+    close(database, db).await;
+}
+
 /// Sign out one device, all others, or this one: each revokes exactly those rows.
 pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
@@ -175,11 +252,10 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     assert!(is_live(&db, &second.access_token, T0).await);
 
     let others = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let SessionLock::Held(held, live) = store.lock_session(auth, &proof, Recency::Any).await?
-        else {
+        let SessionLock::Held(held) = store.lock_session(auth, &proof, Recency::Any).await? else {
             panic!("live");
         };
-        sessions.revoke_others_in(&held, &live).await
+        sessions.revoke_others_in(&held).await
     })
     .await
     .expect("revoke others");
@@ -188,11 +264,10 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     assert!(is_live(&db, &this.access_token, T0).await, "this one stays");
 
     let signed_out = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let SessionLock::Held(held, live) = store.lock_session(auth, &proof, Recency::Any).await?
-        else {
+        let SessionLock::Held(held) = store.lock_session(auth, &proof, Recency::Any).await? else {
             panic!("live");
         };
-        sessions.sign_out_in(&held, &live).await
+        sessions.sign_out_in(&held).await
     })
     .await
     .expect("sign out");
@@ -242,6 +317,126 @@ pub(super) async fn the_cleanup_deletes_only_what_ended(backend: Backend) {
     close(database, db).await;
 }
 
+/// A session refreshed between the cleanup's read of its candidates and its delete survives, even
+/// when the cleanup's clock is so far ahead that it read the session as expired: the delete checks
+/// again, under the account's lock.
+#[cfg(feature = "test-support")]
+pub(super) async fn a_refresh_during_the_cleanup_survives_clock_skew(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (tokens, _) = live_session(&db, &alice, T0).await;
+    let expiry = T0 + LIFETIMES.refresh.get::<i64>();
+    let cleaner = sessions_at(&db, expiry + 100).await;
+    let scenario = Scenario::new();
+    let selected = scenario.arm("sessions_cleanup.selected").expect("arm");
+    let cleanup = scenario.spawn("cleanup", async move {
+        cleaner
+            .delete_expired(NonZeroU32::new(10).expect("limit"))
+            .await
+    });
+    let paused = selected
+        .reached()
+        .await
+        .expect("the cleanup read the session as expired");
+    // Another instance, its clock 150 seconds behind the cleanup's, refreshes the session.
+    let Refresh::Rotated(rotated) = refresh_at(&db, &tokens.refresh_token, expiry - 50).await
+    else {
+        panic!("live on the refreshing instance's clock");
+    };
+    paused.release();
+    assert_eq!(
+        cleanup.join().await.expect("cleanup").expect("delete"),
+        0,
+        "the refreshed session is not the one it read as expired"
+    );
+    assert!(
+        is_live(&db, &rotated.into_tokens().access_token, expiry - 50).await,
+        "the refreshed session stays live"
+    );
+    close(database, db).await;
+}
+
+/// A product's extras table keyed to the sessions table: `extras_key` reads how its key deletes,
+/// and with `ON DELETE CASCADE` the cleanup deletes an ended session's extras with it.
+#[cfg(feature = "test-support")]
+pub(super) async fn extras_go_with_their_session(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (live, live_request) = live_session(&db, &alice, T0).await;
+    let (_, ended) = live_session(&db, &alice, T0).await;
+    let sessions = sessions_at(&db, T0).await;
+    let column = match db.get_database_backend() {
+        DatabaseBackend::MySql => "VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin",
+        _ => "VARCHAR(64)",
+    };
+    let table = aster_forge_auth::SESSIONS_TABLE;
+    for (name, key) in [
+        ("product_extras", " ON DELETE CASCADE"),
+        ("product_restricted", " ON DELETE RESTRICT"),
+        ("product_unkeyed", ""),
+    ] {
+        let reference = if name == "product_unkeyed" {
+            String::new()
+        } else {
+            format!(", CONSTRAINT fk_{name} FOREIGN KEY (session_id) REFERENCES {table} (id){key}")
+        };
+        execute(
+            &db,
+            &format!("CREATE TABLE {name} (session_id {column} NOT NULL PRIMARY KEY{reference})"),
+        )
+        .await;
+    }
+    for (name, expected) in [
+        ("product_extras", ExtrasKey::Cascade),
+        (
+            "product_restricted",
+            ExtrasKey::Other("RESTRICT".to_owned()),
+        ),
+        ("product_unkeyed", ExtrasKey::Missing),
+    ] {
+        assert_eq!(
+            sessions
+                .extras_key(name, "session_id")
+                .await
+                .expect("catalog"),
+            expected,
+            "{name}"
+        );
+    }
+    for session in [live_request.session(), ended.session()] {
+        execute(
+            &db,
+            &format!(
+                "INSERT INTO product_extras (session_id) VALUES ('{}')",
+                session.as_str()
+            ),
+        )
+        .await;
+    }
+    with_transaction(&AuthConnection::new(&db), async |auth| {
+        let AccountLock::Held(held) = store.lock(auth, alice.id()).await? else {
+            panic!("live");
+        };
+        sessions.revoke_in(&held, ended.session()).await
+    })
+    .await
+    .expect("revoke");
+    assert_eq!(
+        sessions
+            .delete_expired(NonZeroU32::new(10).expect("limit"))
+            .await
+            .expect("cleanup"),
+        1
+    );
+    assert_eq!(
+        scalar::<String>(&db, "SELECT session_id FROM product_extras").await,
+        Some(live_request.session().as_str().to_owned()),
+        "the ended session's extras went with it"
+    );
+    assert!(is_live(&db, &live.access_token, T0).await);
+    close(database, db).await;
+}
+
 /// Two refreshes of one token at once (two tabs, a retry) on `PostgreSQL` and `MySQL`: both get the
 /// same pair, and nothing is revoked.
 #[cfg(feature = "database-container-tests")]
@@ -283,8 +478,8 @@ pub(super) async fn concurrent_refreshes_get_one_pair(backend: Backend) {
     close(database, db).await;
 }
 
-/// A cleanup over an account's ended rows while a version bump holds its live rows, on
-/// `PostgreSQL` and `MySQL`: both finish, and nothing deadlocks.
+/// A cleanup over an account's ended rows while a version bump holds the account, on
+/// `PostgreSQL` and `MySQL`: both finish without waiting for each other.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn the_cleanup_and_a_bump_never_wait_for_each_other(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
@@ -317,7 +512,77 @@ pub(super) async fn the_cleanup_and_a_bump_never_wait_for_each_other(backend: Ba
         .await
         .expect("no deadlock")
         .expect("bump");
-    assert!(deleted >= 2, "the expired rows went");
+    let again = sessions
+        .delete_expired(NonZeroU32::new(100).expect("limit"))
+        .await
+        .expect("cleanup");
+    assert_eq!(
+        deleted + again,
+        3,
+        "the two expired rows and the bumped one go, now or on the next run (an account the bump \
+         held is skipped)"
+    );
     cleaner.close().await.expect("close");
+    close(database, db).await;
+}
+
+/// While a cleanup batch holds its transaction (paused after its delete) on `PostgreSQL` and
+/// `MySQL`, another account's refresh and a new sign-in don't wait for it: the batch locks only
+/// its accounts and their ended rows, by key, no live row and no range.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_cleanup_batch_holds_no_other_accounts_sessions(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(
+        &db,
+        &store,
+        "bobby",
+        "bob@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    for at in [T0 - 100_000, T0 - 99_000, T0 - 98_000] {
+        live_session(&db, &alice, at).await;
+    }
+    let (bobs, _) = live_session(&db, &bob, T0).await;
+    let mut connections = independent_connections(&database, 2).await;
+    let cleaner_db = connections.pop().expect("cleaner");
+    let contender = connections.pop().expect("contender");
+    short_lock_waits(&contender)
+        .await
+        .expect("short lock waits");
+    let contender_sessions = sessions_at(&contender, T0 + 5).await;
+    let cleaner = sessions_at(&cleaner_db, T0).await;
+    let scenario = Scenario::new();
+    let deleted = scenario.arm("sessions_cleanup.deleted").expect("arm");
+    let cleanup = scenario.spawn("cleanup", async move {
+        cleaner
+            .delete_expired(NonZeroU32::new(100).expect("limit"))
+            .await
+    });
+    let paused = deleted
+        .reached()
+        .await
+        .expect("the batch deleted and holds its transaction");
+    assert!(
+        matches!(
+            contender_sessions
+                .refresh(&bobs.refresh_token, LIFETIMES)
+                .await
+                .expect("another account's refresh doesn't wait for the cleanup batch"),
+            Refresh::Rotated(_)
+        ),
+        "bob's refresh"
+    );
+    live_session(&contender, &bob, T0 + 5).await;
+    paused.release();
+    assert_eq!(
+        cleanup.join().await.expect("cleanup").expect("delete"),
+        3,
+        "alice's expired rows"
+    );
+    contender.close().await.expect("close");
+    cleaner_db.close().await.expect("close");
     close(database, db).await;
 }

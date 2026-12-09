@@ -291,6 +291,11 @@ impl JwtSigner {
         Self { key, domain, ids }
     }
 
+    /// The domain it signs for.
+    pub(crate) const fn domain(&self) -> &JwtDomain {
+        &self.domain
+    }
+
     /// A new refresh token id.
     pub(crate) fn next_refresh_jti(&self) -> Result<RefreshJti> {
         self.ids.next_id()
@@ -366,6 +371,12 @@ impl JwtVerifier {
             clock,
         }
     }
+    /// The domain it verifies for.
+    #[cfg(feature = "accounts")]
+    pub(crate) const fn domain(&self) -> &JwtDomain {
+        &self.domain
+    }
+
     /// Verifies signature, namespace, purpose, identifiers, and time boundaries.
     ///
     /// # Errors

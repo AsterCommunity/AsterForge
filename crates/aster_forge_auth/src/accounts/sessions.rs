@@ -11,39 +11,96 @@ use sea_orm::{
 };
 
 use super::error::{AccountStoreError, Result};
-use super::held::Held;
+use super::held::{Held, HeldSession};
 use super::model::Account;
 use super::sign_in::SignedIn;
 use crate::account::stage;
 use crate::jwt::PairClaims;
 use crate::{
-    ACCOUNTS_DOMAIN, AccountId, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier, Restriction,
-    SessionId, SessionVersion, TokenLifetimes,
+    ACCOUNTS_DOMAIN, AccountId, AccountPublicId, AuthError, AuthTokenPair, AuthTokenType,
+    JwtSigner, JwtVerifier, RefreshJti, Restriction, SessionId, SessionVersion, TokenLifetimes,
 };
 
 mod cleanup;
 pub(super) mod entity;
 mod refresh;
 pub(super) mod rows;
+#[cfg(feature = "test-support")]
+mod test_support;
 
 pub use refresh::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal};
+#[cfg(feature = "test-support")]
+pub use test_support::ExtrasKey;
 
 use entity::Column;
 
 /// What signs and verifies the session tokens: the signer only this store uses, and the verifier
-/// of access and refresh tokens.
+/// of access and refresh tokens, checked at startup to agree.
 #[derive(Clone, Debug)]
 pub struct SessionTokens {
     signer: JwtSigner,
     verifier: JwtVerifier,
 }
 
+/// Why a signer and a verifier can't be one [`SessionTokens`]: the verifier would refuse every
+/// token the signer makes, and everyone would be signed out at their next request. Refuse to start.
+#[derive(Debug, thiserror::Error)]
+pub enum SessionTokensError {
+    /// The signer's and the verifier's domains (issuer, audience, algorithm or token budget)
+    /// differ.
+    #[error("the session token signer and verifier have different JWT domains")]
+    DomainMismatch,
+    /// The signer can't sign with its key (too short for the domain's algorithm).
+    #[error("the session token signer cannot sign")]
+    Signing(#[source] AuthError),
+    /// The verifier refuses a pair the signer made for the same domain: their keys differ.
+    #[error("the session token verifier refuses the signer's tokens: their keys differ")]
+    KeyMismatch(#[source] AuthError),
+}
+
 impl SessionTokens {
-    /// The signer and verifier of one domain and key.
-    #[must_use]
-    pub const fn new(signer: JwtSigner, verifier: JwtVerifier) -> Self {
-        Self { signer, verifier }
+    /// The signer and verifier of one domain and key, checked with a round trip: a probe pair the
+    /// signer makes (it draws no id from the signer's source) must verify, access and refresh
+    /// alike. Build it at startup.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionTokensError`] when the two disagree.
+    pub fn new(
+        signer: JwtSigner,
+        verifier: JwtVerifier,
+    ) -> std::result::Result<Self, SessionTokensError> {
+        if signer.domain() != verifier.domain() {
+            return Err(SessionTokensError::DomainMismatch);
+        }
+        let probe = signer
+            .sign_pair(&probe_claims().map_err(SessionTokensError::Signing)?)
+            .map_err(SessionTokensError::Signing)?;
+        for (token, kind) in [
+            (&probe.access_token, AuthTokenType::Access),
+            (&probe.refresh_token, AuthTokenType::Refresh),
+        ] {
+            verifier
+                .verify(token, kind)
+                .map_err(SessionTokensError::KeyMismatch)?;
+        }
+        Ok(Self { signer, verifier })
     }
+}
+
+/// The claims of the startup round trip: valid from the Unix epoch until the end of the range, so
+/// any verifier's clock reads them as current.
+fn probe_claims() -> std::result::Result<PairClaims, AuthError> {
+    Ok(PairClaims {
+        subject: AccountPublicId::generate(),
+        session: SessionId::new("session-tokens-probe")?,
+        version: SessionVersion::new(1),
+        restriction: Restriction::None,
+        refresh_jti: RefreshJti::new("session-tokens-probe")?,
+        issued_at: 0,
+        access_expires_at: i64::MAX,
+        refresh_expires_at: i64::MAX,
+    })
 }
 
 /// The `aster_forge_auth_sessions` table (feature `accounts`): every session of an account,
@@ -51,14 +108,16 @@ impl SessionTokens {
 ///
 /// - **Issued only from a completed sign-in** ([`Self::issue_in`] takes the [`SignedIn`]): a token
 ///   always has a session row behind it, and products never sign one.
-/// - **Checked on every request** ([`Self::live`]): the session row and its account in one read,
+/// - **Checked on every request** ([`Self::live`]): the session row and its account, read by key,
 ///   so a session revoked on its own, ended by a version bump, or of an account that may no longer
 ///   sign in stops at its next request. Session proofs come only from its answer.
 /// - **Refreshed on its row** ([`Self::refresh`], [`REFRESH_REUSE_GRACE`]).
 /// - **Revoked** one at a time, all others, this one ([`Self::revoke_in`],
 ///   [`Self::revoke_others_in`], [`Self::sign_out_in`]); a version bump revokes every live row.
 /// - **Listed** for the product's device list ([`Self::list_in`]); the product keeps its own
-///   extras (address, user agent, last seen) in a table keyed by the `sid`.
+///   extras (address, user agent, last seen) in a table keyed by the `sid`, with a foreign key to
+///   this table that is `ON DELETE CASCADE` ([`Self::delete_expired`]).
+/// - **Cleaned** of ended rows ([`Self::delete_expired`]).
 ///
 /// It is a `ForgeStore` of the accounts domain, built from the same `ForgeReady` as the
 /// [`AccountStore`](super::AccountStore).
@@ -144,52 +203,6 @@ impl LiveRequest {
     }
 }
 
-/// A session [`AccountStore::lock_session`](super::AccountStore::lock_session) found live under
-/// the account's lock, in this transaction: the witness a product's insert of anything that gives
-/// access (a passkey, an app password, a share) takes, and what [`Sessions::revoke_others_in`] and
-/// [`Sessions::sign_out_in`] act for. Only the kernel makes one, and it can't leave the
-/// transaction's callback.
-#[derive(Debug)]
-pub struct LiveSession<'t> {
-    account: AccountId,
-    session: SessionId,
-    version: SessionVersion,
-    held: std::marker::PhantomData<&'t ()>,
-}
-
-impl LiveSession<'_> {
-    pub(super) const fn new(
-        account: AccountId,
-        session: SessionId,
-        version: SessionVersion,
-    ) -> Self {
-        Self {
-            account,
-            session,
-            version,
-            held: std::marker::PhantomData,
-        }
-    }
-
-    /// The account.
-    #[must_use]
-    pub const fn account(&self) -> AccountId {
-        self.account
-    }
-
-    /// The session.
-    #[must_use]
-    pub const fn session(&self) -> &SessionId {
-        &self.session
-    }
-
-    /// The version it was checked at.
-    #[must_use]
-    pub const fn version(&self) -> SessionVersion {
-        self.version
-    }
-}
-
 /// One live session, for the product's device list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
@@ -266,7 +279,7 @@ impl Sessions {
         entity::Entity::insert(entity::ActiveModel {
             id: Set(session.as_str().to_owned()),
             account_id: Set(account.id().get()),
-            session_version: Set(version_column(account.session_version())),
+            session_version: Set(version_column(account)?),
             restriction: Set(rows::restriction_name(restriction).to_owned()),
             signed_in_at: Set(now),
             created_at: Set(now),
@@ -288,7 +301,7 @@ impl Sessions {
     }
 
     /// The live session of `access_token`: the token verified as an access token, then its session
-    /// row and its account read together. `None` for an invalid or expired token, a session that
+    /// row and its account (two primary-key reads). `None` for an invalid or expired token, a session that
     /// is gone, revoked or expired, a version that moved, or an account that may no longer sign
     /// in. Session proofs ([`SessionProof`](super::SessionProof) and the restricted kinds) are built
     /// from its answer only. Call it on every authenticated request.
@@ -320,9 +333,11 @@ impl Sessions {
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(AccountStoreError::Clock)?;
-        let Some(restriction) = rows::restriction_of(&row.restriction) else {
-            return Ok(None);
-        };
+        let restriction =
+            rows::restriction_of(&row.restriction).ok_or(AccountStoreError::CorruptRow {
+                account: account.id(),
+                column: "restriction",
+            })?;
         if !rows::is_live(&row, &account, now)
             || claims.sub != account.public_id()
             || claims.session_version != account.session_version()
@@ -356,33 +371,30 @@ impl Sessions {
         Ok(revoked.rows_affected == 1)
     }
 
-    /// Revokes every other live browser session of the account (sign out other devices).
-    /// Returns how many.
+    /// Revokes every other live session of the account `held` locks, keeping its own (sign out
+    /// other devices). Returns how many.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn revoke_others_in<S>(
-        &self,
-        held: &Held<'_, S>,
-        live: &LiveSession<'_>,
-    ) -> Result<u64> {
+    pub async fn revoke_others_in(&self, held: &HeldSession<'_>) -> Result<u64> {
+        let (lock, session) = (held.held(), held.session());
         rows::revoke_live(
-            &held.auth().transaction(),
-            held.account().id(),
-            held.locked_at(),
-            Some(live.session()),
+            &lock.auth().transaction(),
+            lock.account().id(),
+            lock.locked_at(),
+            Some(session),
         )
         .await
     }
 
-    /// Revokes the session `live` acts for (sign out). Returns whether it was live.
+    /// Revokes the session `held` acts for (sign out). Returns whether it was live.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn sign_out_in<S>(&self, held: &Held<'_, S>, live: &LiveSession<'_>) -> Result<bool> {
-        self.revoke_in(held, live.session()).await
+    pub async fn sign_out_in(&self, held: &HeldSession<'_>) -> Result<bool> {
+        self.revoke_in(held.held(), held.session()).await
     }
 
     /// The live sessions of `account`, newest first, for the product's device list.
@@ -421,10 +433,15 @@ impl Sessions {
     }
 
     /// Deletes up to `limit` ended sessions (revoked or expired), in id order, in batches each
-    /// committed on its own. It deletes only rows it can lock: a batch selects them `FOR UPDATE
-    /// SKIP LOCKED` (`PostgreSQL`, `MySQL`; `SQLite` serializes writers), then deletes them by key,
-    /// so it never waits for a revoke or a version bump, which touch only live rows. Returns how
-    /// many it deleted.
+    /// committed on its own. A batch reads its candidates without a lock, locks their accounts
+    /// that no other transaction holds (`SKIP LOCKED`; `SQLite` serializes writers) and deletes
+    /// those accounts' candidates by primary key, checking again that they ended. It waits for no
+    /// one and locks no live session: a sign-in, a refresh or a version bump never waits for it,
+    /// and an account someone holds is cleaned on the next run. Returns how many it deleted.
+    ///
+    /// A product table that keys its per-session extras to this table needs `ON DELETE CASCADE`
+    /// on that key, or the delete of an ended session with extras fails every run (check it in a
+    /// test with `Sessions::extras_key`, feature `test-support`).
     ///
     /// # Errors
     ///
@@ -447,7 +464,12 @@ impl Sessions {
     }
 }
 
-/// The stored form of a session version.
-pub(super) fn version_column(version: SessionVersion) -> i64 {
-    i64::try_from(version.value()).unwrap_or(i64::MAX)
+/// The stored form of `account`'s session version. An account's version was read from a signed
+/// 64-bit column and only `bump_session_version` moves it, which stops at the largest one, so the
+/// error is unreachable short of a corrupt row.
+fn version_column(account: &Account) -> Result<i64> {
+    i64::try_from(account.session_version().value()).map_err(|_| AccountStoreError::CorruptRow {
+        account: account.id(),
+        column: "session_version",
+    })
 }

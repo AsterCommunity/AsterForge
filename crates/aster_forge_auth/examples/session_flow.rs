@@ -59,7 +59,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         SessionTokens::new(
             JwtSigner::new(key.clone(), domain.clone(), Arc::new(RandomIdSource)),
             JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source),
-        ),
+        )?, // A signer and verifier that disagree refuse to start.
     )?;
     let no_second = NoSecondFactors::connect(&ready).await?;
 
@@ -134,12 +134,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     // Sign out: the session's row is revoked, and its tokens stop at the next request.
     with_transaction(&AuthConnection::new(&db), async |auth| {
-        let SessionLock::Held(held, live) =
-            accounts.lock_session(auth, &proof, Recency::Any).await?
+        let SessionLock::Held(held) = accounts.lock_session(auth, &proof, Recency::Any).await?
         else {
             return Err("live".into());
         };
-        sessions.sign_out_in(&held, &live).await?;
+        sessions.sign_out_in(&held).await?;
         Ok::<_, Box<dyn Error>>(())
     })
     .await?;

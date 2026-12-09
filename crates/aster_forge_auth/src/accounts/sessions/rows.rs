@@ -64,9 +64,9 @@ pub(in crate::accounts) async fn lock<'t>(
         .await?)
 }
 
-/// Revokes every live session of `account` at `now`: the rows a version bump ends. Only live rows
-/// are touched, so the cleanup, which deletes ended rows, never waits for this and this never
-/// waits for it.
+/// Revokes every live session of `account` at `now`, under the account's lock: the rows a version
+/// bump ends. The cleanup takes an account's lock before its rows and skips a held account, so
+/// the two never wait for each other.
 pub(in crate::accounts) async fn revoke_live(
     conn: &impl ConnectionTrait,
     account: AccountId,

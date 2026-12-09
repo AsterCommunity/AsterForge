@@ -332,6 +332,7 @@ fn session_tokens(now: i64) -> SessionTokens {
             Arc::new(ManualClock::new(at(now))),
         ),
     )
+    .expect("one key and domain")
 }
 
 /// The session store over `db`, its rows dated by a clock at `now`, verifying tokens at `now`.
@@ -411,8 +412,13 @@ async fn contract(backend: Backend) {
     only_the_confirmed_session_moves(backend).await;
     a_session_is_live_until_it_ends(backend).await;
     refresh_rotates_with_one_grace_window(backend).await;
+    a_clock_behind_the_rotation_is_inside_the_window(backend).await;
     revokes_end_one_the_others_or_this_one(backend).await;
     the_cleanup_deletes_only_what_ended(backend).await;
+    #[cfg(feature = "test-support")]
+    a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
+    #[cfg(feature = "test-support")]
+    extras_go_with_their_session(backend).await;
     a_password_passes_through_the_verifier(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
@@ -448,6 +454,7 @@ async fn postgres_accounts() {
     reverify_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     concurrent_refreshes_get_one_pair(Backend::Postgres).await;
     the_cleanup_and_a_bump_never_wait_for_each_other(Backend::Postgres).await;
+    a_cleanup_batch_holds_no_other_accounts_sessions(Backend::Postgres).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::Postgres).await;
     the_rehash_waits_for_a_password_change(Backend::Postgres).await;
     administrators_lock_in_ascending_id_order(Backend::Postgres).await;
@@ -464,6 +471,7 @@ async fn mysql_accounts() {
     reverify_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     concurrent_refreshes_get_one_pair(Backend::MySql).await;
     the_cleanup_and_a_bump_never_wait_for_each_other(Backend::MySql).await;
+    a_cleanup_batch_holds_no_other_accounts_sessions(Backend::MySql).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::MySql).await;
     the_rehash_waits_for_a_password_change(Backend::MySql).await;
     administrators_lock_in_ascending_id_order(Backend::MySql).await;
@@ -544,14 +552,18 @@ use schema::{
     a_corrupt_row_is_refused_not_guessed, compared_columns_are_byte_exact,
     the_accounts_set_makes_the_store_ready, without_the_accounts_domain_the_store_names_its_table,
 };
-use sessions::{
-    a_session_is_live_until_it_ends, refresh_rotates_with_one_grace_window,
-    revokes_end_one_the_others_or_this_one, the_cleanup_deletes_only_what_ended,
-};
 #[cfg(feature = "database-container-tests")]
 use sessions::{
-    concurrent_refreshes_get_one_pair, the_cleanup_and_a_bump_never_wait_for_each_other,
+    a_cleanup_batch_holds_no_other_accounts_sessions, concurrent_refreshes_get_one_pair,
+    the_cleanup_and_a_bump_never_wait_for_each_other,
 };
+use sessions::{
+    a_clock_behind_the_rotation_is_inside_the_window, a_session_is_live_until_it_ends,
+    refresh_rotates_with_one_grace_window, revokes_end_one_the_others_or_this_one,
+    the_cleanup_deletes_only_what_ended,
+};
+#[cfg(feature = "test-support")]
+use sessions::{a_refresh_during_the_cleanup_survives_clock_skew, extras_go_with_their_session};
 #[cfg(feature = "database-container-tests")]
 use writes::the_rehash_waits_for_a_password_change;
 use writes::{
