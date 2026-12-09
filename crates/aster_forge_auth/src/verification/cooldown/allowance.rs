@@ -16,7 +16,8 @@ pub const MAX_ALLOWANCE_WINDOWS: usize = 4;
 /// A window is named by its period: windows of one purpose and subject with the same period
 /// share their slots, whichever allowance names them (a one-minute window shared by "a new link"
 /// and "the same link again", say). Lowering `count` leaves the higher slots unused; raising it
-/// adds free slots.
+/// adds free slots. A changed period is another window: its slots start free, and the old
+/// window's taken slots still count for a take that names the old period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AllowanceWindow {
     count: AllowanceCount,

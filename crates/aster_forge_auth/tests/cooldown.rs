@@ -5,7 +5,7 @@
 //! - **Startup contract**: the set declares both auth tables, reruns are no-ops, and without it
 //!   the store refuses to connect naming the table.
 //! - **Decisions**: `t0 + period - 1` refuses with one second left and `t0 + period` starts; a
-//!   refusal never extends a cooldown; `retry_after` stays within the period; the end at
+//!   refusal never extends a cooldown; a changed period is another window; the end at
 //!   microsecond precision; a clock stepping back an hour waits at most the period; a rollback
 //!   leaves no cooldown; purposes and subjects are independent; addresses cool down without an
 //!   account and are never stored; account subjects need their account held; several subjects
@@ -343,7 +343,7 @@ async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
 async fn contract(backend: Backend) {
     the_set_makes_the_store_ready(backend).await;
     a_cooldown_refuses_until_the_period_ends(backend).await;
-    retry_after_stays_within_the_period(backend).await;
+    a_changed_period_is_another_window(backend).await;
     a_cooldown_ends_exactly_at_the_microsecond(backend).await;
     a_clock_stepping_back_waits_at_most_the_period(backend).await;
     a_rollback_leaves_no_cooldown(backend).await;
@@ -427,9 +427,9 @@ use ordering::{
 #[cfg(feature = "database-container-tests")]
 use ordering::{separate_starts_in_opposite_orders_can_deadlock, the_clock_is_read_after_the_lock};
 use periods::{
-    a_clock_stepping_back_waits_at_most_the_period, a_cooldown_ends_exactly_at_the_microsecond,
-    a_cooldown_refuses_until_the_period_ends, a_rollback_leaves_no_cooldown,
-    retry_after_stays_within_the_period, the_set_makes_the_store_ready,
+    a_changed_period_is_another_window, a_clock_stepping_back_waits_at_most_the_period,
+    a_cooldown_ends_exactly_at_the_microsecond, a_cooldown_refuses_until_the_period_ends,
+    a_rollback_leaves_no_cooldown, the_set_makes_the_store_ready,
 };
 use snapshots::find_reads_when_a_cooldown_ends;
 use subjects::{

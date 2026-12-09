@@ -19,7 +19,7 @@ use sea_orm::{
 use super::cleanup::delete_fenced;
 use super::{DOMAIN, VerificationFieldProblem, VerificationPurpose, VerificationSubject};
 use crate::AuthTxn;
-use crate::account::stage::{Cooldown, Holder};
+use crate::account::stage::Cooldown;
 
 mod allowance;
 pub(crate) mod entity;

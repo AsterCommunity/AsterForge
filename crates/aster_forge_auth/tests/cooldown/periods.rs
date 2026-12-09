@@ -92,9 +92,10 @@ pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
     database.cleanup().await;
 }
 
-/// `retry_after` never exceeds the caller's period: after the period shrinks (a configuration
-/// change) the answer is capped at the new period, while the stored end stays.
-pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
+/// A window is named by its period: a changed period (a configuration change) is another
+/// window, whose slots start free, while the old window's taken slot stays until its period
+/// ends and counts again for a take that names that period.
+pub(super) async fn a_changed_period_is_another_window(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
@@ -107,17 +108,18 @@ pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
     clock.set(T0 + 1);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(10)).await,
-        cooling(10)
+        AllowanceDecision::Taken,
+        "another period: another window, free"
     );
-    clock.set(T0 + 599);
+    clock.set(T0 + 2);
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(10)).await,
-        cooling(1)
+        cooling(9)
     );
-    clock.set(T0 + 600);
     assert_eq!(
-        start(&db, &store, &RESET, &subjects, period(10)).await,
-        AllowanceDecision::Taken
+        start(&db, &store, &RESET, &subjects, period(600)).await,
+        cooling(598),
+        "the old window's slot still counts"
     );
     db.close().await.expect("close");
     database.cleanup().await;

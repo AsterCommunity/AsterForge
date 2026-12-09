@@ -267,10 +267,13 @@ pub(super) async fn clearing_frees_a_purpose_for_its_subjects(backend: Backend) 
         Err(CooldownStoreError::AccountNotHeld)
     ));
     let pair = [CooldownSubject::Pair(&alice, &other)];
-    assert!(matches!(
-        clear(BOB, &pair).await,
-        Err(CooldownStoreError::AccountNotHeld)
-    ));
+    assert!(
+        matches!(
+            clear(BOB, &pair).await,
+            Err(CooldownStoreError::AccountNotHeld)
+        ),
+        "a pair needs its account held"
+    );
     assert_eq!(
         clear(ALICE, &account).await.expect("clear"),
         3,
@@ -386,7 +389,11 @@ pub(super) async fn the_upkeep_deletes_free_slots(backend: Backend) {
         4,
         "two taken slots and two free placeholders"
     );
-    assert_eq!(store.delete_expired(limit).await.expect("delete"), 2);
+    assert_eq!(
+        store.delete_expired(limit).await.expect("delete"),
+        2,
+        "the free placeholders are deleted"
+    );
     assert_eq!(row_count(&db).await, 2, "the placeholders went");
     clock.set(T0 + 60);
     assert_eq!(store.delete_expired(limit).await.expect("delete"), 1);
