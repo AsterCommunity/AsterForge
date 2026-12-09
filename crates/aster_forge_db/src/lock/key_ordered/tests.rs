@@ -168,7 +168,7 @@ async fn it_writes_the_selected_rows_in_key_order_one_statement_each() {
 /// Every recheck is checked by each row's write: a row the select chose that fails one is left,
 /// and only written rows count. Without a recheck, every row the select chose is written.
 #[tokio::test]
-async fn the_recheck_decides_and_the_select_filter_is_not_reused() {
+async fn every_recheck_decides_and_only_written_rows_count() {
     let (db, _log) = fixture().await;
     let updated = with_transaction(&db, async |txn| {
         KeyOrdered::rows(Entity::find().filter(Column::Owner.eq("a")))
