@@ -1,6 +1,6 @@
 //! The edge-triggered logging of the write probe: one WARN when the server starts refusing writes,
 //! DEBUG while it keeps refusing, one INFO when it accepts writes again, nothing while it is
-//! writable. The probe's effect on real pools is tested in `tests/read_only.rs`.
+//! writable. The probe's effect on real pools is tested in `tests/read_only_failover.rs`.
 
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
