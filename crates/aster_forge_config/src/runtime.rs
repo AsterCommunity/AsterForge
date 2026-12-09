@@ -21,7 +21,7 @@ mod derived;
 mod read;
 
 pub use derived::DerivedConfig;
-pub use read::{ConfigReadError, normalize_parsed, read_parsed};
+pub use read::ConfigReadError;
 
 /// Record type that can be stored in a runtime configuration snapshot.
 ///
@@ -78,7 +78,7 @@ pub trait AsyncConfigStore: Send + Sync {
 }
 
 /// Immutable generic snapshot used by synchronous runtime caches. Typed values are read with
-/// [`read_parsed`].
+/// [`ConfigKey::read`](crate::ConfigKey::read).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfigSnapshot<T = SystemConfigEntry> {
     values: HashMap<String, T>,
@@ -142,13 +142,15 @@ where
 /// Build every derived value from it, then keep the cache with [`Self::into_config`]:
 ///
 /// ```
-/// use aster_forge_config::{ConfigReadError, DerivedConfig, SyncRuntimeConfig, read_parsed};
+/// use aster_forge_config::{ConfigKey, ConfigReadError, DerivedConfig, SyncRuntimeConfig};
 /// use aster_forge_utils::setting::Switch;
+///
+/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 ///
 /// # fn rows() -> Vec<aster_forge_config::SystemConfigEntry> { Vec::new() }
 /// let loaded = SyncRuntimeConfig::load_at_startup(rows());
 /// let signup_open = DerivedConfig::new(&loaded, |values| {
-///     Ok::<_, ConfigReadError>(read_parsed(values, "signup_open", Switch::from(false))?.get())
+///     Ok::<_, ConfigReadError>(SIGNUP_OPEN.read(values)?.get())
 /// })?;
 /// let values = loaded.into_config();
 /// # assert!(!*signup_open.get());
@@ -182,7 +184,7 @@ impl<T> Loaded<T> {
 }
 
 /// Immutable snapshot exposed by [`AsyncRuntimeConfig`]. Typed values are read with
-/// [`read_parsed`].
+/// [`ConfigKey::read`](crate::ConfigKey::read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AsyncConfigSnapshot {
     values: HashMap<String, SystemConfigEntry>,

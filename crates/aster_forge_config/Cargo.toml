@@ -151,6 +151,8 @@ aster_forge_logging.workspace = true
 aster_forge_redis = { workspace = true, optional = true }
 # `ReverseDns` deserializes in `ConfigSyncConfig` and `ConfigReloadMessage`.
 aster_forge_utils = { workspace = true, features = ["serde"] }
+# `SettingValue` for its text settings (`DisplayText`, `PublicAssetUrl`, `EmailPolicyList`, #512).
+aster_forge_validation.workspace = true
 chrono.workspace = true
 futures.workspace = true
 redis = { workspace = true, optional = true }

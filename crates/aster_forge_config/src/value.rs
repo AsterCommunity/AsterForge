@@ -237,7 +237,7 @@ impl ConfigValue {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError`] when the stored string does not match the declared value type.
-    /// Like [`parse_string_array_config_value`], the error names the value type and the shape
+    /// Like [`StringList`](crate::StringList), the error names the value type and the shape
     /// problem but never quotes the stored value.
     pub fn from_storage(value_type: impl Into<ConfigValueType>, value: String) -> Result<Self> {
         let value_type = value_type.into();
@@ -398,8 +398,8 @@ pub fn config_value_audit_string(
 /// Validates a storage string against a declared value type.
 ///
 /// This performs only product-neutral structural checks. Domain-specific rules,
-/// such as enum membership or cross-field constraints, belong to registry
-/// normalizers and dependency validators.
+/// such as enum membership or cross-field constraints, belong to the setting's
+/// type ([`ConfigKey`](crate::ConfigKey)) and dependency validators.
 ///
 /// # Errors
 ///
@@ -427,29 +427,12 @@ pub fn validate_storage_value(value_type: ConfigValueType, value: &str) -> Resul
     })
 }
 
-/// Parses a JSON array of strings stored in a configuration value.
-///
-/// Product crates can use this before applying domain-specific normalization
-/// such as URL canonicalization, domain lower-casing, allow-list filtering, or
-/// duplicate removal. The `key` is only used to produce a precise validation
-/// error.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError::InvalidValue`] when the stored value is not a JSON array of
-/// strings. The problem names the shape (invalid JSON with its position, the JSON type found
-/// instead of an array, or the index and type of the first non-string element) and never quotes
-/// the value: configuration values such as email allowlists are personal data, and error text
-/// reaches logs.
-pub fn parse_string_array_config_value(value: &str, key: &str) -> Result<Vec<String>> {
-    string_array(value).map_err(|problem| ConfigCoreError::invalid_value_of(key, problem))
-}
-
 /// Parses a JSON array of strings, or says why `value` is not one without quoting any part of it.
 ///
 /// `serde_json` error messages embed fragments of the input (an unexpected string is quoted), so
-/// the problem is rebuilt from structure alone.
-fn string_array(value: &str) -> std::result::Result<Vec<String>, ConfigValueProblem> {
+/// the problem is rebuilt from structure alone. [`StringList`](crate::StringList) is the public
+/// form.
+pub(crate) fn string_array(value: &str) -> std::result::Result<Vec<String>, ConfigValueProblem> {
     let value = value.trim();
     serde_json::from_str::<Vec<String>>(value).map_err(|_| {
         match serde_json::from_str::<serde_json::Value>(value) {
@@ -487,7 +470,8 @@ fn json_type_name(value: &serde_json::Value) -> &'static str {
     }
 }
 
-/// Parses a single string enum value with legacy single-item array compatibility.
+/// Parses a single string enum value with legacy single-item array compatibility, for the
+/// `FromStr` of a product's single-select setting type.
 ///
 /// New `string_enum` config values should be stored as scalar strings. Some older Aster
 /// deployments stored single-select values as a JSON array with exactly one string because the UI
@@ -500,38 +484,32 @@ fn json_type_name(value: &serde_json::Value) -> &'static str {
 ///
 /// # Errors
 ///
-/// Returns [`ConfigCoreError`] when selection count or a selected value is invalid.
+/// Returns the [`ConfigValueProblem`] when the selection count or the selected value is invalid;
+/// the [`ConfigKey`](crate::ConfigKey) reading or checking the setting names the key.
 pub fn parse_single_string_enum_selection<T>(
     value: &str,
-    key: &str,
     allowed_values: &'static str,
     parse: impl Fn(&str) -> Option<T>,
-) -> Result<T> {
+) -> std::result::Result<T, ConfigValueProblem> {
     let trimmed = value.trim();
     let selected = if trimmed.starts_with('[') {
-        let items = parse_string_array_config_value(trimmed, key)?;
+        let items = string_array(trimmed)?;
         let [item] = items.as_slice() else {
-            return Err(ConfigCoreError::invalid_value_of(
-                key,
-                ConfigValueProblem::NotExactlyOne,
-            ));
+            return Err(ConfigValueProblem::NotExactlyOne);
         };
         item.clone()
     } else {
         trimmed.to_string()
     };
 
-    parse(&selected).ok_or_else(|| {
-        ConfigCoreError::invalid_value_of(
-            key,
-            ConfigValueProblem::NotAllowed {
-                allowed: allowed_values,
-            },
-        )
+    parse(&selected).ok_or(ConfigValueProblem::NotAllowed {
+        allowed: allowed_values,
     })
 }
 
-/// Parses a string enum set from a JSON array of strings.
+/// Parses a string enum set from a JSON array of strings, for the `FromStr` of a product's
+/// enum-set setting type. The items come back in `authoritative_order`, whatever order they
+/// were given in, so the type's `Display` stores a set the same way however it was saved.
 ///
 /// Product crates still own the concrete enum, canonical names, allowed values,
 /// and default set. Forge only handles the shared storage shape and duplicate
@@ -539,70 +517,41 @@ pub fn parse_single_string_enum_selection<T>(
 ///
 /// # Errors
 ///
-/// Returns [`ConfigCoreError`] when the enum set is malformed, duplicated, or unknown.
+/// Returns the [`ConfigValueProblem`] when the enum set is malformed, duplicated, or unknown;
+/// the [`ConfigKey`](crate::ConfigKey) reading or checking the setting names the key.
 pub fn parse_string_enum_set_selection<T>(
     value: &str,
-    key: &str,
     item_name: &'static str,
+    authoritative_order: &[T],
     parse: impl Fn(&str) -> Option<T>,
-) -> Result<Vec<T>>
+) -> std::result::Result<Vec<T>, ConfigValueProblem>
 where
     T: Copy + Eq,
 {
-    let values = parse_string_array_config_value(value, key)?;
+    let values = string_array(value)?;
     let mut selected = Vec::with_capacity(values.len());
 
     for (index, raw) in values.iter().enumerate() {
-        let Some(item) = parse(raw) else {
-            return Err(ConfigCoreError::invalid_value_of(
-                key,
-                ConfigValueProblem::UnknownItem {
-                    item: item_name,
-                    index,
-                },
-            ));
+        // An item `parse` knows but the order leaves out is unknown too, never silently dropped.
+        let Some(item) = parse(raw).filter(|item| authoritative_order.contains(item)) else {
+            return Err(ConfigValueProblem::UnknownItem {
+                item: item_name,
+                index,
+            });
         };
         if selected.contains(&item) {
-            return Err(ConfigCoreError::invalid_value_of(
-                key,
-                ConfigValueProblem::DuplicateItem {
-                    item: item_name,
-                    index,
-                },
-            ));
+            return Err(ConfigValueProblem::DuplicateItem {
+                item: item_name,
+                index,
+            });
         }
         selected.push(item);
     }
 
-    Ok(selected)
-}
-
-/// Parses and normalizes a string enum set into authoritative order.
-///
-/// This is useful for `string_enum_set` config values whose storage order should
-/// stay stable regardless of the order provided by an API request. The returned
-/// values are the canonical storage strings from `display`.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the selected enum set cannot be normalized.
-pub fn normalize_string_enum_set_selection<T>(
-    value: &str,
-    key: &str,
-    item_name: &'static str,
-    authoritative_order: &[T],
-    parse: impl Fn(&str) -> Option<T>,
-    display: impl Fn(T) -> &'static str,
-) -> Result<Vec<&'static str>>
-where
-    T: Copy + Eq,
-{
-    let selected = parse_string_enum_set_selection(value, key, item_name, parse)?;
     Ok(authoritative_order
         .iter()
         .copied()
         .filter(|item| selected.contains(item))
-        .map(display)
         .collect())
 }
 

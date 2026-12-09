@@ -90,7 +90,7 @@ let jobs: usize = HASH_JOBS.get();
 
 `SettingError` 的 `setting()` 是设置名（给消息用）；要按设置分支用 `error.is_for::<BackoffThreshold>()`，按类型判断，不比较名字。
 
-运行时配置用 `aster_forge_config::read_parsed` 读，放在 `DerivedConfig` 里（#478）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
+运行时配置声明成 `aster_forge_config::ConfigKey<TokenLifetime>` 等，用 `read` 读，放在 `DerivedConfig` 里（#478、#512）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
 
 ## JWT 线格式
 

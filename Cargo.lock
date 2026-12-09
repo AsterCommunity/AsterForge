@@ -699,6 +699,7 @@ dependencies = [
  "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",
+ "aster_forge_validation",
  "async-trait",
  "chrono",
  "futures",
@@ -889,6 +890,7 @@ dependencies = [
 name = "aster_forge_mail"
 version = "0.1.0-beta.1"
 dependencies = [
+ "aster_forge_config",
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_db_migration",
