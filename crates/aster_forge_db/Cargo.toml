@@ -207,6 +207,15 @@ services = ["postgres", "mysql"]
 tests = ["transaction_backends", "dropped_begin", "transaction_deadline"]
 checks = ["test"]
 
+# `Database::open` refuses MySQL below 8.0.19, opens MySQL 8.0.19 and refuses MariaDB without its
+# version suffix (`server_version`, #536), each on a real server.
+[[package.metadata.aster-forge.test]]
+name = "server-version"
+features = ["database-container-tests"]
+services = ["mysql"]
+tests = ["server_version"]
+checks = ["test"]
+
 # A read-only server is `ReadOnly` (`read_only`, #457), and a pool replaces its connections to a
 # server that turned read-only, one per interval, and follows the name to a new primary
 # (`read_only_failover`, #467, throwaway servers behind a test forwarder).
