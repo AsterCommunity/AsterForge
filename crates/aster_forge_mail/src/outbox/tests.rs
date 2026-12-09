@@ -2,6 +2,7 @@
 
 mod drain;
 mod failures;
+mod logging;
 mod send_timeout;
 mod unsent_delivery;
 
@@ -9,8 +10,8 @@ use super::{
     DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxClaim, MailOutboxDelivery,
     MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxDispatchRow,
     MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy, MailOutboxStatus,
-    MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, retry_delay_secs, retry_mark_sent,
-    truncate_error,
+    MailTemplateCode, StoredMailPayload, dispatch::retry_mark_sent, dispatch_mail_outbox,
+    retry_delay_secs, truncate_error,
 };
 use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailRuntimeSettings, RenderedMail};
 use aster_forge_utils::idempotency_key::IdempotencyKey;

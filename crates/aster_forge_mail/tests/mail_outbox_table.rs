@@ -130,19 +130,21 @@ use aster_forge_db_migration::{
 };
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, DOMAIN, DispatchStats,
-    MailDeliveryError, MailMessage, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery,
-    MailOutboxDispatchConfig, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
-    MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore, MailOutboxStoreError,
-    MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender, MailTemplateCode,
-    MemoryMailSender, RenderedMail, StoredMailPayload, legacy, memory_sender, memory_sender_ref,
-    migrations,
+    MailDeliveryError, MailMessage, MailOutboxConsumer, MailOutboxCreate, MailOutboxCreateOutcome,
+    MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxEntry,
+    MailOutboxField, MailOutboxFieldProblem, MailOutboxHandler, MailOutboxRetryPolicy,
+    MailOutboxStatus, MailOutboxStore, MailOutboxStoreError, MailRuntimeSettings, MailSendResult,
+    MailSendTimeout, MailSender, MailTemplateCode, MemoryMailSender, RenderedMail,
+    StoredMailPayload, legacy, memory_sender, memory_sender_ref, migrations,
 };
+use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -264,7 +266,109 @@ fn mail_settings() -> MailRuntimeSettings {
     }
 }
 
-/// What `deliver` receives from `dispatch_due`.
+/// The product side of a test pass: closures for the delivery and the two audits, through the
+/// real [`MailOutboxConsumer`].
+struct ClosureHandler<D, S, F, E> {
+    sender: Arc<dyn MailSender>,
+    deliver: D,
+    on_sent: S,
+    on_failed: F,
+    error: std::marker::PhantomData<fn() -> E>,
+}
+
+impl<D, DF, S, SF, F, FF, E> MailOutboxHandler for ClosureHandler<D, S, F, E>
+where
+    D: Fn(Delivery) -> DF + Send + Sync,
+    DF: Future<Output = Result<(), E>> + Send,
+    S: Fn(MailOutboxDispatchContext, i32, String) -> SF + Send + Sync,
+    SF: Future<Output = ()> + Send,
+    F: Fn(MailOutboxDispatchContext, i32, String) -> FF + Send + Sync,
+    FF: Future<Output = ()> + Send,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    type Error = E;
+
+    fn sender(&self) -> Arc<dyn MailSender> {
+        Arc::clone(&self.sender)
+    }
+
+    fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), E>> + Send {
+        (self.deliver)(delivery)
+    }
+
+    fn on_sent(
+        &self,
+        context: MailOutboxDispatchContext,
+        attempt_count: i32,
+        subject: String,
+    ) -> impl Future<Output = ()> + Send {
+        (self.on_sent)(context, attempt_count, subject)
+    }
+
+    fn on_failed(
+        &self,
+        context: MailOutboxDispatchContext,
+        attempt_count: i32,
+        error_message: String,
+    ) -> impl Future<Output = ()> + Send {
+        (self.on_failed)(context, attempt_count, error_message)
+    }
+}
+
+/// One deterministic pass of the real dispatcher over `self`
+/// ([`MailOutboxConsumer::dispatch_pass`]), with closures for the product side.
+trait DispatchPass {
+    async fn dispatch_due<D, DF, S, SF, F, FF, E>(
+        &self,
+        config: &MailOutboxDispatchConfig,
+        sender: &Arc<dyn MailSender>,
+        deliver: D,
+        on_sent: S,
+        on_failed: F,
+    ) -> Result<DispatchStats, E>
+    where
+        D: Fn(Delivery) -> DF + Send + Sync,
+        DF: Future<Output = Result<(), E>> + Send,
+        S: Fn(MailOutboxDispatchContext, i32, String) -> SF + Send + Sync,
+        SF: Future<Output = ()> + Send,
+        F: Fn(MailOutboxDispatchContext, i32, String) -> FF + Send + Sync,
+        FF: Future<Output = ()> + Send,
+        E: From<MailOutboxStoreError> + std::error::Error + Send + Sync + 'static;
+}
+
+impl DispatchPass for MailOutboxStore {
+    async fn dispatch_due<D, DF, S, SF, F, FF, E>(
+        &self,
+        config: &MailOutboxDispatchConfig,
+        sender: &Arc<dyn MailSender>,
+        deliver: D,
+        on_sent: S,
+        on_failed: F,
+    ) -> Result<DispatchStats, E>
+    where
+        D: Fn(Delivery) -> DF + Send + Sync,
+        DF: Future<Output = Result<(), E>> + Send,
+        S: Fn(MailOutboxDispatchContext, i32, String) -> SF + Send + Sync,
+        SF: Future<Output = ()> + Send,
+        F: Fn(MailOutboxDispatchContext, i32, String) -> FF + Send + Sync,
+        FF: Future<Output = ()> + Send,
+        E: From<MailOutboxStoreError> + std::error::Error + Send + Sync + 'static,
+    {
+        let handler = ClosureHandler {
+            sender: Arc::clone(sender),
+            deliver,
+            on_sent,
+            on_failed,
+            error: std::marker::PhantomData::<fn() -> E>,
+        };
+        MailOutboxConsumer::new(self.clone(), config.clone(), handler, TaskWakeup::default())
+            .dispatch_pass()
+            .await
+            .map_err(E::from)
+    }
+}
+
+/// What `deliver` receives from a pass.
 type Delivery = MailOutboxDelivery<MailOutboxEntry>;
 
 /// Sends `delivery` with a fixed rendering through the pass's sender.

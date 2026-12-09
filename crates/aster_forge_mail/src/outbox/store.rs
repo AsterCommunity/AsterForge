@@ -9,9 +9,6 @@
 //! contains the table (`run_product_migrations` with [`crate::migrations()`] extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
-use std::future::Future;
-use std::sync::Arc;
-
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::StampError;
@@ -25,12 +22,10 @@ use sea_orm::{
     QueryFilter, QueryOrder, QuerySelect, sea_query::Expr,
 };
 
-use crate::{
-    DispatchStats, MailOutboxClaim, MailOutboxDelivery, MailOutboxDispatchConfig,
-    MailOutboxDispatchContext, MailOutboxFieldProblem, MailOutboxMark, MailOutboxStatus,
-    MailSender, StoredMailPayload,
-};
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
+use crate::{MailOutboxFieldProblem, MailOutboxStatus, StoredMailPayload};
 
+mod consumer;
 mod create;
 pub(crate) mod digest;
 pub(crate) mod entity;
@@ -38,6 +33,10 @@ mod entry;
 #[cfg(feature = "test-support")]
 mod test_support;
 
+pub use consumer::{
+    DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
+    DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, MailOutboxClaimed, MailOutboxConsumer, MailOutboxHandler,
+};
 pub use create::MailOutboxCreate;
 use create::create_row;
 use entity::{ClaimantColumn, Column, Entity, Model};
@@ -296,111 +295,58 @@ impl MailOutboxStore {
             .map_err(database)
     }
 
-    /// Runs one shared dispatch pass using the standard database-backed outbox mechanics.
-    ///
-    /// Forge owns list/claim/mark/retry/failure persistence for the shared outbox table.
-    /// Products only provide rendering/delivery and audit hooks, which keeps every Aster service on
-    /// the same state machine without copying payload-heavy rows across persistence callbacks.
-    ///
-    /// `deliver` receives each claimed row as a [`MailOutboxDelivery`], renders it and sends it
-    /// with [`MailOutboxDelivery::send`] through `sender`, whose send timeout bounds the delivery
-    /// and sets the takeover window ([`crate::dispatch_mail_outbox`]). Only a successful `send`
-    /// of the row's own delivery marks it sent (a `deliver` returning `Ok(())` without sending is
-    /// a failed attempt), and the sent subject reaches `on_sent`.
-    ///
-    /// Every step reads the store's clock (the one set on the `ForgeReady` it was connected
-    /// from) when it runs, after the step before it finished: the listing, each claim (just
-    /// before its single statement) and each sent/retry/failed mark. A row is due when `next_attempt_at <= now`. A
-    /// claim records its deadline, `claim_stale_at = now + config.processing_stale(window)` with
-    /// the window of the claiming dispatcher's own sender (`sender.send_timeout()`), and a
-    /// processing row can be taken over when `claim_stale_at <= now`: the claimant's window
-    /// decides, so a dispatcher with a shorter send timeout never takes over a claim whose
-    /// longer-running delivery may still be sending. Production uses
-    /// [`SystemClock`](aster_forge_utils::time::SystemClock). A clock reads whole
-    /// microseconds outside any leap second, the values every backend stores the same way, so the
-    /// claimed row that `deliver` receives equals a fresh read of it; a reading no backend stores
-    /// fails the step with [`MailOutboxStoreError::Clock`].
-    ///
-    /// Claims and marks are fenced on the row's state version, which every claim and mark moves
-    /// on in the same conditional `UPDATE`:
-    ///
-    /// - a claim succeeds only if the row is still claimable and unchanged since this pass listed
-    ///   it, so `deliver` and the hooks see the row as claimed, with its current `attempt_count`;
-    /// - a sent, retry or failed mark (every `mark_sent` retry included) writes only while the
-    ///   row still carries this claim's version. When another dispatcher took the row over after
-    ///   this claim went stale, the mark writes nothing, the takeover's outcome stands, and the
-    ///   pass counts the row in [`DispatchStats::claims_lost`] without calling `on_sent` or
-    ///   `on_failed`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the database operation fails, or [`MailOutboxStoreError::Clock`]
-    /// when the clock reads a time no backend stores.
-    pub async fn dispatch_due<E, Deliver, DeliverFut, OnSent, OnSentFut, OnFailed, OnFailedFut>(
+    /// The rows due now (and the processing rows past their claim deadline), at most `limit`,
+    /// oldest first: the listing step of a dispatch, dated by a clock reading taken now.
+    pub(crate) async fn list_due(&self, limit: u64) -> Result<Vec<Model>> {
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(MailOutboxStoreError::Clock)?;
+        self.list_claimable(now, limit).await
+    }
+
+    /// A mark's clock reading: every sent, retry and failed mark is dated when it runs.
+    fn mark_reading(&self) -> Result<DateTime<Utc>> {
+        self.clock
+            .now_unlocked(MARK_WAIT)
+            .map_err(MailOutboxStoreError::Clock)
+    }
+
+    /// Marks the claimed row sent, dated now.
+    pub(crate) async fn mark_sent_now(&self, fence: ClaimFence) -> Result<MailOutboxMark> {
+        let now = self.mark_reading()?;
+        self.mark_sent(fence, now).await
+    }
+
+    /// Schedules the claimed row for another attempt `retry_delay_secs` from now.
+    pub(crate) async fn mark_retry_in(
         &self,
-        config: &MailOutboxDispatchConfig,
-        sender: &Arc<dyn MailSender>,
-        mut deliver: Deliver,
-        on_sent: OnSent,
-        on_failed: OnFailed,
-    ) -> std::result::Result<DispatchStats, E>
-    where
-        E: From<MailOutboxStoreError> + std::error::Error + 'static,
-        Deliver: FnMut(MailOutboxDelivery<MailOutboxEntry>) -> DeliverFut,
-        DeliverFut: Future<Output = std::result::Result<(), E>>,
-        OnSent: FnMut(MailOutboxDispatchContext, i32, String) -> OnSentFut,
-        OnSentFut: Future<Output = ()>,
-        OnFailed: FnMut(MailOutboxDispatchContext, i32, String) -> OnFailedFut,
-        OnFailedFut: Future<Output = ()>,
-    {
-        // Every timestamp the store writes is at microsecond precision and outside a leap
-        // second, so the claimed row that delivery receives equals the stored row on every
-        // backend.
-        let clock_now = |bound| {
-            self.clock
-                .now_unlocked(bound)
-                .map_err(|problem| E::from(MailOutboxStoreError::Clock(problem)))
-        };
-        crate::dispatch_mail_outbox(
-            config,
-            sender,
-            |batch_size| async move {
-                self.list_claimable(clock_now(WaitBound::NoLock)?, batch_size)
-                    .await
-                    .map_err(E::from)
-            },
-            |listed, processing_stale| async move {
-                self.try_claim(listed, processing_stale)
-                    .await
-                    .map_err(E::from)
-            },
-            |delivery| deliver(delivery.map(MailOutboxEntry::from)),
-            |fence, _attempt| async move {
-                self.mark_sent(fence, clock_now(MARK_WAIT)?)
-                    .await
-                    .map_err(E::from)
-            },
-            |fence, attempt_count, retry_delay_secs, error_message| async move {
-                let now = clock_now(MARK_WAIT)?;
-                // The delay is the retry policy's (at most 30 minutes) or 0, so only a reading
-                // within that of the stored range's end can pass it: the retry is capped there,
-                // like a claim deadline, instead of failing the write or overflowing.
-                let retry_at = now
-                    .checked_add_signed(Duration::seconds(retry_delay_secs))
-                    .map_or(LATEST_STORABLE, |at| at.min(LATEST_STORABLE));
-                self.mark_retry(fence, attempt_count, now, retry_at, &error_message)
-                    .await
-                    .map_err(E::from)
-            },
-            |fence, attempt_count, error_message| async move {
-                self.mark_failed(fence, attempt_count, clock_now(MARK_WAIT)?, &error_message)
-                    .await
-                    .map_err(E::from)
-            },
-            on_sent,
-            on_failed,
-        )
-        .await
+        fence: ClaimFence,
+        attempt_count: i32,
+        retry_delay_secs: i64,
+        error_message: &str,
+    ) -> Result<MailOutboxMark> {
+        let now = self.mark_reading()?;
+        // The delay is the retry policy's (at most 30 minutes) or 0, so only a reading within
+        // that of the stored range's end can pass it: the retry is capped there, like a claim
+        // deadline, instead of failing the write or overflowing.
+        let retry_at = now
+            .checked_add_signed(Duration::seconds(retry_delay_secs))
+            .map_or(LATEST_STORABLE, |at| at.min(LATEST_STORABLE));
+        self.mark_retry(fence, attempt_count, now, retry_at, error_message)
+            .await
+    }
+
+    /// Marks the claimed row permanently failed, dated now.
+    pub(crate) async fn mark_failed_now(
+        &self,
+        fence: ClaimFence,
+        attempt_count: i32,
+        error_message: &str,
+    ) -> Result<MailOutboxMark> {
+        let now = self.mark_reading()?;
+        self.mark_failed(fence, attempt_count, now, error_message)
+            .await
     }
 
     /// Lists rows that are due, or processing past their claim deadline, at `now`.

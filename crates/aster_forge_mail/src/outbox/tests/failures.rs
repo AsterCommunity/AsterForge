@@ -5,11 +5,10 @@
 use std::sync::Mutex;
 
 use super::{NonCloneDispatchRow, ProductError, config, row};
+use crate::outbox::dispatch_mail_outbox;
 use crate::outbox::retry_delay_secs;
 use crate::test_smtp::{RECIPIENT, REPLY_TEXT, closed_port, refusing_peer, settings};
-use crate::{
-    MailOutboxClaim, MailOutboxDelivery, MailOutboxMark, RenderedMail, dispatch_mail_outbox,
-};
+use crate::{MailOutboxClaim, MailOutboxDelivery, MailOutboxMark, RenderedMail};
 
 /// What one pass over a row claimed with `attempt_count` did, sending through `port`.
 #[derive(Debug, Default, PartialEq, Eq)]

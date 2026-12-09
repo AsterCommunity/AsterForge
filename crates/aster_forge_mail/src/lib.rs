@@ -73,7 +73,9 @@ pub use message::{MailMessage, MailRecipient};
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
-    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
+    DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
+    DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, DOMAIN, MailOutboxClaimed, MailOutboxConsumer,
+    MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxHandler,
     MailOutboxStore, MailOutboxStoreError,
 };
 pub use outbox::{
@@ -81,8 +83,7 @@ pub use outbox::{
     MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxClaim, MailOutboxDelivery,
     MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
     MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox,
-    retry_delay_secs, retry_mark_sent, truncate_error,
+    MailOutboxStatus, MailTemplateCode, StoredMailPayload, retry_delay_secs, truncate_error,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
