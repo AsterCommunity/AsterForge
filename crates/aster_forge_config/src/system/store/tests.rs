@@ -57,8 +57,11 @@ crate::define_config_registry! {
         ConfigKey::<String>::new("custom.banner", String::new).definition(),
     ];
 }
-static DUPLICATE_REGISTRY: ConfigRegistry =
-    ConfigRegistry::__from_macro("DUPLICATE_REGISTRY", &[PRIMARY, PRIMARY]);
+// Built by hand: the macro refuses the duplicate key at compile time.
+static DUPLICATE_REGISTRY: ConfigRegistry = {
+    struct Marker;
+    ConfigRegistry::__from_macro::<Marker>(&[PRIMARY, PRIMARY])
+};
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
 
 /// A product without migrations of its own.

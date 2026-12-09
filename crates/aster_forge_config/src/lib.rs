@@ -198,10 +198,10 @@ pub use error::{
 /// initialization, validation, `OpenAPI` presentation, and admin UI metadata.
 /// Duplicate and empty keys in the static list are rejected at compile time.
 ///
-/// Each invocation stamps its registry's [`RegistryId`](system::RegistryId) from the module
-/// path, the static's name and the invocation's place in the source, so no two registries share
-/// one, even over the same definitions. The store writes only the
-/// [`CheckedValue`](system::CheckedValue)s of its own registry (#522):
+/// Each invocation declares a private marker type inside the registry's initializer, and the
+/// registry's [`RegistryId`](system::RegistryId) is that type's `TypeId`: no two registries share
+/// one, even over the same definitions, and no code can copy one into another registry. The store
+/// writes only the [`CheckedValue`](system::CheckedValue)s of its own registry (#522):
 ///
 /// ```
 /// use aster_forge_config::system::{ConfigDefinition, ConfigKey};
@@ -242,6 +242,19 @@ pub use error::{
 /// }
 /// ```
 ///
+/// The same check for a definitions slice, the shape products use:
+///
+/// ```compile_fail,E0080
+/// use aster_forge_config::system::{ConfigDefinition, ConfigKey};
+///
+/// const SETTING: ConfigKey<String> = ConfigKey::new("duplicate", String::new);
+/// const OTHER: ConfigKey<bool> = ConfigKey::new("duplicate", || false);
+/// static ALL_CONFIGS: &[ConfigDefinition] = &[SETTING.definition(), OTHER.definition()];
+/// aster_forge_config::define_config_registry! {
+///     pub static CONFIG_REGISTRY = ALL_CONFIGS;
+/// }
+/// ```
+///
 /// ```compile_fail,E0080
 /// use aster_forge_config::system::ConfigKey;
 ///
@@ -262,20 +275,9 @@ macro_rules! define_config_registry {
         $(#[$attribute])*
         $vis static $name: $crate::system::ConfigRegistry = {
             const _: () = $crate::__assert_unique_config_definition_keys($definitions);
-            $crate::system::ConfigRegistry::__from_macro(
-                ::core::concat!(
-                    ::core::module_path!(),
-                    "::",
-                    ::core::stringify!($name),
-                    " @ ",
-                    ::core::file!(),
-                    ":",
-                    ::core::line!(),
-                    ":",
-                    ::core::column!()
-                ),
-                $definitions,
-            )
+            // Private to this initializer: only this registry can carry its `TypeId`.
+            struct Marker;
+            $crate::system::ConfigRegistry::__from_macro::<Marker>($definitions)
         };
     };
 }

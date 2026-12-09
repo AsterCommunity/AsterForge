@@ -360,7 +360,7 @@ pub const SITE_NAME: ConfigKey<SiteName> =
 
 产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
-registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复或空的静态 key，并给 registry 盖一个 `RegistryId`（模块路径、static 名、宏调用在源码里的位置），两个 registry 永远不会同一个 id，哪怕包着同一份定义。宏既收定义列表（`static REGISTRY = [A.definition(), B.definition()];`），也收一个定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）。`default_seed_records()` 入口仍做一次运行时校验。
+registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复或空的静态 key，并给 registry 一个 `RegistryId`：宏在 registry 的初始化块里声明一个私有标记类型，id 就是它的 `TypeId`。别处的代码叫不出这个类型，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。宏既收定义列表（`static REGISTRY = [A.definition(), B.definition()];`），也收一个定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）。`default_seed_records()` 入口仍做一次运行时校验。
 
 需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
 

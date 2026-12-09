@@ -15,6 +15,15 @@ use crate::{
     },
 };
 
+/// A registry built without the macro's compile-time key checks (duplicate and empty keys are the
+/// cases under test), with an id of its own: a marker type private to each expansion.
+macro_rules! hand_built {
+    ($definitions:expr $(,)?) => {{
+        struct Marker;
+        ConfigRegistry::__from_macro::<Marker>($definitions)
+    }};
+}
+
 /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].
 #[derive(Debug, thiserror::Error)]
 #[error("feature requires enabled=true")]
@@ -125,7 +134,7 @@ fn definition_takes_key_type_and_default_from_the_setting() {
 
 #[test]
 fn registry_finds_definitions_by_key() {
-    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
+    let registry = hand_built!(&[PRIMARY]);
 
     let definition = registry.require("primary").unwrap();
 
@@ -182,8 +191,7 @@ fn static_key_validation_rejects_empty_last_key() {
 
 #[test]
 fn registry_rejects_duplicate_keys_and_unknown_categories() {
-    let duplicate_registry =
-        ConfigRegistry::__from_macro("duplicate_registry", &[PRIMARY, DUPLICATE]);
+    let duplicate_registry = hand_built!(&[PRIMARY, DUPLICATE]);
     assert!(matches!(
         duplicate_registry.validate_unique_keys(),
         Err(ConfigCoreError::InvalidDefinition {
@@ -192,7 +200,7 @@ fn registry_rejects_duplicate_keys_and_unknown_categories() {
         })
     ));
 
-    let category_registry = ConfigRegistry::__from_macro("category_registry", &[PRIMARY]);
+    let category_registry = hand_built!(&[PRIMARY]);
     assert!(category_registry.validate_categories(&["general"]).is_ok());
     let error = category_registry
         .validate_categories(&["other"])
@@ -212,14 +220,10 @@ fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
     const TABBED: ConfigDefinition = keyed("\t\n");
 
     DEFAULT_CALLS.store(0, Ordering::Relaxed);
-    let duplicate_registry =
-        ConfigRegistry::__from_macro("duplicate_registry", &[PRIMARY, DUPLICATE]);
+    let duplicate_registry = hand_built!(&[PRIMARY, DUPLICATE]);
     assert!(duplicate_registry.default_seed_records().is_err());
 
-    let duplicate_with_counting_default = ConfigRegistry::__from_macro(
-        "duplicate_with_counting_default",
-        &[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT],
-    );
+    let duplicate_with_counting_default = hand_built!(&[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT],);
     assert!(
         duplicate_with_counting_default
             .default_seed_records()
@@ -227,20 +231,19 @@ fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
     );
     assert_eq!(DEFAULT_CALLS.load(Ordering::Relaxed), 0);
 
-    let empty_registry = ConfigRegistry::__from_macro("empty_registry", &[EMPTY]);
+    let empty_registry = hand_built!(&[EMPTY]);
     assert!(empty_registry.default_seed_records().is_err());
 
-    let whitespace_registry =
-        ConfigRegistry::__from_macro("whitespace_registry", &[WHITESPACE_ONLY]);
+    let whitespace_registry = hand_built!(&[WHITESPACE_ONLY]);
     assert!(whitespace_registry.default_seed_records().is_err());
 
-    let tabbed_registry = ConfigRegistry::__from_macro("tabbed_registry", &[TABBED]);
+    let tabbed_registry = hand_built!(&[TABBED]);
     assert!(tabbed_registry.default_seed_records().is_err());
 }
 
 #[test]
 fn registry_normalizes_and_validates_known_values() {
-    let registry = ConfigRegistry::__from_macro("registry", &[ENABLED, DEPENDENT]);
+    let registry = hand_built!(&[ENABLED, DEPENDENT]);
     let lookup = HashMap::from([("enabled".to_string(), "true".to_string())]);
 
     assert_eq!(
@@ -272,7 +275,7 @@ fn registry_normalizes_and_validates_known_values() {
 
 #[test]
 fn registry_dependency_validation_uses_lookup() {
-    let registry = ConfigRegistry::__from_macro("registry", &[ENABLED, DEPENDENT]);
+    let registry = hand_built!(&[ENABLED, DEPENDENT]);
     let failing_lookup = HashMap::from([("enabled".to_string(), "false".to_string())]);
 
     let error = registry
@@ -296,7 +299,7 @@ fn function_lookup_can_back_runtime_readers() {
 
 #[test]
 fn registry_converts_api_values_into_normalized_storage() {
-    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
+    let registry = hand_built!(&[PRIMARY]);
 
     assert_eq!(
         registry
@@ -309,7 +312,7 @@ fn registry_converts_api_values_into_normalized_storage() {
 
 #[test]
 fn registry_converts_registered_and_custom_values_for_storage() {
-    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
+    let registry = hand_built!(&[PRIMARY]);
 
     assert_eq!(
         registry
@@ -350,7 +353,7 @@ fn registry_converts_registered_and_custom_values_for_storage() {
 
 #[test]
 fn registry_refuses_a_registered_key_as_custom() {
-    let registry = ConfigRegistry::__from_macro("registry", &[PRIMARY]);
+    let registry = hand_built!(&[PRIMARY]);
 
     let error = registry.custom_value("primary", "x").unwrap_err();
     assert!(matches!(
@@ -370,7 +373,7 @@ fn registry_refuses_a_registered_key_as_custom() {
 
 #[test]
 fn registry_applies_definition_metadata_to_system_rows() {
-    let registry = ConfigRegistry::__from_macro("registry", &[DEPENDENT]);
+    let registry = hand_built!(&[DEPENDENT]);
     let row = SystemConfigEntry {
         id: 7,
         key: "dependent".to_string(),
@@ -398,7 +401,7 @@ fn registry_applies_definition_metadata_to_system_rows() {
 
 #[test]
 fn registry_builds_normalized_default_seed_records() {
-    let registry = ConfigRegistry::__from_macro("registry", &[ENABLED, DEPENDENT]);
+    let registry = hand_built!(&[ENABLED, DEPENDENT]);
 
     assert_eq!(
         registry.default_seed_records().unwrap(),
@@ -440,7 +443,7 @@ fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
     crate::define_config_registry! {
         static SEALED = [SIGNING_KEY.definition()];
     }
-    const ENVELOPE: &str = "v1:AAECAwQFBgcICQoL:c2VhbGVk";
+    const ENVELOPE: &str = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw";
     let lookup = HashMap::<String, String>::new();
     let definition = SEALED.require("signing_key").unwrap();
     assert!(definition.is_sealed() && definition.is_sensitive());
@@ -463,7 +466,9 @@ fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
     for plaintext in [
         "-----BEGIN PRIVATE KEY-----",
         "hunter2",
-        " v1:AAECAwQFBgcICQoL:c2VhbGVk",
+        " v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw",
+        // A ciphertext shorter than the GCM tag: never written by the sealer.
+        "v1:AAECAwQFBgcICQoL:c2VhbGVk",
     ] {
         let error = SEALED
             .normalize_value(&lookup, "signing_key", plaintext)

@@ -613,12 +613,17 @@ fn a_sealed_secret_stores_what_it_reads() {
     use crate::system::SealedSecret;
 
     const SEALED: ConfigKey<SealedSecret> = ConfigKey::new("sealed", SealedSecret::default);
-    crate::testing::assert_setting_round_trips(&SEALED, &["", "v1:AAECAwQFBgcICQoL:c2VhbGVk"]);
+    crate::testing::assert_setting_round_trips(
+        &SEALED,
+        &["", "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw"],
+    );
     assert_eq!(
         format!("{:?}", SealedSecret::default()),
         "SealedSecret { set: false }"
     );
-    let set: SealedSecret = "v1:AAECAwQFBgcICQoL:c2VhbGVk".parse().unwrap();
+    let set: SealedSecret = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw"
+        .parse()
+        .unwrap();
     assert_eq!(format!("{set:?}"), "SealedSecret { set: true }");
     assert!(set.envelope().is_some());
 }

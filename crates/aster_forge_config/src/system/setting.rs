@@ -142,7 +142,7 @@ impl SettingValue for EmailPolicyList {
 ///     static REGISTRY = [SIGNING_KEY.definition()];
 /// }
 /// let lookup = std::collections::HashMap::<String, String>::new();
-/// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "v1:AAECAwQFBgcICQoL:c2VhbGVk").is_ok());
+/// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw").is_ok());
 /// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "-----BEGIN PRIVATE KEY-----").is_err());
 /// assert!(REGISTRY.get("signing_key").is_some_and(|definition| definition.is_sensitive()));
 /// assert!(SealedSecret::SEALED);

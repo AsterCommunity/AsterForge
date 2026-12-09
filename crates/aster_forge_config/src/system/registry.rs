@@ -287,20 +287,19 @@ pub struct ConfigSeedRecord {
     pub description: String,
 }
 
-/// Which registry made a [`CheckedValue`] (#522): stamped once per
-/// [`define_config_registry!`](crate::define_config_registry) invocation from its module path,
-/// its static's name and its place in the source, so two registries never share one, even when
-/// they wrap the same definitions. Compared by value: the same in every build.
+/// Which registry made a [`CheckedValue`] (#522): the [`TypeId`](core::any::TypeId) of a
+/// private marker type that each [`define_config_registry!`](crate::define_config_registry)
+/// invocation declares inside its registry's initializer. No code outside that initializer can
+/// name the marker, so no other registry can carry the id, even one built over the same
+/// definitions; and there is no way to make one from text or to read one out. Compared by value,
+/// never by address.
+///
+/// ```compile_fail,E0423
+/// // No constructor: an id cannot be made, so it cannot be copied from another registry.
+/// let id = aster_forge_config::system::RegistryId(core::any::TypeId::of::<()>());
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct RegistryId(&'static str);
-
-impl RegistryId {
-    /// The id's text: `<module path>::<static> @ <file>:<line>:<column>`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
-}
+pub struct RegistryId(core::any::TypeId);
 
 /// Static registry of product configuration definitions. Built only by
 /// [`define_config_registry!`](crate::define_config_registry), which checks the keys at compile
@@ -312,14 +311,15 @@ pub struct ConfigRegistry {
 }
 
 impl ConfigRegistry {
-    /// The registry [`define_config_registry!`](crate::define_config_registry) builds. Public
-    /// only because exported macros expand in the caller's crate; call the macro, which stamps
-    /// an `id` no other invocation has.
+    /// The registry [`define_config_registry!`](crate::define_config_registry) builds, its id
+    /// the `TypeId` of `Marker`, a type private to the macro's expansion. Public only because
+    /// exported macros expand in the caller's crate; call the macro. A registry built here by
+    /// hand gets the id of a type its caller can name, never that of a macro-built registry.
     #[doc(hidden)]
     #[must_use]
-    pub const fn __from_macro(id: &'static str, definitions: &'static [ConfigDefinition]) -> Self {
+    pub const fn __from_macro<Marker: 'static>(definitions: &'static [ConfigDefinition]) -> Self {
         Self {
-            id: RegistryId(id),
+            id: RegistryId(core::any::TypeId::of::<Marker>()),
             definitions,
         }
     }
