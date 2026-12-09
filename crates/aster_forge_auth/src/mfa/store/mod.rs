@@ -12,14 +12,14 @@ use aster_forge_utils::time::storable;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Asterisk, Expr, Func, Query};
 use sea_orm::{
-    ActiveModelTrait as _, ColumnTrait as _, Condition, ConnectionTrait as _, DatabaseConnection,
-    DbErr, EntityTrait as _, QueryFilter as _, Set,
+    ColumnTrait as _, Condition, ConnectionTrait as _, DatabaseConnection, DbErr, EntityTrait as _,
+    QueryFilter as _, Set,
 };
 use zeroize::Zeroizing;
 
 use super::budget::{Admission, SecondFactorBudget, SecondFactorBudgetError};
 use super::recovery::{RecoveryCodeHash, RecoveryCodes};
-use super::totp::{TotpSecret, TotpStep, matching_step, parse_code, provisioning_uri};
+use super::totp::{TotpSecret, matching_step, parse_code, provisioning_uri};
 use crate::account::stage::Mfa;
 use crate::setting::RecoveryCodeCount;
 use crate::{AccountId, AuthTxn};

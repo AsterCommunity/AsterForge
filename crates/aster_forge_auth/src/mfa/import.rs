@@ -7,8 +7,8 @@ use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::storable;
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{Alias, Expr, Query};
-use sea_orm::{ConnectionTrait as _, DbErr};
+use sea_orm::DbErr;
+use sea_orm::sea_query::{Alias, Expr, ExprTrait as _, Query};
 use sea_orm_migration::prelude::SchemaManager;
 use zeroize::Zeroizing;
 
