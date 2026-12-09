@@ -515,13 +515,13 @@ async fn contract(backend: Backend) {
     activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
     activation::a_dead_link_checks_no_password(backend).await;
     activation::an_unparseable_username_cannot_activate(backend).await;
-    unactivated::an_unactivated_account_is_removed_after_its_window(backend).await;
-    unactivated::activation_links_end_with_the_window(backend).await;
-    unactivated::an_account_activated_meanwhile_stays(backend).await;
-    unactivated::a_referenced_account_is_skipped(backend).await;
-    unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend).await;
-    unactivated::an_imported_account_is_never_removed(backend).await;
-    unactivated::a_store_error_ends_the_run(backend).await;
+    Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
+    Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
+    Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
+    Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
+    Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;
+    Box::pin(unactivated::an_imported_account_is_never_removed(backend)).await;
+    Box::pin(unactivated::a_store_error_ends_the_run(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -546,7 +546,7 @@ async fn postgres_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
-    unactivated::a_held_account_is_skipped(Backend::Postgres).await;
+    Box::pin(unactivated::a_held_account_is_skipped(Backend::Postgres)).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -556,7 +556,7 @@ async fn mysql_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
-    unactivated::a_held_account_is_skipped(Backend::MySql).await;
+    Box::pin(unactivated::a_held_account_is_skipped(Backend::MySql)).await;
 }
 
 #[path = "flows/activation.rs"]
