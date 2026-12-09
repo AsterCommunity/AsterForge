@@ -2,11 +2,10 @@
 
 use std::time::Duration;
 
-use super::{MfaStore, Result, SecondFactorOutcome, lock_factor};
-use crate::mfa::SecondFactorBudget;
+use super::purpose::Plan;
+use super::{NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
+use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
 use crate::shared::stage::Mfa;
-use crate::sign_in::purpose::Plan;
-use crate::sign_in::{NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
 use aster_forge_db::lock::LockedOne;
 
 /// What [`MfaStore::second_factor_in`] decided.
@@ -83,7 +82,7 @@ impl MfaStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::verify_totp_in`] and [`Self::use_recovery_code_in`]; [`super::MfaStoreError::Database`]
+    /// As [`Self::verify_totp_in`] and [`Self::use_recovery_code_in`]; [`crate::mfa::MfaStoreError::Database`]
     /// for the factor row's lock. Return the error from the callback so the transaction rolls back.
     pub async fn second_factor_in<'t, P: SignInPurpose>(
         &self,
@@ -107,7 +106,7 @@ impl MfaStore {
                     pending
                         .abandon()
                         .await
-                        .map_err(super::MfaStoreError::Database)?;
+                        .map_err(crate::mfa::MfaStoreError::Database)?;
                     return Ok(decided(SignInDecision::SignInAgain));
                 }
                 match input {
@@ -127,7 +126,7 @@ impl MfaStore {
                 pending
                     .complete()
                     .await
-                    .map_err(super::MfaStoreError::Database)?,
+                    .map_err(crate::mfa::MfaStoreError::Database)?,
             ),
             SecondFactorOutcome::Rejected => SignInDecision::Rejected,
             SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
@@ -152,7 +151,7 @@ async fn needed<P: SignInPurpose>(
     let needed = pending
         .needed()
         .await
-        .map_err(super::MfaStoreError::Database)?;
+        .map_err(crate::mfa::MfaStoreError::Database)?;
     Ok(decided(SignInDecision::SecondFactorNeeded(needed)))
 }
 

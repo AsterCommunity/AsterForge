@@ -8,7 +8,7 @@ use crate::{AccountId, SessionVersion, VerifiedCredential};
 /// What a [`FirstFactor`] proves on its own, which the second-factor step reads under the
 /// account's lock ([`PendingSignIn`](super::PendingSignIn)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Factors {
+pub(super) enum Factors {
     /// One factor: signed in only when the account has no second factor, or with one passed.
     FirstOnly,
     /// A passkey asserted with user verification: both factors at once.
@@ -41,9 +41,9 @@ pub enum PasskeyVerification {
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FirstFactor {
-    pub(crate) account: AccountId,
-    pub(crate) session_version: SessionVersion,
-    pub(crate) factors: Factors,
+    pub(super) account: AccountId,
+    pub(super) session_version: SessionVersion,
+    pub(super) factors: Factors,
 }
 
 impl FirstFactor {

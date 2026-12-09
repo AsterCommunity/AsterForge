@@ -14,24 +14,30 @@ use sea_orm::{
 };
 
 use crate::accounts::entity::session as entity;
-use crate::accounts::{Account, AccountStoreError, Held, HeldSession, Result};
+use crate::accounts::{Account, AccountStoreError, Held, Result};
 use crate::shared::stage;
-use crate::sign_in::SignedIn;
 use crate::tokens::PairClaims;
 use crate::{
     AccountId, AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier,
     RefreshJti, Restriction, SessionId, SessionVersion, TokenLifetimes,
 };
 
+mod admin;
 mod bearer;
 mod catalog;
 mod cleanup;
+mod lock;
 pub(crate) mod pending;
 pub(crate) mod proof;
 mod refresh;
-pub(crate) mod rows;
+mod rows;
+mod signed_in;
+mod version;
 
+pub use admin::{Actor, AdminLock};
 pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
+pub(crate) use lock::live_row;
+pub use lock::{HeldSession, SessionLock};
 #[cfg(feature = "mfa")]
 pub use pending::PendingToken;
 pub use pending::{PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT, PendingLookup};
@@ -40,6 +46,7 @@ pub use proof::{
     SessionProofError,
 };
 pub use refresh::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal};
+pub use signed_in::SignedIn;
 
 use entity::Column;
 

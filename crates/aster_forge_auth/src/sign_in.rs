@@ -14,11 +14,18 @@ use purpose::Plan;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 mod factors;
+mod lock;
+#[cfg(feature = "mfa")]
+mod mfa;
 mod probe;
 #[cfg(all(test, feature = "mfa"))]
 mod tests;
 
+use crate::sessions::SignedIn;
 pub use factors::{FirstFactor, PasskeyVerification};
+pub use lock::{ContinuedLock, ReverifyLock, SignInLock};
+#[cfg(feature = "mfa")]
+pub use mfa::SignInDecision;
 
 /// A sign-in waiting for its second-factor step, on its account locked by
 /// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor) (a new session,
@@ -51,7 +58,7 @@ pub struct PendingSignIn<'t, S = stage::Account, P = NewSession> {
 }
 
 impl<'t, S, P> PendingSignIn<'t, S, P> {
-    pub(crate) const fn new(held: Held<'t, S>, purpose: P) -> Self {
+    const fn new(held: Held<'t, S>, purpose: P) -> Self {
         Self { held, purpose }
     }
 
@@ -82,32 +89,32 @@ impl<'t, S, P> PendingSignIn<'t, S, P> {
 
 impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
     /// What the second-factor step is to do with `input`, judged on the account under the lock.
-    pub(crate) fn plan<'a>(&self, input: P::Input<'a>) -> Plan<'a> {
+    fn plan<'a>(&self, input: P::Input<'a>) -> Plan<'a> {
         purpose::Complete::plan(&self.purpose, self.held.account(), input)
     }
 
     /// The witness, for the second-factor step's own reads and writes.
     #[cfg(feature = "mfa")]
-    pub(crate) const fn step_auth(&self) -> &AuthTxn<'t, stage::Mfa> {
+    const fn step_auth(&self) -> &AuthTxn<'t, stage::Mfa> {
         self.held.auth()
     }
 
     /// Completes the sign-in: only the second-factor step calls it, once the second factor
     /// passed or the account needs none. Confirming in place writes the session's sign-in time;
     /// a continued sign-in deletes its pending row.
-    pub(crate) async fn complete(self) -> Result<P::Done<'t>, aster_forge_db::DbError> {
+    async fn complete(self) -> Result<P::Done<'t>, aster_forge_db::DbError> {
         purpose::Complete::complete(self.purpose, self.held).await
     }
 
     /// What to answer when a code is needed: a new sign-in starts its pending row.
     #[cfg(feature = "mfa")]
-    pub(crate) async fn needed(self) -> Result<P::Needed, aster_forge_db::DbError> {
+    async fn needed(self) -> Result<P::Needed, aster_forge_db::DbError> {
         purpose::Complete::needed(self.purpose, self.held).await
     }
 
     /// The sign-in can never complete: a continued one deletes its pending row.
     #[cfg(feature = "mfa")]
-    pub(crate) async fn abandon(self) -> Result<(), aster_forge_db::DbError> {
+    async fn abandon(self) -> Result<(), aster_forge_db::DbError> {
         purpose::Complete::abandon(self.purpose, self.held).await
     }
 }
@@ -178,7 +185,7 @@ impl std::fmt::Debug for ReverifyInput<'_> {
 pub trait SignInPurpose: purpose::Complete {}
 
 /// The seal of [`SignInPurpose`], and what only the second-factor step calls.
-pub(crate) mod purpose {
+mod purpose {
     use super::{Account, Held, stage};
 
     /// What the second-factor step does, judged under the account's lock.
@@ -248,7 +255,7 @@ pub struct NewSession {
 }
 
 impl NewSession {
-    pub(crate) const fn new(factors: Factors) -> Self {
+    const fn new(factors: Factors) -> Self {
         Self { factors }
     }
 }
@@ -274,7 +281,7 @@ impl purpose::Complete for NewSession {
         self,
         held: Held<'_, stage::Mfa>,
     ) -> impl Future<Output = Result<SignedIn<'_>, aster_forge_db::DbError>> + Send {
-        std::future::ready(Ok(SignedIn { held }))
+        std::future::ready(Ok(SignedIn::new(held)))
     }
 
     #[cfg(feature = "mfa")]
@@ -302,7 +309,7 @@ pub struct Continued {
 }
 
 impl Continued {
-    pub(crate) const fn new(pending: String) -> Self {
+    const fn new(pending: String) -> Self {
         Self { pending }
     }
 }
@@ -332,7 +339,7 @@ impl purpose::Complete for Continued {
         held: Held<'_, stage::Mfa>,
     ) -> Result<SignedIn<'_>, aster_forge_db::DbError> {
         crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?;
-        Ok(SignedIn { held })
+        Ok(SignedIn::new(held))
     }
 
     #[cfg(feature = "mfa")]
@@ -357,7 +364,7 @@ pub struct InPlace {
 }
 
 impl InPlace {
-    pub(crate) const fn new(session: SessionId) -> Self {
+    const fn new(session: SessionId) -> Self {
         Self { session }
     }
 }
@@ -417,35 +424,6 @@ impl purpose::Complete for InPlace {
         _held: Held<'_, stage::Mfa>,
     ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
         std::future::ready(Ok(()))
-    }
-}
-
-/// A completed sign-in: the first factor and, where the account needs one, the second passed
-/// under the account's lock in this transaction. Issue the session from [`Self::held`] in this
-/// transaction. Only the second-factor step makes one.
-///
-/// ```compile_fail,E0277
-/// # fn copied<T: Clone>(_: &T) {}
-/// # fn signed_in(signed_in: aster_forge_auth::sign_in::SignedIn<'_>) {
-/// copied(&signed_in);
-/// # }
-/// ```
-#[derive(Debug)]
-#[must_use = "issue the session in this transaction"]
-pub struct SignedIn<'t> {
-    held: Held<'t, stage::Mfa>,
-}
-
-impl<'t> SignedIn<'t> {
-    /// The account's lock, at the `Mfa` stage, for the session's insert.
-    #[must_use = "insert the session through the lock's transaction"]
-    pub const fn held(&self) -> &Held<'t, stage::Mfa> {
-        &self.held
-    }
-
-    /// The account's lock, to move on to later stages.
-    pub fn into_held(self) -> Held<'t, stage::Mfa> {
-        self.held
     }
 }
 

@@ -1,14 +1,15 @@
 //! The second-factor step of a sign-in (`MfaStore::second_factor_in`): what each first factor
 //! needs on an account with and without TOTP, under the account's lock.
 
-use aster_forge_auth::accounts::{Account, AccountStoreError, ReverifyLock, SignInLock};
-use aster_forge_auth::mfa::SignInDecision;
+use aster_forge_auth::accounts::{Account, AccountStoreError};
 use aster_forge_auth::sessions::SessionProof;
 use aster_forge_auth::sessions::{SessionTokens, Sessions};
+use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_auth::sign_in::{
     FirstFactor, InPlace, NoSecondFactors, NoSecondFactorsError, PasskeyVerification,
     ReverifyInput, SecondFactorInput,
 };
+use aster_forge_auth::sign_in::{ReverifyLock, SignInLock};
 use aster_forge_auth::{
     JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
     TokenLifetimes,

@@ -139,7 +139,7 @@ pub struct Account {
     pub(super) status: AccountStatus,
     pub(super) has_password: bool,
     pub(super) must_change_password: bool,
-    pub(super) session_version: SessionVersion,
+    pub(crate) session_version: SessionVersion,
     pub(super) created_at: DateTime<Utc>,
 }
 

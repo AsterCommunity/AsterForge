@@ -2,8 +2,8 @@
 //! in, on the clock read under the lock, and nothing else about it changes. A product without
 //! second factors completes it with `NoSecondFactors`; the MFA tests cover the second-factor step.
 
-use aster_forge_auth::accounts::ReverifyLock;
 use aster_forge_auth::sessions::SessionProofError;
+use aster_forge_auth::sign_in::ReverifyLock;
 use aster_forge_auth::sign_in::{NoSecondFactors, ReverifyInput};
 
 use super::*;

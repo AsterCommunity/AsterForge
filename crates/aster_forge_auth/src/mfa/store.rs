@@ -27,9 +27,6 @@ use crate::{AccountId, AuthTxn};
 #[cfg(feature = "migrations")]
 pub(super) mod adopt;
 pub(crate) mod entity;
-mod sign_in;
-
-pub use sign_in::SignInDecision;
 
 use entity::{recovery_code, totp_factor};
 
@@ -158,7 +155,7 @@ pub enum MfaStoreError {
     Database(#[from] DbError),
 }
 
-type Result<T> = std::result::Result<T, MfaStoreError>;
+pub(crate) type Result<T> = std::result::Result<T, MfaStoreError>;
 
 fn database(error: sea_orm::DbErr) -> MfaStoreError {
     MfaStoreError::Database(DbError::from(error))
@@ -385,7 +382,7 @@ fn check_label(field: MfaField, label: &str) -> Result<()> {
 }
 
 /// Locks the account's factor row (the `Mfa` stage's lock), if there is one.
-async fn lock_factor(
+pub(crate) async fn lock_factor(
     db: &impl InTransaction,
     account: AccountId,
 ) -> Result<LockedOne<'_, totp_factor::Model>> {

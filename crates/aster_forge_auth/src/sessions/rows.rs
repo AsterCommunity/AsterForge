@@ -13,7 +13,7 @@ use crate::accounts::Result;
 use crate::{AccountId, RefreshJti, Restriction, SessionId};
 
 /// The stored name of `restriction`.
-pub(crate) const fn restriction_name(restriction: Restriction) -> &'static str {
+pub(super) const fn restriction_name(restriction: Restriction) -> &'static str {
     match restriction {
         Restriction::None => "none",
         Restriction::MustChangePassword => "must_change_password",
@@ -22,7 +22,7 @@ pub(crate) const fn restriction_name(restriction: Restriction) -> &'static str {
 }
 
 /// The restriction a stored name stands for; `None` for anything the store never wrote.
-pub(crate) fn restriction_of(name: &str) -> Option<Restriction> {
+pub(super) fn restriction_of(name: &str) -> Option<Restriction> {
     match name {
         "none" => Some(Restriction::None),
         "must_change_password" => Some(Restriction::MustChangePassword),
@@ -32,7 +32,7 @@ pub(crate) fn restriction_of(name: &str) -> Option<Restriction> {
 }
 
 /// The restriction a new session of `account` gets: fixed at issue, from the account.
-pub(crate) const fn restriction_for(account: &Account) -> Restriction {
+pub(super) const fn restriction_for(account: &Account) -> Restriction {
     if account.must_change_password() {
         Restriction::MustChangePassword
     } else {
@@ -41,7 +41,7 @@ pub(crate) const fn restriction_for(account: &Account) -> Restriction {
 }
 
 /// The stored name of `credential`.
-pub(crate) const fn credential_name(credential: SessionCredential) -> &'static str {
+pub(super) const fn credential_name(credential: SessionCredential) -> &'static str {
     match credential {
         SessionCredential::Browser => "browser",
         SessionCredential::Bearer => "bearer",
@@ -49,7 +49,7 @@ pub(crate) const fn credential_name(credential: SessionCredential) -> &'static s
 }
 
 /// The credential a stored name stands for; `None` for anything the store never wrote.
-pub(crate) fn credential_of(name: &str) -> Option<SessionCredential> {
+pub(super) fn credential_of(name: &str) -> Option<SessionCredential> {
     match name {
         "browser" => Some(SessionCredential::Browser),
         "bearer" => Some(SessionCredential::Bearer),
@@ -58,18 +58,18 @@ pub(crate) fn credential_of(name: &str) -> Option<SessionCredential> {
 }
 
 /// A browser session's current pair, as its row keeps it to sign the same pair again.
-pub(crate) struct CurrentPair {
+pub(super) struct CurrentPair {
     /// The current refresh token's id.
-    pub(crate) jti: RefreshJti,
+    pub(super) jti: RefreshJti,
     /// When the pair was issued.
-    pub(crate) issued_at: DateTime<Utc>,
+    pub(super) issued_at: DateTime<Utc>,
     /// When its access token expires.
-    pub(crate) access_expires_at: DateTime<Utc>,
+    pub(super) access_expires_at: DateTime<Utc>,
 }
 
 /// `row`'s current pair; `None` when a column is missing or invalid (a corrupt browser row, or a
 /// bearer row).
-pub(crate) fn current_pair(row: &session::Model) -> Option<CurrentPair> {
+pub(super) fn current_pair(row: &session::Model) -> Option<CurrentPair> {
     Some(CurrentPair {
         jti: RefreshJti::new(row.current_refresh_jti.clone()?).ok()?,
         issued_at: row.current_issued_at?,
@@ -79,7 +79,7 @@ pub(crate) fn current_pair(row: &session::Model) -> Option<CurrentPair> {
 
 /// Whether `row` is a live session of `account` at `now`: not revoked, not expired, issued at the
 /// account's current version, and the account may sign in.
-pub(crate) fn is_live(row: &session::Model, account: &Account, now: DateTime<Utc>) -> bool {
+pub(super) fn is_live(row: &session::Model, account: &Account, now: DateTime<Utc>) -> bool {
     row.account_id == account.id().get()
         && row.revoked_at.is_none()
         && now < row.refresh_expires_at
@@ -89,7 +89,7 @@ pub(crate) fn is_live(row: &session::Model, account: &Account, now: DateTime<Utc
 
 /// Locks the session row `id` (`FOR UPDATE` on `PostgreSQL` and `MySQL`; `SQLite` holds the
 /// writer lock) and reads it, after the account's lock.
-pub(crate) async fn lock<'t>(
+pub(super) async fn lock<'t>(
     txn: &'t impl InTransaction,
     id: &SessionId,
 ) -> Result<LockedOne<'t, session::Model>> {
@@ -99,7 +99,7 @@ pub(crate) async fn lock<'t>(
 }
 
 /// Which of an account's live sessions [`revoke_live`] ends.
-pub(crate) enum LiveOf<'a> {
+pub(super) enum LiveOf<'a> {
     /// All of them, of both kinds: a version bump.
     Every,
     /// The browser sessions but this one: sign out other devices.
@@ -110,7 +110,7 @@ pub(crate) enum LiveOf<'a> {
 
 /// Revokes `which` of the live sessions of `account` at `now`, under the account's lock. The cleanup takes an account's lock before its rows and skips a held account, so
 /// the two never wait for each other.
-pub(crate) async fn revoke_live(
+pub(super) async fn revoke_live(
     conn: &impl ConnectionTrait,
     account: AccountId,
     now: DateTime<Utc>,

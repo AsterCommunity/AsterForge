@@ -92,10 +92,7 @@ pub(crate) use rows::live_ids;
 
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
-pub use held::{
-    AccountLock, Actor, AdminHeld, AdminLock, ContinuedLock, Created, DeletedHeld, DeletedLock,
-    Held, HeldSession, HoldsAccount, ReverifyLock, SessionLock, SignInLock,
-};
+pub use held::{AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,

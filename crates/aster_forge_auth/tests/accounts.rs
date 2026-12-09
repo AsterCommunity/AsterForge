@@ -20,11 +20,12 @@ use std::sync::Arc;
 
 use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount, NewStanding,
-    SessionLock, SignInLock,
 };
+use aster_forge_auth::sessions::SessionLock;
 use aster_forge_auth::sessions::{
     LiveRequest, Recency, SessionKind, SessionProof, SessionTokens, Sessions,
 };
+use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };

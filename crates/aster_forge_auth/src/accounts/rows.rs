@@ -299,7 +299,7 @@ async fn stamp_new(
 }
 
 /// Writes the session version of an account the transaction holds.
-pub(super) async fn set_session_version(
+pub(crate) async fn set_session_version(
     txn: &impl InTransaction,
     id: AccountId,
     version: i64,
