@@ -1630,6 +1630,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
+  were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
+  `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC
+  step now goes through one private module on the pinned `icu_normalizer` 2.4.0 and its data
+  (Unicode 18.0.0); `unicode-normalization` is no longer a dependency. `icu_normalizer` and
+  `icu_normalizer_data` are now regular dependencies, not part of feature `name-key` (`idna`
+  already pulled `icu_normalizer` into every build). No API change; pinned vectors hold file-name
+  NFC and the name key together. Stored names and addresses keep their form: Unicode's
+  normalization stability fixes the result for every character both versions assign.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
