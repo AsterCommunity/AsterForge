@@ -307,9 +307,10 @@ async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
 // --- Tokens ---------------------------------------------------------------------------------------
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// A session lives a day unless refreshed, longer than every clock move of these tests.
 const LIFETIMES: TokenLifetimes = TokenLifetimes {
     access: TokenLifetime::secs::<60>(),
-    refresh: TokenLifetime::secs::<600>(),
+    refresh: TokenLifetime::secs::<86_400>(),
 };
 
 fn jwt_domain() -> JwtDomain {

@@ -293,7 +293,7 @@ pub(super) async fn the_migration_error_lists_refusals_without_addresses(backend
         panic!("a migration error");
     };
     assert!(
-        report.starts_with("7 legacy account values cannot be imported"),
+        report.starts_with("8 legacy account values cannot be imported"),
         "{report}"
     );
     assert!(

@@ -61,7 +61,7 @@ pub(super) async fn a_session_is_live_until_it_ends(backend: Backend) {
     );
 
     let (expiring, _) = live_session(&db, &alice, T0).await;
-    let after_refresh_expiry = T0 + 600;
+    let after_refresh_expiry = T0 + LIFETIMES.refresh.get::<i64>();
     let sessions = sessions_at(&db, after_refresh_expiry).await;
     assert!(
         matches!(
@@ -212,7 +212,7 @@ pub(super) async fn the_cleanup_deletes_only_what_ended(backend: Backend) {
     let alice = alice(&db, &store).await;
     let (live, _) = live_session(&db, &alice, T0).await;
     let (_, revoked_live) = live_session(&db, &alice, T0).await;
-    let (_expired, _) = live_session(&db, &alice, T0 - 1_000).await;
+    let (_expired, _) = live_session(&db, &alice, T0 - 100_000).await;
     let sessions = sessions_at(&db, T0).await;
     with_transaction(&AuthConnection::new(&db), async |auth| {
         let AccountLock::Held(held) = store.lock(auth, alice.id()).await? else {
@@ -289,7 +289,7 @@ pub(super) async fn concurrent_refreshes_get_one_pair(backend: Backend) {
 pub(super) async fn the_cleanup_and_a_bump_never_wait_for_each_other(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    for at in [T0 - 1_000, T0 - 900, T0] {
+    for at in [T0 - 100_000, T0 - 99_000, T0] {
         live_session(&db, &alice, at).await;
     }
     let mut connections = independent_connections(&database, 2).await;
