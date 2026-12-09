@@ -373,8 +373,13 @@ impl AccountStore {
         let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
         rows::set_session_version(&held.transaction(), account, stored, held.read_at()).await?;
         // Every live session ends with the version: revoked in the same transaction.
-        super::sessions::rows::revoke_live(&held.transaction(), account, held.read_at(), None)
-            .await?;
+        super::sessions::rows::revoke_live(
+            &held.transaction(),
+            account,
+            held.read_at(),
+            super::sessions::rows::LiveOf::Every,
+        )
+        .await?;
         held.held_mut().session_version = next;
         Ok(next)
     }
@@ -561,8 +566,9 @@ impl AccountStore {
     }
 }
 
-/// The session row of `session`, locked after the account's lock, if it is live for `account` at
-/// `now`: not revoked, not expired, of the account's current version.
+/// The session row of `session`, locked after the account's lock, if it is a live browser
+/// session of `account` at `now`: not revoked, not expired, of the account's current version. A
+/// bearer session (a launcher's) never acts as one.
 async fn live_row(
     txn: &impl aster_forge_db::transaction::InTransaction,
     account: &Account,
@@ -575,7 +581,9 @@ async fn live_row(
         return Ok(None);
     };
     let row = row.into_row();
-    Ok(super::sessions::rows::is_live(&row, account, now).then_some(row))
+    let browser = super::sessions::rows::credential_of(&row.kind)
+        == Some(super::sessions::SessionCredential::Browser);
+    Ok((browser && super::sessions::rows::is_live(&row, account, now)).then_some(row))
 }
 
 /// Whether the sign-in lies within [`RECENT_SIGN_IN`] of `now`, either way: another instance's

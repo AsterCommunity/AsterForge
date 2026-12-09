@@ -25,17 +25,23 @@ pub(in crate::accounts) struct Model {
     pub(in crate::accounts) signed_in_at: DateTimeUtc,
     /// When it was issued.
     pub(in crate::accounts) created_at: DateTimeUtc,
-    /// When the current refresh token expires.
+    /// When it ends unless renewed: a browser session's refresh expiry, a bearer token's expiry.
     pub(in crate::accounts) refresh_expires_at: DateTimeUtc,
     /// When it was revoked.
     pub(in crate::accounts) revoked_at: Option<DateTimeUtc>,
-    /// The current refresh token's id.
+    /// [`SessionCredential`](super::SessionCredential) as its stored name.
+    #[sea_orm(column_type = "String(StringLen::N(16))")]
+    pub(in crate::accounts) kind: String,
+    /// A bearer session's token, hashed.
+    #[sea_orm(column_type = "String(StringLen::N(64))", unique)]
+    pub(in crate::accounts) token_hash: Option<String>,
+    /// A browser session's current refresh token id.
     #[sea_orm(column_type = "String(StringLen::N(128))")]
-    pub(in crate::accounts) current_refresh_jti: String,
-    /// When the current pair was issued (whole seconds).
-    pub(in crate::accounts) current_issued_at: DateTimeUtc,
-    /// When the current access token expires (whole seconds).
-    pub(in crate::accounts) current_access_expires_at: DateTimeUtc,
+    pub(in crate::accounts) current_refresh_jti: Option<String>,
+    /// When a browser session's current pair was issued (whole seconds).
+    pub(in crate::accounts) current_issued_at: Option<DateTimeUtc>,
+    /// When a browser session's current access token expires (whole seconds).
+    pub(in crate::accounts) current_access_expires_at: Option<DateTimeUtc>,
     /// The refresh token's id the last rotation replaced.
     #[sea_orm(column_type = "String(StringLen::N(128))")]
     pub(in crate::accounts) previous_refresh_jti: Option<String>,

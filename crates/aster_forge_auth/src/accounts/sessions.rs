@@ -22,12 +22,14 @@ use crate::{
     RefreshJti, Restriction, SessionId, SessionVersion, TokenLifetimes,
 };
 
+mod bearer;
 mod catalog;
 mod cleanup;
 pub(super) mod entity;
 mod refresh;
 pub(super) mod rows;
 
+pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
 pub use refresh::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal};
 
 use entity::Column;
@@ -115,6 +117,10 @@ fn probe_claims() -> std::result::Result<PairClaims, AuthError> {
 /// - **Listed** for the product's device list ([`Self::list_in`]); the product keeps its own
 ///   extras (address, user agent, last seen) in a table keyed by the `sid`, with a foreign key to
 ///   this table that is `ON DELETE CASCADE`, which [`Self::connect`] checks.
+/// - **Of two kinds** ([`SessionCredential`]): a browser's signed pair, and a launcher's opaque
+///   bearer token ([`Self::issue_bearer_in`], [`Self::bearer`], [`Self::rotate_bearer_in`],
+///   [`Self::revoke_bearer_in`], [`Self::revoke_bearers_in`]), which never acts as a signed-in
+///   user.
 /// - **Cleaned** of ended rows ([`Self::delete_expired`]).
 ///
 /// It connects from the same `ForgeReady` as the [`AccountStore`](super::AccountStore).
@@ -292,11 +298,24 @@ impl LiveRequest {
     }
 }
 
+/// How the client holds a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionCredential {
+    /// A browser (or any web client): a signed access and refresh pair, rotated on refresh
+    /// ([`Sessions::issue_in`]). The only kind that acts as a signed-in user.
+    Browser,
+    /// A launcher: an opaque bearer token, stored only as its hash ([`Sessions::issue_bearer_in`]).
+    /// It never makes a session proof.
+    Bearer,
+}
+
 /// One live session, for the product's device list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionInfo {
     /// The session.
     pub session: SessionId,
+    /// How its client holds it.
+    pub credential: SessionCredential,
     /// When its user last proved who they are.
     pub signed_in_at: DateTime<Utc>,
     /// When it was issued.
@@ -374,9 +393,11 @@ impl Sessions {
             created_at: Set(now),
             refresh_expires_at: Set(refresh_expires_at),
             revoked_at: Set(None),
-            current_refresh_jti: Set(refresh_jti.as_str().to_owned()),
-            current_issued_at: Set(now),
-            current_access_expires_at: Set(access_expires_at),
+            kind: Set(rows::credential_name(SessionCredential::Browser).to_owned()),
+            token_hash: Set(None),
+            current_refresh_jti: Set(Some(refresh_jti.as_str().to_owned())),
+            current_issued_at: Set(Some(now)),
+            current_access_expires_at: Set(Some(access_expires_at)),
             previous_refresh_jti: Set(None),
             rotated_at: Set(None),
         })
@@ -427,7 +448,8 @@ impl Sessions {
                 account: account.id(),
                 column: "restriction",
             })?;
-        if !rows::is_live(&row, &account, now)
+        if rows::credential_of(&row.kind) != Some(SessionCredential::Browser)
+            || !rows::is_live(&row, &account, now)
             || claims.sub != account.public_id()
             || claims.session_version != account.session_version()
         {
@@ -460,8 +482,8 @@ impl Sessions {
         Ok(revoked.rows_affected == 1)
     }
 
-    /// Revokes every other live session of the account `held` locks, keeping its own (sign out
-    /// other devices). Returns how many.
+    /// Revokes every other live browser session of the account `held` locks, keeping its own
+    /// (sign out other devices); bearer sessions (launchers) stay. Returns how many.
     ///
     /// # Errors
     ///
@@ -472,7 +494,7 @@ impl Sessions {
             &lock.auth().transaction(),
             lock.account().id(),
             lock.locked_at(),
-            Some(session),
+            rows::LiveOf::BrowserBut(session),
         )
         .await
     }
@@ -486,7 +508,7 @@ impl Sessions {
         self.revoke_in(held.held(), held.session()).await
     }
 
-    /// The live sessions of `account`, newest first, for the product's device list.
+    /// The live sessions of `account`, both kinds, newest first, for the product's device list.
     ///
     /// # Errors
     ///
@@ -512,6 +534,7 @@ impl Sessions {
             .into_iter()
             .filter_map(|row| {
                 Some(SessionInfo {
+                    credential: rows::credential_of(&row.kind)?,
                     session: SessionId::new(row.id).ok()?,
                     signed_in_at: row.signed_in_at,
                     created_at: row.created_at,
@@ -556,7 +579,7 @@ impl Sessions {
 /// The stored form of `account`'s session version. An account's version was read from a signed
 /// 64-bit column and only `bump_session_version` moves it, which stops at the largest one, so the
 /// error is unreachable short of a corrupt row.
-fn version_column(account: &Account) -> Result<i64> {
+pub(super) fn version_column(account: &Account) -> Result<i64> {
     i64::try_from(account.session_version().value()).map_err(|_| AccountStoreError::CorruptRow {
         account: account.id(),
         column: "session_version",

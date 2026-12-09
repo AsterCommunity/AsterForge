@@ -116,7 +116,14 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 - **加锁**：`lock_session`、`lock_for_admin` 的操作者和 `reverify` 在账号锁之后再锁住并读一次会话行（`FOR UPDATE`），recency 用行里的登录时间判断。`SessionLock::Held(held)` 给出的 `HeldSession` 是账号锁和它的活会话合成的一个值，产品插入任何能给人访问权限的东西（passkey、应用密码、分享）时，仓储函数接受它作为见证，只有内核能造。
 - **refresh**：`sessions.refresh(&refresh_token, lifetimes)` 在会话行上轮换：先锁账号，再锁行。现行 id 换成新的一对；刚被换掉的 id 在 `REFRESH_REUSE_GRACE`（常量，10 秒）内再来，返回同一对（同样的 claims，从行里重新签）；本实例时钟落后于轮换时（实例间偏差、时钟回拨），差值为负，按零算，也在窗口内（窗口因此放宽了这段偏差）；窗口之后再来，只吊销这个会话（这一族 token），账号的其他会话不受影响（47，2026-12-09，参照 RFC 9700）。Drive 原来的“重用即全部吊销”和 Ygg 的“直接拒绝”都不再存在。
 - **吊销**：`revoke_in(&held, &sid)`（登出一台设备）、`revoke_others_in(&held_session)`（登出其他设备）、`sign_out_in(&held_session)`（登出这台）；后两个只接受 `HeldSession`，锁和会话不可能属于不同账号。`bump_session_version`（登出所有设备、管理员结束会话、密码重置）同时吊销账号所有仍有效的会话行。
-- **设备列表**：`sessions.list_in(conn, account)` 列出仍有效的会话，产品按 `sid` 拼上自己的附加信息。
+- **设备列表**：`sessions.list_in(conn, account)` 列出仍有效的会话（两种都列，`SessionInfo::credential` 区分浏览器和 bearer），产品按 `sid` 拼上自己的附加信息。
+- **bearer 会话（启动器，Yggdrasil 协议）**：同一张表、同一套生命周期，只是凭据不同（`SessionCredential::Bearer`）。协议本身留在 Ygg，Forge 只管会话。
+  - `issue_bearer_in(signed_in, lifetime, keep)` 对必须改密码的账号返回 `BearerIssue::Restricted`，什么都不写（启动器没法让用户改密码，用户先在网站上改）；否则写一行会话，只存新 token 的 SHA-256（token 是 32 个小写十六进制字符，和启动器现在见到的一样），并在同一把锁下吊销这个账号超出 `keep`（`BearerSessions`，1 到 100）的最旧的 bearer 会话，按最近一次轮换或签发排序。
+  - `sessions.bearer(&token)` 按 hash 查行再读账号，每个请求都查，不缓存；已吊销、过期、版本变了或账号不能登录时是 `None`。它不产生会话证明：启动器从不作为已登录用户行事，`live` 也不接受 bearer token。
+  - `rotate_bearer_in(&held, &token, lifetime)` 是启动器的 refresh：先不加锁按 hash 读行，确认属于锁住的账号之后才按主键锁行（`FOR UPDATE`）再检查一次，所以别的账号的行从不被锁；然后换新 token、保留 `sid`、续期，旧 token 立即失效。同一个 token 的第二次轮换（并发 refresh、重放）什么也拿不到。
+  - `revoke_bearers_in(&held)` 是启动器的登出：只吊销这个账号的 bearer 会话，浏览器会话不受影响，也不推进版本。`revoke_bearer_in(&held, &token)` 是 invalidate，按 token 的 hash 限定：并发 refresh 已经换掉的旧 token 什么也不吊销，换出来的会话留着。反过来，`revoke_others_in` 只吊销其他浏览器会话。版本推进两种都吊销。
+  - 数据库用一个 CHECK 约束（`ck_aster_forge_auth_sessions_kind`）把两种行的列分开：浏览器行有当前 token 对、没有 hash；bearer 行有 hash、没有 token 对和旧 refresh id、没有 restriction。读取时也再检查，不对就是 `CorruptRow`。
+  - Ygg 的协议附加信息（client token、选中的角色、临时失效）放在它自己按 `sid` 的附加信息表里，外键 `ON DELETE CASCADE`。
 - **清理**：`sessions.delete_expired(limit)` 分批删除已结束（已吊销或已过期）的行。每批先不加锁读出候选，再在事务里用 `SKIP LOCKED` 逐个按主键锁住候选所属、没人持有的账号（按整个主键查一行只加记录锁，不管优化器怎么看表的大小），再读一次哪些候选还在（另一个清理可能已经删了，MySQL 上删不存在的键会加间隙锁），只按主键删这些，删除时再判断一次已结束。它和其他路径一样先锁账号再锁会话行，从不等待，也不锁活着的行或范围：别的账号的登录和 refresh 不会等它，被持有的账号留到下一次清理。删除时的再判断让清理实例时钟走快时，也不会删掉另一个实例刚刷新的会话。
 - **产品的附加信息表**：按 `sid` 的外键必须 `ON DELETE CASCADE`，附加信息随会话一起删除；`RESTRICT` 会让每次清理都失败。`Sessions::connect(&ready, tokens)` 启动时读数据库目录，任何指向会话表的外键不是 `CASCADE` 就拒绝启动（`SessionsConnectError::ExtrasNotCascading`，写出表、约束和删除动作），产品不需要登记表名，也不会忘。
 - **升级**：账号导入把每个账号的 `session_version` 加一，所以升级前签发的每个 token（包括只检查版本的，比如 WOPI token）都在升级时失效；版本已经是最大值的行在判定时被拒，修复方式是 `ResetSessionVersion`。

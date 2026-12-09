@@ -102,8 +102,15 @@ fn session_table() -> EntityTable {
             names::SESSIONS_EXPIRY_INDEX,
             &[names::SESSION_REFRESH_EXPIRES_AT],
         )
+        .unique_index(
+            names::SESSIONS_TOKEN_HASH_INDEX,
+            &[names::SESSION_TOKEN_HASH],
+        )
+        .check(m20261209_000001_sessions::kind_check())
         .binary_key(names::SESSION_ID)
         .binary_key(names::SESSION_RESTRICTION)
+        .binary_key(names::SESSION_KIND)
+        .binary_key(names::SESSION_TOKEN_HASH)
         .binary_key(names::SESSION_CURRENT_REFRESH_JTI)
         .binary_key(names::SESSION_PREVIOUS_REFRESH_JTI)
         .foreign_key(ForgeForeignKey::new(

@@ -70,9 +70,17 @@ pub(crate) const SESSION_CURRENT_ACCESS_EXPIRES_AT: &str = "current_access_expir
 pub(crate) const SESSION_PREVIOUS_REFRESH_JTI: &str = "previous_refresh_jti";
 /// When the last rotation happened.
 pub(crate) const SESSION_ROTATED_AT: &str = "rotated_at";
+/// How the client holds the session: `browser` (a JWT pair) or `bearer` (an opaque token).
+pub(crate) const SESSION_KIND: &str = "kind";
+/// A bearer session's token, hashed (SHA-256, hex).
+pub(crate) const SESSION_TOKEN_HASH: &str = "token_hash";
 /// A session's rows by account, live ones first.
 pub(crate) const SESSIONS_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_sessions_account";
 /// Sessions by expiry, for the cleanup.
 pub(crate) const SESSIONS_EXPIRY_INDEX: &str = "idx_aster_forge_auth_sessions_expiry";
+/// The unique index on a bearer session's token hash.
+pub(crate) const SESSIONS_TOKEN_HASH_INDEX: &str = "idx_aster_forge_auth_sessions_token_hash";
+/// The check that keeps the two kinds' columns apart.
+pub(crate) const SESSIONS_KIND_CHECK: &str = "ck_aster_forge_auth_sessions_kind";
 /// The account a session belongs to.
 pub(crate) const SESSIONS_ACCOUNT_KEY: &str = "fk_aster_forge_auth_sessions_account_id";

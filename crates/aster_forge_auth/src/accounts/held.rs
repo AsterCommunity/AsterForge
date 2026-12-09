@@ -332,6 +332,8 @@ pub(super) mod sealed {
 
     /// What a store's write needs of the lock.
     pub trait HoldsAccount {
+        /// The held account.
+        fn held(&self) -> &Account;
         /// The held account, as the store keeps it current.
         fn held_mut(&mut self) -> &mut Account;
         /// The transaction the account is locked in.
@@ -341,6 +343,10 @@ pub(super) mod sealed {
     }
 
     impl<S> HoldsAccount for Held<'_, S> {
+        fn held(&self) -> &Account {
+            self.account()
+        }
+
         fn held_mut(&mut self) -> &mut Account {
             self.account_mut()
         }
@@ -355,6 +361,10 @@ pub(super) mod sealed {
     }
 
     impl<S> HoldsAccount for AdminHeld<'_, S> {
+        fn held(&self) -> &Account {
+            self.target.account()
+        }
+
         fn held_mut(&mut self) -> &mut Account {
             self.target.account_mut()
         }
