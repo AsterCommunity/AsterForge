@@ -188,6 +188,8 @@ pub(super) async fn an_account_activated_meanwhile_stays(backend: Backend) {
         ))
         .await
         .expect("alice activated");
+    // Every page's read reaches the point; only the first one, alice's, is the race.
+    selected.disarm();
     paused.release();
     assert_eq!(
         removal
