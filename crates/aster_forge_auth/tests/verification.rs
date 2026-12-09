@@ -6,6 +6,8 @@
 //!   store refuses to connect naming the table.
 //! - **Issue**: no secret in any column, codes keyed (not a plain SHA-256), supersession, re-issue
 //!   after consumption, purpose and subject binding, the account witness.
+//! - **Mailing again**: a live link is mailed again until half its lifetime; a new target, binding
+//!   or link key, or a plan whose issue was replaced, gives a new link.
 //! - **Expiry and attempts**: `expires_at - 1` live and `expires_at` dead, the lifetime cap,
 //!   attempt counting, malformed codes, a rollback restoring an attempt.
 //! - **Concurrency**: one winner among concurrent consumers; concurrent issues all complete; the
@@ -26,9 +28,9 @@ use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::{
     CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink,
-    Lifetime, LinkSecret, TokenTtl, VerificationField, VerificationFieldProblem, VerificationKind,
-    VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTarget,
-    VerificationTokenStore,
+    Lifetime, LinkKey, LinkSecret, TokenKeys, TokenTtl, VerificationField,
+    VerificationFieldProblem, VerificationKind, VerificationPurpose, VerificationStoreError,
+    VerificationSubject, VerificationTarget, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection, DOMAIN};
 #[cfg(feature = "database-container-tests")]
@@ -106,8 +108,27 @@ fn policy(attempts: u32) -> CodePolicy {
 
 const KEY: [u8; 32] = [0x42; 32];
 
-fn key() -> CodeHashKey {
-    CodeHashKey::new(&KEY).expect("key")
+fn key() -> TokenKeys {
+    TokenKeys::new(
+        CodeHashKey::new(&KEY).expect("key"),
+        LinkKey::new(&LINK_KEY).expect("link key"),
+    )
+}
+
+const LINK_KEY: [u8; 32] = [0x24; 32];
+
+/// Mails a link as a product does: plan it under the account's lock, then mail it at the `Token`
+/// stage (the live link again, or a new one).
+async fn mail_link<H: aster_forge_auth::stage::Holder>(
+    store: &VerificationTokenStore,
+    token: &aster_forge_auth::AuthTxn<'_, Token, H>,
+    purpose: &VerificationPurpose,
+    subject: &VerificationSubject,
+    target: Option<&VerificationTarget>,
+    lifetime: Lifetime,
+) -> Result<IssuedLink, VerificationStoreError> {
+    let plan = store.plan_link_in(token, purpose, subject, target).await?;
+    store.mail_link_in(token, plan, lifetime).await
 }
 
 /// The product startup with the auth domain extended, its stores reading `clock`.
@@ -192,7 +213,8 @@ async fn issue_link(
     purpose: &VerificationPurpose,
     target: Option<&VerificationTarget>,
 ) -> IssuedLink {
-    as_account!(db, account, |subject, token| store.issue_link_in(
+    as_account!(db, account, |subject, token| mail_link(
+        &store,
         token,
         purpose,
         &subject,
@@ -345,6 +367,10 @@ async fn contract(backend: Backend) {
     codes_are_keyed_and_single_use(backend).await;
     issuing_again_supersedes(backend).await;
     a_consumed_token_is_issued_again(backend).await;
+    a_live_link_is_mailed_again_until_half_its_lifetime(backend).await;
+    a_changed_target_issues_a_new_link(backend).await;
+    a_key_change_issues_a_new_link(backend).await;
+    a_stale_plan_issues_a_new_link(backend).await;
     purpose_and_subject_bind_tokens(backend).await;
     account_subjects_need_their_account_held(backend).await;
     tokens_expire_exactly_at_expires_at(backend).await;
@@ -437,6 +463,8 @@ mod concurrency;
 mod expiry;
 #[path = "verification/issuing.rs"]
 mod issuing;
+#[path = "verification/remailing.rs"]
+mod remailing;
 #[path = "verification/snapshots.rs"]
 mod snapshots;
 
@@ -460,5 +488,9 @@ use issuing::{
     a_consumed_token_is_issued_again, codes_are_keyed_and_single_use, issuing_again_supersedes,
     links_are_single_use_and_never_stored, purpose_and_subject_bind_tokens,
     the_set_makes_the_store_ready,
+};
+use remailing::{
+    a_changed_target_issues_a_new_link, a_key_change_issues_a_new_link,
+    a_live_link_is_mailed_again_until_half_its_lifetime, a_stale_plan_issues_a_new_link,
 };
 use snapshots::list_reads_every_token_of_a_purpose;

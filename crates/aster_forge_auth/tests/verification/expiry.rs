@@ -9,7 +9,8 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = account_subject(&db, ALICE).await;
-    let error = as_account!(&db, BOB, |_bob, token| store.issue_link_in(
+    let error = as_account!(&db, BOB, |_bob, token| mail_link(
+        &store,
         token,
         &RESET,
         &alice,
@@ -182,7 +183,8 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let capped = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
+    let capped = as_account!(&db, ALICE, |subject, token| mail_link(
+        &store,
         token,
         &RESET,
         &subject,
@@ -208,7 +210,8 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
     assert_eq!(code.expires_at(), at(T0 + 150));
 
     let rows = row_count(&db).await;
-    let error = as_account!(&db, BOB, |subject, token| store.issue_link_in(
+    let error = as_account!(&db, BOB, |subject, token| mail_link(
+        &store,
         token,
         &RESET,
         &subject,
