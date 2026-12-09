@@ -69,8 +69,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `RegistrationWindow` (`accounts::RegistrationWindow`, 10 minutes to 30 days):
   `AccountStore::connect_with(&ready, window)` replaces `connect`, and `FlowStores::connect` takes
   the window too. `AccountStore::create` first claims the username in the new
-  `aster_forge_auth_username_holds` (accounts domain, a new migration entry: extend
-  `accounts::migrations()` again), one upsert whose row lock makes a concurrent `create` of the
+  `aster_forge_auth_username_holds` (a new entry in `accounts::migrations()`: a product that
+  extends the set already gets it on its next migration run), one upsert whose row lock makes a concurrent `create` of the
   name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
   `TakenAddress` (`auth()` for the product's SQL), which `AccountStore::hold_in(taken)` turns into
   a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
