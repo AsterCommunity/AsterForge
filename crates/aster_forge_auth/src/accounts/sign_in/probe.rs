@@ -2,7 +2,34 @@
 //! asks the catalog about them: the table names and the key every one has. The MFA domain's own
 //! entities (feature `mfa`) are the tables; a test pins these names to them.
 
-use aster_forge_db::schema::TableSpec;
+use aster_forge_db::clock::Clock;
+use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use sea_orm::DatabaseConnection;
+
+use crate::ACCOUNTS_DOMAIN;
+
+/// The verified connection and the process's clock, for the catalog check: a store of no table
+/// of its own, so `ForgeStore::connect` always gives it.
+pub(super) struct Catalog {
+    /// The verified connection.
+    pub(super) db: DatabaseConnection,
+    /// The `ForgeReady`'s clock.
+    pub(super) clock: Clock,
+}
+
+impl ForgeStore for Catalog {
+    const DOMAIN: ReverseDns = ACCOUNTS_DOMAIN;
+    type Config = ();
+
+    fn tables() -> Vec<TableSpec> {
+        Vec::new()
+    }
+
+    fn assemble(proof: Verified<Self>, (): ()) -> Self {
+        let (db, clock) = proof.into_parts();
+        Self { db, clock }
+    }
+}
 
 /// `aster_forge_auth_totp_factors`, by its key.
 pub(super) mod totp_factors {

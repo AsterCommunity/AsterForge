@@ -2,7 +2,7 @@
 //! the second-factor step completed it, and [`NoSecondFactors`] for a product without them.
 
 use aster_forge_db::DbError;
-use aster_forge_db::schema::{ForgeReady, SchemaCheckError, SchemaGap};
+use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaCheckError, SchemaGap};
 use chrono::{DateTime, Utc};
 
 use super::held::Held;
@@ -147,7 +147,10 @@ impl NoSecondFactors {
     /// [`NoSecondFactorsError::SecondFactorsMigrated`] when either table, or anything of that
     /// name, exists; [`NoSecondFactorsError::Catalog`] when the catalog query failed.
     pub async fn connect(ready: &ForgeReady) -> Result<Self, NoSecondFactorsError> {
-        let (db, clock) = ready.clone().into_parts();
+        // No table of its own, so it always connects; failing closed all the same.
+        let Ok(probe::Catalog { db, clock }) = probe::Catalog::connect(ready) else {
+            return Err(NoSecondFactorsError::SecondFactorsMigrated);
+        };
         match aster_forge_db::schema::verify(&db, probe::tables(), clock).await {
             Err(SchemaCheckError::SchemaOutdated(outdated))
                 if outdated
