@@ -91,7 +91,21 @@ pub trait Width: Copy + sealed::Sealed {
 mod sealed {
     /// Seals [`super::Width`].
     pub trait Sealed {}
+
+    /// Seals [`super::Setting`].
+    pub trait SealedSetting {}
 }
+
+/// A setting type of this module: a [`Bounded`] value, [`Switch`] or [`FiniteF32`]. Names the
+/// setting [`SettingError::is_for`] asks about.
+pub trait Setting: sealed::SealedSetting + 'static {}
+
+impl<B: Bounds> sealed::SealedSetting for Bounded<B> {}
+impl<B: Bounds> Setting for Bounded<B> {}
+impl sealed::SealedSetting for Switch {}
+impl Setting for Switch {}
+impl sealed::SealedSetting for FiniteF32 {}
+impl Setting for FiniteF32 {}
 
 /// The largest `usize`, as a `u64`.
 const USIZE_MAX: u64 = if usize::BITS >= u64::BITS {
@@ -226,7 +240,9 @@ impl<B: Bounds> From<Bounded<B>> for u64 {
     }
 }
 
-/// A stored setting: a decimal number, surrounding whitespace ignored.
+/// A stored setting: a decimal number, surrounding whitespace ignored, as `u64` reads it: a leading
+/// `+` and leading zeros are accepted (`+5`, `007`), and a number beyond `u64` is
+/// [`SettingProblem::NotANumber`], not out of range.
 impl<B: Bounds> FromStr for Bounded<B> {
     type Err = SettingError;
 
@@ -305,8 +321,9 @@ impl<B: Bounds> serde::Serialize for Bounded<B> {
     }
 }
 
-/// A finite `f32`: a stored decimal number, surrounding whitespace ignored; infinities and NaN
-/// are refused.
+/// A finite `f32`: a stored decimal number, surrounding whitespace ignored, as `f32` reads it;
+/// infinities and NaN are refused, also a number too large for `f32` (`1e39`), while one too
+/// small rounds to zero (`1e-50`). Text that is not a number is [`SettingProblem::NotFinite`].
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct FiniteF32(f32);
 
@@ -450,11 +467,11 @@ pub struct SettingError {
 impl SettingError {
     /// A refusal of a value of the setting `B`.
     fn of<B: Bounds>(problem: SettingProblem) -> Self {
-        Self::named::<B>(B::NAME, problem)
+        Self::named::<Bounded<B>>(B::NAME, problem)
     }
 
     /// A refusal of a value of `T`, named `setting`.
-    fn named<T: 'static>(setting: &'static str, problem: SettingProblem) -> Self {
+    fn named<T: Setting>(setting: &'static str, problem: SettingProblem) -> Self {
         Self {
             setting,
             of: TypeId::of::<T>(),
@@ -468,11 +485,11 @@ impl SettingError {
         self.setting
     }
 
-    /// Whether this refused a value of the setting `B` (for a [`Bounded`] value), or of `T`
-    /// itself ([`FiniteF32`], [`Switch`]): the typed way to branch on which setting failed.
+    /// Whether this refused a value of `S`, such as `aster_forge_auth::TokenLifetime` or
+    /// [`Switch`]: the typed way to branch on which setting failed.
     #[must_use]
-    pub fn is_for<B: 'static>(&self) -> bool {
-        self.of == TypeId::of::<B>()
+    pub fn is_for<S: Setting>(&self) -> bool {
+        self.of == TypeId::of::<S>()
     }
 
     /// Why it was refused.

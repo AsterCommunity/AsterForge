@@ -42,10 +42,10 @@ fn policy(
 ) -> std::result::Result<LoginBackoffPolicy, Refusal> {
     // Which setting refused, told by its type rather than by its name.
     let setting = |error: SettingError| {
-        if error.is_for::<BackoffThresholdBounds>() {
+        if error.is_for::<BackoffThreshold>() {
             Refusal::Threshold
         } else {
-            assert!(error.is_for::<BackoffSecondsBounds>(), "{error}");
+            assert!(error.is_for::<BackoffSeconds>(), "{error}");
             Refusal::Seconds
         }
     };

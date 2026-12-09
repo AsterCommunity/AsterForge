@@ -214,7 +214,7 @@ pub use registry::{
 };
 pub use runtime::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
-    RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
+    Loaded, RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
     normalize_parsed, read_parsed,
 };
 #[cfg(feature = "store")]

@@ -703,7 +703,7 @@ Forge 提供两条 runtime cache 路径：
 每个运行时设置都按一个类型读（#478）：`aster_forge_utils::setting` 的 `Bounded<B>`（范围内的整数，范围由标记类型给出；Forge 自带 `Positive`、`NonNegative`）、`Switch`（`true/1/yes/on`、`false/0/no/off`）、`FiniteF32`，Forge 自己的设置类型（`aster_forge_auth::TokenLifetime` 等，同一个 `Bounded`），只接受 `true`/`false` 的 `bool`，`String`，或产品自己实现 `FromStr` 的类型（错误的 `Display` 不能包含输入）。原来按数字类型分的 `read_*`、`parse_*`、`normalize_*_config_value` 和 `ConfigValueLookup::first_refusal` 已删除：它们对非法值静默退回默认值，启动时也一样。
 
 - **读取**：`read_parsed(lookup, key, default) -> Result<T, ConfigReadError>`。没有存储值时返回默认值；存储值解析不了时返回 `ConfigReadError`，`Display` 只写 key（`the stored value of <key> is invalid`），类型的解析错误是 `source()`（例如 `SettingError`：哪个设置、允许的范围），从不包含存储的文本。它不记日志。打印给运维时要打印整条错误链，只有 key 看不出该怎么改。
-- **保存**：`normalize_parsed::<T>(lookup, key, value)` 解析后按类型的 `Display` 存储（`yes` → `true`，` 30 ` → `30`），形状就是 `ConfigNormalizer`，定义里直接写 `normalize_fn: Some(normalize_parsed::<Bounded<Positive>>)`。解析不了时返回 `ConfigCoreError::RejectedValue`，带 key，解析错误是 source。
+- **保存**：`normalize_parsed::<T>(lookup, key, value)` 解析后按类型的 `Display` 存储（` 30 ` → `30`；string 类型定义上的 `Switch` 把 `yes` 存成 `true`），形状就是 `ConfigNormalizer`，定义里直接写 `normalize_fn: Some(normalize_parsed::<Bounded<Positive>>)`。解析不了时返回 `ConfigCoreError::RejectedValue`，带 key，解析错误是 source。registry 先按定义声明的类型做结构检查，再运行 normalizer：boolean 类型的定义只接受 `true` / `false`（去掉首尾空白后存储，`bool` 和 `Switch` 都能读），`Switch` 的 `yes`、`on`、`1` 只能来自 string 类型的定义。
 - **规则**：存储的值解析不了时，**启动时拒绝启动**，错误写明 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN，恢复后记一次 INFO。这由下面的 `DerivedConfig` 实现，产品不再自己写。
 
 ```rust
@@ -728,32 +728,31 @@ struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    fn new() -> Result<Self, ConfigReadError> {
-        let values = Arc::new(SyncRuntimeConfig::new());
-        // 现在就从当前配置构建一次（通常还是空的，只有默认值）。
-        let token_lifetimes = DerivedConfig::new(values.clone(), token_lifetimes)?;
-        Ok(Self { values, token_lifetimes })
+    // 启动时第一次加载：存储的值解析不了就拒绝启动，错误写明 key。
+    async fn load_at_startup(store: &SystemConfigStore) -> Result<Self, AppError> {
+        let loaded = SyncRuntimeConfig::load_at_startup(store.list_all().await?);
+        Ok(Self {
+            token_lifetimes: DerivedConfig::new(&loaded, token_lifetimes)?,
+            values: loaded.into_config(),
+        })
     }
 
-    // 启动时第一次加载：存储的值解析不了就拒绝启动，错误写明 key。
-    async fn load_at_startup(&self, store: &SystemConfigStore) -> Result<(), AppError> {
-        self.values.replace(store.list_all().await?);
-        self.token_lifetimes.check()?;
-        Ok(())
+    // 之后的加载：保留上一个有效值，不需要 Loaded。
+    async fn reload(&self, store: &SystemConfigStore) -> Result<Vec<RuntimeConfigChange>, AppError> {
+        Ok(self.values.replace(store.list_all().await?))
     }
 }
 
 let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中被拒的值保留上一个有效值
 ```
 
-- `new` 立即用当前配置构建一次，所以值总是存在，`get()` 不会失败；当前配置里有解析不了的值时 `new` 返回 `ConfigReadError`。
-- `check()` 是启动检查：用当前配置构建，解析不了就返回 `ConfigReadError`（不记日志，保留的值不变）；成功时替换保留的值。
+- 只能从启动时加载的配置创建：`SyncRuntimeConfig::load_at_startup(rows)` 返回 `Loaded`（配置 crate 外无法构造），`DerivedConfig::new(&loaded, build)` 是唯一的构造方式，立即用加载的行构建；有解析不了的值就返回 `ConfigReadError`，产品拒绝启动。之后的加载都是对 `loaded.into_config()` 返回的缓存 `replace`，不需要 `Loaded`。所以不存在“忘了启动检查”的路径。
 - 配置和构建函数在创建时绑定，一个派生值不会被喂两份配置或两个函数。
 - `get()` 直接和 `SyncRuntimeConfig` 比较 revision，不依赖通知：改了值的 `replace` / `apply` / `remove` 返回之后，后续每次 `get()` 都来自新配置，或者在新值被拒时是上一个有效值。它不会比进程内配置更旧；进程内配置本身因漏掉跨进程通知而变旧，不归它管。
 - 只有这些调用报告的变更才算：只动了 `updated_at` / `updated_by` 的 row，和等待重启的变更，都不触发重建。
 - 值总是存在它所用快照的 revision 之下。构建期间又有变更时，下一次 `get()` 会再构建。
 - 同时遇到变更的读者等同一次构建，所以拒绝每次变更只记一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
-- 运行中构建被拒时，保留上一个有效值，并记在新 revision 之下，下次变更前不再构建。每个被拒的存储值（key 加存储的文本）记一次 WARN，只带 `key`，从不带值；同一个被拒的值遇到别的变更不再 WARN，换成另一个非法值会再 WARN。错误链（类型的解析错误可能是产品的）用 `EscapedChain` 记在 DEBUG。之后第一次构建成功记一次 INFO `runtime config accepted again`。构建在第一个被拒的值处停止，所以第二个非法值要在第一个修好之后才报告。
+- 运行中构建被拒时，保留上一个有效值，并记在新 revision 之下，下次变更前不再构建。每个被拒的存储值（key 加存储的文本）记一次 WARN，只带 `key`，从不带值；同一个被拒的值遇到别的变更不再 WARN，换成另一个非法值会再 WARN。被这个拒绝挡住的别的变更（同一个构建读的其他 key，本身可能合法）每次记一条 INFO `runtime config change held back by a refused value`，带被拒的 key。每个 `DerivedConfig` 各自报告：两个派生值都读同一个非法 key 时各记一次。错误链（类型的解析错误可能是产品的）用 `EscapedChain` 记在 DEBUG。之后第一次构建成功记一次 INFO `runtime config accepted again`。构建在第一个被拒的值处停止，所以第二个非法值要在第一个修好之后才报告。
 - 构建函数里 panic 会传到执行它的那次调用，什么都不存；下一次 `get()` 重新构建。非法值要返回 `ConfigReadError`，不要 panic。
 - 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。
 

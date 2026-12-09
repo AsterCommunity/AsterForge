@@ -75,7 +75,7 @@ Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产�
 
 ### setting
 
-规则写在类型里的设置（#475、#478）。配置值在加载或保存时解析成这个类型，不合规时返回 `SettingError`：`Display` 写明设置名和规则，从不包含被拒的文本；`is_for::<B>()` 按类型判断是哪个设置。
+规则写在类型里的设置（#475、#478）。配置值在加载或保存时解析成这个类型，不合规时返回 `SettingError`：`Display` 写明设置名和规则，从不包含被拒的文本；`is_for::<S>()` 按类型判断是哪个设置（`S` 是设置类型本身：`Bounded<…>`、auth 的 `TokenLifetime`、`Switch`、`FiniteF32`，由密封的 `Setting` trait 限定）。
 
 - `Bounded<B: Bounds>`：范围内的整数。范围和名字由一个标记类型给出（`impl Bounds { MIN, MAX, NAME }`，再选 `DurationBounds` 或 `CountBounds`）。常量用 `secs::<N>()`（时长）或 `new::<N>()`（数量）构造，越界编译不过；配置值用 `FromStr`（十进制，忽略首尾空白）、`TryFrom<u64>` 或 serde（feature `serde`）。`as_secs()` 是 u64 秒数；`get::<T>()` 按任意装得下整个范围的整数类型读取，装不下的编译不过（compile_fail doctest）。Forge 自带 `Positive`（1 起）和 `NonNegative`（0 起）两个范围；auth 的 `TokenLifetime` 等是同一个类型加 auth 的标记。
 - `FiniteF32`：有限的 `f32`，拒绝无穷大和 NaN。

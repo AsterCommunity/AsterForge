@@ -44,8 +44,9 @@ fn every_change_rebuilds_once_and_nothing_else_does() {
         origins(values)
     }
 
-    let values = Arc::new(SyncRuntimeConfig::new());
-    let derived = DerivedConfig::new(values.clone(), counted).unwrap();
+    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let derived = DerivedConfig::new(&loaded, counted).unwrap();
+    let values = loaded.into_config();
     assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built at creation");
     let expect = |value: Option<&str>, built: usize, step: &str| {
         for _ in 0..3 {
@@ -91,8 +92,9 @@ fn a_change_during_the_build_is_built_again() {
         origins(values)
     }
 
-    let values = Arc::new(SyncRuntimeConfig::new());
-    let derived = DerivedConfig::new(values.clone(), paused).unwrap();
+    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let derived = DerivedConfig::new(&loaded, paused).unwrap();
+    let values = loaded.into_config();
     values.apply(config("origins", "old", false));
     let (started_tx, started) = mpsc::channel();
     let (resume, resume_rx) = mpsc::channel::<()>();
@@ -131,9 +133,10 @@ fn readers_that_meet_a_change_share_one_build() {
         origins(values)
     }
 
-    let values = Arc::new(SyncRuntimeConfig::new());
+    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
     // `READING` starts full, so the build at creation does not wait for readers.
-    let derived = DerivedConfig::new(values.clone(), slow).unwrap();
+    let derived = DerivedConfig::new(&loaded, slow).unwrap();
+    let values = loaded.into_config();
     let logs = CapturedLogs::new();
     for (change, value) in ["a", "b", "c"].into_iter().enumerate() {
         values.apply(config("origins", value, false));
@@ -153,31 +156,67 @@ fn readers_that_meet_a_change_share_one_build() {
     }
 }
 
-/// A stored value that does not parse refuses creation and the startup check, naming the key and
-/// never the value; the check leaves the kept value as it was.
+/// A loaded value that does not parse refuses startup, naming the key and never the value, and
+/// logs nothing; a valid one is the first value.
 #[test]
-fn an_invalid_stored_value_refuses_startup() {
-    let values = Arc::new(SyncRuntimeConfig::new());
-    values.apply(config("cors_enabled", "secret-text", false));
-    let Err(refused) = DerivedConfig::new(values.clone(), cors_enabled) else {
-        panic!("creation is refused");
+fn an_invalid_loaded_value_refuses_startup() {
+    let loaded =
+        SyncRuntimeConfig::load_at_startup(vec![config("cors_enabled", "secret-text", false)]);
+    let logs = CapturedLogs::new();
+    let Err(refused) = logs.capture(|| DerivedConfig::new(&loaded, cors_enabled)) else {
+        panic!("startup is refused");
     };
     assert_eq!(refused.key(), "cors_enabled");
     assert!(
         !format!("{refused}{refused:?}").contains("secret"),
         "{refused:?}"
     );
-
-    let values = Arc::new(SyncRuntimeConfig::new());
-    let derived = DerivedConfig::new(values.clone(), cors_enabled).unwrap();
-    values.replace(vec![config("cors_enabled", "on", false)]);
-    assert!(*derived.check().unwrap());
-    values.replace(vec![config("cors_enabled", "secret-text", false)]);
-    let logs = CapturedLogs::new();
-    let refused = logs.capture(|| derived.check()).unwrap_err();
-    assert_eq!(refused.key(), "cors_enabled");
     assert_eq!(logs.text(), "", "a returned refusal is not logged");
-    assert!(*derived.get(), "the last good value");
+
+    let loaded = SyncRuntimeConfig::load_at_startup(vec![config("cors_enabled", "on", false)]);
+    let derived = DerivedConfig::new(&loaded, cors_enabled).unwrap();
+    assert!(*derived.get());
+}
+
+/// While a value is refused, a valid change of another key the same build reads is held back
+/// with the last good value: one INFO per such change names the refused key.
+#[test]
+fn a_change_held_back_by_a_refused_value_is_reported() {
+    fn both(values: &SyncConfigSnapshot) -> Result<(bool, bool), ConfigReadError> {
+        Ok((
+            cors_enabled(values)?,
+            read_parsed(values, "signup_open", Switch::from(false))?.get(),
+        ))
+    }
+
+    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let derived = DerivedConfig::new(&loaded, both).unwrap();
+    let values = loaded.into_config();
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        values.apply(config("cors_enabled", "secret-text", false));
+        assert_eq!(*derived.get(), (false, false));
+        values.apply(config("signup_open", "on", false));
+        assert_eq!(*derived.get(), (false, false), "held back");
+        values.apply(config("signup_open", "off", false));
+        assert_eq!(*derived.get(), (false, false));
+        values.apply(config("cors_enabled", "on", false));
+        assert_eq!(*derived.get(), (true, false));
+    });
+    assert_eq!(at(&logs, Level::Warn).len(), 1, "{}", logs.text());
+    let held: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.message == "runtime config change held back by a refused value")
+        .map(|event| (event.level, event.field("key").map(str::to_owned)))
+        .collect();
+    assert_eq!(
+        held,
+        [(Level::Info, Some("cors_enabled".to_owned())); 2],
+        "{}",
+        logs.text()
+    );
+    assert!(!logs.text().contains("secret"), "{}", logs.text());
 }
 
 /// While running, a refused value keeps the last good value: one WARN per refused stored value,
@@ -186,9 +225,9 @@ fn an_invalid_stored_value_refuses_startup() {
 #[test]
 fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
     const READERS: usize = 8;
-    let values = Arc::new(SyncRuntimeConfig::new());
-    values.apply(config("cors_enabled", "yes", false));
-    let derived = DerivedConfig::new(values.clone(), cors_enabled).unwrap();
+    let loaded = SyncRuntimeConfig::load_at_startup(vec![config("cors_enabled", "yes", false)]);
+    let derived = DerivedConfig::new(&loaded, cors_enabled).unwrap();
+    let values = loaded.into_config();
     let logs = CapturedLogs::new();
     let mut warnings = 0;
     for (key, value, enabled, warns) in [
@@ -226,9 +265,13 @@ fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
         .find(|event| event.level == Level::Warn)
         .expect("a warning");
     assert_eq!(warning.field("key"), Some("cors_enabled"));
+    // The unrelated change was held back once, and the fix was accepted once.
     assert_eq!(
         at(&logs, Level::Info),
-        ["runtime config accepted again"],
+        [
+            "runtime config change held back by a refused value",
+            "runtime config accepted again"
+        ],
         "{}",
         logs.text()
     );
@@ -259,8 +302,9 @@ fn a_panicking_build_is_tried_again() {
         Ok(Bounded::new::<7>())
     }
 
-    let values = Arc::new(SyncRuntimeConfig::new());
-    let derived = DerivedConfig::new(values.clone(), panics_once).unwrap();
+    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let derived = DerivedConfig::new(&loaded, panics_once).unwrap();
+    let values = loaded.into_config();
     values.apply(config("any", "x", false));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| derived.get()))
         .expect_err("the build panicked");

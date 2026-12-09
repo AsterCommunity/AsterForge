@@ -134,6 +134,53 @@ where
     }
 }
 
+/// A [`SyncRuntimeConfig`] that holds the rows a starting instance loaded, from
+/// [`SyncRuntimeConfig::load_at_startup`]: the only way to build a [`DerivedConfig`], so that
+/// every derived value starts from the stored rows and a stored value that does not parse refuses
+/// startup. It cannot be made outside this crate.
+///
+/// Build every derived value from it, then keep the cache with [`Self::into_config`]:
+///
+/// ```
+/// use aster_forge_config::{ConfigReadError, DerivedConfig, SyncRuntimeConfig, read_parsed};
+/// use aster_forge_utils::setting::Switch;
+///
+/// # fn rows() -> Vec<aster_forge_config::SystemConfigEntry> { Vec::new() }
+/// let loaded = SyncRuntimeConfig::load_at_startup(rows());
+/// let signup_open = DerivedConfig::new(&loaded, |values| {
+///     Ok::<_, ConfigReadError>(read_parsed(values, "signup_open", Switch::from(false))?.get())
+/// })?;
+/// let values = loaded.into_config();
+/// # assert!(!*signup_open.get());
+/// # drop(values);
+/// # Ok::<(), ConfigReadError>(())
+/// ```
+///
+/// It is made only by [`SyncRuntimeConfig::load_at_startup`]:
+///
+/// ```compile_fail,E0451
+/// let config = std::sync::Arc::new(aster_forge_config::SyncRuntimeConfig::new());
+/// let loaded = aster_forge_config::Loaded::<aster_forge_config::SystemConfigEntry> { config };
+/// ```
+#[derive(Debug)]
+pub struct Loaded<T = SystemConfigEntry> {
+    config: std::sync::Arc<SyncRuntimeConfig<T>>,
+}
+
+impl<T> Loaded<T> {
+    /// The cache, for [`DerivedConfig::new`].
+    pub(crate) const fn config(&self) -> &std::sync::Arc<SyncRuntimeConfig<T>> {
+        &self.config
+    }
+
+    /// The cache, to keep and to [`replace`](SyncRuntimeConfig::replace) on every later load,
+    /// once the derived values are built.
+    #[must_use]
+    pub fn into_config(self) -> std::sync::Arc<SyncRuntimeConfig<T>> {
+        self.config
+    }
+}
+
 /// Immutable snapshot exposed by [`AsyncRuntimeConfig`]. Typed values are read with
 /// [`read_parsed`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -212,6 +259,19 @@ where
         Self {
             snapshot: StdRwLock::new(SyncConfigSnapshot::default()),
             revision: AtomicU64::new(0),
+        }
+    }
+
+    /// The cache holding the rows a starting instance loaded, and the proof that it was loaded:
+    /// [`DerivedConfig::new`] takes the proof, so every derived value is first built from the
+    /// stored rows, where a stored value that does not parse refuses startup. Later loads are
+    /// [`replace`](Self::replace) on [`Loaded::into_config`]'s cache, which need no proof.
+    #[must_use]
+    pub fn load_at_startup(configs: Vec<T>) -> Loaded<T> {
+        let config = Self::new();
+        config.replace(configs);
+        Loaded {
+            config: std::sync::Arc::new(config),
         }
     }
 

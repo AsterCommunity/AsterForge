@@ -17,12 +17,24 @@ use crate::{ConfigCoreError, ConfigValueLookup, Result};
 /// `Display` names the key, never the stored text; the type's parse error is the `source()`,
 /// which says which rule the value broke (`SettingError`: the setting and its range). Print the
 /// whole chain to the operator: the key alone does not say what to fix.
-#[derive(Debug, thiserror::Error)]
+#[derive(thiserror::Error)]
 #[error("the stored value of {key} is invalid")]
 pub struct ConfigReadError {
     key: &'static str,
     #[source]
     source: Box<dyn Error + Send + Sync>,
+}
+
+/// The key and the parse error's `Display`, never its `Debug`: a product type's `Debug` may hold
+/// the input, its `Display` must not.
+impl std::fmt::Debug for ConfigReadError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConfigReadError")
+            .field("key", &self.key)
+            .field("source", &format_args!("{}", self.source))
+            .finish()
+    }
 }
 
 impl ConfigReadError {
@@ -81,10 +93,14 @@ where
 }
 
 /// The write-path normalizer of a typed setting: `value` parsed as a `T` and stored in `T`'s
-/// form (`Display`), such as `true` for a [`Switch`](aster_forge_utils::setting::Switch) given
-/// `yes`, or `30` for a number given ` 30 `. It has the shape of a
+/// form (`Display`), such as `30` for a number given ` 30 `. It has the shape of a
 /// [`ConfigNormalizer`](crate::ConfigNormalizer), so a definition takes it as it is:
 /// `normalize_fn: Some(normalize_parsed::<Bounded<Positive>>)`.
+///
+/// The registry checks a value against the definition's declared type before the normalizer
+/// runs. A [`Switch`](aster_forge_utils::setting::Switch) setting reads `yes`, `on` and `1` only
+/// if its definition is string-typed: a boolean-typed definition accepts exactly `true` and
+/// `false`, stored without surrounding whitespace, which both `bool` and `Switch` read.
 ///
 /// # Errors
 ///

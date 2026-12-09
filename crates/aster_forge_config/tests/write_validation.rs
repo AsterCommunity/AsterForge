@@ -4,9 +4,9 @@ use std::cell::RefCell;
 
 use aster_forge_config::{
     ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigValue, ConfigValueLookup,
-    ConfigValueType, Result, normalize_parsed,
+    ConfigValueType, Result, normalize_parsed, read_parsed,
 };
-use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds};
+use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, Switch};
 
 /// The test setting's range: 1 to 60 seconds.
 enum TtlBounds {}
@@ -289,6 +289,30 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
         assert!(
             REGISTRY.validate_value_structure("boolean", value).is_err(),
             "{value}"
+        );
+    }
+}
+
+/// A boolean saved with surrounding whitespace is stored as `true` or `false`, so the strict
+/// reader takes what the write path accepted: a saved value never refuses the next start.
+#[test]
+fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
+    static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[ConfigDefinition {
+        key: "boolean",
+        value_type: ConfigValueType::Boolean,
+        ..ConfigDefinition::private_system()
+    }]);
+    let lookup = |_: &str| -> Option<String> { None };
+    for (input, stored, on) in [(" true", "true", true), ("false \n", "false", false)] {
+        let normalized = REGISTRY.normalize_value(&lookup, "boolean", input).unwrap();
+        assert_eq!(normalized, stored);
+        let stored = std::collections::HashMap::from([("boolean".to_owned(), normalized)]);
+        assert_eq!(read_parsed(&stored, "boolean", !on).ok(), Some(on));
+        assert_eq!(
+            read_parsed(&stored, "boolean", Switch::from(!on))
+                .map(bool::from)
+                .ok(),
+            Some(on)
         );
     }
 }

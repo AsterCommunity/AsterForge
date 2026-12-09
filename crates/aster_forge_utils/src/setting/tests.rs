@@ -52,6 +52,9 @@ fn every_conversion_accepts_the_range_and_refuses_the_rest() {
 #[test]
 fn stored_text_is_a_whole_number_around_whitespace() {
     assert_eq!(" 5\n".parse::<NarrowValue>().map(u64::from), Ok(5));
+    // As `u64` reads it: a leading `+` and leading zeros are accepted.
+    assert_eq!("+5".parse::<NarrowValue>().map(u64::from), Ok(5));
+    assert_eq!("007".parse::<NarrowValue>().map(u64::from), Ok(7));
     for text in ["", "five", "5.0", "-5", "+", "18446744073709551616", "0x5"] {
         assert_eq!(
             text.parse::<NarrowValue>(),
@@ -93,8 +96,9 @@ fn the_error_names_the_setting_and_the_rule_and_says_which_setting_it_was() {
     let error = "9".parse::<NarrowValue>().unwrap_err();
     assert_eq!(error.setting(), "narrow setting");
     assert_eq!(error.problem(), OUT_OF_RANGE);
-    assert!(error.is_for::<Narrow>());
-    assert!(!error.is_for::<Seconds>());
+    assert!(error.is_for::<NarrowValue>());
+    assert!(!error.is_for::<Bounded<Seconds>>());
+    assert!(!error.is_for::<Switch>());
     assert_eq!(error.to_string(), "narrow setting must be between 3 and 7");
     assert_eq!(
         "x".parse::<NarrowValue>().unwrap_err().to_string(),
@@ -156,6 +160,12 @@ fn a_finite_number_refuses_infinities_and_nan() {
         assert!(error.is_for::<FiniteF32>());
     }
     assert!(FiniteF32::try_from(f32::INFINITY).is_err());
+    // Beyond `f32` is infinite and refused; below it rounds to zero.
+    assert_eq!(
+        "1e39".parse::<FiniteF32>().unwrap_err().problem(),
+        SettingProblem::NotFinite
+    );
+    assert_eq!("1e-50".parse::<FiniteF32>().map(FiniteF32::get), Ok(0.0));
 }
 
 #[cfg(feature = "serde")]

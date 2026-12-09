@@ -160,12 +160,13 @@ cutover: stop old instances before the new one migrates. (#139)
   holder and the failure paths.
 
 - **`aster_forge_config::DerivedConfig` (#449)** — a value computed from a `SyncRuntimeConfig` and
-  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both and builds
-  once; `build` is a plain function, `fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>`
-  (#478), so the value depends only on the configuration. `check()` refuses startup on a stored
-  value that does not parse. `get() -> Arc<D>` compares revisions with the configuration, so it
-  needs no notification and is never older than the in-process values; a refused value keeps the
-  last good one (see the #478 entry). Readers that meet a change together wait for one build.
+  kept until that configuration changes. `DerivedConfig::new(&loaded, build)` binds the cache of a
+  startup load (`SyncRuntimeConfig::load_at_startup`, #478) and the function, and builds once;
+  `build` is a plain function, `fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>`, so the
+  value depends only on the configuration, and a stored value that does not parse refuses startup.
+  `get() -> Arc<D>` compares revisions with the configuration, so it needs no notification and is
+  never older than the in-process values; a refused value keeps the last good one (see the #478
+  entry). Readers that meet a change together wait for one build.
 
 - **Declared `config.toml` migrations in `aster_forge_config` (#415, #419, #430)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
@@ -1803,10 +1804,12 @@ cutover: stop old instances before the new one migrates. (#139)
     a marker type gives with `impl Bounds { MIN, MAX, NAME }`, plus `DurationBounds` or
     `CountBounds`; constants built with `secs::<N>()` or `new::<N>()` do not compile out of range;
     `get::<T>()` reads it as any integer type that holds the whole range, a narrower one does not
-    compile), the ranges `Positive` and `NonNegative`, `FiniteF32`, and `Switch` (`true`/`1`/`yes`/
+    compile: a constant checked when the code is built, in every profile, but not by `cargo check`
+    or clippy; `get::<usize>()` of a range above `u32::MAX` builds on 64-bit targets only), the ranges `Positive` and `NonNegative`, `FiniteF32`, and `Switch` (`true`/`1`/`yes`/
     `on`, `false`/`0`/`no`/`off`, stored as `true` or `false`). A refusal is one `SettingError`:
     `Display` names the setting and the rule, never the input; `setting()` is the name and
-    `is_for::<B>()` tells which setting refused, by type. `aster_forge_auth`'s settings are this
+    `is_for::<S>()` tells which setting refused, by type (`S` is the setting type itself, such as
+    `TokenLifetime` or `Switch`, bounded by the sealed `Setting` trait). `aster_forge_auth`'s settings are this
     type with auth's markers: `AuthSetting`, auth's `SettingError`, `SettingProblem`,
     `BoundedSetting`, `DurationSetting` and `CountSetting` are removed, and `as_secs()` returns
     `u64` (was `u32`). `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
@@ -1815,11 +1818,17 @@ cutover: stop old instances before the new one migrates. (#139)
     (`Display` names the key; the type's parse error is the source) when it does not parse. It
     logs nothing. `normalize_parsed::<T>` is the write-path normalizer, in `ConfigNormalizer`'s
     shape: it stores the type's `Display` and refuses with `ConfigCoreError::RejectedValue`.
-  - `DerivedConfig`'s build returns `Result<D, ConfigReadError>`. `DerivedConfig::new` builds at
-    once and returns the error; `check()` is the startup refusal after the first load; `get()`
-    keeps the last good value on a refused build, with one WARN per refused stored value (the key,
-    never the value; the escaped chain at DEBUG) and one INFO `runtime config accepted again` when
-    a build succeeds again.
+  - `DerivedConfig`'s build returns `Result<D, ConfigReadError>`, and its only constructor is
+    `DerivedConfig::new(&Loaded, build)`: `SyncRuntimeConfig::load_at_startup(rows)` returns
+    `Loaded`, the proof that the startup rows are loaded (it cannot be made outside the crate), so
+    every derived value is first built from them and a value that does not parse refuses startup;
+    there is no separate check to forget. Later loads `replace` the cache
+    (`Loaded::into_config`) and need no proof. `get()` keeps the last good value on a refused
+    build, with one WARN per refused stored value (the key, never the value; the escaped chain at
+    DEBUG), one INFO per change the refused value holds back, and one INFO
+    `runtime config accepted again` when a build succeeds again. A registry definition of type
+    boolean now stores its value trimmed, so the strict reader takes what the write path
+    accepted.
   - Removed, with no replacement under the old names: `read_bool`, `read_positive_u64`,
     `read_positive_u32`, `read_positive_i32`, `read_positive_usize`, `read_non_negative_u64`,
     `read_bounded_u64`, `read_bounded_u8`, `read_finite_f32` (they used the default for an invalid
@@ -1828,11 +1837,17 @@ cutover: stop old instances before the new one migrates. (#139)
     numbers; `ConfigValueLookup::first_refusal`; the snapshots' and `SyncRuntimeConfig`'s
     `get_bool`, `get_i64`, `get_u64`, `get_string_or`, `get_bool_or`, `get_i64_or` and
     `get_u64_or`; `ConfigValueProblem::{NotPositiveInteger, NotNonNegativeInteger, OutOfRange}`.
+    Replacements: `get_bool`/`get_bool_or` → `read_parsed::<Switch>` (or `bool`), `get_u64`/
+    `get_u64_or`/`get_i64`/`get_i64_or` → `read_parsed::<Bounded<…>>` read as `get::<u64>()` or
+    `get::<i64>()`, `get_string_or` → `read_parsed::<String>`, all in a `DerivedConfig`; the three
+    `ConfigValueProblem` variants → `SettingProblem::{OutOfRange, NotANumber}` as the source of
+    `ConfigCoreError::RejectedValue` (from `normalize_parsed`).
   - **Migration (products):** declare a range marker per bounded setting (or use `Positive`,
     `NonNegative`, `Switch`, `FiniteF32`, `bool`, `String`), read settings with
-    `read_parsed(values, KEY, DEFAULT)?` inside `DerivedConfig` build functions, call `check()`
-    after the first load at startup, and give definitions `normalize_parsed::<T>` as their
-    normalizer. A per-request reader of the raw value becomes a field of a `DerivedConfig`.
+    `read_parsed(values, KEY, DEFAULT)?` inside `DerivedConfig` build functions, build the runtime
+    configuration from the startup load (`SyncRuntimeConfig::load_at_startup` then
+    `DerivedConfig::new(&loaded, …)?` for each value, instead of creating it empty and loading
+    later), and give definitions `normalize_parsed::<T>` as their normalizer. A per-request reader of the raw value becomes a field of a `DerivedConfig`.
 - **`aster_forge_auth`: bounded settings are checked types, and lifetimes come with each issuance
   (breaking, #475)** — every duration and count the crate takes from product configuration is a
   `aster_forge_utils::setting::Bounded<B>` with its range in its type (#478: the same type as a

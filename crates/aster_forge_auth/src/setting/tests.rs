@@ -28,7 +28,7 @@ fn range<S: Bounds>() -> (u64, u64, &'static str) {
         assert!(Bounded::<S>::try_from(below).is_err());
     }
     let error = Bounded::<S>::try_from(S::MAX + 1).unwrap_err();
-    assert!(error.is_for::<S>());
+    assert!(error.is_for::<Bounded<S>>());
     (S::MIN, S::MAX, S::NAME)
 }
 

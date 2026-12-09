@@ -270,7 +270,7 @@ fn read_parsed_returns_the_value_the_default_or_a_refusal_naming_the_key() {
     let rule = std::error::Error::source(&refused)
         .and_then(|source| source.downcast_ref::<SettingError>())
         .expect("the setting's refusal");
-    assert!(rule.is_for::<Positive>());
+    assert!(rule.is_for::<Bounded<Positive>>());
     assert_eq!(
         rule.problem(),
         SettingProblem::OutOfRange {

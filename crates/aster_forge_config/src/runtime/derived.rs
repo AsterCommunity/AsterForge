@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::{ConfigReadError, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig};
+use super::{ConfigReadError, Loaded, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig};
 use crate::SystemConfigEntry;
 
 /// A value built from one [`SyncRuntimeConfig`] by one function, and built again only after that
@@ -10,16 +10,18 @@ use crate::SystemConfigEntry;
 /// read on every request.
 ///
 /// The function reads typed settings with [`read_parsed`](crate::read_parsed) and returns a
-/// [`ConfigReadError`] for a stored value that does not parse. Such a value refuses startup
-/// ([`Self::new`], [`Self::check`]); while running, the last good value stays in use
-/// ([`Self::get`]).
+/// [`ConfigReadError`] for a stored value that does not parse. A derived value is created only
+/// from the rows a starting instance loaded ([`Loaded`], from
+/// [`SyncRuntimeConfig::load_at_startup`]), so such a value refuses startup ([`Self::new`]);
+/// while running, the last good value stays in use ([`Self::get`]).
 ///
 /// ```
-/// use std::sync::Arc;
 /// use aster_forge_config::{
-///     ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig, read_parsed,
+///     ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
+///     read_parsed,
 /// };
 /// use aster_forge_utils::setting::Switch;
+/// use std::sync::Arc;
 ///
 /// struct RuntimeConfig {
 ///     values: Arc<SyncRuntimeConfig>,
@@ -27,28 +29,21 @@ use crate::SystemConfigEntry;
 /// }
 ///
 /// impl RuntimeConfig {
-///     fn new() -> Result<Self, ConfigReadError> {
-///         let values = Arc::new(SyncRuntimeConfig::new());
+///     /// The first load of a starting instance: a stored value that does not parse refuses to
+///     /// start, naming its key. Later loads `replace` the rows of `values`.
+///     fn load_at_startup(rows: Vec<SystemConfigEntry>) -> Result<Self, ConfigReadError> {
+///         let loaded = SyncRuntimeConfig::load_at_startup(rows);
 ///         Ok(Self {
-///             signup_open: DerivedConfig::new(values.clone(), signup_open)?,
-///             values,
+///             signup_open: DerivedConfig::new(&loaded, signup_open)?,
+///             values: loaded.into_config(),
 ///         })
-///     }
-///
-///     /// The first load of a starting instance: an invalid stored value refuses to start.
-///     fn load_at_startup(&self, rows: Vec<aster_forge_config::SystemConfigEntry>)
-///         -> Result<(), ConfigReadError> {
-///         self.values.replace(rows);
-///         self.signup_open.check()?;
-///         Ok(())
 ///     }
 /// }
 ///
 /// fn signup_open(values: &SyncConfigSnapshot) -> Result<bool, ConfigReadError> {
 ///     Ok(read_parsed(values, "signup_open", Switch::from(false))?.get())
 /// }
-/// # let config = RuntimeConfig::new().unwrap();
-/// # config.load_at_startup(Vec::new()).unwrap();
+/// # let config = RuntimeConfig::load_at_startup(Vec::new()).unwrap();
 /// # assert!(!*config.signup_open.get());
 /// ```
 ///
@@ -73,9 +68,11 @@ use crate::SystemConfigEntry;
 /// When a build is refused, the last good value stays in use, kept under the new configuration
 /// so the function does not run again until the next change. A refused stored value warns once,
 /// naming its key (never the value), with the error chain at DEBUG; another change that leaves the
-/// same value refused does not warn again, and a different refused value does. The first build
-/// that succeeds again logs once at INFO. A build stops at its first refused value, so a second
-/// one is reported after the first is fixed.
+/// same value refused does not warn again, and a different refused value does. Such a change,
+/// valid on its own but held back with the last good value, is logged at INFO, naming the refused
+/// key. The first build that succeeds again logs once at INFO. A build stops at its first refused
+/// value, so a second one is reported after the first is fixed. Each `DerivedConfig` reports for
+/// itself: a key two of them read warns in each.
 pub struct DerivedConfig<D, T = SystemConfigEntry> {
     config: Arc<SyncRuntimeConfig<T>>,
     build: fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>,
@@ -104,7 +101,8 @@ impl<D, T> DerivedConfig<D, T>
 where
     T: RuntimeConfigRecord,
 {
-    /// Derives a value from `config` with `build`, built now from the current configuration.
+    /// Derives a value with `build` from the cache `loaded` holds, built now from the rows a
+    /// starting instance loaded.
     ///
     /// `build` is a function pointer: it captures nothing, so the value depends only on the
     /// snapshot it is given. It must not reach `get` of the value it builds through a static,
@@ -120,14 +118,13 @@ where
     ///
     /// # Errors
     ///
-    /// Returns the [`ConfigReadError`] of a stored value the current configuration holds that does
-    /// not parse. An instance creates its derived values before its first load usually, from an
-    /// empty configuration, where only a broken default can fail; it refuses startup after the
-    /// load with [`Self::check`].
+    /// Returns the [`ConfigReadError`] of the first loaded value that does not parse: the
+    /// startup refusal. Nothing is logged.
     pub fn new(
-        config: Arc<SyncRuntimeConfig<T>>,
+        loaded: &Loaded<T>,
         build: fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>,
     ) -> Result<Self, ConfigReadError> {
+        let config = loaded.config().clone();
         let (revision, snapshot) = config.versioned_snapshot();
         let value = Arc::new(build(&snapshot)?);
         Ok(Self {
@@ -140,26 +137,6 @@ where
             }),
             building: Mutex::new(()),
         })
-    }
-
-    /// Builds the value from the current configuration and refuses it if a stored value does
-    /// not parse: the startup check, after the first load. A refused value is returned, not
-    /// logged, and the kept value does not change.
-    ///
-    /// # Errors
-    ///
-    /// Returns the [`ConfigReadError`] of the first stored value that does not parse.
-    pub fn check(&self) -> Result<Arc<D>, ConfigReadError> {
-        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
-        let (revision, snapshot) = self.config.versioned_snapshot();
-        let value = Arc::new((self.build)(&snapshot)?);
-        let mut built = self.built.write().unwrap_or_else(PoisonError::into_inner);
-        *built = Built {
-            revision,
-            value: value.clone(),
-            refused: None,
-        };
-        Ok(value)
     }
 
     /// The value for the current configuration, or the last good value while a stored value is
@@ -231,6 +208,12 @@ impl Report {
                         key,
                         "invalid runtime config; the last good value stays in use, and the next \
                          start is refused until it is fixed"
+                    );
+                } else {
+                    // Another change, valid or not, that the refused value holds back.
+                    aster_forge_logging::info!(
+                        key,
+                        "runtime config change held back by a refused value"
                     );
                 }
                 // The parse error is the setting type's, which may be a product's: escaped, and
