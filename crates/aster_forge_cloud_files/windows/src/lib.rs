@@ -28,8 +28,6 @@ mod watchdog;
 
 #[cfg(windows)]
 mod native;
-#[cfg(windows)]
-mod native_connection;
 
 pub use connection::{
     CFAPI_MAX_PRIORITY_HINT, CFAPI_TRANSFER_ALIGNMENT_BYTES, WindowsCallbackInfoSnapshot,
@@ -46,13 +44,13 @@ pub use connection::{
 pub use error::{Result, WindowsCloudFilesError};
 pub use identity::{CFAPI_FILE_IDENTITY_MAX_BYTES, WindowsFileIdentity};
 #[cfg(windows)]
-pub use native::{
+pub use native::calls::{
     WindowsPinRecursion, WindowsPinState, WindowsPlaceholderBatchOutcome,
     WindowsPlaceholderCreateOutcome, create_placeholders, dehydrate_placeholder,
     register_sync_root, set_placeholder_in_sync, set_placeholder_pin_state, unregister_sync_root,
 };
 #[cfg(windows)]
-pub use native_connection::{
+pub use native::connection::{
     WindowsDisconnectOutcome, WindowsSyncRootConnection, connect_sync_root,
 };
 pub use placeholder::{
