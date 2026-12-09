@@ -6,7 +6,7 @@ use std::str::FromStr;
 
 use aster_forge_config::{
     ConfigCoreError, ConfigDefinition, ConfigKey, ConfigRegistry, ConfigValue, ConfigValueLookup,
-    ConfigValueType, Result, SettingValue, StringList,
+    ConfigValueType, Result, SettingValue, StorageValue, StringList,
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, SettingError, Switch};
 
@@ -117,13 +117,18 @@ enum EntryPoint {
 
 fn normalize(entry: EntryPoint, lookup: &dyn ConfigValueLookup, value: &str) -> Result<String> {
     match entry {
-        EntryPoint::LogicalString => REGISTRY.normalize_value(lookup, "ttl", value),
-        EntryPoint::KnownApiValue => {
-            REGISTRY.value_to_normalized_storage(lookup, "ttl", &ConfigValue::from(value))
-        }
-        EntryPoint::RegisteredOrCustomApiValue => {
-            REGISTRY.value_to_storage_for_key(lookup, "ttl", &ConfigValue::from(value))
-        }
+        EntryPoint::LogicalString => REGISTRY
+            .normalize_value(lookup, "ttl", value)
+            .map(|value| value.as_str().to_owned()),
+        EntryPoint::KnownApiValue => REGISTRY
+            .value_to_normalized_storage(lookup, "ttl", &ConfigValue::from(value))
+            .map(|value| value.as_str().to_owned()),
+        EntryPoint::RegisteredOrCustomApiValue => REGISTRY
+            .value_to_storage_for_key(lookup, "ttl", &ConfigValue::from(value))
+            .map(|value| {
+                assert!(matches!(value, StorageValue::Registered(_)), "{value:?}");
+                value.as_str().to_owned()
+            }),
     }
 }
 
@@ -188,7 +193,10 @@ fn the_setting_type_enforces_closed_integer_bounds() {
     let lookup = |key: &str| (key == "enabled").then(|| "true".to_string());
     for (input, expected) in [("1", "1"), ("60", "60"), (" 005 ", "5")] {
         assert_eq!(
-            REGISTRY.normalize_value(&lookup, "ttl", input).unwrap(),
+            REGISTRY
+                .normalize_value(&lookup, "ttl", input)
+                .unwrap()
+                .as_str(),
             expected
         );
     }
@@ -255,12 +263,11 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
         "[not JSON]",
         "secret:v1:opaque",
     ] {
-        assert_eq!(
-            REGISTRY
-                .value_to_storage_for_key(&lookup, "custom.key", &ConfigValue::from(input))
-                .unwrap(),
-            input
-        );
+        let value = REGISTRY
+            .value_to_storage_for_key(&lookup, "custom.key", &ConfigValue::from(input))
+            .unwrap();
+        assert!(matches!(value, StorageValue::Custom(_)), "{value:?}");
+        assert_eq!((value.key(), value.as_str()), ("custom.key", input));
     }
     assert!(
         REGISTRY
@@ -278,7 +285,8 @@ fn a_definition_without_a_dependency_validator_still_checks_its_type() {
     assert_eq!(
         WITHOUT_VALIDATOR
             .normalize_value(&lookup, "ttl", "005")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "5"
     );
     assert_eq!(take_stages(), ["parsed"]);
@@ -329,7 +337,11 @@ fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
         // The input is trimmed before the setting's type parses it.
         ("strict", " true ", "true", true),
     ] {
-        let normalized = REGISTRY.normalize_value(&lookup, key, input).unwrap();
+        let normalized = REGISTRY
+            .normalize_value(&lookup, key, input)
+            .unwrap()
+            .as_str()
+            .to_owned();
         assert_eq!(normalized, stored);
         let stored = std::collections::HashMap::from([(key.to_owned(), normalized)]);
         let as_bool: ConfigKey<bool> = ConfigKey::new(key, || false);

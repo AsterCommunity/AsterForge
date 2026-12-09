@@ -16,8 +16,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     assert_eq!(value.len(), 65_535);
     let written = store
         .upsert(SystemConfigUpsert {
-            key: &key,
-            value: &value,
+            value: &seed_value(&key, &value),
             visibility: Some(ConfigVisibility::Authenticated),
             sensitivity: Some(ConfigSensitivity::Sensitive),
             updated_by: Some(i64::MAX),
@@ -100,7 +99,7 @@ async fn seed_custom_rows(store: &SystemConfigStore) {
             .upsert(SystemConfigUpsert {
                 visibility: Some(visibility),
                 updated_by: Some(7),
-                ..upsert(key, "value")
+                ..upsert(&seed_value(key, "value"))
             })
             .await
             .expect("custom row");
@@ -112,7 +111,7 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
-        .upsert(upsert("retired_key", "old"))
+        .upsert(upsert(&seed_value("retired_key", "old")))
         .await
         .expect("a deprecated row");
     assert_eq!(
@@ -134,7 +133,7 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
     );
     assert_eq!(
         store
-            .ensure_system_value_if_missing("site_name", "other")
+            .ensure_system_value_if_missing(&seed_checked("site_name", "other"))
             .await
             .expect("present"),
         Seeded::AlreadyPresent
@@ -205,7 +204,10 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
     let store = migrated(&db, SEED_CONFIG).await;
     for index in 0..102 {
         store
-            .upsert(upsert(&format!("custom.page.{index:03}"), "value"))
+            .upsert(upsert(&seed_value(
+                &format!("custom.page.{index:03}"),
+                "value",
+            )))
             .await
             .expect("row");
     }
@@ -267,7 +269,12 @@ pub(super) async fn transactional_writes(backend: Backend) {
         .expect("row");
     let rewritten = with_transaction(&db, async |txn| {
         store
-            .rewrite_value_in(txn, "custom.public", |value| Some(value.to_uppercase()))
+            .rewrite_value_in(txn, "custom.public", |value| {
+                Some(CheckedValue::unchecked(
+                    "custom.public",
+                    &value.to_uppercase(),
+                ))
+            })
             .await
     })
     .await
@@ -289,11 +296,11 @@ pub(super) async fn transactional_writes(backend: Backend) {
     let snapshot = store.list_all().await.expect("list");
     let txn = transaction::begin(&db).await.expect("begin");
     store
-        .upsert_in(&txn, upsert("custom.new", "inserted"))
+        .upsert_in(&txn, upsert(&seed_value("custom.new", "inserted")))
         .await
         .expect("insert");
     store
-        .upsert_in(&txn, upsert("site_name", "updated"))
+        .upsert_in(&txn, upsert(&seed_value("site_name", "updated")))
         .await
         .expect("update");
     store
@@ -302,7 +309,9 @@ pub(super) async fn transactional_writes(backend: Backend) {
         .expect("delete");
     assert!(
         store
-            .rewrite_value_in(&txn, "custom.signed_in", |_| Some("rewritten".to_owned()))
+            .rewrite_value_in(&txn, "custom.signed_in", |_| {
+                Some(CheckedValue::unchecked("custom.signed_in", "rewritten"))
+            })
             .await
             .expect("rewrite")
     );
@@ -338,7 +347,7 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
         .upsert(SystemConfigUpsert {
             visibility: Some(ConfigVisibility::Public),
             updated_by: Some(42),
-            ..upsert("SITE_NAME", "operator value")
+            ..upsert(&seed_value("SITE_NAME", "operator value"))
         })
         .await
         .expect("an uppercase custom row");
@@ -360,7 +369,12 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
     assert_ne!(seeded.id, upper.id);
     let mut rows = Vec::new();
     for key in ["Foo", "foo", "FOO", "föo", "foo "] {
-        rows.push(store.upsert(upsert(key, key)).await.expect("distinct row"));
+        rows.push(
+            store
+                .upsert(upsert(&seed_value(key, key)))
+                .await
+                .expect("distinct row"),
+        );
     }
     for row in &rows {
         assert_eq!(row.value, row.key, "each key wrote its own row");
@@ -373,7 +387,10 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
         assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
         assert!(
             store
-                .rewrite_value_in(txn, "Foo", |_| Some("rewritten".to_owned()))
+                .rewrite_value_in(txn, "Foo", |_| Some(CheckedValue::unchecked(
+                    "Foo",
+                    "rewritten"
+                )))
                 .await?
         );
         store.delete_custom_in(txn, "FOO").await

@@ -1565,6 +1565,31 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **The config store takes only values the registry made (breaking, #522)** — a registered
+  setting could still be saved without its write check (`upsert` took a string), so a value its
+  type refuses could reach the table and refuse the next start. Every store write now takes a
+  value only `ConfigRegistry` makes, so an unchecked save of a registered key does not compile.
+  - New in `aster_forge_config`: `CheckedValue` (a registered setting's value that passed
+    `normalize_value`), `CustomValue` (a custom key's value) and
+    `StorageValue::{Registered, Custom}`. Their fields are private and only the registry builds
+    them. `normalize_value` and `value_to_normalized_storage` return `CheckedValue`,
+    `value_to_storage_for_key` returns `StorageValue` (still the one entry for a request), and
+    the new `ConfigRegistry::custom_value(key, value)` builds a `CustomValue` from a stored form,
+    refusing a registered key with the new `ConfigCoreError::RegisteredKeyAsCustom`.
+  - `SystemConfigUpsert` drops `key` (the value carries it) and its `value` is a
+    `&StorageValue`. `ensure_system_value_if_missing` takes a `&CheckedValue`, and the
+    `rewrite_value_in` closure returns `Option<CheckedValue>`; a rewrite returning another key's
+    value is refused with the new `SystemConfigStoreError::RewriteKeyMismatch` and writes
+    nothing.
+  - A secret stored sealed is checked in its sealed form (the setting type is the envelope's).
+    Startup seeding and legacy repair check against the stored rows:
+    `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.
+  - `CheckedValue::unchecked` (feature `test-support`) builds a value that skipped the check, for
+    tests of stored values the check refuses.
+  - **Migration (products):** build the value with the registry before the store call:
+    `upsert_in(txn, SystemConfigUpsert { value: &registry.value_to_storage_for_key(&lookup, key,
+    &value)?, .. })`, `ensure_system_value_if_missing(&registry.normalize_value(&lookup, key,
+    value)?)`, and end a legacy repair with `normalize_value` on the repaired text.
 - **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
   the read-only FUSE mount was one backend request (128 KiB kernel reads under
   `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.

@@ -2,6 +2,8 @@
 //! the lock contention, the interleavings and the facade on every backend are in
 //! `tests/system_config_table.rs`.
 
+use std::collections::HashMap;
+
 use aster_forge_db::ExecuteSql as _;
 use chrono::{TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
@@ -17,8 +19,8 @@ use super::{
     SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
 };
 use crate::{
-    ConfigDefinition, ConfigKey, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType,
-    ConfigVisibility, StringList, config_value_audit_string,
+    CheckedValue, ConfigDefinition, ConfigKey, ConfigRegistry, ConfigSource, ConfigValue,
+    ConfigValueType, ConfigVisibility, StorageValue, StringList, config_value_audit_string,
 };
 
 const PRIMARY_KEY: &str = "primary_key";
@@ -83,10 +85,29 @@ async fn sqlite_store() -> SystemConfigStore {
     store_on(&memory_db().await, CONFIG).await
 }
 
-fn upsert(key: &str) -> SystemConfigUpsert<'_> {
+/// What the registry makes of `stored` for a registered key: its checked value.
+fn checked(key: &str, stored: &str) -> CheckedValue {
+    REGISTRY
+        .normalize_value(&HashMap::<String, String>::new(), key, stored)
+        .expect("the write check takes the value")
+}
+
+/// What the registry makes of `stored` under `key`: a registered key's checked value or a custom
+/// key's value.
+fn value(key: &str, stored: &str) -> StorageValue {
+    if REGISTRY.contains_key(key) {
+        checked(key, stored).into()
+    } else {
+        REGISTRY
+            .custom_value(key, stored)
+            .expect("a custom key")
+            .into()
+    }
+}
+
+fn upsert(value: &StorageValue) -> SystemConfigUpsert<'_> {
     SystemConfigUpsert {
-        key,
-        value: "value",
+        value,
         visibility: None,
         sensitivity: None,
         updated_by: None,
@@ -103,7 +124,10 @@ fn key_not_found(error: &SystemConfigStoreError) -> Option<&str> {
 #[tokio::test]
 async fn ensure_defaults_inserts_once_repairs_metadata_and_deletes_deprecated_keys() {
     let store = sqlite_store().await;
-    store.upsert(upsert(DEPRECATED_KEY)).await.expect("custom");
+    store
+        .upsert(upsert(&value(DEPRECATED_KEY, "value")))
+        .await
+        .expect("custom");
     assert_eq!(
         store.ensure_defaults().await.expect("seed"),
         SeedReport {
@@ -156,7 +180,7 @@ async fn a_taken_over_sensitive_custom_row_stays_sensitive() {
     store
         .upsert(SystemConfigUpsert {
             sensitivity: Some(ConfigSensitivity::Sensitive),
-            ..upsert(PRIMARY_KEY)
+            ..upsert(&value(PRIMARY_KEY, "value"))
         })
         .await
         .expect_err("the registry declares the key: no sensitivity on it");
@@ -208,10 +232,9 @@ async fn upsert_keeps_system_metadata_and_writes_custom_rows() {
     store.ensure_defaults().await.expect("seed");
     let system = store
         .upsert(SystemConfigUpsert {
-            value: "Custom Title",
             visibility: Some(ConfigVisibility::Public),
             updated_by: Some(42),
-            ..upsert(PRIMARY_KEY)
+            ..upsert(&value(PRIMARY_KEY, "Custom Title"))
         })
         .await
         .expect("system");
@@ -226,10 +249,9 @@ async fn upsert_keeps_system_metadata_and_writes_custom_rows() {
 
     let custom = store
         .upsert(SystemConfigUpsert {
-            value: "hello",
             visibility: Some(ConfigVisibility::Public),
             updated_by: Some(7),
-            ..upsert("custom_public_banner")
+            ..upsert(&value("custom_public_banner", "hello"))
         })
         .await
         .expect("custom");
@@ -240,9 +262,8 @@ async fn upsert_keeps_system_metadata_and_writes_custom_rows() {
 
     let updated = store
         .upsert(SystemConfigUpsert {
-            value: "hello again",
             visibility: Some(ConfigVisibility::Authenticated),
-            ..upsert("custom_public_banner")
+            ..upsert(&value("custom_public_banner", "hello again"))
         })
         .await
         .expect("update");
@@ -265,7 +286,7 @@ async fn custom_sensitivity_can_only_be_added() {
         let error = store
             .upsert(SystemConfigUpsert {
                 sensitivity: Some(sensitivity),
-                ..upsert(PRIMARY_KEY)
+                ..upsert(&value(PRIMARY_KEY, "value"))
             })
             .await
             .expect_err("system key");
@@ -278,7 +299,7 @@ async fn custom_sensitivity_can_only_be_added() {
     let plain = store
         .upsert(SystemConfigUpsert {
             sensitivity: Some(ConfigSensitivity::NotSensitive),
-            ..upsert("custom.token")
+            ..upsert(&value("custom.token", "value"))
         })
         .await
         .expect("plain custom");
@@ -286,21 +307,20 @@ async fn custom_sensitivity_can_only_be_added() {
     let sensitive = store
         .upsert(SystemConfigUpsert {
             sensitivity: Some(ConfigSensitivity::Sensitive),
-            ..upsert("custom.token")
+            ..upsert(&value("custom.token", "value"))
         })
         .await
         .expect("mark sensitive");
     assert!(sensitive.is_sensitive);
     let kept = store
-        .upsert(upsert("custom.token"))
+        .upsert(upsert(&value("custom.token", "value")))
         .await
         .expect("no sensitivity keeps it");
     assert!(kept.is_sensitive);
     let error = store
         .upsert(SystemConfigUpsert {
-            value: "changed",
             sensitivity: Some(ConfigSensitivity::NotSensitive),
-            ..upsert("custom.token")
+            ..upsert(&value("custom.token", "changed"))
         })
         .await
         .expect_err("cannot clear");
@@ -321,7 +341,7 @@ async fn custom_sensitivity_can_only_be_added() {
     let new_sensitive = store
         .upsert(SystemConfigUpsert {
             sensitivity: Some(ConfigSensitivity::Sensitive),
-            ..upsert("custom.new")
+            ..upsert(&value("custom.new", "value"))
         })
         .await
         .expect("new sensitive row");
@@ -341,7 +361,7 @@ async fn visible_custom_rows_follow_the_audience() {
         store
             .upsert(SystemConfigUpsert {
                 visibility: Some(visibility),
-                ..upsert(key)
+                ..upsert(&value(key, "value"))
             })
             .await
             .expect("custom");
@@ -374,7 +394,7 @@ async fn delete_custom_refuses_system_rows_and_reports_missing_keys() {
     let store = sqlite_store().await;
     store.ensure_defaults().await.expect("seed");
     store
-        .upsert(upsert("custom_delete_me"))
+        .upsert(upsert(&value("custom_delete_me", "value")))
         .await
         .expect("custom");
     let delete = async |key: &str| {
@@ -458,7 +478,7 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     let store = SystemConfigStore::connect_with(&ready, CONFIG).expect("the store connects");
 
     let refused = store
-        .ensure_system_value_if_missing(PRIMARY_KEY, "value")
+        .ensure_system_value_if_missing(&checked(PRIMARY_KEY, "value"))
         .await
         .expect_err("a pre-epoch reading");
     assert!(matches!(
@@ -473,7 +493,7 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     clock.set(at);
     assert_eq!(
         store
-            .ensure_system_value_if_missing(PRIMARY_KEY, "value")
+            .ensure_system_value_if_missing(&checked(PRIMARY_KEY, "value"))
             .await
             .expect("insert"),
         Seeded::Inserted
@@ -487,14 +507,14 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
     let store = sqlite_store().await;
     assert_eq!(
         store
-            .ensure_system_value_if_missing(ARRAY_KEY, r#"["https://example.com"]"#)
+            .ensure_system_value_if_missing(&checked(ARRAY_KEY, r#"["https://example.com"]"#))
             .await
             .expect("insert"),
         Seeded::Inserted
     );
     assert_eq!(
         store
-            .ensure_system_value_if_missing(ARRAY_KEY, r#"["https://ignored.com"]"#)
+            .ensure_system_value_if_missing(&checked(ARRAY_KEY, r#"["https://ignored.com"]"#))
             .await
             .expect("present"),
         Seeded::AlreadyPresent
@@ -502,10 +522,10 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
     let stored = store.find(ARRAY_KEY).await.expect("find").expect("row");
     assert_eq!(stored.value, r#"["https://example.com"]"#);
     assert_eq!(stored.value_type, ConfigValueType::StringArray);
+    // A value another registry checked: the store's registry does not declare its key.
+    let elsewhere = CheckedValue::new("unknown_config_key", "value".to_owned());
     assert!(matches!(
-        store
-            .ensure_system_value_if_missing("unknown_config_key", "value")
-            .await,
+        store.ensure_system_value_if_missing(&elsewhere).await,
         Err(SystemConfigStoreError::UnregisteredSystemKey { ref key }) if key == "unknown_config_key"
     ));
     assert!(
@@ -521,34 +541,66 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
 #[tokio::test]
 async fn rewrites_keep_the_last_editor() {
     let store = sqlite_store().await;
+    // A legacy form the write check refuses today, as an older release stored it.
+    let legacy = StorageValue::Registered(CheckedValue::new(ARRAY_KEY, "a, b".to_owned()));
     let edited = store
         .upsert(SystemConfigUpsert {
-            value: "a, b",
             updated_by: Some(9),
-            ..upsert("custom.list")
+            ..upsert(&legacy)
         })
         .await
-        .expect("custom");
+        .expect("legacy row");
     let rewrite = async |key: &str, to: Option<&str>| {
         transaction::with_transaction(&store.db, async |txn| {
             store
-                .rewrite_value_in(txn, key, |_| to.map(str::to_owned))
+                .rewrite_value_in(txn, key, |_| to.map(|to| checked(ARRAY_KEY, to)))
                 .await
         })
         .await
         .expect("rewrite")
     };
-    assert!(rewrite("custom.list", Some(r#"["a","b"]"#)).await);
-    let rewritten = store.find("custom.list").await.expect("find").expect("row");
+    assert!(rewrite(ARRAY_KEY, Some(r#"["a","b"]"#)).await);
+    let rewritten = store.find(ARRAY_KEY).await.expect("find").expect("row");
     assert_eq!(rewritten.value, r#"["a","b"]"#);
     assert_eq!(rewritten.updated_at, edited.updated_at);
     assert_eq!(rewritten.updated_by, Some(9));
     assert!(
-        !rewrite("custom.list", Some(r#"["a","b"]"#)).await,
+        !rewrite(ARRAY_KEY, Some(r#"["a","b"]"#)).await,
         "the same value is not a write"
     );
-    assert!(!rewrite("custom.list", None).await, "no rewrite");
-    assert!(!rewrite("missing", Some("x")).await, "no row");
+    assert!(!rewrite(ARRAY_KEY, None).await, "no rewrite");
+    assert!(!rewrite("missing", Some("[]")).await, "no row");
+}
+
+/// A rewrite returning the checked value of another key is refused and writes nothing: the
+/// check it passed was that key's, not this row's.
+#[tokio::test]
+async fn a_rewrite_with_another_keys_value_is_refused() {
+    let store = sqlite_store().await;
+    store.ensure_defaults().await.expect("seed");
+    let before = store.find(PRIMARY_KEY).await.expect("find").expect("row");
+    let error = transaction::with_transaction(&store.db, async |txn| {
+        store
+            .rewrite_value_in(txn, PRIMARY_KEY, |_| {
+                Some(checked(ARRAY_KEY, r#"["https://other.example"]"#))
+            })
+            .await
+    })
+    .await
+    .expect_err("another key's value");
+    assert!(matches!(
+        &error,
+        SystemConfigStoreError::RewriteKeyMismatch { key } if key == PRIMARY_KEY
+    ));
+    assert_eq!(
+        error.to_string(),
+        format!("the rewrite of config '{PRIMARY_KEY}' returned a value of another key")
+    );
+    assert_eq!(
+        store.find(PRIMARY_KEY).await.expect("find"),
+        Some(before),
+        "nothing was written"
+    );
 }
 
 #[tokio::test]
@@ -615,7 +667,10 @@ async fn an_upsert_whose_row_vanishes_reports_the_key() {
         .await
         .expect("trigger");
     for key in [PRIMARY_KEY, "it's a custom key"] {
-        let error = store.upsert(upsert(key)).await.expect_err("vanished");
+        let error = store
+            .upsert(upsert(&value(key, "value")))
+            .await
+            .expect_err("vanished");
         assert_eq!(key_not_found(&error), Some(key));
     }
 }
@@ -632,9 +687,12 @@ async fn database_failures_are_database_errors() {
         .await
         .expect("drop");
     let errors = [
-        store.upsert(upsert("custom")).await.expect_err("upsert"),
         store
-            .ensure_system_value_if_missing(PRIMARY_KEY, "value")
+            .upsert(upsert(&value("custom", "value")))
+            .await
+            .expect_err("upsert"),
+        store
+            .ensure_system_value_if_missing(&checked(PRIMARY_KEY, "value"))
             .await
             .expect_err("ensure"),
         store.ensure_defaults().await.expect_err("seed"),

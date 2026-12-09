@@ -370,6 +370,11 @@ pub const SITE_NAME: ConfigKey<SiteName> =
 
 `normalize_value(lookup, key, value)` 是完整校验入口，按顺序执行：查找定义、输入结构校验、解析成设置类型并存它的 `Display`（拒绝时是 `ConfigCoreError::InvalidTypedValue`）、输出结构校验、dependency validator。boolean 类型的定义先去掉首尾空白再解析。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新。`value_to_normalized_storage()` 先转换已注册 key 的 API 值，`value_to_storage_for_key()` 还允许 custom scalar string；已注册 key 随后都走相同的完整校验链。
 
+**写入只收 registry 造的值**（#522）：`normalize_value` / `value_to_normalized_storage` 返回 `CheckedValue`（key 加存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。store 的每个写入都只收这些类型：`upsert` / `upsert_in` 收 `&StorageValue`，`ensure_system_value_if_missing` 收 `&CheckedValue`，`rewrite_value_in` 的闭包返回 `CheckedValue`。所以已注册设置不经写入检查的保存编译不过，设置类型拒绝的值进不了表，下次启动也不会因为写入路径存下的值而拒绝启动。
+
+- **秘密**：以密封形式存的设置按密封形式检查，设置类型就是信封的类型。产品先按自己的规则检查明文、密封，再把信封交给 `normalize_value`。
+- **lookup**：请求路径用运行时快照；启动播种与修复用同一事务里的已存行：`SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`，不另建 lookup 类型。
+
 校验和转换不执行数据库写入、审计、快照更新或通知。需要加密的配置先对明文执行完整校验，再由产品编码为 storage envelope；不要把密文再次送进明文的写入检查。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
 
 ## 默认值 seed
@@ -381,9 +386,9 @@ pub const SITE_NAME: ConfigKey<SiteName> =
 推荐的系统配置更新顺序：
 
 1. 产品检查权限、key 是否允许直接更新，以及 system key 是否禁止修改 visibility。
-2. 用 `ConfigRegistry::value_to_storage_for_key()` 转换 API 值并完成已注册 key 的完整校验；custom key 的领域规则由产品补充。
-3. 产品按需要把规范化后的明文编码成秘密 storage envelope。`is_sensitive` 仅控制脱敏，不会自动加密。
-4. 在同一个数据库事务中调用 `SystemConfigStore::upsert_in()` 写入 storage string，并记录产品审计；秘密审计值使用脱敏 helper。
+2. 用 `ConfigRegistry::value_to_storage_for_key()` 转换 API 值并完成已注册 key 的完整校验，得到 `StorageValue`；custom key 的领域规则由产品补充。
+3. 以密封形式存的秘密：产品检查明文、密封，再用 `normalize_value` 检查信封，得到它的 `CheckedValue`。`is_sensitive` 仅控制脱敏，不会自动加密。
+4. 在同一个数据库事务中调用 `SystemConfigStore::upsert_in()` 写入这个值，并记录产品审计；秘密审计值使用脱敏 helper。
 5. 提交事务。任何校验、编码、写入、审计或提交失败都不能提前更新快照或发布通知。
 6. 从已提交记录生成本进程 runtime 值，按产品需要解码秘密，再更新 snapshot 和派生状态；尊重 `requires_restart`。
 7. 多进程部署时发布仅含 key 的 reload 通知。
@@ -395,15 +400,13 @@ custom key 不在 registry 中，通常按产品策略固定为 string 类型，
 ```rust
 authorize_config_write(actor, key, visibility)?;
 let lookup = runtime_config.snapshot();
-let normalized = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?;
-let storage = encode_config_storage(key, &normalized)?;
+let value = CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?;
 let saved = aster_forge_db::transaction::with_transaction(
     writer_db,
     async |txn| -> Result<aster_forge_config::SystemConfigEntry, ProductError> {
         let saved = system_config_store
             .upsert_in(txn, aster_forge_config::SystemConfigUpsert {
-                key,
-                value: &storage,
+                value: &value,
                 visibility,
                 sensitivity: None,
                 updated_by: Some(actor.id),
@@ -414,7 +417,7 @@ let saved = aster_forge_db::transaction::with_transaction(
         // row a registry key took over.
         let audit_value = aster_forge_config::config_value_audit_string(
             saved.value_type,
-            normalized.clone(),
+            value.as_str().to_owned(),
             saved.is_sensitive,
             |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid config audit value"),
         );
@@ -427,7 +430,7 @@ runtime_config.apply(decode_runtime_row(saved.clone())?);
 config_sync.publish_reload([saved.key], aster_forge_config::ConfigNotificationSource::Api).await?;
 ```
 
-值已经校验是调用方前置条件，不是由类型系统证明的标记：`upsert_in` / `upsert` 原样保存传入字符串，不做结构校验、设置类型检查或依赖校验；registry 只提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
+值已经校验由类型证明：`upsert_in` / `upsert` 只收 registry 造的 `StorageValue`，把它的文本原样存下；registry 另外提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
 
 提交后的解码、派生状态更新或通知失败不能撤销数据库提交。产品应区分“写入已提交但传播失败”与“写入失败”，记录并恢复传播，不能把通知失败当成事务回滚。针对会拒绝旧值的编码规则，提交前也应确认编码后的记录可解码。完整可执行边界测试见 [`system_config_table.rs`](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_config/tests/system_config_table.rs)（三种数据库）。
 
@@ -481,12 +484,12 @@ system_config_store.ensure_defaults().await?;
 | `list_all_in(txn)`、`find_in(txn, key)` | 产品事务 | 同 `list_all` / `find`（共用同一个查询），在事务里读，能看到事务自己未提交的写入，不加锁 |
 | `list_visible_custom(ConfigAudience)` | store 的连接 | 客户端能看到的 custom 行，按 key：`Public` 只含 `public`，`Authenticated` 再加 `authenticated`（#172 D9，替代 `include_authenticated: bool`） |
 | `lock_key_in(txn, key)` | 产品事务 | 锁住这一行直到事务结束，返回加锁后读到的行（#172 D3，见下） |
-| `upsert_in(txn, SystemConfigUpsert)` | 产品事务 | 原样写入一个 storage string，返回写入后的行 |
+| `upsert_in(txn, SystemConfigUpsert)` | 产品事务 | 写入 registry 造的一个值（`&StorageValue`），返回写入后的行 |
 | `upsert(SystemConfigUpsert)` | store 的连接，自带事务 | 同上，不和产品数据一起提交 |
 | `delete_custom_in(txn, key)` | 产品事务 | 删除一条 custom 行；system 行拒绝 |
-| `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 返回新值才写，返回是否写了；`updated_at`、`updated_by` 不变（#172 D5） |
+| `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 返回检查过的新值（`CheckedValue`）才写，返回是否写了；返回别的 key 的值是 `RewriteKeyMismatch`；`updated_at`、`updated_by` 不变（#172 D5） |
 | `ensure_defaults()` | store 的连接，自带事务 | 删除 deprecated key、插入缺失默认值、修复 system 行元数据，返回 `SeedReport` |
-| `ensure_system_value_if_missing(key, value)` | store 的连接（自己的事务） | 没有这行时以 `value` 插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}` |
+| `ensure_system_value_if_missing(&CheckedValue)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}` |
 
 store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出来的 store 读 reader。需要和产品数据一起提交的写入只有 `_in` 形式，类型上要求事务。
 
@@ -494,7 +497,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 
 **时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`Clock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）。
 
-**写入**。`SystemConfigUpsert { key, value, visibility, sensitivity, updated_by }`：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
+**写入**。`SystemConfigUpsert { value, visibility, sensitivity, updated_by }`，`value: &StorageValue` 带着 key：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
 
 **锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。不另设命名锁原语。所有 `_in` 方法（`list_all_in`、`find_in`、`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
 
@@ -512,6 +515,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 遇到 system 行 |
 | `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` 的 key 不在 registry 里（产品接线错误） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
+| `RewriteKeyMismatch { key }` | `rewrite_value_in` 的闭包返回了别的 key 的值（什么都没写） |
 | `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过设置类型的写入检查或依赖校验 |
 | `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 
@@ -563,10 +567,10 @@ let value = ConfigValue::from_storage(ConfigValueType::StringArray, r#"["a","b"]
 assert_eq!(value.to_storage_for_type(ConfigValueType::StringArray)?, r#"["a","b"]"#);
 ```
 
-写入路径优先使用 `ConfigRegistry::value_to_storage_for_key()`，它会把 `ConfigValue` 按注册定义转成 storage string，并执行结构校验、设置类型的写入检查和 dependency validator：
+写入路径优先使用 `ConfigRegistry::value_to_storage_for_key()`，它会把 `ConfigValue` 按注册定义转成 store 要的 `StorageValue`，并执行结构校验、设置类型的写入检查和 dependency validator：
 
 ```rust
-let normalized_storage = CONFIG_REGISTRY.value_to_storage_for_key(
+let value = CONFIG_REGISTRY.value_to_storage_for_key(
     runtime_config.as_ref(),
     key,
     &value,

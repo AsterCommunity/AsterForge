@@ -9,8 +9,8 @@ use super::{
     AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry,
 };
 use crate::{
-    ConfigCoreError, ConfigKey, ConfigRegistry, ConfigSource, ConfigValueType, ConfigVisibility,
-    Result,
+    CheckedValue, ConfigCoreError, ConfigKey, ConfigRegistry, ConfigSource, ConfigValueType,
+    ConfigVisibility, Result,
 };
 
 pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
@@ -292,7 +292,11 @@ static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
 #[test]
 fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
     let lookup = std::collections::HashMap::<String, String>::new();
-    let normalize = |key: &str, value: &str| WRITE_REGISTRY.normalize_value(&lookup, key, value);
+    let normalize = |key: &str, value: &str| {
+        WRITE_REGISTRY
+            .normalize_value(&lookup, key, value)
+            .map(CheckedValue::into_stored)
+    };
     for (value, stored) in [(" true ", "true"), ("false", "false")] {
         assert_eq!(normalize("switch", value).unwrap(), stored);
     }

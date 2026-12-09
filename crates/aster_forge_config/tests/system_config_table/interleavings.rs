@@ -7,15 +7,15 @@
 use std::future::Future;
 
 use aster_forge_config::{
-    ConfigKey, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
-    SystemConfigStoreConfig, SystemConfigUpsert,
+    CheckedValue, ConfigKey, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport,
+    SystemConfigStore, SystemConfigStoreConfig, SystemConfigUpsert,
 };
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::transaction::with_transaction;
 
 use super::common::{Backend, second_connection};
-use super::{COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, upsert};
+use super::{COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, seed_value, upsert};
 use sea_orm::DatabaseConnection;
 
 /// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
@@ -92,7 +92,7 @@ async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
-        .upsert(upsert(LOCKED_KEY, "plain"))
+        .upsert(upsert(&seed_value(LOCKED_KEY, "plain")))
         .await
         .expect("row");
     let second = second_connection(&database).await;
@@ -109,7 +109,7 @@ async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
                         txn,
                         SystemConfigUpsert {
                             sensitivity: Some(ConfigSensitivity::NotSensitive),
-                            ..upsert(LOCKED_KEY, "cleared")
+                            ..upsert(&seed_value(LOCKED_KEY, "cleared"))
                         },
                     )
                     .await
@@ -123,7 +123,7 @@ async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
                         txn,
                         SystemConfigUpsert {
                             sensitivity: Some(ConfigSensitivity::Sensitive),
-                            ..upsert(LOCKED_KEY, "secret")
+                            ..upsert(&seed_value(LOCKED_KEY, "secret"))
                         },
                     )
                     .await
@@ -151,7 +151,7 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
-        .upsert(upsert(LOCKED_KEY, "custom"))
+        .upsert(upsert(&seed_value(LOCKED_KEY, "custom")))
         .await
         .expect("row");
     let seeding_db = second_connection(&database).await;
@@ -207,7 +207,10 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
 async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
-    store.upsert(upsert(LOCKED_KEY, "old")).await.expect("row");
+    store
+        .upsert(upsert(&seed_value(LOCKED_KEY, "old")))
+        .await
+        .expect("row");
     let second = second_connection(&database).await;
     let (rewriter, writer) = (store.clone(), store.clone());
     let operation_db = db.clone();
@@ -218,7 +221,9 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
         move || async move {
             with_transaction(&operation_db, async |txn| {
                 rewriter
-                    .rewrite_value_in(txn, LOCKED_KEY, |value| Some(value.to_uppercase()))
+                    .rewrite_value_in(txn, LOCKED_KEY, |value| {
+                        Some(CheckedValue::unchecked(LOCKED_KEY, &value.to_uppercase()))
+                    })
                     .await
             })
             .await
@@ -230,7 +235,7 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
                         txn,
                         SystemConfigUpsert {
                             updated_by: Some(7),
-                            ..upsert(LOCKED_KEY, "new")
+                            ..upsert(&seed_value(LOCKED_KEY, "new"))
                         },
                     )
                     .await

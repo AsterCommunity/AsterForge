@@ -157,7 +157,7 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
     let saved = REGISTRY
         .normalize_value(&lookup, "mail_smtp_host", " SMTP.Example.COM ")
         .unwrap();
-    assert_eq!(saved, "smtp.example.com");
+    assert_eq!(saved.as_str(), "smtp.example.com");
     let refused = REGISTRY
         .normalize_value(&lookup, "mail_smtp_host", "smtp example.com")
         .unwrap_err();

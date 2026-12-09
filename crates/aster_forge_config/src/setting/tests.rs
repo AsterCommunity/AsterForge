@@ -7,7 +7,8 @@ use aster_forge_utils::setting::{
 
 use super::{ConfigKey, MultilineText, SettingValue, StringList};
 use crate::{
-    ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigValueProblem, ConfigValueType,
+    CheckedValue, ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigValueProblem,
+    ConfigValueType,
 };
 
 enum RetentionDays {}
@@ -178,7 +179,11 @@ fn read_refusal_names_the_key_and_carries_the_typed_cause_without_the_value() {
 #[test]
 fn write_check_stores_the_parsed_value_as_the_type_displays_it() {
     let lookup = HashMap::<String, String>::new();
-    let normalize = |key: &str, value: &str| REGISTRY.normalize_value(&lookup, key, value);
+    let normalize = |key: &str, value: &str| {
+        REGISTRY
+            .normalize_value(&lookup, key, value)
+            .map(CheckedValue::into_stored)
+    };
 
     assert_eq!(normalize("retention_days", " 30 ").unwrap(), "30");
     assert_eq!(normalize("retention_days", "0030").unwrap(), "30");
@@ -268,14 +273,17 @@ fn what_the_write_check_stores_reads_back_as_the_same_value() {
         let saved = REGISTRY.normalize_value(&lookup, key, given).unwrap();
         // Saving what was saved changes nothing.
         assert_eq!(
-            REGISTRY.normalize_value(&lookup, key, &saved).unwrap(),
+            REGISTRY
+                .normalize_value(&lookup, key, saved.as_str())
+                .unwrap(),
             saved,
             "{key}"
         );
     }
     let saved = REGISTRY
         .normalize_value(&lookup, "retention_days", " 0042 ")
-        .unwrap();
+        .unwrap()
+        .into_stored();
     assert_eq!(
         RETENTION
             .read(&stored("retention_days", &saved))
@@ -339,12 +347,14 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
             "public_site_url",
             r#"[" HTTPS://A.example/ ", ""]"#,
         )
-        .unwrap();
+        .unwrap()
+        .into_stored();
     assert_eq!(saved, r#"["https://a.example"]"#);
     assert_eq!(
         FORGE_TEXT
             .normalize_value(&lookup, "public_site_url", &saved)
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         saved
     );
     assert_eq!(
@@ -360,7 +370,8 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
     assert_eq!(
         FORGE_TEXT
             .normalize_value(&lookup, "gravatar_base_url", " https://m.example/avatar/ ")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "https://m.example/avatar"
     );
 }
@@ -397,7 +408,11 @@ fn validation_text_settings_check_and_store_their_canonical_form() {
     );
     assert_eq!(ALLOW.definition().default_storage(), "[]");
     let lookup = HashMap::<String, String>::new();
-    let normalize = |key: &str, value: &str| VALIDATION_TEXT.normalize_value(&lookup, key, value);
+    let normalize = |key: &str, value: &str| {
+        VALIDATION_TEXT
+            .normalize_value(&lookup, key, value)
+            .map(CheckedValue::into_stored)
+    };
 
     assert_eq!(normalize("branding_title", "  Aster  ").unwrap(), "Aster");
     assert_eq!(

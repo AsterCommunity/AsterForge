@@ -38,7 +38,7 @@
 //! }
 //! # assert_eq!(trash_days(&SyncConfigSnapshot::default()).unwrap(), 7);
 //! # let lookup = std::collections::HashMap::<String, String>::new();
-//! # assert_eq!(REGISTRY.normalize_value(&lookup, "trash_retention_days", " 30 ").unwrap(), "30");
+//! # assert_eq!(REGISTRY.normalize_value(&lookup, "trash_retention_days", " 30 ").unwrap().as_str(), "30");
 //! # assert!(REGISTRY.normalize_value(&lookup, "trash_retention_days", "-3").is_err());
 //! ```
 

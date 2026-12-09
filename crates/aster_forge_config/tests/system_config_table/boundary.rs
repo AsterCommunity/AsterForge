@@ -88,16 +88,25 @@ enum WriteError {
     Store(#[from] SystemConfigStoreError),
     #[error("the transaction failed")]
     Database(#[from] DbError),
-    #[error("encoding failed")]
-    Encoding,
+    #[error("preparing the write failed")]
+    Prepare,
     #[error("audit failed")]
     Audit,
+}
+
+/// What the write registry makes of `value` under `key` through the one write entry, with
+/// `enabled` on for the dependency validator.
+fn write_value(key: &str, value: &str) -> StorageValue {
+    let enabled = std::collections::HashMap::from([("enabled".to_owned(), "true".to_owned())]);
+    WRITE_REGISTRY
+        .value_to_storage_for_key(&enabled, key, &ConfigValue::from(value))
+        .expect("the write registry takes the value")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Failure {
     None,
-    Encoding,
+    Prepare,
     Audit,
     Commit,
 }
@@ -115,7 +124,10 @@ impl<'a> WriteFixture<'a> {
         reset_write_boundary(db).await;
         create_product_audit(db).await;
         for (key, value) in [("ttl", "5"), ("restart_ttl", "5"), ("enabled", "true")] {
-            store.upsert(upsert(key, value)).await.expect("seed");
+            store
+                .upsert(upsert(&write_value(key, value)))
+                .await
+                .expect("seed");
         }
         let runtime = SyncRuntimeConfig::new();
         runtime.replace(store.list_all().await.expect("list"));
@@ -143,8 +155,9 @@ impl<'a> WriteFixture<'a> {
         values
     }
 
-    /// A test-only product service: Forge never owns encoding or audit policy. Validate, encode,
-    /// write and audit in one transaction, then update the snapshot and publish the reload.
+    /// A test-only product service: Forge never owns audit policy. Check the value through the
+    /// registry, take a product step that can fail (`Failure::Prepare`), then write and audit in
+    /// one transaction, update the snapshot and publish the reload.
     async fn save(
         &self,
         notifier: &dyn ConfigChangeNotifier,
@@ -154,11 +167,9 @@ impl<'a> WriteFixture<'a> {
     ) -> Result<SystemConfigEntry, WriteError> {
         let before = self.runtime.snapshot();
         let normalized = WRITE_REGISTRY.value_to_storage_for_key(&before, key, value)?;
-        if failure == Failure::Encoding {
-            return Err(WriteError::Encoding);
+        if failure == Failure::Prepare {
+            return Err(WriteError::Prepare);
         }
-        // Opaque fixture, not an encryption implementation.
-        let encoded = format!("secret:v1:fixture:{normalized}");
         let backend = self.db.get_database_backend();
         let saved = with_transaction(self.db(), async |txn| -> Result<_, WriteError> {
             let saved = self
@@ -167,7 +178,7 @@ impl<'a> WriteFixture<'a> {
                     txn,
                     SystemConfigUpsert {
                         updated_by: Some(42),
-                        ..upsert(key, &encoded)
+                        ..upsert(&normalized)
                     },
                 )
                 .await?;
@@ -179,7 +190,7 @@ impl<'a> WriteFixture<'a> {
             // Redacted by the saved row, which knows a sensitivity the registry may not.
             let audit_value = config_value_audit_string(
                 saved.value_type,
-                normalized.clone(),
+                normalized.as_str().to_owned(),
                 saved.is_sensitive,
                 |_| {},
             );
@@ -237,8 +248,9 @@ impl<'a> WriteFixture<'a> {
     }
 }
 
-/// The store writes storage strings verbatim: values the registry would reject, an opaque
-/// envelope and an empty string, on a sensitive system key. The registry supplies the row's
+/// The store writes the value it is given verbatim: values that skipped the registry's check
+/// (test support; a production value is the registry's), an opaque envelope and an empty
+/// string, on a sensitive system key. The registry supplies the row's
 /// metadata (custom visibility is ignored), and the actor is recorded.
 pub(super) async fn writes_are_verbatim(db: &DatabaseConnection, store: &SystemConfigStore) {
     let fixture = WriteFixture::new(db, store).await;
@@ -260,7 +272,7 @@ pub(super) async fn writes_are_verbatim(db: &DatabaseConnection, store: &SystemC
             .upsert(SystemConfigUpsert {
                 visibility: Some(ConfigVisibility::Public),
                 updated_by: Some(42),
-                ..upsert("ttl", value)
+                ..upsert(&CheckedValue::unchecked("ttl", value).into())
             })
             .await
             .expect("verbatim write");
@@ -315,7 +327,7 @@ pub(super) async fn validation_failures_change_nothing(
         .await;
 }
 
-/// An encoding failure, an audit failure, a failure at commit (where the backend defers a
+/// A failed product step before the transaction, an audit failure, a failure at commit (where the backend defers a
 /// constraint to commit; `MySQL` has no deferred constraints) and a rejected update leave the
 /// table, the snapshot, the audit and the notifications unchanged, one after another on the same
 /// state.
@@ -328,7 +340,7 @@ pub(super) async fn failures_stay_inside_the_transaction(
     let mut subscription = notifier.subscribe().await.expect("subscribe");
     let rows = fixture.store.list_all().await.expect("list");
     let snapshot = fixture.runtime.snapshot();
-    let mut failures = vec![Failure::Encoding, Failure::Audit];
+    let mut failures = vec![Failure::Prepare, Failure::Audit];
     if db.get_database_backend() != DatabaseBackend::MySql {
         failures.push(Failure::Commit);
     }
@@ -338,7 +350,7 @@ pub(super) async fn failures_stay_inside_the_transaction(
             .await
             .expect_err("the save fails");
         match failure {
-            Failure::Encoding => assert!(matches!(error, WriteError::Encoding), "{error:?}"),
+            Failure::Prepare => assert!(matches!(error, WriteError::Prepare), "{error:?}"),
             Failure::Audit => assert!(matches!(error, WriteError::Audit), "{error:?}"),
             Failure::Commit => assert!(matches!(error, WriteError::Database(_)), "{error:?}"),
             Failure::None => unreachable!(),
@@ -380,14 +392,14 @@ pub(super) async fn audit_redaction_follows_the_saved_row(
     store
         .upsert(SystemConfigUpsert {
             sensitivity: Some(ConfigSensitivity::Sensitive),
-            ..upsert("custom.token", "old token")
+            ..upsert(&write_value("custom.token", "old token"))
         })
         .await
         .expect("a sensitive custom row");
     store
         .upsert(SystemConfigUpsert {
             sensitivity: Some(ConfigSensitivity::Sensitive),
-            ..upsert("custom.label", "old label")
+            ..upsert(&write_value("custom.label", "old label"))
         })
         .await
         .expect("a sensitive custom row a registry will take over");
@@ -497,7 +509,7 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
         )
         .await
         .expect("save");
-    assert_eq!(saved.value, "secret:v1:fixture:60");
+    assert_eq!(saved.value, "60");
     assert_eq!(
         fixture.store.find("ttl").await.expect("find").as_ref(),
         Some(&saved)
@@ -567,10 +579,7 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
             .expect("find")
             .expect("row")
             .value,
-        "secret:v1:fixture:30"
+        "30"
     );
-    assert_eq!(
-        fixture.runtime.get("ttl").as_deref(),
-        Some("secret:v1:fixture:30")
-    );
+    assert_eq!(fixture.runtime.get("ttl").as_deref(), Some("30"));
 }

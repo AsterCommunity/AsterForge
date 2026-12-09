@@ -71,6 +71,15 @@ pub enum ConfigCoreError {
         /// The requested key.
         key: String,
     },
+    /// A key the registry declares was given as a custom key
+    /// ([`ConfigRegistry::custom_value`](crate::ConfigRegistry::custom_value)): a registered
+    /// setting is written only through its write check. The key is a field, not part of
+    /// `Display`: it comes from the request.
+    #[error("a registered config key cannot be written as a custom key")]
+    RegisteredKeyAsCustom {
+        /// The registered key.
+        key: String,
+    },
     /// A registry definition is inconsistent.
     #[error("invalid config definition {key:?}: {problem}")]
     InvalidDefinition {

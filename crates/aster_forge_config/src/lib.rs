@@ -213,8 +213,8 @@ pub use notification::{
     decode_config_reload_transport_payload, handle_config_reload_notification,
 };
 pub use registry::{
-    ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
-    ConfigValueLookup,
+    CheckedValue, ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
+    ConfigValueLookup, CustomValue, StorageValue,
 };
 pub use runtime::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,

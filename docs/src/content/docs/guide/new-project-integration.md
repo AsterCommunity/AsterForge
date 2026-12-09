@@ -398,7 +398,7 @@ let config_sync = aster_forge_config::build_config_sync_runtime(
 )?;
 ```
 
-配置更新先通过 registry 完成逻辑值校验，再按需要编码秘密；使用 `SystemConfigStore::upsert_in()` 在同一事务内写入配置和产品审计。成功提交后更新本进程 runtime snapshot，再发 reload 信号。store 不会自动校验写入值，完整顺序见[配置更新流水线](/crates/aster_forge_config/#更新流水线)：
+配置更新先通过 registry 完成逻辑值校验（得到 store 唯一接受的 `StorageValue`；以密封形式存的秘密按信封检查）；使用 `SystemConfigStore::upsert_in()` 在同一事务内写入配置和产品审计。成功提交后更新本进程 runtime snapshot，再发 reload 信号。store 只收 registry 造的值，未经检查的写入编译不过（#522），完整顺序见[配置更新流水线](/crates/aster_forge_config/#更新流水线)：
 
 ```rust
 config_sync

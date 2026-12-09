@@ -5,7 +5,8 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup, ConfigValueType,
+    CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup,
+    ConfigValueType, CustomValue, StorageValue,
 };
 use crate::{
     ConfigCoreError, ConfigDefinitionProblem, ConfigKey, ConfigSource, ConfigValue,
@@ -238,7 +239,8 @@ fn registry_normalizes_and_validates_known_values() {
     assert_eq!(
         registry
             .normalize_value(&lookup, "dependent", "  demo  ")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "demo"
     );
     let error = registry
@@ -292,7 +294,8 @@ fn registry_converts_api_values_into_normalized_storage() {
     assert_eq!(
         registry
             .value_to_normalized_storage(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "x"
     );
 }
@@ -305,7 +308,7 @@ fn registry_converts_registered_and_custom_values_for_storage() {
         registry
             .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
             .unwrap(),
-        "x"
+        StorageValue::Registered(CheckedValue::new("primary", "x".to_owned()))
     );
     assert_eq!(
         registry
@@ -315,7 +318,10 @@ fn registry_converts_registered_and_custom_values_for_storage() {
                 &ConfigValue::from("  x  ")
             )
             .unwrap(),
-        "  x  "
+        StorageValue::Custom(CustomValue::new(
+            "custom.banner".to_owned(),
+            "  x  ".to_owned()
+        ))
     );
     assert!(matches!(
         registry.value_to_storage_for_key(
@@ -328,6 +334,26 @@ fn registry_converts_registered_and_custom_values_for_storage() {
             problem: ConfigValueProblem::ArrayNotSupported
         }) if key == "custom.list"
     ));
+}
+
+#[test]
+fn registry_refuses_a_registered_key_as_custom() {
+    let registry = ConfigRegistry::new(&[PRIMARY]);
+
+    let error = registry.custom_value("primary", "x").unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigCoreError::RegisteredKeyAsCustom { key } if key == "primary"
+    ));
+    assert_eq!(
+        error.to_string(),
+        "a registered config key cannot be written as a custom key"
+    );
+
+    assert_eq!(
+        registry.custom_value("custom.banner", "  x  ").unwrap(),
+        CustomValue::new("custom.banner".to_owned(), "  x  ".to_owned())
+    );
 }
 
 #[test]
