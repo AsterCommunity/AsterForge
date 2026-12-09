@@ -274,7 +274,7 @@ async fn random_reads_do_not_read_ahead() {
     let backend = Backend::new(16 * KIB);
     let read_ahead = ReadAhead::new(policy(KIB, 4), 64 * KIB, spawn);
     let reader = reader(&backend, &read_ahead);
-    for offset in [10 * KIB, 2 * KIB, 14 * KIB, 12 * KIB + 1000] {
+    for offset in [10 * KIB, 2 * KIB, 14 * KIB, 12 * KIB + 500] {
         reader.read(offset, 100).await.unwrap();
         settle().await;
     }
