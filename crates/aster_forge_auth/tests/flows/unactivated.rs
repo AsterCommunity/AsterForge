@@ -350,6 +350,31 @@ pub(super) async fn a_referenced_account_is_skipped(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A product trigger that refuses an account's delete with an integrity error (`SQLite`'s
+/// `RAISE(ABORT)`, the same code as its `RESTRICT` keys) skips that account, and the run goes on.
+pub(super) async fn a_refusing_trigger_is_skipped() {
+    let (database, db) = Backend::Sqlite.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    registered(&world, "bobby").await;
+    world
+        .db
+        .execute_sql(&format!(
+            "CREATE TRIGGER keep_alice BEFORE DELETE ON {ACCOUNTS_TABLE} \
+             WHEN OLD.username = 'alice' BEGIN SELECT RAISE(ABORT, 'kept'); END"
+        ))
+        .await
+        .expect("trigger");
+    world.clock.set(at(T0 + 3600));
+    let (flows, _worker) = world.flows();
+    let removed = flows.delete_unactivated(limit()).await.expect("upkeep");
+    assert_eq!(removed.accounts, 1, "bobby; the trigger keeps alice");
+    assert!(find(&world, "alice").await.is_some());
+    assert!(find(&world, "bobby").await.is_none());
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// An account another transaction holds is skipped, not waited for (`PostgreSQL` and `MySQL`): an
 /// activation or an administrator that holds it wins, and the next run removes it.
 #[cfg(feature = "database-container-tests")]

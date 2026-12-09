@@ -537,6 +537,7 @@ async fn sqlite_flows() {
     worker::password_sign_in_off_refuses_resets_at_once().await;
     worker::a_queued_reset_is_dropped_once_password_sign_in_is_off().await;
     worker::refusals_log_once_per_episode().await;
+    Box::pin(unactivated::a_refusing_trigger_is_skipped()).await;
 }
 
 #[cfg(feature = "database-container-tests")]
