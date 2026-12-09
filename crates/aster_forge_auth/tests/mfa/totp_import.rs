@@ -11,7 +11,8 @@ use sea_orm::{
 
 use super::*;
 
-/// Every record is judged first: one refused record writes nothing, the report lists each refused
+/// Every record is judged first (a deleted account is no live account): one refused record writes
+/// nothing, the report lists each refused
 /// account with its problem in the records' order, and `check` reports the same without writing.
 /// Once the records are right the import writes them all; run again it does nothing.
 pub(super) async fn the_import_judges_every_record_before_writing(backend: Backend) {
@@ -21,12 +22,19 @@ pub(super) async fn the_import_judges_every_record_before_writing(backend: Backe
     adopt_fixed(&db, &store, carol).await;
     let enabled = chrono::DateTime::from_timestamp(T0, 0).expect("time");
     let unknown = AccountId::new(999);
+    let deleted = AccountId::new(10);
+    execute(
+        &db,
+        &format!("UPDATE {ACCOUNTS_TABLE} SET deleted_at = created_at WHERE id = {deleted}"),
+    )
+    .await;
     let records = || {
         vec![
             imported(ALICE, FIXED, enabled, None),
             imported(BOB, FIXED, enabled, None),
             imported(ALICE, FIXED, enabled, None),
             imported(unknown, FIXED, enabled, None),
+            imported(deleted, FIXED, enabled, None),
             imported(carol, FIXED, enabled, None),
         ]
     };
@@ -37,6 +45,10 @@ pub(super) async fn the_import_judges_every_record_before_writing(backend: Backe
         },
         TotpRefusal {
             account: unknown,
+            problem: TotpImportProblem::UnknownAccount,
+        },
+        TotpRefusal {
+            account: deleted,
             problem: TotpImportProblem::UnknownAccount,
         },
         TotpRefusal {

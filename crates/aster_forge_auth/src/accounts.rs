@@ -61,6 +61,8 @@ mod migrations;
 mod model;
 mod proof;
 mod rows;
+#[cfg(all(feature = "mfa", feature = "migrations"))]
+pub(crate) use rows::live_ids;
 mod sign_in;
 mod store;
 

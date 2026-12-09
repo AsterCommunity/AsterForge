@@ -7,11 +7,10 @@ use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::storable;
 use chrono::{DateTime, Utc};
-use sea_orm::DbErr;
-use sea_orm::sea_query::{Alias, Expr, ExprTrait as _, Query};
 use sea_orm_migration::prelude::SchemaManager;
 use zeroize::Zeroizing;
 
+use super::migrations::names::TOTP_TABLE;
 use super::store::adopt::{accounts_with_totp, adopt};
 use super::totp::TotpSecret;
 use super::{MfaSecretKeys, TOTP_SKEW_STEPS, TOTP_STEP_SECONDS, TotpStep};
@@ -22,9 +21,6 @@ mod report;
 
 pub use error::TotpImportError;
 pub use report::{TotpImportProblem, TotpImportReport, TotpRefusal};
-
-/// The TOTP table the import writes.
-const TOTP_TABLE: &str = "aster_forge_auth_totp_factors";
 
 /// A TOTP secret the product decrypted with its own key, for [`ImportedTotp`]. It has no `Debug`
 /// or `Display` of its value, and its memory is zeroed on drop; no refusal, error or log line
@@ -97,7 +93,8 @@ pub enum TotpImportOutcome {
         factors: u64,
     },
     /// Every factor's account already had an active Forge secret: the import ran before (its
-    /// migration was not recorded yet), and nothing was done.
+    /// migration was not recorded yet), and nothing was done. It compares accounts, not secrets:
+    /// the write is one transaction, so either every record was written or none was.
     AlreadyImported,
 }
 
@@ -156,8 +153,10 @@ impl TotpImport {
     }
 
     /// What the import would do with `records`, changing nothing: every refused account and its
-    /// problem. `None` when the import already ran. Products run it before an upgrade, on a
-    /// `SchemaManager::new(&db)`, and print the report.
+    /// first problem (a record with several shows the first in [`TotpImportProblem`]'s order).
+    /// `None` when the import already ran. Products run it before an upgrade, on a
+    /// `SchemaManager::new(&db)`, and print the report. The records hold decrypted secrets:
+    /// decrypt them in the process that runs the check, and never log or store the records.
     ///
     /// # Errors
     ///
@@ -229,7 +228,8 @@ impl TotpImport {
             }
         }
         let db = manager.get_connection();
-        let live = live_accounts(db).await?;
+        let named: Vec<AccountId> = records.iter().map(ImportedTotp::account).collect();
+        let live = crate::accounts::live_ids(db, &named).await?;
         let with_totp = accounts_with_totp(db).await?;
         if !records.is_empty()
             && records
@@ -299,19 +299,4 @@ fn judge_one(
         enabled_at,
         last_used_step: record.last_used_step,
     })
-}
-
-/// The live accounts' ids.
-async fn live_accounts(db: &impl sea_orm::ConnectionTrait) -> Result<BTreeSet<i64>, DbErr> {
-    let query = Query::select()
-        .column(Alias::new("id"))
-        .from(Alias::new(crate::ACCOUNTS_TABLE))
-        .and_where(Expr::col(Alias::new("deleted_at")).is_null())
-        .to_owned();
-    let statement = db.get_database_backend().build(&query);
-    let mut live = BTreeSet::new();
-    for row in db.query_all_raw(statement).await? {
-        live.insert(row.try_get_by_index::<i64>(0)?);
-    }
-    Ok(live)
 }

@@ -1600,7 +1600,9 @@ cutover: stop old instances before the new one migrates. (#139)
   Every record is judged before anything is written (`TotpImportProblem::{Duplicate,
   UnknownAccount, FactorExists, SecretSize, EnabledAt, StepAfterTheWindow}`, refusals carry the
   account and the problem, never a secret), then all are written in one transaction; a rerun after
-  they were written is `AlreadyImported`. The import deletes nothing of the product's.
+  they were written is `AlreadyImported`. The import deletes nothing of the product's. It imports
+  no recovery codes: a product's are stored with another hash (`AsterDrive`: Argon2) and can't
+  become Forge's.
   `MfaStore::adopt_totp_secret_in` is removed, with `MfaField::{AdoptedSecret,
   AdoptedEnabledAt}`, `MfaFieldProblem::{Timestamp, OutOfRange}` and
   `MfaStoreError::AdoptedStepAfterTheWindow`.
