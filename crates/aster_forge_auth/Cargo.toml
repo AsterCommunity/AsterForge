@@ -58,7 +58,7 @@ checks = ["test"]
 name = "accounts"
 no-default-features = true
 features = ["accounts", "migrations", "test-support"]
-tests = ["lib", "accounts", "account"]
+tests = ["lib", "accounts", "sessions", "txn"]
 examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
@@ -138,7 +138,16 @@ checks = ["clippy", "doc"]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "accounts", "mfa", "verification", "cooldown", "account_import", "flows"]
+tests = [
+    "lib",
+    "accounts",
+    "sessions",
+    "mfa",
+    "verification",
+    "cooldown",
+    "account_import",
+    "flows",
+]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
@@ -322,13 +331,18 @@ path = "tests/login_backoff.rs"
 required-features = ["credentials"]
 
 [[test]]
-name = "account"
-path = "tests/account.rs"
+name = "txn"
+path = "tests/txn.rs"
 required-features = ["accounts", "migrations"]
 
 [[test]]
 name = "accounts"
 path = "tests/accounts.rs"
+required-features = ["accounts", "migrations"]
+
+[[test]]
+name = "sessions"
+path = "tests/sessions.rs"
 required-features = ["accounts", "migrations"]
 
 [[test]]
