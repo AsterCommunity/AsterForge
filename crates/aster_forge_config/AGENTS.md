@@ -4,7 +4,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Before Making Changes
 
-- Read `Cargo.toml`, `src/lib.rs`, and the relevant modules: `src/file/` holds the `config.toml` domain, `src/system/` the runtime system config stored in the database. For notification changes, also read `aster_forge_events`; for persistence-boundary changes, read `src/system/store.rs`, `src/system/migrations.rs`, `tests/system_config_table.rs` and the `ForgeStore` section of the `aster_forge_db` documentation.
+- Read `Cargo.toml`, `src/lib.rs`, and the relevant modules: `src/file/` holds the `config.toml` domain, `src/system/` the runtime system config stored in the database.
+- Shape (RFC 0004): a crate with two domains. `file` and `system` are the public paths; their submodules are private (except `file`'s `write`, `migrations`, `generated_secrets` and `environment`) and the root re-exports nothing from them, only the validation contract, the loader and the error types. For notification changes, also read `aster_forge_events`; for persistence-boundary changes, read `src/system/store.rs`, `src/system/migrations.rs`, `tests/system_config_table.rs` and the `ForgeStore` section of the `aster_forge_db` documentation.
 - Keep four layers explicit: product definitions and normalizers, Forge registry and values, the DB store, and product-derived runtime state. Do not stir them into configuration soup.
 
 ## Ownership Boundaries

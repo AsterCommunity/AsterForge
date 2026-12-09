@@ -1634,7 +1634,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `ConfigRegistry`, `SystemConfigStore`, `SystemConfigEntry`, `migrations()`, `legacy`,
     `build_config_sync_runtime` and the rest become `aster_forge_config::system::<item>`.
   - The root keeps what both domains share: `ValidatableConfig`, `ValidateConfig`,
-    `load_config`, `define_config_registry!`, the error types and `Result`, and `test_support`.
+    `load_config`, `define_config_registry!`, the error types and `Result`. The test helpers
+    module `test_support` is renamed `testing` (`testing::assert_setting_round_trips`, RFC 0004).
   - The `config-migrations` test set filters on `file::migrations`. Pure move: no behaviour
     change.
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:

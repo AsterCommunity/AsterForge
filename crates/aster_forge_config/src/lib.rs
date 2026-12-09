@@ -6,11 +6,12 @@
 //! Product crates still own their config keys, localized labels, domain-specific
 //! setting types, and any derived runtime state that is built from configuration values.
 //!
-//! The crate has two domains, each a public module: [`file`] is the product's `config.toml` (its
-//! write path, key migrations, generated secrets, environment keys and section validation), and
-//! [`system`] is the runtime system configuration stored in the database (definitions, values,
-//! snapshots, the table, its Forge migrations and reload notifications). The root keeps what
-//! both share: the validation contract, the loader and the error types.
+//! The crate has two domains, each a public module: [`file`](mod@file) is the product's
+//! `config.toml` (its write path, key migrations, generated secrets, environment keys and section
+//! validation), and [`system`](mod@system) is the runtime system configuration stored in the
+//! database (definitions, values, snapshots, the table, its Forge migrations and reload
+//! notifications). The root keeps what both share: the validation contract, the loader and the
+//! error types.
 //!
 //! Features beyond the core:
 //!
@@ -26,7 +27,7 @@
 //!   `file::write`, its one write path.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `SystemConfigStore::delete_any`,
 //!   which deletes a system row too, for tests simulating a lost row, and
-//!   `test_support::assert_setting_round_trips`, which checks a setting type stores what it reads.
+//!   `testing::assert_setting_round_trips`, which checks a setting type stores what it reads.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -180,7 +181,7 @@ mod error;
 pub mod file;
 pub mod system;
 #[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
+pub mod testing;
 
 pub use error::{
     BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,

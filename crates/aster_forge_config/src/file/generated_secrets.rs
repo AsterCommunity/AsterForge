@@ -4,7 +4,7 @@
 //! master keys) that nobody configured. [`ensure_generated_secrets`] fills in
 //! each missing one with a freshly generated value and persists it to the
 //! configuration file, so the next start reads the same value. The file is
-//! rewritten through [`write`](super::write)'s write path (comments
+//! rewritten through [`write`](mod@write)'s write path (comments
 //! kept, sidecar lock, atomic and durable replace, links and read-only files
 //! refused); in addition:
 //!

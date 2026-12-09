@@ -89,7 +89,7 @@ assert_eq!(refused.to_string(), "ConflictPolicy must be one of: rename, overwrit
 - 拒绝 null、数字、布尔、对象和数组；不静默转换类型。
 - 调用方遮蔽 String/From（`wire_enum!`）或 String/FromStr/Display/Result、提供同名 `as_str(&self)` trait 方法、或在 `#[no_implicit_prelude]` 模块里调用（`str_enum!`）时依然可展开且行为不变。
 - 重复 wire 值、保留名称和空声明的 compile-fail 测试；`str_enum!` 另有空值的 compile-fail 测试。
-- `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串）都被拒绝且错误不含输入，非字符串 JSON 也被拒绝；`as_str` 和 `ALL` 在声明模块外按 enum 的可见性可用；用作设置时通过 `aster_forge_config::test_support::assert_setting_round_trips`。
+- `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串）都被拒绝且错误不含输入，非字符串 JSON 也被拒绝；`as_str` 和 `ALL` 在声明模块外按 enum 的可见性可用；用作设置时通过 `aster_forge_config::testing::assert_setting_round_trips`。
 - 通过消费者测试验证实际协议枚举的已知值与执行策略。
 
 ```sh

@@ -182,7 +182,7 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
 #[test]
 fn mail_setting_types_store_what_they_read() {
     use aster_forge_config::system::ConfigKey;
-    use aster_forge_config::test_support::assert_setting_round_trips;
+    use aster_forge_config::testing::assert_setting_round_trips;
     use aster_forge_utils::setting::Switch;
 
     use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, SmtpPort};

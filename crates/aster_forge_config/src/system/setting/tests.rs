@@ -439,7 +439,7 @@ fn forge_setting_types_store_what_they_read() {
     use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
     use aster_forge_validation::email_policy::EmailPolicyList;
 
-    use crate::test_support::assert_setting_round_trips;
+    use crate::testing::assert_setting_round_trips;
 
     enum Text {}
     impl TextBounds for Text {
@@ -506,7 +506,7 @@ fn the_round_trip_helper_refuses_a_stored_form_that_does_not_fit_its_value_type(
     }
 
     const ON_OFF: ConfigKey<OnOff> = ConfigKey::new("on_off", || OnOff(false));
-    crate::test_support::assert_setting_round_trips(&ON_OFF, &["on"]);
+    crate::testing::assert_setting_round_trips(&ON_OFF, &["on"]);
 }
 
 aster_forge_macros::str_enum! {
@@ -529,7 +529,7 @@ impl SettingValue for PreviewEngine {
 fn a_str_enum_type_is_a_setting() {
     use aster_forge_macros::StrEnumError;
 
-    use crate::test_support::assert_setting_round_trips;
+    use crate::testing::assert_setting_round_trips;
 
     const ENGINE: ConfigKey<PreviewEngine> =
         ConfigKey::new("texture_preview_engine", || PreviewEngine::Skin3d);

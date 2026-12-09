@@ -62,7 +62,7 @@ use crate::{
 /// [`ConfigCoreError::InvalidTypedValue`](crate::ConfigCoreError::InvalidTypedValue), whose
 /// `Debug` shows it) and stored as its `Display`, which `FromStr` reads back. The stored form
 /// must fit `VALUE_TYPE` (`true`/`false` for a boolean, a JSON array of strings for a string
-/// array); `test_support::assert_setting_round_trips` (feature `test-support`) checks both.
+/// array); `testing::assert_setting_round_trips` (feature `test-support`) checks both.
 /// `VALUE_TYPE` is the stored shape the registry and the admin API know it by.
 ///
 /// Forge implements it for [`Bounded`] and [`FiniteF32`] (numbers), [`Switch`] and `bool`

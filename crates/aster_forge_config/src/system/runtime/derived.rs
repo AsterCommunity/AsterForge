@@ -16,7 +16,10 @@ use crate::system::SystemConfigEntry;
 /// while running, the last good value stays in use ([`Self::get`]).
 ///
 /// ```
-/// use aster_forge_config::{///     ConfigKey, ///     SystemConfigEntry, ///, system::{ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig}};
+/// use aster_forge_config::system::{
+///     ConfigKey, ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig,
+///     SystemConfigEntry,
+/// };
 /// use aster_forge_utils::setting::Switch;
 /// use std::sync::Arc;
 ///

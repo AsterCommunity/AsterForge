@@ -17,7 +17,7 @@
 //! where they match: a file that already has the new shape is read and left alone, so the step
 //! runs on every start. When something applies, the previous content is first saved to
 //! `<file>.bak-<UTC timestamp>` (private, next to the file), then the file is rewritten through
-//! [`write`](super::write)'s write path (comments kept, sidecar lock, atomic and
+//! [`write`](mod@write)'s write path (comments kept, sidecar lock, atomic and
 //! durable replace, links and read-only files refused).
 //!
 //! [`migrate_config`] runs before the configuration is loaded, so before logging is set up from
