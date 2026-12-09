@@ -306,6 +306,7 @@ impl GroupStore {
     }
 
     /// Makes every entry written so far invisible, and every fill issued so far refuse.
+    #[cfg(feature = "redis")]
     pub(crate) fn clear(&self) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         self.generations.invalidate_all();

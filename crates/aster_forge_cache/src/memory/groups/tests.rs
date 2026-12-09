@@ -73,6 +73,7 @@ async fn a_slot_written_under_an_old_tag_is_invisible() {
 }
 
 /// After a clear nothing written before is visible, and no fill issued before lands.
+#[cfg(feature = "redis")]
 #[tokio::test]
 async fn a_clear_voids_entries_and_fills() {
     let store = GroupStore::new(600);

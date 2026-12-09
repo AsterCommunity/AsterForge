@@ -245,15 +245,14 @@ pub async fn reads_after_an_invalidation_are_never_older(
                 while !done.load(Ordering::SeqCst) {
                     let floor = invalidated.load(Ordering::SeqCst);
                     let lookup = cache.lookup::<u64>(&group, &leaf).await;
-                    match lookup.value {
-                        Some(version) => assert!(
+                    if let Some(version) = lookup.value {
+                        assert!(
                             version >= floor,
                             "read version {version} after invalidation {floor} returned"
-                        ),
-                        None => {
-                            let loaded = source.load(Ordering::SeqCst);
-                            cache.fill(lookup.fill, &loaded, LONG_TTL).await;
-                        }
+                        );
+                    } else {
+                        let loaded = source.load(Ordering::SeqCst);
+                        cache.fill(lookup.fill, &loaded, LONG_TTL).await;
                     }
                     reads += 1;
                     tokio::task::yield_now().await;
