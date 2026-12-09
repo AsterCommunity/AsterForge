@@ -196,7 +196,7 @@ startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/�
 
 ## 数据库和 migration
 
-新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品启用用到的领域 crate 的 `migrations` feature 并显式 extend 这些领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_config::migrations()).extend(aster_forge_audit::migrations())…`），自己的 Migrator 只列产品 migration：
+新项目不要复制 Forge 已经拥有的基础表结构，也不要自己建这些表。Forge 自有表（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`）的建表、索引和之后的每次变更都由各领域的 Forge 迁移集合交付，条目以 `<领域>/<条目名>` 记录在独立的历史表 `aster_forge_migrations`；产品启用用到的领域 crate 的 `migrations` feature 并显式 extend 这些领域（`ForgeMigrations::new().extend(aster_forge_runtime::migrations()).extend(aster_forge_config::system::migrations()).extend(aster_forge_audit::migrations())…`），自己的 Migrator 只列产品 migration：
 
 ```toml
 aster_forge_audit = { workspace = true, features = ["migrations"] }
@@ -360,10 +360,10 @@ aster_forge_config::define_config_registry! {
 
 use aster_forge_db::schema::ForgeStore;
 
-// `ready` comes from run_product_migrations with aster_forge_config::migrations() extended.
-let system_config_store = aster_forge_config::SystemConfigStore::connect_with(
+// `ready` comes from run_product_migrations with aster_forge_config::system::migrations() extended.
+let system_config_store = aster_forge_config::system::SystemConfigStore::connect_with(
     &ready,
-    aster_forge_config::SystemConfigStoreConfig::new(
+    aster_forge_config::system::SystemConfigStoreConfig::new(
         &CONFIG_REGISTRY,
         DEPRECATED_SYSTEM_CONFIG_KEYS,
     ),
@@ -392,7 +392,7 @@ let presented = entry.map(|entry| {
 // The product's reverse-DNS namespace; the reload channel derives from it and the Redis database.
 const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.product");
 
-let config_sync = aster_forge_config::build_config_sync_runtime(
+let config_sync = aster_forge_config::system::build_config_sync_runtime(
     &config.config_sync,
     PRODUCT_NAMESPACE,
 )?;
@@ -404,7 +404,7 @@ let config_sync = aster_forge_config::build_config_sync_runtime(
 config_sync
     .publish_reload(
         [saved.key.clone()],
-        aster_forge_config::ConfigNotificationSource::Api,
+        aster_forge_config::system::ConfigNotificationSource::Api,
     )
     .await?;
 ```
