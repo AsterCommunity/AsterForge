@@ -22,14 +22,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use account_support::{hold, seed_accounts};
+use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
 use aster_forge_auth::accounts::AccountStore;
+use aster_forge_auth::mfa::MFA_DOMAIN;
 use aster_forge_auth::mfa::{
-    MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys, MfaStatus, MfaStore, MfaStoreError,
-    RecoveryCodeCount, SecondFactorBudget, SecondFactorBudgetError, SecondFactorOutcome,
-    TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpStep,
+    ImportedTotp, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys, MfaStatus, MfaStore,
+    MfaStoreError, RecoveryCodeCount, SecondFactorBudget, SecondFactorBudgetError,
+    SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpImport, TotpImportError,
+    TotpImportOutcome, TotpImportProblem, TotpImportSecret, TotpStep,
 };
 use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AccountId, AuthConnection, MFA_DOMAIN};
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,
@@ -37,9 +40,9 @@ use aster_forge_cache::{
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-#[cfg(feature = "database-container-tests")]
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{
     CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsAssemblyError,
@@ -247,12 +250,39 @@ macro_rules! committed {
     }};
 }
 
-/// Adopts [`FIXED`] as `account`'s active secret: an enrolled account whose codes are known.
+/// Imports [`FIXED`] as `account`'s active secret: an enrolled account whose codes are known.
 async fn adopt_fixed(db: &DatabaseConnection, store: &Stores, account: AccountId) {
     let enabled = chrono::DateTime::from_timestamp(T0, 0).expect("time");
-    in_txn!(store, db, account, |auth| store
-        .adopt_totp_secret_in(auth, FIXED, enabled, None))
-    .expect("adopt");
+    assert_eq!(
+        import(db, store, vec![imported(account, FIXED, enabled, None)])
+            .await
+            .expect("import"),
+        TotpImportOutcome::Imported { factors: 1 }
+    );
+}
+
+/// One factor to import: `secret` for `account`.
+fn imported(
+    account: AccountId,
+    secret: &[u8],
+    enabled_at: DateTime<Utc>,
+    last_used_step: Option<TotpStep>,
+) -> ImportedTotp {
+    ImportedTotp::new(
+        account,
+        TotpImportSecret::new(secret.to_vec()),
+        enabled_at,
+        last_used_step,
+    )
+}
+
+/// The product's TOTP import of `records`, as its migration runs it.
+async fn import(
+    db: &DatabaseConnection,
+    store: &Stores,
+    records: Vec<ImportedTotp>,
+) -> Result<TotpImportOutcome, TotpImportError> {
+    store.import.run(&SchemaManager::new(db), records).await
 }
 
 async fn stage(db: &DatabaseConnection, store: &Stores, account: AccountId) -> TotpEnrollment {
@@ -421,6 +451,10 @@ async fn enrol(
 struct Stores {
     mfa: MfaStore,
     accounts: AccountStore,
+    /// The product's TOTP import, sealing with the MFA store's keys.
+    import: TotpImport,
+    /// For finding pending sign-ins before the transaction that continues them.
+    sessions: aster_forge_auth::sessions::Sessions,
 }
 
 impl std::ops::Deref for Stores {
@@ -448,14 +482,18 @@ const ACCOUNTS: [AccountId; 8] = [
 /// several clocks). The account store reads the system clock: the scenarios set `clock` to the
 /// edges of the stored range, which only the MFA store's reading is about.
 async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Stores {
-    let ready = migrate_mfa(db, clock).await.expect("migrate");
+    let ready = migrate_mfa(db, clock.clone()).await.expect("migrate");
     seed_accounts(db, &ACCOUNTS).await;
     let system = migrate_mfa(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
+    let keys = keys();
     Stores {
-        mfa: MfaStore::connect_with(&ready, keys()).expect("store"),
+        mfa: MfaStore::connect_with(&ready, keys.clone()).expect("store"),
         accounts: AccountStore::connect(&system).expect("account store"),
+        import: TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock)),
+        sessions: pending::sessions_on(&system, Arc::new(aster_forge_utils::time::SystemClock))
+            .await,
     }
 }
 
@@ -553,8 +591,11 @@ async fn contract(backend: Backend) {
     secrets_are_bound_to_their_account_and_slot(backend).await;
     key_rotation_reseals_on_acceptance(backend).await;
     concurrent_verifications_of_one_code_have_one_winner(backend).await;
-    a_product_secret_is_adopted(backend).await;
-    an_adopted_secret_keeps_the_product_replay_state(backend).await;
+    the_import_judges_every_record_before_writing(backend).await;
+    a_product_secret_is_imported(backend).await;
+    no_secret_leaves_the_import(backend).await;
+    drive_factors_are_imported_from_its_tables(backend).await;
+    an_imported_secret_keeps_the_product_replay_state(backend).await;
     invalid_labels_write_nothing(backend).await;
     timestamps_stay_in_the_stored_range(backend).await;
     recovery_codes_are_single_use_and_per_account(backend).await;
@@ -573,10 +614,19 @@ async fn contract(backend: Backend) {
     compared_columns_are_byte_exact(backend).await;
     the_spent_step_is_bound_to_the_secret_read(backend).await;
     a_totp_account_needs_its_second_factor(backend).await;
-    a_recorded_first_factor_never_signs_in_alone(backend).await;
+    without_totp_a_first_factor_signs_in_alone(backend).await;
     the_step_keeps_the_budget_and_the_version(backend).await;
     a_dropped_pending_sign_in_completes_nothing(backend).await;
+    a_pending_sign_in_completes_once(backend).await;
+    a_continued_sign_in_whose_totp_is_gone_starts_over(backend).await;
+    a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(backend).await;
+    an_account_keeps_its_newest_pending_sign_ins(backend).await;
+    // After the cap's own test, so a cap mutant fails there first.
+    a_row_gone_after_the_lookup_signs_nobody_in(backend).await;
+    the_cleanup_deletes_expired_pending_sign_ins(backend).await;
     no_second_factors_is_refused_with_the_mfa_tables(backend).await;
+    reverify_takes_the_code_on_a_totp_account(backend).await;
+    reverify_without_totp_takes_a_first_factor(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -606,6 +656,8 @@ mod adoption;
 mod budget;
 #[path = "mfa/locking.rs"]
 mod locking;
+#[path = "mfa/pending.rs"]
+mod pending;
 #[path = "mfa/recovery.rs"]
 mod recovery;
 #[path = "mfa/schema.rs"]
@@ -614,9 +666,11 @@ mod schema;
 mod sign_in;
 #[path = "mfa/totp.rs"]
 mod totp;
+#[path = "mfa/totp_import.rs"]
+mod totp_import;
 
 use adoption::{
-    a_product_secret_is_adopted, an_adopted_secret_keeps_the_product_replay_state,
+    a_product_secret_is_imported, an_imported_secret_keeps_the_product_replay_state,
     invalid_labels_write_nothing, timestamps_stay_in_the_stored_range,
 };
 use budget::{
@@ -632,6 +686,12 @@ use locking::{
     compared_columns_are_byte_exact, recovery_codes_alone_are_no_totp_factor,
     the_spent_step_is_bound_to_the_secret_read,
 };
+use pending::{
+    a_continued_sign_in_whose_totp_is_gone_starts_over, a_pending_sign_in_completes_once,
+    a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry,
+    a_row_gone_after_the_lookup_signs_nobody_in, an_account_keeps_its_newest_pending_sign_ins,
+    the_cleanup_deletes_expired_pending_sign_ins,
+};
 use recovery::{
     a_rolled_back_check_spends_nothing, auth_transactions_commit_or_roll_back,
     concurrent_recovery_code_use_has_one_winner, deleting_an_account_removes_its_factors_only,
@@ -643,13 +703,18 @@ use schema::{
     without_the_mfa_domain_the_store_names_both_tables,
 };
 use sign_in::{
-    a_dropped_pending_sign_in_completes_nothing, a_recorded_first_factor_never_signs_in_alone,
-    a_totp_account_needs_its_second_factor, no_second_factors_is_refused_with_the_mfa_tables,
-    the_step_keeps_the_budget_and_the_version,
+    a_dropped_pending_sign_in_completes_nothing, a_totp_account_needs_its_second_factor,
+    no_second_factors_is_refused_with_the_mfa_tables, reverify_takes_the_code_on_a_totp_account,
+    reverify_without_totp_takes_a_first_factor, the_step_keeps_the_budget_and_the_version,
+    without_totp_a_first_factor_signs_in_alone,
 };
 use totp::{
     concurrent_verifications_of_one_code_have_one_winner, enrolment_expires_exactly_at_300_seconds,
     key_rotation_reseals_on_acceptance, re_enrolment_replaces_the_secret_only_when_confirmed,
     secrets_are_bound_to_their_account_and_slot,
     shared_digits_are_not_accepted_again_when_the_window_moves, totp_window_edges_and_replay,
+};
+use totp_import::{
+    drive_factors_are_imported_from_its_tables, no_secret_leaves_the_import,
+    the_import_judges_every_record_before_writing,
 };

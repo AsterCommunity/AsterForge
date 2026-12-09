@@ -5,6 +5,7 @@ This file supplements the repository-level [`../../AGENTS.md`](../../AGENTS.md) 
 ## Before Making Changes
 
 1. Read this crate's documentation, `Cargo.toml`, `src/lib.rs`, and the middleware module involved in the task.
+   Each concern is one module (`src/cors.rs`, `src/csrf.rs`, `src/rate_limit.rs`, …): the framework-neutral core at the module root and its adapters in `<concern>/actix.rs` and `<concern>/axum.rs`, gated by the features of the same names. Each public item has one path; neither `src/lib.rs` nor an adapter re-exports another module's items.
 2. For shared primitives, also read `aster_forge_utils`; for metrics, read the `aster_forge_metrics` and `aster_forge_observability` documentation.
 3. Determine whether the change is Actix transport or middleware mechanics, or product authentication, authorization, error-envelope, configuration-key, or audit semantics. The latter remain in product repositories.
 

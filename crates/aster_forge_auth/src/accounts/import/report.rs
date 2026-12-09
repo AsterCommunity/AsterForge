@@ -56,6 +56,9 @@ pub enum ImportProblem {
     UnknownStatus,
     /// A session version below 1.
     BelowOne,
+    /// A session version at the largest one: the import moves every version on by one, so that
+    /// every token of the old sessions ends.
+    AtTheLargest,
     /// Not a version 4 UUID in 32 lowercase hexadecimal digits.
     NotAPublicId,
 }
@@ -147,6 +150,7 @@ impl fmt::Display for ImportRefusal {
             ImportProblem::Taken { by } => write!(formatter, " is also account {by}'s")?,
             ImportProblem::UnknownStatus => formatter.write_str(" is not active or disabled")?,
             ImportProblem::BelowOne => formatter.write_str(" is below 1")?,
+            ImportProblem::AtTheLargest => formatter.write_str(" is the largest version")?,
             ImportProblem::NotAPublicId => {
                 formatter.write_str(" is not a version 4 UUID in 32 lowercase hex digits")?;
             }

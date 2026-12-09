@@ -1,4 +1,4 @@
-//! The regression suite of `test_support`'s schema check.
+//! The regression suite of `testing`'s schema check.
 //!
 //! - **Capture cases** (`tests/fixtures/schema_cases/<backend>/<id>/`): `expected.sql` captured
 //!   twice must be equal (the capture is stable), each `equal-<n>.sql` must capture equal to it and
@@ -17,13 +17,14 @@ use aster_forge_db_migration::ForgeMigrations;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_schema_equals_entities, capture_schema,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::sea_orm::DatabaseConnection;
+use sea_orm_migration::sea_orm::sea_query::{Alias, Check, Expr, ExprTrait as _};
 
 /// The suite whose shared containers these tests' databases live on.
 #[cfg(feature = "database-container-tests")]
@@ -420,6 +421,46 @@ async fn declarations_must_fit_the_entity() {
         ])
         .await
     );
+}
+
+/// The migration's named check on the keyed table.
+fn key_not_empty() -> Check {
+    Check::named(
+        Alias::new("ck_aster_forge_keyed_key"),
+        Expr::col(Alias::new("key")).ne(""),
+    )
+}
+
+/// A check constraint the migration creates is compared as declared: undeclared, missing, or with
+/// another expression, it is refused.
+#[tokio::test]
+async fn check_constraint_declared() {
+    let checked = KEYED.replacen(
+        "NOT NULL);",
+        "NOT NULL, CONSTRAINT \"ck_aster_forge_keyed_key\" CHECK (\"key\" <> ''));",
+        1,
+    );
+    let declared = || {
+        vec![
+            EntityTable::of::<keyed::Entity>()
+                .unique_index(KEY_INDEX, &["key"])
+                .check(key_not_empty()),
+        ]
+    };
+    assert!(
+        !sqlite_rejects(&checked, declared).await,
+        "declared and migrated alike"
+    );
+    assert!(
+        sqlite_rejects(&checked, keyed_with_index).await,
+        "undeclared"
+    );
+    assert!(
+        sqlite_rejects(KEYED, declared).await,
+        "declared, not migrated"
+    );
+    let other = checked.replace("<> ''", "<> 'x'");
+    assert!(sqlite_rejects(&other, declared).await, "another expression");
 }
 
 /// The capture compares what the server stores, so a different default is refused end to end.

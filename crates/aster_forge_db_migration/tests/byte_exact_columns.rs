@@ -6,7 +6,7 @@
 //! and changes nothing.
 
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db_migration::test_support::assert_byte_exact_keys;
+use aster_forge_db_migration::testing::assert_byte_exact_keys;
 use aster_forge_db_migration::{ByteExactColumns, ByteExactColumnsError, ByteExactProblem};
 use aster_forge_test::database::TestDatabase;
 use aster_forge_test::suite::TestContainerSuite;

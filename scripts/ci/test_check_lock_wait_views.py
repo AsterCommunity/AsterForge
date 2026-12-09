@@ -15,9 +15,9 @@ class TestLockWaitViews:
         assert (
             guard.violations(
                 {
-                    "crates/aster_forge_db/src/lock_wait.rs": "FROM performance_schema.data_lock_waits w\n"
+                    "crates/aster_forge_db/src/testing/lock_wait.rs": "FROM performance_schema.data_lock_waits w\n"
                     "// never information_schema.innodb_trx or sys.innodb_lock_waits\n",
-                    "crates/aster_forge_db/src/lock_wait/evidence.rs": "data_lock_waits",
+                    "crates/aster_forge_db/src/testing/lock_wait/evidence.rs": "data_lock_waits",
                 }
             )
             == []
@@ -46,8 +46,8 @@ class TestLockWaitViews:
 
     def test_the_probe_prefix_alone_is_not_the_probe(self):
         # A sibling whose name only starts like the module's file is not part of it.
-        assert guard.violations({"crates/aster_forge_db/src/lock_wait_copy.rs": "data_lock_waits"}) == [
-            "crates/aster_forge_db/src/lock_wait_copy.rs:1: data_lock_waits"
+        assert guard.violations({"crates/aster_forge_db/src/testing/lock_wait_copy.rs": "data_lock_waits"}) == [
+            "crates/aster_forge_db/src/testing/lock_wait_copy.rs:1: data_lock_waits"
         ]
         assert guard.violations({"crates/aster_forge_db/tests/lock_wait.rs": "innodb_trx"}) == [
             "crates/aster_forge_db/tests/lock_wait.rs:1: innodb_trx"

@@ -486,5 +486,4 @@ fn usize_to_u64(value: usize) -> u64 {
 }
 
 #[cfg(test)]
-#[path = "password/tests.rs"]
 mod tests;

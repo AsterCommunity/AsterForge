@@ -1,0 +1,260 @@
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use aster_forge_cache::{CacheBackend, MemoryCache};
+use aster_forge_crypto::{
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+    hash_password_with_policy,
+};
+
+use super::*;
+use aster_forge_utils::time::ManualClock;
+
+use crate::credentials::{LoginBackoffPolicy, PasswordHashConcurrency};
+
+const NOW: i64 = 1_800_000_000;
+const SOURCE: &str = "198.51.100.7";
+
+/// `seconds` since the Unix epoch.
+fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(seconds, 0).expect("in range")
+}
+
+/// A manual clock at `seconds` since the Unix epoch.
+fn fixed(seconds: i64) -> ManualClock {
+    ManualClock::new(at(seconds))
+}
+
+fn policy(memory_kib: u32) -> PasswordHashPolicy {
+    PasswordHashPolicy::new(
+        PasswordHashWorkFactor::new(memory_kib, 1, 1, 32).unwrap(),
+        PasswordHashVerificationLimits::new(64, 1, 1, 32).unwrap(),
+    )
+    .unwrap()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Account {
+    id: u32,
+    login: String,
+    disabled: bool,
+    hash: Option<String>,
+}
+
+impl CredentialAccount for Account {
+    fn login_key(&self) -> &str {
+        &self.login
+    }
+
+    fn password_hash(&self) -> Option<&str> {
+        self.hash.as_deref()
+    }
+}
+
+struct Fixture {
+    verifier: CredentialVerifier<UsernamePolicy>,
+    accounts: Vec<(&'static str, Account)>,
+    lookups: Arc<AtomicUsize>,
+}
+
+async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
+        3_600,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ));
+    let backoff = LoginBackoff::new(
+        cache,
+        "test:login",
+        LoginBackoffPolicy::new(
+            crate::credentials::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
+            crate::credentials::BackoffSeconds::secs::<900>(),
+            crate::credentials::BackoffSeconds::secs::<2>(),
+            crate::credentials::BackoffSeconds::secs::<60>(),
+        )
+        .unwrap(),
+        Arc::new(fixed(NOW)),
+    );
+    let hasher = PasswordHashRuntime::with_policy(
+        PasswordHashConcurrency::try_from(u64::from(concurrency)).unwrap(),
+        policy(8),
+    );
+    let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    Fixture {
+        verifier: CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
+            .await
+            .unwrap(),
+        accounts: vec![
+            (
+                "alice",
+                Account {
+                    id: 1,
+                    login: "alice".into(),
+                    disabled: false,
+                    hash: Some(hash.clone()),
+                },
+            ),
+            (
+                "dora",
+                Account {
+                    id: 2,
+                    login: "dora".into(),
+                    disabled: true,
+                    hash: Some(hash),
+                },
+            ),
+            (
+                "extern",
+                Account {
+                    id: 3,
+                    login: "extern".into(),
+                    disabled: false,
+                    hash: None,
+                },
+            ),
+        ],
+        lookups: Arc::new(AtomicUsize::new(0)),
+    }
+}
+
+fn parsed(identifier: &str) -> LoginIdentifier {
+    LoginIdentifier::parse(identifier, &UsernamePolicy::ASCII_4_TO_16).unwrap()
+}
+
+impl Fixture {
+    async fn verify(
+        &self,
+        identifier: &str,
+        password: &str,
+    ) -> CredentialOutcome<Account, LoginIdentifier> {
+        self.verify_from(identifier, password, SOURCE).await
+    }
+
+    async fn verify_from(
+        &self,
+        identifier: &str,
+        password: &str,
+        source: &str,
+    ) -> CredentialOutcome<Account, LoginIdentifier> {
+        let lookups = Arc::clone(&self.lookups);
+        let accounts = self.accounts.clone();
+        self.verifier
+            .verify(
+                CredentialAttempt {
+                    identifier,
+                    password,
+                    source: source.parse().unwrap(),
+                },
+                |identifier: &LoginIdentifier| {
+                    lookups.fetch_add(1, Ordering::SeqCst);
+                    let found = accounts
+                        .iter()
+                        .find(|(name, _)| *name == identifier.canonical())
+                        .map(|(_, account)| account.clone());
+                    async move { Ok::<_, Infallible>(found) }
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    fn lookups(&self) -> usize {
+        self.lookups.load(Ordering::SeqCst)
+    }
+}
+
+fn rejected(
+    outcome: &CredentialOutcome<Account, LoginIdentifier>,
+) -> Option<CredentialRejectionReason> {
+    match outcome {
+        CredentialOutcome::Rejected(rejection) => Some(rejection.reason()),
+        _ => None,
+    }
+}
+
+/// Forwards to a memory cache and reports each read, so a test knows an
+/// attempt has passed its first backoff check (one deadline read) without
+/// relying on scheduling.
+struct SignallingCache {
+    inner: MemoryCache,
+    reads: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+#[async_trait::async_trait]
+impl CacheBackend for SignallingCache {
+    fn backend_name(&self) -> &'static str {
+        "signalling"
+    }
+    fn scope(&self) -> aster_forge_cache::CacheScope {
+        self.inner.scope()
+    }
+    async fn health_check(&self) -> aster_forge_cache::Result<()> {
+        self.inner.health_check().await
+    }
+    async fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        let value = self.inner.get_bytes(key).await;
+        let _ = self.reads.send(());
+        value
+    }
+    async fn take_bytes(&self, key: &str) -> Option<Vec<u8>> {
+        self.inner.take_bytes(key).await
+    }
+    async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
+        self.inner.set_bytes(key, value, ttl_secs).await;
+    }
+    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+        self.inner.set_bytes_if_absent(key, value, ttl_secs).await
+    }
+    async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
+        self.inner.increment(key, delta, ttl_secs).await
+    }
+    async fn check_gcra_support(
+        &self,
+        eviction: aster_forge_cache::RedisEvictionPolicy,
+    ) -> Result<(), aster_forge_cache::GcraStartupError> {
+        self.inner.check_gcra_support(eviction).await
+    }
+
+    async fn gcra_acquire(
+        &self,
+        ready: &aster_forge_cache::GcraReady,
+        key: &str,
+        limit: aster_forge_cache::GcraLimit,
+        clock: &dyn aster_forge_utils::time::TimeSource,
+        fallback: aster_forge_cache::GcraFallback,
+    ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
+        self.inner
+            .gcra_acquire(ready, key, limit, clock, fallback)
+            .await
+    }
+    async fn delete(&self, key: &str) {
+        self.inner.delete(key).await;
+    }
+    async fn lookup_in_group(
+        &self,
+        group: &aster_forge_cache::CacheGroup,
+        leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        self.inner.lookup_in_group(group, leaf).await
+    }
+    async fn fill_in_group(
+        &self,
+        fill: aster_forge_cache::GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> bool {
+        self.inner.fill_in_group(fill, value, ttl_secs).await
+    }
+    async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
+        self.inner.delete_in_group(group, leaves).await;
+    }
+    async fn invalidate_group(&self, group: &aster_forge_cache::CacheGroup) {
+        self.inner.invalidate_group(group).await;
+    }
+}
+
+mod backoff;
+mod exact;
+mod outcomes;
+mod stored_hashes;

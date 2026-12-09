@@ -6,19 +6,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavCapabilityDeclaration, DavCapabilitySnapshot,
-    DavCurrentPrincipal, DavExtensionPackage, DavExtensionSet, DavLiveProperty,
-    DavLivePropertyError, DavLivePropertyEvaluationError, DavLivePropertyMetadata,
-    DavLivePropertyProvider, DavLivePropertyRequirements, DavLivePropertyValueSnapshot,
-    DavLockScope, DavLockingCapability, DavMethod, DavMethodSet, DavProp, DavPropertyElement,
-    DavPropfindRequest, DavQuotaSnapshot, DavReportType, DavRequestedProperty, DavResourceState,
-    DavResponseBody, DavSearchCapabilities, DavSearchGrammar, DavTreeDepth, DavXmlElement,
-    DavXmlError, DavXmlNode, build_live_propfind_item, build_live_propfind_item_with_provider,
-    build_proppatch_item, dav_property_name_element, dav_property_text_element,
-    format_creation_date, is_protected_live_property, live_property_requirements,
-    plan_atomic_proppatch, plan_capabilities, property_multistatus_response,
-    propfind_finite_depth_response, propfind_request_label, propfind_xml_error_response,
-    proppatch_xml_error_response,
+    discovery::capability::{
+        DavCapabilityDeclaration, DavCapabilitySnapshot, DavLockingCapability, DavResourceState,
+        DavSearchCapabilities, DavSearchGrammar, plan_capabilities,
+    },
+    discovery::extension::{DavExtensionPackage, DavExtensionSet, DavLiveProperty, DavReportType},
+    methods::property::{
+        DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
+        DavLivePropertyMetadata, DavLivePropertyProvider, DavLivePropertyRequirements,
+        DavLivePropertyValueSnapshot, DavQuotaSnapshot, build_live_propfind_item,
+        build_live_propfind_item_with_provider, build_proppatch_item, format_creation_date,
+        is_protected_live_property, live_property_requirements, plan_atomic_proppatch,
+        property_multistatus_response, propfind_finite_depth_response, propfind_request_label,
+        propfind_xml_error_response, proppatch_xml_error_response,
+    },
+    ports::backend::{DavBackendError, DavBackendErrorKind, DavLockScope, DavProp},
+    wire::headers::DavTreeDepth,
+    wire::request::{DavMethod, DavMethodSet},
+    wire::response::DavResponseBody,
+    wire::xml::response::{dav_property_name_element, dav_property_text_element},
+    wire::xml::{
+        DavPropertyElement, DavPropfindRequest, DavRequestedProperty, DavXmlElement, DavXmlError,
+        DavXmlNode,
+    },
 };
 use http::StatusCode;
 
@@ -63,9 +73,9 @@ fn live_snapshot() -> DavCapabilitySnapshot {
         DavExtensionPackage::AddMember,
         DavExtensionPackage::Prefer,
     ]);
-    declaration.versioning = aster_forge_webdav::DavVersioningCapabilities {
-        state: aster_forge_webdav::DavVersioningState::CheckedIn,
-        ..aster_forge_webdav::DavVersioningCapabilities::default()
+    declaration.versioning = aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
+        state: aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn,
+        ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
     };
     declaration.search = DavSearchCapabilities {
         grammars: &LIVE_SEARCH_GRAMMARS,
@@ -179,10 +189,11 @@ fn snapshot_for(
         .extensions
         .contains(DavExtensionPackage::VersionControl)
     {
-        declaration.versioning = aster_forge_webdav::DavVersioningCapabilities {
-            state: aster_forge_webdav::DavVersioningState::CheckedIn,
-            ..aster_forge_webdav::DavVersioningCapabilities::default()
-        };
+        declaration.versioning =
+            aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
+                state: aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn,
+                ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
+            };
     }
     if declaration.extensions.contains(DavExtensionPackage::Search) {
         declaration.search = DavSearchCapabilities {
@@ -192,7 +203,10 @@ fn snapshot_for(
     plan_capabilities(declaration).expect("property snapshot")
 }
 
-fn property_names(item: &aster_forge_webdav::DavMultiStatusItem, status: u16) -> Vec<&str> {
+fn property_names(
+    item: &aster_forge_webdav::wire::xml::response::DavMultiStatusItem,
+    status: u16,
+) -> Vec<&str> {
     item.propstats
         .iter()
         .find(|group| group.status == status)
@@ -207,7 +221,7 @@ fn property_names(item: &aster_forge_webdav::DavMultiStatusItem, status: u16) ->
 }
 
 fn property_element<'a>(
-    item: &'a aster_forge_webdav::DavMultiStatusItem,
+    item: &'a aster_forge_webdav::wire::xml::response::DavMultiStatusItem,
     status: u16,
     name: &str,
 ) -> &'a DavXmlElement {

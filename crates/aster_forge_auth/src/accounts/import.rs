@@ -2,7 +2,7 @@
 //! `migrations`): [`AccountImport`], its preflight report and its fixes.
 
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm_migration::prelude::SchemaManager;
 
 use crate::accounts::rows;
@@ -87,7 +87,7 @@ pub enum AccountImportOutcome {
 /// | standing | `email_verified_at` set: `Assumed`; `NULL` with a linked identity: `Unchecked` and no password hash; `NULL` without: `AwaitingActivation`, hash kept |
 /// | `password_hash` | copied; empty becomes `NULL` |
 /// | `status` | `active` or `disabled`, anything else refused |
-/// | `session_version` | copied; below 1 refused |
+/// | `session_version` | moved on by one, so every token issued before the upgrade ends; below 1 or at the largest value refused |
 /// | `must_change_password`, `created_at`, `updated_at` | copied |
 /// | `pending_email` | cleared |
 ///
@@ -111,7 +111,7 @@ pub enum AccountImportOutcome {
 /// }
 /// // m…_000002_import_identities, its own migration
 /// async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-///     aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
+///     aster_forge_external_auth::store::legacy::identities().run(manager).await?;
 ///     Ok(())
 /// }
 /// ```

@@ -2,7 +2,8 @@
 
 use super::*;
 
-/// The accounts set creates the table and the store connects from its `ForgeReady`.
+/// The accounts set creates the account and session tables, and the store connects from its
+/// `ForgeReady`.
 pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
     let ready = migrate(&db, Arc::new(ManualClock::new(at(T0))))
@@ -14,7 +15,11 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE]
+        [
+            TABLE,
+            aster_forge_auth::SESSIONS_TABLE,
+            aster_forge_auth::PENDING_SIGN_INS_TABLE
+        ]
     );
     let store = AccountStore::connect(&ready).expect("store");
     assert!(
@@ -38,7 +43,14 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
     .expect("no domain");
     let error = AccountStore::connect(&ready).expect_err("accounts not extended");
     assert_eq!(error.domain(), &ACCOUNTS_DOMAIN);
-    assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
+    assert_eq!(
+        error.unverified(),
+        [
+            SchemaGap::Table(TABLE),
+            SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE),
+            SchemaGap::Table(aster_forge_auth::PENDING_SIGN_INS_TABLE)
+        ]
+    );
     assert!(
         error
             .to_string()
@@ -77,7 +89,8 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
     }
     for login in ["alice", "alice@example.com"] {
         let identifier =
-            aster_forge_validation::login::LoginIdentifier::parse(login, &POLICY).expect("login");
+            aster_forge_validation::identity::login::LoginIdentifier::parse(login, &POLICY)
+                .expect("login");
         let found = store
             .find_login_in(&db, &identifier)
             .await

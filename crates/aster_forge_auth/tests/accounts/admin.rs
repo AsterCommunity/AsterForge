@@ -1,6 +1,7 @@
 //! `lock_for_admin` and `lock_deleted`: who acts on whom, and the lock a purge takes.
 
-use aster_forge_auth::accounts::{Actor, AdminLock, DeletedLock};
+use aster_forge_auth::accounts::DeletedLock;
+use aster_forge_auth::sessions::{Actor, AdminLock};
 #[cfg(feature = "database-container-tests")]
 pub(super) use waits::{
     a_deletion_that_commits_while_the_purge_waits_is_held,
@@ -76,8 +77,8 @@ pub(super) async fn an_administrator_is_judged_and_the_target_held(backend: Back
     )
     .await
     .account();
-    let session = session_of(&alice, T0);
-    let bobs = session_of(&bob, T0);
+    let session = session_of(&db, &alice, T0).await;
+    let bobs = session_of(&db, &bob, T0).await;
     let by_alice = Actor::Session(&session);
     let held = |target: &Account, actor| Admin::Held {
         target: target.clone(),
@@ -220,7 +221,7 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
     .await
     .account();
     assert!(alice.id() < bob.id());
-    let bobs = session_of(&bob, T0);
+    let bobs = session_of(&db, &bob, T0).await;
     let mut connections = independent_connections(&database, 3).await;
     let prober = connections.pop().expect("prober");
     let waiter = connections.pop().expect("waiter");
@@ -290,7 +291,10 @@ pub(super) async fn an_administrator_ends_another_accounts_sessions(backend: Bac
     )
     .await
     .account();
-    let (admin, bobs) = (session_of(&alice, T0), session_of(&bob, T0));
+    let (admin, bobs) = (
+        session_of(&db, &alice, T0).await,
+        session_of(&db, &bob, T0).await,
+    );
     let by_alice = Actor::Session(&admin);
     let end = async |commit: bool| {
         with_transaction(&AuthConnection::new(&db), async |auth| {
@@ -360,7 +364,7 @@ pub(super) async fn an_administrator_may_need_a_recent_sign_in(backend: Backend)
     )
     .await
     .account();
-    let admin = session_of(&alice, T0);
+    let admin = session_of(&db, &alice, T0).await;
     let by_alice = Actor::Session(&admin);
     clock.set(at(T0 + 600));
     assert!(matches!(

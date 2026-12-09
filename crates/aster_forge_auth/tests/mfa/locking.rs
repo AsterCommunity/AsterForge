@@ -283,7 +283,7 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
     let at = T0 + 2 * STEP;
     clock.set(at);
     let code = raw_code_at(FIXED, at);
-    let scenario = aster_forge_db::interleave::Scenario::new();
+    let scenario = aster_forge_db::testing::interleave::Scenario::new();
     let matched = scenario.arm("mfa_totp.verify.matched").expect("arm");
     let verifying = scenario.spawn("verify", {
         let (db, store) = (db.clone(), store.clone());

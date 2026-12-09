@@ -3,23 +3,23 @@ use super::{DatabaseErrorKind, DbError, connection_lost, database_error_kind_fro
 #[test]
 fn database_error_kind_covers_common_driver_signals() {
     assert_eq!(
-        database_error_kind_from_signals(None, Some(1213), None, None),
+        database_error_kind_from_signals(None, Some(1213), None, None, None),
         Some(DatabaseErrorKind::Deadlock)
     );
     assert_eq!(
-        database_error_kind_from_signals(None, Some(1205), None, None),
+        database_error_kind_from_signals(None, Some(1205), None, None, None),
         Some(DatabaseErrorKind::LockTimeout)
     );
     assert_eq!(
-        database_error_kind_from_signals(None, None, Some("40P01"), None),
+        database_error_kind_from_signals(None, None, None, Some("40P01"), None),
         Some(DatabaseErrorKind::Deadlock)
     );
     assert_eq!(
-        database_error_kind_from_signals(None, None, Some("40001"), None),
+        database_error_kind_from_signals(None, None, None, Some("40001"), None),
         Some(DatabaseErrorKind::SerializationFailure)
     );
     assert_eq!(
-        database_error_kind_from_signals(None, None, Some("55P03"), None),
+        database_error_kind_from_signals(None, None, None, Some("55P03"), None),
         Some(DatabaseErrorKind::LockTimeout)
     );
 }
@@ -30,15 +30,15 @@ fn database_error_kind_covers_sqlite_busy_and_locked_families() {
     // high byte carries extra context (e.g. SQLITE_BUSY_SNAPSHOT = 517).
     for code in [5, 6, 261, 517, 262] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, None, Some(code)),
+            database_error_kind_from_signals(None, None, None, None, Some(code)),
             Some(DatabaseErrorKind::LockTimeout),
             "sqlite code {code} should classify as a lock timeout"
         );
     }
-    // SQLITE_ERROR = 1 and SQLITE_CONSTRAINT = 19 carry no retryable locking meaning.
-    for code in [1, 19, 0] {
+    // SQLITE_ERROR = 1 carries no retryable locking meaning.
+    for code in [1, 0] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, None, Some(code)),
+            database_error_kind_from_signals(None, None, None, None, Some(code)),
             None,
             "sqlite code {code} should stay unclassified"
         );
@@ -51,58 +51,119 @@ fn database_error_kind_classifies_read_only_servers() {
     let read_only = Some(DatabaseErrorKind::ReadOnly);
     for number in [1290, 1836] {
         assert_eq!(
-            database_error_kind_from_signals(None, Some(number), None, None),
+            database_error_kind_from_signals(None, Some(number), None, None, None),
             read_only
         );
     }
     assert_eq!(
-        database_error_kind_from_signals(None, None, Some("25006"), None),
+        database_error_kind_from_signals(None, None, None, Some("25006"), None),
         read_only
     );
     for code in [8, 264, 776, 1032] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, None, Some(code)),
+            database_error_kind_from_signals(None, None, None, None, Some(code)),
             read_only,
             "sqlite {code}"
         );
     }
     for code in ["57P01", "57P02", "57P03"] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, Some(code), None),
+            database_error_kind_from_signals(None, None, None, Some(code), None),
             Some(DatabaseErrorKind::ConnectionLost)
         );
     }
     assert!(!DatabaseErrorKind::ReadOnly.is_transient_locking());
 }
 
-/// A missing table, a full disk, a constraint other than unique and foreign key, and a trigger's
-/// refusal stay unclassified.
+/// A missing table, a full disk, a value too long, an internal error, and a trigger's refusal of
+/// another class (`P0001`, `MySQL` `45000`) stay unclassified.
 #[test]
 fn database_error_kind_leaves_other_failures_alone() {
-    for code in [
-        "42P01", "53100", "08006", "XX000", "23514", "23502", "22001", "P0001",
-    ] {
+    for code in ["42P01", "53100", "08006", "XX000", "22001", "P0001"] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, Some(code), None),
+            database_error_kind_from_signals(None, None, None, Some(code), None),
             None,
             "sqlstate {code}"
         );
     }
-    for number in [1146, 1114, 1021, 3819, 1048, 1406, 1644] {
+    for (number, sqlstate) in [
+        (1146, "42S02"),
+        (1114, "HY000"),
+        (1021, "HY000"),
+        (1406, "22001"),
+        (1644, "45000"),
+        // ER_NON_UNIQ_ERROR: an ambiguous column, filed under SQLSTATE 23000.
+        (1052, "23000"),
+    ] {
         assert_eq!(
-            database_error_kind_from_signals(None, Some(number), None, None),
+            database_error_kind_from_signals(None, Some(number), Some(sqlstate), None, None),
             None,
             "mysql {number}"
         );
     }
-    // SQLITE_FULL, SQLITE_IOERR and SQLITE_CONSTRAINT_CHECK.
-    for code in [13, 10, 275] {
+    // SQLITE_FULL, SQLITE_IOERR and SQLITE_ERROR.
+    for code in [13, 10, 1] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, None, Some(code)),
+            database_error_kind_from_signals(None, None, None, None, Some(code)),
             None,
             "sqlite {code}"
         );
     }
+}
+
+/// Every other integrity error, by its code: SQLSTATE class 23, the two `MySQL` integrity numbers
+/// whose SQLSTATE is `HY000`, and every `SQLITE_CONSTRAINT` code. A unique or foreign-key kind the
+/// driver names wins.
+#[test]
+fn database_error_kind_classifies_integrity_constraints() {
+    let integrity = Some(DatabaseErrorKind::IntegrityConstraint);
+    for code in ["23000", "23001", "23502", "23514", "23P01"] {
+        assert_eq!(
+            database_error_kind_from_signals(None, None, None, Some(code), None),
+            integrity,
+            "sqlstate {code}"
+        );
+    }
+    for (number, sqlstate) in [
+        (1048, "23000"),
+        (1644, "23000"),
+        (4025, "23000"),
+        (3819, "HY000"),
+        (1364, "HY000"),
+    ] {
+        assert_eq!(
+            database_error_kind_from_signals(None, Some(number), Some(sqlstate), None, None),
+            integrity,
+            "mysql {number}"
+        );
+    }
+    // SQLITE_CONSTRAINT, _CHECK, _NOTNULL, _TRIGGER (a RESTRICT key or a RAISE).
+    for code in [19, 275, 1299, 1811] {
+        assert_eq!(
+            database_error_kind_from_signals(None, None, None, None, Some(code)),
+            integrity,
+            "sqlite {code}"
+        );
+    }
+    assert_eq!(
+        database_error_kind_from_signals(
+            Some(DatabaseErrorKind::ForeignKeyConstraint),
+            Some(1451),
+            Some("23000"),
+            None,
+            None,
+        ),
+        Some(DatabaseErrorKind::ForeignKeyConstraint)
+    );
+    for kind in [
+        DatabaseErrorKind::UniqueConstraint,
+        DatabaseErrorKind::ForeignKeyConstraint,
+        DatabaseErrorKind::IntegrityConstraint,
+    ] {
+        assert!(kind.is_integrity_constraint(), "{kind:?}");
+        assert!(!kind.is_transient_locking(), "{kind:?}");
+    }
+    assert!(!DatabaseErrorKind::LockTimeout.is_integrity_constraint());
 }
 
 #[test]
@@ -113,12 +174,14 @@ fn database_error_kind_prefers_cross_backend_constraint_kind() {
             Some(1213),
             None,
             None,
+            None,
         ),
         Some(DatabaseErrorKind::UniqueConstraint)
     );
     assert_eq!(
         database_error_kind_from_signals(
             Some(DatabaseErrorKind::ForeignKeyConstraint),
+            None,
             None,
             None,
             None
@@ -129,6 +192,7 @@ fn database_error_kind_prefers_cross_backend_constraint_kind() {
     assert_eq!(
         database_error_kind_from_signals(
             Some(DatabaseErrorKind::UniqueConstraint),
+            None,
             None,
             None,
             Some(5)
@@ -142,7 +206,7 @@ fn database_error_kind_classifies_sessions_the_server_ended() {
     // PostgreSQL class 57 operator interventions that end the session.
     for code in ["57P01", "57P02", "57P03"] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, Some(code), None),
+            database_error_kind_from_signals(None, None, None, Some(code), None),
             Some(DatabaseErrorKind::ConnectionLost),
             "{code}"
         );
@@ -151,7 +215,7 @@ fn database_error_kind_classifies_sessions_the_server_ended() {
     // lost connection to retry.
     for code in ["57014", "57P04", "57000"] {
         assert_eq!(
-            database_error_kind_from_signals(None, None, Some(code), None),
+            database_error_kind_from_signals(None, None, None, Some(code), None),
             None,
             "{code}"
         );
@@ -159,7 +223,7 @@ fn database_error_kind_classifies_sessions_the_server_ended() {
     // MySQL server shutdown and the inactivity disconnect.
     for number in [1053, 4031] {
         assert_eq!(
-            database_error_kind_from_signals(None, Some(number), None, None),
+            database_error_kind_from_signals(None, Some(number), None, None, None),
             Some(DatabaseErrorKind::ConnectionLost),
             "{number}"
         );
@@ -167,7 +231,7 @@ fn database_error_kind_classifies_sessions_the_server_ended() {
     // ER_QUERY_INTERRUPTED (KILL QUERY) keeps the connection, and 3169 is never triggered here.
     for number in [1317, 3169, 2013] {
         assert_eq!(
-            database_error_kind_from_signals(None, Some(number), None, None),
+            database_error_kind_from_signals(None, Some(number), None, None, None),
             None,
             "{number}"
         );
@@ -277,7 +341,7 @@ fn connection_failures_are_the_retryable_connect_stage() {
 #[test]
 fn database_error_kind_ignores_unknown_or_non_driver_signals() {
     assert_eq!(
-        database_error_kind_from_signals(None, Some(9999), Some("99999"), None,),
+        database_error_kind_from_signals(None, Some(9999), None, Some("99999"), None,),
         None
     );
     assert_eq!(

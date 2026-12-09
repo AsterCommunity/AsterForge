@@ -195,7 +195,7 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
 /// request returns the row the lost attempt stored, with the times it was stamped with, and
 /// there is exactly one.
 pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
-    use aster_forge_db::interleave::{InterleaveError, Scenario};
+    use aster_forge_db::testing::interleave::{InterleaveError, Scenario};
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(40, 0));
@@ -248,7 +248,7 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
 /// Unix epoch), due at once. A retry finds that row. The rule is to roll back after a cancelled
 /// or failed `create_in`.
 pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(backend: Backend) {
-    use aster_forge_db::interleave::{InterleaveError, Scenario};
+    use aster_forge_db::testing::interleave::{InterleaveError, Scenario};
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(40, 0));

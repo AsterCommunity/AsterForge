@@ -6,6 +6,9 @@ use aster_forge_auth::accounts::{AccountStatus, EmailStanding, StandingKind};
 
 use super::*;
 
+/// The session version a legacy row carries into the import.
+const LEGACY_VERSION: i64 = 7;
+
 /// Every column follows the import's rules: canonical name and address, copied times, status,
 /// session version and flag, pending address cleared; the standing and the hash follow the
 /// confirmed address and the linked identities.
@@ -14,7 +17,7 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     let mut disabled = Legacy::new(2, "Bert");
     "disabled".clone_into(&mut disabled.status);
     disabled.must_change_password = true;
-    disabled.session_version = 7;
+    disabled.session_version = LEGACY_VERSION;
     let mut without_password = Legacy::new(5, "emil");
     without_password.password_hash = String::new();
     seed(
@@ -59,7 +62,11 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     let bert = account(&store, &db, 2).await;
     assert_eq!(bert.status(), AccountStatus::Disabled);
     assert!(bert.must_change_password());
-    assert_eq!(bert.session_version().value(), 7);
+    assert_eq!(
+        bert.session_version().value(),
+        LEGACY_VERSION.unsigned_abs() + 1,
+        "imported version = legacy version + 1, so every token bound to the old version is refused"
+    );
     let carl = account(&store, &db, 3).await;
     assert_eq!(
         (carl.standing(), carl.has_password()),

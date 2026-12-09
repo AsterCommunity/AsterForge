@@ -18,17 +18,27 @@
     )
 )]
 
+mod acceptance;
 mod dispatch;
 mod engine;
 mod error;
 mod inode;
-mod namespace;
-mod remote;
 mod writeback;
 
 #[cfg(target_os = "linux")]
 mod native;
 
+pub use acceptance::namespace::{
+    LinuxCreateDirectoryRequest, LinuxCreateFileAcceptance, LinuxCreateFileRequest,
+    LinuxCreatedFile, LinuxNamespaceItem, LinuxNamespaceMutationStore,
+    LinuxNamespaceMutationStoreError, LinuxNamespaceMutationStoreErrorKind, LinuxNamespaceOverlay,
+    LinuxNamespaceStoreResult, LinuxNamespaceTombstone, LinuxRemoveRequest, LinuxRenameAcceptance,
+    LinuxRenameDestination, LinuxRenameRequest,
+};
+pub use acceptance::remote::{
+    LinuxInvalidation, LinuxRemoteChange, LinuxRemoteDelete, LinuxRemoteEntry, LinuxRemoteLocation,
+    LinuxRemoteUpsert,
+};
 pub use dispatch::{
     LinuxDispatchMetrics, LinuxDispatchRejection, LinuxDispatchReservation, LinuxRequestDispatcher,
 };
@@ -44,21 +54,10 @@ pub use error::{
 pub use inode::{
     LINUX_ROOT_INODE, LinuxInode, LinuxInodeGeneration, LinuxInodeRecord, LinuxInodeTable,
 };
-pub use namespace::{
-    LinuxCreateDirectoryRequest, LinuxCreateFileAcceptance, LinuxCreateFileRequest,
-    LinuxCreatedFile, LinuxNamespaceItem, LinuxNamespaceMutationStore,
-    LinuxNamespaceMutationStoreError, LinuxNamespaceMutationStoreErrorKind, LinuxNamespaceOverlay,
-    LinuxNamespaceStoreResult, LinuxNamespaceTombstone, LinuxRemoveRequest, LinuxRenameAcceptance,
-    LinuxRenameDestination, LinuxRenameRequest,
-};
 #[cfg(target_os = "linux")]
 pub use native::{
     LinuxBackgroundSession, LinuxKernelNotifier, LinuxReadOnlyFilesystem, LinuxWritableFilesystem,
     mount_read_only, mount_writable, spawn_mount_read_only, spawn_mount_writable,
-};
-pub use remote::{
-    LinuxInvalidation, LinuxRemoteChange, LinuxRemoteDelete, LinuxRemoteEntry, LinuxRemoteLocation,
-    LinuxRemoteUpsert,
 };
 pub use writeback::{
     LinuxFileAccess, LinuxWritableEngine, LinuxWriteCommit, LinuxWriteOpenRequest,

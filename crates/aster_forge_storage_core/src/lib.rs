@@ -16,8 +16,8 @@
     )
 )]
 
-pub mod object_key;
-pub mod s3_config;
+mod object_key;
+mod s3_config;
 
 pub use object_key::{
     join_key_prefix, normalize_object_key, normalize_object_prefix, normalize_relative_key,

@@ -53,7 +53,7 @@ feature：
 - `PublicAssetUrl<B: TextBounds>`：公开资源 URL 设置（favicon、wordmark）：trim、检查最大长度、拒绝空白字符，并要求值是 leading-slash path 或 `http(s)` 绝对 URL；空字符串合法。
 - `is_public_asset_url(value)`：公开资源 URL predicate。
 
-两个类型都实现 `FromStr`（错误是 `ValidationError`，`field` 是 `B::NAME`，不含取值）和 `Display`（存储形式，就是原来的 normalizer 存的 trim 后文本）。产品把设置声明成 `aster_forge_config::ConfigKey<DisplayText<BrandingTitle>>` 等（#512，`SettingValue` 实现在 `aster_forge_config`）。原来的 `normalize_bounded_display_text`、`normalize_public_asset_url` 和宽松读取 `display_text_or_default`、`public_asset_url_or_default`、`strip_control_chars` 已删除：存储的值解析不了时按 #478 的规则拒绝启动，而不是悄悄换成默认值（#501）。
+两个类型都实现 `FromStr`（错误是 `ValidationError`，`field` 是 `B::NAME`，不含取值）和 `Display`（存储形式，就是原来的 normalizer 存的 trim 后文本）。产品把设置声明成 `aster_forge_config::system::ConfigKey<DisplayText<BrandingTitle>>` 等（#512，`SettingValue` 实现在 `aster_forge_config`）。原来的 `normalize_bounded_display_text`、`normalize_public_asset_url` 和宽松读取 `display_text_or_default`、`public_asset_url_or_default`、`strip_control_chars` 已删除：存储的值解析不了时按 #478 的规则拒绝启动，而不是悄悄换成默认值（#501）。
 
 这些类型只处理可复用的字符串规则。产品侧仍然负责：
 
@@ -97,8 +97,8 @@ feature：
 用户名不区分大小写，机制在 Forge，策略在产品：
 
 ```rust
-use aster_forge_validation::login::LoginIdentifier;
-use aster_forge_validation::username::{Username, UsernamePolicy};
+use aster_forge_validation::identity::login::LoginIdentifier;
+use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 
 // 两个产品现行规则：4–16 个 ASCII 字母、数字、`-`、`_`。
 const USERNAMES: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
@@ -114,11 +114,11 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 
 ## Email Policy
 
-模块：`email_policy`
+模块：`email::policy`
 
 主要 API：
 
-- `EmailPolicyList`：也是 allowlist / blocklist 设置的类型（#512）：`FromStr` 读 JSON 字符串数组（空白条目忽略，其余条目都必须合法），`Display` 把 `entries()` 写成紧凑 JSON，和原来的产品 normalizer 存的一样。产品声明成 `aster_forge_config::ConfigKey<EmailPolicyList>`。
+- `EmailPolicyList`：也是 allowlist / blocklist 设置的类型（#512）：`FromStr` 读 JSON 字符串数组（空白条目忽略，其余条目都必须合法），`Display` 把 `entries()` 写成紧凑 JSON，和原来的产品 normalizer 存的一样。产品声明成 `aster_forge_config::system::ConfigKey<EmailPolicyList>`。
 - `EmailPolicyList::from_items(items)`：严格解析条目。
 - `EmailPolicyList::entries()`：规范化、去重、排序后的条目。
 - `EmailPolicyList::matches(email, domain)`：检查规范化后的邮箱或域名是否精确命中。
@@ -146,8 +146,8 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 原来的 `normalize_email_policy_items` 和宽松读取 `from_items_lossy` 已删除（#512）：存储的列表有非法条目时按 #478 的规则拒绝启动，不再跳过。
 
 ```rust
-pub const AUTH_LOCAL_EMAIL_ALLOWLIST: aster_forge_config::ConfigKey<EmailPolicyList> =
-    aster_forge_config::ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
+pub const AUTH_LOCAL_EMAIL_ALLOWLIST: aster_forge_config::system::ConfigKey<EmailPolicyList> =
+    aster_forge_config::system::ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
 ```
 
 ## Filename

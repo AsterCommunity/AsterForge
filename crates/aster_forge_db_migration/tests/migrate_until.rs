@@ -6,7 +6,7 @@
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     MigrateUntilError, ProductMigrationStop, run_product_migrations_until,
 };
 use aster_forge_db_migration::{

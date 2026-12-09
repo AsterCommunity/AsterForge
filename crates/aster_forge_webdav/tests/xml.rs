@@ -1,12 +1,21 @@
 //! Contract tests for `WebDAV` XML parsing: `PROPFIND` bodies and bounded XML document handling.
 
 use aster_forge_webdav::{
-    DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
-    DavLockScope, DavMethod, DavMethodSet, DavPropertyPatchAction, DavPropfindRequest,
-    DavReportPlanError, DavReportType, DavResourceState, DavVersionControlPlanError,
-    DavVersioningCapabilities, DavVersioningState, DavXmlElement, DavXmlError, DavXmlFragment,
-    DavXmlNode, parse_lock_request, parse_propfind_request, parse_proppatch_request,
-    plan_capabilities, plan_report_request, plan_version_control_request,
+    discovery::capability::{
+        DavCapabilityDeclaration, DavCapabilitySnapshot, DavResourceState,
+        DavVersioningCapabilities, DavVersioningState, plan_capabilities,
+    },
+    discovery::extension::{DavExtensionPackage, DavExtensionSet, DavReportType},
+    methods::deltav::{
+        DavReportPlanError, DavVersionControlPlanError, plan_report_request,
+        plan_version_control_request,
+    },
+    ports::backend::DavLockScope,
+    wire::request::{DavMethod, DavMethodSet},
+    wire::xml::{
+        DavPropertyPatchAction, DavPropfindRequest, DavXmlElement, DavXmlError, DavXmlFragment,
+        DavXmlNode, parse_lock_request, parse_propfind_request, parse_proppatch_request,
+    },
 };
 use aster_forge_xml::XmlSafetyPolicy;
 
@@ -636,8 +645,8 @@ fn xml_writer_escapes_text_and_attributes() {
 #[test]
 fn propfind_deduplicates_expanded_names_before_copying_namespaces() {
     let input = br#"<D:propfind xmlns:D="DAV:" xmlns:a="urn:same" xmlns:b="urn:same"><D:prop><a:x/><b:x/><a:missing/><b:missing/></D:prop></D:propfind>"#;
-    let aster_forge_webdav::DavPropfindRequest::Prop(properties) =
-        aster_forge_webdav::parse_propfind_request(input).unwrap()
+    let aster_forge_webdav::wire::xml::DavPropfindRequest::Prop(properties) =
+        aster_forge_webdav::wire::xml::parse_propfind_request(input).unwrap()
     else {
         panic!("explicit selection");
     };
@@ -656,7 +665,7 @@ fn propfind_bounds_total_copied_selector_bytes() {
     let xml = format!(
         "<D:propfind xmlns:D='DAV:' xmlns:p='{namespace}'><D:prop>{selectors}</D:prop></D:propfind>"
     );
-    assert!(aster_forge_webdav::parse_propfind_request(xml.as_bytes()).is_err());
+    assert!(aster_forge_webdav::wire::xml::parse_propfind_request(xml.as_bytes()).is_err());
 }
 
 #[test]
@@ -666,13 +675,13 @@ fn proppatch_bounds_copies_of_inherited_xml_lang() {
     let body = format!(
         "<D:propertyupdate xmlns:D='DAV:' xmlns:x='urn:x' xml:lang='{lang}'>{operations}</D:propertyupdate>"
     );
-    assert!(aster_forge_webdav::parse_proppatch_request(body.as_bytes()).is_err());
+    assert!(aster_forge_webdav::wire::xml::parse_proppatch_request(body.as_bytes()).is_err());
     let operations = "<D:remove><D:prop><x:p xml:lang='en'/></D:prop></D:remove>".repeat(256);
     let body = format!(
         "<D:propertyupdate xmlns:D='DAV:' xmlns:x='urn:x' xml:lang='{lang}'>{operations}</D:propertyupdate>"
     );
     assert_eq!(
-        aster_forge_webdav::parse_proppatch_request(body.as_bytes())
+        aster_forge_webdav::wire::xml::parse_proppatch_request(body.as_bytes())
             .unwrap()
             .len(),
         256

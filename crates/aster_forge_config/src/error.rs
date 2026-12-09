@@ -6,7 +6,7 @@
 
 use aster_forge_utils::json::JsonCodecError;
 
-use crate::{ConfigValueType, ValidatableConfig};
+use crate::{ValidatableConfig, system::ConfigValueType};
 
 /// Result type returned by configuration-core operations.
 pub type Result<T> = std::result::Result<T, ConfigCoreError>;
@@ -31,8 +31,8 @@ pub enum ConfigCoreError {
         problem: ConfigValueProblem,
     },
     /// A value broke the storage rules of its declared type, checked where no key is known
-    /// ([`validate_storage_value`](crate::validate_storage_value),
-    /// [`ConfigValue::to_storage_for_type`](crate::ConfigValue::to_storage_for_type)). The
+    /// ([`validate_storage_value`](crate::system::validate_storage_value),
+    /// [`ConfigValue::to_storage_for_type`](crate::system::ConfigValue::to_storage_for_type)). The
     /// registry reports the same refusal as [`Self::InvalidValue`] with the key.
     #[error("{value_type} config value {problem}")]
     InvalidStorageValue {
@@ -42,7 +42,7 @@ pub enum ConfigCoreError {
         problem: ConfigValueProblem,
     },
     /// A runtime config value does not parse into its setting's type
-    /// ([`ConfigKey`](crate::ConfigKey)): a rule the value broke, like [`Self::InvalidValue`], and
+    /// ([`ConfigKey`](crate::system::ConfigKey)): a rule the value broke, like [`Self::InvalidValue`], and
     /// classified the same way (a validation error, never a server error). The source is the
     /// type's parse error, such as `aster_forge_utils::setting::SettingError`, which names the
     /// rule and never the value.

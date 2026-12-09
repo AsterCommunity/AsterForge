@@ -1,0 +1,199 @@
+//! One deferred request, in one transaction: the account under its lock, the product's profile
+//! and admission, the allowance, the link, the mail and the audit.
+
+use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_validation::identity::login::LoginIdentifier;
+
+use super::Inner;
+use super::error::FlowError;
+use super::hooks::{AccountHooks, LinkMail, MailFlow};
+use super::policy::{MailPolicy, purpose};
+use super::queue::Request;
+use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
+use crate::stage::{Cooldown, NoAccount, Open, Token};
+use crate::verification::{
+    AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
+};
+use crate::{AccountId, AuthConnection, AuthTxn};
+
+/// How a request ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// The link was mailed: the live one again, or a new one.
+    Mailed { repeat: bool },
+    /// No live account has the identifier (now).
+    Unknown,
+    /// The account's state does not take this flow (disabled, awaiting a claim, already active).
+    NotEligible,
+    /// The product has no profile row for it.
+    NoProfile,
+    /// The product does not admit the flow for it.
+    NotAdmitted,
+    /// Its allowance is used up.
+    AllowanceUsedUp,
+    /// The policy no longer takes the flow (password sign-in was switched off since it was
+    /// queued).
+    Disabled,
+}
+
+impl Outcome {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mailed { repeat: false } => "mailed_new",
+            Self::Mailed { repeat: true } => "mailed_again",
+            Self::Unknown => "unknown",
+            Self::NotEligible => "not_eligible",
+            Self::NoProfile => "no_profile",
+            Self::NotAdmitted => "not_admitted",
+            Self::AllowanceUsedUp => "allowance_used_up",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+/// Whether an account in this state takes `flow`: a reset for an account awaiting activation,
+/// unproven or proven; an activation mail for one awaiting activation. Never for a disabled one
+/// or one awaiting a claim.
+fn eligible(flow: MailFlow, account: &Account) -> bool {
+    if account.status() != AccountStatus::Active {
+        return false;
+    }
+    match flow {
+        MailFlow::PasswordReset => !matches!(account.standing(), EmailStanding::AwaitingClaim),
+        MailFlow::Activation => matches!(account.standing(), EmailStanding::AwaitingActivation),
+    }
+}
+
+/// Whether `account` still has the identifier the request named (it may have changed since the
+/// lookup).
+fn still_named(identifier: &LoginIdentifier, account: &Account) -> bool {
+    match identifier {
+        LoginIdentifier::Email(email) => account.email() == email.as_str(),
+        LoginIdentifier::Username(username) => account.username() == username.as_str(),
+    }
+}
+
+impl<H: AccountHooks> Inner<H> {
+    /// Runs `request` to its end, retrying a transaction a deadlock rolled back up to three times,
+    /// and logs how it ended. An error drops the request: nothing of it was written.
+    pub(super) async fn deliver(&self, request: Request<H::Context>) {
+        let flow = request.flow;
+        match self.decide(&request).await {
+            Ok(outcome) => aster_forge_logging::debug!(
+                flow = flow.as_str(),
+                outcome = outcome.as_str(),
+                "account flow request decided"
+            ),
+            Err(error) => aster_forge_logging::warn!(
+                flow = flow.as_str(),
+                error = &error as &dyn std::error::Error,
+                "account flow request dropped"
+            ),
+        }
+    }
+
+    async fn decide(&self, request: &Request<H::Context>) -> Result<Outcome, FlowError<H::Error>> {
+        let policy = self.policy();
+        if !policy.takes(request.flow) {
+            return Ok(Outcome::Disabled);
+        }
+        // Look up outside, lock first inside.
+        let Some(found) = self
+            .accounts
+            .find_login_in(self.db(), &request.identifier)
+            .await?
+        else {
+            return Ok(Outcome::Unknown);
+        };
+        let id = found.account().id();
+        with_transaction_retry(
+            &AuthConnection::new(self.db()),
+            &RetryConfig::deadlock(),
+            |Attempt { txn, .. }| {
+                Box::pin(self.attempt(txn, id, request, policy.mail(request.flow)))
+            },
+            |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
+        )
+        .await
+    }
+
+    async fn attempt(
+        &self,
+        auth: AuthTxn<'_, Open, NoAccount>,
+        id: AccountId,
+        request: &Request<H::Context>,
+        mail: &MailPolicy,
+    ) -> Result<Outcome, FlowError<H::Error>> {
+        let flow = request.flow;
+        let AccountLock::Held(held) = self.accounts.lock(auth, id).await? else {
+            return Ok(Outcome::Unknown);
+        };
+        let account = held.account().clone();
+        if !still_named(&request.identifier, &account) {
+            return Ok(Outcome::Unknown);
+        }
+        if !eligible(flow, &account) {
+            return Ok(Outcome::NotEligible);
+        }
+        let hooks = &self.hooks;
+        let Some(profile) = hooks
+            .lock_profile_in(held.auth(), &account)
+            .await
+            .map_err(FlowError::Hook)?
+        else {
+            return Ok(Outcome::NoProfile);
+        };
+        if !hooks
+            .admits_in(held.auth(), &account, &profile, flow)
+            .await
+            .map_err(FlowError::Hook)?
+        {
+            return Ok(Outcome::NotAdmitted);
+        }
+        let purpose = purpose(flow);
+        let subject = VerificationSubject::account_of(held.auth())?;
+        let target = VerificationTarget::new(account.email())?;
+        let plan = self
+            .tokens
+            .plan_link_in(held.auth(), purpose, &subject, Some(&target))
+            .await?;
+        let cooling = held.advance::<Cooldown>();
+        let decision = self
+            .cooldowns
+            .try_take_in(
+                cooling.auth(),
+                purpose,
+                &[CooldownSubject::Subject(&subject)],
+                mail.allowance(plan.is_repeat()),
+            )
+            .await?;
+        if let AllowanceDecision::UsedUp { .. } = decision {
+            return Ok(Outcome::AllowanceUsedUp);
+        }
+        let token = cooling.advance::<Token>();
+        let link = self
+            .tokens
+            .mail_link_in(token.auth(), plan, mail.lifetime())
+            .await?;
+        let repeat = link.is_repeat();
+        hooks
+            .send_mail_in(
+                token.auth(),
+                LinkMail {
+                    flow,
+                    account: &account,
+                    link: link.secret(),
+                    expires_at: link.expires_at(),
+                    repeat,
+                },
+            )
+            .await
+            .map_err(FlowError::Hook)?;
+        hooks
+            .record_in(token.auth(), &account, flow, &request.context)
+            .await
+            .map_err(FlowError::Hook)?;
+        Ok(Outcome::Mailed { repeat })
+    }
+}

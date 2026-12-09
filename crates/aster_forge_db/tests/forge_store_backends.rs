@@ -242,7 +242,7 @@ async fn assert_gaps_then_a_complete_schema(db: &DatabaseConnection) {
 /// The check of every required table is one query (#449).
 async fn assert_the_check_is_one_query(url: &str) {
     use aster_forge_db::DbQueryKind;
-    use aster_forge_db::statement_log::{LoggedStatement, StatementLog};
+    use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
 
     let log = std::sync::Arc::new(StatementLog::default());
     let handles = aster_forge_db::Database::connect(&DatabaseConfig {

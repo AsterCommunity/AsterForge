@@ -5,10 +5,12 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use aster_forge_config::{
-    AsyncConfigStore, CONFIG_SYNC_BACKEND_REDIS, ConfigCheck, ConfigCoreError,
-    ConfigNotificationSource, ConfigSyncConfig, ConfigSyncConnectionObservation,
-    ConfigSyncEndpoint, SyncRuntimeConfig, SystemConfigEntry,
-    build_config_sync_runtime_with_runtime_id,
+    ConfigCoreError,
+    system::{
+        AsyncConfigStore, CONFIG_SYNC_BACKEND_REDIS, ConfigCheck, ConfigNotificationSource,
+        ConfigSyncConfig, ConfigSyncConnectionObservation, ConfigSyncEndpoint, SyncRuntimeConfig,
+        SystemConfigEntry, build_config_sync_runtime_with_runtime_id,
+    },
 };
 use aster_forge_events::EventConnectionState;
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};

@@ -9,6 +9,9 @@
 //! every other crate hashes through it. It keeps the error surface narrow so services can map
 //! cryptographic failures into their own API or domain errors without depending on
 //! implementation-specific error types.
+//!
+//! Every public item is reached from the crate root; the modules (`password`, `digest`, `hmac`,
+//! `envelope`) are private and only group the source by domain.
 #![cfg_attr(
     not(test),
     deny(
@@ -22,50 +25,34 @@
 )]
 
 mod constant_time;
+mod digest;
+#[cfg(feature = "master-key")]
+mod envelope;
 mod error;
-pub mod hash;
 #[cfg(feature = "hmac")]
 mod hmac;
-#[cfg(feature = "hmac")]
-mod hmac_key;
-#[cfg(feature = "master-key")]
-mod master_key;
-#[cfg(feature = "secret-envelope")]
-mod sealer;
-#[cfg(feature = "secret-envelope")]
-pub mod secret_envelope;
-#[cfg(feature = "sha256")]
-mod sha256_hasher;
-#[cfg(feature = "sha256")]
-mod token_hash;
+#[cfg(feature = "password")]
+mod password;
 
 pub use constant_time::constant_time_eq;
-pub use hash::bytes_to_hex;
+pub use digest::bytes_to_hex;
 #[cfg(feature = "sha256")]
-pub use hash::sha256_hex;
-#[cfg(feature = "password")]
-pub use hash::{
-    PasswordHashPolicy, PasswordHashVerification, PasswordHashVerificationLimits,
-    PasswordHashWorkFactor, hash_password, hash_password_with_policy, validate_password_hash,
-    verify_password, verify_password_with_policy,
-};
-#[cfg(feature = "hmac")]
-pub use hmac::{HmacAlgorithm, HmacTag, hmac_sign, hmac_verify};
-#[cfg(feature = "hmac")]
-pub use hmac_key::HmacSha256Key;
+pub use digest::{Sha256Hasher, TokenHash, sha256_hex};
 #[cfg(feature = "master-key")]
-pub use master_key::{
+pub use envelope::{
     MAX_MASTER_KEY_BYTES, MIN_MASTER_KEY_BYTES, MIN_MASTER_KEY_DISTINCT_BYTES, MasterKey,
     MasterKeyProblem,
 };
 #[cfg(feature = "secret-envelope")]
-pub use sealer::{OpenedSecret, SecretContext, SecretSealer};
-#[cfg(feature = "secret-envelope")]
-pub use secret_envelope::{decrypt_secret, encrypt_secret};
-#[cfg(feature = "sha256")]
-pub use sha256_hasher::Sha256Hasher;
-#[cfg(feature = "sha256")]
-pub use token_hash::TokenHash;
+pub use envelope::{OpenedSecret, SecretContext, SecretSealer, decrypt_secret, encrypt_secret};
+#[cfg(feature = "hmac")]
+pub use hmac::{HmacAlgorithm, HmacSha256Key, HmacTag, hmac_sign, hmac_verify};
+#[cfg(feature = "password")]
+pub use password::{
+    PasswordHashPolicy, PasswordHashVerification, PasswordHashVerificationLimits,
+    PasswordHashWorkFactor, hash_password, hash_password_with_policy, validate_password_hash,
+    verify_password, verify_password_with_policy,
+};
 
 pub use error::{CryptoError, LibraryError, PasswordHashPolicyProblem, UnsupportedPasswordHash};
 

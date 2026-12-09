@@ -3,6 +3,10 @@
 //! This crate contains product-neutral middleware mechanics and Actix/Axum adapters.
 //! It keeps framework-specific code out of `aster_forge_api`,
 //! which remains focused on framework-neutral response and pagination helpers.
+//!
+//! Each concern is one module: its framework-neutral core at the module root, and its adapters in
+//! `actix` and `axum` submodules behind the features of the same names (for example
+//! [`cors`] and `cors::actix`). Each public item has one path; the root re-exports nothing.
 #![cfg_attr(
     not(test),
     deny(
@@ -15,13 +19,18 @@
     )
 )]
 
-#[cfg(feature = "actix")]
-pub mod actix;
-#[cfg(feature = "axum")]
-pub mod axum;
-
-/// Framework-neutral middleware kernels shared by both transports.
-pub mod shared;
+#[cfg(any(feature = "actix", feature = "axum"))]
+pub mod client_ip;
+pub mod cors;
+pub mod csrf;
+#[cfg(all(feature = "metrics", any(feature = "actix", feature = "axum")))]
+pub mod metrics;
+#[cfg(feature = "metrics-auth")]
+pub mod metrics_auth;
+pub mod rate_limit;
+#[cfg(any(feature = "actix", feature = "axum"))]
+pub mod request_id;
+pub mod security_headers;
 
 #[cfg(all(test, feature = "metrics", any(feature = "actix", feature = "axum")))]
 mod test_support;

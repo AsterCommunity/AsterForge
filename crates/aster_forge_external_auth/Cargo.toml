@@ -138,8 +138,8 @@ store = [
     "dep:chrono",
     "dep:sea-orm",
 ]
-# The domain's Forge migration set (`migrations()`) and the legacy imports, for the component
-# that runs the migrations.
+# The domain's Forge migration set (`store::migrations()`) and the legacy imports
+# (`store::legacy`), for the component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
 # Test-only: the store tests on PostgreSQL and MySQL containers (needs Docker).
 database-container-tests = ["migrations"]

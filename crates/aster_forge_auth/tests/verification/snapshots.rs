@@ -17,9 +17,11 @@ pub(super) async fn list_reads_every_token_of_a_purpose(backend: Backend) {
     let first = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, None).await;
     clock.set(T0 + 10);
     issue_link(&db, &store, BOB, &EMAIL_CHANGE, None).await;
-    // Alice's link is issued again later: it supersedes the first in place.
+    // Alice's link is issued again later, for another address (a live link of the same target
+    // would be mailed again): it supersedes the first in place.
     clock.set(T0 + 20);
-    let again = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, None).await;
+    let other = VerificationTarget::new("new@example.com").expect("target");
+    let again = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, Some(&other)).await;
     issue_link(&db, &store, ALICE, &RESET, None).await;
 
     let alice = account_subject(&db, ALICE).await;

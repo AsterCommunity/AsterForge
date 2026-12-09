@@ -150,8 +150,8 @@ async fn assert_later_steps(
 /// takeover reads and updates. A standby, repeated every few seconds, is one read.
 pub(super) async fn acquisitions_run_the_fewest_statements(backend: Backend) {
     use aster_forge_db::DbQueryKind::{Insert, Select, Update};
-    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
-    use aster_forge_db::statement_log::StatementLog;
+    use aster_forge_db::testing::statement_log::LoggedStatement::Succeeded;
+    use aster_forge_db::testing::statement_log::StatementLog;
 
     let (database, db) = backend.open().await;
     migrate_runtime(
