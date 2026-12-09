@@ -156,6 +156,11 @@ impl MailTemplateRegistry {
 }
 
 /// Runtime-composed template registry built from product and subsystem registrations.
+///
+/// Products still own template codes, default subject/body content, runtime configuration keys,
+/// payload types, URLs, and localization. This crate only provides the shared mechanics around a
+/// registered template catalog: variable metadata, placeholder substitution, HTML escaping, and
+/// text fallback generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailTemplateCatalog {
     definitions: Vec<&'static MailTemplateDefinition>,

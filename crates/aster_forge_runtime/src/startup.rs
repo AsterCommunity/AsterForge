@@ -1,9 +1,4 @@
 //! Startup phase coordination primitives.
-//!
-//! This module provides the product-neutral mechanics for ordered startup phase execution:
-//! duration collection, optional phase failure handling, report aggregation, and shared tracing.
-//! Product crates still own concrete initialization work such as migrations, cache creation,
-//! driver loading, runtime config reload, audit setup, and application state construction.
 
 use std::error::Error;
 use std::future::Future;
@@ -365,6 +360,11 @@ struct RegisteredStartupPhase {
 /// The coordinator owns phase ordering, failure policy handling, duration collection, and tracing.
 /// Product crates provide closures for the actual startup work and decide how to map report data
 /// into their own diagnostics or admin surfaces.
+///
+/// The coordinator provides the product-neutral mechanics for ordered startup phase execution:
+/// duration collection, optional phase failure handling, report aggregation, and shared tracing.
+/// Product crates still own concrete initialization work such as migrations, cache creation,
+/// driver loading, runtime config reload, audit setup, and application state construction.
 #[derive(Default)]
 pub struct StartupCoordinator {
     phases: Vec<RegisteredStartupPhase>,

@@ -1,72 +1,4 @@
 //! Database-backed system configuration store (feature `store`).
-//!
-//! The table `aster_forge_system_config` belongs to this crate's domain ([`DOMAIN`]): system
-//! definitions are seeded from a product [`ConfigRegistry`], custom values are scalar strings,
-//! public or authenticated custom values can be exposed to clients, and startup repairs system
-//! metadata without overwriting stored values. Its entity is crate-private, its migration entries
-//! are `crate::system::migrations()` (feature `migrations`), and products reach it only through
-//! [`SystemConfigStore`], whose records are [`SystemConfigEntry`]. Product crates still own their
-//! definitions, validation callbacks, audit records and API presentation.
-//!
-//! Write boundary (#522): every write takes a value the registry made. A registered setting is
-//! written from its [`CheckedValue`], which only its write check
-//! ([`ConfigRegistry::normalize_value`]) makes; a custom key from its [`CustomValue`], which the
-//! registry refuses for a registered key; the request path gets either from
-//! [`ConfigRegistry::value_to_storage_for_key`] as a [`StorageValue`]. So a value a setting's type
-//! refuses never reaches the table, and the next start never refuses one a write stored. A
-//! sealed secret is checked in its sealed form (see [`ConfigRegistry::normalize_value`]). The
-//! store writes the value's text as it is, after checking that its own registry made it: a
-//! checked value must have been checked against the very definition the store's registry holds
-//! for the key (the same `static` item, so pass the store and the writes one registry), and a
-//! custom value's key must not be one the registry declares. Anything else is refused. Write and
-//! audit in one transaction; update snapshots and publish reload hints only after it commits.
-//!
-//! The check needs a lookup for dependency validators. A request uses the runtime snapshot;
-//! startup seeding and repair use the stored rows, read in the same transaction:
-//! `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`.
-//!
-//! An unchecked write does not compile:
-//!
-//! ```compile_fail,E0308
-//! # use aster_forge_config::system::{SystemConfigStore, SystemConfigUpsert};
-//! async fn unchecked(store: &SystemConfigStore) {
-//!     let _ = store
-//!         .upsert(SystemConfigUpsert {
-//!             value: "yes",
-//!             visibility: None,
-//!             sensitivity: None,
-//!             updated_by: None,
-//!         })
-//!         .await;
-//! }
-//! ```
-//!
-//! The same write through the check does:
-//!
-//! ```no_run
-//! # use aster_forge_config::system::{
-//! #     ConfigRegistry, StorageValue, SyncConfigSnapshot, SystemConfigStore, SystemConfigUpsert,
-//! # };
-//! async fn checked(registry: &ConfigRegistry, store: &SystemConfigStore) {
-//!     let snapshot = SyncConfigSnapshot::from_configs(store.list_all().await.unwrap());
-//!     let value: StorageValue =
-//!         registry.normalize_value(&snapshot, "signup_open", "true").unwrap().into();
-//!     let _ = store
-//!         .upsert(SystemConfigUpsert {
-//!             value: &value,
-//!             visibility: None,
-//!             sensitivity: None,
-//!             updated_by: None,
-//!         })
-//!         .await;
-//! }
-//! ```
-//!
-//! Concurrency: keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`), and
-//! every write that depends on the stored row (an upsert of an existing key, a delete, a rewrite)
-//! locks that row first, as [`SystemConfigStore::lock_key_in`] does, and decides on the locked
-//! row. A concurrent writer waits for the transaction instead of being overwritten by a decision
-//! made on an older read.
 
 use aster_forge_api::CursorSlice;
 use aster_forge_db::DbError;
@@ -296,6 +228,74 @@ impl SystemConfigStoreConfig {
 /// ```compile_fail,E0425
 /// let _ = aster_forge_config::Entity;
 /// ```
+///
+/// The table `aster_forge_system_config` belongs to this crate's domain ([`DOMAIN`]): system
+/// definitions are seeded from a product [`ConfigRegistry`], custom values are scalar strings,
+/// public or authenticated custom values can be exposed to clients, and startup repairs system
+/// metadata without overwriting stored values. Its entity is crate-private, its migration entries
+/// are `crate::system::migrations()` (feature `migrations`), and products reach it only through
+/// [`SystemConfigStore`], whose records are [`SystemConfigEntry`]. Product crates still own their
+/// definitions, validation callbacks, audit records and API presentation.
+///
+/// Write boundary (#522): every write takes a value the registry made. A registered setting is
+/// written from its [`CheckedValue`], which only its write check
+/// ([`ConfigRegistry::normalize_value`]) makes; a custom key from its [`CustomValue`], which the
+/// registry refuses for a registered key; the request path gets either from
+/// [`ConfigRegistry::value_to_storage_for_key`] as a [`StorageValue`]. So a value a setting's type
+/// refuses never reaches the table, and the next start never refuses one a write stored. A
+/// sealed secret is checked in its sealed form (see [`ConfigRegistry::normalize_value`]). The
+/// store writes the value's text as it is, after checking that its own registry made it: a
+/// checked value must have been checked against the very definition the store's registry holds
+/// for the key (the same `static` item, so pass the store and the writes one registry), and a
+/// custom value's key must not be one the registry declares. Anything else is refused. Write and
+/// audit in one transaction; update snapshots and publish reload hints only after it commits.
+///
+/// The check needs a lookup for dependency validators. A request uses the runtime snapshot;
+/// startup seeding and repair use the stored rows, read in the same transaction:
+/// `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`.
+///
+/// An unchecked write does not compile:
+///
+/// ```compile_fail,E0308
+/// # use aster_forge_config::system::{SystemConfigStore, SystemConfigUpsert};
+/// async fn unchecked(store: &SystemConfigStore) {
+///     let _ = store
+///         .upsert(SystemConfigUpsert {
+///             value: "yes",
+///             visibility: None,
+///             sensitivity: None,
+///             updated_by: None,
+///         })
+///         .await;
+/// }
+/// ```
+///
+/// The same write through the check does:
+///
+/// ```no_run
+/// # use aster_forge_config::system::{
+/// #     ConfigRegistry, StorageValue, SyncConfigSnapshot, SystemConfigStore, SystemConfigUpsert,
+/// # };
+/// async fn checked(registry: &ConfigRegistry, store: &SystemConfigStore) {
+///     let snapshot = SyncConfigSnapshot::from_configs(store.list_all().await.unwrap());
+///     let value: StorageValue =
+///         registry.normalize_value(&snapshot, "signup_open", "true").unwrap().into();
+///     let _ = store
+///         .upsert(SystemConfigUpsert {
+///             value: &value,
+///             visibility: None,
+///             sensitivity: None,
+///             updated_by: None,
+///         })
+///         .await;
+/// }
+/// ```
+///
+/// Concurrency: keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`), and
+/// every write that depends on the stored row (an upsert of an existing key, a delete, a rewrite)
+/// locks that row first, as [`SystemConfigStore::lock_key_in`] does, and decides on the locked
+/// row. A concurrent writer waits for the transaction instead of being overwritten by a decision
+/// made on an older read.
 #[derive(Clone, Debug)]
 pub struct SystemConfigStore {
     db: DatabaseConnection,
@@ -467,7 +467,7 @@ impl SystemConfigStore {
     /// Writes one value in the product's transaction and returns the row.
     ///
     /// A registered key gets the registry's metadata on insert; any other key is a custom
-    /// `string` row. `request.value` is a value the registry made (see the module docs for the
+    /// `string` row. `request.value` is a value the registry made (see [`SystemConfigStore`]'s
     /// write boundary) made by the store's own registry. Neither commits nor
     /// updates snapshots: do that after the commit.
     ///

@@ -1,9 +1,4 @@
 //! Caller-owned, failure-aware buffering. Construction never starts work.
-//!
-//! Records remain in memory until persistence acknowledges them. A sink error holds the affected
-//! lane: the worker writes its records again, with backoff, until the write succeeds. Nothing is
-//! set aside: a batch write does not say which record it refused. Dropping the owner
-//! cancels/aborts its worker, while `stop` additionally joins it before dependencies may close.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -361,6 +356,11 @@ impl<T, E> Core<T, E> {
 /// The sink must be cancellation-safe: interruption means an unknown commit, not a safe retry.
 /// `T: Clone` permits retaining originals while an owned copy is passed to persistence.
 /// Observers receive a bounded channel created by the caller; callbacks run outside persistence.
+///
+/// Records remain in memory until persistence acknowledges them. A sink error holds the affected
+/// lane: the worker writes its records again, with backoff, until the write succeeds. Nothing is
+/// set aside: a batch write does not say which record it refused. Dropping the owner
+/// cancels/aborts its worker, while `stop` additionally joins it before dependencies may close.
 ///
 /// # Failures
 ///
