@@ -1621,6 +1621,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_external_auth` laid out by domain, one path per item (breaking, #552)** — the
+  public paths are the domain modules, and the root re-exports only the crate-wide error types:
+  - `provider` holds the provider kinds and options (`types`, now `provider/kind.rs`), the driver
+    trait and its configuration and test values (`driver`), the registry (`registry`) and
+    `provider::normalize` (`normalize`): `aster_forge_external_auth::ExternalAuthProviderKind`,
+    `driver::ExternalAuthProviderDriver`, `default_registry`, `normalize::normalize_scopes` and
+    the rest become `aster_forge_external_auth::provider::<item>` (and
+    `provider::normalize::<item>`).
+  - `flow` holds the values a sign-in passes to and from a driver, taken out of `driver`:
+    `ExternalAuthAuthorizationStart`, `ExternalAuthCallback` and `ExternalAuthProfile` become
+    `flow::<item>`.
+  - `store` holds the tables and now also their migration set: `ExternalIdentityStore`,
+    `ProviderId`, `IdentityId`, `DOMAIN` and the other store items become `store::<item>`, and
+    `migrations()` and `legacy` become `store::migrations()` and `store::legacy`. Its
+    `store/types.rs` is `store/identifiers.rs`.
+  - `providers` is unchanged. `mod.rs` files and `#[path]` are gone, the test support module is
+    `testing`, and the long inline tests (`providers/microsoft.rs`, `provider/registry.rs`) and
+    test files (`store/migrations/tests.rs`, `store/tests/identities.rs`) are split by group.
+    Pure move: no behaviour change.
 - **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
   #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
   their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,

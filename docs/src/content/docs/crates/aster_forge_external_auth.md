@@ -39,7 +39,7 @@ title: "aster_forge_external_auth"
 - `openapi`
 - `sea-orm`
 - `store`：本 crate 拥有的外部身份表和登录流程表（见下文），依赖 `aster_forge_auth` 的 `store`（同层依赖，`default-features = false`），不选数据库 TLS 后端。
-- `migrations`（包含 `store`）：领域迁移集 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件用。
+- `migrations`（包含 `store`）：领域迁移集 `store::migrations()` 和旧表导入 `store::legacy`，给运行迁移的组件用。
 
 示例：
 
@@ -92,10 +92,12 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 旧表迁移（产品追加一个普通迁移，排在 Forge 迁移之后）：
 
 - 身份引用账号，所以产品的迁移先导入账号，再导入身份。顺序反了的话，PostgreSQL 和 MySQL 在插入第一条找不到账号的身份时就拒绝，迁移失败；SQLite 在产品迁移结束时检查外键，同样失败。
-- `legacy::identities().run(manager)` 把 `external_auth_identities` 的行带 id 复制过来（`user_id` 变成 `account_id`，PostgreSQL 的序列跟着前移），然后删除旧表。目标表里已有不同的行占用了同一个唯一键时，在任何修改之前拒绝。
-- `legacy::login_flows().discard(manager)` 和 `legacy::pending_flows().discard(manager)` 直接删除短期流程表，升级时进行中的登录需要重新开始。
+- `store::legacy::identities().run(manager)` 把 `external_auth_identities` 的行带 id 复制过来（`user_id` 变成 `account_id`，PostgreSQL 的序列跟着前移），然后删除旧表。目标表里已有不同的行占用了同一个唯一键时，在任何修改之前拒绝。
+- `store::legacy::login_flows().discard(manager)` 和 `store::legacy::pending_flows().discard(manager)` 直接删除短期流程表，升级时进行中的登录需要重新开始。
 
 ## 核心类型
+
+公开路径是各领域模块（RFC 0004）：`provider`（kind、协议、选项、driver trait、registry，以及 `provider::normalize`）、`providers`（内置 driver）、`flow`（一次登录在产品和 driver 之间传递的值：`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`）、`store`（表、`store::migrations()`、`store::legacy`）。根上只保留整个 crate 共用的错误类型。
 
 驱动层：
 

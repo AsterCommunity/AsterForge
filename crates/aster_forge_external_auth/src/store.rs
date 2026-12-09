@@ -7,6 +7,9 @@
 //! - `aster_forge_external_auth_login_flows` and `aster_forge_external_auth_pending_flows`: the
 //!   short-lived state of a sign-in, used only by the kernel (crate-private).
 //!
+//! With feature `migrations`, the tables' Forge migration set is `migrations()` and the imports of
+//! the products' legacy tables are in `legacy`.
+//!
 //! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
 //! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
