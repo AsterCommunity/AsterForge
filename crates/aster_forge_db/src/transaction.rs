@@ -42,6 +42,7 @@ use sea_orm::DbErr;
 use std::{future::Future, ops::AsyncFnOnce, panic::Location, time::Duration};
 
 mod begin_transaction;
+mod deadline;
 mod effects;
 mod in_transaction;
 mod retry;
@@ -124,8 +125,17 @@ pub trait RootConnection: BeginTransaction + sealed::Sealed {}
 impl RootConnection for sea_orm::DatabaseConnection {}
 
 mod sealed {
-    pub trait Sealed {}
-    impl Sealed for sea_orm::DatabaseConnection {}
+    pub trait Sealed {
+        /// The pool a deadline's cancel goes through: `None` where nothing can be cancelled.
+        fn cancel_pool(&self) -> Option<&sea_orm::DatabaseConnection> {
+            None
+        }
+    }
+    impl Sealed for sea_orm::DatabaseConnection {
+        fn cancel_pool(&self) -> Option<&sea_orm::DatabaseConnection> {
+            Some(self)
+        }
+    }
     #[cfg(all(test, feature = "sqlite"))]
     impl Sealed for super::tests::rollback_failure::Scripted {}
 }

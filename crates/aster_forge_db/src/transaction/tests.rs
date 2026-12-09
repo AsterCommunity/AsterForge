@@ -141,6 +141,7 @@ async fn with_transaction_retry_restarts_after_callback_failure() {
         max_retries: 2,
         base_delay_ms: 0,
         max_delay_ms: 0,
+        deadline: None,
     };
     let result = {
         let attempts = Arc::clone(&attempts);
@@ -175,6 +176,7 @@ fn transaction_delay_doubles_caps_and_handles_boundaries() {
         max_retries: 3,
         base_delay_ms: 100,
         max_delay_ms: 250,
+        deadline: None,
     };
     assert_eq!(
         transaction_delay(&config, 0),
@@ -197,6 +199,7 @@ fn transaction_delay_doubles_caps_and_handles_boundaries() {
         max_retries: 1,
         base_delay_ms: 100,
         max_delay_ms: 0,
+        deadline: None,
     };
     assert_eq!(transaction_delay(&zero_max, 0), std::time::Duration::ZERO);
 
@@ -204,6 +207,7 @@ fn transaction_delay_doubles_caps_and_handles_boundaries() {
         max_retries: 1,
         base_delay_ms: 1_000,
         max_delay_ms: 250,
+        deadline: None,
     };
     assert_eq!(
         transaction_delay(&initial_above_max, 0),
@@ -224,6 +228,7 @@ async fn with_transaction_retry_zero_budget_runs_callback_once() {
         max_retries: 0,
         base_delay_ms: 0,
         max_delay_ms: 0,
+        deadline: None,
     };
     let error = {
         let attempts = attempts.clone();
@@ -466,6 +471,7 @@ async fn retry_begin_failure_records_every_attempt_without_invoking_callback() {
         max_retries: 2,
         base_delay_ms: 0,
         max_delay_ms: 0,
+        deadline: None,
     };
     let result = logs
         .capture_future(async {
@@ -534,6 +540,7 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
         max_retries: 2,
         base_delay_ms: 0,
         max_delay_ms: 0,
+        deadline: None,
     };
     let result = logs
         .capture_future(async {
@@ -577,6 +584,7 @@ async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
         max_retries: 0,
         base_delay_ms: 0,
         max_delay_ms: 0,
+        deadline: None,
     };
     let result = logs
         .capture_future(async {

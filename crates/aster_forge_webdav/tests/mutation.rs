@@ -106,6 +106,16 @@ impl DavDirectoryEntry for Entry {
 struct Enumerator {
     entries: BTreeMap<String, Vec<Entry>>,
     failures: BTreeSet<String>,
+    /// Every collection the walk named, in order; a [`Listed`] indexes it.
+    named: Mutex<Vec<String>>,
+    /// The naming each page request carried.
+    pages: Mutex<Vec<usize>>,
+}
+
+/// A collection the walk named through `collection_at`, stamped with that naming.
+struct Listed {
+    path: DavPath,
+    naming: usize,
 }
 
 impl Enumerator {
@@ -119,23 +129,46 @@ impl Enumerator {
         self.failures.insert(path.to_owned());
         self
     }
+
+    fn named(&self) -> Vec<String> {
+        self.named.lock().unwrap().clone()
+    }
+
+    fn pages(&self) -> Vec<usize> {
+        self.pages.lock().unwrap().clone()
+    }
 }
 
 impl DavDirectoryEnumerator for Enumerator {
+    type Collection = Listed;
     type Cursor = usize;
     type Entry = Entry;
 
+    fn collection_at<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<Listed, DavBackendError>> + Send + 'a {
+        let mut named = self.named.lock().unwrap();
+        named.push(path.as_str().to_owned());
+        let listed = Listed {
+            path: path.clone(),
+            naming: named.len() - 1,
+        };
+        std::future::ready(Ok(listed))
+    }
+
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     {
-        if self.failures.contains(request.path.as_str()) {
+        self.pages.lock().unwrap().push(request.collection.naming);
+        if self.failures.contains(request.collection.path.as_str()) {
             return std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Internal)));
         }
         let entries = self
             .entries
-            .get(request.path.as_str())
+            .get(request.collection.path.as_str())
             .cloned()
             .unwrap_or_default();
         let start = request.cursor.copied().unwrap_or(0);

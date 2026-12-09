@@ -9,12 +9,14 @@ use std::time::SystemTime;
 
 use crate::{
     path::DavPath,
-    ports::backend::{DavFileSystem, DavLock, DavLockRefusal, DavLockScope, DavLockSystem},
+    ports::backend::{
+        DavFileSystem, DavLock, DavLockRefusal, DavLockScope, DavLockSystem, DavRequestResource,
+        DavTarget,
+    },
     wire::headers::{
         DavIfEvaluationError, DavTreeDepth, IfHeader, IfStateCondition,
         enforce_if_header_with_backends,
     },
-    wire::request::DavRequestHead,
 };
 
 /// Opaque, stable identity of one principal.
@@ -281,32 +283,26 @@ pub(crate) fn is_expired(timeout_at: Option<SystemTime>, now: SystemTime) -> boo
 /// Evaluates the request's `If` header and returns the credentials for its mutation.
 ///
 /// Every method that changes a resource or a lock calls this once, before any lock check, and uses
-/// the result for all of them.
+/// the result for all of them. `request` is the request's own resource, resolved once from its
+/// head ([`DavRequestResource::resolve`]); the `If` header is the head's, and its untagged lists
+/// apply to the resource.
 ///
 /// # Errors
 ///
 /// Returns an error when the header evaluates to false (412, RFC 4918 §10.4.3) or the state it
 /// refers to cannot be read.
-pub async fn resolve_mutation_credentials(
-    request: &DavRequestHead,
+pub async fn resolve_mutation_credentials<T: DavTarget>(
     principal: DavPrincipal,
-    filesystem: &dyn DavFileSystem,
-    lock_system: &dyn DavLockSystem,
+    filesystem: &dyn DavFileSystem<Target = T>,
+    lock_system: &dyn DavLockSystem<Target = T>,
+    request: &DavRequestResource<'_, T>,
     prefix: &str,
 ) -> Result<DavMutationCredentials, DavIfEvaluationError> {
-    enforce_if_header_with_backends(
-        request.if_header.as_ref(),
-        filesystem,
-        lock_system,
-        &request.target,
-        prefix,
-        &request.origin.scheme,
-        &request.origin.host,
-    )
-    .await?;
+    enforce_if_header_with_backends(filesystem, lock_system, request, prefix).await?;
     Ok(DavMutationCredentials {
         principal,
         submitted_lock_tokens: request
+            .head()
             .if_header
             .as_ref()
             .map_or_else(Vec::new, submitted_lock_tokens),
