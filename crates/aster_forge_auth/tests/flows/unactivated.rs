@@ -412,8 +412,9 @@ pub(super) async fn a_refusing_trigger_is_skipped() {
 }
 
 /// An account another transaction holds delays the release, never skips it (`PostgreSQL` and
-/// `MySQL`): with alice's account held, a resend for her after the window is refused without
-/// waiting for the lock, and the removal waits for it, then releases her name and carol's (a
+/// `MySQL`): with alice's account held, a resend for her, an activation with her link and a sign-in
+/// after the window all answer without waiting for the lock (none of the paths a registrant
+/// reaches holds it), and the removal waits for it, then releases her name and carol's (a
 /// taken address, the same position in the order) in the same run. Skipping would let alice's
 /// owner hold her name back past carol's, which tells a free address from a taken one.
 #[cfg(feature = "database-container-tests")]
@@ -450,6 +451,47 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await
         .expect("a resend after the window does not wait for the account's lock");
+    // Nor an activation with her (ended) link, nor a sign-in: the link is refused before the
+    // lock, and sign-in never finds an account awaiting activation.
+    let link = super::activation::last_link(&world, "alice@example.com").await;
+    assert!(
+        matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                confirm(&resending, &link, PASSWORD),
+            )
+            .await
+            .expect("an activation after the window does not wait for the account's lock"),
+            Activation::LinkNotValid
+        ),
+        "the link ended with the window"
+    );
+    let signed_in = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.credentials.verify(
+            aster_forge_auth::credentials::CredentialAttempt {
+                identifier: "alice",
+                password: PASSWORD,
+                source: "192.0.2.1".parse().expect("address"),
+            },
+            |identifier: &aster_forge_validation::identity::login::LoginIdentifier| {
+                let identifier = identifier.clone();
+                let accounts = world.accounts.clone();
+                let db = world.db.clone();
+                async move { accounts.find_login_in(&db, &identifier).await }
+            },
+        ),
+    )
+    .await
+    .expect("a sign-in after the window does not wait for the account's lock")
+    .expect("verified");
+    assert!(
+        !matches!(
+            signed_in,
+            aster_forge_auth::credentials::CredentialOutcome::Accepted(_)
+        ),
+        "an account awaiting activation does not sign in"
+    );
 
     let ready = ready_on(&removal_db, &world.clock).await;
     let (removing, _worker) = AccountFlows::new(
