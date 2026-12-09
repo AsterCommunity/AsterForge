@@ -1,8 +1,4 @@
 //! Object-storage key normalization helpers.
-//!
-//! These helpers keep object keys relative, slash-separated, and safe to join with storage
-//! prefixes. They reject path escape attempts while preserving existing prefix placement rules that
-//! may matter for S3 bucket policies or migrated objects.
 
 use crate::{ObjectKeyProblem, Result, StorageCoreError};
 

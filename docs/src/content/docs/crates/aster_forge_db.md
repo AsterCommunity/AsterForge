@@ -283,7 +283,16 @@ db_handles.close().await?;
   （`read_only`/`super_read_only`）和 `1836`、SQLite `SQLITE_READONLY` 家族。什么都没写入；是否重试由调用方
   决定，`is_retryable()` 不重试。PostgreSQL 和 SQLite 上由 `tests/read_only.rs`（测试集 `read-only`）真实触发。
 
-CHECK、NOT NULL 和触发器拒绝、表不存在（PostgreSQL `42P01`、MySQL `1146`）、磁盘满（`53100`）等仍不分类。
+- `IntegrityConstraint`：其他完整性约束拒绝了操作，只看错误码。NOT NULL、CHECK、排斥约束，后端不按外键上报的外键
+  （SQLite 用触发器代码执行 `ON DELETE RESTRICT`，报 `SQLITE_CONSTRAINT_TRIGGER` 1811 而不是 787），以及抛完整性
+  错误的触发器。PostgreSQL：SQLSTATE 23 类；MySQL：驱动没认作唯一键或外键的 SQLSTATE 23 类（如 `1048`
+  和触发器的 `SIGNAL SQLSTATE '23000'`，即 `1644`），`1052` `ER_NON_UNIQ_ERROR`（列名有歧义，SQL 写错了）除外，加上 SQLSTATE 为 `HY000` 的 `3819`
+  `ER_CHECK_CONSTRAINT_VIOLATED` 和 `1364` `ER_NO_DEFAULT_FOR_FIELD`；SQLite：主结果码 19 `SQLITE_CONSTRAINT`
+  的全部扩展码。驱动能认出的唯一键和外键仍是各自的类别，`is_integrity_constraint()` 对三者都返回 true。
+  抛别的类的触发器不算：PostgreSQL 不带 `ERRCODE` 的 `RAISE EXCEPTION` 是 `P0001`，MySQL 常用的
+  `SIGNAL SQLSTATE '45000'` 是 45 类。三个后端都由 `tests/integrity_constraint.rs`（测试集 `integrity-constraint`）真实触发。
+
+表不存在（PostgreSQL `42P01`、MySQL `1146`）、磁盘满（`53100`）、`P0001` 的触发器拒绝等仍不分类。
 
 分类读取驱动提供的错误号、SQLSTATE 或 SQLx 的跨后端 `ErrorKind`，不匹配本地化的错误文本。`DbErr::sql_err()`
 只覆盖常见唯一键和外键约束；deadlock 等其他错误仍应通过 `RuntimeErr::SqlxError`

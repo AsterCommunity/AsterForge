@@ -794,7 +794,7 @@ fn the_store_and_the_set_share_the_domain() {
 async fn schema_snapshot(backend: Backend) {
     let (current, current_db) = backend.open().await;
     let (released, released_db) = backend.open().await;
-    aster_forge_db_migration::test_support::assert_schema_snapshot(
+    aster_forge_db_migration::testing::assert_schema_snapshot(
         &current_db,
         &released_db,
         aster_forge_db_migration::ForgeMigrations::new(),

@@ -24,7 +24,7 @@ as authoritative for migration coordination and schema helpers.
   under one lock, then verifies the history under that lock; after the commit and the lock's
   release it verifies every declared table on `db` and returns `ForgeReady`.
   Products never list Forge entries. Domain crates build their sets from `CreateForgeTable`, the
-  frozen `ddl` helpers and `LegacyImport::new`, and run `test_support` (feature `test-support`,
+  frozen `ddl` helpers and `LegacyImport::new`, and run `testing` (feature `test-support`,
   dev-dependencies only) for the identifier and schema-equals-entity checks; `aster_forge_audit`
   is the template. Until phase 3 moves the remaining tables, this crate also holds one set
   function per table it still has (`TODO(RFC-0001): moves to <crate>`); new tables go straight to

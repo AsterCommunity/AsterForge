@@ -42,9 +42,9 @@ pub(super) fn tables() -> Vec<TableSpec> {
 
 /// The hold table as the migrated schema has it, for the accounts domain's schema test.
 #[cfg(all(test, feature = "migrations"))]
-pub(super) fn entity_table() -> aster_forge_db_migration::test_support::EntityTable {
+pub(super) fn entity_table() -> aster_forge_db_migration::testing::EntityTable {
     use super::migrations::names;
-    aster_forge_db_migration::test_support::EntityTable::of::<Entity>()
+    aster_forge_db_migration::testing::EntityTable::of::<Entity>()
         .index(names::HELD_UNTIL_INDEX, &[names::HELD_UNTIL])
         .binary_key(names::HOLD_USERNAME)
 }

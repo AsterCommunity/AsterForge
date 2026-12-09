@@ -1,8 +1,4 @@
 //! Termination signal helpers.
-//!
-//! This module only waits for process termination signals. Product crates remain
-//! responsible for recording audit events, stopping background tasks, flushing
-//! buffers, and closing database or network handles in their preferred order.
 
 use std::error::Error;
 use std::future::Future;
@@ -289,6 +285,10 @@ impl ShutdownCoordinator {
 }
 
 /// Waits until the process receives a termination signal.
+///
+/// It only waits for process termination signals. Product crates remain
+/// responsible for recording audit events, stopping background tasks, flushing
+/// buffers, and closing database or network handles in their preferred order.
 ///
 /// # Errors
 ///

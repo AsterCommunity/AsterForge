@@ -7,7 +7,7 @@ use aster_forge_auth::sessions::{
     AccessReviewProof, PasswordChangeProof, Refresh, SessionProofError,
 };
 use aster_forge_utils::time::TimeSource;
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::*;
 

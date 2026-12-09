@@ -1,47 +1,11 @@
 //! The one entry point for checking a local password.
-//!
-//! Every path that accepts a local password (web login, protocol endpoints
-//! such as Yggdrasil `authenticate`, `WebDAV` Basic auth, linking an external
-//! identity by password) calls [`CredentialVerifier::verify`], on the verifier
-//! of its identifier kind. Its shape makes
-//! the safe order the only order:
-//!
-//! 1. The submitted identifier is parsed by the verifier's [`IdentifierParser`]:
-//!    into a [`LoginIdentifier`] (a username or an email address) by a
-//!    [`UsernamePolicy`], or into an [`ExactIdentifier`] (an account name in a
-//!    product namespace, such as a `WebDAV` account) by the product's parser. An
-//!    empty, oversized or unparsable identifier is rejected at once: no account
-//!    can match it, and whether an input parses depends only on public rules,
-//!    never on stored accounts, so answering it fast reveals nothing.
-//! 2. The [`LoginBackoff`] bucket of the parsed identifier and source is
-//!    checked, and again after the hash. A refused attempt does no lookup and
-//!    no hash (or never learns the hash's result) and is not recorded.
-//! 3. The product's lookup runs, and the password is verified against the
-//!    account's hash, or against a dummy hash (made with the same policy) when
-//!    there is no account, no local password or an unusable stored hash, on
-//!    one queued permit, so every account-dependent path costs one hash.
-//! 4. Only an accepted password hands the account back
-//!    ([`CredentialOutcome::Accepted`]); the product checks account state
-//!    (disabled, unactivated, MFA) afterwards, so state is never observable
-//!    without the password. Every rejection is the same opaque
-//!    [`CredentialRejection`], whose reason is for audit and metrics only.
-//! 5. A rejection of a parsed identifier records a backoff failure, an
-//!    acceptance a success, before the product's state checks.
-//!
-//! Accepted residual risk: a stored hash made with older, cheaper (or
-//! costlier) Argon2 parameters is verified with those parameters, so its
-//! response time differs from the dummy's, which uses the current policy. An
-//! attacker timing many attempts can tell such an account exists. Rehashing on
-//! login ([`VerifiedCredential::needs_rehash`]) shrinks the set over time;
-//! burning a second, current-policy hash for legacy accounts would double their
-//! cost and still differ under load, so it is not done.
 
 use std::future::Future;
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use aster_forge_validation::login::LoginIdentifier;
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::login::LoginIdentifier;
+use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::password::StoredHashCheck;
 #[cfg(doc)]
@@ -344,6 +308,42 @@ impl<E> CredentialError<E> {
 /// (for example `WebDAV` accounts). A product with both kinds builds one
 /// verifier per kind; they may share one [`LoginBackoff`], since
 /// identifiers of different kinds or namespaces never share a bucket.
+///
+/// Every path that accepts a local password (web login, protocol endpoints
+/// such as Yggdrasil `authenticate`, `WebDAV` Basic auth, linking an external
+/// identity by password) calls [`CredentialVerifier::verify`], on the verifier
+/// of its identifier kind. Its shape makes
+/// the safe order the only order:
+///
+/// 1. The submitted identifier is parsed by the verifier's [`IdentifierParser`]:
+///    into a [`LoginIdentifier`] (a username or an email address) by a
+///    [`UsernamePolicy`], or into an [`ExactIdentifier`] (an account name in a
+///    product namespace, such as a `WebDAV` account) by the product's parser. An
+///    empty, oversized or unparsable identifier is rejected at once: no account
+///    can match it, and whether an input parses depends only on public rules,
+///    never on stored accounts, so answering it fast reveals nothing.
+/// 2. The [`LoginBackoff`] bucket of the parsed identifier and source is
+///    checked, and again after the hash. A refused attempt does no lookup and
+///    no hash (or never learns the hash's result) and is not recorded.
+/// 3. The product's lookup runs, and the password is verified against the
+///    account's hash, or against a dummy hash (made with the same policy) when
+///    there is no account, no local password or an unusable stored hash, on
+///    one queued permit, so every account-dependent path costs one hash.
+/// 4. Only an accepted password hands the account back
+///    ([`CredentialOutcome::Accepted`]); the product checks account state
+///    (disabled, unactivated, MFA) afterwards, so state is never observable
+///    without the password. Every rejection is the same opaque
+///    [`CredentialRejection`], whose reason is for audit and metrics only.
+/// 5. A rejection of a parsed identifier records a backoff failure, an
+///    acceptance a success, before the product's state checks.
+///
+/// Accepted residual risk: a stored hash made with older, cheaper (or
+/// costlier) Argon2 parameters is verified with those parameters, so its
+/// response time differs from the dummy's, which uses the current policy. An
+/// attacker timing many attempts can tell such an account exists. Rehashing on
+/// login ([`VerifiedCredential::needs_rehash`]) shrinks the set over time;
+/// burning a second, current-policy hash for legacy accounts would double their
+/// cost and still differ under load, so it is not done.
 #[derive(Clone)]
 pub struct CredentialVerifier<P> {
     hasher: PasswordHashRuntime,

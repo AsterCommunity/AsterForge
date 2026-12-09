@@ -3,7 +3,7 @@
 //! store and the startup contract are tested through the public API in `tests/accounts.rs`.
 
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{
@@ -23,7 +23,7 @@ use crate::accounts::migrations::{
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::Username;
+use aster_forge_validation::identity::username::Username;
 
 /// Every column, in table order.
 const COLUMNS: &[&str] = &[
@@ -330,7 +330,7 @@ async fn migrated_with_hash(
 /// `GeneratedKeyTaken` (retryable), never a taken name or address, and write nothing.
 async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     let (db, clock, password) = migrated_with_hash(&database).await;
-    let policy = aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16;
+    let policy = aster_forge_validation::identity::username::UsernamePolicy::ASCII_4_TO_16;
     let (alice, bobby) = (
         policy.parse("alice").expect("name"),
         policy.parse("bobby").expect("name"),

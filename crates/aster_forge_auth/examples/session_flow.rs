@@ -29,7 +29,7 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::{SystemClock, TimeSource};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm_migration::prelude::*;
 
 /// A product without migrations of its own.

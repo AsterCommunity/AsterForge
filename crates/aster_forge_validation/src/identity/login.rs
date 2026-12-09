@@ -1,7 +1,7 @@
 //! What a user signs in with: a username or an email address.
 
 use crate::email::NormalizedEmail;
-use crate::username::{Username, UsernamePolicy};
+use crate::identity::username::{Username, UsernamePolicy};
 use crate::{Result, check_input_len};
 
 /// A parsed login identifier. Its [`canonical`](Self::canonical) key is the
