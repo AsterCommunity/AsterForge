@@ -1,6 +1,7 @@
 //! The name key: pinned vectors of the folding and the key, the properties of the rule, and the
 //! sea-orm value traits of the key column.
 
+use aster_forge_validation::filename::normalize_name;
 use aster_forge_validation::name_key::{FoldedName, NameKey};
 use proptest::prelude::*;
 use proptest::string::string_regex;
@@ -184,6 +185,28 @@ fn cased_text() -> impl Strategy<Value = String> {
         "[a-zA-Z0-9 ._\\-À-ɏΆ-ώЀ-ӿ\u{1e00}-\u{1eff}\u{300}-\u{344}\u{346}-\u{36f}ßẞıİſﬀ-ﬆ\u{212a}\u{212b}]{0,24}",
     )
     .unwrap_or_else(|error| panic!("the strategy's regex is valid: {error}"))
+}
+
+/// File names and name keys normalize with the crate's one normalizer (#513): a decomposed file
+/// name normalizes to the composed name, and the key treats both as the same name.
+#[test]
+fn a_decomposed_file_name_normalizes_to_the_name_its_key_matches() {
+    for decomposed in [
+        "cafe\u{301}.txt",
+        "\u{212b}ngstr\u{f6}m",
+        "a\u{302}\u{323}",
+        "\u{1100}\u{1161}\u{11a8}.md",
+    ] {
+        let normalized = normalize_name(decomposed);
+        assert_ne!(normalized, decomposed, "{decomposed:?} is not NFC");
+        let folded = FoldedName::new(decomposed);
+        assert!(folded.matches(&normalized), "{decomposed:?}");
+        assert_eq!(
+            FoldedName::new(&normalized).key(),
+            folded.key(),
+            "{decomposed:?}"
+        );
+    }
 }
 
 /// The canonical forms, through the same Unicode data as the rule.

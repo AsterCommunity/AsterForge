@@ -151,6 +151,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
   dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
   again.
+- **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
+  one test alone, for a test that changes a server-wide setting: a unique name per call, never
+  reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
+  crashed test left behind.
 
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
@@ -1697,6 +1701,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
+  were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
+  `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC
+  step now goes through one private module on the pinned `icu_normalizer` 2.4.0 and its data
+  (Unicode 18.0.0); `unicode-normalization` is no longer a dependency. `icu_normalizer` and
+  `icu_normalizer_data` are now regular dependencies, not part of feature `name-key` (`idna`
+  already pulled `icu_normalizer` into every build). No API change; pinned vectors hold file-name
+  NFC and the name key together. Stored names and addresses keep their form: Unicode's
+  normalization stability fixes the result for every character both versions assign.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
@@ -1996,6 +2009,21 @@ cutover: stop old instances before the new one migrates. (#139)
     changes in place: one row per slot, primary key `(subject_digest, purpose, period_secs,
     slot)`. It is in no published version; databases migrated from master before this change
     must be recreated.
+- **A pool leaves a server that turned read-only (#467)** — `aster_forge_db`'s `PostgreSQL` and
+  `MySQL` pools check, before handing out an idle connection, that the server accepts writes
+  (`current_setting('transaction_read_only')`; `@@global.read_only OR @@global.innodb_read_only`),
+  instead of pinging it, at the same cost of one round trip. While the server refuses writes, the
+  pool closes one connection per 2 seconds (the first at once) and opens a new one, which resolves
+  the host name again: after a failover that leaves the old primary running read-only, the pool
+  has moved to the new primary within about its size times 2 seconds, without a restart or sqlx's
+  30-minute `max_lifetime`. Between replacements a refused connection is still handed out (reads
+  work, a write fails as `ReadOnly`), so a read-only window never costs a new connection per
+  request. The first refusal logs a WARN (at most one a minute when the pool reaches writable and
+  read-only servers at once), its recovery an INFO. Every Forge pool is a writer pool: pointed at a
+  read replica, a pool replaces a connection every 2 seconds (no replica access type yet; one comes
+  with a product that needs a replica pool). Not covered: a proxy that keeps routing new
+  connections to the old primary. A `MySQL` account with `SUPER` or `CONNECTION_ADMIN` writes under
+  `read_only` alone, but its pool still treats the server as read-only.
 
 - **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
   there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
