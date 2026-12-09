@@ -58,6 +58,8 @@ pub use product::index::{drop_index_if_exists, rename_mysql_index_if_exists};
 pub use product::name_key::{
     NameKeyCollision, NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyTable, NamedRow,
 };
+pub use product::plain_identifier::is_plain_identifier;
+pub use product::refusal_report::{REFUSAL_REPORT_LINES, RefusalReport};
 pub use product::search::{
     SqliteFtsConfig, ensure_postgres_extension, execute_sqlite_statements,
     mysql_fulltext_index_sql, postgres_drop_index, postgres_trigram_index,

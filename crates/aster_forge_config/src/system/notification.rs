@@ -1,21 +1,4 @@
 //! Runtime configuration reload notifications.
-//!
-//! A running service can apply a local configuration change immediately, but
-//! other processes need a lightweight signal telling them to reload from their
-//! authoritative store. This module defines that signal and provides both an
-//! in-memory notifier for tests/single-process deployments and an optional
-//! Redis pub/sub transport for multi-process deployments.
-//!
-//! Subscription loops are supervised: subscribe failures, transport stream
-//! endings, and local broadcast lag all trigger a bounded backoff, a fresh
-//! subscription, and one authoritative reconcile, so a Redis hiccup or a slow
-//! reload handler cannot permanently kill cross-process synchronization. The
-//! loop only exits when its shutdown token is cancelled.
-//!
-//! A notification can also be lost while the subscriber stays connected: the publisher died
-//! after its commit, or every publish failed. Every subscription therefore
-//! compares the stored rows with the process's cache after waits of at most
-//! [`CONFIG_CHECK_INTERVAL`] and reloads the keys that differ.
 
 mod check;
 mod config;

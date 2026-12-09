@@ -1,10 +1,4 @@
 //! Runtime registry for feature-enabled external authentication provider drivers.
-//!
-//! The default registry registers only drivers compiled into the crate through Cargo features.
-//! Applications can create their own registry and call [`ExternalAuthProviderRegistry::add`] to
-//! append product or plugin-provided drivers without replacing built-ins. Tests and advanced
-//! application code can still call [`ExternalAuthProviderRegistry::register`] when intentional
-//! replacement is required.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -34,6 +28,12 @@ use crate::{ExternalAuthError, Result};
 /// and retrieve the runtime driver for a validated provider. The registry deliberately does not
 /// know how providers are stored in a product database; applications adapt their own rows into
 /// [`ExternalAuthProviderConfig`] immediately before using this type.
+///
+/// The default registry registers only drivers compiled into the crate through Cargo features.
+/// Applications can create their own registry and call [`Self::add`] to
+/// append product or plugin-provided drivers without replacing built-ins. Tests and advanced
+/// application code can still call [`Self::register`] when intentional
+/// replacement is required.
 pub struct ExternalAuthProviderRegistry {
     drivers: HashMap<ExternalAuthProviderKind, Arc<dyn ExternalAuthProviderDriver>>,
 }

@@ -1,9 +1,4 @@
 //! Database connection helpers and `SQLite` reader/writer pool setup.
-//!
-//! The module wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks, and
-//! SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
-//! serialization is explicit, while read-only handles can still be split out when the URL supports
-//! it.
 
 use crate::ExecuteSql as _;
 use crate::metrics::{DbMetricsRecorder, DbQueryMetric, SharedDbMetricsRecorder};
@@ -15,6 +10,9 @@ use sea_orm::{ConnectOptions, DatabaseBackend, DatabaseConnection};
 mod server;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+// The write probe of `PostgreSQL` and `MySQL` pools (#467).
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+mod writable;
 
 pub use server::{ServerVersion, UnsupportedServer};
 
@@ -344,6 +342,11 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 }
 
 /// Entry point for opening database handles.
+///
+/// Opening wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
+/// and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
+/// serialization is explicit, while read-only handles can still be split out when the URL supports
+/// it.
 ///
 /// ```no_run
 /// # async fn example(
@@ -736,12 +739,18 @@ async fn connect_once(
     let is_sqlite = url.starts_with("sqlite:");
     let max_connections = max_connections(cfg, is_sqlite);
 
+    let backend = backend_from_url(&url);
+    // The backends `writable::probe_before_acquire` installs the write probe for.
+    let write_probe = matches!(
+        backend,
+        Some(DatabaseBackend::Postgres | DatabaseBackend::MySql)
+    );
     aster_forge_logging::debug!(
         backend = backend_of_url(&url),
         role = "writer",
         max_connections,
         min_connections = MIN_CONNECTIONS,
-        test_before_acquire = true,
+        before_acquire = if write_probe { "write_probe" } else { "ping" },
         "database pool options resolved"
     );
     let mut opt = ConnectOptions::new(&url);
@@ -749,6 +758,11 @@ async fn connect_once(
         .min_connections(MIN_CONNECTIONS)
         .sqlx_logging(false)
         .test_before_acquire(true);
+    // A `PostgreSQL` or `MySQL` pool checks that the server accepts writes instead of pinging.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if let Some(backend) = backend {
+        writable::probe_before_acquire(&mut opt, backend);
+    }
 
     // SeaORM's generic Database::connect() pre-validates URLs with url::Url::parse(),
     // which rejects Windows-style SQLite paths containing backslashes. Route SQLite
@@ -806,15 +820,20 @@ const SQLITE_BUSY_TIMEOUT_MS: u64 = 15_000;
 /// statement).
 const SQLITE_BUSY_TIMEOUT_PRAGMA: &str = "PRAGMA busy_timeout=15000;";
 
-/// The `backend` log field of a database URL, from its scheme, before it connects.
-fn backend_of_url(url: &str) -> &'static str {
+/// The backend a database URL names, from its scheme, before it connects.
+fn backend_from_url(url: &str) -> Option<DatabaseBackend> {
     SCHEMES
         .iter()
         .find(|scheme| {
             url.split_once(':')
                 .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(scheme.name))
         })
-        .map_or("other", |scheme| crate::backend_name(scheme.backend))
+        .map(|scheme| scheme.backend)
+}
+
+/// The `backend` log field of a database URL, from its scheme, before it connects.
+fn backend_of_url(url: &str) -> &'static str {
+    backend_from_url(url).map_or("other", crate::backend_name)
 }
 
 /// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without

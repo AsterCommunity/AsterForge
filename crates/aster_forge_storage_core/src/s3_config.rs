@@ -1,8 +1,4 @@
 //! S3-compatible endpoint and bucket normalization helpers.
-//!
-//! S3-compatible providers often encode the bucket either in configuration or in the endpoint URL.
-//! This module extracts a consistent bucket and endpoint pair while rejecting ambiguous or malformed
-//! values before a storage driver attempts to connect.
 
 use http::Uri;
 

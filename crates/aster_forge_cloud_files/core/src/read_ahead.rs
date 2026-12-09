@@ -1,33 +1,4 @@
 //! Chunked content reads with bounded read-ahead for one open revision.
-//!
-//! A native read is small (FUSE asks for 4 KiB to 1 MiB at a time) and a backend request is
-//! slow (a round trip, often an HTTP range request). Reading each native request straight from
-//! the backend makes a sequential read of a large file as slow as its request latency allows.
-//! [`ContentReader`] fetches whole chunks instead and serves native reads from them; once a
-//! reader has read sequentially twice it keeps the next chunks in flight (1, then 2, then 4, up
-//! to the policy), so the latency of one overlaps the transfer of the others.
-//!
-//! **Memory.** Every buffered chunk of every reader of one [`ReadAhead`] lives in one cache whose
-//! bytes never exceed the budget: a chunk that does not fit after evicting the least recently
-//! used chunks of any reader is not kept (a read still gets its bytes; a read-ahead chunk is not
-//! fetched). So the bound holds with any number of open readers, idle ones included: an idle
-//! reader's chunks are the first evicted. Beyond the budget, only the chunks of reads in flight
-//! are held, by those reads. Under pressure the eviction can also take another active reader's
-//! read-ahead (cancelled, fetched again when needed) or a chunk a read is still awaiting (that
-//! read keeps it; a second read of it may request it again). A budget below two chunks
-//! buffers nothing: each read fetches exactly its own range.
-//!
-//! **Requests.** Read-ahead requests in flight are capped across all readers
-//! ([`ReadAheadPolicy::max_prefetches`]); a reader that finds no free slot reads ahead less. A
-//! read-ahead chunk no read has asked for is cancelled when it is dropped: when the reader jumps
-//! elsewhere (or moves more than a chunk past it), when the cache evicts it, and when the reader
-//! closes (or the mount goes away with it).
-//!
-//! **Revisions and errors.** A reader serves exactly one [`ContentRevision`], like every other
-//! content read: it never mixes bytes of two revisions, and a backend that no longer serves the
-//! revision fails the read. A chunk whose fetch failed is never served: the next read that needs
-//! it fetches it again, so a failed read-ahead costs a request, not an error. Read-ahead does
-//! not ask for a failed chunk again; only a read that needs it does.
 
 use std::{
     num::NonZeroU64,
@@ -172,6 +143,35 @@ impl Default for ReadAheadPolicy {
 
 /// The readers of one provider: their policy, the chunk cache they share (its bytes never exceed
 /// the budget) and the spawner that runs read-ahead fetches. Clones share the cache.
+///
+/// A native read is small (FUSE asks for 4 KiB to 1 MiB at a time) and a backend request is
+/// slow (a round trip, often an HTTP range request). Reading each native request straight from
+/// the backend makes a sequential read of a large file as slow as its request latency allows.
+/// [`ContentReader`] fetches whole chunks instead and serves native reads from them; once a
+/// reader has read sequentially twice it keeps the next chunks in flight (1, then 2, then 4, up
+/// to the policy), so the latency of one overlaps the transfer of the others.
+///
+/// **Memory.** Every buffered chunk of every reader of one [`ReadAhead`] lives in one cache whose
+/// bytes never exceed the budget: a chunk that does not fit after evicting the least recently
+/// used chunks of any reader is not kept (a read still gets its bytes; a read-ahead chunk is not
+/// fetched). So the bound holds with any number of open readers, idle ones included: an idle
+/// reader's chunks are the first evicted. Beyond the budget, only the chunks of reads in flight
+/// are held, by those reads. Under pressure the eviction can also take another active reader's
+/// read-ahead (cancelled, fetched again when needed) or a chunk a read is still awaiting (that
+/// read keeps it; a second read of it may request it again). A budget below two chunks
+/// buffers nothing: each read fetches exactly its own range.
+///
+/// **Requests.** Read-ahead requests in flight are capped across all readers
+/// ([`ReadAheadPolicy::max_prefetches`]); a reader that finds no free slot reads ahead less. A
+/// read-ahead chunk no read has asked for is cancelled when it is dropped: when the reader jumps
+/// elsewhere (or moves more than a chunk past it), when the cache evicts it, and when the reader
+/// closes (or the mount goes away with it).
+///
+/// **Revisions and errors.** A reader serves exactly one [`ContentRevision`], like every other
+/// content read: it never mixes bytes of two revisions, and a backend that no longer serves the
+/// revision fails the read. A chunk whose fetch failed is never served: the next read that needs
+/// it fetches it again, so a failed read-ahead costs a request, not an error. Read-ahead does
+/// not ask for a failed chunk again; only a read that needs it does.
 #[derive(Clone)]
 pub struct ReadAhead {
     policy: ReadAheadPolicy,

@@ -185,7 +185,7 @@ fn verdict(
 
 /// Parses `aster-test-<suite>-<instance>-<service>` for a known suite into its instance and
 /// service, where `<instance>` is 16 lowercase hex digits and `<service>` is non-empty.
-fn parse_container_name<'a>(name: &'a str, suite: &str) -> Option<(&'a str, &'a str)> {
+pub(crate) fn parse_container_name<'a>(name: &'a str, suite: &str) -> Option<(&'a str, &'a str)> {
     let rest = name
         .strip_prefix(CONTAINER_NAME_PREFIX)?
         .strip_prefix(suite)?

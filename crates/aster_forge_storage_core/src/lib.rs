@@ -4,6 +4,18 @@
 //! safe relative object-key handling and S3-compatible endpoint normalization. Driver traits,
 //! connector wiring, and credential storage remain in application crates where policy decisions
 //! belong.
+//!
+//! # Object keys
+//!
+//! The object-key helpers keep object keys relative, slash-separated, and safe to join with storage
+//! prefixes. They reject path escape attempts while preserving existing prefix placement rules that
+//! may matter for S3 bucket policies or migrated objects.
+//!
+//! # S3-compatible endpoints
+//!
+//! S3-compatible providers often encode the bucket either in configuration or in the endpoint URL.
+//! [`normalize_s3_endpoint_and_bucket`] extracts a consistent bucket and endpoint pair while
+//! rejecting ambiguous or malformed values before a storage driver attempts to connect.
 #![cfg_attr(
     not(test),
     deny(

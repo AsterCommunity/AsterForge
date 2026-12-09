@@ -1,20 +1,4 @@
 //! Cache groups: entries one call invalidates together, at a cost independent of their number.
-//!
-//! A group is a path: a static root name, then any number of child segments, so groups nest
-//! (`webdav_path` → `webdav_path/personal:7`). Every level owns a *generation*; an entry is stored
-//! with the generations of all its levels (its *tag*) and is visible only while each of them is
-//! still current. Invalidating a group drops its generation, one constant-time operation; the next
-//! read of the group creates a fresh one, and entries written under the old one are never seen
-//! again (they expire by their own TTL).
-//!
-//! A generation is never reused: Redis draws a random 128-bit value, the memory backend counts.
-//! So a generation that expires or is evicted only costs misses: entries tagged with it cannot
-//! match the one that replaces it.
-//!
-//! A read that misses hands back a [`GroupFill`]. Filling with it is a compare-and-set: it lands
-//! only when no invalidation of the entry's groups and no delete of the entry happened since the
-//! read, so a value loaded from the source of truth before a change can never be written back
-//! after the change's invalidation (the read-then-backfill race).
 
 use std::sync::Arc;
 #[cfg(feature = "memory")]
@@ -35,6 +19,22 @@ pub(crate) const FILL_WINDOW: Duration = Duration::from_mins(1);
 /// different paths collide (`"a:b" / "c"` and `"a" / "b:c"` are different groups).
 ///
 /// [`CacheBackend::invalidate_group`]: crate::CacheBackend::invalidate_group
+///
+/// A group is a path: a static root name, then any number of child segments, so groups nest
+/// (`webdav_path` → `webdav_path/personal:7`). Every level owns a *generation*; an entry is stored
+/// with the generations of all its levels (its *tag*) and is visible only while each of them is
+/// still current. Invalidating a group drops its generation, one constant-time operation; the next
+/// read of the group creates a fresh one, and entries written under the old one are never seen
+/// again (they expire by their own TTL).
+///
+/// A generation is never reused: Redis draws a random 128-bit value, the memory backend counts.
+/// So a generation that expires or is evicted only costs misses: entries tagged with it cannot
+/// match the one that replaces it.
+///
+/// A read that misses hands back a [`GroupFill`]. Filling with it is a compare-and-set: it lands
+/// only when no invalidation of the entry's groups and no delete of the entry happened since the
+/// read, so a value loaded from the source of truth before a change can never be written back
+/// after the change's invalidation (the read-then-backfill race).
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CacheGroup {
     root: &'static str,

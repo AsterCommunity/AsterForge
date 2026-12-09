@@ -1,5 +1,5 @@
-//! The schema names of the account table the frozen entry uses. The entity carries the same names
-//! as literals; a test pins them to these.
+//! The schema names of the account and username hold tables the frozen entries use. The entities
+//! carry the same names as literals; a test pins them to these.
 
 /// Account table.
 pub(crate) const TABLE: &str = crate::ACCOUNTS_TABLE;
@@ -108,3 +108,13 @@ pub(crate) const PENDING_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_pending_sig
 pub(crate) const PENDING_EXPIRY_INDEX: &str = "idx_aster_forge_auth_pending_sign_ins_expiry";
 /// The account a pending sign-in belongs to.
 pub(crate) const PENDING_ACCOUNT_KEY: &str = "fk_aster_forge_auth_pending_sign_ins_account_id";
+
+/// Username hold table: a name a registration tried with a taken address, held for the
+/// registration window.
+pub(crate) const HOLD_TABLE: &str = "aster_forge_auth_username_holds";
+/// The held username (primary key).
+pub(crate) const HOLD_USERNAME: &str = "username";
+/// Until when the name is held; the epoch for a claim's placeholder, which holds nothing.
+pub(crate) const HELD_UNTIL: &str = "held_until";
+/// Upkeep of expired holds.
+pub(crate) const HELD_UNTIL_INDEX: &str = "idx_aster_forge_auth_username_holds_held_until";

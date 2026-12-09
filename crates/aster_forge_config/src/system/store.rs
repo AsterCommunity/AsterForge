@@ -1,24 +1,4 @@
 //! Database-backed system configuration store (feature `store`).
-//!
-//! The table `aster_forge_system_config` belongs to this crate's domain ([`DOMAIN`]): system
-//! definitions are seeded from a product [`ConfigRegistry`], custom values are scalar strings,
-//! public or authenticated custom values can be exposed to clients, and startup repairs system
-//! metadata without overwriting stored values. Its entity is crate-private, its migration entries
-//! are `crate::system::migrations()` (feature `migrations`), and products reach it only through
-//! [`SystemConfigStore`], whose records are [`SystemConfigEntry`]. Product crates still own their
-//! definitions, validation callbacks, audit records and API presentation.
-//!
-//! Write boundary: [`SystemConfigStore::upsert_in`] and
-//! [`SystemConfigStore::ensure_system_value_if_missing`] persist the supplied storage string
-//! verbatim. The registry supplies metadata, not write validation: callers validate the logical
-//! value first, then perform any product-owned secret encoding. Write and audit in one
-//! transaction; update snapshots and publish reload hints only after it commits.
-//!
-//! Concurrency: keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`), and
-//! every write that depends on the stored row (an upsert of an existing key, a delete, a rewrite)
-//! locks that row first, as [`SystemConfigStore::lock_key_in`] does, and decides on the locked
-//! row. A concurrent writer waits for the transaction instead of being overwritten by a decision
-//! made on an older read.
 
 use aster_forge_api::CursorSlice;
 use aster_forge_db::DbError;
@@ -224,6 +204,26 @@ impl SystemConfigStoreConfig {
 /// ```compile_fail,E0425
 /// let _ = aster_forge_config::Entity;
 /// ```
+///
+/// The table `aster_forge_system_config` belongs to this crate's domain ([`DOMAIN`]): system
+/// definitions are seeded from a product [`ConfigRegistry`], custom values are scalar strings,
+/// public or authenticated custom values can be exposed to clients, and startup repairs system
+/// metadata without overwriting stored values. Its entity is crate-private, its migration entries
+/// are `crate::system::migrations()` (feature `migrations`), and products reach it only through
+/// [`SystemConfigStore`], whose records are [`SystemConfigEntry`]. Product crates still own their
+/// definitions, validation callbacks, audit records and API presentation.
+///
+/// Write boundary: [`SystemConfigStore::upsert_in`] and
+/// [`SystemConfigStore::ensure_system_value_if_missing`] persist the supplied storage string
+/// verbatim. The registry supplies metadata, not write validation: callers validate the logical
+/// value first, then perform any product-owned secret encoding. Write and audit in one
+/// transaction; update snapshots and publish reload hints only after it commits.
+///
+/// Concurrency: keys compare byte for byte on every backend (`utf8mb4_0900_bin` on `MySQL`), and
+/// every write that depends on the stored row (an upsert of an existing key, a delete, a rewrite)
+/// locks that row first, as [`SystemConfigStore::lock_key_in`] does, and decides on the locked
+/// row. A concurrent writer waits for the transaction instead of being overwritten by a decision
+/// made on an older read.
 #[derive(Clone, Debug)]
 pub struct SystemConfigStore {
     db: DatabaseConnection,

@@ -284,6 +284,10 @@ pub trait HealthMetricsRecorder {
 }
 
 /// Aggregate health report for a service instance.
+///
+/// The report types describe component health and aggregate status.
+/// Product crates decide which components to probe and how to map the report
+/// into HTTP responses, task results, metrics, or admin UI payloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemHealthReport {
     /// Component reports included in this health check run.

@@ -162,6 +162,7 @@ schema snapshot，账号授权和 seed 选择仍归产品。指纹哈希哪些�
 
 - 容器命名：`aster-test-{suite}-{instance}-{service}`。`instance` 是当前 checkout 路径（测试进程的工作目录，即 crate 目录）的 hash，所以同一机器上多个 worktree 各自持有独立容器，互不干扰。
 - 容器 label：可复用容器一律经 `TestContainerSuite::reusable_container(image, service)` 创建，它设置容器名、`ReuseDirective::Always`，并写入 `com.astercosm.forge.test.checkout=<checkout 绝对路径>` 和 `com.astercosm.forge.test.suite=<suite>` 两个 label。产品自己的镜像也应走这个方法，而不是手写容器名。
+- 一次性容器：测试要改服务器级设置（比如把整个服务器设成只读）时，不能用共享容器，改用 `TestContainerSuite::disposable_container(image, service)`：容器名 `aster-test-<suite>-<instance>-<service>-<进程>-<n>` 每次调用都唯一、不复用，测试放下句柄时 testcontainers 删除它；label 和可复用容器相同，测试崩溃留下的容器随 checkout 一起被 reaper 清掉。
 - `ReuseDirective::Always`：同一 checkout 的多次测试运行复用同一容器。**容器数据在运行之间保留**，测试 key / 数据库名必须带进程唯一前缀（例如 pid + 自增计数）。
 - 容器镜像 tag 固定（redis:7-alpine、postgres:16、mysql:8.4），升级 tag 是有意识的变更。
 - PostgreSQL helper 显式为容器配置 1 GiB `/dev/shm`，避免 GitHub-hosted Docker 的 64 MiB 默认值在长时间并行数据库测试中耗尽 dynamic shared memory。

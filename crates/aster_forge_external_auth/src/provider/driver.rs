@@ -1,9 +1,4 @@
 //! Provider driver trait and the provider configuration and test values it takes and returns.
-//!
-//! The driver contract is intentionally expressed in runtime DTOs rather than application database
-//! models. Product crates adapt their stored provider rows into [`ExternalAuthProviderConfig`],
-//! then call a registered driver to start authorization, exchange callbacks, or validate provider
-//! configuration.
 
 use super::kind::{ExternalAuthProtocol, ExternalAuthProviderKind, ExternalAuthProviderOptions};
 use crate::flow::{
@@ -183,6 +178,11 @@ pub struct ExternalAuthProviderTestResult {
 }
 
 /// External authentication provider driver.
+///
+/// The driver contract is intentionally expressed in runtime DTOs rather than application database
+/// models. Product crates adapt their stored provider rows into [`ExternalAuthProviderConfig`],
+/// then call a registered driver to start authorization, exchange callbacks, or validate provider
+/// configuration.
 #[async_trait]
 pub trait ExternalAuthProviderDriver: Send + Sync {
     /// Returns the provider kind handled by this driver.
