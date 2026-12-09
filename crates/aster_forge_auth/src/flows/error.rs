@@ -1,0 +1,50 @@
+//! What can end a deferred request: [`FlowError`], and the answers of the request path.
+
+use aster_forge_db::DbError;
+
+use crate::accounts::AccountStoreError;
+use crate::verification::{CooldownStoreError, VerificationStoreError};
+
+/// Why a request was not queued. Answer [`Self::Malformed`] as any malformed input, and
+/// [`Self::WorkerStopped`] as a service failure (503) for everyone alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RequestRefused {
+    /// The address or identifier does not parse; nothing was queued.
+    #[error("the request is malformed")]
+    Malformed,
+    /// No [`super::DeferredMailWorker`] runs: the product never started it, or it ended (it is
+    /// draining for a shutdown, say). Nothing was queued.
+    #[error("the deferred mail worker is not running")]
+    WorkerStopped,
+}
+
+/// What ended a deferred request's transaction. The worker logs it (never the address) and drops
+/// the request: nothing of it was written, and nothing was charged to the allowance.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum FlowError<E> {
+    #[error("the account store failed")]
+    Accounts(#[from] AccountStoreError),
+    #[error("the verification token store failed")]
+    Tokens(#[from] VerificationStoreError),
+    #[error("the cooldown store failed")]
+    Cooldowns(#[from] CooldownStoreError),
+    #[error("the transaction failed")]
+    Database(#[from] DbError),
+    #[error("a product hook failed")]
+    Hook(#[source] E),
+}
+
+impl<E> FlowError<E> {
+    /// Whether running the transaction again may succeed: a retryable database error, or a hook
+    /// error the hooks call retryable.
+    pub(super) fn is_retryable(&self, hook: impl FnOnce(&E) -> bool) -> bool {
+        match self {
+            Self::Accounts(error) => error.is_retryable(),
+            Self::Tokens(VerificationStoreError::Database(error))
+            | Self::Cooldowns(CooldownStoreError::Database(error))
+            | Self::Database(error) => error.is_retryable(),
+            Self::Tokens(_) | Self::Cooldowns(_) => false,
+            Self::Hook(error) => hook(error),
+        }
+    }
+}

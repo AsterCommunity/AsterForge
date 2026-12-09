@@ -123,13 +123,31 @@ features = ["verification"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
+# The account flows on SQLite: the request path, the queue, the worker and every request row.
+[[package.metadata.aster-forge.test]]
+name = "account-flows"
+no-default-features = true
+features = ["account-flows", "migrations", "test-support"]
+tests = ["lib", "flows"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# A runtime-only consumer of the account flows: no migrations.
+[[package.metadata.aster-forge.test]]
+name = "account-flows-store"
+no-default-features = true
+features = ["account-flows"]
+toolchain = "msrv"
+checks = ["clippy", "doc"]
+
 # The account, MFA, verification token and cooldown tables, the schema snapshots and the account
 # import on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "accounts", "mfa", "verification", "cooldown", "account_import"]
+tests = ["lib", "accounts", "mfa", "verification", "cooldown", "account_import", "flows"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
@@ -149,7 +167,16 @@ toolchain = "msrv"
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["jwt", "credentials", "store", "accounts", "mfa", "verification", "migrations"]
+features = [
+    "jwt",
+    "credentials",
+    "store",
+    "accounts",
+    "mfa",
+    "verification",
+    "account-flows",
+    "migrations",
+]
 
 [features]
 default = ["jwt"]
@@ -220,14 +247,25 @@ verification = [
     "dep:rand",
     "dep:zeroize",
 ]
+# The account flows that mail a link: a password reset and the activation mail asked for again,
+# queued by a request path that does no database work and delivered by `DeferredMailWorker`, with
+# the product's part in `AccountHooks`.
+account-flows = ["accounts", "verification", "credentials", "tokio/macros"]
 # Test-only: reads of the verification token and cooldown tables for product tests
-# (`VerificationTokenStore::list`, `CooldownStore::find`). Enable it in `[dev-dependencies]`, never
+# (`VerificationTokenStore::list`, `CooldownStore::slots`). Enable it in `[dev-dependencies]`, never
 # in `[dependencies]`: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
 test-support = ["verification", "aster_forge_db/test-support"]
 # Test-only: the account, MFA, verification token and cooldown tables and the account import on
 # PostgreSQL and MySQL containers (needs Docker).
-database-container-tests = ["accounts", "mfa", "verification", "migrations", "test-support"]
+database-container-tests = [
+    "accounts",
+    "mfa",
+    "verification",
+    "account-flows",
+    "migrations",
+    "test-support",
+]
 
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
@@ -316,6 +354,11 @@ required-features = ["accounts", "migrations"]
 name = "mfa"
 path = "tests/mfa.rs"
 required-features = ["accounts", "mfa", "migrations"]
+
+[[test]]
+name = "flows"
+path = "tests/flows.rs"
+required-features = ["account-flows", "migrations", "test-support"]
 
 [[test]]
 name = "verification"

@@ -1,0 +1,134 @@
+//! The bounded queue of deferred requests between the request path and the worker.
+
+use std::collections::{HashSet, VecDeque};
+use std::sync::Mutex;
+
+use tokio::sync::Notify;
+
+use super::{MailFlow, RequestRefused};
+
+/// The most requests waiting at once.
+pub const DEFERRED_QUEUE_CAPACITY: usize = 1024;
+
+/// One deferred request: the flow and the identifier as submitted, parsed (its login key names
+/// it in the queue, so repeated requests for one address wait as one).
+pub(super) struct Request<C> {
+    pub(super) flow: MailFlow,
+    pub(super) key: String,
+    pub(super) identifier: aster_forge_validation::login::LoginIdentifier,
+    pub(super) context: C,
+}
+
+/// Whether the worker runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Worker {
+    NotStarted,
+    Running,
+    Stopped,
+}
+
+struct State<C> {
+    waiting: VecDeque<Request<C>>,
+    keys: HashSet<(MailFlow, String)>,
+    worker: Worker,
+    /// A full queue was answered since it last had room: one WARN per episode.
+    full: bool,
+}
+
+/// The queue: a mutex over the waiting requests (never held across an `await`) and a signal for
+/// the worker.
+pub(super) struct Queue<C> {
+    state: Mutex<State<C>>,
+    pub(super) changed: Notify,
+}
+
+/// What [`Queue::push`] did, for the request path's log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Pushed {
+    Queued,
+    /// The same flow and identifier already waits.
+    AlreadyWaiting,
+    /// The queue is full; `first` for the first refusal since it last had room.
+    Full {
+        first: bool,
+    },
+}
+
+impl Pushed {
+    /// A stable `snake_case` name for logs.
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::AlreadyWaiting => "already_waiting",
+            Self::Full { .. } => "full",
+        }
+    }
+}
+
+impl<C> Queue<C> {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Mutex::new(State {
+                waiting: VecDeque::new(),
+                keys: HashSet::new(),
+                worker: Worker::NotStarted,
+                full: false,
+            }),
+            changed: Notify::new(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State<C>> {
+        // A panic while the lock is held leaves only plain data behind: keep going.
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Queues `request` unless it already waits or the queue is full. Refuses when no worker runs.
+    pub(super) fn push(&self, request: Request<C>) -> Result<Pushed, RequestRefused> {
+        let mut state = self.state();
+        if state.worker != Worker::Running {
+            return Err(RequestRefused::WorkerStopped);
+        }
+        if state.keys.contains(&(request.flow, request.key.clone())) {
+            return Ok(Pushed::AlreadyWaiting);
+        }
+        if state.waiting.len() >= DEFERRED_QUEUE_CAPACITY {
+            let first = !state.full;
+            state.full = true;
+            return Ok(Pushed::Full { first });
+        }
+        state.keys.insert((request.flow, request.key.clone()));
+        state.waiting.push_back(request);
+        drop(state);
+        self.changed.notify_one();
+        Ok(Pushed::Queued)
+    }
+
+    /// The oldest waiting request, which no longer counts as waiting.
+    pub(super) fn pop(&self) -> Option<Request<C>> {
+        let mut state = self.state();
+        let request = state.waiting.pop_front()?;
+        state.keys.remove(&(request.flow, request.key.clone()));
+        if state.waiting.len() < DEFERRED_QUEUE_CAPACITY {
+            state.full = false;
+        }
+        Some(request)
+    }
+
+    /// Marks the worker running; `false` when one already ran.
+    pub(super) fn start(&self) -> bool {
+        let mut state = self.state();
+        if state.worker != Worker::NotStarted {
+            return false;
+        }
+        state.worker = Worker::Running;
+        true
+    }
+
+    /// Marks the worker stopped: the request path refuses from now on.
+    pub(super) fn stop(&self) {
+        self.state().worker = Worker::Stopped;
+    }
+}
