@@ -24,7 +24,7 @@ fn login(text: &str) -> LoginIdentifier {
 pub(super) async fn bumping_the_session_version_ends_sessions(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let factor = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
 
     let rolled_back = with_transaction(&AuthConnection::new(&db), async |auth| {
@@ -43,7 +43,7 @@ pub(super) async fn bumping_the_session_version_ends_sessions(backend: Backend) 
     );
 
     let (returned, held_version) = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let SessionLock::Held(held) = store.lock_session(auth, &session, Recency::Any).await?
+        let SessionLock::Held(held, _) = store.lock_session(auth, &session, Recency::Any).await?
         else {
             panic!("a live session");
         };
@@ -211,7 +211,7 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     let (database, db, store, _clock) = open(backend).await;
     assert!(!store.any_ever_in(&db).await.expect("any"));
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let login_before = store
         .find_login_in(&db, &login("alice"))
         .await

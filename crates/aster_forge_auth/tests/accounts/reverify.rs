@@ -251,7 +251,7 @@ pub(super) async fn only_the_confirmed_session_moves(backend: Backend) {
 pub(super) async fn a_reverified_session_counts_as_just_signed_in(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let stale = session_of(&alice, T0);
+    let stale = session_of(&db, &alice, T0).await;
     clock.set(at(T0 + 3600));
     assert_eq!(
         in_session(&db, &store, &stale, Recency::Recent).await,
@@ -321,7 +321,7 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
     )
     .await
     .account();
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let before = alice.session_version();
 
     assert_eq!(
@@ -352,7 +352,7 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
     let old_factor = passkey_of(&alice);
     bump(&db, &store, alice.id()).await;
     let moved = locked(&db, &store, alice.id()).await.expect("live");
-    let new_session = session_of(&moved, T0);
+    let new_session = session_of(&db, &moved, T0).await;
     assert_eq!(
         reverified(&db, &store, &new_session, &old_factor).await,
         None,
@@ -404,7 +404,7 @@ pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
 pub(super) async fn reverify_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let factor = passkey_of(&alice);
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");

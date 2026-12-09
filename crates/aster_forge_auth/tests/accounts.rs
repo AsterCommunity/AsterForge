@@ -19,9 +19,9 @@ mod database_support;
 use std::sync::Arc;
 
 use aster_forge_auth::accounts::{
-    Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, NewAccount,
-    NewStanding, NoSecondFactors, PasskeyVerification, Recency, SecondFactorInput, SessionKind,
-    SessionLock, SessionProof, SignInLock,
+    Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, LiveRequest,
+    NewAccount, NewStanding, NoSecondFactors, PasskeyVerification, Recency, SecondFactorInput,
+    SessionKind, SessionLock, SessionProof, SessionTokens, Sessions, SignInLock,
 };
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::{
@@ -231,7 +231,7 @@ async fn in_session<P: SessionKind>(
 ) -> Option<Account> {
     with_transaction(&AuthConnection::new(db), async |auth| {
         Ok::<_, AccountStoreError>(match store.lock_session(auth, by, recency).await? {
-            SessionLock::Held(held) => Some(held.account().clone()),
+            SessionLock::Held(held, _) => Some(held.account().clone()),
             SessionLock::SignInAgain => None,
         })
     })
@@ -316,56 +316,73 @@ fn jwt_domain() -> JwtDomain {
     JwtDomain::new("issuer", "local-web").expect("domain")
 }
 
-/// A token pair for `account`'s current session version, issued at `issued`.
-fn tokens(account: &Account, restriction: Restriction, issued: i64) -> AuthTokenPair {
-    tokens_of(account, "session-1", restriction, issued)
+/// The signer and verifier of the tests' sessions, verifying at `now`.
+fn session_tokens(now: i64) -> SessionTokens {
+    SessionTokens::new(
+        JwtSigner::new(
+            JwtKey::hmac(KEY).expect("key"),
+            jwt_domain(),
+            Arc::new(RandomIdSource),
+        ),
+        JwtVerifier::new(
+            JwtKey::hmac(KEY).expect("key"),
+            jwt_domain(),
+            JwtLeeway::secs::<0>(),
+            Arc::new(ManualClock::new(at(now))),
+        ),
+    )
 }
 
-/// The tokens of the session `session` of `account`.
-fn tokens_of(
+/// The session store over `db`, its rows dated by a clock at `now`, verifying tokens at `now`.
+async fn sessions_at(db: &DatabaseConnection, now: i64) -> Sessions {
+    let ready = migrate(db, Arc::new(ManualClock::new(at(now))))
+        .await
+        .expect("migrate");
+    Sessions::connect_with(&ready, session_tokens(now)).expect("session store")
+}
+
+/// A session of `account` issued the real way at `signed_in` (a passkey with user verification,
+/// no second factors): its tokens, and the live request its access token makes.
+async fn live_session(
+    db: &DatabaseConnection,
     account: &Account,
-    session: &str,
-    restriction: Restriction,
-    issued: i64,
-) -> AuthTokenPair {
-    JwtSigner::new(
-        JwtKey::hmac(KEY).expect("key"),
-        jwt_domain(),
-        Arc::new(ManualClock::new(at(issued))),
-        Arc::new(RandomIdSource),
-    )
-    .issue(
-        account.public_id(),
-        SessionId::new(session).expect("session id"),
-        account.session_version(),
-        restriction,
-        LIFETIMES,
-    )
-    .expect("issue")
+    signed_in: i64,
+) -> (AuthTokenPair, LiveRequest) {
+    let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
+        .await
+        .expect("migrate");
+    let accounts = AccountStore::connect(&ready).expect("store");
+    let sessions = sessions_at(db, signed_in).await;
+    let no_second = NoSecondFactors::connect(&ready)
+        .await
+        .expect("no second factors");
+    let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
+    let issued = with_transaction(&AuthConnection::new(db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
+            panic!("the account may sign in");
+        };
+        let signed_in = no_second
+            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+            .await?
+            .expect("signed in");
+        let (_, issued) = sessions.issue_in(signed_in, LIFETIMES).await?;
+        Ok::<_, AccountStoreError>(issued)
+    })
+    .await
+    .expect("issue");
+    let tokens = issued.into_tokens();
+    let live = sessions
+        .live(&tokens.access_token)
+        .await
+        .expect("live read")
+        .expect("live");
+    (tokens, live)
 }
 
-/// `token` verified as `kind` at `now`.
-fn verified(token: &str, kind: AuthTokenType, now: i64) -> VerifiedToken {
-    JwtVerifier::new(
-        JwtKey::hmac(KEY).expect("key"),
-        jwt_domain(),
-        JwtLeeway::secs::<0>(),
-        Arc::new(ManualClock::new(at(now))),
-    )
-    .verify(token, kind)
-    .expect("verify")
-}
-
-/// An unrestricted session of `account`, signed in at `signed_in`, with an access token issued
-/// then.
-fn session_of(account: &Account, signed_in: i64) -> SessionProof {
-    let pair = tokens(account, Restriction::None, signed_in);
-    SessionProof::new(
-        &verified(&pair.access_token, AuthTokenType::Access, signed_in),
-        account,
-        at(signed_in),
-    )
-    .expect("a session proof")
+/// An unrestricted session of `account`, signed in at `signed_in`, issued the real way.
+async fn session_of(db: &DatabaseConnection, account: &Account, signed_in: i64) -> SessionProof {
+    let (_, live) = live_session(db, account, signed_in).await;
+    SessionProof::new(&live).expect("a session proof")
 }
 
 // --- Backends -------------------------------------------------------------------------------------
