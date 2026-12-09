@@ -35,7 +35,7 @@ pub fn gravatar_url(email: &str, size: u32, base_url: &str) -> String {
 /// without a trailing slash. An empty value is [`DEFAULT_GRAVATAR_BASE_URL`], which is also the
 /// default.
 ///
-/// A product declares it as an `aster_forge_config::ConfigKey<GravatarBaseUrl>`, which checks a
+/// A product declares it as an `aster_forge_config::system::ConfigKey<GravatarBaseUrl>`, which checks a
 /// saved value and reads the stored one; the stored form is the one the earlier normalizer wrote,
 /// so existing rows parse as they are.
 ///

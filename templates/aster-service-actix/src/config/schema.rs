@@ -22,7 +22,7 @@ pub struct AppConfig {
     /// Cache backend settings.
     pub cache: aster_forge_cache::CacheConfig,
     /// Cross-process runtime configuration reload settings.
-    pub config_sync: aster_forge_config::ConfigSyncConfig,
+    pub config_sync: aster_forge_config::system::ConfigSyncConfig,
     /// Logging settings: Forge's section, validated by `aster_forge_config`'s `logging` feature.
     /// The default logs text to the console; file outputs resolve relative paths against the
     /// config directory in the loader.
@@ -44,9 +44,9 @@ impl Default for AppConfig {
                 endpoint: aster_forge_cache::CacheEndpoint::default(),
                 default_ttl: 3600,
             },
-            config_sync: aster_forge_config::ConfigSyncConfig {
+            config_sync: aster_forge_config::system::ConfigSyncConfig {
                 backend: "disabled".to_string(),
-                endpoint: aster_forge_config::ConfigSyncEndpoint::default(),
+                endpoint: aster_forge_config::system::ConfigSyncEndpoint::default(),
             },
             logging: aster_forge_logging::LoggingConfig::default(),
             // Prometheus is opt-in, as in Aster products: an omitted section and an empty

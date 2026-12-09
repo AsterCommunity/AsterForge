@@ -991,7 +991,7 @@ let others = OtherDbStore::connect(&ready)?;
   | `aster_forge_mail` | `aster_forge_mail_outbox` | `MailOutboxStore` | `aster_forge_mail::migrations()` |
   | `aster_forge_tasks` | `aster_forge_scheduled_tasks` | `ScheduledTaskDbStore` | `aster_forge_tasks::migrations()` |
   | `aster_forge_runtime` | `aster_forge_runtime_leases` | `RuntimeLeaseDbStore` | `aster_forge_runtime::migrations()` |
-  | `aster_forge_config` | `aster_forge_system_config` | `SystemConfigStore` | `aster_forge_config::migrations()` |
+  | `aster_forge_config` | `aster_forge_system_config` | `SystemConfigStore` | `aster_forge_config::system::migrations()` |
   | `aster_forge_auth`（`verification`） | `aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` | `verification::VerificationTokenStore`、`verification::CooldownStore` | `aster_forge_auth::verification::migrations()` |
   | `aster_forge_auth`（`accounts`） | `aster_forge_auth_accounts` | `accounts::AccountStore` | `aster_forge_auth::accounts::migrations()` |
   | `aster_forge_auth`（`mfa`） | `aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes` | `mfa::MfaStore` | `aster_forge_auth::mfa::migrations()` |
@@ -1008,7 +1008,7 @@ let others = OtherDbStore::connect(&ready)?;
 - API handler 把产品错误映射为稳定响应码、状态码、审计字段和本地化文案。
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
 - 数据库 URL 写的后端没有编进来时，`DbError::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
-- 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
+- 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::system::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
 - 产品的 `From<DbError>` 按变体映射：`Driver` / `CommitOutcomeUnknown` / `Timeout` / `Inferred` 是内部错误（`is_retryable()`、`database_error_kind()` 决定重试和冲突语义），`Config`、`Tls`、`UnsupportedUrlScheme`、`BackendNotCompiled` 是启动配置错误，`ReaderAlreadyAttached` 是产品 bug。不要调用 `DriverError::driver()` 拼文案。
 
 ## 测试要求

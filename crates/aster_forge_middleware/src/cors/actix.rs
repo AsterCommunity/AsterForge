@@ -42,7 +42,7 @@ impl RuntimeCorsConfig {
     ///
     /// `policy` runs for every request that carries an `Origin` header outside `exempt_path`,
     /// never for the others. It hands out the current policy, already parsed: keep it in an
-    /// `aster_forge_config::DerivedConfig`, so a setting is parsed, and an invalid one logged,
+    /// `aster_forge_config::system::DerivedConfig`, so a setting is parsed, and an invalid one logged,
     /// once per change.
     pub fn new<P, X, M>(policy: P, exempt_path: X, map_error: M) -> Self
     where

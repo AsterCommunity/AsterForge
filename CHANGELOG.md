@@ -1640,6 +1640,23 @@ cutover: stop old instances before the new one migrates. (#139)
   which the Axum adapter uses; it was `axum::csrf::CsrfTokenNames` too) and the Actix
   `csrf::actix::CsrfTokenNames` (HTTP 0.2 headers).
 
+- **`aster_forge_config` laid out by its two domains (breaking, #550)** — the root's 17 flat
+  modules are split into two public domain modules, and every item has one path:
+  - `aster_forge_config::file` is the product's `config.toml`: `config_file` becomes
+    `file::write`, `config_migrations` becomes `file::migrations` (no longer sharing a name with
+    the system-config table's migrations), and `environment` and `generated_secrets` become
+    `file::environment` and `file::generated_secrets`. The `ValidatableConfig` implementations of
+    the `database` and `logging` sections live in `file/sections/`.
+  - `aster_forge_config::system` is the runtime system configuration in the database (registry,
+    settings, values, the record, runtime snapshots, the table, its Forge migrations and reload
+    notifications). Its items are no longer re-exported from the root: `ConfigKey`,
+    `ConfigRegistry`, `SystemConfigStore`, `SystemConfigEntry`, `migrations()`, `legacy`,
+    `build_config_sync_runtime` and the rest become `aster_forge_config::system::<item>`.
+  - The root keeps what both domains share: `ValidatableConfig`, `ValidateConfig`,
+    `load_config`, `define_config_registry!`, the error types and `Result`. The test helpers
+    module `test_support` is renamed `testing` (`testing::assert_setting_round_trips`, RFC 0004).
+  - The `config-migrations` test set filters on `file::migrations`. Pure move: no behaviour
+    change.
 - **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
   #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
   their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,
