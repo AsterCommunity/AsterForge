@@ -45,7 +45,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 
 ## 邮件设置类型
 
-模块：`aster_forge_mail::config`
+源码：`src/config.rs`（模块私有，条目从 crate 根导出）
 
 主要类型：
 
@@ -244,7 +244,7 @@ store
 
 ## Sender
 
-模块：`aster_forge_mail::sender`
+源码：`src/sender.rs`（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 
@@ -319,7 +319,7 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 
 ## Outbox
 
-模块：`aster_forge_mail::outbox`
+源码：`src/outbox.rs`（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 
@@ -452,7 +452,7 @@ impl aster_forge_mail::MailOutboxDispatchRow for mail_outbox::Model {
 
 ### Runtime Component
 
-模块：`aster_forge_mail::component`
+源码：`src/component.rs`（模块私有，条目从 crate 根导出）
 
 `MAIL_OUTBOX_COMPONENT` 是稳定组件名，默认 API 可用，方便 database、audit 等 crate 声明依赖而不启用 mail runtime 组件。
 
@@ -511,7 +511,7 @@ let mark: MailOutboxMark = retry_mark_sent(
 
 ## Message Model
 
-模块：`aster_forge_mail::message`
+源码：`src/message.rs`（模块私有，条目从 crate 根导出）
 
 主要类型：
 
@@ -544,7 +544,7 @@ let message = MailMessage {
 
 ## Template Registry
 
-模块：`aster_forge_mail::template`
+源码：`src/template.rs`（`template/catalog.rs`、`template/render.rs`、`template/text.rs`）（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 

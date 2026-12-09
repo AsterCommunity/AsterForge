@@ -1,4 +1,7 @@
 //! Product-neutral mail outbox dispatch helpers.
+//!
+//! The outbox table lives here too: its store (`store`, feature `store`) and its Forge migrations
+//! (`migrations`, feature `migrations`).
 
 use std::fmt;
 use std::future::Future;
