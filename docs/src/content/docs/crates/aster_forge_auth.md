@@ -497,7 +497,7 @@ match outcome {
 ```rust
 use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::{
-    CodeHashKey, Lifetime, LinkSecret, TokenTtl, VerificationPurpose, VerificationSubject,
+    Lifetime, LinkSecret, TokenKeys, TokenTtl, VerificationPurpose, VerificationSubject,
     VerificationTokenStore,
 };
 use aster_forge_auth::AuthConnection;
@@ -510,18 +510,19 @@ const RESET: VerificationPurpose =
 // 启动时
 let forge = ForgeMigrations::new().extend(aster_forge_auth::verification::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
+let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
 
-// 申请：锁账号，再签发（覆盖之前的链接）
+// 申请：锁账号，规划（还有效的那条再发一次，或签发新的），再发送
 let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
     let AccountLock::Held(held) = accounts.lock(auth, account).await? else { return Err(Rejected.into()) };
     let subject = VerificationSubject::account_of(held.auth())?;
+    let plan = tokens.plan_link_in(held.auth(), &RESET, &subject, None).await?;
     let token = held.advance::<Token>();
-    tokens.issue_link_in(token.auth(), &RESET, &subject, None, Lifetime::new(TokenTtl::secs::<3600>())).await
+    tokens.mail_link_in(token.auth(), plan, Lifetime::new(TokenTtl::secs::<3600>())).await
 })
 .await?;
-// 提交后再发邮件，幂等键用 issued.issue_id()
-send_reset_mail(issued.secret().expose(), issued.issue_id()).await;
+// 提交后再发邮件，写明过期时间。再发一次时 issue_id 不变，所以每封邮件用自己的幂等键，不用 issue_id
+send_reset_mail(issued.secret().expose(), issued.expires_at()).await;
 
 // 确认：不加锁找到链接、得知账号，锁账号，再消费
 let secret = LinkSecret::parse(&query.token).ok_or(Rejected)?;
@@ -542,9 +543,10 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 - **表**：主键 `(subject, purpose)`，每个用途和主体只有一行，再次签发就是覆盖（supersede）。`token_hash` 唯一；`subject`、`purpose`、`kind`、`token_hash`、`issue_id` 都是 `binary_key`（MySQL 上 `utf8mb4_0900_bin`，不折叠大小写、不补空格）。另有 `expires_at` 索引用于清理。
 - **主体**：`VerificationSubject::account_of(&AuthTxn<'_, S, AccountHeld>)` 是 `account:<id>`，只能从持有该账号锁的事务构造（id ≤ 0 拒绝）；`flow(&[u8; 32])` 是 `flow:<64 位小写 hex>`（外部登录的 pending flow）；`product_flow(&ReverseDns, id)` 是 `<rdns>#<id>`（产品自己的 flow 行，比如等邮件验证码的登录 flow）。最长 148 字节，列宽 191。所有 `_in` 方法遇到账号主体而事务没持有那个账号（别的账号或没有账号）时返回 `AccountNotHeld`，不写任何东西；`flow:` 主体可以在匿名事务（`NoAccount`）里用，方法对 holder 泛型。
-- **secret 不落库**：链接是 256 位随机数（43 个 base64url 字符，`LinkSecret::parse` 只接受规范形式），存它的 SHA-256；验证码 6 到 10 位数字，存 `CodeHashKey` 下的 HMAC-SHA-256（消息 `code\n<purpose>\n<subject>\n<code>`）。`CodeHashKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-code-hash/v1`）或 `CodeHashKey::new`（32 到 64 字节）；换 key 只会让未用的验证码失效。`LinkSecret`、`IssuedCode`、`CodeHashKey` 的 `Debug` 都隐藏 secret，`VerificationTarget` 的 `Debug` 只显示长度。
+- **secret 不落库**：链接是 `LinkKey` 下的 HMAC-SHA-256（消息 `link\n<purpose>\n<subject>\n<issue_id>`，`issue_id` 是每次签发的 128 位随机数；43 个 base64url 字符，`LinkSecret::parse` 只接受规范形式），存它的 SHA-256。表里只有哈希，没有 key 算不出链接：单是数据库泄露拿不到任何链接。`LinkKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-link/v1`）或 `LinkKey::new`（32 到 64 字节）；两把 key 合成 `TokenKeys`（`TokenKeys::derive(&MasterKey)` 或 `TokenKeys::new(code, link)`），是 `connect_with` 的配置。换 `LinkKey` 不会让任何链接失效（仍按存储的哈希验证），只是旧链接不再被重发，下一次申请签发新的；验证码 6 到 10 位数字，存 `CodeHashKey` 下的 HMAC-SHA-256（消息 `code\n<purpose>\n<subject>\n<code>`）。`CodeHashKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-code-hash/v1`）或 `CodeHashKey::new`（32 到 64 字节）；换 key 只会让未用的验证码失效。`LinkSecret`、`IssuedCode`、`CodeHashKey`、`LinkKey` 的 `Debug` 都隐藏 secret，`VerificationTarget` 的 `Debug` 只显示长度。
+- **还有效的链接再发一次**：`mail_link_in` 在行锁下、锁之后读时钟，按锁住的这一行判断：链接仍有效、剩余有效期**超过一半**、目标和绑定完全相同、并且由 store 的 `LinkKey` 推导得出时重发（`IssuedLink::is_repeat` 为真，secret 和 `issue_id` 不变；过期时间只会提前：在行锁下写成 `min(已存的过期时间, now + 这次的有效期, not_after)`，所以更短的有效期或更早的上限（flow 提前结束、改密码后的 15 分钟限制）也约束已经发出的链接，更长的从不延长它），否则签发新的。所以别人再申请不会让已经在邮箱里的链接失效，慢到的邮件里的链接仍然能用；目标或绑定一变（比如邮箱变更换了新地址）总是新链接。`plan_link_in`（cooldown 之前调用，不加锁读，`WaitBound::NoLock`，锁序阶段不限，只看它在发送额度之前）用同一条规则预先判断一次，`LinkPlan::is_repeat` 供发送额度区分重发和新链接；它只是给额度的预判，决定以 `mail_link_in` 锁住的行为准。两者只在规划和加锁之间这一行被别的事务改过（只有没有账号锁时才可能，比如 flow 主体）或者链接正好跨过一半有效期时不同：预判新链接、实际重发，多占一个新链接名额（更严）；预判重发、实际新签，这条新链接记在重发名额上。每封邮件都只计一次，所以签发和发送的链接总数不超过新链接和重发两个上限之和。
 - **单次、统一回答**：链接只能消费一次；验证码在尝试次数内只能通过一次。未知、过期、已用、被覆盖、被围栏（fence）挡住、次数用尽、用途或主体不对，一律是 `None` 或 `CodeVerdict::Rejected`，不区分。
-- **围栏**：每次签发有新的 `IssueId`（32 位 hex），`IssuedLink`、`IssuedCode`、`VerificationRecord`、`PendingVerification` 上都有，用作邮件幂等键。`find_link` 拿到的 `FoundLink` 记住它找到的那次签发；之后有重新签发时，`consume_link_in` 什么都不消费。
+- **围栏**：每次签发有新的 `IssueId`（32 位 hex），`IssuedLink`、`IssuedCode`、`VerificationRecord`、`PendingVerification` 上都有。验证码的邮件可以用它做幂等键；链接重发时它不变，邮件幂等键要每封各取一个。`find_link` 拿到的 `FoundLink` 记住它找到的那次签发；之后有重新签发时，`consume_link_in` 什么都不消费。
 - **新码不重复旧码**：签发验证码时在行锁内读出被覆盖的码的哈希，新码与它相同就重新生成，旧邮件里的码不会对新签发生效。
 - **尝试次数**：`CodePolicy::new(CodeDigits, CodeAttempts, Lifetime)`（6 到 10 位，1 到 20 次）。错码和格式不对的输入（不是 6 到 10 位 ASCII 数字，按固定的假值做 HMAC，耗时相同）都扣一次活码的尝试次数。扣次数是这个事务里的写入，**回调返回 `Ok` 并提交后才算数**；回滚会把它还回去。
 - **过期与时钟**：store 的时钟（`Clock`，#286，与 MFA 相同），在行锁之后读取（`find_link`、`find_pending` 是不加锁的普通读，`WaitBound::NoLock`；`delete_expired` 写明它可能等持锁的 token 事务），读数是`Clock` 读数的存储形式，一次读数用于这次操作的所有时间；所有时间都精确到微秒。`Lifetime::new(TokenTtl)`（1 秒到 30 天），可以用 `.not_after(cap)`（`CodePolicy::not_after` 同理）封顶：过期时间 = `min(now + ttl, cap)`（经共享的 `storable` 截断到微秒），结果不晚于 `now` 时返回 `InvalidEntry { NotAfter, NotInTheFuture }`，cap 落在闰秒内时返回 `InvalidEntry { NotAfter, Timestamp(LeapSecond) }`；先封顶再检查 `LATEST_STORABLE` 上限，超出才返回 `Clock`。`expires_at` 前一微秒仍有效，`expires_at` 起失效；时钟往回走只会让 token 多活一段，直到时钟再走到 `expires_at`。
@@ -576,6 +578,7 @@ let reset_cooldown: CooldownPeriod = config.password_reset_cooldown;
 let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<_, AppError> {
     let AccountLock::Held(held) = accounts.lock(auth, account).await? else { return Ok(None) };
     let subject = VerificationSubject::account_of(held.auth())?;
+    let plan = tokens.plan_link_in(held.auth(), &RESET, &subject, None).await?;
     let cooling = held.advance::<Cooldown>();
     let decision = cooldowns
         .try_start_in(cooling.auth(), &RESET, &[CooldownSubject::Address(&email)], reset_cooldown)
@@ -585,7 +588,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
     }
     let token = cooling.advance::<Token>();
     let lifetime = Lifetime::new(TokenTtl::secs::<3600>());
-    Ok(Some(tokens.issue_link_in(&token, &RESET, &subject, None, lifetime).await?))
+    Ok(Some(tokens.mail_link_in(token.auth(), plan, lifetime).await?))
 })
 .await?;
 ```

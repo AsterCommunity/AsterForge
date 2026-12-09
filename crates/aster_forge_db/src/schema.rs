@@ -94,7 +94,7 @@ impl TableSpec {
 /// let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 /// let clock = Clock::new(time_source.clone());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-/// let tokens = VerificationTokenStore::connect_with(&ready, code_hash_key)?;
+/// let tokens = VerificationTokenStore::connect_with(&ready, token_keys)?;
 /// ```
 ///
 /// Nothing outside this module can build it (its fields are private):
@@ -222,7 +222,7 @@ impl<S> Verified<S> {
 /// }
 ///
 /// let audit = AuditLogStore::connect(&ready)?;
-/// let tokens = VerificationTokenStore::connect_with(&ready, code_hash_key)?;
+/// let tokens = VerificationTokenStore::connect_with(&ready, token_keys)?;
 /// ```
 ///
 /// A store cannot be connected without a [`ForgeReady`]:

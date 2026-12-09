@@ -73,8 +73,8 @@ pub(super) async fn concurrent_consumers_have_one_winner(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Eight issues for one purpose and subject, concurrently on their own connections (the row
-/// does not exist yet): all complete, with no deadlock, and exactly one link is live.
+/// Eight mails for one purpose and subject, concurrently on their own connections (the row does
+/// not exist yet): all complete, with no deadlock, and all give the one live link, issued once.
 pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -87,7 +87,8 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
             let (store, barrier) = (store.clone(), barrier.clone());
             tokio::spawn(async move {
                 barrier.wait().await;
-                let issued = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
+                let issued = as_account!(&db, ALICE, |subject, token| mail_link(
+                    &store,
                     token,
                     &RESET,
                     &subject,
@@ -103,30 +104,41 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
     for task in tasks {
         issued.push(task.await.expect("task").expect("every issue completes"));
     }
-    let mut live = 0;
+    let first = issued.first().expect("eight").issue_id().clone();
     for link in &issued {
-        if store
-            .find_link(&RESET, link.secret())
-            .await
-            .expect("find")
-            .is_some()
-        {
-            live += 1;
-        }
+        assert_eq!(link.issue_id(), &first, "every mail is the one live link");
+        assert!(
+            store
+                .find_link(&RESET, link.secret())
+                .await
+                .expect("find")
+                .is_some(),
+            "and it verifies"
+        );
     }
-    assert_eq!(live, 1, "the last issue superseded the others");
+    assert_eq!(
+        issued.iter().filter(|link| !link.is_repeat()).count(),
+        1,
+        "issued once, mailed again seven times"
+    );
     assert_eq!(row_count(&db).await, 1);
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// The issue in `db`'s own transaction, holding ALICE, reading `store`'s clock.
-async fn issue_task(db: DatabaseConnection, store: VerificationTokenStore) -> Outcome<IssuedLink> {
-    let issued = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
+/// A mail of a link for `target` in `db`'s own transaction, holding ALICE, reading `store`'s
+/// clock: a new link whenever the live one has another target.
+async fn issue_task(
+    db: DatabaseConnection,
+    store: VerificationTokenStore,
+    target: VerificationTarget,
+) -> Outcome<IssuedLink> {
+    let issued = as_account!(&db, ALICE, |subject, token| mail_link(
+        &store,
         token,
         &RESET,
         &subject,
-        None,
+        Some(&target),
         ttl(600)
     ));
     db.close().await.expect("close");
@@ -162,18 +174,21 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .await
         .expect("lock the row");
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
-    let mut issue = tokio::spawn(issue_task(waiter, waiting));
+    let target = VerificationTarget::new("new@example.com").expect("target");
+    let mut issue = tokio::spawn(issue_task(waiter, waiting, target));
     wait_for_lock_waiter(&db, &[session], &mut issue, "issue waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
         .expect("release the row");
     let issued = issue.await.expect("task").expect("issued");
+    // The plan reads once before any token lock (`WaitBound::NoLock`); the issue reads after.
     assert_eq!(
         clock.reads_while_held(),
-        0,
-        "the clock is not read while the lock is held"
+        1,
+        "only the plan reads the clock while the row lock is held elsewhere"
     );
+    assert!(!issued.is_repeat(), "another target: a new link");
     assert_eq!(
         issued.expires_at(),
         at(T0 + 7 + 600),
@@ -223,14 +238,14 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
     let issuer_session = Session::of(&issuer_db).await.unwrap();
     let (issuer_store, issuer_target) = (store.clone(), new.clone());
     let issuer = scenario.spawn("issuer", async move {
-        let issued = as_account!(&issuer_db, ALICE, |subject, token| issuer_store
-            .issue_link_in(
-                token,
-                &EMAIL_CHANGE,
-                &subject,
-                Some(&issuer_target),
-                ttl(600)
-            ));
+        let issued = as_account!(&issuer_db, ALICE, |subject, token| mail_link(
+            &issuer_store,
+            token,
+            &EMAIL_CHANGE,
+            &subject,
+            Some(&issuer_target),
+            ttl(600)
+        ));
         issuer_db.close().await.expect("close");
         issued
     });
@@ -261,8 +276,8 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
     database.cleanup().await;
 }
 
-/// A re-issue that holds the row (paused after its lock) keeps a consumer of the earlier issue
-/// waiting; once it commits, the consumer finds the fence moved and consumes nothing, and the
+/// A re-issue (a new target, so a new link) that holds the row (paused after its lock) keeps a
+/// consumer of the earlier issue waiting; once it commits, the consumer finds the fence moved and consumes nothing, and the
 /// re-issued link stays live.
 pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -278,7 +293,11 @@ pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_tokens.locked").expect("arm");
 
-    let issuer = scenario.spawn("issuer", issue_task(connections.remove(0), store.clone()));
+    let target = VerificationTarget::new("new@example.com").expect("target");
+    let issuer = scenario.spawn(
+        "issuer",
+        issue_task(connections.remove(0), store.clone(), target),
+    );
     let issuer_holds = locked.reached().await.expect("the issuer holds the row");
     locked.pass(1);
     let consumer_db = connections.remove(0);

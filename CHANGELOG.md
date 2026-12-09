@@ -1608,6 +1608,30 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
+  link again used to issue a new one, so anyone who knew an address could end the link already
+  in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
+  is replaced by `plan_link_in` (read under the account lock, before the product's mail
+  allowance; `LinkPlan::is_repeat` tells the allowance which it is) and `mail_link_in` (the
+  `Token` stage), which decides on the row it locked, whatever the plan read: the live link is
+  mailed again while more than half its lifetime is left and its target, binding and key are
+  unchanged, its expiry only ever moving earlier (`min(stored, now + lifetime, not_after)`,
+  written under the lock); otherwise a new link is issued. `IssuedLink::is_repeat` says
+  which it was. Two concurrent requests therefore share one link instead of one ending the
+  other's; the allowance counts every mail once (a plan and its mail differ only when another
+  request wrote the row in between, or the link crossed half its lifetime), so the links mailed
+  stay within the new-link and repeat limits together. A link's secret is now HMAC-SHA-256 under a
+  `LinkKey` over the purpose, subject and the issue's random id, so the store can derive it again;
+  the table still holds only its SHA-256, and without the key nothing in it gives a link.
+  - **Migration (products):** `connect_with` takes `TokenKeys` (`TokenKeys::derive(&master_key)`
+    gives both the `CodeHashKey` and the `LinkKey`). Call `plan_link_in` where `issue_link_in`
+    was, before the cooldown, and `mail_link_in(token, plan, lifetime)` at the `Token` stage. A
+    repeat has the same `IssueId`, so give every link mail an idempotency key of its own.
+    `MIN_CODE_HASH_KEY_BYTES` and `MAX_CODE_HASH_KEY_BYTES` are renamed `MIN_TOKEN_KEY_BYTES` and
+    `MAX_TOKEN_KEY_BYTES` (both keys share them). Links issued before the update still verify;
+    they are not mailed again.
+  - `aster_forge_crypto::HmacSha256Key::mac` gives the raw 32-byte tag (zeroed on drop) beside
+    `mac_hex`.
 - **TOTP import judged before writing (breaking, #230)** — `mfa::TotpImport` (features `mfa` and
   `migrations`) is the one way a product imports its own TOTP factors, in its adoption migration
   after the account import. The product decrypts its rows with its own key and hands over
