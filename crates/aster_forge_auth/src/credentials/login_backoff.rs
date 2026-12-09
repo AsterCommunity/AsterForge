@@ -1,54 +1,4 @@
 //! Login failure backoff keyed by submitted identifier and client source.
-//!
-//! [`LoginBackoff`] slows password guessing against one account from one source: from the
-//! policy's threshold of failures inside its window (3 within 15 minutes by default), further
-//! attempts by that source on that identifier are refused for a doubling delay (2, 4, 8, 16, 32,
-//! then 60 seconds by default). State lives in an [`aster_forge_cache::CacheBackend`], so a Redis
-//! cache shares buckets across instances.
-//!
-//! # Guarantee
-//!
-//! A bucket is the product's parsed identifier (a canonical login identifier, or an exact
-//! identifier in its namespace) together with the client source ([`LoginBackoffKey`]),
-//! so a source in backoff never delays the same identifier from any other source, and nothing one
-//! source does can lock the owner out elsewhere. Spraying one identifier from many sources is
-//! slowed only per source; products bound it with the password-hash cost of every attempt and
-//! their own captcha, token buckets and passkeys.
-//!
-//! # Product responsibilities
-//!
-//! - Resolve the source with the same trusted-proxy rules as the IP rate limiter
-//!   (`aster_forge_middleware::client_ip::actix`), so an untrusted peer cannot choose its bucket
-//!   with a spoofed `X-Forwarded-For`.
-//! - Call [`LoginBackoff::check`] before any account lookup or password hash, and skip recording
-//!   while it reports a backoff: blocked attempts are neither counted nor extend the delay.
-//! - Decide what a failure is. Record unknown identifiers exactly like wrong passwords so the
-//!   backoff cannot reveal which identifiers exist, and call [`LoginBackoff::record_success`] as
-//!   soon as the password matches, before account-state policy (disabled, pending, banned) runs, so
-//!   an owner who knows the password is never pushed into backoff.
-//! - Keep entry points, ordering against captcha and token buckets, and how a backoff is rendered
-//!   (status, `Retry-After`, error codes). Different identifiers for one account (username and
-//!   email) are separate buckets; linking them would reveal which email belongs to which username.
-//!
-//! # Counting window
-//!
-//! Failures are counted per window-long epoch of the injected [`TimeSource`] (`now / window`). A
-//! failure counts during its own epoch and the next one, so between one and two windows: a source
-//! that keeps failing at the cap stays at the cap across window boundaries, and a source that
-//! stops failing for two windows starts over.
-//!
-//! # Storage
-//!
-//! State lives in an [`aster_forge_cache::CacheBackend`] (memory or Redis) under at most four
-//! keys per bucket, normally three: one counter per live epoch, written with the cache's atomic
-//! [`increment`](aster_forge_cache::CacheBackend::increment) (so concurrent failures on several
-//! instances are all counted exactly), and one key holding the backoff deadline. [`check`]
-//! reads only the deadline. The epoch read also includes the next one, so an instance whose
-//! clock runs behind another sharing the cache still counts failures written "in the future".
-//! Cache keys hash the identifier and source together; neither reaches the cache backend in
-//! clear text.
-//!
-//! [`check`]: LoginBackoff::check
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
@@ -268,6 +218,56 @@ pub enum LoginBackoffDecision {
 ///
 /// Construct one per login surface at startup and share clones (all state is in the cache). The
 /// product picks the `namespace` cache-key prefix; surfaces that share a namespace share buckets.
+///
+/// [`LoginBackoff`] slows password guessing against one account from one source: from the
+/// policy's threshold of failures inside its window (3 within 15 minutes by default), further
+/// attempts by that source on that identifier are refused for a doubling delay (2, 4, 8, 16, 32,
+/// then 60 seconds by default). State lives in an [`aster_forge_cache::CacheBackend`], so a Redis
+/// cache shares buckets across instances.
+///
+/// # Guarantee
+///
+/// A bucket is the product's parsed identifier (a canonical login identifier, or an exact
+/// identifier in its namespace) together with the client source ([`LoginBackoffKey`]),
+/// so a source in backoff never delays the same identifier from any other source, and nothing one
+/// source does can lock the owner out elsewhere. Spraying one identifier from many sources is
+/// slowed only per source; products bound it with the password-hash cost of every attempt and
+/// their own captcha, token buckets and passkeys.
+///
+/// # Product responsibilities
+///
+/// - Resolve the source with the same trusted-proxy rules as the IP rate limiter
+///   (`aster_forge_middleware::client_ip::actix`), so an untrusted peer cannot choose its bucket
+///   with a spoofed `X-Forwarded-For`.
+/// - Call [`LoginBackoff::check`] before any account lookup or password hash, and skip recording
+///   while it reports a backoff: blocked attempts are neither counted nor extend the delay.
+/// - Decide what a failure is. Record unknown identifiers exactly like wrong passwords so the
+///   backoff cannot reveal which identifiers exist, and call [`LoginBackoff::record_success`] as
+///   soon as the password matches, before account-state policy (disabled, pending, banned) runs, so
+///   an owner who knows the password is never pushed into backoff.
+/// - Keep entry points, ordering against captcha and token buckets, and how a backoff is rendered
+///   (status, `Retry-After`, error codes). Different identifiers for one account (username and
+///   email) are separate buckets; linking them would reveal which email belongs to which username.
+///
+/// # Counting window
+///
+/// Failures are counted per window-long epoch of the injected [`TimeSource`] (`now / window`). A
+/// failure counts during its own epoch and the next one, so between one and two windows: a source
+/// that keeps failing at the cap stays at the cap across window boundaries, and a source that
+/// stops failing for two windows starts over.
+///
+/// # Storage
+///
+/// State lives in an [`aster_forge_cache::CacheBackend`] (memory or Redis) under at most four
+/// keys per bucket, normally three: one counter per live epoch, written with the cache's atomic
+/// [`increment`](aster_forge_cache::CacheBackend::increment) (so concurrent failures on several
+/// instances are all counted exactly), and one key holding the backoff deadline. [`check`]
+/// reads only the deadline. The epoch read also includes the next one, so an instance whose
+/// clock runs behind another sharing the cache still counts failures written "in the future".
+/// Cache keys hash the identifier and source together; neither reaches the cache backend in
+/// clear text.
+///
+/// [`check`]: LoginBackoff::check
 #[derive(Clone)]
 pub struct LoginBackoff {
     store: Option<Store>,

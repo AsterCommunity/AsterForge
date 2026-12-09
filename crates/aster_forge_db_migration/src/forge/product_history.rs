@@ -1,22 +1,6 @@
 //! The product's migration history, classified the one way both [`super::run_product_migrations`]
 //! (under the lock, before the Forge entries) and [`inspect_product_history`] (read-only, for a
 //! CLI preflight or `doctor`) use, so neither reports as current a database the other refuses.
-//!
-//! The history is refused, in this order, when:
-//!
-//! 1. it is empty, but tables of an existing installation are present
-//!    ([`MigrationLockOptions::with_existing_install_markers`]): an installation whose history was
-//!    lost or never written, or (on `MySQL`, whose DDL commits statement by statement) a first
-//!    run whose first migration created a marker table and then failed; running the first
-//!    migration again would fail partway ([`ForgeMigrationsError::UnanchoredProductHistory`]);
-//! 2. it is not empty and lacks the upgrade floor migration
-//!    ([`MigrationLockOptions::with_upgrade_floor`], [`ForgeMigrationsError::BelowUpgradeFloor`]);
-//! 3. it records versions the product's migrator does not know: a newer or another build
-//!    migrated it ([`ForgeMigrationsError::UnknownProductHistory`]). Versions before the floor
-//!    are no exception: sea-orm's product step refuses any applied version missing from the
-//!    list too, and this only moves that refusal before the Forge entries;
-//! 4. a migration is missing before one that ran: not a history any build of the product wrote
-//!    ([`ForgeMigrationsError::ProductHistoryGap`]).
 
 use std::collections::HashSet;
 
@@ -110,6 +94,22 @@ impl ProductPolicy {
 /// the install markers of `options`, without changing anything: it never creates the history
 /// table, so it also works without DDL rights. [`super::run_product_migrations`] runs the same
 /// classification under the migration lock before anything else and refuses what this refuses.
+///
+/// The history is refused, in this order, when:
+///
+/// 1. it is empty, but tables of an existing installation are present
+///    ([`MigrationLockOptions::with_existing_install_markers`]): an installation whose history was
+///    lost or never written, or (on `MySQL`, whose DDL commits statement by statement) a first
+///    run whose first migration created a marker table and then failed; running the first
+///    migration again would fail partway ([`ForgeMigrationsError::UnanchoredProductHistory`]);
+/// 2. it is not empty and lacks the upgrade floor migration
+///    ([`MigrationLockOptions::with_upgrade_floor`], [`ForgeMigrationsError::BelowUpgradeFloor`]);
+/// 3. it records versions the product's migrator does not know: a newer or another build
+///    migrated it ([`ForgeMigrationsError::UnknownProductHistory`]). Versions before the floor
+///    are no exception: sea-orm's product step refuses any applied version missing from the
+///    list too, and this only moves that refusal before the Forge entries;
+/// 4. a migration is missing before one that ran: not a history any build of the product wrote
+///    ([`ForgeMigrationsError::ProductHistoryGap`]).
 ///
 /// # Errors
 ///

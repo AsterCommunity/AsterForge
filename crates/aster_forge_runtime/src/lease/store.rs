@@ -1,28 +1,4 @@
 //! Database-backed runtime lease store (feature `store`).
-//!
-//! Runtime leases coordinate process-level singleton components across service instances. The
-//! table `aster_forge_runtime_leases` belongs to this crate's domain ([`DOMAIN`]): it is
-//! deliberately small and records the current owner of a lease key and the timestamp at which
-//! another process may take over. Its entity is crate-private, its migration entries are
-//! `crate::migrations()` (feature `migrations`), and products reach it only through
-//! [`RuntimeLeaseDbStore`]. The store keeps the `Db` suffix because [`RuntimeLeaseStore`] is the
-//! backend-neutral contract; this is its database implementation, and the methods that only a
-//! database can offer ([`RuntimeLeaseDbStore::check_fence_in`], which takes the product's
-//! transaction, and [`RuntimeLeaseDbStore::current_holder`]) are its own. Product crates still
-//! decide which worker groups are singleton.
-//!
-//! Every acquisition increments the row's `generation`; renewal never does and release keeps it.
-//! [`RuntimeLeaseDbStore::check_fence_in`] locks the lease row inside a product transaction and
-//! rejects the transaction when its [`RuntimeLeaseFence`] has been superseded, which is how
-//! destructive leased tasks guard their writes against a stalled former leader.
-//!
-//! The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
-//! write, before its statements. Each statement autocommits and none takes a lock first, so no
-//! lock witness precedes the reading: it is [`Clock::now_unlocked`] with
-//! [`WaitBound::RowLocksOf`] a fenced transaction, the only thing that holds a lease row
-//! ([`RuntimeLeaseDbStore::check_fence_in`]). A reading made stale by that wait only errs on the
-//! safe side: a takeover treats the holder's lease as live for longer, and an acquisition or
-//! renewal stores an earlier expiry than it could.
 
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
@@ -111,6 +87,30 @@ pub enum RuntimeLeaseStoreError {
 /// ```compile_fail,E0412
 /// fn row(_: aster_forge_runtime::Model) {}
 /// ```
+///
+/// Runtime leases coordinate process-level singleton components across service instances. The
+/// table `aster_forge_runtime_leases` belongs to this crate's domain ([`DOMAIN`]): it is
+/// deliberately small and records the current owner of a lease key and the timestamp at which
+/// another process may take over. Its entity is crate-private, its migration entries are
+/// `crate::migrations()` (feature `migrations`), and products reach it only through
+/// [`RuntimeLeaseDbStore`]. The store keeps the `Db` suffix because [`RuntimeLeaseStore`] is the
+/// backend-neutral contract; this is its database implementation, and the methods that only a
+/// database can offer ([`RuntimeLeaseDbStore::check_fence_in`], which takes the product's
+/// transaction, and [`RuntimeLeaseDbStore::current_holder`]) are its own. Product crates still
+/// decide which worker groups are singleton.
+///
+/// Every acquisition increments the row's `generation`; renewal never does and release keeps it.
+/// [`RuntimeLeaseDbStore::check_fence_in`] locks the lease row inside a product transaction and
+/// rejects the transaction when its [`RuntimeLeaseFence`] has been superseded, which is how
+/// destructive leased tasks guard their writes against a stalled former leader.
+///
+/// The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
+/// write, before its statements. Each statement autocommits and none takes a lock first, so no
+/// lock witness precedes the reading: it is [`Clock::now_unlocked`] with
+/// [`WaitBound::RowLocksOf`] a fenced transaction, the only thing that holds a lease row
+/// ([`RuntimeLeaseDbStore::check_fence_in`]). A reading made stale by that wait only errs on the
+/// safe side: a takeover treats the holder's lease as live for longer, and an acquisition or
+/// renewal stores an earlier expiry than it could.
 #[derive(Clone, Debug)]
 pub struct RuntimeLeaseDbStore {
     db: DatabaseConnection,

@@ -1,18 +1,4 @@
 //! Scheduled runtime task catalog and runner primitives.
-//!
-//! A scheduled task is a product-owned runtime job with a stable name and interval. Forge keeps
-//! the reusable coordination contract here: products register catalog entries, a store atomically
-//! claims due firings, and the runner records one panic-protected execution before advancing the
-//! next due timestamp. The database implementation is `ScheduledTaskDbStore` (feature `store`).
-//!
-//! # Time
-//!
-//! The store dates catalog rows, claims and completions from its own clock
-//! (`ScheduledTaskDbStore`: the clock set on its `ForgeReady`), and computes a completed task's
-//! next due time from its reading plus the task's interval. The runner reads that same clock,
-//! through [`ScheduledTaskStore::clock`], only for what it measures itself: when a body started
-//! and finished, which the outcome hook records and the completion stores as the last finish.
-//! One handle serves both by construction (#404).
 
 mod claim;
 mod leased;
@@ -105,6 +91,20 @@ pub struct ScheduledTaskClaimRenewal<'a> {
 /// The store reads the current time from its own clock when it serves a call, and derives every
 /// time it writes from that reading; only a completion carries a time, the runner's measured
 /// [`ScheduledTaskCompletion::finished_at`].
+///
+/// A scheduled task is a product-owned runtime job with a stable name and interval. Forge keeps
+/// the reusable coordination contract here: products register catalog entries, a store atomically
+/// claims due firings, and the runner records one panic-protected execution before advancing the
+/// next due timestamp. The database implementation is `ScheduledTaskDbStore` (feature `store`).
+///
+/// # Time
+///
+/// The store dates catalog rows, claims and completions from its own clock
+/// (`ScheduledTaskDbStore`: the clock set on its `ForgeReady`), and computes a completed task's
+/// next due time from its reading plus the task's interval. The runner reads that same clock,
+/// through [`ScheduledTaskStore::clock`], only for what it measures itself: when a body started
+/// and finished, which the outcome hook records and the completion stores as the last finish.
+/// One handle serves both by construction (#404).
 #[async_trait::async_trait]
 pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
