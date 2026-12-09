@@ -120,6 +120,21 @@ db.record_pool_metrics("main");
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
   存在之前打开。重复调用返回错误。
+- PostgreSQL 和 MySQL 的池在交出空闲连接之前检查服务器是否接受写入（#467），代替原来每次取连接时的 ping，
+  代价相同（一次往返）：PostgreSQL 读 `current_setting('transaction_read_only')`，MySQL 读
+  `@@global.read_only OR @@global.innodb_read_only`（`super_read_only` 会同时置上 `read_only`）。服务器拒绝写入时
+  关掉这个连接，池再取下一个或新建一个；新连接重新解析主机名，所以故障切换后主机名已指向新主库时，下一次取连接
+  就写到新主库，不用重启，也不用等 sqlx 默认 30 分钟的 `max_lifetime`。sqlx 只检查复用的空闲连接、不检查刚建好
+  的连接，所以还没有可写服务器时写入照常失败为 `ReadOnly`，下次取连接再试，不会反复重连。第一次拒绝记一条 WARN，
+  持续拒绝期间是 DEBUG，恢复写入时一条 INFO。SQLite 保持 ping。
+  - 每个 Forge 池都是写池，都会检查。把 Forge 池指向只读副本，会在每次取连接时关掉空闲连接再新建一个（不会失败，
+    但连接反复重建）；产品以后要加副本池时，再为它加一个明确的访问类型。
+  - PostgreSQL 用 `pg_reload_conf()` 重载的设置，空闲会话要等执行下一条语句后才生效，所以这种重载之后的第一次
+    取连接可能通过、它的写入失败一次。
+  - MySQL 上拥有 `SUPER` 或 `CONNECTION_ADMIN` 的账号在只有 `read_only`（没有 `super_read_only`）时仍能写入，
+    检查照样把服务器当作只读；产品的数据库账号不要有这两个权限（这也能防止写到被降级的旧主库）。
+  - 不覆盖：前面有代理（PgBouncer、ProxySQL 等）、代理把新连接继续路由到旧主库的情况。关掉客户端连接不会让代理
+    换后端。也不设 `max_lifetime`。
 - 句柄保存打开时的 recorder：查询回调、reader 的回调和 `record_pool_metrics` 都用它。
   `DbHandles::single(connection)` 包装已有连接，没有 recorder，`attach_reader` 继续经它读。
 
@@ -282,6 +297,7 @@ db_handles.close().await?;
 - `ReadOnly`（#457）：服务器拒绝写入，例如被故障切换降级的主库。PostgreSQL `25006`、MySQL `1290`
   （`read_only`/`super_read_only`）和 `1836`、SQLite `SQLITE_READONLY` 家族。什么都没写入；是否重试由调用方
   决定，`is_retryable()` 不重试。PostgreSQL 和 SQLite 上由 `tests/read_only.rs`（测试集 `read-only`）真实触发。
+  池不会一直把连接留在这样的服务器上：见“连接与关闭”里取连接前的写入检查（#467，`tests/read_only_failover.rs`）。
 
 CHECK、NOT NULL 和触发器拒绝、表不存在（PostgreSQL `42P01`、MySQL `1146`）、磁盘满（`53100`）等仍不分类。
 

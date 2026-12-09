@@ -206,12 +206,14 @@ services = ["postgres", "mysql"]
 tests = ["transaction_backends", "dropped_begin"]
 checks = ["test"]
 
-# A read-only server is `ReadOnly` (`read_only`, #457).
+# A read-only server is `ReadOnly` (`read_only`, #457), and a pool closes its idle connections
+# to a server that turned read-only, then writes again once it accepts writes
+# (`read_only_failover`, #467, throwaway servers).
 [[package.metadata.aster-forge.test]]
 name = "read-only"
 features = ["database-container-tests"]
-services = ["postgres"]
-tests = ["read_only"]
+services = ["postgres", "mysql"]
+tests = ["read_only", "read_only_failover"]
 checks = ["test"]
 
 [package.metadata.docs.rs]
