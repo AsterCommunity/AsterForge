@@ -7,8 +7,8 @@ use aster_forge_cache::{CacheBackend, CacheMetrics, MemoryCache};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_utils::time::ManualClock;
-use aster_forge_validation::login::LoginIdentifier;
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::login::LoginIdentifier;
+use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
 

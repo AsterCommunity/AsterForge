@@ -41,7 +41,7 @@ use std::sync::{Arc, RwLock};
 
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 use sea_orm::DatabaseConnection;
 
 use crate::accounts::AccountStore;

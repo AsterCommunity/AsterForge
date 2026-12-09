@@ -8,7 +8,7 @@
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::capture_schema;
+use aster_forge_db_migration::testing::capture_schema;
 use aster_forge_db_migration::{
     CreateForgeTable, FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
     ForgeTableName, MigrationLockOptions, inspect_forge_history, run_product_migrations,

@@ -1,6 +1,6 @@
 //! What a first factor proved: [`FirstFactor`], which starts a sign-in only.
 
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use crate::accounts::{Account, LoginAccount};
 use crate::credentials::VerifiedCredential;

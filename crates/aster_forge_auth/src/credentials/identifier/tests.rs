@@ -1,4 +1,4 @@
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::sealed::Sealed;
 use super::*;

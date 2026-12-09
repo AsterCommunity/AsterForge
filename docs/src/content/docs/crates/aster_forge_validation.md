@@ -97,8 +97,8 @@ feature：
 用户名不区分大小写，机制在 Forge，策略在产品：
 
 ```rust
-use aster_forge_validation::login::LoginIdentifier;
-use aster_forge_validation::username::{Username, UsernamePolicy};
+use aster_forge_validation::identity::login::LoginIdentifier;
+use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 
 // 两个产品现行规则：4–16 个 ASCII 字母、数字、`-`、`_`。
 const USERNAMES: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;

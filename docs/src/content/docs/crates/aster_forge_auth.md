@@ -164,7 +164,7 @@ let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
     req.headers(), peer_ip, &trusted_proxies);
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
-let identifier = aster_forge_validation::login::LoginIdentifier::parse(input, &USERNAMES)?;
+let identifier = aster_forge_validation::identity::login::LoginIdentifier::parse(input, &USERNAMES)?;
 let key = LoginBackoffKey::new(&identifier, source);
 if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&key).await {
     return product_429(retry_after_seconds); // 状态码、Retry-After、错误码由产品决定
@@ -202,7 +202,7 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", featu
 
 ```rust
 use aster_forge_auth::credentials::{CredentialAttempt, CredentialIdentifier, CredentialOutcome, CredentialVerifier, LoginBackoff};
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
 let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernamePolicy::ASCII_4_TO_16).await?;

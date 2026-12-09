@@ -2,8 +2,8 @@
 
 use crate::ValidationErrorKind;
 use crate::email::NormalizedEmail;
-use crate::login::LoginIdentifier;
-use crate::username::UsernamePolicy;
+use crate::identity::login::LoginIdentifier;
+use crate::identity::username::UsernamePolicy;
 
 const POLICY: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
 
@@ -66,7 +66,7 @@ fn derived_usernames_follow_the_policy() {
     let derive = |hint: &str| {
         POLICY
             .derive(hint)
-            .map(crate::username::Username::into_string)
+            .map(crate::identity::username::Username::into_string)
     };
     assert_eq!(derive("Alice.Smith").as_deref(), Some("alice-smith"));
     assert_eq!(derive("  John Doe  ").as_deref(), Some("john-doe"));
@@ -94,7 +94,7 @@ fn suffix_candidates_keep_punctuation_only_bases_and_trim_only_at_the_cut() {
     let suffixed = |base: &str, suffix: &str| {
         POLICY
             .with_suffix(&POLICY.parse(base).unwrap(), suffix)
-            .map(crate::username::Username::into_string)
+            .map(crate::identity::username::Username::into_string)
     };
     assert_eq!(suffixed("____", "1").as_deref(), Some("____-1"));
     assert_eq!(suffixed("-_-_", "x7").as_deref(), Some("-_-_-x7"));

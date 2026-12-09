@@ -1,6 +1,6 @@
 //! The session version, the rehash, and deleted accounts against every read.
 
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::*;
 

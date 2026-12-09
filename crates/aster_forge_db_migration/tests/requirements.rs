@@ -8,7 +8,7 @@ use std::sync::Arc;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_schema_equals_entities, assert_schema_snapshot,
 };
 use aster_forge_db_migration::{

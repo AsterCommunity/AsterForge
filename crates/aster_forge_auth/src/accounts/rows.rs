@@ -11,7 +11,7 @@ use aster_forge_db::lock::{
 };
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
