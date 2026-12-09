@@ -206,7 +206,11 @@ impl<H: AccountHooks> Inner<H> {
             .credentials
             .verify(attempt, |identifier: &LoginIdentifier| {
                 let identifier = identifier.clone();
-                async move { self.accounts.find_login_in(self.db(), &identifier).await }
+                async move {
+                    self.accounts
+                        .find_any_login_in(self.db(), &identifier)
+                        .await
+                }
             })
             .await
             .map_err(|error| match error {

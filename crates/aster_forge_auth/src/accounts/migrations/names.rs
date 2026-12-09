@@ -42,8 +42,75 @@ pub(crate) const CREATED_INDEX: &str = "idx_aster_forge_auth_accounts_created";
 /// The same lists for one status.
 pub(crate) const STATUS_INDEX: &str = "idx_aster_forge_auth_accounts_status";
 
-/// Username hold table: a name registration tried with a taken address, held for the activation
-/// link's lifetime.
+/// Session table.
+pub(crate) const SESSIONS_TABLE: &str = crate::SESSIONS_TABLE;
+/// The `sid` (primary key).
+pub(crate) const SESSION_ID: &str = "id";
+/// The account the session belongs to.
+pub(crate) const SESSION_ACCOUNT_ID: &str = "account_id";
+/// The account's session version when the session was issued.
+pub(crate) const SESSION_VERSION_AT_ISSUE: &str = "session_version";
+/// The session's restriction, fixed at issue.
+pub(crate) const SESSION_RESTRICTION: &str = "restriction";
+/// When its user last proved who they are.
+pub(crate) const SESSION_SIGNED_IN_AT: &str = "signed_in_at";
+/// When the session was issued.
+pub(crate) const SESSION_CREATED_AT: &str = "created_at";
+/// When the current refresh token expires: the session's end unless rotated.
+pub(crate) const SESSION_REFRESH_EXPIRES_AT: &str = "refresh_expires_at";
+/// When the session was revoked.
+pub(crate) const SESSION_REVOKED_AT: &str = "revoked_at";
+/// The current refresh token's id.
+pub(crate) const SESSION_CURRENT_REFRESH_JTI: &str = "current_refresh_jti";
+/// When the current pair was issued.
+pub(crate) const SESSION_CURRENT_ISSUED_AT: &str = "current_issued_at";
+/// When the current access token expires.
+pub(crate) const SESSION_CURRENT_ACCESS_EXPIRES_AT: &str = "current_access_expires_at";
+/// The refresh token's id the last rotation replaced.
+pub(crate) const SESSION_PREVIOUS_REFRESH_JTI: &str = "previous_refresh_jti";
+/// When the last rotation happened.
+pub(crate) const SESSION_ROTATED_AT: &str = "rotated_at";
+/// How the client holds the session: `browser` (a JWT pair) or `bearer` (an opaque token).
+pub(crate) const SESSION_KIND: &str = "kind";
+/// A bearer session's token, hashed (SHA-256, hex).
+pub(crate) const SESSION_TOKEN_HASH: &str = "token_hash";
+/// A session's rows by account, live ones first.
+pub(crate) const SESSIONS_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_sessions_account";
+/// Sessions by expiry, for the cleanup.
+pub(crate) const SESSIONS_EXPIRY_INDEX: &str = "idx_aster_forge_auth_sessions_expiry";
+/// The unique index on a bearer session's token hash.
+pub(crate) const SESSIONS_TOKEN_HASH_INDEX: &str = "idx_aster_forge_auth_sessions_token_hash";
+/// The check that keeps the two kinds' columns apart.
+pub(crate) const SESSIONS_KIND_CHECK: &str = "ck_aster_forge_auth_sessions_kind";
+/// The account a session belongs to.
+pub(crate) const SESSIONS_ACCOUNT_KEY: &str = "fk_aster_forge_auth_sessions_account_id";
+
+/// `aster_forge_auth_pending_sign_ins`.
+pub(crate) const PENDING_TABLE: &str = crate::PENDING_SIGN_INS_TABLE;
+/// The pending sign-in's id.
+pub(crate) const PENDING_ID: &str = "id";
+/// Its token, hashed (SHA-256, hex).
+pub(crate) const PENDING_TOKEN_HASH: &str = "token_hash";
+/// The account signing in.
+pub(crate) const PENDING_ACCOUNT_ID: &str = "account_id";
+/// The account's session version when the first factor passed.
+pub(crate) const PENDING_SESSION_VERSION: &str = "session_version";
+/// When the first factor passed.
+pub(crate) const PENDING_CREATED_AT: &str = "created_at";
+/// When the pending sign-in ends.
+pub(crate) const PENDING_EXPIRES_AT: &str = "expires_at";
+/// The unique index on the token hash.
+pub(crate) const PENDING_TOKEN_HASH_INDEX: &str =
+    "idx_aster_forge_auth_pending_sign_ins_token_hash";
+/// Pending sign-ins by account, for the cap.
+pub(crate) const PENDING_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_pending_sign_ins_account";
+/// Pending sign-ins by expiry, for the cleanup.
+pub(crate) const PENDING_EXPIRY_INDEX: &str = "idx_aster_forge_auth_pending_sign_ins_expiry";
+/// The account a pending sign-in belongs to.
+pub(crate) const PENDING_ACCOUNT_KEY: &str = "fk_aster_forge_auth_pending_sign_ins_account_id";
+
+/// Username hold table: a name a registration tried with a taken address, held for the
+/// registration window.
 pub(crate) const HOLD_TABLE: &str = "aster_forge_auth_username_holds";
 /// The held username (primary key).
 pub(crate) const HOLD_USERNAME: &str = "username";

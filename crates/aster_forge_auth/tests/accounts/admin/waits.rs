@@ -78,7 +78,7 @@ pub(crate) async fn an_administrator_whose_sessions_end_while_waiting_signs_in_a
     .await
     .account();
     assert!(alice.id() < bob.id());
-    let admin = session_of(&bob, T0);
+    let admin = session_of(&db, &bob, T0).await;
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let observed = Session::of(&waiter)
@@ -130,7 +130,7 @@ pub(crate) async fn the_administrator_reads_the_clock_after_both_locks(backend: 
     )
     .await
     .account();
-    let admin = session_of(&bob, T0);
+    let admin = session_of(&db, &bob, T0).await;
     let clock = Arc::new(LockAwareClock::new(T0 + 1, T0 + 9));
     let waiting = ready_store(&db, clock.clone()).await;
     let mut connections = independent_connections(&database, 2).await;

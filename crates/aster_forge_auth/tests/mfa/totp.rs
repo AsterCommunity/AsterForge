@@ -300,6 +300,7 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let clock = TestClock::at(T0);
     let ready = migrate_mfa(&db, clock.clone()).await.expect("migrate");
     seed_accounts(&db, &ACCOUNTS).await;
+    let sessions = super::pending::sessions_on(&ready, clock.clone()).await;
     let with_keys = |keys| Stores {
         mfa: MfaStore::connect_with(&ready, keys).expect("store"),
         accounts: AccountStore::connect_with(
@@ -307,6 +308,7 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         )
         .expect("account store"),
+        sessions: sessions.clone(),
     };
     let (old_key, new_key) = (MasterKey::generate(), MasterKey::generate());
     let old = with_keys(MfaSecretKeys::new(old_key.clone()));

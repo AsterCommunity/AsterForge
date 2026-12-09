@@ -21,7 +21,6 @@ same-layer-deps = []
 name = "jwt"
 no-default-features = true
 features = ["jwt"]
-examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy"]
@@ -64,11 +63,13 @@ checks = ["test", "doctest", "clippy", "doc"]
 
 # The account table, its store and its migrations on SQLite, and the lock-order witness over it
 # (`AuthConnection` commits and rolls back); the doctests hold the proofs' compile-fail cases.
+# `test-support` for the session cleanup's pause points.
 [[package.metadata.aster-forge.test]]
 name = "accounts"
 no-default-features = true
-features = ["accounts", "migrations"]
+features = ["accounts", "migrations", "test-support"]
 tests = ["lib", "accounts", "account"]
+examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
@@ -184,10 +185,8 @@ default = ["jwt"]
 jwt = [
     "dep:aster_forge_crypto",
     "aster_forge_crypto/hmac",
-    "dep:async-trait",
     "dep:base64",
     "dep:serde_json",
-    "dep:tokio-util",
 ]
 password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
 login-backoff = [
@@ -207,7 +206,7 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 store = ["dep:aster_forge_db", "dep:sea-orm"]
 # The account table (domain `com.astercosm.forge.auth.accounts`, `accounts::migrations()` with
 # `migrations`) and its store, with the proofs of a first factor and a session its locks take.
-accounts = ["store", "credentials", "jwt", "dep:chrono"]
+accounts = ["store", "credentials", "jwt", "aster_forge_crypto/sha256", "dep:chrono"]
 # The Forge migration sets of the enabled capabilities, for the component that
 # runs the migrations, and with `accounts` the account import (`accounts::import`).
 migrations = [
@@ -279,7 +278,6 @@ aster_forge_logging.workspace = true
 # configuration.
 aster_forge_utils = { workspace = true, features = ["serde"] }
 aster_forge_validation = { workspace = true, optional = true }
-async-trait = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 data-encoding = { workspace = true, optional = true }
@@ -292,7 +290,6 @@ serde.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
-tokio-util = { workspace = true, optional = true }
 # `ExactIdentifier` refuses Unicode format characters (category Cf), as the email parser does.
 unicode-properties = { workspace = true, optional = true }
 uuid.workspace = true
@@ -315,25 +312,10 @@ serde_json.workspace = true
 uuid.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
-[[test]]
-name = "algorithms"
-path = "tests/algorithms.rs"
-required-features = ["jwt"]
-
-[[test]]
-name = "contract"
-path = "tests/contract.rs"
-required-features = ["jwt"]
-
-[[test]]
-name = "refresh_contract"
-path = "tests/refresh_contract.rs"
-required-features = ["jwt"]
-
 [[example]]
 name = "session_flow"
 path = "examples/session_flow.rs"
-required-features = ["jwt"]
+required-features = ["accounts", "migrations"]
 
 [[test]]
 name = "login_backoff"

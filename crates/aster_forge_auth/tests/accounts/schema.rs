@@ -5,7 +5,8 @@ const HOLDS: &str = "aster_forge_auth_username_holds";
 
 use super::*;
 
-/// The accounts set creates the table and the store connects from its `ForgeReady`.
+/// The accounts set creates the account and session tables, and the store connects from its
+/// `ForgeReady`.
 pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
     let ready = migrate(&db, Arc::new(ManualClock::new(at(T0))))
@@ -17,7 +18,12 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE, HOLDS]
+        [
+            TABLE,
+            aster_forge_auth::SESSIONS_TABLE,
+            aster_forge_auth::PENDING_SIGN_INS_TABLE,
+            HOLDS
+        ]
     );
     let store = AccountStore::connect_with(
         &ready,
@@ -51,7 +57,12 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
     assert_eq!(error.domain(), &ACCOUNTS_DOMAIN);
     assert_eq!(
         error.unverified(),
-        [SchemaGap::Table(TABLE), SchemaGap::Table(HOLDS)]
+        [
+            SchemaGap::Table(TABLE),
+            SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE),
+            SchemaGap::Table(aster_forge_auth::PENDING_SIGN_INS_TABLE),
+            SchemaGap::Table(HOLDS)
+        ]
     );
     assert!(
         error

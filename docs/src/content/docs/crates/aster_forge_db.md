@@ -45,7 +45,7 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 | --- | --- |
 | `sqlite` | SQLite 驱动（sea-orm 的 `sqlx-sqlite`，含内置的 libsqlite3），并开启 `sqlite-use-returning-for-3_35` |
 | `postgres` | PostgreSQL 驱动（sea-orm 的 `sqlx-postgres`） |
-| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme |
+| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。启动时还不检查服务器版本（#536） |
 | 都不开 | 能编译。所有数据库 URL 都在 `DatabaseConfig::validate()`（配置加载时）和 `Database::open` 里、连接之前被拒绝，返回不重试的 `DbError::BackendNotCompiled { backend, feature }`，写明要开启的 feature |
 
 - **在哪里选**：产品依赖 `aster_forge_db_migration` 时在它上面选（它把同名 feature 转发给这个 crate），否则在这里选。反过来只在这里开了某个后端、`aster_forge_db_migration` 却没开，构建会失败：这个 crate 声明 `links = "aster_forge_db"`，build script 把编进的后端写进 Cargo 的 `links` 元数据，`aster_forge_db_migration` 的 build script 读到自己缺的后端就报 `cargo::error`，写明要在它上面开哪个 feature。

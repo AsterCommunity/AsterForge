@@ -1,8 +1,9 @@
 //! Every statement on `aster_forge_auth_accounts`. The entity is private to this module, so no
 //! other code can read the table without going through [`live`]: a deleted account is invisible
 //! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`], [`lock_deleted`]
-//! (the purge's lock, which holds deleted accounts only), the page of deleted accounts and the
-//! labels for history are the only reads that see one.
+//! (the purge's lock, which holds deleted accounts only), [`lock_unheld`] (the session cleanup's
+//! lock, which reads ids only), the page of deleted accounts and the labels for history are the
+//! only reads that see one.
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{
@@ -12,7 +13,7 @@ use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_validation::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, LockType, SimpleExpr};
+use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
 use sea_orm::{
     ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QuerySelect as _,
     Select, Set,
@@ -32,7 +33,11 @@ use entity::{ActiveModel, Column, Entity, Model};
 
 /// The table, for the store's schema check.
 pub(super) fn tables() -> Vec<TableSpec> {
-    vec![TableSpec::of::<Entity>()]
+    vec![
+        TableSpec::of::<Entity>(),
+        TableSpec::of::<super::sessions::entity::Entity>(),
+        TableSpec::of::<super::pending::entity::Entity>(),
+    ]
 }
 
 /// The live accounts: the start of every lookup and lock.
@@ -41,7 +46,10 @@ fn live() -> Select<Entity> {
 }
 
 /// The live account `id`.
-pub(super) async fn find(conn: &impl ConnectionTrait, id: AccountId) -> Result<Option<Account>> {
+pub(in crate::accounts) async fn find(
+    conn: &impl ConnectionTrait,
+    id: AccountId,
+) -> Result<Option<Account>> {
     live()
         .filter(Column::Id.eq(id.get()))
         .one(conn)
@@ -105,7 +113,7 @@ pub(super) async fn any_ever(conn: &impl ConnectionTrait) -> Result<bool> {
 }
 
 /// Locks the live account `id` and reads the clock after the lock.
-pub(super) async fn lock(
+pub(in crate::accounts) async fn lock(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
@@ -119,6 +127,33 @@ pub(super) async fn lock(
     };
     let now = clock.now(&row).map_err(AccountStoreError::Clock)?;
     Ok(Some((row.into_row().try_into()?, now)))
+}
+
+/// Locks those of the accounts `ids` no other transaction holds, deleted or not, without waiting
+/// for the others, and returns the ids it locked: one primary-key lookup per id, in id order,
+/// each `FOR UPDATE SKIP LOCKED` on `PostgreSQL` and `MySQL` (`SQLite` holds the writer lock). A
+/// lookup by the whole primary key takes a record lock only, whatever the optimizer makes of the
+/// table's size, so no other account is locked. The session cleanup's lock: an account's lock
+/// comes before its session rows on every path.
+pub(in crate::accounts) async fn lock_unheld(
+    txn: &impl InTransaction,
+    ids: impl IntoIterator<Item = i64>,
+) -> Result<Vec<i64>> {
+    let locking = supports_row_locks(txn.get_database_backend());
+    let mut ids: Vec<i64> = ids.into_iter().collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut held = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut select = Entity::find_by_id(id).select_only().column(Column::Id);
+        if locking {
+            select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
+        }
+        if let Some(locked) = select.into_tuple::<i64>().one(txn).await? {
+            held.push(locked);
+        }
+    }
+    Ok(held)
 }
 
 /// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked

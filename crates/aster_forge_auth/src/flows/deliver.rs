@@ -110,7 +110,11 @@ impl<H: AccountHooks> Inner<H> {
             Target::Account(id) => *id,
             // Look up outside, lock first inside.
             Target::Login(identifier) => {
-                let Some(found) = self.accounts.find_login_in(self.db(), identifier).await? else {
+                let Some(found) = self
+                    .accounts
+                    .find_any_login_in(self.db(), identifier)
+                    .await?
+                else {
                     return Ok(Outcome::Unknown);
                 };
                 found.account().id()

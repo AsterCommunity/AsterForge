@@ -6,7 +6,9 @@ use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
 use aster_forge_db_migration::test_support::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
-use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_db_migration::{
+    ForgeForeignKey, ForgeMigrations, ForgeTableName, MigrationLockOptions, run_product_migrations,
+};
 use aster_forge_test::database::TestDatabase;
 use sea_orm_migration::prelude::*;
 
@@ -16,7 +18,8 @@ use crate::ACCOUNTS_DOMAIN;
 use crate::AccountPublicId;
 use crate::accounts::holds;
 use crate::accounts::migrations::{
-    m20261208_000001_accounts, m20261209_000003_username_holds, migrations, names,
+    m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
+    m20261209_000003_username_holds, migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use aster_forge_validation::email::NormalizedEmail;
@@ -75,13 +78,34 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [names::TABLE, names::HOLD_TABLE]
+        [
+            names::TABLE,
+            names::SESSIONS_TABLE,
+            names::PENDING_TABLE,
+            names::HOLD_TABLE
+        ]
     );
     assert_eq!(
         m20261208_000001_accounts::ENTRY.name(),
         "m20261208_000001_accounts"
     );
     assert_eq!(m20261208_000001_accounts::ENTRY.table(), names::TABLE);
+    assert_eq!(
+        m20261209_000001_sessions::ENTRY.name(),
+        "m20261209_000001_sessions"
+    );
+    assert_eq!(
+        m20261209_000001_sessions::ENTRY.table(),
+        names::SESSIONS_TABLE
+    );
+    assert_eq!(
+        m20261209_000002_pending_sign_ins::ENTRY.name(),
+        "m20261209_000002_pending_sign_ins"
+    );
+    assert_eq!(
+        m20261209_000002_pending_sign_ins::ENTRY.table(),
+        names::PENDING_TABLE
+    );
     assert_eq!(
         m20261209_000003_username_holds::ENTRY.name(),
         "m20261209_000003_username_holds"
@@ -96,6 +120,58 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
+    assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
+    assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
+}
+
+fn pending_table() -> EntityTable {
+    EntityTable::of::<crate::accounts::pending::entity::Entity>()
+        .unique_index(
+            names::PENDING_TOKEN_HASH_INDEX,
+            &[names::PENDING_TOKEN_HASH],
+        )
+        .index(
+            names::PENDING_ACCOUNT_INDEX,
+            &[names::PENDING_ACCOUNT_ID, names::PENDING_CREATED_AT],
+        )
+        .index(names::PENDING_EXPIRY_INDEX, &[names::PENDING_EXPIRES_AT])
+        .binary_key(names::PENDING_ID)
+        .binary_key(names::PENDING_TOKEN_HASH)
+        .foreign_key(ForgeForeignKey::new(
+            names::PENDING_ACCOUNT_KEY,
+            names::PENDING_ACCOUNT_ID,
+            ForgeTableName::new(crate::ACCOUNTS_TABLE),
+            "id",
+        ))
+}
+
+fn session_table() -> EntityTable {
+    EntityTable::of::<crate::accounts::sessions::entity::Entity>()
+        .index(
+            names::SESSIONS_ACCOUNT_INDEX,
+            &[names::SESSION_ACCOUNT_ID, names::SESSION_REVOKED_AT],
+        )
+        .index(
+            names::SESSIONS_EXPIRY_INDEX,
+            &[names::SESSION_REFRESH_EXPIRES_AT],
+        )
+        .unique_index(
+            names::SESSIONS_TOKEN_HASH_INDEX,
+            &[names::SESSION_TOKEN_HASH],
+        )
+        .check(m20261209_000001_sessions::kind_check())
+        .binary_key(names::SESSION_ID)
+        .binary_key(names::SESSION_RESTRICTION)
+        .binary_key(names::SESSION_KIND)
+        .binary_key(names::SESSION_TOKEN_HASH)
+        .binary_key(names::SESSION_CURRENT_REFRESH_JTI)
+        .binary_key(names::SESSION_PREVIOUS_REFRESH_JTI)
+        .foreign_key(ForgeForeignKey::new(
+            names::SESSIONS_ACCOUNT_KEY,
+            names::SESSION_ACCOUNT_ID,
+            ForgeTableName::new(crate::ACCOUNTS_TABLE),
+            "id",
+        ))
 }
 
 fn account_table() -> EntityTable {
@@ -150,7 +226,12 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
         &migrated_db,
         &expected_db,
         ForgeMigrations::new(),
-        [account_table(), holds::entity_table()],
+        [
+            account_table(),
+            session_table(),
+            pending_table(),
+            holds::entity_table(),
+        ],
     )
     .await;
     migrated_db.close().await.expect("close");

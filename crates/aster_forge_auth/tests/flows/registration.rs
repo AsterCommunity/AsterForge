@@ -6,7 +6,6 @@ use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
 use aster_forge_auth::flows::FlowError;
 use aster_forge_db::DbError;
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::login::LoginIdentifier;
 
 use super::*;
 
@@ -125,17 +124,33 @@ async fn answer(world: &World, name: &str, email: &str) -> Answer {
     answer
 }
 
-/// The live account `name`, if any.
+/// The live account `name`, if any, whatever its standing (the sign-in lookup, `find_login_in`,
+/// leaves out an account that may not sign in, such as one awaiting activation).
 pub(super) async fn find(world: &World, name: &str) -> Option<Account> {
+    let backend = world.db.get_database_backend();
+    let placeholder = if backend == DatabaseBackend::Postgres {
+        "$1"
+    } else {
+        "?"
+    };
+    let rows = world
+        .db
+        .query_all_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "SELECT id FROM {ACCOUNTS_TABLE} WHERE username = {placeholder} \
+                 AND deleted_at IS NULL"
+            ),
+            [name.into()],
+        ))
+        .await
+        .expect("query");
+    let id: i64 = rows.first()?.try_get_by_index(0).expect("id");
     world
         .accounts
-        .find_login_in(
-            &world.db,
-            &LoginIdentifier::parse(name, &UsernamePolicy::ASCII_4_TO_16).expect("identifier"),
-        )
+        .find_in(&world.db, AccountId::new(id))
         .await
         .expect("find")
-        .map(|login| login.account().clone())
 }
 
 fn mails_of(world: &World, flow: MailFlow, to: &str) -> usize {

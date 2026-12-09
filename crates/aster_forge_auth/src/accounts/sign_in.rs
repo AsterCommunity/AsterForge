@@ -1,5 +1,6 @@
-//! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] once
-//! the second-factor step completed it, and [`NoSecondFactors`] for a product without them.
+//! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] (a new
+//! session) or [`Reverified`] (in place) once the second-factor step completed it, and
+//! [`NoSecondFactors`] for a product without second factors.
 
 use aster_forge_db::DbError;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, SchemaCheckError, SchemaGap};
@@ -7,18 +8,23 @@ use chrono::{DateTime, Utc};
 
 use super::held::Held;
 use super::model::Account;
-use super::proof::Factors;
+use super::proof::{Factors, FirstFactor};
+use crate::SessionId;
 use crate::account::{AuthTxn, Precedes, stage};
+use purpose::Plan;
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 mod probe;
 #[cfg(all(test, feature = "mfa"))]
 mod tests;
 
-/// A first factor that still counts, on its account locked by
-/// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor), at stage `S` of
-/// the lock order. It signs nobody in: only the second-factor step completes it, in the same
-/// transaction (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors::sign_in`]),
-/// at the `Mfa` stage. Dropping it completes nothing.
+/// A sign-in waiting for its second-factor step, on its account locked by
+/// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor) (a new session,
+/// [`NewSession`]) or [`AccountStore::reverify`](super::AccountStore::reverify) (in place,
+/// [`InPlace`]), at stage `S` of the lock order. It signs nobody in: only the second-factor step
+/// completes it, in the same transaction (`MfaStore::second_factor_in` with feature `mfa`, or
+/// [`NoSecondFactors::sign_in`]), at the `Mfa` stage, with the purpose's input
+/// ([`SignInPurpose`]). Dropping it completes nothing.
 ///
 /// Between the two steps a product locks its own flow row at the `Flow` stage, where
 /// [`Self::auth`] gives the transaction; before it, there is none.
@@ -37,14 +43,14 @@ mod tests;
 /// ```
 #[derive(Debug)]
 #[must_use = "a pending sign-in completes only through the second-factor step"]
-pub struct PendingSignIn<'t, S = stage::Account> {
+pub struct PendingSignIn<'t, S = stage::Account, P = NewSession> {
     held: Held<'t, S>,
-    factors: Factors,
+    purpose: P,
 }
 
-impl<'t, S> PendingSignIn<'t, S> {
-    pub(super) const fn new(held: Held<'t, S>, factors: Factors) -> Self {
-        Self { held, factors }
+impl<'t, S, P> PendingSignIn<'t, S, P> {
+    pub(super) const fn new(held: Held<'t, S>, purpose: P) -> Self {
+        Self { held, purpose }
     }
 
     /// The account, as read under the lock.
@@ -61,28 +67,347 @@ impl<'t, S> PendingSignIn<'t, S> {
 
     /// Moves forward to stage `Next` of the lock order: `Flow` for the product's flow row,
     /// `Mfa` for the second-factor step.
-    pub fn advance<Next>(self) -> PendingSignIn<'t, Next>
+    pub fn advance<Next>(self) -> PendingSignIn<'t, Next, P>
     where
         S: Precedes<Next>,
     {
         PendingSignIn {
             held: self.held.advance(),
-            factors: self.factors,
+            purpose: self.purpose,
         }
-    }
-
-    /// The lock and what the first factor proves, for the second-factor step.
-    pub(crate) fn into_parts(self) -> (Held<'t, S>, Factors) {
-        (self.held, self.factors)
     }
 }
 
-impl<'t> PendingSignIn<'t, stage::Flow> {
+impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
+    /// What the second-factor step is to do with `input`, judged on the account under the lock.
+    pub(crate) fn plan<'a>(&self, input: P::Input<'a>) -> Plan<'a> {
+        purpose::Complete::plan(&self.purpose, self.held.account(), input)
+    }
+
+    /// The witness, for the second-factor step's own reads and writes.
+    #[cfg(feature = "mfa")]
+    pub(crate) const fn step_auth(&self) -> &AuthTxn<'t, stage::Mfa> {
+        self.held.auth()
+    }
+
+    /// Completes the sign-in: only the second-factor step calls it, once the second factor
+    /// passed or the account needs none. Confirming in place writes the session's sign-in time;
+    /// a continued sign-in deletes its pending row.
+    pub(crate) async fn complete(self) -> Result<P::Done<'t>, aster_forge_db::DbError> {
+        purpose::Complete::complete(self.purpose, self.held).await
+    }
+
+    /// What to answer when a code is needed: a new sign-in starts its pending row.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn needed(self) -> Result<P::Needed, aster_forge_db::DbError> {
+        purpose::Complete::needed(self.purpose, self.held).await
+    }
+
+    /// The sign-in can never complete: a continued one deletes its pending row.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn abandon(self) -> Result<(), aster_forge_db::DbError> {
+        purpose::Complete::abandon(self.purpose, self.held).await
+    }
+}
+
+impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
     /// The witness at the `Flow` stage, for the product's own flow row
     /// ([`AuthTxn::transaction`]).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, stage::Flow> {
         self.held.auth()
+    }
+}
+
+/// What the user gave for the second factor of a new session (`MfaStore::second_factor_in` with
+/// feature `mfa`, or [`NoSecondFactors::sign_in`]).
+#[derive(Clone, Copy)]
+pub enum SecondFactorInput<'a> {
+    /// Nothing yet: enough only for an account without a second factor.
+    None,
+    /// A TOTP code (`MfaStore::verify_totp_in`).
+    Totp(&'a str),
+    /// A recovery code (`MfaStore::use_recovery_code_in`).
+    RecoveryCode(&'a str),
+}
+
+impl std::fmt::Debug for SecondFactorInput<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::None => "None",
+            Self::Totp(_) => "Totp(..)",
+            Self::RecoveryCode(_) => "RecoveryCode(..)",
+        })
+    }
+}
+
+/// What a signed-in user gives to confirm in place who they are
+/// ([`AccountStore::reverify`](super::AccountStore::reverify)). The live session already counts as
+/// one factor (47, 2026-12-09), so:
+///
+/// | Account | Confirms | Refused |
+/// |---|---|---|
+/// | With active TOTP | [`Self::Totp`] alone, taking one attempt of the budget first; a passkey with user verification | a password or a passkey with presence only ("ask for the code"); a recovery code, which is for a lost device: sign out and sign in with it |
+/// | Without a second factor | a password (through the `CredentialVerifier`, with its backoff); a passkey | a code |
+///
+/// Whether the account has TOTP is read under its lock.
+#[derive(Clone, Copy)]
+pub enum ReverifyInput<'a> {
+    /// A first factor of this account at its current version: a password
+    /// ([`FirstFactor::password`]) or a passkey ([`FirstFactor::passkey`]).
+    FirstFactor(&'a FirstFactor),
+    /// A TOTP code.
+    Totp(&'a str),
+}
+
+impl std::fmt::Debug for ReverifyInput<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FirstFactor(factor) => {
+                formatter.debug_tuple("FirstFactor").field(factor).finish()
+            }
+            Self::Totp(_) => formatter.write_str("Totp(..)"),
+        }
+    }
+}
+
+/// What a pending sign-in completes into, and with which input: [`NewSession`] and
+/// [`Continued`] with a [`SecondFactorInput`], [`InPlace`] with a [`ReverifyInput`]. Sealed.
+pub trait SignInPurpose: purpose::Complete {}
+
+/// The seal of [`SignInPurpose`], and what only the second-factor step calls.
+pub(crate) mod purpose {
+    use super::{Account, Held, stage};
+
+    /// What the second-factor step does, judged under the account's lock.
+    #[derive(Clone, Copy)]
+    pub enum Plan<'a> {
+        /// Complete.
+        Accept,
+        /// Complete when the account has no active TOTP; else ask for the code.
+        UnlessTotp,
+        /// Check a TOTP code.
+        Totp(&'a str),
+        /// Check a recovery code.
+        RecoveryCode(&'a str),
+        /// A continued sign-in: with the account's active TOTP, ask for the code or check the
+        /// one given; without one, the sign-in waited for a factor that is gone, so start over,
+        /// spending nothing.
+        Pending(super::SecondFactorInput<'a>),
+        /// Refuse.
+        Refuse,
+    }
+
+    /// What a sign-in of this purpose takes and gives.
+    pub trait Complete: Sized {
+        /// What the user gives at the second-factor step.
+        type Input<'a>: Copy;
+        /// [`super::SignedIn`] or [`super::Reverified`].
+        type Done<'t>: std::fmt::Debug;
+        /// What the user is to bring back when a code is needed: a new sign-in's
+        /// [`PendingToken`](crate::accounts::PendingToken); nothing for a continued sign-in or a
+        /// confirmation in place, which already have their own.
+        #[cfg(feature = "mfa")]
+        type Needed: std::fmt::Debug;
+
+        /// What the step is to do with `input`, on `account` as read under its lock.
+        fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a>;
+
+        /// Completes the sign-in on `held`.
+        fn complete(
+            self,
+            held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<Self::Done<'_>, aster_forge_db::DbError>> + Send;
+
+        /// What to answer when a code is needed, on `held`: a new sign-in starts its pending row.
+        #[cfg(feature = "mfa")]
+        fn needed(
+            self,
+            held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<Self::Needed, aster_forge_db::DbError>> + Send;
+
+        /// The sign-in can never complete (the factor it waited for is gone): a continued
+        /// sign-in deletes its pending row on `held`; nothing for the others.
+        #[cfg(feature = "mfa")]
+        fn abandon(
+            self,
+            _held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+            std::future::ready(Ok(()))
+        }
+    }
+}
+
+/// A sign-in that issues a new session ([`super::AccountStore::lock_first_factor`]): it completes
+/// into a [`SignedIn`], with a [`SecondFactorInput`].
+#[derive(Debug)]
+pub struct NewSession {
+    factors: Factors,
+}
+
+impl NewSession {
+    pub(super) const fn new(factors: Factors) -> Self {
+        Self { factors }
+    }
+}
+
+impl SignInPurpose for NewSession {}
+
+impl purpose::Complete for NewSession {
+    type Input<'a> = SecondFactorInput<'a>;
+    type Done<'t> = SignedIn<'t>;
+    #[cfg(feature = "mfa")]
+    type Needed = super::PendingToken;
+
+    fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
+        match (self.factors, input) {
+            (Factors::Both, _) => Plan::Accept,
+            (Factors::FirstOnly, SecondFactorInput::Totp(code)) => Plan::Totp(code),
+            (Factors::FirstOnly, SecondFactorInput::RecoveryCode(code)) => Plan::RecoveryCode(code),
+            (Factors::FirstOnly, SecondFactorInput::None) => Plan::UnlessTotp,
+        }
+    }
+
+    fn complete(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<SignedIn<'_>, aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(SignedIn { held }))
+    }
+
+    #[cfg(feature = "mfa")]
+    async fn needed(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<super::PendingToken, aster_forge_db::DbError> {
+        super::pending::start(&held.auth().transaction(), held.account(), held.locked_at()).await
+    }
+}
+
+/// A sign-in continued from its pending row ([`super::AccountStore::continue_sign_in`]): the
+/// first factor passed in an earlier request, so it completes into a [`SignedIn`] only with a code
+/// ([`SecondFactorInput::Totp`] or [`SecondFactorInput::RecoveryCode`]) of the account's active
+/// TOTP, and completing deletes the row, so the token signs in once. When the account no longer
+/// has TOTP, the step answers "sign in again" without taking an attempt.
+#[derive(Debug)]
+pub struct Continued {
+    pending: String,
+}
+
+impl Continued {
+    pub(super) const fn new(pending: String) -> Self {
+        Self { pending }
+    }
+}
+
+impl<S> PendingSignIn<'_, S, Continued> {
+    /// The pending sign-in's id, for the product's extras row.
+    #[must_use]
+    pub fn pending_id(&self) -> &str {
+        &self.purpose.pending
+    }
+}
+
+impl SignInPurpose for Continued {}
+
+impl purpose::Complete for Continued {
+    type Input<'a> = SecondFactorInput<'a>;
+    type Done<'t> = SignedIn<'t>;
+    #[cfg(feature = "mfa")]
+    type Needed = ();
+
+    fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
+        Plan::Pending(input)
+    }
+
+    async fn complete(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<SignedIn<'_>, aster_forge_db::DbError> {
+        super::pending::delete(&held.auth().transaction(), &self.pending).await?;
+        Ok(SignedIn { held })
+    }
+
+    #[cfg(feature = "mfa")]
+    fn needed(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    #[cfg(feature = "mfa")]
+    async fn abandon(self, held: Held<'_, stage::Mfa>) -> Result<(), aster_forge_db::DbError> {
+        Ok(super::pending::delete(&held.auth().transaction(), &self.pending).await?)
+    }
+}
+
+/// A signed-in user confirming in place who they are ([`super::AccountStore::reverify`]): it
+/// completes into a [`Reverified`] for their session, with a [`ReverifyInput`].
+#[derive(Debug)]
+pub struct InPlace {
+    session: SessionId,
+}
+
+impl InPlace {
+    pub(super) const fn new(session: SessionId) -> Self {
+        Self { session }
+    }
+}
+
+impl SignInPurpose for InPlace {}
+
+impl purpose::Complete for InPlace {
+    type Input<'a> = ReverifyInput<'a>;
+    type Done<'t> = Reverified<'t>;
+    #[cfg(feature = "mfa")]
+    type Needed = ();
+
+    fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a> {
+        match input {
+            ReverifyInput::FirstFactor(factor)
+                if factor.account != account.id()
+                    || factor.session_version != account.session_version() =>
+            {
+                Plan::Refuse
+            }
+            ReverifyInput::FirstFactor(factor) => match factor.factors {
+                Factors::Both => Plan::Accept,
+                Factors::FirstOnly => Plan::UnlessTotp,
+            },
+            ReverifyInput::Totp(code) => Plan::Totp(code),
+        }
+    }
+
+    async fn complete(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<Reverified<'_>, aster_forge_db::DbError> {
+        let signed_in_at = held.locked_at();
+        // The session's row is locked (`reverify`): move only its sign-in time.
+        super::sessions::entity::Entity::update_many()
+            .col_expr(
+                super::sessions::entity::Column::SignedInAt,
+                sea_orm::sea_query::Expr::value(signed_in_at),
+            )
+            .filter(super::sessions::entity::Column::Id.eq(self.session.as_str()))
+            .filter(super::sessions::entity::Column::AccountId.eq(held.account().id().get()))
+            .exec(&held.auth().transaction())
+            .await
+            .map_err(aster_forge_db::DbError::from)?;
+        Ok(Reverified {
+            held,
+            session: self.session,
+            signed_in_at,
+        })
+    }
+
+    #[cfg(feature = "mfa")]
+    fn needed(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 
@@ -103,14 +428,55 @@ pub struct SignedIn<'t> {
 }
 
 impl<'t> SignedIn<'t> {
-    pub(crate) const fn new(held: Held<'t, stage::Mfa>) -> Self {
-        Self { held }
-    }
-
     /// The account's lock, at the `Mfa` stage, for the session's insert.
     #[must_use = "insert the session through the lock's transaction"]
     pub const fn held(&self) -> &Held<'t, stage::Mfa> {
         &self.held
+    }
+
+    /// The account's lock, to move on to later stages.
+    pub fn into_held(self) -> Held<'t, stage::Mfa> {
+        self.held
+    }
+}
+
+/// A signed-in user confirmed in place who they are, with what [`ReverifyInput`] accepts for the
+/// account, under its lock in this transaction: the session's row now holds the new sign-in time,
+/// so it counts as just signed in. The session version did not move, so no session ends. Repeat
+/// the action that asked for a recent sign-in through [`Self::held`]. Only the second-factor step
+/// makes one; it can't leave the transaction's callback.
+///
+/// ```compile_fail,E0277
+/// # fn copied<T: Clone>(_: &T) {}
+/// # fn reverified(reverified: aster_forge_auth::accounts::Reverified<'_>) {
+/// copied(&reverified);
+/// # }
+/// ```
+#[derive(Debug)]
+#[must_use = "repeat the action in this transaction"]
+pub struct Reverified<'t> {
+    held: Held<'t, stage::Mfa>,
+    session: SessionId,
+    signed_in_at: DateTime<Utc>,
+}
+
+impl<'t> Reverified<'t> {
+    /// The account's lock.
+    #[must_use]
+    pub const fn held(&self) -> &Held<'t, stage::Mfa> {
+        &self.held
+    }
+
+    /// The session.
+    #[must_use]
+    pub const fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// Its new sign-in time: the clock read after the account's lock.
+    #[must_use]
+    pub const fn signed_in_at(&self) -> DateTime<Utc> {
+        self.signed_in_at
     }
 
     /// The account's lock, to move on to later stages.
@@ -168,15 +534,23 @@ impl NoSecondFactors {
         }
     }
 
-    /// Completes `pending`: a password or a passkey signs in. A first factor recorded for a
-    /// second-factor step ([`FirstFactor::from_mfa_flow`](super::FirstFactor::from_mfa_flow))
-    /// does not: there is no second factor to pass. Nothing is written either way.
-    #[must_use]
-    pub fn sign_in<'t>(&self, pending: PendingSignIn<'t, stage::Mfa>) -> Option<SignedIn<'t>> {
-        let (held, factors) = pending.into_parts();
-        match factors {
-            Factors::FirstOnly | Factors::Both => Some(SignedIn::new(held)),
-            Factors::AwaitsSecond => None,
+    /// Completes `pending` (a new session or a confirmation in place) with `input`: a password
+    /// or a passkey does. A code, a continued sign-in ([`Continued`]), or a first factor of
+    /// another account or version does not: there is no second factor to pass. Nothing is written
+    /// either way.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`](super::AccountStoreError::Database) when confirming in
+    /// place could not write the sign-in time; return it so the transaction rolls back.
+    pub async fn sign_in<'t, P: SignInPurpose>(
+        &self,
+        pending: PendingSignIn<'t, stage::Mfa, P>,
+        input: P::Input<'_>,
+    ) -> Result<Option<P::Done<'t>>, super::AccountStoreError> {
+        match pending.plan(input) {
+            Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
+            Plan::Pending(_) | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),
         }
     }
 }

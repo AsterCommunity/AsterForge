@@ -87,7 +87,7 @@ pub enum AccountImportOutcome {
 /// | standing | `email_verified_at` set: `Assumed`; `NULL` with a linked identity: `Unchecked` and no password hash; `NULL` without: `AwaitingActivation`, hash kept |
 /// | `password_hash` | copied; empty becomes `NULL` |
 /// | `status` | `active` or `disabled`, anything else refused |
-/// | `session_version` | copied; below 1 refused |
+/// | `session_version` | moved on by one, so every token issued before the upgrade ends; below 1 or at the largest value refused |
 /// | `must_change_password`, `created_at`, `updated_at` | copied |
 /// | `pending_email` | cleared |
 ///

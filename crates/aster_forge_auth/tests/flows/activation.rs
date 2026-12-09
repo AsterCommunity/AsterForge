@@ -31,20 +31,9 @@ async fn confirm(flows: &AccountFlows<Hooks>, link: &str, password: &str) -> Act
 }
 
 async fn standing(world: &World, name: &str) -> String {
-    world
-        .accounts
-        .find_login_in(
-            &world.db,
-            &aster_forge_validation::login::LoginIdentifier::parse(
-                name,
-                &UsernamePolicy::ASCII_4_TO_16,
-            )
-            .expect("identifier"),
-        )
+    find(world, name)
         .await
-        .expect("find")
         .expect("the account")
-        .account()
         .standing()
         .as_str()
         .to_owned()
@@ -140,21 +129,7 @@ pub(super) async fn the_activation_clears_the_allowance(backend: Backend) {
     let world = world(db).await;
     let (flows, _worker) = world.flows();
     registered(&world, "alice").await;
-    let account = world
-        .accounts
-        .find_login_in(
-            &world.db,
-            &aster_forge_validation::login::LoginIdentifier::parse(
-                "alice",
-                &UsernamePolicy::ASCII_4_TO_16,
-            )
-            .expect("identifier"),
-        )
-        .await
-        .expect("find")
-        .expect("alice")
-        .account()
-        .id();
+    let account = find(&world, "alice").await.expect("alice").id();
     let slots = async || {
         let accounts = world.accounts.clone();
         let subject = with_transaction(&AuthConnection::new(&world.db), async |auth| {
@@ -221,21 +196,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
     }
     registered(&world, "gina").await;
     let gina = last_link(&world.hooks, "gina@example.com");
-    let gina_id = world
-        .accounts
-        .find_login_in(
-            &world.db,
-            &aster_forge_validation::login::LoginIdentifier::parse(
-                "gina",
-                &UsernamePolicy::ASCII_4_TO_16,
-            )
-            .expect("identifier"),
-        )
-        .await
-        .expect("find")
-        .expect("gina")
-        .account()
-        .id();
+    let gina_id = find(&world, "gina").await.expect("gina").id();
     world
         .hooks
         .0
@@ -334,11 +295,9 @@ pub(super) async fn a_dead_link_checks_no_password(backend: Backend) {
     let (flows, _worker) = world.flows();
     registered(&world, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
-    let dead = if link.starts_with('A') {
-        format!("B{}", &link[1..])
-    } else {
-        format!("A{}", &link[1..])
-    };
+    let dead = link
+        .strip_prefix('A')
+        .map_or_else(|| format!("A{}", &link[1..]), |rest| format!("B{rest}"));
     for _ in 0..3 {
         assert!(matches!(
             confirm(&flows, &dead, "wrong").await,
