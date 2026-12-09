@@ -25,37 +25,39 @@ where
 
 #[test]
 fn refusals_name_the_setting_and_the_rule_never_the_value() {
-    let refused = |field, problem| Err(MailConfigError { field, problem });
+    let refused = |field, problem| MailConfigError { field, problem };
     assert_eq!(
-        "smtp example.com".parse::<SmtpHost>(),
+        "smtp example.com".parse::<SmtpHost>().unwrap_err(),
         refused(
             MailConfigField::SmtpHost,
             MailConfigProblem::ContainsWhitespace
         )
     );
     assert_eq!(
-        "secret-user@example".parse::<MailFromAddress>(),
+        "secret-user@example"
+            .parse::<MailFromAddress>()
+            .unwrap_err(),
         refused(
             MailConfigField::FromAddress,
             MailConfigProblem::InvalidEmail(aster_forge_validation::ValidationErrorKind::Malformed)
         )
     );
     assert_eq!(
-        "a".repeat(129).parse::<MailFromName>(),
+        "a".repeat(129).parse::<MailFromName>().unwrap_err(),
         refused(
             MailConfigField::FromName,
             MailConfigProblem::TooLong { max_bytes: 128 }
         )
     );
     assert_eq!(
-        "a\nb".parse::<MailTemplateSubject>(),
+        "a\nb".parse::<MailTemplateSubject>().unwrap_err(),
         refused(
             MailConfigField::TemplateSubject,
             MailConfigProblem::MultipleLines
         )
     );
     assert_eq!(
-        " ".parse::<MailTemplateBody>(),
+        " ".parse::<MailTemplateBody>().unwrap_err(),
         refused(MailConfigField::TemplateBody, MailConfigProblem::Empty)
     );
 

@@ -178,7 +178,7 @@ pub enum MailConfigProblem {
         max_bytes: usize,
     },
     /// The value is not an email address by Forge's rules
-    /// ([`NormalizedEmail::parse`]); the kind says which rule.
+    /// ([`NormalizedEmail::parse`](aster_forge_validation::email::NormalizedEmail::parse)); the kind says which rule.
     #[error("must be a valid email address ({0})")]
     InvalidEmail(ValidationErrorKind),
 }

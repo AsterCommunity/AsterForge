@@ -807,11 +807,9 @@ mod tests {
             ]
         );
         assert_eq!(PublicSiteOrigins::default().to_string(), "[]");
-        assert!(
-            "[]".parse::<PublicSiteOrigins>()
-                .unwrap()
-                .as_slice()
-                .is_empty()
+        assert_eq!(
+            "[]".parse::<PublicSiteOrigins>().unwrap(),
+            PublicSiteOrigins::default()
         );
     }
 

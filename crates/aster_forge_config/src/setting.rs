@@ -49,6 +49,8 @@ use std::str::FromStr;
 use aster_forge_utils::avatar::GravatarBaseUrl;
 use aster_forge_utils::setting::{Bounded, Bounds, FiniteF32, Switch};
 use aster_forge_utils::url::PublicSiteOrigins;
+use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
+use aster_forge_validation::email_policy::EmailPolicyList;
 
 use crate::{
     BoxedError, ConfigDefinition, ConfigReadError, ConfigValueLookup, ConfigValueProblem,
@@ -61,8 +63,9 @@ use crate::{
 ///
 /// Forge implements it for [`Bounded`] and [`FiniteF32`] (numbers), [`Switch`] and `bool`
 /// (booleans; `bool` takes only `true` and `false`), `String` and [`MultilineText`] (stored as
-/// given), [`StringList`], and Forge's own settings: [`GravatarBaseUrl`] and [`PublicSiteOrigins`]
-/// here, the mail settings in `aster_forge_mail`. A setting with rules of its own (an origin list,
+/// given), [`StringList`], and Forge's own settings: [`GravatarBaseUrl`], [`PublicSiteOrigins`],
+/// [`DisplayText`], [`PublicAssetUrl`] and [`EmailPolicyList`] here, the mail settings in
+/// `aster_forge_mail`. A setting with rules of its own (an origin list,
 /// an enum selection, a trimmed text) is a type of the product's with its own `FromStr`, `Display`
 /// and `VALUE_TYPE`.
 pub trait SettingValue: FromStr<Err: Error + Send + Sync + 'static> + Display + 'static {
@@ -97,6 +100,18 @@ impl SettingValue for GravatarBaseUrl {
 }
 
 impl SettingValue for PublicSiteOrigins {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
+}
+
+impl<B: TextBounds> SettingValue for DisplayText<B> {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl<B: TextBounds> SettingValue for PublicAssetUrl<B> {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+}
+
+impl SettingValue for EmailPolicyList {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
 }
 

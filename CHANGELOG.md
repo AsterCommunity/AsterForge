@@ -1590,6 +1590,15 @@ cutover: stop old instances before the new one migrates. (#139)
     two readers skipped an invalid stored value or entry; a stored value that does not parse now
     follows #478's rule: refused at startup, the last good value kept while running).
     `parse_public_site_origin_entries` is private.
+  - `aster_forge_validation`'s text settings, the same way (#501): `display::DisplayText<B>` and
+    `display::PublicAssetUrl<B>`, bounded by a `TextBounds` marker (`MAX_BYTES`, `NAME`, as
+    `Bounds` does for `Bounded`), and `email_policy::EmailPolicyList` as a JSON-array setting
+    (compact JSON of its sorted entries). Their `SettingValue` impls live in `aster_forge_config`,
+    which now depends on `aster_forge_validation`; the stored forms are the ones products' normalizers
+    wrote. Removed: `normalize_bounded_display_text`, `normalize_public_asset_url`,
+    `normalize_email_policy_items` and the lenient readers `display_text_or_default`,
+    `public_asset_url_or_default`, `strip_control_chars` and `EmailPolicyList::from_items_lossy`,
+    which replaced or skipped an invalid stored value at startup too.
   - Removed: `ConfigDefinition`'s public fields, `ConfigDefinition::private_system()`,
     `ConfigNormalizer` and the `normalize_fn` field, `read_parsed`, `normalize_parsed`,
     `normalize_string_enum_set_selection` (use `parse_string_enum_set_selection`, whose result is

@@ -364,3 +364,68 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
         "https://m.example/avatar"
     );
 }
+
+/// The validation crate's text settings through a registry: the trimmed or canonical form is
+/// stored, reads back, and a refusal is the typed `ValidationError`.
+#[test]
+fn validation_text_settings_check_and_store_their_canonical_form() {
+    use aster_forge_validation::ValidationError;
+    use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
+    use aster_forge_validation::email_policy::EmailPolicyList;
+
+    enum Title {}
+    impl TextBounds for Title {
+        const MAX_BYTES: usize = 8;
+        const NAME: &'static str = "branding_title";
+    }
+
+    const TITLE_TEXT: ConfigKey<DisplayText<Title>> =
+        ConfigKey::new("branding_title", DisplayText::default);
+    const FAVICON: ConfigKey<PublicAssetUrl<Title>> =
+        ConfigKey::new("branding_favicon_url", PublicAssetUrl::default);
+    const ALLOW: ConfigKey<EmailPolicyList> =
+        ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
+    static VALIDATION_TEXT: ConfigRegistry = ConfigRegistry::new(&[
+        TITLE_TEXT.definition(),
+        FAVICON.definition(),
+        ALLOW.definition(),
+    ]);
+
+    assert_eq!(
+        ALLOW.definition().value_type(),
+        ConfigValueType::StringArray
+    );
+    assert_eq!(ALLOW.definition().default_storage(), "[]");
+    let lookup = HashMap::<String, String>::new();
+    let normalize = |key: &str, value: &str| VALIDATION_TEXT.normalize_value(&lookup, key, value);
+
+    assert_eq!(normalize("branding_title", "  Aster  ").unwrap(), "Aster");
+    assert_eq!(
+        normalize("branding_favicon_url", " /i.svg ").unwrap(),
+        "/i.svg"
+    );
+    let saved = normalize(
+        "auth_local_email_allowlist",
+        r#"[" B@X.example ", "@a.example"]"#,
+    )
+    .unwrap();
+    assert_eq!(saved, r#"["a.example","b@x.example"]"#);
+    assert_eq!(
+        normalize("auth_local_email_allowlist", &saved).unwrap(),
+        saved
+    );
+    assert!(
+        ALLOW
+            .read(&stored("auth_local_email_allowlist", &saved))
+            .unwrap()
+            .matches("b@x.example", "x.example")
+    );
+
+    let error = normalize("branding_title", "secret-title").unwrap_err();
+    let ConfigCoreError::InvalidTypedValue { key, source } = &error else {
+        panic!("unexpected {error:?}");
+    };
+    assert_eq!(key, "branding_title");
+    assert!(source.downcast_ref::<ValidationError>().is_some());
+    assert!(!chain_text(&error).contains("secret"));
+}
