@@ -534,13 +534,17 @@ fn a_str_enum_type_is_a_setting() {
         ConfigKey::new("texture_preview_engine", || PreviewEngine::Skin3d);
     static ENGINE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[ENGINE.definition()]);
 
-    assert_setting_round_trips(&ENGINE, &["skin-3d", "skin-2d"]);
+    let values: Vec<&str> = PreviewEngine::ALL
+        .iter()
+        .map(|engine| engine.as_str())
+        .collect();
+    assert_eq!(values, ["skin-3d", "skin-2d"]);
+    assert_setting_round_trips(&ENGINE, &values);
     assert_eq!(
         ENGINE.definition().value_type(),
         ConfigValueType::StringEnum
     );
     assert_eq!(ENGINE.definition().default_storage(), "skin-3d");
-    assert!(PreviewEngine::ALL.contains(&PreviewEngine::Skin2d));
 
     let lookup = HashMap::<String, String>::new();
     assert_eq!(
@@ -563,6 +567,16 @@ fn a_str_enum_type_is_a_setting() {
         Some(["skin-3d", "skin-2d"].as_slice())
     );
     assert!(!chain_text(&error).contains("secret"));
+    // Exact values only: no trimming, and no legacy single-item array (#399's wrapper does that).
+    for refused in [" skin-2d", r#"["skin-2d"]"#] {
+        assert!(
+            matches!(
+                ENGINE_REGISTRY.normalize_value(&lookup, "texture_preview_engine", refused),
+                Err(ConfigCoreError::InvalidTypedValue { .. })
+            ),
+            "{refused}"
+        );
+    }
     assert_eq!(
         ENGINE
             .read(&stored("texture_preview_engine", "skin-2d"))

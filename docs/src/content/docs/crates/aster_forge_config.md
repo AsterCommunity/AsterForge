@@ -616,7 +616,9 @@ let audit_value = aster_forge_config::config_value_audit_string(
 aster_forge_macros::str_enum! {
     /// Which renderer draws texture previews.
     pub enum TexturePreviewEngine {
+        /// The 3D renderer.
         Skin3d => "skin-3d",
+        /// The 2D renderer.
         Skin2d => "skin-2d",
     }
 }
@@ -626,11 +628,12 @@ impl aster_forge_config::SettingValue for TexturePreviewEngine {
         aster_forge_config::ConfigValueType::StringEnum;
 }
 
+/// The texture preview renderer.
 pub const TEXTURE_PREVIEW_ENGINE: aster_forge_config::ConfigKey<TexturePreviewEngine> =
     aster_forge_config::ConfigKey::new("texture_preview_engine", || TexturePreviewEngine::Skin3d);
 ```
 
-`str_enum!` 的 `FromStr` 只认精确的值，不接受下面的历史单元素数组；需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`，直到 #399 的 TODO(1.0) 迁移改写了旧值。
+`str_enum!` 的 `FromStr` 只认精确的值：不 trim（`" skin-2d"` 被拒绝），也不接受下面的历史单元素数组。需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`（见下一节），直到 #399 的 TODO(1.0) 迁移改写了旧值。注意两者的差别：包装类型会先 trim，拒绝时返回 `ConfigValueProblem::NotAllowed`；去掉包装后改由 `str_enum!` 解析，不再 trim，拒绝时返回 `StrEnumError`，产品的错误映射要一并调整。
 
 ### String Enum 兼容解析
 
@@ -639,34 +642,37 @@ enum set 写成 `["quality"]`，产品的单选类型如果要兼容这类历史
 `parse_single_string_enum_selection()`：
 
 ```rust
-use aster_forge_config::{ConfigValueProblem, ConfigValueType, SettingValue};
+use aster_forge_config::ConfigValueProblem;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PreviewProfile {
-    Fast,
-    Quality,
-}
-
-impl PreviewProfile {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "fast" => Some(Self::Fast),
-            "quality" => Some(Self::Quality),
-            _ => None,
-        }
+aster_forge_macros::str_enum! {
+    /// A preview quality profile.
+    pub enum PreviewProfile {
+        /// Faster, lower quality.
+        Fast => "fast",
+        /// Slower, higher quality.
+        Quality => "quality",
     }
 }
 
-impl std::str::FromStr for PreviewProfile {
+/// The stored setting: a `PreviewProfile`, or a legacy single-item array of one (#399).
+pub struct StoredPreviewProfile(pub PreviewProfile);
+
+impl std::str::FromStr for StoredPreviewProfile {
     type Err = ConfigValueProblem;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        aster_forge_config::parse_single_string_enum_selection(value, "fast or quality", Self::parse)
+        aster_forge_config::parse_single_string_enum_selection(value, "fast or quality", |item| {
+            item.parse().ok()
+        })
+        .map(Self)
     }
 }
 
-// Display 写回 "fast" / "quality"；SettingValue::VALUE_TYPE 是 ConfigValueType::StringEnum。
-assert_eq!(r#"["quality"]"#.parse::<PreviewProfile>()?, PreviewProfile::Quality);
+// Display 写回 self.0.as_str()；SettingValue::VALUE_TYPE 是 ConfigValueType::StringEnum。
+assert_eq!(
+    r#"["quality"]"#.parse::<StoredPreviewProfile>().unwrap().0,
+    PreviewProfile::Quality
+);
 ```
 
 Forge 只处理“标量字符串或单元素字符串数组”这层兼容格式。具体枚举值、默认值、错误映射和业务含义仍然留在产品类型。
@@ -676,19 +682,13 @@ Forge 只处理“标量字符串或单元素字符串数组”这层兼容格�
 `string_enum_set` 配置值应该存成 JSON string array。产品侧仍然拥有具体 enum、默认集合和业务含义，Forge 只统一解析、unknown 检查、duplicate 检查，并按权威 enum 顺序返回，产品类型的 `Display` 就按这个顺序写回，API 输入顺序不会造成无意义 diff。
 
 ```rust
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AuditAction {
-    ConfigUpdate,
-    UserLogin,
-}
-
-const ALL_ACTIONS: &[AuditAction] = &[AuditAction::ConfigUpdate, AuditAction::UserLogin];
-
-fn parse_action(value: &str) -> Option<AuditAction> {
-    match value {
-        "config_update" => Some(AuditAction::ConfigUpdate),
-        "user_login" => Some(AuditAction::UserLogin),
-        _ => None,
+aster_forge_macros::str_enum! {
+    /// An audited action.
+    pub enum AuditAction {
+        /// A configuration change.
+        ConfigUpdate => "config_update",
+        /// A sign-in.
+        UserLogin => "user_login",
     }
 }
 
@@ -696,14 +696,15 @@ fn parse_action(value: &str) -> Option<AuditAction> {
 let actions = aster_forge_config::parse_string_enum_set_selection(
     r#"["user_login","config_update"]"#,
     "audit action",
-    ALL_ACTIONS,
-    parse_action,
-)?;
+    AuditAction::ALL,
+    |item| item.parse().ok(),
+)
+.unwrap();
 
 assert_eq!(actions, vec![AuditAction::ConfigUpdate, AuditAction::UserLogin]);
 ```
 
-`parse_action` 认识、但不在权威顺序里的项也按 unknown 拒绝，不会被悄悄丢掉。
+`parse` 认识、但不在权威顺序里的项也按 unknown 拒绝，不会被悄悄丢掉。
 
 ### String Array 解析
 

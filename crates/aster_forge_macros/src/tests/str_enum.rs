@@ -102,13 +102,27 @@ mod shadowed {
     trait Display {}
     impl FromStr for String {}
     impl Display for String {}
+    type Result = ();
     str_enum! { enum Local { Known => "known" } }
 
-    fn uses_shadowed_traits<T: FromStr + Display>() {}
+    /// A caller trait whose `as_str(&self)` method probing would find before the inherent one.
+    trait AsStr {
+        fn as_str(&self) -> &'static str;
+    }
+
+    impl AsStr for Local {
+        fn as_str(&self) -> &'static str {
+            "shadowed"
+        }
+    }
+
+    fn uses_shadowed_traits<T: FromStr + Display>() -> Result {}
 
     #[test]
     fn generated_paths_are_hygienic() {
         uses_shadowed_traits::<String>();
+        // `Display` and `Serialize` use the inherent `as_str`, not the caller's trait.
+        assert_eq!(AsStr::as_str(&Local::Known), "shadowed");
         assert_eq!("known".parse::<Local>(), Ok(Local::Known));
         assert_eq!(Local::ALL, [Local::Known]);
         assert_eq!(Local::Known.to_string(), "known");
@@ -117,4 +131,43 @@ mod shadowed {
             serde_json::json!("known")
         );
     }
+}
+
+/// The expansion names everything by absolute path, so it compiles without the prelude.
+#[no_implicit_prelude]
+mod no_prelude {
+    crate::str_enum! {
+        /// Declared where nothing is imported.
+        enum Bare {
+            /// The only value.
+            Only => "only",
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn expands_without_the_prelude() {
+        ::core::assert_eq!(Bare::Only.as_str(), "only");
+        ::core::assert_eq!(Bare::ALL, [Bare::Only]);
+        ::core::assert_eq!(
+            <Bare as ::core::str::FromStr>::from_str("only"),
+            ::core::result::Result::Ok(Bare::Only)
+        );
+    }
+}
+
+mod declared {
+    str_enum! {
+        /// Declared in a child module with crate visibility.
+        pub(crate) enum Visible {
+            /// The only value.
+            One => "one",
+        }
+    }
+}
+
+/// `as_str` and `ALL` take the enum's visibility: a sibling module reaches them.
+#[test]
+fn as_str_and_all_take_the_enum_visibility() {
+    assert_eq!(declared::Visible::ALL, [declared::Visible::One]);
+    assert_eq!(declared::Visible::One.as_str(), "one");
 }

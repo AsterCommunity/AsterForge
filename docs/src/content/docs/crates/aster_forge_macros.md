@@ -69,17 +69,17 @@ str_enum! {
     }
 }
 
-assert_eq!("rename".parse::<ConflictPolicy>()?, ConflictPolicy::Rename);
+assert_eq!("rename".parse::<ConflictPolicy>().unwrap(), ConflictPolicy::Rename);
 assert_eq!(ConflictPolicy::Overwrite.as_str(), "overwrite");
 let refused = "skip".parse::<ConflictPolicy>().unwrap_err();
 assert_eq!(refused.to_string(), "ConflictPolicy must be one of: rename, overwrite");
 ```
 
-`FromStr` 精确匹配、区分大小写、不 trim；其他字符串返回 `StrEnumError`，`type_name()` 和 `allowed()` 给出类型名和允许的值，`Display` 不含输入。`ALL` 按声明顺序列出所有变体，`as_str` 和 `ALL` 的可见性与 enum 相同。Serde 经 `as_str` / `FromStr` 读写字符串，非字符串和未知值都拒绝。用作运行时设置时再加一行 `impl aster_forge_config::SettingValue`（`VALUE_TYPE` 为 `StringEnum`），见 [aster_forge_config](/crates/aster_forge_config/)。
+`FromStr` 精确匹配、区分大小写、不 trim；其他字符串返回 `StrEnumError`，`type_name()` 和 `allowed()` 给出类型名和允许的值，`Display` 不含输入。`ALL` 按声明顺序列出所有变体，`as_str` 和 `ALL` 的可见性与 enum 相同。Serde 经 `as_str` / `FromStr` 读写字符串，非字符串和未知值都拒绝：未知字符串的错误是 `StrEnumError` 的文本，不含输入；非字符串（数字、布尔、null、数组、对象）得到反序列化器自己的类型错误，可能显示输入（serde_json 会写 ``invalid type: integer `1` ``）。用作运行时设置时再加一行 `impl aster_forge_config::SettingValue`（`VALUE_TYPE` 为 `StringEnum`），见 [aster_forge_config](/crates/aster_forge_config/)。
 
 ## 声明与错误边界
 
-至少需要一个已知变体。`wire_enum!` 的 `Unknown` 是保留名称；两个宏里值重复都会产生编译错误，`str_enum!` 的空字符串值也是编译错误。已知变体元数据用于文档，不支持单变体 cfg 或自定义 Serde 表示；条件开关作用于整个宏调用。生成代码用明确的 std/core/serde 路径，避免调用方类型同名导致捕获。
+至少需要一个已知变体。`wire_enum!` 的 `Unknown` 是保留名称；两个宏里值重复都会产生编译错误，`str_enum!` 的空字符串值也是编译错误。已知变体元数据用于文档，不支持单变体 cfg 或自定义 Serde 表示；条件开关作用于整个宏调用。生成代码的 derive、类型和函数都用明确的 std/core/serde 路径（`Self::as_str` 而不是方法调用），避免调用方类型、trait 同名或缺少 prelude 导致捕获。
 
 未知字符串不代表可信、可执行或成功。响应体大小限制、协议状态判断、错误呈现及日志脱敏由调用方负责。手动构造 `Unknown("ready".into())` 序列化后再读取会得到已知变体 Ready；无损保证针对 wire 字符串，不保证人为构造的非规范 enum 变体身份。
 
@@ -87,9 +87,9 @@ assert_eq!(refused.to_string(), "ConflictPolicy must be one of: rename, overwrit
 
 - 已知值及未知值的 String/JSON 往返；大小写、空值、Unicode、控制字符及长字符串。
 - 拒绝 null、数字、布尔、对象和数组；不静默转换类型。
-- 调用方遮蔽 String/From 时依然可展开。
+- 调用方遮蔽 String/From（`wire_enum!`）或 String/FromStr/Display/Result、提供同名 `as_str(&self)` trait 方法、或在 `#[no_implicit_prelude]` 模块里调用（`str_enum!`）时依然可展开且行为不变。
 - 重复 wire 值、保留名称和空声明的 compile-fail 测试；`str_enum!` 另有空值的 compile-fail 测试。
-- `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串、非字符串 JSON）都被拒绝且错误不含输入；用作设置时通过 `aster_forge_config::test_support::assert_setting_round_trips`。
+- `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串）都被拒绝且错误不含输入，非字符串 JSON 也被拒绝；`as_str` 和 `ALL` 在声明模块外按 enum 的可见性可用；用作设置时通过 `aster_forge_config::test_support::assert_setting_round_trips`。
 - 通过消费者测试验证实际协议枚举的已知值与执行策略。
 
 ```sh

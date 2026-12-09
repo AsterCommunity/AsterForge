@@ -72,7 +72,15 @@ macro_rules! wire_enum {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, Hash, ::serde::Serialize, ::serde::Deserialize)]
+        #[derive(
+            ::core::fmt::Debug,
+            ::core::clone::Clone,
+            ::core::cmp::PartialEq,
+            ::core::cmp::Eq,
+            ::core::hash::Hash,
+            ::serde::Serialize,
+            ::serde::Deserialize,
+        )]
         #[serde(from = "::std::string::String", into = "::std::string::String")]
         $visibility enum $name {
             $($(#[$variant_meta])* $variant,)+
@@ -162,7 +170,10 @@ impl std::error::Error for StrEnumError {}
 ///   [`StrEnumError`] that names the type and lists the values, never the input;
 /// - `ALL: &[Self]`, every variant in declaration order;
 /// - Serde `Serialize` and `Deserialize` as the value's string, through `as_str` and `FromStr`.
-///   Consumers depend directly on `serde` (the `derive` feature is not needed).
+///   A string that is not a value is refused with the [`StrEnumError`] text; a non-string input
+///   gets the deserializer's own type error, which may show it (serde_json writes
+///   ``invalid type: integer `1` ``). Consumers depend directly on `serde` (the `derive` feature
+///   is not needed).
 ///
 /// `as_str` and `ALL` take the enum's visibility. Values are written out: there is no renaming
 /// from variant names.
@@ -221,7 +232,14 @@ macro_rules! str_enum {
         }
     ) => {
         $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[derive(
+            ::core::fmt::Debug,
+            ::core::clone::Clone,
+            ::core::marker::Copy,
+            ::core::cmp::PartialEq,
+            ::core::cmp::Eq,
+            ::core::hash::Hash,
+        )]
         $visibility enum $name {
             $($(#[$variant_meta])* $variant,)+
         }
@@ -247,7 +265,7 @@ macro_rules! str_enum {
 
             /// The value, as it is written and stored.
             #[must_use]
-            $visibility const fn as_str(self) -> &'static str {
+            $visibility const fn as_str(self) -> &'static ::core::primitive::str {
                 match self {
                     $(Self::$variant => $value,)+
                 }
@@ -256,14 +274,14 @@ macro_rules! str_enum {
 
         impl ::core::fmt::Display for $name {
             fn fmt(&self, formatter: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-                formatter.write_str(self.as_str())
+                formatter.write_str(Self::as_str(*self))
             }
         }
 
         impl ::core::str::FromStr for $name {
             type Err = $crate::StrEnumError;
 
-            fn from_str(value: &str) -> ::core::result::Result<Self, Self::Err> {
+            fn from_str(value: &::core::primitive::str) -> ::core::result::Result<Self, Self::Err> {
                 #[deny(unreachable_patterns)]
                 match value {
                     $($value => ::core::result::Result::Ok(Self::$variant),)+
@@ -280,7 +298,7 @@ macro_rules! str_enum {
             where
                 S: ::serde::Serializer,
             {
-                serializer.serialize_str(self.as_str())
+                serializer.serialize_str(Self::as_str(*self))
             }
         }
 
