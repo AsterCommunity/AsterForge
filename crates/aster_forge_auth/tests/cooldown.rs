@@ -342,6 +342,9 @@ async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
 // --- Backends -----------------------------------------------------------------------------------
 
 async fn contract(backend: Backend) {
+    // First: every later case takes plain cooldowns, which a take beyond the count would also
+    // let through, before this case's own check of the count.
+    a_window_admits_its_count_per_period(backend).await;
     the_set_makes_the_store_ready(backend).await;
     a_cooldown_refuses_until_the_period_ends(backend).await;
     a_changed_period_is_another_window(backend).await;
@@ -363,7 +366,6 @@ async fn contract(backend: Backend) {
     a_restart_during_cleanup_survives_clock_skew(backend).await;
     database_errors_hide_driver_text(backend).await;
     find_reads_when_a_cooldown_ends(backend).await;
-    a_window_admits_its_count_per_period(backend).await;
     every_window_needs_a_free_slot(backend).await;
     every_subject_needs_a_free_slot(backend).await;
     windows_of_one_period_share_their_slots(backend).await;
