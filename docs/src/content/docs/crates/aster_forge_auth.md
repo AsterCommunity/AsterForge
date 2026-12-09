@@ -148,7 +148,7 @@ use aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, Logi
 let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy::default(), time_source.clone());
 
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
-let source = aster_forge_middleware::actix::client_ip::real_ip_from_headers(
+let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
     req.headers(), peer_ip, &trusted_proxies);
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。

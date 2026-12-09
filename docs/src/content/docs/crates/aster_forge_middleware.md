@@ -32,9 +32,9 @@ title: "aster_forge_middleware"
 aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认启用 `actix`，不启用 `metrics`。Axum 产品必须关闭默认 feature，避免引入 Actix。`shared` 核心不要求任何 transport feature。
+默认启用 `actix`，不启用 `metrics`。Axum 产品必须关闭默认 feature，避免引入 Actix。各关注点模块根上的框架无关核心不要求任何 transport feature。
 
-如果产品要使用 `aster_forge_middleware::actix::metrics::MetricsMiddleware`，需要显式开启：
+如果产品要使用 `aster_forge_middleware::metrics::actix::MetricsMiddleware`，需要显式开启：
 
 ```toml
 aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", features = ["metrics"] }
@@ -42,18 +42,20 @@ aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge",
 
 ## 能力与模块边界
 
-| 能力 | 共享核心 | Actix 适配 | Axum 适配 |
-| --- | --- | --- | --- |
-| CSRF | `shared::csrf`：token、常量时间比较、来源校验、错误分类 | `actix::csrf`：request/cookie helpers | `axum::csrf`：helpers、`CsrfConfig` + `csrf` |
-| Runtime CORS | `shared::cors`：policy、错误类型、同一份校验/响应头引擎 | `RuntimeCors` + `RuntimeCorsConfig` | `RuntimeCorsConfig` + `runtime_cors` |
-| Client IP | `aster_forge_utils::net`：IP/CIDR 与 forwarded 解析 | `actix::client_ip` | `axum::client_ip`：HTTP headers、ConnectInfo |
-| Rate limit | `shared::rate_limit`：限流档位（`RateLimitTier`）、按 cache 选模式、governor quota、normalized string keys、retry metadata、决策指标 | `actix::rate_limit`：rate-limit config/extractor/middleware | `axum::rate_limit`：IP/string middleware |
-| Request ID | 两端统一生成新的 UUID v4 | `RequestIdMiddleware` | `request_id` |
-| Security headers | `shared::security_headers`：默认值 | `default_headers()` | `security_headers` |
-| HTTP metrics | `aster_forge_metrics`：recorder | `MetricsMiddleware` | `metrics` |
-| 抓取端点 Basic auth | `aster_forge_metrics::MetricsBasicAuthConfig` + `aster_forge_auth::PasswordHashRuntime` | `metrics_auth::{MetricsBasicAuth, MetricsBasicAuthMiddleware}` | 无 |
+每个关注点是一个模块：框架无关的核心在模块根上，Actix 与 Axum 适配是它的 `actix`、`axum` 子模块，分别由同名 feature 开启。每个公开项只有一个路径，crate 根不做 re-export，适配模块也不再转出核心项。
 
-已有 Actix helper/type import 保持有效。CSRF 校验、CORS policy 和 keyed limiter 来自 `shared`，纯机械件的新接入优先使用 `shared::*`。Actix 的 `CsrfTokenNames` 只适配 HTTP 0.2 header 类型，保留 `header_name()` 的原有返回类型；共享核心与 Axum 使用 HTTP 1 header 类型。两种 adapter 共用同一份名称校验规则。
+| 能力 | 核心（模块根） | Actix 适配 | Axum 适配 |
+| --- | --- | --- | --- |
+| CSRF | `csrf`：token、常量时间比较、来源校验、错误分类 | `csrf::actix`：request/cookie helpers | `csrf::axum`：helpers、`CsrfConfig` + `csrf` |
+| Runtime CORS | `cors`：policy、错误类型、同一份校验/响应头引擎 | `cors::actix`：`RuntimeCors` + `RuntimeCorsConfig` | `cors::axum`：`RuntimeCorsConfig` + `runtime_cors` |
+| Client IP | `client_ip`（解析规则在 `aster_forge_utils::net`：IP/CIDR 与 forwarded 解析） | `client_ip::actix` | `client_ip::axum`：HTTP headers、ConnectInfo |
+| Rate limit | `rate_limit`：限流档位（`RateLimitTier`）、按 cache 选模式、governor quota、normalized string keys、retry metadata、决策指标 | `rate_limit::actix`：rate-limit config/extractor/middleware | `rate_limit::axum`：IP/string middleware |
+| Request ID | 两端统一生成新的 UUID v4 | `request_id::actix::RequestIdMiddleware` | `request_id::axum::request_id` |
+| Security headers | `security_headers`：默认值 | `security_headers::actix::default_headers()` | `security_headers::axum::security_headers` |
+| HTTP metrics | `aster_forge_metrics`：recorder | `metrics::actix::MetricsMiddleware` | `metrics::axum::metrics` |
+| 抓取端点 Basic auth | `aster_forge_metrics::MetricsBasicAuthConfig` + `aster_forge_auth::PasswordHashRuntime` | `metrics_auth::actix::{MetricsBasicAuth, MetricsBasicAuthMiddleware}` | 无 |
+
+CSRF 校验、CORS policy 和 keyed limiter 在各模块根上，两种适配共用。Actix 的 `CsrfTokenNames` 只适配 HTTP 0.2 header 类型，保留 `header_name()` 的原有返回类型；共享核心与 Axum 使用 HTTP 1 header 类型。两种 adapter 共用同一份名称校验规则。
 
 ## Axum 接入
 
@@ -66,7 +68,8 @@ aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge",
 
 ```rust
 use axum::{Router, middleware, routing::get};
-use aster_forge_middleware::axum::{request_id, security_headers};
+use aster_forge_middleware::request_id::axum::request_id;
+use aster_forge_middleware::security_headers::axum::security_headers;
 
 let app: Router = Router::new()
     .route("/health", get(|| async { "ok" }))
@@ -101,7 +104,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 ### CORS 策略拒绝响应
 
 两种 transport 的 `RuntimeCorsConfig::rejection_response(factory)` 接收同一个
-`shared::cors::CorsRejection`（也从各自 `cors` 模块导出）：`OriginNotAllowed`、
+`cors::CorsRejection`：`OriginNotAllowed`、
 `MethodNotAllowed`、`HeadersNotAllowed` 分别表示来源、preflight 方法或请求头未获允许。
 factory 同步返回框架响应：Axum 为 `Response`，Actix 为 `HttpResponse`。产品可捕获自身状态，
 注入错误码、状态和 JSON envelope；Forge 不要求或依赖任何产品响应类型。
@@ -148,7 +151,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 
 ## Rate Limit
 
-模块：`shared::rate_limit`（框架无关的档位、模式选择、governor quota 与指标）与 `actix::rate_limit`（Actix 适配）；Axum 见上文。
+模块：`rate_limit`（框架无关的档位、模式选择、governor quota 与指标）与 `rate_limit::actix`（Actix 适配）；Axum 见上文。
 
 主要类型和函数：
 
@@ -232,10 +235,10 @@ Forge 负责产品无关的 rate-limit 机械行为：
 
 ```rust
 use aster_forge_cache::{GcraFallback, GcraLimiter};
-use aster_forge_middleware::actix::rate_limit::{
-    GcraLimitConfig, RateLimit, RateLimitTier, build_ip_rate_limit_config_with_rejection_response,
+use aster_forge_middleware::rate_limit::actix::{
+    RateLimit, build_ip_rate_limit_config_with_rejection_response,
 };
-use aster_forge_middleware::shared::rate_limit::RateLimitMetrics;
+use aster_forge_middleware::rate_limit::{GcraLimitConfig, RateLimitMetrics, RateLimitTier};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 const API_TIER: ReverseDns = ReverseDns::new("com.example.product.rate-limit.api");
@@ -248,8 +251,8 @@ fn build_config(
     // 产品配置字段声明为 `TrustedProxies`，非法条目在加载配置时拒绝启动。
     trusted_proxies: aster_forge_utils::net::TrustedProxies,
     metrics: RateLimitMetrics,
-) -> aster_forge_middleware::actix::rate_limit::RateLimiterConfig<
-    aster_forge_middleware::actix::rate_limit::TrustedProxyIpKeyExtractor,
+) -> aster_forge_middleware::rate_limit::actix::RateLimiterConfig<
+    aster_forge_middleware::rate_limit::actix::TrustedProxyIpKeyExtractor,
 > {
     build_ip_rate_limit_config_with_rejection_response(
         limiter,
@@ -280,7 +283,7 @@ RateLimit 外层（Actix 中后添加的 `.wrap(...)` 先执行）；放在 Rate
 
 ```rust
 use aster_forge_cache::GcraFallback;
-use aster_forge_middleware::shared::rate_limit::{
+use aster_forge_middleware::rate_limit::{
     GcraLimitConfig, NormalizedStringRateLimiter, RateLimitMetrics, RateLimitTier,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -305,7 +308,7 @@ if let Some(rejection) = limiter.check("User@Example.com").await {
 
 ## Client IP
 
-模块：`aster_forge_middleware::actix::client_ip`
+模块：`aster_forge_middleware::client_ip::actix`
 
 主要函数：
 
@@ -317,7 +320,7 @@ header 解析逻辑的场景。通过可信代理链确定的 forwarded 值支�
 `IPv4:port` 与 `[IPv6]:port` 形式；非法值回退到 direct peer。
 
 ```rust
-use aster_forge_middleware::actix::client_ip::real_ip_from_headers;
+use aster_forge_middleware::client_ip::actix::real_ip_from_headers;
 
 let peer = req.peer_addr().map(|socket| socket.ip());
 let client_ip = peer.map(|peer| {
@@ -337,7 +340,7 @@ let client_ip = peer.map(|peer| {
 
 ## Metrics
 
-模块：`aster_forge_middleware::actix::metrics`
+模块：`aster_forge_middleware::metrics::actix`
 
 主要类型：
 
@@ -347,7 +350,7 @@ let client_ip = peer.map(|peer| {
 接入方式：
 
 ```rust
-use aster_forge_middleware::actix::metrics::MetricsMiddleware;
+use aster_forge_middleware::metrics::actix::MetricsMiddleware;
 use aster_forge_metrics::SharedMetricsRecorder;
 
 app.app_data(web::Data::new(metrics as SharedMetricsRecorder))
@@ -364,7 +367,7 @@ label 低基数。
 
 ## Metrics Basic Auth
 
-模块：`aster_forge_middleware::actix::metrics_auth`（`metrics-auth` feature，隐含 `actix`）
+模块：`aster_forge_middleware::metrics_auth::actix`（`metrics-auth` feature，隐含 `actix`）
 
 主要类型：
 
@@ -383,7 +386,7 @@ aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", fe
 接入方式：
 
 ```rust
-use aster_forge_middleware::actix::metrics_auth::{
+use aster_forge_middleware::metrics_auth::actix::{
     MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
 };
 
@@ -420,7 +423,7 @@ HttpServer::new(move || {
 
 ## Runtime CORS
 
-模块：`aster_forge_middleware::actix::cors`
+模块：`aster_forge_middleware::cors::actix`
 
 主要类型：
 
@@ -460,9 +463,8 @@ Forge 负责产品无关的 Actix CORS 机械行为：
 
 ```rust
 use actix_web::{Error, dev::ServiceRequest, web};
-use aster_forge_middleware::actix::cors::{
-    CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCors, RuntimeCorsConfig,
-};
+use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
+use aster_forge_middleware::cors::{CorsMiddlewareError, CorsMiddlewareErrorKind};
 
 fn runtime_cors() -> RuntimeCors {
     RuntimeCors::new(
@@ -502,7 +504,7 @@ HTTP(S) origin、public site URL 和 CSRF 来源解析不受这个 CORS 专用�
 
 ## CSRF
 
-模块：`shared::csrf`（框架无关）与 `actix::csrf`（Actix request adapter）；Axum 见上文。
+模块：`csrf`（框架无关）与 `csrf::actix`（Actix request adapter）；Axum 见上文。
 
 主要 API：
 
@@ -539,11 +541,10 @@ Forge 只做产品无关的 CSRF 机制：
 use std::sync::OnceLock;
 
 use actix_web::{HttpRequest, dev::ServiceRequest};
-use aster_forge_middleware::actix::csrf::{
-    CsrfError, CsrfTokenNames, RequestSourceMode,
-    ensure_double_submit_token_with_names,
-    ensure_service_request_source_allowed,
+use aster_forge_middleware::csrf::actix::{
+    CsrfTokenNames, ensure_double_submit_token_with_names, ensure_service_request_source_allowed,
 };
+use aster_forge_middleware::csrf::{CsrfError, RequestSourceMode};
 
 static CSRF_NAMES: OnceLock<CsrfTokenNames> = OnceLock::new();
 
@@ -578,7 +579,7 @@ fn csrf_header_for_cors() -> &'static str {
 
 ## Request ID
 
-模块：`aster_forge_middleware::actix::request_id`
+模块：`aster_forge_middleware::request_id::actix`
 
 主要类型：
 
@@ -588,7 +589,7 @@ fn csrf_header_for_cors() -> &'static str {
 接入方式：
 
 ```rust
-use aster_forge_middleware::actix::request_id::RequestIdMiddleware;
+use aster_forge_middleware::request_id::actix::RequestIdMiddleware;
 
 app.wrap(RequestIdMiddleware)
 ```
@@ -619,7 +620,7 @@ app.wrap(RequestIdMiddleware)
 
 ## Security headers
 
-模块：`aster_forge_middleware::actix::security_headers`
+模块：`aster_forge_middleware::security_headers::actix`
 
 主要 API：
 
@@ -631,7 +632,7 @@ app.wrap(RequestIdMiddleware)
 接入方式：
 
 ```rust
-use aster_forge_middleware::actix::security_headers::default_headers;
+use aster_forge_middleware::security_headers::actix::default_headers;
 
 app.wrap(default_headers())
 ```
@@ -662,7 +663,7 @@ app.wrap(default_headers())
 `tests/cors_rejection_contract.rs`，通过真实 Actix Service/Axum Router 验证响应和回调边界。
 Axum 测试使用 `tower::ServiceExt::oneshot`。双 transport feature 还会运行跨框架
 request ID/security/CORS 契约测试，包括拒绝响应的一致性。限流并发验证共享 burst，额度恢复使用
-governor fake clock，不依赖 sleep。共享模式在 `shared::rate_limit::tier` 的单元测试里用确定性的共享存储替身
+governor fake clock，不依赖 sleep。共享模式在 `rate_limit::tier` 的单元测试里用确定性的共享存储替身
 （`ManualClock`）覆盖模式选择、启动回落、两个实例共享一个 burst、`Local` 降级与恢复的日志边沿、`Refuse`
 拒绝、命令错误、key 哈希和指标；`shared-rate-limit-redis` 测试集（`tests/shared_rate_limit_redis.rs`，需要
 Docker）在真实 Redis 上验证两个实例的并发 burst 恰好放行 `burst`、Redis 中没有明文 IP、停掉并重启 Redis
