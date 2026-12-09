@@ -1,14 +1,22 @@
 //! Accounts that never activated are removed one registration window (an hour here) after their
-//! registration, together with the expired holds, so a free address and a taken one look the
-//! same afterwards too (47, 2026-12-09).
+//! registration, with their name's hold, in the run that frees the names of registrations with a
+//! taken address, in one order, so a free address and a taken one look the same afterwards too
+//! (47, 2026-12-09). An account existed once for good, whatever the removal deletes.
 
 use std::num::NonZeroU32;
 
+use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
+use aster_forge_auth::credentials::PasswordHash;
 use aster_forge_auth::flows::{Activation, Removed};
+use aster_forge_db::testing::interleave::Scenario;
+use aster_forge_validation::email::NormalizedEmail;
 
 use super::activation::confirm;
-use super::registration::{Answer, PASSWORD, answer, find, mails_of, registered};
+use super::registration::{Answer, PASSWORD, answer, find, mails_of, register_as, registered};
 use super::*;
+
+/// The username hold table.
+const HOLDS: &str = "aster_forge_auth_username_holds";
 
 fn limit() -> NonZeroU32 {
     NonZeroU32::new(100).expect("limit")
@@ -48,22 +56,20 @@ pub(super) async fn an_unactivated_account_is_removed_after_its_window(backend: 
     world.clock.set(at(T0 + 3599));
     assert_eq!(
         flows.delete_unactivated(limit()).await.expect("upkeep"),
-        Removed {
-            holds: 4,
-            accounts: 0,
-            kept: 0
-        },
-        "a second before the window ends: the four placeholders, no hold, no account"
+        Removed::default(),
+        "a second before the window ends: no hold, no account (registrations leave no placeholder)"
     );
     world.clock.set(at(T0 + 3600));
     assert_eq!(
         flows.delete_unactivated(limit()).await.expect("upkeep"),
         Removed {
-            holds: 1,
+            holds: 2,
             accounts: 1,
-            kept: 1
+            placeholders: 0,
+            kept: 1,
+            skipped: 0,
         },
-        "erin's hold and alice, together; dave kept"
+        "erin's and bobby's holds (bobby keeps his name: activated), alice with hers; dave kept"
     );
     assert!(find(&world, "alice").await.is_none(), "alice is removed");
     assert_eq!(
@@ -225,8 +231,9 @@ pub(super) async fn an_account_activated_meanwhile_stays(backend: Backend) {
 }
 
 /// Accounts the product keeps and accounts whose removal fails never stall the removal: with
-/// `limit` of them first in id order, the run pages past them and removes the one behind. A kept
-/// account's transaction rolls back, what the hook wrote included.
+/// `limit` of them first in the run's order (`held_until`, then the name), the run pages past them
+/// and removes the one behind. A kept account's transaction rolls back, what the hook wrote and
+/// the hold's delete included; a failing one is counted as skipped.
 pub(super) async fn kept_and_failing_accounts_do_not_stall_the_removal(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -252,10 +259,13 @@ pub(super) async fn kept_and_failing_accounts_do_not_stall_the_removal(backend: 
         .await
         .expect("a failing account does not fail the run");
     assert_eq!(
-        (removed.accounts, removed.kept),
-        (1, 1),
+        (removed.accounts, removed.kept, removed.skipped),
+        (1, 1, 1),
         "the run paged past the kept and the failing account"
     );
+    for name in ["kept1", "failing"] {
+        assert!(name_taken(&world, name).await, "{name} keeps its hold");
+    }
     assert!(find(&world, "removed").await.is_none());
     let kept_account = find(&world, "kept1").await.expect("kept1 stays");
     assert!(
@@ -361,7 +371,11 @@ pub(super) async fn a_referenced_account_is_skipped(backend: Backend) {
     world.clock.set(at(T0 + 3600));
     let (flows, _worker) = world.flows();
     let removed = flows.delete_unactivated(limit()).await.expect("upkeep");
-    assert_eq!(removed.accounts, 1, "bobby; alice is still referenced");
+    assert_eq!(
+        (removed.accounts, removed.skipped),
+        (1, 1),
+        "bobby; alice is still referenced"
+    );
     assert!(find(&world, "alice").await.is_some());
     assert!(find(&world, "bobby").await.is_none());
     world.db.close().await.expect("close");
@@ -386,7 +400,11 @@ pub(super) async fn a_refusing_trigger_is_skipped() {
     world.clock.set(at(T0 + 3600));
     let (flows, _worker) = world.flows();
     let removed = flows.delete_unactivated(limit()).await.expect("upkeep");
-    assert_eq!(removed.accounts, 1, "bobby; the trigger keeps alice");
+    assert_eq!(
+        (removed.accounts, removed.skipped),
+        (1, 1),
+        "bobby; the trigger keeps alice"
+    );
     assert!(find(&world, "alice").await.is_some());
     assert!(find(&world, "bobby").await.is_none());
     world.db.close().await.expect("close");
@@ -438,6 +456,315 @@ pub(super) async fn a_held_account_is_skipped(backend: Backend) {
         "the next run removes her"
     );
     holder.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Whether `name` is taken for a new registration: an account has it, live or deleted, or a hold
+/// (a placeholder holds nothing).
+async fn name_taken(world: &World, name: &str) -> bool {
+    let backend = world.db.get_database_backend();
+    let (first, second, epoch) = if backend == DatabaseBackend::Postgres {
+        ("$1", "$2", "$3")
+    } else {
+        ("?", "?", "?")
+    };
+    let rows = world
+        .db
+        .query_all_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "SELECT username FROM {ACCOUNTS_TABLE} WHERE username = {first} \
+                 UNION ALL SELECT username FROM {HOLDS} WHERE username = {second} \
+                 AND held_until > {epoch}"
+            ),
+            [name.into(), name.into(), at(0).into()],
+        ))
+        .await
+        .expect("query");
+    !rows.is_empty()
+}
+
+/// Inserts a hold on `name` until `until`, as a registration with a taken address leaves one.
+async fn seed_hold(world: &World, name: &str, until: DateTime<Utc>) {
+    let backend = world.db.get_database_backend();
+    let placeholders = if backend == DatabaseBackend::Postgres {
+        "$1, $2"
+    } else {
+        "?, ?"
+    };
+    world
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!("INSERT INTO {HOLDS} (username, held_until) VALUES ({placeholders})"),
+            [name.into(), until.into()],
+        ))
+        .await
+        .expect("a hold");
+}
+
+/// A registration with `email` taken whose product commits without holding the name: the claim's
+/// placeholder stays, holding nothing.
+async fn claimed_only(accounts: &AccountStore, db: &DatabaseConnection, name: &str) {
+    let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
+    let email = NormalizedEmail::parse("alice@example.com").expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let created = accounts
+            .create(
+                auth,
+                NewAccount {
+                    username: &username,
+                    email: &email,
+                    password: &hash,
+                    standing: NewStanding::AwaitingActivation,
+                    must_change_password: false,
+                },
+            )
+            .await?;
+        assert!(
+            matches!(created, Created::EmailTaken(_)),
+            "alice's address is taken"
+        );
+        Ok::<_, aster_forge_auth::accounts::AccountStoreError>(())
+    })
+    .await
+    .expect("claimed");
+}
+
+/// The removal of the last account, one that never activated, does not offer first-run setup
+/// again: whether an account ever existed is recorded with the first one and never deleted. Its
+/// name and address register again.
+pub(super) async fn the_last_removal_keeps_setup_closed(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    assert!(
+        !world.accounts.any_ever_in(&world.db).await.expect("any"),
+        "no account yet: setup is open"
+    );
+    registered(&world, "alice").await;
+    assert!(world.accounts.any_ever_in(&world.db).await.expect("any"));
+    world.clock.set(at(T0 + 3600));
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        flows
+            .delete_unactivated(limit())
+            .await
+            .expect("upkeep")
+            .accounts,
+        1
+    );
+    assert!(
+        find(&world, "alice").await.is_none(),
+        "the only account is gone"
+    );
+    assert!(
+        world.accounts.any_ever_in(&world.db).await.expect("any"),
+        "an account existed: first-run setup stays closed"
+    );
+    assert_eq!(
+        answer(&world, "alice", "alice@example.com").await,
+        Answer::CheckYourMail
+    );
+    assert!(
+        find(&world, "alice").await.is_some(),
+        "the name and the address registered again"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Waiting out the window cannot tell a free address from a taken one, whatever the backlog and
+/// the limit: two instances, alike but for the address alice registers with (free in one, taken
+/// in the other), with earlier holds and accounts in front of hers, run the removal with a limit
+/// of 1, run after run; after each, her name is free in both or in neither.
+pub(super) async fn a_name_is_freed_alike_behind_a_backlog(backend: Backend) {
+    /// Holds expiring before alice's, more than any number of passes a run once made.
+    const BACKLOG: i64 = 65;
+    let (free_database, free_db) = backend.open().await;
+    let (taken_database, taken_db) = backend.open().await;
+    let worlds = [world(free_db).await, world(taken_db).await];
+    for (world, owner) in worlds
+        .iter()
+        .zip(["owner@example.com", "alice@example.com"])
+    {
+        for index in 0..BACKLOG {
+            seed_hold(world, &format!("backlog{index:02}"), at(T0 + 3000 + index)).await;
+        }
+        for name in ["early1", "early2"] {
+            registered(world, name).await;
+        }
+        assert_eq!(answer(world, "owner", owner).await, Answer::CheckYourMail);
+        world.clock.set(at(T0 + 5));
+        assert_eq!(
+            answer(world, "alice", "alice@example.com").await,
+            Answer::CheckYourMail
+        );
+        world.clock.set(at(T0 + 3605));
+    }
+    assert!(
+        find(&worlds[0], "alice").await.is_some(),
+        "free: an account"
+    );
+    assert!(find(&worlds[1], "alice").await.is_none(), "taken: a hold");
+    let one = NonZeroU32::new(1).expect("limit");
+    let mut runs = 0;
+    loop {
+        runs += 1;
+        let (mut taken, mut freed) = (Vec::new(), Vec::new());
+        for world in &worlds {
+            let (flows, _worker) = world.flows();
+            let removed = flows.delete_unactivated(one).await.expect("upkeep");
+            freed.push(removed.holds + removed.accounts);
+            taken.push(name_taken(world, "alice").await);
+        }
+        assert_eq!(
+            taken[0], taken[1],
+            "after run {runs}: alice's name is free in both instances or in neither"
+        );
+        assert_eq!(freed, [1, 1], "run {runs}: one name in each");
+        if !taken[0] {
+            break;
+        }
+        assert!(runs < 100, "alice's name is freed");
+    }
+    assert_eq!(
+        runs,
+        BACKLOG + 4,
+        "the backlog, early1, early2 and owner first, then alice"
+    );
+    for world in worlds {
+        world.db.close().await.expect("close");
+    }
+    free_database.cleanup().await;
+    taken_database.cleanup().await;
+}
+
+/// A name held between the placeholders' select and their delete keeps its hold: the delete is
+/// fenced on the row being a placeholder still (on `SQLite` too, where nothing else protects it).
+pub(super) async fn a_hold_taken_while_placeholders_go_survives(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    claimed_only(&world.accounts, &world.db, "dave").await;
+    let (flows, worker) = world.flows();
+    let scenario = Scenario::new();
+    let selected = scenario
+        .arm("username_holds.placeholders_selected")
+        .expect("arm");
+    let upkeep = {
+        let flows = flows.clone();
+        scenario.spawn(
+            "upkeep",
+            async move { flows.delete_unactivated(limit()).await },
+        )
+    };
+    let paused = selected
+        .reached()
+        .await
+        .expect("the upkeep selected dave's placeholder");
+    let running = start(worker);
+    assert_eq!(
+        register_as(&world, &flows, "dave", "alice@example.com", false)
+            .await
+            .expect("registered"),
+        Answer::CheckYourMail,
+        "held now, for an hour"
+    );
+    running.drain().await;
+    selected.disarm();
+    paused.release();
+    assert_eq!(
+        upkeep
+            .join()
+            .await
+            .expect("upkeep")
+            .expect("delete")
+            .placeholders,
+        0,
+        "dave's row is not the placeholder it selected"
+    );
+    assert!(name_taken(&world, "dave").await, "the hold survives");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The placeholders' upkeep waits for no registration (`PostgreSQL` and `MySQL`): with a
+/// placeholder claimed by an uncommitted registration, the run returns at once and skips it.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    claimed_only(&world.accounts, &world.db, "dave").await;
+    let racing = independent_connections(&database, 1)
+        .await
+        .pop()
+        .expect("racing");
+    let racing_accounts = AccountStore::connect_with(
+        &ready_on(&racing, &world.clock).await,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("accounts");
+    let (claimed, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let claiming = {
+        let (claimed, release) = (claimed.clone(), release.clone());
+        let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+        tokio::spawn(async move {
+            let username = UsernamePolicy::ASCII_4_TO_16
+                .parse("dave")
+                .expect("username");
+            let email = NormalizedEmail::parse("alice@example.com").expect("address");
+            with_transaction(&AuthConnection::new(&racing), async |auth| {
+                let created = racing_accounts
+                    .create(
+                        auth,
+                        NewAccount {
+                            username: &username,
+                            email: &email,
+                            password: &hash,
+                            standing: NewStanding::AwaitingActivation,
+                            must_change_password: false,
+                        },
+                    )
+                    .await?;
+                assert!(matches!(created, Created::EmailTaken(_)));
+                claimed.notify_one();
+                release.notified().await;
+                Ok::<_, aster_forge_auth::accounts::AccountStoreError>(())
+            })
+            .await
+            .expect("the claim commits");
+            racing.close().await.expect("close");
+        })
+    };
+    claimed.notified().await;
+    let (flows, _worker) = world.flows();
+    let removed = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        flows.delete_unactivated(limit()),
+    )
+    .await
+    .expect("the upkeep does not wait for the claim")
+    .expect("upkeep");
+    assert_eq!(removed.placeholders, 0, "dave's claimed row is skipped");
+    release.notify_one();
+    claiming.await.expect("claiming");
+    assert_eq!(
+        flows
+            .delete_unactivated(limit())
+            .await
+            .expect("upkeep")
+            .placeholders,
+        1,
+        "once the claim committed, the next run deletes dave's placeholder"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

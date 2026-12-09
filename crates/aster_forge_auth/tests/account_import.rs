@@ -576,20 +576,20 @@ async fn mysql_account_import() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sqlite_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::Sqlite).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Sqlite)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::Sqlite).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::Postgres).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Postgres)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::MySql).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::MySql)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::MySql).await;
 }

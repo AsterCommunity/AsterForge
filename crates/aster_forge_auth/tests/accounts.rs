@@ -116,7 +116,6 @@ async fn on_a_server(backend: Backend) {
 /// own: nested in the contract, their futures would outgrow a debug test thread's stack.
 async fn holds_and_sign_in(backend: Backend) {
     Box::pin(a_hold_answers_as_an_account_would(backend)).await;
-    Box::pin(a_hold_taken_during_upkeep_survives(backend)).await;
     Box::pin(an_account_that_may_not_sign_in_is_absent_at_sign_in(
         backend,
     ))
@@ -128,7 +127,6 @@ async fn holds_and_sign_in(backend: Backend) {
 async fn holds_on_a_server(backend: Backend) {
     Box::pin(holds_and_sign_in(backend)).await;
     Box::pin(a_concurrent_create_of_a_held_name_waits(backend)).await;
-    Box::pin(the_upkeep_skips_a_claimed_name(backend)).await;
     Box::pin(registrations_with_one_taken_address_do_not_deadlock(
         backend,
     ))
@@ -206,12 +204,11 @@ use create::{
     concurrent_creates_of_one_address_have_one_winner,
     concurrent_creates_of_one_name_have_one_winner, taken_names_and_addresses_are_outcomes,
 };
+use holds::a_hold_answers_as_an_account_would;
 #[cfg(feature = "database-container-tests")]
 use holds::{
     a_concurrent_create_of_a_held_name_waits, registrations_with_one_taken_address_do_not_deadlock,
-    the_upkeep_skips_a_claimed_name,
 };
-use holds::{a_hold_answers_as_an_account_would, a_hold_taken_during_upkeep_survives};
 use lists::{
     a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
     filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,

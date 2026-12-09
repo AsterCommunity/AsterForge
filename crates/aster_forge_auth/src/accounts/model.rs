@@ -214,8 +214,10 @@ impl Account {
         self.created_at
     }
 
-    /// When the account is removed if it is still awaiting activation then: a registration's
-    /// window end, set by `AccountStore::create` for an account created awaiting activation.
+    /// The end of a registration's window, set by `AccountStore::create` for an account created
+    /// awaiting activation: from then on, if it is still awaiting activation, the account may be
+    /// removed. Nothing removes it at that moment: the next run of the product's periodic
+    /// `AccountFlows::delete_unactivated` after it does, unless the product's hook keeps it.
     /// `None` for every other account, imported ones included, which are never removed this way.
     #[must_use]
     pub const fn registration_expires_at(&self) -> Option<DateTime<Utc>> {

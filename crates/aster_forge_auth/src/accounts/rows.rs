@@ -1,6 +1,6 @@
 //! Every statement on `aster_forge_auth_accounts`. The entity is private to this module, so no
 //! other code can read the table without going through [`live`]: a deleted account is invisible
-//! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`], [`lock_deleted`]
+//! to every lookup and lock. The taken-key check of [`insert`], [`lock_deleted`]
 //! (the purge's lock, which holds deleted accounts only), [`lock_unheld`] (the session cleanup's
 //! lock, which reads ids only), the page of deleted accounts and the labels for history are the
 //! only reads that see one.
@@ -21,7 +21,7 @@ use sea_orm::{
 
 use super::error::{AccountStoreError, Result};
 use super::model::{
-    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
+    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount,
 };
 use crate::credentials::PasswordHash;
 use crate::{AccountId, AccountPublicId, SessionVersion};
@@ -98,18 +98,6 @@ pub(super) async fn find_login(
     }))
 }
 
-/// Whether any row exists, deleted accounts included.
-pub(super) async fn any_ever(conn: &impl ConnectionTrait) -> Result<bool> {
-    Ok(Entity::find()
-        .select_only()
-        .column(Column::Id)
-        .limit(1)
-        .into_tuple::<i64>()
-        .one(conn)
-        .await?
-        .is_some())
-}
-
 /// Locks the live account `id` and reads the clock after the lock.
 pub(crate) async fn lock(
     txn: &impl InTransaction,
@@ -154,33 +142,22 @@ pub(crate) async fn lock_unheld(
     Ok(held)
 }
 
-/// The ids of live accounts awaiting activation whose registration window ended at or before
-/// `now`, after `after` in id order, at most `limit`: the candidates of the removal of accounts that
-/// never activated. A plain read. Accounts without a window end (imported ones) are never among
-/// them.
+/// The id of the live account named `username`: the removal of accounts that never activated
+/// finds a hold's account so. A plain read; the removal locks the account by its id next, and
+/// judges it under that lock.
 #[cfg(feature = "flows")]
-pub(in crate::accounts) async fn unactivated(
+pub(in crate::accounts) async fn live_id_named(
     conn: &impl ConnectionTrait,
-    now: DateTime<Utc>,
-    after: Option<AccountId>,
-    limit: u64,
-) -> Result<Vec<AccountId>> {
-    use sea_orm::QueryOrder as _;
-    let mut select = live()
+    username: &str,
+) -> Result<Option<AccountId>> {
+    Ok(live()
         .select_only()
         .column(Column::Id)
-        .filter(Column::EmailStanding.eq(EmailStanding::AwaitingActivation.as_str()))
-        .filter(Column::RegistrationExpiresAt.lte(now));
-    if let Some(after) = after {
-        select = select.filter(Column::Id.gt(after.get()));
-    }
-    let ids: Vec<i64> = select
-        .order_by_asc(Column::Id)
-        .limit(limit)
-        .into_tuple()
-        .all(conn)
-        .await?;
-    Ok(ids.into_iter().map(AccountId::new).collect())
+        .filter(Column::Username.eq(username))
+        .into_tuple::<i64>()
+        .one(conn)
+        .await?
+        .map(AccountId::new))
 }
 
 /// Deletes the row of the live account `id` for good: the removal of an account that never
@@ -234,13 +211,23 @@ pub(super) enum Insert {
 /// the address is, a generated key was (the id behind a lagging `PostgreSQL` sequence, or the
 /// public id): it inserts once more with new ones, and a second refusal is
 /// [`AccountStoreError::GeneratedKeyTaken`].
+///
+/// `registration_ends` is the account's registration window end ([`Account::registration_expires_at`]):
+/// `Some` exactly for an account created awaiting activation.
 pub(super) async fn insert(
     txn: &impl InTransaction,
     clock: &Clock,
     new: NewAccount<'_>,
-    window: TimeDelta,
+    registration_ends: Option<DateTime<Utc>>,
 ) -> Result<Insert> {
-    insert_with_ids(txn, clock, new, window, AccountPublicId::generate).await
+    insert_with_ids(
+        txn,
+        clock,
+        new,
+        registration_ends,
+        AccountPublicId::generate,
+    )
+    .await
 }
 
 /// How many times [`insert`] tries, with new generated keys each time.
@@ -251,25 +238,30 @@ async fn insert_with_ids(
     txn: &impl InTransaction,
     clock: &Clock,
     new: NewAccount<'_>,
-    window: TimeDelta,
+    registration_ends: Option<DateTime<Utc>>,
     mut next_id: impl FnMut() -> AccountPublicId,
 ) -> Result<Insert> {
     for _ in 0..INSERT_ATTEMPTS {
         let public_id = next_id();
-        let Some(inserted) = insert_locked(txn, new_row(new, public_id)).await? else {
+        let Some(inserted) = insert_locked(txn, new_row(new, public_id, registration_ends)).await?
+        else {
             match taken_key(txn, new).await? {
                 Some(taken) => return Ok(taken),
                 // Neither the name nor the address: a generated key (the id or the public id).
                 None => continue,
             }
         };
-        return stamp_new(clock, new, window, public_id, inserted).await;
+        return stamp_new(clock, new, registration_ends, public_id, inserted).await;
     }
     Err(AccountStoreError::GeneratedKeyTaken)
 }
 
 /// The row [`insert`] writes, with placeholder times.
-fn new_row(new: NewAccount<'_>, public_id: AccountPublicId) -> ActiveModel {
+fn new_row(
+    new: NewAccount<'_>,
+    public_id: AccountPublicId,
+    registration_ends: Option<DateTime<Utc>>,
+) -> ActiveModel {
     ActiveModel {
         public_id: Set(public_id.to_string()),
         username: Set(new.username.as_str().to_owned()),
@@ -284,7 +276,7 @@ fn new_row(new: NewAccount<'_>, public_id: AccountPublicId) -> ActiveModel {
         deleted_at: Set(None),
         created_at: Set(DateTime::UNIX_EPOCH),
         updated_at: Set(DateTime::UNIX_EPOCH),
-        registration_expires_at: Set(None),
+        registration_expires_at: Set(registration_ends),
         ..Default::default()
     }
 }
@@ -315,41 +307,21 @@ async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Resul
 async fn stamp_new(
     clock: &Clock,
     new: NewAccount<'_>,
-    window: TimeDelta,
+    registration_ends: Option<DateTime<Utc>>,
     public_id: AccountPublicId,
     inserted: Inserted<'_, Entity>,
 ) -> Result<Insert> {
     let id = AccountId::new(*inserted.key());
-    // An account a registration creates awaiting activation ends with its registration window.
-    let (created_at, registration_expires_at) = match new.standing {
-        NewStanding::AwaitingActivation => {
-            let [created_at, _, expires_at] = inserted
-                .stamp(
-                    clock,
-                    [
-                        (Column::CreatedAt, TimeDelta::zero()),
-                        (Column::UpdatedAt, TimeDelta::zero()),
-                        (Column::RegistrationExpiresAt, window),
-                    ],
-                )
-                .await
-                .map_err(AccountStoreError::AfterInsert)?;
-            (created_at, Some(expires_at))
-        }
-        NewStanding::Assumed => {
-            let [created_at, _] = inserted
-                .stamp(
-                    clock,
-                    [
-                        (Column::CreatedAt, TimeDelta::zero()),
-                        (Column::UpdatedAt, TimeDelta::zero()),
-                    ],
-                )
-                .await
-                .map_err(AccountStoreError::AfterInsert)?;
-            (created_at, None)
-        }
-    };
+    let [created_at, _] = inserted
+        .stamp(
+            clock,
+            [
+                (Column::CreatedAt, TimeDelta::zero()),
+                (Column::UpdatedAt, TimeDelta::zero()),
+            ],
+        )
+        .await
+        .map_err(AccountStoreError::AfterInsert)?;
     let account = Account {
         id,
         public_id,
@@ -361,7 +333,7 @@ async fn stamp_new(
         must_change_password: new.must_change_password,
         session_version: SessionVersion::new(1),
         created_at,
-        registration_expires_at,
+        registration_expires_at: registration_ends,
     };
     Ok(Insert::Inserted(account, created_at))
 }

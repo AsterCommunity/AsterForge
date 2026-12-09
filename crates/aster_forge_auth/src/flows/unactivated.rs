@@ -1,4 +1,4 @@
-//! Removing accounts that never activated, with the holds of names tried with a taken address:
+//! Freeing the names of registrations that never activated, removing their accounts with them:
 //! [`AccountFlows::delete_unactivated`] (47, 2026-12-09).
 
 use std::num::NonZeroU32;
@@ -10,44 +10,64 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 use super::error::FlowError;
 use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner};
-use crate::accounts::{AccountStore, AccountStoreError};
+use crate::accounts::{AccountStore, AccountStoreError, ExpiredHold};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::{AccountId, AuthConnection, AuthTxn};
 
-/// At most this many passes of `limit` expired holds a run deletes: every hold expired by the
-/// run's time, unless registrations outpace the upkeep by that much.
-const HOLD_PASSES: u32 = 64;
+/// At most this many passes of `limit` placeholders a run deletes.
+const PLACEHOLDER_PASSES: u32 = 64;
 
-/// What [`AccountFlows::delete_unactivated`] removed.
+/// What [`AccountFlows::delete_unactivated`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Removed {
-    /// Username holds that had expired, and the placeholders registrations leave.
+    /// Names freed without an account to remove: expired holds of registrations with a taken
+    /// address, and of accounts activated since (their account keeps the name).
     pub holds: u64,
-    /// Accounts that never activated within their registration window.
+    /// Accounts that never activated within their registration window, removed with their
+    /// name's hold.
     pub accounts: u64,
-    /// Accounts the product's hook kept (something was granted to them).
+    /// Placeholders deleted: rows that held no name.
+    pub placeholders: u64,
+    /// Accounts the product's hook kept (something was granted to them), with their name's hold.
     pub kept: u64,
+    /// Accounts whose removal failed and was skipped, with their name's hold: the product's hook
+    /// failed, or the database refused the account row's delete with an integrity error. Each is
+    /// logged at WARN and tried again by the next run.
+    pub skipped: u64,
 }
 
-/// How the removal of one account ended, committed.
+impl Removed {
+    /// The names the run freed: the count `limit` bounds.
+    const fn freed(&self) -> u64 {
+        self.holds + self.accounts
+    }
+}
+
+/// How the release of one expired hold ended, committed.
 enum Outcome {
+    /// The hold is deleted; no account was removed.
+    Released,
+    /// The account that never activated is removed, and its name's hold deleted.
     Removed,
-    /// Another transaction holds it, or it activated meanwhile: left for a later run.
+    /// Another transaction holds the hold or the account, or the hold changed since it was read:
+    /// left for a later run, and nothing was written.
     Skipped,
 }
 
-/// Why one account's removal transaction rolls back.
+/// Why one release's transaction rolls back.
 #[derive(Debug)]
 enum Abort<E> {
     /// The product's hook keeps the account: nothing of the transaction commits, what the hook
-    /// wrote included.
+    /// wrote and the hold's delete included.
     Kept,
-    /// The row was gone under the lock: nothing commits.
+    /// The account row was gone under the lock: nothing commits.
     Gone,
-    /// The database refused the account row's delete with an integrity error (a key into the
-    /// account table the product left, a product trigger that refuses it): the database keeps
-    /// this one account, and nothing commits.
-    Refused(FlowError<E>),
+    /// The account's removal failed in a way that keeps this one account and goes on with the
+    /// run: the product's hook failed, or the database refused the account row's delete with an
+    /// integrity error (a key into the account table the product left, a product trigger that
+    /// refuses it). Nothing commits.
+    Skip(AccountId, FlowError<E>),
+    /// Anything else: the run ends.
     Failed(FlowError<E>),
 }
 
@@ -68,90 +88,120 @@ impl<E> std::fmt::Display for Abort<E> {
         formatter.write_str(match self {
             Self::Kept => "the product keeps the account",
             Self::Gone => "the account row is gone",
-            Self::Refused(_) => "the database refused the account row's delete",
-            Self::Failed(_) => "the removal failed",
+            Self::Skip(..) => "the account's removal failed: skipped",
+            Self::Failed(_) => "the release failed",
         })
     }
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
-    /// Removes what a registration leaves when it is never activated, at the end of its
-    /// registration window (the account store's
-    /// [`RegistrationWindow`](crate::accounts::RegistrationWindow) from its creation): every
-    /// expired username hold (`AccountStore::delete_expired_holds`, pass after pass, 64 at most), then
-    /// up to `limit` accounts still awaiting activation whose window has ended. Both in the same
-    /// run, judged at one time, so a name tried with a taken address and one registered with a
-    /// free address become free together. Run it periodically, as the products' one registration upkeep. Imported
-    /// accounts have no window and are never removed this way.
+    /// Removes what a registration leaves when it is never activated, once its registration
+    /// window (the account store's [`RegistrationWindow`](crate::accounts::RegistrationWindow)
+    /// from the registration) has ended: the hold on its name and, with a free address, the
+    /// account. Run it periodically, as the products' one registration upkeep. Imported accounts
+    /// have no window and are never removed this way.
     ///
-    /// An account never activated has never signed in (it cannot), so it has no session and no
-    /// second factor. The candidates are read in id order, page after page, until `limit` are
-    /// removed or none is left, so accounts kept or skipped never stall the run. Each is removed
-    /// in its own transaction: locked unless another transaction holds it (`SKIP LOCKED`: an
-    /// activation, a resend or an administrator wins, and the account is left for the next run;
-    /// a prober asking for its activation mail at that moment delays it by one run), judged
-    /// again under the lock (still awaiting activation, its window ended), then the product
-    /// removes its rows ([`AccountHooks::remove_unactivated_in`], which may keep the account:
-    /// the transaction then rolls back), then Forge deletes its allowance slots and its links,
-    /// and last the account row itself, for good: its username and address are free again. An
-    /// account whose removal fails in the product's hook, or whose row's delete the database
-    /// refuses with an integrity error (a key into the account table the product left, or a
-    /// product trigger that raises one: `SQLite` reports a `RESTRICT` key as a trigger error), is
-    /// skipped with a WARN, and the run goes on: either way that one account is kept. Any other
-    /// failure ends the run (a trigger that raises another class, `PostgreSQL`'s plain
-    /// `RAISE EXCEPTION`, `P0001`, included).
+    /// A registration holds its name until its window ends, whether its address was free (the
+    /// account and a hold) or taken (a hold only), and the hold's end is the window's end, the
+    /// same value both ways. This run is the one way a held name is freed: it reads the holds
+    /// expired at its start in the order `(held_until, username)`, page after page, and releases
+    /// each in its own transaction, until `limit` names are freed or none is left. So any limit,
+    /// backlog or interruption cuts the order at one place, and a name is freed in the same run
+    /// whichever way it was registered.
+    ///
+    /// Releasing one name, in one transaction:
+    ///
+    /// 1. The hold is locked unless another transaction holds it (`SKIP LOCKED`), and judged
+    ///    again under the lock (still as read, expired by the clock read after the lock).
+    /// 2. The live account with the name, if any, is locked unless another transaction holds it
+    ///    (`SKIP LOCKED`: an activation, a resend or an administrator wins, and the name is left
+    ///    for the next run; a prober asking for its own activation mail at that moment delays it
+    ///    by one run), and judged again under the lock.
+    /// 3. An account still awaiting activation whose window has ended is removed: the product
+    ///    removes its rows ([`AccountHooks::remove_unactivated_in`], which may keep the account:
+    ///    the transaction then rolls back, hold included), then Forge deletes its allowance slots,
+    ///    its links and the account row itself, for good. An account activated since keeps the
+    ///    name and only the hold goes.
+    /// 4. The hold is deleted: the username, and the address of a removed account, are free
+    ///    from the commit on.
+    ///
+    /// An account that never activated has never signed in (it cannot), so it has no session and
+    /// no second factor. Before the names, the run deletes the placeholders every `create` of an
+    /// account without a window leaves (rows that hold nothing; `64 * limit` at most).
+    ///
+    /// A release whose product hook fails, or whose account row's delete the database refuses
+    /// with an integrity error (a key into the account table the product left, or a product
+    /// trigger that raises one: `SQLite` reports a `RESTRICT` key as a trigger error), rolls back
+    /// and is counted in [`Removed::skipped`] with a WARN; that account and its name stay, the
+    /// next run tries again, and this run goes on. Every other error ends the run: a failure of
+    /// the database or of one of Forge's own stores (deleting the allowance slots or the links,
+    /// reading or locking a hold or an account, the clock), and a trigger that raises another
+    /// class (`PostgreSQL`'s plain `RAISE EXCEPTION`, `P0001`).
     ///
     /// # Errors
     ///
-    /// Any other store's, database or clock error, which ends the run; what was removed before it
-    /// stays removed.
+    /// Those that end the run, as [`FlowError`]; what was released before stays released.
     pub async fn delete_unactivated(
         &self,
         limit: NonZeroU32,
     ) -> Result<Removed, FlowError<H::Error>> {
         let inner = &self.inner;
         let mut removed = Removed::default();
-        // One reading for the holds and the accounts, so both are judged at the same time.
         let now = inner.accounts.removal_time()?;
-        for _ in 0..HOLD_PASSES {
-            let deleted = inner.accounts.delete_holds_expired_by(now, limit).await?;
-            removed.holds += deleted;
+        for _ in 0..PLACEHOLDER_PASSES {
+            let deleted = inner.accounts.delete_placeholders(limit).await?;
+            removed.placeholders += deleted;
             if deleted < u64::from(limit.get()) {
                 break;
             }
         }
+        let limit = u64::from(limit.get());
         let mut after = None;
-        'pages: while removed.accounts < u64::from(limit.get()) {
-            let candidates = inner
+        'pages: while removed.freed() < limit {
+            let holds = inner
                 .accounts
-                .unactivated_candidates(now, after, u64::from(limit.get()))
+                .expired_holds(now, after.as_ref(), limit)
                 .await?;
             aster_forge_db::pause_point!("unactivated.selected");
-            let Some(&last) = candidates.last() else {
+            let Some(last) = holds.last().cloned() else {
                 break;
             };
-            after = Some(last);
-            for id in candidates {
-                match inner.remove_one(id).await {
+            for hold in &holds {
+                match inner.release_one(hold).await {
+                    Ok(Outcome::Released) => removed.holds += 1,
                     Ok(Outcome::Removed) => removed.accounts += 1,
                     Ok(Outcome::Skipped) | Err(Abort::Gone) => {}
                     Err(Abort::Kept) => removed.kept += 1,
-                    Err(Abort::Refused(error) | Abort::Failed(error @ FlowError::Hook(_))) => {
-                        skipped(id, &error);
+                    Err(Abort::Skip(account, error)) => {
+                        removed.skipped += 1;
+                        skipped(account, &error);
                     }
                     Err(Abort::Failed(error)) => return Err(error),
                 }
-                if removed.accounts == u64::from(limit.get()) {
+                if removed.freed() == limit {
                     break 'pages;
                 }
             }
+            after = Some(last);
         }
-        aster_forge_logging::debug!(
-            holds = removed.holds,
-            accounts = removed.accounts,
-            kept = removed.kept,
-            "unactivated registrations removed"
-        );
+        if removed.skipped > 0 {
+            aster_forge_logging::warn!(
+                holds = removed.holds,
+                accounts = removed.accounts,
+                placeholders = removed.placeholders,
+                kept = removed.kept,
+                skipped = removed.skipped,
+                "unactivated registrations removed, some skipped"
+            );
+        } else {
+            aster_forge_logging::debug!(
+                holds = removed.holds,
+                accounts = removed.accounts,
+                placeholders = removed.placeholders,
+                kept = removed.kept,
+                "unactivated registrations removed"
+            );
+        }
         Ok(removed)
     }
 }
@@ -173,56 +223,85 @@ fn refused(error: &AccountStoreError) -> bool {
 }
 
 /// Logs an account whose removal failed and was skipped.
-fn skipped<E: std::error::Error + 'static>(id: AccountId, error: &FlowError<E>) {
+fn skipped<E: std::error::Error + 'static>(account: AccountId, error: &FlowError<E>) {
     aster_forge_logging::warn!(
-        account = id.get(),
+        account = account.get(),
         error = error as &dyn std::error::Error,
         "the removal of an account that never activated failed: skipped"
     );
 }
 
 impl<H: AccountHooks> Inner<H> {
-    /// Removes the account `id` in its own transaction, retried on a deadlock.
-    async fn remove_one(&self, id: AccountId) -> Result<Outcome, Abort<H::Error>> {
+    /// Releases the expired `hold` in its own transaction, retried on a deadlock.
+    async fn release_one(&self, hold: &ExpiredHold) -> Result<Outcome, Abort<H::Error>> {
         with_transaction_retry(
             &AuthConnection::new(self.db()),
             &RetryConfig::deadlock(),
-            |Attempt { txn, .. }| Box::pin(self.remove_in(txn, id)),
+            |Attempt { txn, .. }| Box::pin(self.release_in(txn, hold)),
             |abort: &Abort<H::Error>| match abort {
-                Abort::Failed(error) => error.is_retryable(|hook| self.hooks.is_retryable(hook)),
-                Abort::Kept | Abort::Gone | Abort::Refused(_) => false,
+                Abort::Failed(error) | Abort::Skip(_, error) => {
+                    error.is_retryable(|hook| self.hooks.is_retryable(hook))
+                }
+                Abort::Kept | Abort::Gone => false,
             },
         )
         .await
     }
 
-    async fn remove_in(
+    async fn release_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
-        id: AccountId,
+        hold: &ExpiredHold,
     ) -> Result<Outcome, Abort<H::Error>> {
-        let Some(held) = self
+        let accounts = |error| FlowError::Accounts(error);
+        let Some(named) = self
+            .accounts
+            .lock_expired_hold(&auth, hold)
+            .await
+            .map_err(accounts)?
+        else {
+            return Ok(Outcome::Skipped);
+        };
+        let Some(id) = named else {
+            AccountStore::delete_hold_in(&auth, &hold.username)
+                .await
+                .map_err(accounts)?;
+            return Ok(Outcome::Released);
+        };
+        let Some(locked) = self
             .accounts
             .lock_unless_held(auth, id)
             .await
-            .map_err(FlowError::Accounts)?
+            .map_err(accounts)?
         else {
             return Ok(Outcome::Skipped);
         };
         aster_forge_db::pause_point!("unactivated.locked");
-        if !AccountStore::window_passed(&held) {
+        if locked.account().username() != hold.username {
+            // Renamed since the read: this hold is not its name's.
             return Ok(Outcome::Skipped);
         }
-        let account = held.account().clone();
+        if !AccountStore::window_passed(&locked) {
+            if AccountStore::registration_pending(&locked) {
+                // Never free a name while its account's window runs.
+                return Ok(Outcome::Skipped);
+            }
+            // Activated (or never awaiting): the account keeps the name.
+            AccountStore::delete_hold_in(locked.auth(), &hold.username)
+                .await
+                .map_err(accounts)?;
+            return Ok(Outcome::Released);
+        }
+        let account = locked.account().clone();
         if !self
             .hooks
-            .remove_unactivated_in(held.auth(), &account)
+            .remove_unactivated_in(locked.auth(), &account)
             .await
-            .map_err(FlowError::Hook)?
+            .map_err(|error| Abort::Skip(id, FlowError::Hook(error)))?
         {
             return Err(Abort::Kept);
         }
-        let cooling = held.advance::<Cooldown>();
+        let cooling = locked.advance::<Cooldown>();
         self.cooldowns
             .delete_account_in(cooling.auth())
             .await
@@ -232,11 +311,17 @@ impl<H: AccountHooks> Inner<H> {
             .delete_account_in(token.auth())
             .await
             .map_err(FlowError::Tokens)?;
-        match AccountStore::remove_unactivated_in(token).await {
-            Ok(true) => Ok(Outcome::Removed),
-            Ok(false) => Err(Abort::Gone),
-            Err(error) if refused(&error) => Err(Abort::Refused(FlowError::Accounts(error))),
-            Err(error) => Err(Abort::Failed(FlowError::Accounts(error))),
+        match AccountStore::remove_unactivated_in(&token).await {
+            Ok(true) => {}
+            Ok(false) => return Err(Abort::Gone),
+            Err(error) if refused(&error) => {
+                return Err(Abort::Skip(id, FlowError::Accounts(error)));
+            }
+            Err(error) => return Err(Abort::Failed(FlowError::Accounts(error))),
         }
+        AccountStore::delete_hold_in(token.auth(), &hold.username)
+            .await
+            .map_err(accounts)?;
+        Ok(Outcome::Removed)
     }
 }

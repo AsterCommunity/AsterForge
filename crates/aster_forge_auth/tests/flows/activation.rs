@@ -29,6 +29,26 @@ pub(super) async fn confirm(flows: &AccountFlows<Hooks>, link: &str, password: &
         .expect("confirm")
 }
 
+/// The slots `name`'s activation allowance holds.
+async fn activation_slots(world: &World, name: &str) -> usize {
+    let account = find(world, name).await.expect("the account").id();
+    let accounts = world.accounts.clone();
+    let subject = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        VerificationSubject::account_of(hold(&accounts, auth, account).await.auth())
+    })
+    .await
+    .expect("subject");
+    world
+        .cooldowns
+        .slots(
+            &aster_forge_auth::flows::ACTIVATION,
+            CooldownSubject::Subject(&subject),
+        )
+        .await
+        .expect("slots")
+        .len()
+}
+
 async fn standing(world: &World, name: &str) -> String {
     find(world, name)
         .await
@@ -136,24 +156,7 @@ pub(super) async fn the_activation_clears_the_allowance(backend: Backend) {
     let world = world(db).await;
     let (flows, _worker) = world.flows();
     registered(&world, "alice").await;
-    let account = find(&world, "alice").await.expect("alice").id();
-    let slots = async || {
-        let accounts = world.accounts.clone();
-        let subject = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-            VerificationSubject::account_of(hold(&accounts, auth, account).await.auth())
-        })
-        .await
-        .expect("subject");
-        world
-            .cooldowns
-            .slots(
-                &aster_forge_auth::flows::ACTIVATION,
-                CooldownSubject::Subject(&subject),
-            )
-            .await
-            .expect("slots")
-            .len()
-    };
+    let slots = || activation_slots(&world, "alice");
     assert_eq!(slots().await, 1, "the registration's mail took a slot");
     let link = last_link(&world.hooks, "alice@example.com");
     assert!(matches!(
@@ -477,8 +480,97 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
         "awaiting_activation",
         "the proof rolled back with the spent link"
     );
+    assert_eq!(
+        activation_slots(&world, "alice").await,
+        1,
+        "the cleared allowance rolled back with the spent link"
+    );
     holder.close().await.expect("close");
     confirm_db.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Two confirmations of one link with the right password, both waiting for the account's lock
+/// (`PostgreSQL` and `MySQL`): exactly one activates; the other finds the account activated under
+/// the lock and answers "link not valid".
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn two_confirmations_of_one_link_activate_once(backend: Backend) {
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    let link = last_link(&world.hooks, "alice@example.com");
+    let mut connections = independent_connections(&database, 3).await;
+    let holder = connections.pop().expect("holder");
+    let mut sessions = Vec::new();
+    let mut tasks = Vec::new();
+    for confirm_db in connections {
+        let ready = ready_on(&confirm_db, &world.clock).await;
+        let (confirming, _worker) = AccountFlows::new(
+            flow_stores(&ready),
+            world.credentials.clone(),
+            world.hooks.clone(),
+            policy(PasswordSignIn::Enabled),
+        );
+        sessions.push(Session::of(&confirm_db).await.unwrap().expect("not SQLite"));
+        tasks.push((confirming, confirm_db));
+    }
+    let holding = aster_forge_db::transaction::begin(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET updated_at = updated_at WHERE username = 'alice'"
+        ))
+        .await
+        .expect("hold the account");
+    let handles: Vec<_> = tasks
+        .into_iter()
+        .map(|(confirming, confirm_db)| {
+            let link = link.clone();
+            tokio::spawn(async move {
+                let answer = confirming
+                    .confirm_activation(&link, PASSWORD, source(), &"confirm")
+                    .await
+                    .expect("confirm");
+                confirm_db.close().await.expect("close");
+                answer
+            })
+        })
+        .collect();
+    let mut both = std::pin::pin!(async {
+        let mut answers = Vec::new();
+        for handle in handles {
+            answers.push(handle.await.expect("task"));
+        }
+        answers
+    });
+    wait_for_lock_waiter(&world.db, &sessions, &mut both, "both confirmations wait").await;
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit");
+    let answers = both.await;
+    assert_eq!(
+        answers
+            .iter()
+            .filter(|answer| matches!(answer, Activation::Activated(_)))
+            .count(),
+        1,
+        "exactly one activates: {answers:?}"
+    );
+    assert_eq!(
+        answers
+            .iter()
+            .filter(|answer| matches!(answer, Activation::LinkNotValid))
+            .count(),
+        1,
+        "the other finds the link spent: {answers:?}"
+    );
+    assert_eq!(standing(&world, "alice").await, "proven");
+    holder.close().await.expect("close");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

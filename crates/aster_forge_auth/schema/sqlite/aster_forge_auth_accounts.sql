@@ -6,9 +6,9 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
 -- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
+-- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_accounts_created" ON "aster_forge_auth_accounts" ( "deleted_at" , "created_at" , "id" )
-index CREATE INDEX "idx_aster_forge_auth_accounts_registration_expiry" ON "aster_forge_auth_accounts" ( "registration_expires_at" )
 index CREATE INDEX "idx_aster_forge_auth_accounts_status" ON "aster_forge_auth_accounts" ( "deleted_at" , "status" , "created_at" , "id" )
 index CREATE UNIQUE INDEX "idx_aster_forge_auth_accounts_email" ON "aster_forge_auth_accounts" ( "email" )
 index CREATE UNIQUE INDEX "idx_aster_forge_auth_accounts_public_id" ON "aster_forge_auth_accounts" ( "public_id" )

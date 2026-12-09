@@ -16,12 +16,13 @@ use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
 use crate::AccountPublicId;
 use crate::accounts::ACCOUNTS_DOMAIN;
-use crate::accounts::holds;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
-    m20261209_000003_username_holds, m20261210_000001_registration_expiry, migrations, names,
+    m20261209_000003_username_holds, m20261210_000001_registration_expiry,
+    m20261210_000002_first_account, migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
+use crate::accounts::{first_account, holds};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
@@ -57,6 +58,13 @@ fn the_entity_uses_the_migration_names() {
         [names::HOLD_USERNAME, names::HELD_UNTIL],
         "in table order"
     );
+    let first = &first_account::tables()[0];
+    assert_eq!(first.table(), names::FIRST_ACCOUNT_TABLE);
+    assert_eq!(
+        first.columns(),
+        [names::FIRST_ACCOUNT_ID, names::FIRST_ACCOUNT_CREATED_AT],
+        "in table order"
+    );
 }
 
 /// The set is the accounts domain's, its own beside the auth domain, declares exactly the store's
@@ -83,7 +91,8 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
             names::TABLE,
             names::SESSIONS_TABLE,
             names::PENDING_TABLE,
-            names::HOLD_TABLE
+            names::HOLD_TABLE,
+            names::FIRST_ACCOUNT_TABLE
         ]
     );
     assert_eq!(
@@ -119,9 +128,17 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
         m20261210_000001_registration_expiry::NAME,
         "m20261210_000001_registration_expiry"
     );
+    assert_eq!(
+        m20261210_000002_first_account::ENTRY.name(),
+        "m20261210_000002_first_account"
+    );
+    assert_eq!(
+        m20261210_000002_first_account::ENTRY.table(),
+        names::FIRST_ACCOUNT_TABLE
+    );
 }
 
-/// The registration expiry is an expand step: a nullable column and a plain index, so an old
+/// The registration expiry is an expand step: a nullable column, so an old
 /// binary keeps writing rows during a rolling deploy (its accounts get no expiry, as imports).
 #[test]
 fn the_registration_expiry_only_expands() {
@@ -133,6 +150,7 @@ fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
     assert_forge_identifiers(&m20261210_000001_registration_expiry::ENTRY);
+    assert_forge_identifiers(&m20261210_000002_first_account::ENTRY);
     assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
     assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
 }
@@ -212,10 +230,6 @@ fn account_table() -> EntityTable {
         .binary_key(names::PENDING_EMAIL)
         .binary_key(names::PASSWORD_HASH)
         .binary_key(names::STATUS)
-        .index(
-            names::REGISTRATION_EXPIRY_INDEX,
-            &[names::REGISTRATION_EXPIRES_AT],
-        )
 }
 
 /// A product without migrations of its own.
@@ -248,6 +262,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
             session_table(),
             pending_table(),
             holds::entity_table(),
+            first_account::entity_table(),
         ],
     )
     .await;
@@ -363,7 +378,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
         &txn,
         &clock,
         new_account(&alice, &alice_at, &password),
-        chrono::TimeDelta::hours(1),
+        None,
     )
     .await
     .expect("insert") else {
@@ -375,7 +390,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
         &txn,
         &clock,
         new_account(&bobby, &bob_at, &password),
-        chrono::TimeDelta::hours(1),
+        None,
         || taken,
     )
     .await;
@@ -389,7 +404,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
         &txn,
         &clock,
         new_account(&bobby, &bob_at, &password),
-        chrono::TimeDelta::hours(1),
+        None,
         || ids.next().expect("two ids"),
     )
     .await
@@ -404,7 +419,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
                 &txn,
                 &clock,
                 new_account(&bobby, &alice_at, &password),
-                chrono::TimeDelta::hours(1),
+                None,
                 || taken
             )
             .await,
@@ -418,7 +433,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
                 &txn,
                 &clock,
                 new_account(&policy.parse("carol").expect("name"), &bob_at, &password),
-                chrono::TimeDelta::hours(1),
+                None,
                 || { taken }
             )
             .await,

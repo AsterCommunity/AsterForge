@@ -39,10 +39,11 @@
 //!   [`AccountFlows::queue_registration_mail`] queues it, and the worker writes the link, the
 //!   allowance, the mail and the audit, or the notice within its own allowance
 //!   ([`ADDRESS_TAKEN_NOTICE`], by address, never using up the owner's activation mail).
-//!   Registering the name again answers "username taken" either way, until
-//!   [`AccountFlows::delete_unactivated`] removes, in the same run, the expired hold and the
-//!   account that never activated (one registration window after the registration; activation
-//!   links end with it).
+//!   Registering the name again answers "username taken" either way: both registrations hold the
+//!   name until their window ends (one registration window after the claim; activation links end
+//!   with it), and [`AccountFlows::delete_unactivated`] frees it only by deleting the expired
+//!   hold, in one order for both, removing the account that never activated in the same
+//!   transaction.
 //!   What may still tell them apart: one small write against another (an account insert, a
 //!   hold's update) may differ in timing. A taken username is answered at once.
 //! - **Activating:** [`AccountFlows::confirm_activation`] takes the link and the password. A dead

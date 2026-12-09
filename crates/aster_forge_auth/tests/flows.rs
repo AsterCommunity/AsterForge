@@ -523,6 +523,12 @@ async fn contract(backend: Backend) {
     Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;
     Box::pin(unactivated::an_imported_account_is_never_removed(backend)).await;
     Box::pin(unactivated::a_store_error_ends_the_run(backend)).await;
+    Box::pin(unactivated::the_last_removal_keeps_setup_closed(backend)).await;
+    Box::pin(unactivated::a_name_is_freed_alike_behind_a_backlog(backend)).await;
+    Box::pin(unactivated::a_hold_taken_while_placeholders_go_survives(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -548,7 +554,12 @@ async fn postgres_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
+    activation::two_confirmations_of_one_link_activate_once(Backend::Postgres).await;
     Box::pin(unactivated::a_held_account_is_skipped(Backend::Postgres)).await;
+    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -558,7 +569,9 @@ async fn mysql_flows() {
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
+    activation::two_confirmations_of_one_link_activate_once(Backend::MySql).await;
     Box::pin(unactivated::a_held_account_is_skipped(Backend::MySql)).await;
+    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
 }
 
 #[path = "flows/activation.rs"]
