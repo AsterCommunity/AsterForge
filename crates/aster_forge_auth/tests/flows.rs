@@ -13,10 +13,19 @@
 //! - **The request path** (`SQLite`): malformed input refused; no store call before queueing (the
 //!   database is closed), and no difference between a known and an unknown address beyond noise.
 
+#[expect(
+    dead_code,
+    reason = "the shared support module serves the other store targets too"
+)]
 mod account_support;
+#[expect(
+    dead_code,
+    reason = "the shared support module serves the other store targets too"
+)]
 mod database_support;
 
 use std::collections::HashSet;
+use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -107,9 +116,8 @@ impl AccountHooks for Hooks {
         if let Some(gate) = gate {
             let _permit = gate.acquire().await.expect("gate");
         }
-        if *self.0.panic_for.lock().expect("panic") == Some(account.id()) {
-            panic!("the product's hook panicked");
-        }
+        let panics = *self.0.panic_for.lock().expect("panic") == Some(account.id());
+        assert!(!panics, "the product's hook panicked");
         let missing = self
             .0
             .no_profile
@@ -119,31 +127,32 @@ impl AccountHooks for Hooks {
         Ok((!missing).then_some(()))
     }
 
-    async fn admits_in(
+    fn admits_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
         _profile: &(),
         _flow: MailFlow,
-    ) -> Result<bool, HookFailed> {
-        Ok(!self
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        let refused = self
             .0
             .not_admitted
             .lock()
             .expect("admission")
-            .contains(&account.id()))
+            .contains(&account.id());
+        std::future::ready(Ok(!refused))
     }
 
-    async fn send_mail_in(
+    fn send_mail_in(
         &self,
         _txn: &AuthTxn<'_, Token>,
         mail: LinkMail<'_>,
-    ) -> Result<(), HookFailed> {
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
         self.0.mail_attempts.fetch_add(1, Ordering::SeqCst);
         let failing = self.0.failing_mails.load(Ordering::SeqCst);
         if failing > 0 {
             self.0.failing_mails.store(failing - 1, Ordering::SeqCst);
-            return Err(HookFailed);
+            return std::future::ready(Err(HookFailed));
         }
         self.0.mails.lock().expect("mails").push(Sent {
             flow: mail.flow(),
@@ -151,22 +160,22 @@ impl AccountHooks for Hooks {
             link: mail.link().expose().to_owned(),
             repeat: mail.is_repeat(),
         });
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
-    async fn record_in(
+    fn record_in(
         &self,
         _txn: &AuthTxn<'_, Token>,
         account: &Account,
         flow: MailFlow,
         context: &&'static str,
-    ) -> Result<(), HookFailed> {
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
         self.0
             .audits
             .lock()
             .expect("audits")
             .push((flow, account.id(), *context));
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
     fn is_retryable(&self, _error: &HookFailed) -> bool {
