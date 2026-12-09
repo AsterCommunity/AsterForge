@@ -13,9 +13,6 @@ use crate::{
     },
     methods::conditional::{DavConditionalPlan, DavConditionalResource},
     methods::resource::DavParentCollectionError,
-    path::DavPath,
-    ports::backend::{DavFileSystem, DavLockSystem},
-    wire::headers::{DavIfEvaluationError, IfHeader},
     wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
@@ -164,32 +161,6 @@ pub fn protocol_error_response(error: DavProtocolError) -> HttpResponse {
 /// Returns [`DavProtocolError`] when an Actix header cannot be represented by `http` 1.x.
 pub fn converted_headers(source: &actix_header::HeaderMap) -> Result<HeaderMap, DavProtocolError> {
     convert_header_map(source)
-}
-
-/// Resolves and enforces a parsed `WebDAV` `If` header through the canonical backend ports.
-///
-/// # Errors
-///
-/// Returns [`DavIfEvaluationError`] when DAV `If` evaluation or backend access fails.
-pub async fn enforce_if_header_with_backends(
-    if_header: Option<&IfHeader>,
-    filesystem: &dyn DavFileSystem,
-    lock_system: &dyn DavLockSystem,
-    request_path: &DavPath,
-    prefix: &str,
-    request_scheme: &str,
-    request_host: &str,
-) -> Result<(), DavIfEvaluationError> {
-    crate::wire::headers::enforce_if_header_with_backends(
-        if_header,
-        filesystem,
-        lock_system,
-        request_path,
-        prefix,
-        request_scheme,
-        request_host,
-    )
-    .await
 }
 
 /// Converts Actix headers and runs the method-aware conditional request planner.
