@@ -148,10 +148,7 @@ fn value_types_match_the_settings() {
 
 #[test]
 fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
-    use aster_forge_config::{
-        ConfigCoreError,
-        system::{ConfigKey, ConfigRegistry},
-    };
+    use aster_forge_config::{ConfigCoreError, system::ConfigKey};
 
     const HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
     aster_forge_config::define_config_registry! {

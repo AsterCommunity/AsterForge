@@ -7,7 +7,7 @@
 use std::future::Future;
 
 use aster_forge_config::system::{
-    ConfigKey, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
+    ConfigKey, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
     SystemConfigStoreConfig, SystemConfigUpsert,
 };
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
