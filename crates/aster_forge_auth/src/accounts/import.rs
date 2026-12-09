@@ -2,7 +2,7 @@
 //! `migrations`): [`AccountImport`], its preflight report and its fixes.
 
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm_migration::prelude::SchemaManager;
 
 use crate::accounts::rows;

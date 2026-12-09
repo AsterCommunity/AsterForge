@@ -5,7 +5,7 @@
 //! need `database-container-tests`.
 
 use aster_forge_db::schema::{ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_expand_only, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{

@@ -60,10 +60,10 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let epoch_start = (START / window + 1) * window;
     let clock = clock_at(epoch_start);
     let policy = LoginBackoffPolicy::new(
-        aster_forge_auth::BackoffThreshold::new::<1>(),
-        aster_forge_auth::BackoffSeconds::secs::<10>(),
-        aster_forge_auth::BackoffSeconds::secs::<1>(),
-        aster_forge_auth::BackoffSeconds::secs::<4>(),
+        aster_forge_auth::credentials::BackoffThreshold::new::<1>(),
+        aster_forge_auth::credentials::BackoffSeconds::secs::<10>(),
+        aster_forge_auth::credentials::BackoffSeconds::secs::<1>(),
+        aster_forge_auth::credentials::BackoffSeconds::secs::<4>(),
     )
     .unwrap();
     let guard = LoginBackoff::new(
@@ -341,10 +341,10 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
     let epoch_start = (START / window + 1) * window;
     let clock = clock_at(epoch_start);
     let policy = LoginBackoffPolicy::new(
-        aster_forge_auth::BackoffThreshold::new::<3>(),
-        aster_forge_auth::BackoffSeconds::secs::<10>(),
-        aster_forge_auth::BackoffSeconds::secs::<1>(),
-        aster_forge_auth::BackoffSeconds::secs::<1>(),
+        aster_forge_auth::credentials::BackoffThreshold::new::<3>(),
+        aster_forge_auth::credentials::BackoffSeconds::secs::<10>(),
+        aster_forge_auth::credentials::BackoffSeconds::secs::<1>(),
+        aster_forge_auth::credentials::BackoffSeconds::secs::<1>(),
     )
     .unwrap();
     let guard = LoginBackoff::new(
@@ -383,12 +383,12 @@ pub async fn longest_accepted_durations_still_back_off(
     namespace: &str,
 ) {
     let longest = BackoffSecondsBounds::MAX;
-    let initial = longest.div_ceil(1 << aster_forge_auth::MAX_LOGIN_BACKOFF_DOUBLINGS);
+    let initial = longest.div_ceil(1 << aster_forge_auth::credentials::MAX_LOGIN_BACKOFF_DOUBLINGS);
     let policy = LoginBackoffPolicy::new(
-        aster_forge_auth::BackoffThreshold::new::<3>(),
-        aster_forge_auth::BackoffSeconds::try_from(longest).unwrap(),
-        aster_forge_auth::BackoffSeconds::try_from(initial).unwrap(),
-        aster_forge_auth::BackoffSeconds::try_from(longest).unwrap(),
+        aster_forge_auth::credentials::BackoffThreshold::new::<3>(),
+        aster_forge_auth::credentials::BackoffSeconds::try_from(longest).unwrap(),
+        aster_forge_auth::credentials::BackoffSeconds::try_from(initial).unwrap(),
+        aster_forge_auth::credentials::BackoffSeconds::try_from(longest).unwrap(),
     )
     .unwrap();
     let clock = clock_at(START);

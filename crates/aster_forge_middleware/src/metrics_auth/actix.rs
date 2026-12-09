@@ -65,7 +65,7 @@ use actix_web::body::{EitherBody, MessageBody};
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
 use actix_web::http::header::{self, HeaderMap, HeaderValue};
 use actix_web::{Error, HttpRequest, HttpResponse, web};
-use aster_forge_auth::{PasswordHashRuntime, PasswordWorkError};
+use aster_forge_auth::credentials::{PasswordHashRuntime, PasswordWorkError};
 use aster_forge_metrics::MetricsBasicAuthConfig;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::future::{LocalBoxFuture, Ready, ok};

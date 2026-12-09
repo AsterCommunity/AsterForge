@@ -80,4 +80,4 @@ impl From<sea_orm::DbErr> for AccountStoreError {
     }
 }
 
-pub(super) type Result<T> = std::result::Result<T, AccountStoreError>;
+pub(crate) type Result<T> = std::result::Result<T, AccountStoreError>;

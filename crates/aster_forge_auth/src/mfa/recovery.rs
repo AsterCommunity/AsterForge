@@ -2,7 +2,7 @@
 
 use zeroize::Zeroizing;
 
-use crate::setting::RecoveryCodeCount;
+use crate::shared::setting::RecoveryCodeCount;
 
 /// Characters in a recovery code: 16 base32 characters, 80 random bits.
 pub const RECOVERY_CODE_CHARS: usize = 16;

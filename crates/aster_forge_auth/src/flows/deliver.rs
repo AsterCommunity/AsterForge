@@ -3,15 +3,15 @@
 
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::Inner;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, LinkMail, MailFlow};
 use super::policy::{MailPolicy, purpose};
 use super::queue::Request;
-use crate::account::stage::{Cooldown, NoAccount, Open, Token};
 use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
+use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
 };

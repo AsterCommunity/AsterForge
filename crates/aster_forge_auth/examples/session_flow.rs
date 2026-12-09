@@ -5,15 +5,21 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use aster_forge_auth::accounts::{
-    AccountStore, Created, FirstFactor, LiveRequest, NewAccount, NewStanding, NoSecondFactors,
-    PasskeyVerification, Recency, Refresh, SecondFactorInput, SessionLock, SessionProof,
-    SessionTokens, Sessions, SignInLock,
+use aster_forge_auth::AuthConnection;
+use aster_forge_auth::accounts::{AccountStore, Created, NewAccount, NewStanding};
+use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
+use aster_forge_auth::sessions::SessionLock;
+use aster_forge_auth::sessions::{
+    LiveRequest, Recency, Refresh, SessionProof, SessionTokens, Sessions,
+};
+use aster_forge_auth::sign_in::SignInLock;
+use aster_forge_auth::sign_in::{
+    FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
 use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{
-    AuthConnection, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, PasswordHashConcurrency,
-    PasswordHashRuntime, RandomIdSource, TokenLifetime, TokenLifetimes,
+use aster_forge_auth::tokens::{
+    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
+    TokenLifetimes,
 };
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction::with_transaction;
@@ -21,7 +27,7 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::{SystemClock, TimeSource};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::UsernamePolicy;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm_migration::prelude::*;
 
 /// A product without migrations of its own.

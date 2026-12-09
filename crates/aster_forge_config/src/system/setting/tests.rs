@@ -372,7 +372,7 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
 fn validation_text_settings_check_and_store_their_canonical_form() {
     use aster_forge_validation::ValidationError;
     use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
-    use aster_forge_validation::email_policy::EmailPolicyList;
+    use aster_forge_validation::email::policy::EmailPolicyList;
 
     enum Title {}
     impl TextBounds for Title {
@@ -437,7 +437,7 @@ fn forge_setting_types_store_what_they_read() {
     use aster_forge_utils::avatar::GravatarBaseUrl;
     use aster_forge_utils::url::PublicSiteOrigins;
     use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
-    use aster_forge_validation::email_policy::EmailPolicyList;
+    use aster_forge_validation::email::policy::EmailPolicyList;
 
     use crate::testing::assert_setting_round_trips;
 

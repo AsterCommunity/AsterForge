@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use aster_forge_auth::{
+use aster_forge_auth::credentials::{
     BackoffSecondsBounds, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
 };
 use aster_forge_cache::CacheBackend;
@@ -47,10 +47,10 @@ fn key(identifier: &str, source: &str) -> LoginBackoffKey {
     LoginBackoffKey::new(&support_id(identifier), ip(source))
 }
 
-pub fn support_id(identifier: &str) -> aster_forge_validation::login::LoginIdentifier {
-    aster_forge_validation::login::LoginIdentifier::parse(
+pub fn support_id(identifier: &str) -> aster_forge_validation::identity::login::LoginIdentifier {
+    aster_forge_validation::identity::login::LoginIdentifier::parse(
         identifier,
-        &aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16,
+        &aster_forge_validation::identity::username::UsernamePolicy::ASCII_4_TO_16,
     )
     .unwrap()
 }

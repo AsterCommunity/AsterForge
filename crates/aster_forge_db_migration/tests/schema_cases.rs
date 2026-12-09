@@ -1,4 +1,4 @@
-//! The regression suite of `test_support`'s schema check.
+//! The regression suite of `testing`'s schema check.
 //!
 //! - **Capture cases** (`tests/fixtures/schema_cases/<backend>/<id>/`): `expected.sql` captured
 //!   twice must be equal (the capture is stable), each `equal-<n>.sql` must capture equal to it and
@@ -17,7 +17,7 @@ use aster_forge_db_migration::ForgeMigrations;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_schema_equals_entities, capture_schema,
 };
 use aster_forge_test::database::TestDatabase;

@@ -1,4 +1,4 @@
-//! The account flows that mail a link (feature `account-flows`): a password reset and the
+//! The account flows that mail a link (feature `flows`): a password reset and the
 //! activation mail asked for again, answered at once and delivered by a worker.
 //!
 //! - **The request path does no database work.** [`AccountFlows::request_password_reset`] and
@@ -41,7 +41,7 @@ use std::sync::{Arc, RwLock};
 
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 use sea_orm::DatabaseConnection;
 
 use crate::accounts::AccountStore;

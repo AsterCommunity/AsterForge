@@ -5,7 +5,7 @@
 //! `database-container-tests`.
 
 use aster_forge_db::schema::{ReverseDns, TableSpec};
-use aster_forge_db_migration::test_support::{EntityTable, assert_schema_equals_entities};
+use aster_forge_db_migration::testing::{EntityTable, assert_schema_equals_entities};
 use aster_forge_db_migration::{
     CreateForgeTable, ForgeIndex, ForgeMigrationSet, ForgeMigrations, ForgeTableName,
     MigrationLockOptions, run_product_migrations,

@@ -1,10 +1,12 @@
 //! The proofs: which tokens make which session proof, and the password as a first factor.
 
-use aster_forge_auth::accounts::{
+use aster_forge_auth::credentials::{
+    CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
+};
+use aster_forge_auth::sessions::{
     AccessReviewProof, PasswordChangeProof, Refresh, SessionProofError,
 };
-use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::*;
 

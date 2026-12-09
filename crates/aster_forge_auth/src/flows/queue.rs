@@ -15,7 +15,7 @@ pub const DEFERRED_QUEUE_CAPACITY: usize = 1024;
 pub(super) struct Request<C> {
     pub(super) flow: MailFlow,
     pub(super) key: String,
-    pub(super) identifier: aster_forge_validation::login::LoginIdentifier,
+    pub(super) identifier: aster_forge_validation::identity::login::LoginIdentifier,
     pub(super) context: C,
 }
 

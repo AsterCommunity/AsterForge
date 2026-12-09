@@ -287,7 +287,7 @@ impl RuntimeLeaseAcquire {
 /// Store contract used by runtime lease supervisors.
 ///
 /// The store reads the current time from its own clock when it serves a call; callers pass no
-/// time (see the [module documentation](self)).
+/// time. The supervisor itself reads no wall clock: its deadlines are monotonic.
 #[async_trait::async_trait]
 pub trait RuntimeLeaseStore: Send + Sync + 'static {
     /// Store error type.

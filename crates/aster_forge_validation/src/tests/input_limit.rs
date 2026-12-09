@@ -1,8 +1,8 @@
 //! `MAX_INPUT_BYTES`: what is refused without being read, and what it leaves room for.
 
 use crate::email::{NormalizedEmail, ascii_domain, validate_email};
-use crate::login::LoginIdentifier;
-use crate::username::UsernamePolicy;
+use crate::identity::login::LoginIdentifier;
+use crate::identity::username::UsernamePolicy;
 use crate::{MAX_INPUT_BYTES, Result, ValidationErrorKind};
 
 const USERNAMES: UsernamePolicy = UsernamePolicy::ASCII_4_TO_16;
