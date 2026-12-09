@@ -121,6 +121,18 @@ pub async fn backfill_after_invalidation_is_refused(cache: Arc<dyn CacheBackend>
     );
     assert_eq!(read(&cache, &group, "a").await, None);
 
+    // The same when a lookup of another entry recreated the group's generation before the
+    // stale fill: the fill compares against the new generation, never just the entry version.
+    let stale = cache.lookup_in_group(&group, "a").await;
+    cache.invalidate_group(&group).await;
+    assert_eq!(read(&cache, &group, "other").await, None);
+    assert!(
+        !cache
+            .fill_in_group(stale.fill, b"stale".to_vec(), LONG_TTL)
+            .await
+    );
+    assert_eq!(read(&cache, &group, "a").await, None);
+
     // The same through an invalidation of the parent.
     let stale = cache.lookup_in_group(&group, "a").await;
     cache.invalidate_group(&root).await;
