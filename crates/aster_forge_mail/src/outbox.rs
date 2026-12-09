@@ -16,7 +16,9 @@ use utoipa::ToSchema;
 
 use crate::MailSendTimeout;
 
+#[cfg(feature = "store")]
 mod delivery;
+#[cfg(feature = "store")]
 mod dispatch;
 #[cfg(feature = "migrations")]
 pub(super) mod migrations;
@@ -25,7 +27,9 @@ mod retry;
 pub(super) mod store;
 mod template_code;
 
+#[cfg(feature = "store")]
 pub use delivery::MailOutboxDelivery;
+#[cfg(feature = "store")]
 pub(crate) use dispatch::{dispatch_mail_outbox, drain_mail_outbox, log_summary, process_claim};
 pub use retry::{
     DEFAULT_ERROR_MAX_LEN, MailOutboxDeliveryFailureDecision, MailOutboxRetryPolicy,
@@ -197,24 +201,26 @@ impl DispatchStats {
 /// The claim callback of [`dispatch_mail_outbox`] returns it. The delivery callback and the
 /// [`MailOutboxDispatchContext`] are built from `row`, never from the listed snapshot, and every
 /// sent, retry and failed mark of this claim (each `mark_sent` retry included) receives `fence`.
+#[cfg(feature = "store")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MailOutboxClaim<R, F> {
+pub(crate) struct MailOutboxClaim<R, F> {
     /// The row as the claim left it.
-    pub row: R,
+    pub(crate) row: R,
     /// What identifies this claim: a mark applies only while the row still carries it.
-    pub fence: F,
+    pub(crate) fence: F,
     /// How much of the claim's takeover window is left, read from the clock after the claim
     /// took effect: the claim's deadline minus that reading, zero once it passed. The dispatcher
     /// starts `deliver` only when this covers the whole send timeout; otherwise it releases the
     /// claim without sending (a retry mark due at once, with the attempt count unchanged), since
     /// another dispatcher could take the row over while this one still sends.
-    pub window_left: Duration,
+    pub(crate) window_left: Duration,
 }
 
 /// What a fenced sent, retry or failed mark did.
+#[cfg(feature = "store")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
-pub enum MailOutboxMark {
+pub(crate) enum MailOutboxMark {
     /// The row still carried the claim's fence and now has the new state.
     Applied,
     /// The row no longer carries the claim's fence, so nothing was written: another dispatcher
@@ -223,10 +229,11 @@ pub enum MailOutboxMark {
     ClaimLost,
 }
 
+#[cfg(feature = "store")]
 impl MailOutboxMark {
     /// The mark as a static `snake_case` string, for the `outcome` log field.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Applied => "applied",
             Self::ClaimLost => "claim_lost",
@@ -367,5 +374,6 @@ impl MailOutboxDispatchConfig {
     }
 }
 
-#[cfg(test)]
+// The dispatcher's tests drive the engine, which exists with `store`.
+#[cfg(all(test, feature = "store"))]
 mod tests;

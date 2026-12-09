@@ -342,5 +342,5 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "migrations"))]
 pub(super) mod tests;

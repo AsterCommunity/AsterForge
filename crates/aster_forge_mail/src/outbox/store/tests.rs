@@ -21,11 +21,11 @@ use super::{
     ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
     MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, Model,
 };
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
-    DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxClaim,
-    MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxMark, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailRuntimeSettings, MailTemplateCode, MemoryMailSender, RenderedMail,
-    StoredMailPayload,
+    DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxDispatchConfig,
+    MailOutboxDispatchContext, MailOutboxRetryPolicy, MailOutboxStatus, MailRuntimeSettings,
+    MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload,
 };
 
 /// A product without migrations of its own.

@@ -112,6 +112,7 @@ impl MailOutboxRetryPolicy {
 /// span (which names the row and the attempt): the decision, the attempt budget, the failure's
 /// kind and, for a retry, its delay. Never the error text: the outcome event after the mark has
 /// it.
+#[cfg(feature = "store")]
 pub(super) fn log_decision(
     policy: &MailOutboxRetryPolicy,
     decision: &MailOutboxDeliveryFailureDecision,

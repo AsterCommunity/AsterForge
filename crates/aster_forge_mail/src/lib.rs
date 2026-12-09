@@ -69,6 +69,8 @@ pub use config::{
     MailTemplateSubject, SmtpHost, SmtpPort, SmtpPortBounds,
 };
 pub use message::{MailMessage, MailRecipient};
+#[cfg(feature = "store")]
+pub use outbox::MailOutboxDelivery;
 #[cfg(feature = "migrations")]
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
@@ -80,10 +82,10 @@ pub use outbox::store::{
 };
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
-    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxClaim, MailOutboxDelivery,
-    MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailTemplateCode, StoredMailPayload, retry_delay_secs, truncate_error,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig,
+    MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxFieldProblem,
+    MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload, retry_delay_secs,
+    truncate_error,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,

@@ -7,8 +7,9 @@ use std::sync::Mutex;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 use super::{NonCloneDispatchRow, ProductError, config, row, send};
+use crate::MailOutboxDelivery;
 use crate::outbox::dispatch_mail_outbox;
-use crate::{MailOutboxClaim, MailOutboxDelivery, MailOutboxMark};
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 
 /// Two rows; `deliver` sends the first and returns `Ok(())` for the second without sending it.
 /// The second is retried with the unsent error, never marked sent, and `on_sent` runs once.

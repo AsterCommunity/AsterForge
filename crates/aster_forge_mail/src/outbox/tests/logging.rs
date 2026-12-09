@@ -3,10 +3,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::outbox::dispatch_mail_outbox;
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDelivery, MailOutboxDispatchConfig,
-    MailOutboxDispatchRow, MailOutboxMark, MailOutboxRetryPolicy, MailRuntimeSettings,
-    RenderedMail, memory_sender,
+    DEFAULT_ERROR_MAX_LEN, MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxDispatchRow,
+    MailOutboxRetryPolicy, MailRuntimeSettings, RenderedMail, memory_sender,
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};

@@ -9,10 +9,10 @@ use async_trait::async_trait;
 
 use super::{NonCloneDispatchRow, ProductError, config, row, send};
 use crate::outbox::dispatch_mail_outbox;
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
-    DEFAULT_MARK_SENT_RETRY_DELAYS_MS, MAIL_OUTBOX_TAKEOVER_MARGIN, MailMessage, MailOutboxClaim,
-    MailOutboxDelivery, MailOutboxMark, MailSendResult, MailSendTimeout, MailSender,
-    MemoryMailSender,
+    DEFAULT_MARK_SENT_RETRY_DELAYS_MS, MAIL_OUTBOX_TAKEOVER_MARGIN, MailMessage,
+    MailOutboxDelivery, MailSendResult, MailSendTimeout, MailSender, MemoryMailSender,
 };
 
 /// A memory sender with its own send timeout, so the dispatcher can only have read it from the
