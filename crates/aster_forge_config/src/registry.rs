@@ -8,16 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::BuildHasher;
 
+use crate::setting::StoredSetting;
 use crate::{
     ConfigCoreError, ConfigDefinitionProblem, ConfigSource, ConfigValue, ConfigValueType,
     ConfigVisibility, Result, SystemConfigEntry, validate_storage_value,
 };
 
-fn empty_default_value() -> String {
-    String::new()
-}
-
-/// Lookup used by configuration normalizers and dependency validators.
+/// Lookup used by dependency validators and by [`ConfigKey::read`](crate::ConfigKey::read).
 pub trait ConfigValueLookup {
     /// Returns the current storage string for `key`.
     fn get_config_value(&self, key: &str) -> Option<String>;
@@ -44,67 +41,194 @@ where
     }
 }
 
-/// Product-owned value normalizer.
-pub type ConfigNormalizer =
-    fn(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Result<String>;
-
 /// Product-owned cross-field validator.
 pub type ConfigDependencyValidator =
     fn(lookup: &dyn ConfigValueLookup, key: &str, normalized_value: &str) -> Result<()>;
 
-/// Product-owned metadata for one configuration key.
-#[derive(Debug, Clone, Copy)]
+/// The registry entry of one setting, built from its [`ConfigKey`](crate::ConfigKey) with
+/// [`ConfigKey::definition`](crate::ConfigKey::definition): its key, value type, default and write
+/// check come from the key's type, so they cannot disagree with how the setting is read. The rest
+/// is metadata, set with the builder methods; by default a setting is private, system-owned,
+/// takes effect without a restart and is not sensitive.
+///
+/// ```
+/// # use aster_forge_config::{ConfigKey, ConfigVisibility};
+/// # use aster_forge_utils::setting::Switch;
+/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
+/// let definition = SIGNUP_OPEN
+///     .definition()
+///     .i18n("signup_open_label", "signup_open_desc")
+///     .in_category("auth")
+///     .described("Whether visitors can sign up")
+///     .visible_to(ConfigVisibility::Public);
+/// assert_eq!(definition.key(), "signup_open");
+/// assert_eq!(definition.default_storage(), "false");
+/// ```
+#[derive(Clone, Copy)]
 pub struct ConfigDefinition {
-    /// Stable storage key.
-    pub key: &'static str,
-    /// Frontend i18n key for the display label.
-    pub label_i18n_key: &'static str,
-    /// Frontend i18n key for the description.
-    pub description_i18n_key: &'static str,
-    /// Storage and API value kind.
-    pub value_type: ConfigValueType,
-    /// Function returning the default storage value.
-    pub default_fn: fn() -> String,
-    /// Optional product-owned value normalizer.
-    pub normalize_fn: Option<ConfigNormalizer>,
-    /// Optional product-owned cross-field validator.
-    pub dependency_validator_fn: Option<ConfigDependencyValidator>,
-    /// Whether changes require process restart before they can take effect.
-    pub requires_restart: bool,
-    /// Whether values should be redacted in presentation and audit output.
-    pub is_sensitive: bool,
-    /// Default consumer visibility for this system-defined value.
-    pub visibility: ConfigVisibility,
-    /// Product-defined category key.
-    pub category: &'static str,
-    /// Backend-facing description used when initializing storage rows.
-    pub description: &'static str,
+    key: &'static str,
+    value_type: ConfigValueType,
+    setting: &'static dyn StoredSetting,
+    label_i18n_key: &'static str,
+    description_i18n_key: &'static str,
+    dependency_validator: Option<ConfigDependencyValidator>,
+    requires_restart: bool,
+    is_sensitive: bool,
+    visibility: ConfigVisibility,
+    category: &'static str,
+    description: &'static str,
 }
 
 impl ConfigDefinition {
-    /// Returns a baseline private system definition for struct update syntax.
-    ///
-    /// Product registries usually repeat the same neutral metadata for most
-    /// entries: system-owned source, private visibility, no normalizer, and no
-    /// dependency validator. This helper keeps static definition lists compact
-    /// while still requiring each product to spell out the storage key, type,
-    /// default, category, and descriptions that define its public contract.
-    #[must_use]
-    pub const fn private_system() -> Self {
+    /// The definition of `setting`, stored under `key` as `value_type`, with the default
+    /// metadata.
+    pub(crate) const fn of(
+        key: &'static str,
+        value_type: ConfigValueType,
+        setting: &'static dyn StoredSetting,
+    ) -> Self {
         Self {
-            key: "",
+            key,
+            value_type,
+            setting,
             label_i18n_key: "",
             description_i18n_key: "",
-            value_type: ConfigValueType::String,
-            default_fn: empty_default_value,
-            normalize_fn: None,
-            dependency_validator_fn: None,
+            dependency_validator: None,
             requires_restart: false,
             is_sensitive: false,
             visibility: ConfigVisibility::Private,
             category: "",
             description: "",
         }
+    }
+
+    /// The frontend i18n keys of the label and the description; [`Self::described`] is the
+    /// backend's own description text.
+    #[must_use]
+    pub const fn i18n(
+        mut self,
+        label_i18n_key: &'static str,
+        description_i18n_key: &'static str,
+    ) -> Self {
+        self.label_i18n_key = label_i18n_key;
+        self.description_i18n_key = description_i18n_key;
+        self
+    }
+
+    /// The product-defined category.
+    #[must_use]
+    pub const fn in_category(mut self, category: &'static str) -> Self {
+        self.category = category;
+        self
+    }
+
+    /// The backend-facing description stored with the row.
+    #[must_use]
+    pub const fn described(mut self, description: &'static str) -> Self {
+        self.description = description;
+        self
+    }
+
+    /// A change takes effect only after a restart.
+    #[must_use]
+    pub const fn restart_required(mut self) -> Self {
+        self.requires_restart = true;
+        self
+    }
+
+    /// The value is redacted in presentation and audit output.
+    #[must_use]
+    pub const fn sensitive(mut self) -> Self {
+        self.is_sensitive = true;
+        self
+    }
+
+    /// Who may read the value (private by default).
+    #[must_use]
+    pub const fn visible_to(mut self, visibility: ConfigVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    /// A cross-field check, run on the normalized value with the other stored values.
+    #[must_use]
+    pub const fn validated_with(mut self, validate: ConfigDependencyValidator) -> Self {
+        self.dependency_validator = Some(validate);
+        self
+    }
+
+    /// The stored key.
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        self.key
+    }
+
+    /// The stored and API value kind, from the setting's type.
+    #[must_use]
+    pub const fn value_type(&self) -> ConfigValueType {
+        self.value_type
+    }
+
+    /// The default, as it is stored.
+    #[must_use]
+    pub fn default_storage(&self) -> String {
+        self.setting.default_storage()
+    }
+
+    /// The frontend i18n key of the label.
+    #[must_use]
+    pub const fn label_i18n_key(&self) -> &'static str {
+        self.label_i18n_key
+    }
+
+    /// The frontend i18n key of the description.
+    #[must_use]
+    pub const fn description_i18n_key(&self) -> &'static str {
+        self.description_i18n_key
+    }
+
+    /// Whether a change takes effect only after a restart.
+    #[must_use]
+    pub const fn requires_restart(&self) -> bool {
+        self.requires_restart
+    }
+
+    /// Whether the value is redacted in presentation and audit output.
+    #[must_use]
+    pub const fn is_sensitive(&self) -> bool {
+        self.is_sensitive
+    }
+
+    /// Who may read the value.
+    #[must_use]
+    pub const fn visibility(&self) -> ConfigVisibility {
+        self.visibility
+    }
+
+    /// The product-defined category.
+    #[must_use]
+    pub const fn category(&self) -> &'static str {
+        self.category
+    }
+
+    /// The backend-facing description.
+    #[must_use]
+    pub const fn description(&self) -> &'static str {
+        self.description
+    }
+}
+
+impl std::fmt::Debug for ConfigDefinition {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConfigDefinition")
+            .field("key", &self.key)
+            .field("value_type", &self.value_type)
+            .field("requires_restart", &self.requires_restart)
+            .field("is_sensitive", &self.is_sensitive)
+            .field("visibility", &self.visibility)
+            .field("category", &self.category)
+            .finish_non_exhaustive()
     }
 }
 
@@ -219,8 +343,8 @@ impl ConfigRegistry {
 
     /// Validates only the structural storage shape for a known key.
     ///
-    /// This does not run the product normalizer or dependency validator. A structurally valid
-    /// value can still violate product rules. Use [`Self::normalize_value`] or
+    /// This does not parse the value as the setting's type or run the dependency validator. A
+    /// structurally valid value can still violate the setting's rules. Use [`Self::normalize_value`] or
     /// [`Self::value_to_storage_for_key`] for the full validation pipeline before persistence.
     ///
     /// # Errors
@@ -233,9 +357,10 @@ impl ConfigRegistry {
 
     /// Validates and normalizes a logical value for a known key.
     ///
-    /// Runs, in order: key lookup, input structure validation, the optional product normalizer,
-    /// normalized output structure validation, and the optional dependency validator. The
-    /// dependency validator receives the normalized value and the caller-supplied lookup.
+    /// Runs, in order: key lookup, input structure validation, parsing as the setting's type and
+    /// storing its `Display`, output structure validation, and the optional dependency
+    /// validator. The dependency validator receives the normalized value and the caller-supplied
+    /// lookup.
     ///
     /// The input must use the definition's logical storage shape, for example a JSON string
     /// array for `string_array`. For encrypted secrets, validate plaintext here before the
@@ -244,9 +369,9 @@ impl ConfigRegistry {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigCoreError`] when the key is unknown, either structure check fails, or
-    /// the product normalizer or dependency validator rejects the value. Later stages do not run
-    /// after a failure.
+    /// Returns [`ConfigCoreError`] when the key is unknown, either structure check fails, the
+    /// value does not parse into the setting's type ([`ConfigCoreError::InvalidTypedValue`]), or the
+    /// dependency validator rejects it. Later stages do not run after a failure.
     pub fn normalize_value(
         &self,
         lookup: &dyn ConfigValueLookup,
@@ -255,22 +380,24 @@ impl ConfigRegistry {
     ) -> Result<String> {
         let definition = self.require(key)?;
         validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))?;
-        // A boolean is stored as exactly `true` or `false`, which every reader (`bool`, `Switch`)
-        // and normalizer takes as it is; the structure check accepts surrounding whitespace.
+        // A boolean is stored as exactly `true` or `false`, which every boolean setting type
+        // (`bool`, `Switch`) reads as it is; the structure check accepts surrounding whitespace.
         let value = if definition.value_type == ConfigValueType::Boolean {
             value.trim()
         } else {
             value
         };
 
-        let normalized = match definition.normalize_fn {
-            Some(normalize) => normalize(lookup, key, value)?,
-            None => value.to_string(),
-        };
+        let normalized = definition.setting.normalize(value).map_err(|source| {
+            ConfigCoreError::InvalidTypedValue {
+                key: key.to_owned(),
+                source,
+            }
+        })?;
         validate_storage_value(definition.value_type, &normalized)
             .map_err(|error| error.for_key(key))?;
 
-        if let Some(validate) = definition.dependency_validator_fn {
+        if let Some(validate) = definition.dependency_validator {
             validate(lookup, key, &normalized)?;
         }
 
@@ -285,7 +412,7 @@ impl ConfigRegistry {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError`] when the key is unknown, conversion or structure validation
-    /// fails, or the normalizer or dependency validator rejects the value.
+    /// fails, or the setting's type or the dependency validator rejects the value.
     pub fn value_to_normalized_storage(
         &self,
         lookup: &dyn ConfigValueLookup,
@@ -304,14 +431,15 @@ impl ConfigRegistry {
     /// Registered keys use their declared [`ConfigValueType`] and run through the full registry
     /// normalization pipeline. Custom keys are treated as scalar strings by default, leaving their
     /// validation, visibility, permissions, and persistence policy to the product crate.
-    /// For registered keys the order is type conversion, input structure validation, normalizer,
-    /// output structure validation, then dependency validation. Secret encoding must follow this
-    /// pipeline; this method does not persist values or update runtime state.
+    /// For registered keys the order is type conversion, input structure validation, parsing as
+    /// the setting's type, output structure validation, then dependency validation. Secret
+    /// encoding must follow this pipeline; this method does not persist values or update runtime
+    /// state.
     ///
     /// # Errors
     ///
     /// Returns [`ConfigCoreError`] when conversion or structure validation fails, or a registered
-    /// key's normalizer or dependency validator rejects the value. Unknown keys use the custom
+    /// key's setting type or dependency validator rejects the value. Unknown keys use the custom
     /// scalar-string path rather than returning an unknown-key error.
     pub fn value_to_storage_for_key(
         &self,
@@ -354,9 +482,9 @@ impl ConfigRegistry {
 
     /// Builds default seed rows from the registry.
     ///
-    /// Defaults are normalized in registry order. If a normalizer or
-    /// dependency validator consults another config key, that dependency should
-    /// appear earlier in the registry.
+    /// Defaults are normalized in registry order. If a dependency validator
+    /// consults another config key, that dependency should appear earlier in the
+    /// registry.
     ///
     /// # Errors
     ///
@@ -369,7 +497,7 @@ impl ConfigRegistry {
         let mut rows = Vec::with_capacity(self.definitions.len());
 
         for definition in self.definitions {
-            let raw = (definition.default_fn)();
+            let raw = definition.default_storage();
             let normalized = self.normalize_value(&lookup, definition.key, &raw)?;
             lookup.insert(definition.key.to_string(), normalized.clone());
             rows.push(ConfigSeedRecord {
@@ -390,414 +518,4 @@ impl ConfigRegistry {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::{
-        ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup, ConfigValueType,
-    };
-    use crate::{
-        ConfigCoreError, ConfigDefinitionProblem, ConfigSource, ConfigValue, ConfigValueProblem,
-        ConfigVisibility, SystemConfigEntry,
-    };
-
-    /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].
-    #[derive(Debug, thiserror::Error)]
-    #[error("feature requires enabled=true")]
-    struct RequiresEnabled;
-
-    fn default_value() -> String {
-        "default".to_string()
-    }
-
-    fn default_toggle() -> String {
-        "true".to_string()
-    }
-
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "This test normalizer must match the fallible ConfigNormalizer function-pointer contract."
-    )]
-    fn trim_value(
-        _lookup: &dyn ConfigValueLookup,
-        _key: &str,
-        value: &str,
-    ) -> crate::Result<String> {
-        Ok(value.trim().to_string())
-    }
-
-    fn require_enabled(
-        lookup: &dyn ConfigValueLookup,
-        key: &str,
-        _value: &str,
-    ) -> crate::Result<()> {
-        match lookup.get_config_value("enabled").as_deref() {
-            Some("true") => Ok(()),
-            _ => Err(ConfigCoreError::rejected_value(key, RequiresEnabled)),
-        }
-    }
-
-    const PRIMARY: ConfigDefinition = ConfigDefinition {
-        key: "primary",
-        label_i18n_key: "primary_label",
-        description_i18n_key: "primary_desc",
-        value_type: ConfigValueType::String,
-        default_fn: default_value,
-        normalize_fn: Some(trim_value),
-        dependency_validator_fn: None,
-        requires_restart: false,
-        is_sensitive: false,
-        visibility: ConfigVisibility::Private,
-        category: "general",
-        description: "primary setting",
-    };
-
-    const ENABLED: ConfigDefinition = ConfigDefinition {
-        key: "enabled",
-        label_i18n_key: "enabled_label",
-        description_i18n_key: "enabled_desc",
-        value_type: ConfigValueType::Boolean,
-        default_fn: default_toggle,
-        normalize_fn: None,
-        dependency_validator_fn: None,
-        requires_restart: false,
-        is_sensitive: false,
-        visibility: ConfigVisibility::Private,
-        category: "general",
-        description: "enabled flag",
-    };
-
-    const DEPENDENT: ConfigDefinition = ConfigDefinition {
-        key: "dependent",
-        label_i18n_key: "dependent_label",
-        description_i18n_key: "dependent_desc",
-        value_type: ConfigValueType::String,
-        default_fn: default_value,
-        normalize_fn: Some(trim_value),
-        dependency_validator_fn: Some(require_enabled),
-        requires_restart: true,
-        is_sensitive: true,
-        visibility: ConfigVisibility::Authenticated,
-        category: "general",
-        description: "dependent setting",
-    };
-
-    const DUPLICATE: ConfigDefinition = ConfigDefinition {
-        key: "primary",
-        ..PRIMARY
-    };
-
-    static DEFAULT_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-    fn counting_default() -> String {
-        DEFAULT_CALLS.fetch_add(1, Ordering::Relaxed);
-        "counted".to_string()
-    }
-
-    #[test]
-    fn registry_finds_definitions_by_key() {
-        let registry = ConfigRegistry::new(&[PRIMARY]);
-
-        let definition = registry.require("primary").unwrap();
-
-        assert_eq!(definition.key, "primary");
-        assert!(registry.contains_key("primary"));
-        assert!(!registry.contains_key("missing"));
-    }
-
-    #[test]
-    fn static_key_validation_accepts_empty_and_single_definition_lists() {
-        const _: () = crate::__assert_unique_config_definition_keys(&[]);
-        const _: () = crate::__assert_unique_config_definition_keys(&[PRIMARY]);
-        crate::__assert_unique_config_definition_keys(&[]);
-        crate::__assert_unique_config_definition_keys(&[PRIMARY]);
-    }
-
-    #[test]
-    fn static_key_validation_distinguishes_lengths_bytes_and_unicode() {
-        const DEFINITIONS: &[ConfigDefinition] = &[
-            ConfigDefinition {
-                key: "a",
-                ..PRIMARY
-            },
-            ConfigDefinition {
-                key: "ab",
-                ..PRIMARY
-            },
-            ConfigDefinition {
-                key: "ac",
-                ..PRIMARY
-            },
-            ConfigDefinition {
-                key: "aB",
-                ..PRIMARY
-            },
-            ConfigDefinition {
-                key: "\u{e9}",
-                ..PRIMARY
-            },
-            ConfigDefinition {
-                key: "\u{ea}",
-                ..PRIMARY
-            },
-        ];
-        const _: () = crate::__assert_unique_config_definition_keys(DEFINITIONS);
-        crate::__assert_unique_config_definition_keys(DEFINITIONS);
-    }
-
-    #[test]
-    #[should_panic(expected = "duplicate config definition key")]
-    fn static_key_validation_rejects_adjacent_duplicates() {
-        crate::__assert_unique_config_definition_keys(&[PRIMARY, DUPLICATE]);
-    }
-
-    #[test]
-    #[should_panic(expected = "duplicate config definition key")]
-    fn static_key_validation_rejects_non_adjacent_duplicates() {
-        crate::__assert_unique_config_definition_keys(&[ENABLED, PRIMARY, DEPENDENT, DUPLICATE]);
-    }
-
-    #[test]
-    #[should_panic(expected = "config definition key cannot be empty")]
-    fn static_key_validation_rejects_empty_single_key() {
-        crate::__assert_unique_config_definition_keys(&[ConfigDefinition { key: "", ..PRIMARY }]);
-    }
-
-    #[test]
-    #[should_panic(expected = "config definition key cannot be empty")]
-    fn static_key_validation_rejects_empty_last_key() {
-        crate::__assert_unique_config_definition_keys(&[
-            PRIMARY,
-            ENABLED,
-            ConfigDefinition { key: "", ..PRIMARY },
-        ]);
-    }
-
-    #[test]
-    fn registry_rejects_duplicate_keys_and_unknown_categories() {
-        let duplicate_registry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
-        assert!(matches!(
-            duplicate_registry.validate_unique_keys(),
-            Err(ConfigCoreError::InvalidDefinition {
-                key: "primary",
-                problem: ConfigDefinitionProblem::DuplicateKey
-            })
-        ));
-
-        let category_registry = ConfigRegistry::new(&[PRIMARY]);
-        assert!(category_registry.validate_categories(&["general"]).is_ok());
-        let error = category_registry
-            .validate_categories(&["other"])
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "invalid config definition \"primary\": category \"general\" is not allowed"
-        );
-    }
-
-    #[test]
-    fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
-        const DUPLICATE_WITH_COUNTING_DEFAULT: ConfigDefinition = ConfigDefinition {
-            key: "primary",
-            default_fn: counting_default,
-            ..PRIMARY
-        };
-        const EMPTY: ConfigDefinition = ConfigDefinition { key: "", ..PRIMARY };
-        const WHITESPACE_ONLY: ConfigDefinition = ConfigDefinition {
-            key: "   ",
-            ..PRIMARY
-        };
-        const TABBED: ConfigDefinition = ConfigDefinition {
-            key: "\t\n",
-            ..PRIMARY
-        };
-
-        DEFAULT_CALLS.store(0, Ordering::Relaxed);
-        let duplicate_registry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
-        assert!(duplicate_registry.default_seed_records().is_err());
-
-        let duplicate_with_counting_default =
-            ConfigRegistry::new(&[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT]);
-        assert!(
-            duplicate_with_counting_default
-                .default_seed_records()
-                .is_err()
-        );
-        assert_eq!(DEFAULT_CALLS.load(Ordering::Relaxed), 0);
-
-        let empty_registry = ConfigRegistry::new(&[EMPTY]);
-        assert!(empty_registry.default_seed_records().is_err());
-
-        let whitespace_registry = ConfigRegistry::new(&[WHITESPACE_ONLY]);
-        assert!(whitespace_registry.default_seed_records().is_err());
-
-        let tabbed_registry = ConfigRegistry::new(&[TABBED]);
-        assert!(tabbed_registry.default_seed_records().is_err());
-    }
-
-    #[test]
-    fn registry_normalizes_and_validates_known_values() {
-        let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
-        let lookup = HashMap::from([("enabled".to_string(), "true".to_string())]);
-
-        assert_eq!(
-            registry
-                .normalize_value(&lookup, "dependent", "  demo  ")
-                .unwrap(),
-            "demo"
-        );
-        let error = registry
-            .normalize_value(&lookup, "enabled", "yes")
-            .unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "config enabled must be 'true' or 'false'"
-        );
-        assert!(matches!(
-            error,
-            ConfigCoreError::InvalidValue {
-                problem: ConfigValueProblem::NotBoolean,
-                ..
-            }
-        ));
-        assert!(matches!(
-            registry.normalize_value(&lookup, "missing", "x"),
-            Err(ConfigCoreError::UnknownKey { key }) if key == "missing"
-        ));
-    }
-
-    #[test]
-    fn registry_dependency_validation_uses_lookup() {
-        let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
-        let failing_lookup = HashMap::from([("enabled".to_string(), "false".to_string())]);
-
-        let error = registry
-            .normalize_value(&failing_lookup, "dependent", "value")
-            .unwrap_err();
-        let ConfigCoreError::RejectedValue { key, source } = &error else {
-            panic!("unexpected {error:?}");
-        };
-        assert_eq!(key, "dependent");
-        assert!(source.downcast_ref::<RequiresEnabled>().is_some());
-        assert_eq!(error.to_string(), "config dependent was rejected");
-    }
-
-    #[test]
-    fn function_lookup_can_back_runtime_readers() {
-        let lookup = |key: &str| (key == "enabled").then_some("true".to_string());
-
-        assert_eq!(lookup.get_config_value("enabled"), Some("true".to_string()));
-        assert_eq!(lookup.get_config_value("missing"), None);
-    }
-
-    #[test]
-    fn registry_converts_api_values_into_normalized_storage() {
-        let registry = ConfigRegistry::new(&[PRIMARY]);
-
-        assert_eq!(
-            registry
-                .value_to_normalized_storage(
-                    &HashMap::new(),
-                    "primary",
-                    &ConfigValue::from("  x  ")
-                )
-                .unwrap(),
-            "x"
-        );
-    }
-
-    #[test]
-    fn registry_converts_registered_and_custom_values_for_storage() {
-        let registry = ConfigRegistry::new(&[PRIMARY]);
-
-        assert_eq!(
-            registry
-                .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
-                .unwrap(),
-            "x"
-        );
-        assert_eq!(
-            registry
-                .value_to_storage_for_key(
-                    &HashMap::new(),
-                    "custom.banner",
-                    &ConfigValue::from("  x  ")
-                )
-                .unwrap(),
-            "  x  "
-        );
-        assert!(matches!(
-            registry.value_to_storage_for_key(
-                &HashMap::new(),
-                "custom.list",
-                &ConfigValue::StringArray(vec!["x".to_string()])
-            ),
-            Err(ConfigCoreError::InvalidValue {
-                key,
-                problem: ConfigValueProblem::ArrayNotSupported
-            }) if key == "custom.list"
-        ));
-    }
-
-    #[test]
-    fn registry_applies_definition_metadata_to_system_rows() {
-        let registry = ConfigRegistry::new(&[DEPENDENT]);
-        let row = SystemConfigEntry {
-            id: 7,
-            key: "dependent".to_string(),
-            value: "value".to_string(),
-            value_type: ConfigValueType::String,
-            requires_restart: false,
-            is_sensitive: false,
-            source: ConfigSource::System,
-            visibility: ConfigVisibility::Private,
-            category: String::new(),
-            description: String::new(),
-            namespace: String::new(),
-            updated_at: chrono::DateTime::UNIX_EPOCH,
-            updated_by: None,
-        };
-
-        let applied = registry.apply_definition(row);
-        assert_eq!(applied.value_type, ConfigValueType::String);
-        assert!(applied.requires_restart);
-        assert!(applied.is_sensitive);
-        assert_eq!(applied.visibility, ConfigVisibility::Authenticated);
-        assert_eq!(applied.category, "general");
-        assert_eq!(applied.description, "dependent setting");
-    }
-
-    #[test]
-    fn registry_builds_normalized_default_seed_records() {
-        let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
-
-        assert_eq!(
-            registry.default_seed_records().unwrap(),
-            vec![
-                ConfigSeedRecord {
-                    key: "enabled".to_string(),
-                    value: "true".to_string(),
-                    value_type: ConfigValueType::Boolean,
-                    requires_restart: false,
-                    is_sensitive: false,
-                    source: ConfigSource::System,
-                    visibility: ConfigVisibility::Private,
-                    category: "general".to_string(),
-                    description: "enabled flag".to_string(),
-                },
-                ConfigSeedRecord {
-                    key: "dependent".to_string(),
-                    value: "default".to_string(),
-                    value_type: ConfigValueType::String,
-                    requires_restart: true,
-                    is_sensitive: true,
-                    source: ConfigSource::System,
-                    visibility: ConfigVisibility::Authenticated,
-                    category: "general".to_string(),
-                    description: "dependent setting".to_string(),
-                },
-            ]
-        );
-    }
-}
+mod tests;

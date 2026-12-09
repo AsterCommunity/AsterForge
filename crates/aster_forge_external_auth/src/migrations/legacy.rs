@@ -19,10 +19,10 @@
 //!
 //! The legacy tables had foreign keys to the product's `users` and `external_auth_providers`. The
 //! Forge identity table references the account table instead (`ON DELETE RESTRICT`), so the
-//! product's account import runs **before** [`identities()`]: on `PostgreSQL` and `MySQL` an
-//! identity whose account is not there yet is refused at its insert, and the migration fails; on
-//! `SQLite` the keys are checked at the end of the product's migrations, which fail there
-//! instead. Account rows are never deleted, so the key never blocks a deletion: the product
+//! product's account import (`aster_forge_auth::accounts::import`) runs **before**
+//! [`identities()`]: an identity whose account is not in the account table is refused before
+//! anything changes, listing the missing account ids
+//! (`LegacyImportError::MissingParents`). Account rows are never deleted, so the key never blocks a deletion: the product
 //! removes an account's identities in the deleting transaction, and a provider's when it deletes
 //! the provider (`ExternalIdentityStore::delete_account_in`,
 //! `ExternalIdentityStore::delete_for_provider_in`); the provider has no key. The adoption release needs a hard cutover:
@@ -33,7 +33,7 @@
 //! products' shipped migrations, together with `aster_forge_db_migration::legacy`; remove when
 //! every product has squashed its migration history into a baseline (#399).
 
-use aster_forge_db_migration::legacy::{DerivedColumn, DerivedValue, LegacyImport};
+use aster_forge_db_migration::legacy::{DerivedColumn, DerivedValue, LegacyImport, ParentKey};
 
 use super::names::{identities, login_flows as login, pending_flows as pending};
 
@@ -47,8 +47,9 @@ pub const PENDING_FLOWS_TABLE: &str = "external_auth_email_verification_flows";
 const LEGACY_USER_ID: &str = "user_id";
 
 /// `external_auth_identities` into `aster_forge_external_auth_identities`, ids kept (on
-/// `PostgreSQL` the id sequence moves past them) and `user_id` copied into `account_id`. Call
-/// [`LegacyImport::run`] from a product migration.
+/// `PostgreSQL` the id sequence moves past them) and `user_id` copied into `account_id`, every
+/// account present in the account table first. Call [`LegacyImport::run`] from a product
+/// migration, after the account import.
 #[must_use]
 pub fn identities() -> LegacyImport {
     LegacyImport::new(
@@ -78,6 +79,11 @@ pub fn identities() -> LegacyImport {
         &[identities::PROVIDER_ID, identities::SUBJECT],
         &[identities::ACCOUNT_ID, identities::PROVIDER_ID],
     ])
+    .parents(&[ParentKey {
+        column: identities::ACCOUNT_ID,
+        table: aster_forge_auth::ACCOUNTS_TABLE,
+        parent_column: "id",
+    }])
     .serial(identities::ID)
 }
 

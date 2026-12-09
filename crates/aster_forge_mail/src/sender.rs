@@ -210,7 +210,7 @@ where
         let timeout_ms = duration_to_u64_millis_saturating(self.timeout.get());
         aster_forge_logging::trace!(
             endpoint_host = %settings.smtp_host,
-            smtp_port = settings.smtp_port,
+            smtp_port = settings.smtp_port.get::<u16>(),
             encryption_enabled = settings.encryption_enabled,
             timeout_ms,
             "mail: preparing runtime SMTP delivery"
@@ -222,7 +222,7 @@ where
             Ok(Ok(_)) => {
                 aster_forge_logging::debug!(
                     endpoint_host = %settings.smtp_host,
-                    smtp_port = settings.smtp_port,
+                    smtp_port = settings.smtp_port.get::<u16>(),
                     "mail: SMTP delivery completed"
                 );
                 Ok(())
@@ -231,7 +231,7 @@ where
                 let failure = SmtpFailure::new(&error);
                 aster_forge_logging::debug!(
                     endpoint_host = %settings.smtp_host,
-                    smtp_port = settings.smtp_port,
+                    smtp_port = settings.smtp_port.get::<u16>(),
                     error = &failure as &dyn std::error::Error,
                     "mail: SMTP delivery failed"
                 );
@@ -240,7 +240,7 @@ where
             Err(_) => {
                 aster_forge_logging::debug!(
                     endpoint_host = %settings.smtp_host,
-                    smtp_port = settings.smtp_port,
+                    smtp_port = settings.smtp_port.get::<u16>(),
                     timeout_ms,
                     "mail: SMTP delivery timed out"
                 );
@@ -332,7 +332,7 @@ fn build_transport(
 ) -> MailSendResult<AsyncSmtpTransport<Tokio1Executor>> {
     aster_forge_logging::trace!(
         endpoint_host = %settings.smtp_host,
-        smtp_port = settings.smtp_port,
+        smtp_port = settings.smtp_port.get::<u16>(),
         encryption_enabled = settings.encryption_enabled,
         auth_enabled = smtp_auth_enabled(settings),
         "mail: building SMTP transport"
@@ -341,7 +341,7 @@ fn build_transport(
     // built with. The crate's one backend builds the TLS parameters explicitly.
     let mut transport =
         AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&settings.smtp_host)
-            .port(settings.smtp_port);
+            .port(settings.smtp_port.get());
     if settings.encryption_enabled {
         transport = with_tls(transport, settings)?;
     }
@@ -364,7 +364,7 @@ fn with_tls(
 ) -> MailSendResult<AsyncSmtpTransportBuilder> {
     let parameters = tls_parameters(&settings.smtp_host)
         .map_err(|error| MailDeliveryError::Smtp(SmtpFailure::new(&error)))?;
-    Ok(transport.tls(if settings.smtp_port == 465 {
+    Ok(transport.tls(if settings.smtp_port.get::<u16>() == 465 {
         Tls::Wrapper(parameters)
     } else {
         Tls::Required(parameters)

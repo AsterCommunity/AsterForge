@@ -231,8 +231,26 @@ impl CacheBackend for SignallingCache {
     async fn delete(&self, key: &str) {
         self.inner.delete(key).await;
     }
-    async fn invalidate_prefix(&self, prefix: &str) {
-        self.inner.invalidate_prefix(prefix).await;
+    async fn lookup_in_group(
+        &self,
+        group: &aster_forge_cache::CacheGroup,
+        leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        self.inner.lookup_in_group(group, leaf).await
+    }
+    async fn fill_in_group(
+        &self,
+        fill: aster_forge_cache::GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> bool {
+        self.inner.fill_in_group(fill, value, ttl_secs).await
+    }
+    async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
+        self.inner.delete_in_group(group, leaves).await;
+    }
+    async fn invalidate_group(&self, group: &aster_forge_cache::CacheGroup) {
+        self.inner.invalidate_group(group).await;
     }
 }
 

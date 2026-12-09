@@ -83,7 +83,10 @@ mod setting;
 mod time;
 
 #[cfg(feature = "store")]
-pub use account::{ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn, Precedes, stage};
+pub use account::{
+    ACCOUNT_PROFILES_TABLE, ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn, Precedes,
+    stage,
+};
 pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
 #[cfg(feature = "jwt")]
 pub use coordinator::RefreshCoordinator;

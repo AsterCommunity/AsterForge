@@ -14,17 +14,63 @@ publish = true
 
 [package.metadata.aster-forge]
 layer = "L0"
-same-layer-deps = []
+same-layer-deps = ["aster_forge_crypto"]
+
+# The name key (feature `name-key`): the pinned folding vectors, the properties of the rule and
+# the sea-orm value traits.
+[[package.metadata.aster-forge.test]]
+name = "name-key"
+features = ["name-key"]
+tests = ["name_key"]
+checks = ["test", "doctest"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+default = []
+# `name_key`: the case- and form-insensitive `NameKey` and `FoldedName`, with the sea-orm value
+# traits and serde for the key. The folding is pinned (ICU4X code and data, exact versions), and the key hashes
+# through `aster_forge_crypto`.
+name-key = [
+    "dep:aster_forge_crypto",
+    "aster_forge_crypto/sha256",
+    "dep:icu_casemap",
+    "dep:icu_casemap_data",
+    "dep:icu_normalizer",
+    "dep:icu_normalizer_data",
+    "dep:icu_properties_data",
+    "dep:sea-orm",
+]
 
 [dependencies]
+aster_forge_crypto = { workspace = true, optional = true }
+icu_casemap = { workspace = true, optional = true }
+icu_normalizer = { workspace = true, optional = true }
+# Not used directly: exact pins of the Unicode data the name key's folding reads (feature
+# `name-key`); see `name_key`'s "Stability".
+icu_casemap_data = { workspace = true, optional = true }
+icu_normalizer_data = { workspace = true, optional = true }
+icu_properties_data = { workspace = true, optional = true }
 idna.workspace = true
+sea-orm = { workspace = true, optional = true }
 serde.workspace = true
+# `EmailPolicyList` as a setting: a JSON array of strings (#512).
+serde_json.workspace = true
 thiserror.workspace = true
 unicode-normalization = { workspace = true }
 unicode-properties = { workspace = true }
 
 [dev-dependencies]
+# The root locale of the name key's case-mapping tests.
+icu_locale_core.workspace = true
+proptest.workspace = true
 serde_json.workspace = true
+
+[[test]]
+name = "name_key"
+path = "tests/name_key.rs"
+required-features = ["name-key"]
 
 [lints]
 workspace = true

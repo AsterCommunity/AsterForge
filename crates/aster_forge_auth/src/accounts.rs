@@ -38,6 +38,8 @@
 
 mod error;
 mod held;
+#[cfg(feature = "migrations")]
+pub mod import;
 mod list;
 #[cfg(feature = "migrations")]
 mod migrations;

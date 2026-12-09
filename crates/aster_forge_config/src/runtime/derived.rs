@@ -9,7 +9,7 @@ use crate::SystemConfigEntry;
 /// configuration changed: an authentication policy or a parsed CORS policy that request handlers
 /// read on every request.
 ///
-/// The function reads typed settings with [`read_parsed`](crate::read_parsed) and returns a
+/// The function reads typed settings with [`ConfigKey::read`](crate::ConfigKey::read) and returns a
 /// [`ConfigReadError`] for a stored value that does not parse. A derived value is created only
 /// from the rows a starting instance loaded ([`Loaded`], from
 /// [`SyncRuntimeConfig::load_at_startup`]), so such a value refuses startup ([`Self::new`]);
@@ -17,11 +17,13 @@ use crate::SystemConfigEntry;
 ///
 /// ```
 /// use aster_forge_config::{
-///     ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
-///     read_parsed,
+///     ConfigKey, ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig,
+///     SystemConfigEntry,
 /// };
 /// use aster_forge_utils::setting::Switch;
 /// use std::sync::Arc;
+///
+/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
 ///
 /// struct RuntimeConfig {
 ///     values: Arc<SyncRuntimeConfig>,
@@ -41,7 +43,7 @@ use crate::SystemConfigEntry;
 /// }
 ///
 /// fn signup_open(values: &SyncConfigSnapshot) -> Result<bool, ConfigReadError> {
-///     Ok(read_parsed(values, "signup_open", Switch::from(false))?.get())
+///     Ok(SIGNUP_OPEN.read(values)?.get())
 /// }
 /// # let config = RuntimeConfig::load_at_startup(Vec::new()).unwrap();
 /// # assert!(!*config.signup_open.get());
@@ -113,8 +115,8 @@ where
     /// A panic in `build` unwinds into the call that ran it. Nothing is stored, and the next
     /// `get` runs `build` again. Refuse an invalid value with a [`ConfigReadError`] instead.
     ///
-    /// `build` never logs a stored value: read settings with [`read_parsed`](crate::read_parsed),
-    /// whose error names the key.
+    /// `build` never logs a stored value: read settings with
+    /// [`ConfigKey::read`](crate::ConfigKey::read), whose error names the key.
     ///
     /// # Errors
     ///

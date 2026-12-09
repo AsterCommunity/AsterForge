@@ -332,7 +332,9 @@ async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
     assert_eq!(cache.get_bytes("bucket").await, None);
     cache.set_bytes("bucket", b"x".to_vec(), Some(60)).await;
     cache.delete("bucket").await;
-    cache.invalidate_prefix("").await;
+    cache
+        .invalidate_group(&crate::CacheGroup::new("bucket"))
+        .await;
     // Second outage: the local bucket is still spent.
     redis.set_fail_operations(true);
     let second = cache

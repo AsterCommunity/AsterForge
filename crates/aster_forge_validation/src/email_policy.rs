@@ -7,15 +7,32 @@
 //! a stable order, and testing exact email/domain matches.
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::str::FromStr;
 
 use crate::email::NormalizedEmail;
 use crate::{Result, ValidationError, ValidationErrorKind};
 
 const DOMAIN_FIELD: &str = "email policy domain";
+const LIST_FIELD: &str = "email policy list";
 /// Longest accepted policy domain, in bytes.
 const MAX_DOMAIN_LEN: usize = 253;
 
 /// Normalized email policy list split into exact email and exact domain sets.
+///
+/// As a setting it is a JSON array of strings: `FromStr` reads one (blank items dropped, every
+/// other item valid), and `Display` writes [`Self::entries`] as compact JSON, the form the earlier
+/// normalizers stored. A product declares it as an `aster_forge_config::ConfigKey<EmailPolicyList>`
+/// (#512).
+///
+/// ```
+/// use aster_forge_validation::email_policy::EmailPolicyList;
+///
+/// let list: EmailPolicyList = r#"["Ops@Example.com", " @corp.example ", ""]"#.parse()?;
+/// assert!(list.matches("ops@example.com", "example.com"));
+/// assert_eq!(list.to_string(), r#"["corp.example","ops@example.com"]"#);
+/// # Ok::<(), aster_forge_validation::ValidationError>(())
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EmailPolicyList {
     emails: BTreeSet<String>,
@@ -47,33 +64,6 @@ impl EmailPolicyList {
             list.insert(parse_email_policy_item(item).map_err(|error| error.with_input(item))?);
         }
         Ok(list)
-    }
-
-    /// Builds a best-effort policy list from raw entries.
-    ///
-    /// Invalid entries are skipped and passed to `on_invalid`, which lets
-    /// runtime readers preserve fail-open startup behavior while still logging
-    /// the ignored item. The item is personal data: log the error's
-    /// [`ValidationError::kind`] and [`ValidationError::field`] (or `%error`),
-    /// not the item itself.
-    pub fn from_items_lossy<I, S, F>(items: I, mut on_invalid: F) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-        F: FnMut(&str, &ValidationError),
-    {
-        let mut list = Self::default();
-        for item in items {
-            let item = item.as_ref().trim();
-            if item.is_empty() {
-                continue;
-            }
-            match parse_email_policy_item(item) {
-                Ok(entry) => list.insert(entry),
-                Err(error) => on_invalid(item, &error),
-            }
-        }
-        list
     }
 
     /// Returns whether no emails or domains are configured.
@@ -121,17 +111,33 @@ pub enum EmailPolicyEntry {
     Domain(String),
 }
 
-/// Normalizes and deduplicates raw email policy entries into a stable vector.
-///
-/// # Errors
-///
-/// Returns an error when any non-blank entry is invalid.
-pub fn normalize_email_policy_items<I, S>(items: I) -> Result<Vec<String>>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    Ok(EmailPolicyList::from_items(items)?.entries())
+impl FromStr for EmailPolicyList {
+    type Err = ValidationError;
+
+    /// # Errors
+    ///
+    /// Returns a `malformed` [`ValidationError`] for the field `email policy list` when the value
+    /// is not a JSON array of strings, or the error of the first invalid item, as
+    /// [`Self::from_items`] does.
+    fn from_str(value: &str) -> Result<Self> {
+        // serde_json's message quotes parts of the value, so only the rule is reported.
+        let items = serde_json::from_str::<Vec<String>>(value.trim()).map_err(|_| {
+            ValidationError::new(
+                ValidationErrorKind::Malformed,
+                LIST_FIELD,
+                "email policy list must be a JSON array of strings",
+            )
+        })?;
+        Self::from_items(items)
+    }
+}
+
+impl fmt::Display for EmailPolicyList {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // A list of strings always serializes.
+        let json = serde_json::to_string(&self.entries()).map_err(|_| fmt::Error)?;
+        formatter.write_str(&json)
+    }
 }
 
 /// Parses one raw policy entry.
@@ -227,19 +233,20 @@ pub fn normalized_email_and_domain(email: &str) -> Result<(String, String)> {
 mod tests {
     use super::{
         EmailPolicyEntry, EmailPolicyList, normalize_email_policy_domain,
-        normalize_email_policy_items, normalized_email_and_domain, parse_email_policy_item,
+        normalized_email_and_domain, parse_email_policy_item,
     };
 
     #[test]
     fn policy_items_are_trimmed_lowercased_deduplicated_and_sorted() {
-        let normalized = normalize_email_policy_items([
+        let normalized = EmailPolicyList::from_items([
             " Example.COM ",
             "alice@Example.com",
             "example.com",
             " ALICE@example.COM ",
             "@Team.Example",
         ])
-        .unwrap();
+        .unwrap()
+        .entries();
 
         assert_eq!(
             normalized,
@@ -285,19 +292,6 @@ mod tests {
         assert!(list.matches("bob@example.com", "example.com"));
         assert!(list.matches("alice@other.test", "other.test"));
         assert!(!list.matches("bob@sub.example.com", "sub.example.com"));
-    }
-
-    #[test]
-    fn lossy_policy_list_skips_invalid_items() {
-        let mut invalid = Vec::new();
-        let list =
-            EmailPolicyList::from_items_lossy(["example.com", "localhost"], |item, error| {
-                invalid.push((item.to_string(), error.to_string()));
-            });
-
-        assert!(list.matches("alice@example.com", "example.com"));
-        assert_eq!(invalid.len(), 1);
-        assert_eq!(invalid[0].0, "localhost");
     }
 
     #[test]

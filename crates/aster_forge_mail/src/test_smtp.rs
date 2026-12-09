@@ -75,7 +75,7 @@ pub(crate) async fn closed_port() -> u16 {
 pub(crate) fn settings(port: u16) -> MailRuntimeSettings {
     MailRuntimeSettings {
         smtp_host: "127.0.0.1".to_owned(),
-        smtp_port: port,
+        smtp_port: crate::SmtpPort::try_from(u64::from(port)).expect("a bound port"),
         smtp_username: String::new(),
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),

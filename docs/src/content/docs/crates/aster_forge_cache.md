@@ -138,7 +138,7 @@ GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：`
 - `check_gcra_support` / `gcra_acquire`（只经 `GcraLimiter` 调用）
 - `delete`
 - `delete_many`
-- `invalidate_prefix`
+- `lookup_in_group` / `fill_in_group` / `delete_in_group` / `invalidate_group`（见下文“缓存组”）
 - `health_check`
 
 `scope() -> CacheScope` 回答 backend 的状态由谁看到：memory 是 `CacheScope::Process`（每个实例各一份），Redis 是 `CacheScope::Shared`（连到同一个 Redis 的所有实例共享，Redis 暂时不可用、走本地 fallback 时也仍是 `Shared`）。它是构造出来的 backend 的性质，不是配置：Redis 配置启动时按 `FallbackToMemory` 回落成 memory，`scope()` 就是 `Process`。需要按"进程内还是全部署"区别行为的使用方（例如中间件的限流档位，#190）问构造出来的 backend 或 `GcraLimiter::scope()`，不要比较 `backend_name()` 或配置字符串。`scope` 没有默认实现，包装器必须转发，否则装饰器会把共享 backend 悄悄变成进程内的（或反过来）。`as_str()` 给出 `process` / `shared`，用于 `scope` 日志字段。
@@ -214,8 +214,8 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 - **时钟**：`GcraLimiter::new` 的第三个参数是进程唯一的 `Arc<dyn aster_forge_utils::time::TimeSource>`，与 `aster_forge_db::clock::Clock::new` 用的是同一个（生产 `SystemClock`，测试 utils `test-support` 的 `ManualClock`；#443 起没有默认系统时钟，也没有 `with_clock`）；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
 
 - **保证**：桶允许一次突发 `B`（`limit.burst()`），之后每个周期 `T`（`limit.period()`）再放行一次。**任意**长度为 `t` 的区间内至多放行 `B + t/T` 次，不存在窗口边界上的例外（固定窗口计数器在边界附近会放行两倍）。
-- **独立的命名空间（结构保证）**：GCRA 桶不是字节 API 的 key。任何 `get_bytes`、`set_bytes`、`delete`、`take_bytes`、`invalidate_prefix` 调用都读不到、写不了、也重置不了桶，两种 backend 都一样。
-  - Redis 上，桶的 key 以 `\xff\xfe` 开头，后面是保留前缀，再接调用方的 key。字节 API 的 key 是 `&str`，而合法 UTF-8 字符串不会以 `0xFF` 开头，所以从类型上就不可能撞上。`invalidate_prefix("")` 扫描到的非 UTF-8 key 也不会被删除。
+- **独立的命名空间（结构保证）**：GCRA 桶不是字节 API 的 key。任何 `get_bytes`、`set_bytes`、`delete`、`take_bytes` 或缓存组调用都读不到、写不了、也重置不了桶，两种 backend 都一样。
+  - Redis 上，桶的 key 以 `\xff\xfe` 开头，后面是保留前缀，再接调用方的 key。字节 API 的 key 是 `&str`，而合法 UTF-8 字符串不会以 `0xFF` 开头，所以从类型上就不可能撞上。缓存组的 key 以 `\xff\xfd` 开头，同样碰不到桶。
   - memory 上，桶存在独立的表里，不在 moka 中。
   - 因此 #189 不提供重置：桶按每个周期一次自行回填。
 - **原子**：读取、判定、写回对单个桶原子，`M` 个并发尝试打在满桶 `B` 上恰好放行 `min(M, B)`。被限流（`Limited`）或被拒绝（`Refused`）的尝试不写任何东西，不消耗配额；`retry_after` 不为零，向上取整到整微秒。
@@ -259,7 +259,51 @@ circuit 有三个状态：关闭、打开（冷却期内跳过 Redis）、探测
 
 `aster_forge_metrics::CacheClientMetrics`（`cache` feature）把这些事件记到 `aster.cache.*`：`aster.cache.redis.circuit.transitions{state, reason}`、`aster.cache.redis.command.failures{operation}`、`aster.cache.startup.fallbacks`、`aster.cache.gcra.events{event, source}`。`CacheMetrics::disabled()` 什么都不记。
 
-`invalidate_prefix(prefix)` 的前缀按**字面**语义处理。Redis backend 用 SCAN MATCH（glob 语法）实现，内部会先转义前缀里的 `\`、`*`、`?`、`[`、`]` 再拼通配符——产品侧可以安全地把含用户可控部分的 key 前缀传进来，不会因为 glob 元字符误删非预期 key 或漏删目标 key。
+## 缓存组（#451）
+
+需要一起失效的缓存条目放进一个 `CacheGroup`。`invalidate_group` 的代价和组里有多少条目无关：Redis 上是一条 `DEL`，memory 上是一次操作。它取代了原来的 `invalidate_prefix`，后者要扫描整个 keyspace（Redis `SCAN`、memory 遍历全部条目），在大 Redis 上一次要几秒。
+
+```rust
+use aster_forge_cache::{CacheExt, CacheGroup};
+
+// 根是代码选定的 &'static str，子段可以是任何 Display 值；组可以嵌套。
+fn team_access(team_id: i64) -> CacheGroup {
+    CacheGroup::new("team_access").child(team_id)
+}
+
+// 读穿：先 lookup，未命中时 lookup 之后再读数据源，用 lookup 给的 fill 写回。
+let lookup = cache.lookup::<CachedTeamAccess>(&team_access(team_id), &user_id.to_string()).await;
+let access = match lookup.value {
+    Some(access) => access,
+    None => {
+        let access = load_from_database(team_id, user_id).await?;
+        cache.fill(lookup.fill, &access, Some(60)).await;
+        access
+    }
+};
+
+// 变更提交之后：
+cache.invalidate_group(&team_access(team_id)).await;                    // 整个组
+cache.delete_in_group(&team_access(team_id), &[&user_id.to_string()]).await; // 单个条目
+```
+
+机制：
+
+- 组的每一层（根、每个子段）有一个 **generation**。条目存储时带上它所有层的 generation（tag），只有每一层的 generation 都还是当前值时才可见。`invalidate_group` 删掉这一层的 generation；下一次 lookup 生成新的，旧 tag 的条目再也匹配不上，靠自己的 TTL 过期。失效一个组也失效它下面的所有组（`webdav_path` 包含 `webdav_path/personal:7`）。
+- generation **永不复用**：Redis 用 128 位随机数，memory 用计数器。所以 generation 过期或被淘汰只会造成未命中，不会让旧条目重新可见。fill 会把组每一层 generation 的寿命延长到至少和条目一样长，所以 generation 不会在活着的条目下面过期。
+- **fill 是 compare-and-set**。`lookup_in_group` 返回值和一个 `GroupFill`：未命中时留下一个标记（约一分钟），并发未命中共享同一个标记，第一个 fill 成功。`fill_in_group` 只在 lookup 之后既没有失效这个条目的任何一层组、也没有 `delete_in_group` 这个条目、也没有别的 fill 写过时才写入。因此"lookup 之后读数据源"的值，不可能在变更的失效之后被写回（读后回填竞争）。命中时的 fill 也一样，可以用来刷新。
+- 保证：**`invalidate_group` 返回之后开始的 lookup，永远看不到它之前 fill 的值**，两种 backend 都成立（`tests/group_contract` 的线性一致性测试）。
+- 段按长度前缀编码，`"a:b"/"c"` 和 `"a"/"b:c"` 是不同的组；组与字节 API 的 key 互不可见。`CacheGroup` 的 `Debug` 只显示根和深度，不显示子段。
+- `fill_in_group` 的 TTL 语义同 `set_bytes`：`None` 用默认 TTL，`Some(0)` 删除条目并返回 `false`。另一种 backend 或另一个 memory 存储发出的 fill（以及 `GroupLookup::uncached()` 的 fill）什么都不写；Redis 发出的 fill 可以由连到同一个 Redis 的任何实例使用。
+
+Redis 的特殊情况：
+
+- lookup 和 fill 各是一个 Lua 脚本（一次往返），脚本先调用 `redis.replicate_commands()`（Redis 7 之前 `PTTL` 是 random 命令）。多 key 脚本要求单节点 Redis，和 backend 现在的连接方式一致。
+- Redis **不可用**时，组读写走本地 fallback 自己的组存储；Redis 恢复（circuit 关闭）时这些本地条目全部作废，下一次故障不会读到上一次故障期间写的值。Redis 回了**确定性命令错误**时，lookup 是不缓存的未命中（`GroupLookup::uncached()`），不读 fallback。
+- Redis 没确认的删除（失效或 `delete_in_group`）会被记下，在本实例下一次从 Redis 读组之前先补删；补删成功之前本实例不从 Redis 读组。超过 1,024 个 key 时收拢成它们根组的失效（只会多失效，不会丢失效），记 `CacheEvent::GroupDeletesCollapsed` 和一次 warn，追上后 info。其他实例在补删之前仍可能读到旧值，最长到条目 TTL。
+- Redis 淘汰 generation 或条目只会造成未命中。从 RDB/AOF 恢复会把补删之后的失效回滚到快照时刻，和其他缓存值一样；缓存 Redis 一般不开持久化。
+
+memory backend 进程重启时所有条目一起消失，不存在旧值。组条目有自己的 64 MiB 预算，generation 8 MiB，与字节缓存的预算分开。
 
 ## TTL 契约
 
@@ -340,12 +384,17 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
 ## 测试要求
 
 - memory backend 的 TTL、take、set-if-absent。
-- Redis backend 可用时的读写和 prefix invalidation。
+- Redis backend 可用时的读写和缓存组失效。
 - 原始保留字符密码的真实 Redis 连接和读写，以及错误/debug 脱敏。
 - Redis 不可用时回退 memory。
 - TTL 边界：`Some(0)` 立即过期、1 秒 TTL 在服务端真实过期。
 - Redis 错误分类：WRONGTYPE 等命令错误不触发 fallback circuit。
-- `increment` 契约（`tests/increment_contract`，memory 与真实 Redis 跑同一套）：创建与累加、零 delta、大值与 `i64::MAX` 溢出、非整数值、零 TTL、TTL 只在创建时设置且过期后重新计数、默认 TTL、8 任务 × 50 次并发无丢失且返回值唯一、与 delete/take/invalidate_prefix/delete_many 的交互、300 轮 set_if_absent 与 increment 竞争的线性一致性；Redis 专项：服务端 TTL 不被刷新、已存在无过期 key 保持无过期、WRONGTYPE 不降级；fake driver 单元测试覆盖 circuit 打开、IO 故障、命令错误回退、拒绝值不回退、超限 delta 不访问 Redis。
+- `increment` 契约（`tests/increment_contract`，memory 与真实 Redis 跑同一套）：创建与累加、零 delta、大值与 `i64::MAX` 溢出、非整数值、零 TTL、TTL 只在创建时设置且过期后重新计数、默认 TTL、8 任务 × 50 次并发无丢失且返回值唯一、与 delete/take/delete_many 的交互、300 轮 set_if_absent 与 increment 竞争的线性一致性；Redis 专项：服务端 TTL 不被刷新、已存在无过期 key 保持无过期、WRONGTYPE 不降级；fake driver 单元测试覆盖 circuit 打开、IO 故障、命令错误回退、拒绝值不回退、超限 delta 不访问 Redis。
+- 缓存组：
+  - 契约（`tests/group_contract`，memory、转发包装器与真实 Redis 跑同一套）：填充与命中、JSON 形式、段编码不冲突且与字节 key 隔离、嵌套失效与兄弟隔离、读后回填（组失效、父组失效、单条删除之后 fill 都被拒绝）、命中 fill 刷新、并发未命中共享标记（串行，以及 8 个 barrier 同时启动的 fill 恰好一个成功、存储的是胜者的值）、读后回填在组的 generation 被另一次 lookup 重建之后仍被拒绝、零 TTL fill、2,000 个条目一次失效、8 个读者与 200 次失效的线性一致性（失效 `k` 返回后开始的读不会看到早于 `k` 的值）。
+  - Redis 专项（`tests/redis_groups`）：lookup 创建的 generation 有填充窗口、fill 把 generation 延长到条目 TTL 且不缩短、被淘汰的 generation 是未命中且换成新值、10 与 10,000 个条目时失效都只让 keyspace 少一个 key；`--ignored` 的计时探针对比旧的 `SCAN` 失效；ACL 拒绝 `PEXPIRE` 时 fill 什么都不发布（同一受限连接上不需要延长的 fill 成功作为对照）。所有键名带随机运行 id，不依赖共享容器里的其他数据。
+  - memory 单元测试：失效不碰任何条目、被淘汰的 generation、旧 tag 写入的条目不可见、`clear` 作废条目与 fill、别的存储的 fill、默认 TTL 与过期、generation 延长。
+  - fake driver：lookup/fill 各一次脚本调用、失效一次 `DEL`（1 与 500 个条目）、故障期间的本地组在恢复后作废、未确认的失效在下一次 Redis 读之前补删、被拒绝的删除让 lookup 变成不缓存的未命中、超过上限收拢到根并计数、另一种 backend 与 detached 的 fill、跨越恢复的 fallback lookup（Redis 失败后、回退前 circuit 被别的操作关闭）的 fill 被拒绝。
 - `gcra_acquire`：
   - 契约（`tests/gcra_contract`，memory 与转发包装器，经 `GcraLimiter` 调用，注入的手动时钟）：恰好放行 `B`、第 `B+1` 次被限流且 `retry_after` 恰为一个周期、恰好在 `T` 时放行而 `T − 1ns` 时不放行、被限流的尝试不消耗配额、`burst = 1`、时钟回拨不提前放行且 `retry_after` 不超过一个周期、最大跨度与 `u32::MAX` 突发、key 512/513 字节、时钟超出范围、首次获取与访问器、48 个并发尝试对 `B = 1/5/47` 恰好放行 `B`、字节 API 碰不到桶。
   - 桶表单元测试：恰好在 TAT 过期（TAT−1 仍存活、TAT 已空出）、恰好在容量时放行、容量 + 1 时拒绝（warn 不含 key，并计数）、按过期顺序只清理已过期的桶、表与索引大小一致、时钟在拿到锁之后读取、48 个线程恰好放行 `B`。
@@ -357,7 +406,7 @@ registry.register_bundle(aster_forge_cache::cache_health_component(
     - 时间范围顶端（`now = 2^52`、最大跨度、`burst = 1`）连续两次：第二次是限流，不是损坏状态（Rust 与差分测试都覆盖）；`now < 0` 是时钟超出范围。
     - 脚本内的权限错误（ACL 禁止 `GET`）是 `CommandFailed` 而不是 `CorruptState`；ACL 禁止 `INFO` 时缓存照常构造、字节 API 可用，只有 `GcraLimiter::new` 以 `RedisCheckRefused { command: "INFO server" }` 拒绝启动（两种 `redis_eviction` 都一样）。
     - 保留 key 上的 WRONGTYPE 是 `CorruptState` 且不降级。
-    - `invalidate_prefix("")` 删字节 key、不删桶（用独立的 Redis db，不碰其他测试的 key）。
+    - 缓存组失效删组条目、不删桶（用独立的 Redis db，不碰其他测试的 key）。
     - 版本检查在 5.0 两侧（`INFO server` 解析）；测试容器在两种 `redis_eviction` 下都通过启动检查。
     - ACL 只允许 `INFO server`、禁止 `INFO memory`：`accept_eviction_risk` 启动并恰好一条 warn，`require_no_eviction` 返回 `RedisCheckRefused { command: "INFO memory" }`。
     - ACL 禁止 `PEXPIREAT`：获取返回 `CommandFailed`，已写入的桶仍有过期时间。

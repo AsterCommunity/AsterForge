@@ -69,10 +69,8 @@ pub use component::{MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE, mail_outbox_component};
 pub use config::{
     DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MAIL_FROM_NAME_MAX_LEN,
     MAIL_TEMPLATE_MAX_BODY_LEN, MAIL_TEMPLATE_MAX_SUBJECT_LEN, MailConfigError, MailConfigField,
-    MailConfigProblem, MailConfigResult, MailRuntimeSettings, normalize_mail_address_config_value,
-    normalize_mail_name_config_value, normalize_mail_security_config_value,
-    normalize_mail_template_body_config_value, normalize_mail_template_subject_config_value,
-    normalize_smtp_host_config_value, normalize_smtp_port_config_value, parse_smtp_port,
+    MailConfigProblem, MailFromAddress, MailFromName, MailRuntimeSettings, MailTemplateBody,
+    MailTemplateSubject, SmtpHost, SmtpPort, SmtpPortBounds,
 };
 pub use message::{MailMessage, MailRecipient};
 #[cfg(feature = "migrations")]

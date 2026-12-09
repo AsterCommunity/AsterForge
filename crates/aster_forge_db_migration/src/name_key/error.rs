@@ -1,0 +1,183 @@
+//! Why [`super::NameKeyColumns`] refused or failed, and what a refusal lists.
+
+use std::fmt::{self, Write as _};
+
+use aster_forge_db::DbError;
+use sea_orm_migration::prelude::DbErr;
+
+/// Why [`super::NameKeyColumns::check`] or [`super::NameKeyColumns::fill`] refused or failed.
+/// Every error leaves the keys as they were.
+///
+/// `Display` holds no stored name. A product migration returns it as a `DbErr` with `?`: the
+/// conversion writes the full report, every listed row with its id and stored name, into
+/// `DbErr::Migration`, which reaches the operator through the startup error's
+/// `operator_detail()` only. A product that wants its own report (paths instead of ids) matches
+/// [`Self::Refused`] first.
+#[derive(Debug, thiserror::Error)]
+pub enum NameKeyColumnsError {
+    /// A configured table or column name is not a plain identifier: ASCII letters, digits and
+    /// underscores, not starting with a digit, 1 to 63 bytes.
+    #[error(
+        "{name:?} is not a plain identifier (ASCII letters, digits and underscores, not starting \
+         with a digit, 1 to 63 bytes)"
+    )]
+    InvalidName {
+        /// The configured name.
+        name: &'static str,
+    },
+    /// No table was configured.
+    #[error("no table with name keys is configured")]
+    NoTables,
+    /// A table is configured twice (compared without ASCII case).
+    #[error("table {table} is configured twice")]
+    DuplicateTable {
+        /// The repeated table.
+        table: &'static str,
+    },
+    /// The id, name and key columns of a table are not three different columns (compared
+    /// without ASCII case).
+    #[error("column {column} of table {table} is configured twice")]
+    DuplicateColumn {
+        /// The table.
+        table: &'static str,
+        /// The repeated column.
+        column: &'static str,
+    },
+    /// The table does not exist.
+    #[error("table {table} does not exist")]
+    TableMissing {
+        /// The table.
+        table: &'static str,
+    },
+    /// A configured column does not exist.
+    #[error("column {column} of table {table} does not exist")]
+    ColumnMissing {
+        /// The table.
+        table: &'static str,
+        /// The missing column.
+        column: &'static str,
+    },
+    /// Two rows share an id: the id column does not identify one row.
+    #[error("id {id} of table {table} identifies more than one row")]
+    IdNotUnique {
+        /// The table.
+        table: &'static str,
+        /// The shared id.
+        id: i64,
+    },
+    /// Rows share a key within their scope. Every group is listed, in table order, then by its
+    /// lowest id; no key was written. Nothing is renamed automatically: the operator renames
+    /// the listed rows and starts again.
+    #[error(
+        "{} groups of rows share a name key within their scope; no key was written",
+        .collisions.len()
+    )]
+    Refused {
+        /// Every group of rows sharing a key within a scope.
+        collisions: Vec<NameKeyCollision>,
+    },
+    /// A statement failed. The `DbError` carries Forge's classification; its driver text stays
+    /// hidden.
+    #[error("filling the name keys failed in the database")]
+    Database(#[from] DbError),
+}
+
+impl From<DbErr> for NameKeyColumnsError {
+    fn from(error: DbErr) -> Self {
+        Self::Database(DbError::from(error))
+    }
+}
+
+/// A migration reports `DbErr`: a failed statement passes the driver's own error through, and
+/// anything else becomes `DbErr::Migration` with the full report, listed names included.
+impl From<NameKeyColumnsError> for DbErr {
+    fn from(error: NameKeyColumnsError) -> Self {
+        match error {
+            NameKeyColumnsError::Database(
+                DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
+            ) => driver.into_driver(),
+            other => Self::Migration(other.report()),
+        }
+    }
+}
+
+impl NameKeyColumnsError {
+    /// `Display`, and for [`Self::Refused`] the listed groups, one per line, at most
+    /// [`REPORT_LINES`] of them and [`REPORT_ROWS`] rows of each, then how many more the error
+    /// holds. Stored names are written escaped (`{:?}`), so a name with a line break cannot forge
+    /// a line.
+    fn report(&self) -> String {
+        let mut report = self.to_string();
+        let Self::Refused { collisions } = self else {
+            return report;
+        };
+        report.push_str(
+            ". Rename the listed rows so that their names differ in more than case and Unicode \
+             form, then start again",
+        );
+        for collision in collisions.iter().take(REPORT_LINES) {
+            let _ = write!(
+                report,
+                "\n- {} scope {:?}:",
+                collision.table, collision.scope
+            );
+            for (index, row) in collision.rows.iter().take(REPORT_ROWS).enumerate() {
+                let separator = if index == 0 { "" } else { "," };
+                // Writing to a String cannot fail.
+                let _ = write!(report, "{separator} id {} ({:?})", row.id, row.name);
+            }
+            if let Some(more) = collision
+                .rows
+                .len()
+                .checked_sub(REPORT_ROWS)
+                .filter(|more| *more > 0)
+            {
+                let _ = write!(report, ", and {more} more rows");
+            }
+        }
+        if let Some(more) = collisions
+            .len()
+            .checked_sub(REPORT_LINES)
+            .filter(|more| *more > 0)
+        {
+            let _ = write!(report, "\n- and {more} more");
+        }
+        report
+    }
+}
+
+/// The most listed groups [`NameKeyColumnsError`]'s `DbErr` report writes; the error itself
+/// holds them all.
+pub(super) const REPORT_LINES: usize = 100;
+
+/// The most rows of one group [`NameKeyColumnsError`]'s `DbErr` report writes.
+pub(super) const REPORT_ROWS: usize = 20;
+
+/// Rows of one table that share a name key within one scope. `Debug` leaves the names out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameKeyCollision {
+    /// The table.
+    pub table: &'static str,
+    /// The scope's values, in the order of [`super::NameKeyTable::scope`] (empty without scope).
+    pub scope: Vec<i64>,
+    /// The rows, by id.
+    pub rows: Vec<NamedRow>,
+}
+
+/// One row of a [`NameKeyCollision`]. `Debug` leaves the name out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NamedRow {
+    /// The row's id.
+    pub id: i64,
+    /// The stored name. Personal data: for the operator renaming the row, never for logs.
+    pub name: String,
+}
+
+impl fmt::Debug for NamedRow {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("NamedRow")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}

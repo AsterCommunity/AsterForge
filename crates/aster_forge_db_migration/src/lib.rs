@@ -21,11 +21,15 @@
     )
 )]
 
+mod byte_exact;
 mod coordination;
 mod forge;
 mod index;
 pub mod legacy;
+#[cfg(feature = "name-key")]
+mod name_key;
 mod operator_detail;
+mod plain_identifier;
 mod schema;
 mod search;
 #[cfg(any(test, feature = "test-support"))]
@@ -34,6 +38,9 @@ pub mod test_support;
 /// The proof [`run_product_migrations`] returns, re-exported for products that build their
 /// stores from it.
 pub use aster_forge_db::schema::ForgeReady;
+pub use byte_exact::{
+    ByteExactColumns, ByteExactColumnsError, ByteExactProblem, PreparedByteExact,
+};
 pub use coordination::{
     MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem,
     MigrationLockStep, with_migration_lock,
@@ -49,6 +56,10 @@ pub use forge::{
     run_product_migrations, verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
+#[cfg(feature = "name-key")]
+pub use name_key::{
+    NameKeyCollision, NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyTable, NamedRow,
+};
 pub use schema::{
     big_integer_primary_key, json_text_column_for_final_schema,
     nullable_json_text_column_for_backfill, utc_date_time_column, utc_date_time_column_for_backend,

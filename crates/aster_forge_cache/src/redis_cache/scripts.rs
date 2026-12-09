@@ -37,6 +37,95 @@ end
 return next_value
 ";
 
+/// A cache-group lookup as one atomic script (see `crate::group`). `KEYS` are the generation key
+/// of each level, root first, then the entry key; `ARGV` is the generation a missing level gets
+/// (16 random bytes), the fill window in milliseconds and the version of the marker a miss leaves
+/// (16 random bytes, the length of every version).
+///
+/// An entry is stored as `tag .. version .. kind .. value`, where `tag` is the concatenation of
+/// the level generations it was filled under and `kind` is `v` (a value) or `m` (a miss marker,
+/// no value). Replies: `{version, value}` a hit, `{version}` a miss, the version being a
+/// live marker's (shared by concurrent misses) or the new marker's. A miss also keeps every
+/// level's generation live for the window, so the fill finds them.
+///
+/// `PTTL` is a "random" command before Redis 7, so the script replicates its effects (Redis 5
+/// and 6 with `lua-replicate-commands no` would refuse a write after it otherwise).
+pub(super) const GROUP_LOOKUP_SCRIPT: &str = r"
+redis.replicate_commands()
+local depth = #KEYS - 1
+local window = tonumber(ARGV[2])
+local tag = ''
+for i = 1, depth do
+    local generation = redis.call('GET', KEYS[i])
+    if not generation then
+        generation = ARGV[1]
+        redis.call('SET', KEYS[i], generation, 'PX', ARGV[2])
+    end
+    tag = tag .. generation
+end
+local entry = KEYS[depth + 1]
+local head = #tag + #ARGV[3]
+local slot = redis.call('GET', entry)
+if slot and #slot > head and string.sub(slot, 1, #tag) == tag then
+    local version = string.sub(slot, #tag + 1, head)
+    local kind = string.sub(slot, head + 1, head + 1)
+    if kind == 'v' then
+        return {version, string.sub(slot, head + 2)}
+    end
+    if kind == 'm' then
+        return {version}
+    end
+end
+redis.call('SET', entry, tag .. ARGV[3] .. 'm', 'PX', ARGV[2])
+for i = 1, depth do
+    if redis.call('PTTL', KEYS[i]) < window then
+        redis.call('PEXPIRE', KEYS[i], ARGV[2])
+    end
+end
+return {ARGV[3]}
+";
+
+/// A cache-group fill as one atomic compare-and-set. `KEYS` as for [`GROUP_LOOKUP_SCRIPT`];
+/// `ARGV` is the version the lookup saw, the new version, the value and the TTL in milliseconds.
+/// It stores only when the entry still holds that version under the *current* generations of
+/// every level. Versions are random and never repeat, and the lookup wrote or read that version
+/// under the generations it saw, so this one comparison fails after any invalidation of a level
+/// (a missing or new generation changes the current tag), delete or other fill in between. It
+/// first keeps every generation live at least as long as the entry, then stores it: a generation
+/// never expires under a live entry, and expires on its own once no entry needs it. Extending
+/// first means a refused `PEXPIRE` (an ACL) aborts the script before anything is published. A TTL
+/// of `0` removes the entry instead. Replies `1` when stored, `0` otherwise.
+pub(super) const GROUP_FILL_SCRIPT: &str = r"
+redis.replicate_commands()
+local depth = #KEYS - 1
+local tag = ''
+for i = 1, depth do
+    local generation = redis.call('GET', KEYS[i])
+    if not generation then
+        return 0
+    end
+    tag = tag .. generation
+end
+local entry = KEYS[depth + 1]
+local head = #tag + #ARGV[1]
+local slot = redis.call('GET', entry)
+if not slot or #slot <= head or string.sub(slot, 1, head) ~= tag .. ARGV[1] then
+    return 0
+end
+local ttl = tonumber(ARGV[4])
+if ttl == 0 then
+    redis.call('DEL', entry)
+    return 0
+end
+for i = 1, depth do
+    if redis.call('PTTL', KEYS[i]) < ttl then
+        redis.call('PEXPIRE', KEYS[i], ARGV[4])
+    end
+end
+redis.call('SET', entry, tag .. ARGV[2] .. 'v' .. ARGV[3], 'PX', ARGV[4])
+return 1
+";
+
 /// The time source of [`GCRA_SCRIPT`]: the Redis server clock, read inside the script, so every
 /// instance decides with one clock. `redis.replicate_commands()` comes first: Redis 5 and 6 with
 /// `lua-replicate-commands no` reject a write after `TIME` unless the script replicates its

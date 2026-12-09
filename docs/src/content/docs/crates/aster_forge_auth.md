@@ -90,7 +90,7 @@ let jobs: usize = HASH_JOBS.get();
 
 `SettingError` 的 `setting()` 是设置名（给消息用）；要按设置分支用 `error.is_for::<BackoffThreshold>()`，按类型判断，不比较名字。
 
-运行时配置用 `aster_forge_config::read_parsed` 读，放在 `DerivedConfig` 里（#478）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
+运行时配置声明成 `aster_forge_config::ConfigKey<TokenLifetime>` 等，用 `read` 读，放在 `DerivedConfig` 里（#478、#512）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
 
 ## JWT 线格式
 
@@ -369,6 +369,61 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **表**：`aster_forge_auth_accounts`：`id`（自增）、`public_id`、`username`、`email`（已删除时为 NULL）、`email_standing`、`email_proven_at`、`pending_email`、`password_hash`、`status`、`must_change_password`、`session_version`、`deleted_at`、`created_at`、`updated_at`。`public_id`、`username`、`email` 各有唯一索引，另有 `(deleted_at, created_at, id)` 和 `(deleted_at, status, created_at, id)` 两个列表索引；比较和唯一的列在 MySQL 上按字节比较（`ddl::binary_key`）。`accounts::migrations()` 的条目是 `com.astercosm.forge.auth.accounts/m20261208_000001_accounts`。没有 extend 这个 domain 时 `AccountStore::connect` 在启动时失败，列出缺失的表和要 extend 的 domain。
 - **失败模型**：找不到账号、名字被占、会话结束都是结果，不是错误。错误是 `AccountStoreError::{CorruptRow { account, column }, SessionVersionExhausted, GeneratedKeyTaken, Clock, AfterInsert, Database}`：一行里出现 store 从不写入的值时只拒绝那个账号，不猜测；`AfterInsert` 表示已经插入了一行，要把错误从事务回调返回让事务回滚。`is_retryable()` 是 `aster_forge_db` 重试边界的判断函数。`Display` 不带用户名、地址、hash 或驱动文本，`Account` 和 `LoginAccount` 的 `Debug` 也不显示它们。
 
+## 账号导入（`accounts` + `migrations`）
+
+产品原来的用户表（`users`）由 `aster_forge_auth::accounts::import::AccountImport` 拷进账号表，id 不变。账号导入是产品接入的第一个、单独记录的 migration；引用账号的表（外部身份、第二因子）的导入和重整各自是后面单独记录的 migration。MySQL 上每条 DDL 都会提交，一个 migration 中途崩溃时前面的 migration 已经记录，下次启动从第一个没记录的继续；记录了旧版本不认识的 migration 之后，旧版本拒绝启动：
+
+```rust
+use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
+
+// AsterDrive
+fn legacy_users() -> AccountImport {
+    AccountImport::new("users", UsernamePolicy::ASCII_4_TO_16)
+        .linked_identities("external_auth_identities", "user_id")
+        .listed_credentials("passkey", "passkeys", "user_id")
+        .listed_credentials("WebDAV account", "webdav_accounts", "user_id")
+}
+// AsterYggdrasil：另加 .public_id(PublicIdSource::Column("public_uuid"))，没有 WebDAV 账号
+
+// m…_000001_import_accounts
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    legacy_users().run(manager).await?;
+    Ok(())
+}
+// m…_000002_import_identities：单独的 migration
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
+    Ok(())
+}
+```
+
+| 列 | 规则 |
+|---|---|
+| `id` | 照抄；新账号从旧表发出过的最大 id 之后继续（见下） |
+| `public_id` | `PublicIdSource::Generate` 每个账号新生成；`Column(name)` 取旧列，必须是 32 位小写十六进制的 v4 UUID，否则拒绝 |
+| `username` | 用产品的策略解析，存规范形式；解析不了或和别的行的规范形式相同就拒绝 |
+| `email` | 按地址解析，存规范形式；解析不了或相同就拒绝 |
+| 邮箱状态 | `email_verified_at` 有值：`Assumed`；为 `NULL` 且有关联的外部身份：`Unchecked`，**不带密码 hash**（今天没有密码能登录这种账号）；为 `NULL` 且没有：`AwaitingActivation`，保留 hash（激活、重置密码或管理员打开它） |
+| `password_hash` | 照抄；空串变成 `NULL` |
+| `status` | `active` 或 `disabled`，其他值拒绝 |
+| `session_version` | 照抄；小于 1 拒绝 |
+| `must_change_password`、`created_at`、`updated_at` | 照抄 |
+| `pending_email` | 清空 |
+
+- **旧表有 `password_hash` 且没有任何行引用账号时，旧表是事实**：每次 `run` 都清空账号表、整张重新拷贝。之后的步骤一旦跑过（引用账号的表已经导入，或者重整删掉了搬走的列），账号表就是事实：还有行引用账号时 `run` 在任何修改之前返回 `AccountImportError::Referenced { tables }`（文字说明：后面的导入已经跑过，不要再跑账号导入，继续下一个 migration），旧表搬走之后返回 `AccountImportOutcome::AlreadyMoved`。
+- **先全部检查，再改**：任何值被拒绝时 `run` 返回 `AccountImportError::Refused(report)`，什么都不写。`report.refused` 按账号 id、字段列出每个被拒的值（`ImportRefusal { account, field, stored, problem, proposed }`）。名字冲突时 id 小的保留，其余的拒绝。能提出修法时 `proposed` 是一个 `AccountFix`：用户名提一个没被占用的名字（从原名派生，必要时加数字后缀），会话版本提 `ResetSessionVersion`，公开 id 提 `NewPublicId`；地址和未知状态没有提议：只有地址的主人知道正确的地址，只有运维知道产品的状态原本是什么意思（`Display` 写“choose active or disabled”）。错误转成 `DbErr::Migration` 时逐行写出问题和修法（用户名转义写出，地址从不写出），运维通过启动错误的 `operator_detail()` 看到。
+- **升级前检查**：`check(&SchemaManager::new(&db))` 什么都不改，返回同样的报告（旧表已搬走时是 `None`）。另外列出每个没有确认地址的账号（`UnverifiedAccount { account, username, email, standing, linked_identities, credentials }`，`credentials` 按 `listed_credentials` 的顺序计数）：升级之后地址的主人可以重置这些账号，所以运维先改正错误的地址。两个产品的升级说明都写“升级前先运行 `accounts check`”。
+- **修正**：`fix(&manager, &clock, account, AccountFix)` 在升级前改旧表的一行，不用手写 SQL。它在线上的旧表上运行，一个事务：先锁住这一行，新用户名、新地址按导入的规则解析并存规范形式，和别的行相同时拒绝（`AccountFixError::Refused { problem }`），然后写入新值和 `updated_at`（锁之后从 `clock` 读）。旧版本同时不加锁地写别的行时看不到，所以在旧版本停下或空闲时运行，之后再 `check` 一次。命令名和参数是产品的：Forge 只给结构化数据，`ImportRefusal` 的 `Display` 用文字说明问题和修法，产品从 `AccountFix` 拼出自己的命令行（例如 Drive 的 `accounts fix --id 42 --username alice-2`）。
+- **id 的高水位**：新账号的 id 从旧表发出过的最大 id 之后开始，被删掉的最新几行也算在内（PostgreSQL 读旧表的序列，MySQL 读 `AUTO_INCREMENT`（为此在同一个连接上临时把 `information_schema_stats_expiry` 设为 0，读完无论成败都恢复），SQLite 读 `AUTOINCREMENT` 表的 `sqlite_sequence`，都不低于 `MAX(id) + 1`），所以旧用户的 id 不会落到新账号上。PostgreSQL 和 SQLite 在拷贝事务里设置计数器；MySQL 的 `ALTER TABLE … AUTO_INCREMENT` 隐式提交，在提交之后执行，只往上调，中断时重跑会再设一次。导入之后马上注册的账号拿到下一个 id，不会因为序列落后变成可重试的 `GeneratedKeyTaken`。
+- **中断**：在拷贝事务的任何一步停下（进程被杀、连接断开）都什么也没留下，在提交之后停下留下完整的拷贝；两种情况重跑都完成，包括计数器。暂停点 `account_import.emptied`、`account_import.copied`、`account_import.committed` 被测试使用，改名要一起改。
+- **重整**：`reshape(manager)` 在账号导入之后、在它自己记录的 migration 里把旧表变成产品的资料表 `ACCOUNT_PROFILES_TABLE`（`account_profiles`，crate 根上的常量，feature `store`，产品的 entity 和 migration 都从这里取名字）。产品先把自己旧资料表的列加到旧表（可空）并填好，重整之后再删掉旧资料表。三步，每一步都按目录判断，所以 MySQL 上在两条语句之间崩溃后重跑会接着做：
+  1. 删掉搬走的列（`username`、`email`、`password_hash`、`status`、`must_change_password`、`session_version`、`email_verified_at`、`pending_email`，以及公开 id 列；`created_at`、`updated_at` 留给资料行），同一条语句加上 `id` 指向账号表 `id` 的外键（`ON DELETE RESTRICT`）。`password_hash` 删掉之前旧表都是事实；
+  2. 去掉 `id` 自己的计数器（PostgreSQL 的 identity 或序列，MySQL 的 `AUTO_INCREMENT`，SQLite 的 `AUTOINCREMENT`）：资料行的 id 就是账号的 id；
+  3. 改名为 `account_profiles`，产品其他表指向它的外键跟着走。
+
+  PostgreSQL 三步在一个事务里；如果别的列的默认值也从 `id` 的序列取号，先列出它们拒绝（`SequenceInUse`，产品先给它们自己的序列）。MySQL 每步单独提交；第 1 步同时删掉含搬走列的索引（MySQL 删列时只把该列从多列索引里拿掉，唯一索引会变窄，其他后端直接删掉这样的索引）；搬走的列上有外键、或者要删的索引是某个保留列的外键唯一可用的索引时，在任何修改之前同样以 `ReshapeUnsupported` 列出拒绝；第 2 步改列时必须临时关掉 `foreign_key_checks`（否则报 1833），在一个固定的连接上执行，无论成败都恢复成原来的值。PostgreSQL 上 `id` 的默认值如果来自不归它所有的序列（或别的默认值），只删默认值、保留序列。SQLite 在一个事务里重建表（保留其余列、默认值、单列外键、不涉及搬走列的索引和唯一约束）；重建带不过去的东西在任何修改之前列出拒绝（`ReshapeUnsupported { table, what }`：`CHECK`、列的 collation、`ON CONFLICT`、可延迟或多列外键、生成列、`WITHOUT ROWID` 或 `STRICT` 表，以及提到旧表的视图或其他表的触发器）；显式设 `legacy_alter_table = OFF` 让改名更新其他表的外键，结束后恢复连接原来的设置；外键约束打开时拒绝（`ForeignKeysOn`，从产品 migration 里运行，`run_product_migrations` 会为它关掉，重整自己从不改这个设置），旧表上有触发器时拒绝（`TriggersOnUsers`，重建会丢掉它们）。旧表里有没有账号的行时拒绝（`MissingAccounts`），旧表和资料表同时存在时拒绝（`ProfilesTableExists { users, profiles }`），资料表已在、旧表已没时什么都不做（`ReshapeOutcome::AlreadyReshaped`）。
+- **表名和列名**必须是小写的普通标识符（小写 ASCII 字母、数字、下划线，不以数字开头，最多 63 字节），否则在任何数据库访问之前返回 `InvalidName`。
+
 ## 第二因子（`mfa`）
 
 `mfa` feature（隐含 `accounts`：每个写入都要账号存储锁住的账号）提供 TOTP 和恢复码，表归 Forge，所在 domain 是 `MFA_DOMAIN`（`com.astercosm.forge.auth.mfa`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`。两张表的 `account_id` 对账号表有 `ON DELETE RESTRICT` 外键，集合 `requires(ACCOUNTS_DOMAIN)`：用 MFA 的产品同时 extend `accounts::migrations()`（只 extend MFA 会在访问数据库之前被拒绝），加锁也要 `accounts` feature 的 `AccountStore`；导入旧数据时先导入账号，再导入因子。只用到 MFA 的产品才 extend 它：
@@ -609,7 +664,7 @@ CanonicalColumns::new()
 
 - **先检查，全部列出**：读出每张表的每一行，用列的 `CanonicalForm` 解析每个非 `NULL` 值。只要有值解析不了、规范形式超出列能存的字符数（PostgreSQL 和 MySQL 按声明的 `varchar` 长度；NFC 可能让地址变长，非严格模式的 MySQL 会静默截断），或 `unique` 列里两行的规范值相同，就返回 `CanonicalColumnsError::Refused`，按表和列的配置顺序、再按 key 列出每一个（表、key、列、存的值、`ValidationErrorKind`，超长是 `TooLong`；冲突按规范值分组），任何表都不改。不自动改名：运维改好列出的行后重新启动。`column` 声明的列只要求能解析、放得下，允许重复。
 - **key**：每张表的 key 必须是单列主键或单列唯一索引（不能是部分索引或表达式索引），由 catalog 确认，否则是 `KeyNotUnique`：按不唯一的 key 改写会一次改到多行，且无法恢复。key 是整数列（两个产品的 `id`）。
-- **MySQL 的排序规则**：检查通过后，把还不是 `utf8mb4_0900_bin` 的列按表各用一条 `ALTER TABLE` 改成 `ddl::binary_key` 的类型（二进制、`NO PAD`），保留长度、可空性、注释和索引（唯一索引、组合唯一索引、`FULLTEXT` 索引都在）；改之前先查 catalog，已经是这个排序规则的列不动。`FULLTEXT` 索引要求所有列排序规则相同，所以同一个索引里的列要一起声明。DDL 无法回滚，所以只在全部表检查通过后执行，并且在改写之前：改写后的值不会在旧的大小写/重音折叠唯一索引下比较。列有默认值、额外属性（生成列、`ON UPDATE`、invisible）或不是 `varchar` 时返回 `UnsupportedMysqlColumn`，什么都不改。PostgreSQL（确定性的默认排序规则）和 SQLite（`BINARY`）本来就按字节比较，不改列。
+- **MySQL 的排序规则**：检查通过后，用 `aster_forge_db_migration::ByteExactColumns` 把还不是 `utf8mb4_0900_bin` 的列按表各用一条 `ALTER TABLE` 改成二进制、`NO PAD` 的排序规则，列的其余定义（长度、可空性、默认值、注释、生成列表达式、invisible）和索引都保留；已经是这个排序规则的列不动。`FULLTEXT` 索引要求所有列排序规则相同，所以同一个索引里的列要一起声明。DDL 无法回滚，所以只在全部表检查通过后执行，并且在改写之前：改写后的值不会在旧的大小写/重音折叠唯一索引下比较。它改不了的列（不是 `utf8mb4` 字符串列、在外键里、`FULLTEXT` 伙伴列没声明）返回 `CanonicalColumnsError::ByteExact`，里面的 `ByteExactColumnsError::Unsupported` 给出列和原因，什么都不改。PostgreSQL（确定性的默认排序规则）和 SQLite（`BINARY`）本来就按字节比较，不改列。
 - **改写**：在一个挡住写入的事务里（PostgreSQL 对每张表 `LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE`；MySQL 对每行 `SELECT … FOR UPDATE`，它的间隙锁只在默认的 `REPEATABLE READ` 下挡住插入；SQLite `BEGIN IMMEDIATE`）重新读取并检查全部表，按 key 改写与规范值不同的行。在 `run_product_migrations` 里它是 migration 自身事务的 savepoint（SQLite，以及默认的 PostgreSQL）。
 - **MySQL 上的第二次拒绝**：如果在第一次检查之后、改写之前，有停机产品之外的写入者改了数据，事务里的检查会拒绝：没有任何行被改写，但第一步已改的排序规则保留（DDL 无法回滚）。改好数据后重跑即可完成改写（列已是二进制排序规则，不再执行 `ALTER`）。所以 `Refused` 的 `Display` 说的是"没有行被改写"。
 - **幂等、不可逆**：再跑一次时所有值已规范、MySQL 列已是二进制排序规则，什么都不改（`CanonicalizeOutcome { rewritten_rows: 0, columns_made_byte_exact: 0 }`）。原来的大小写不保留。
