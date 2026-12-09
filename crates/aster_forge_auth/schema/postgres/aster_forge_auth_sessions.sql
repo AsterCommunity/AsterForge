@@ -8,11 +8,11 @@ column account_id bigint NOT NULL
 column created_at timestamp with time zone NOT NULL
 column current_access_expires_at timestamp with time zone NOT NULL
 column current_issued_at timestamp with time zone NOT NULL
-column current_refresh_jti character varying(128) NOT NULL
-column id character varying(64) NOT NULL
-column previous_refresh_jti character varying(128)
+column current_refresh_jti character varying(128) NOT NULL COLLATE "C"
+column id character varying(64) NOT NULL COLLATE "C"
+column previous_refresh_jti character varying(128) COLLATE "C"
 column refresh_expires_at timestamp with time zone NOT NULL
-column restriction character varying(32) NOT NULL
+column restriction character varying(32) NOT NULL COLLATE "C"
 column revoked_at timestamp with time zone
 column rotated_at timestamp with time zone
 column session_version bigint NOT NULL
