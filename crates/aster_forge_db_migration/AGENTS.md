@@ -143,7 +143,7 @@ as authoritative for migration coordination and schema helpers.
 - Lock namespaces are persistent coordination contracts. Products performing rolling upgrades must
   keep stable MySQL lock names and PostgreSQL advisory keys.
 - `ByteExactColumns` (#468) is the one way Forge and products make an existing `MySQL` column
-  byte-exact (`aster_forge_auth`'s `CanonicalColumns` uses it): always `utf8mb4_0900_bin`, never
+  byte-exact (products call it from their own migrations): always `utf8mb4_0900_bin`, never
   `utf8mb4_bin`; it keeps the column's definition from `SHOW CREATE TABLE` and refuses what it
   cannot keep before any DDL. New columns use `ddl::binary_key`.
 - `NameKeyColumns` (feature `name-key`, #474) is a product migration helper: it refuses before

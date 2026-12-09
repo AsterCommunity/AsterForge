@@ -240,27 +240,12 @@ fn error(
 ///
 /// # Adopting it in a product with existing usernames
 ///
-/// One migration, in place: the product keeps its `username` column and
-/// only ever writes `Username` values to it. The product's migration calls
-/// `aster_forge_auth::migrations::CanonicalColumns` (feature `migrations`),
-/// which in order:
-///
-/// 1. Before any change, parses every stored username with the product's
-///    policy and refuses, with an operator report listing every value that
-///    does not parse and every group that shares a canonical value; it never
-///    renames automatically.
-/// 2. On `MySQL`, makes the column and its unique index byte-exact
-///    (`utf8mb4_0900_bin`; `utf8mb4_bin` pads and so ignores trailing
-///    spaces), after checking the catalog so a rerun changes nothing. This is
-///    the only non-transactional step, so it runs only after step 1 passed.
-/// 3. Rewrites every row whose stored value is not its `Username` value, in
-///    one transaction that holds writers off.
-///
-/// Under Forge's rolling-deploy policy (before a product's first stable
-/// release, a release may require upgrading all instances together and says
-/// so in its release notes), the adoption release is such a release: an older
-/// instance would look mixed-case input up against lowercased rows, and could
-/// insert mixed-case usernames meanwhile.
+/// A product's stored usernames reach Forge through its account import
+/// (`aster_forge_auth::accounts::import::AccountImport`), which parses every
+/// stored name with the product's policy, refuses before any change with a
+/// report of every name that does not parse or shares a canonical value with
+/// another (and a proposed free name), and stores the `Username` value. It
+/// never renames automatically.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Username(String);
 
