@@ -60,17 +60,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Username holds (breaking, #230)** — a registration with a taken address can hold the name it
-  tried, so registering the name again answers "username taken" as it would after a registration
-  with a free address. `AccountStore::create` first claims the username in the new
+- **Username holds and the registration window (breaking, #230)** — a registration with a taken
+  address holds the name it tried, so registering the name again answers "username taken" as it
+  would after a registration with a free address. `AccountStore` is built with the instance's
+  `RegistrationWindow` (`accounts::RegistrationWindow`, 10 minutes to 30 days):
+  `AccountStore::connect_with(&ready, window)` replaces `connect`, and `FlowStores::connect` takes
+  the window too. `AccountStore::create` first claims the username in the new
   `aster_forge_auth_username_holds` (accounts domain, a new migration entry: extend
   `accounts::migrations()` again), one upsert whose row lock makes a concurrent `create` of the
   name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
-  `TakenAddress`, which `AccountStore::hold_in(taken, lifetime)` turns into a hold (one update),
+  `TakenAddress` (`auth()` for the product's SQL), which `AccountStore::hold_in(taken)` turns into
+  a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone),
   and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
   witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
   holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
-  names no account and holds no address.
+  names no account and holds no address. A refused `create` reads the taken keys with shared
+  locks. Until never-activated accounts are removed after the same window, waiting out the
+  window still tells a taken address from a free one.
 
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`

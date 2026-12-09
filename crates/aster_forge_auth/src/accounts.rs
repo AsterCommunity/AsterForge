@@ -65,6 +65,7 @@ mod rows;
 mod sign_in;
 mod store;
 
+pub use crate::setting::{RegistrationWindow, RegistrationWindowBounds};
 pub use error::AccountStoreError;
 pub use held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,

@@ -25,7 +25,7 @@
 //! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | as above |
 //!
 //! ```ignore
-//! let stores = FlowStores::connect(&ready, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
+//! let stores = FlowStores::connect(&ready, registration_window, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
 //! let (flows, worker) = AccountFlows::new(stores, hooks, policy);
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
@@ -44,7 +44,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::login::LoginIdentifier;
 use sea_orm::DatabaseConnection;
 
-use crate::accounts::AccountStore;
+use crate::accounts::{AccountStore, RegistrationWindow};
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
 mod deliver;
@@ -72,8 +72,9 @@ pub struct FlowStores {
 }
 
 impl FlowStores {
-    /// The account, link and allowance stores of `ready`, with the link keys and the allowance
-    /// key ([`TokenKeys::derive`] and [`CooldownKey::derive`] from the master key, say).
+    /// The account, link and allowance stores of `ready`, with the instance's registration
+    /// window, the link keys and the allowance key ([`TokenKeys::derive`] and
+    /// [`CooldownKey::derive`] from the master key, say).
     ///
     /// # Errors
     ///
@@ -81,11 +82,12 @@ impl FlowStores {
     /// verification migration sets.
     pub fn connect(
         ready: &ForgeReady,
+        window: RegistrationWindow,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
-            accounts: AccountStore::connect(ready)?,
+            accounts: AccountStore::connect_with(ready, window)?,
             tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
             cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
         })

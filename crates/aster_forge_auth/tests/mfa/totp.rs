@@ -302,7 +302,11 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     seed_accounts(&db, &ACCOUNTS).await;
     let with_keys = |keys| Stores {
         mfa: MfaStore::connect_with(&ready, keys).expect("store"),
-        accounts: AccountStore::connect(&ready).expect("account store"),
+        accounts: AccountStore::connect_with(
+            &ready,
+            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+        )
+        .expect("account store"),
     };
     let (old_key, new_key) = (MasterKey::generate(), MasterKey::generate());
     let old = with_keys(MfaSecretKeys::new(old_key.clone()));

@@ -19,7 +19,11 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [TABLE, HOLDS]
     );
-    let store = AccountStore::connect(&ready).expect("store");
+    let store = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store");
     assert!(
         !store.any_ever_in(&db).await.expect("any"),
         "no account yet"
@@ -39,7 +43,11 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
     )
     .await
     .expect("no domain");
-    let error = AccountStore::connect(&ready).expect_err("accounts not extended");
+    let error = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect_err("accounts not extended");
     assert_eq!(error.domain(), &ACCOUNTS_DOMAIN);
     assert_eq!(
         error.unverified(),

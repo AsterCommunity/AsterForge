@@ -166,7 +166,11 @@ async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    AccountStore::connect(&ready).expect("account store")
+    AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("account store")
 }
 
 type Outcome<T> = Result<T, VerificationStoreError>;

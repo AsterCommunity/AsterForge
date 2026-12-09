@@ -55,7 +55,14 @@ async fn database() -> (DatabaseConnection, AccountStore) {
     db.execute_sql("CREATE TABLE notes (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
         .await
         .expect("table");
-    (db, AccountStore::connect(&ready).expect("account store"))
+    (
+        db,
+        AccountStore::connect_with(
+            &ready,
+            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+        )
+        .expect("account store"),
+    )
 }
 
 async fn notes(db: &DatabaseConnection) -> Vec<String> {
