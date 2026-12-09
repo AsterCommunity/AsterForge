@@ -6,8 +6,10 @@
 const NAME_MAX_LEN: usize = 63;
 
 /// Whether `name` is a plain identifier: ASCII letters, digits and underscores, not starting
-/// with a digit, 1 to 63 bytes. Every backend accepts it quoted or unquoted, nothing can break
-/// out of it, and unquoted it never reads as a number. A rule of its own (lowercase only) is
+/// with a digit, 1 to 63 bytes. It checks the characters and the length only: nothing can break
+/// out of such a name, and unquoted it never reads as a number, but it may be a reserved word
+/// (`select`), which a backend accepts only quoted. A helper that writes it unquoted fails on
+/// such a name with the backend's syntax error, never with a changed statement. A rule of its own (lowercase only) is
 /// checked next to this one: `is_plain_identifier(name) && !name.bytes().any(|b|
 /// b.is_ascii_uppercase())`.
 ///
