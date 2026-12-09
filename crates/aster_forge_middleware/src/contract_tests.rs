@@ -14,13 +14,13 @@ use tower::ServiceExt;
 async fn both_transports_replace_inbound_request_ids_with_server_generated_uuid_v4() {
     let actix = test::init_service(
         App::new()
-            .wrap(crate::actix::request_id::RequestIdMiddleware)
+            .wrap(crate::request_id::actix::RequestIdMiddleware)
             .route(
                 "/",
                 web::get().to(|req: HttpRequest| async move {
                     let id = req
                         .extensions()
-                        .get::<crate::actix::request_id::RequestId>()
+                        .get::<crate::request_id::actix::RequestId>()
                         .unwrap()
                         .0
                         .clone();
@@ -33,12 +33,12 @@ async fn both_transports_replace_inbound_request_ids_with_server_generated_uuid_
         .route(
             "/",
             get(
-                |Extension(id): Extension<crate::axum::request_id::RequestId>| async move {
+                |Extension(id): Extension<crate::request_id::axum::RequestId>| async move {
                     (http::StatusCode::BAD_REQUEST, id.0)
                 },
             ),
         )
-        .layer(middleware::from_fn(crate::axum::request_id::request_id));
+        .layer(middleware::from_fn(crate::request_id::axum::request_id));
     for inbound in ["untrusted", "11111111-1111-4111-8111-111111111111"] {
         let response = test::call_service(
             &actix,
@@ -86,7 +86,7 @@ async fn both_transports_replace_inbound_request_ids_with_server_generated_uuid_
 async fn both_transports_preserve_product_security_policy_and_share_defaults() {
     let actix = test::init_service(
         App::new()
-            .wrap(crate::actix::security_headers::default_headers())
+            .wrap(crate::security_headers::actix::default_headers())
             .route("/", web::get().to(HttpResponse::Ok))
             .route(
                 "/strict",
@@ -112,7 +112,7 @@ async fn both_transports_preserve_product_security_policy_and_share_defaults() {
             }),
         )
         .layer(middleware::from_fn(
-            crate::axum::security_headers::security_headers,
+            crate::security_headers::axum::security_headers,
         ));
     for path in ["/", "/strict"] {
         let left =
@@ -138,7 +138,7 @@ async fn both_transports_preserve_product_security_policy_and_share_defaults() {
 
 #[actix_web::test]
 async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
-    use crate::shared::cors::{CorsAllowedOrigins, RuntimeCorsPolicy};
+    use crate::cors::{CorsAllowedOrigins, RuntimeCorsPolicy};
     let policy = std::sync::Arc::new(RuntimeCorsPolicy {
         enabled: true,
         allowed_origins: CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
@@ -146,7 +146,7 @@ async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
         max_age_secs: 600,
     });
     let left_policy = policy.clone();
-    let left_config = crate::actix::cors::RuntimeCorsConfig::new(
+    let left_config = crate::cors::actix::RuntimeCorsConfig::new(
         move |_| Ok(left_policy.clone()),
         |_| false,
         |error| actix_web::error::ErrorBadRequest(error.to_string()),
@@ -154,7 +154,7 @@ async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
     .allowed_methods(["GET", "POST"])
     .allowed_headers(["X-CSRF-Token"])
     .exposed_headers(["x-request-id"]);
-    let right_config = crate::axum::cors::RuntimeCorsConfig::new(
+    let right_config = crate::cors::axum::RuntimeCorsConfig::new(
         move |_| Ok(policy.clone()),
         |_| false,
         |_| http::StatusCode::BAD_REQUEST.into_response(),
@@ -164,7 +164,7 @@ async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
     .exposed_headers(["x-request-id"]);
     let actix = test::init_service(
         App::new()
-            .wrap(crate::actix::cors::RuntimeCors::new(left_config))
+            .wrap(crate::cors::actix::RuntimeCors::new(left_config))
             .route("/", web::get().to(HttpResponse::Ok)),
     )
     .await;
@@ -173,7 +173,7 @@ async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
             .route("/", get(|| async { "called" }))
             .layer(middleware::from_fn_with_state(
                 right_config,
-                crate::axum::cors::runtime_cors,
+                crate::cors::axum::runtime_cors,
             ));
     for (method, origin) in [
         ("GET", "https://panel.example.com"),

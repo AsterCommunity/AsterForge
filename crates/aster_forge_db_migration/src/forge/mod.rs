@@ -12,7 +12,7 @@
 //! migrations may rely on the Forge tables existing (through Forge's facades and the
 //! [`crate::legacy`] import helpers only, never by writing to them directly). Each domain crate
 //! defines its own set (`aster_forge_audit::migrations()`, `aster_forge_runtime::migrations()`,
-//! `aster_forge_config::migrations()`, RFC 0001); this crate owns no table.
+//! `aster_forge_config::system::migrations()`, RFC 0001); this crate owns no table.
 //!
 //! The Forge history is classified before anything runs (see [`inspect_forge_history`]):
 //!

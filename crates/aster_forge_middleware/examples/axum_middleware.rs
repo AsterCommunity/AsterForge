@@ -3,16 +3,16 @@ use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
     RedisEvictionPolicy, create_cache,
 };
-use aster_forge_middleware::axum::{
-    cors::{
-        CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsConfig, RuntimeCorsPolicy,
-        runtime_cors,
-    },
-    csrf::{CsrfConfig, CsrfTokenNames, RequestSourceMode, RequestSourcePolicy, csrf},
-    rate_limit::{GcraLimitConfig, IpRateLimitConfig, RateLimitTier, ip_rate_limit},
-    request_id, security_headers,
+use aster_forge_middleware::cors::axum::{RuntimeCorsConfig, runtime_cors};
+use aster_forge_middleware::cors::{
+    CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::shared::rate_limit::RateLimitMetrics;
+use aster_forge_middleware::csrf::axum::{CsrfConfig, RequestSourcePolicy, csrf};
+use aster_forge_middleware::csrf::{CsrfTokenNames, RequestSourceMode};
+use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit};
+use aster_forge_middleware::rate_limit::{GcraLimitConfig, RateLimitMetrics, RateLimitTier};
+use aster_forge_middleware::request_id::axum::request_id;
+use aster_forge_middleware::security_headers::axum::security_headers;
 use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};
 use axum::{Router, middleware, response::IntoResponse, routing::get};
 use http::{HeaderValue, StatusCode};
@@ -115,7 +115,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(middleware::from_fn(request_id));
     #[cfg(feature = "metrics")]
     let router = router
-        .layer(middleware::from_fn(aster_forge_middleware::axum::metrics))
+        .layer(middleware::from_fn(
+            aster_forge_middleware::metrics::axum::metrics,
+        ))
         .layer(axum::Extension(aster_forge_metrics::NoopMetrics::arc()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     axum::serve(

@@ -1621,6 +1621,49 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_middleware` laid out by concern, one path per item (breaking for every import,
+  #554)** — each concern is one module: its framework-neutral core at the module root and its
+  adapters in `actix` and `axum` submodules behind the features of the same names. The
+  framework-first `actix`, `axum` and `shared` modules are gone, and an adapter module no longer
+  re-exports its concern's core items, so each item has one path. Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_middleware::shared::{cors, csrf, rate_limit, security_headers}::<item>` | `aster_forge_middleware::{cors, csrf, rate_limit, security_headers}::<item>` |
+  | `aster_forge_middleware::actix::<concern>::<item>` | `aster_forge_middleware::<concern>::actix::<item>` (`client_ip`, `cors`, `csrf`, `metrics`, `rate_limit`, `request_id`, `security_headers`) |
+  | `aster_forge_middleware::axum::<concern>::<item>` | `aster_forge_middleware::<concern>::axum::<item>` |
+  | `aster_forge_middleware::actix::metrics_auth::<item>` | `aster_forge_middleware::metrics_auth::actix::<item>` |
+  | `aster_forge_middleware::axum::{request_id, security_headers, metrics}` (functions) | `aster_forge_middleware::{request_id, security_headers, metrics}::axum::{request_id, security_headers, metrics}` |
+  | core items re-exported by an adapter (`actix::cors::CorsAllowedOrigins`, `axum::rate_limit::RateLimitTier`, `actix::csrf::CSRF_COOKIE`, `actix::security_headers::X_FRAME_OPTIONS_VALUE`, …) | the concern root only: `cors::CorsAllowedOrigins`, `rate_limit::RateLimitTier`, `csrf::CSRF_COOKIE`, `security_headers::X_FRAME_OPTIONS_VALUE` |
+
+  There are still two `CsrfTokenNames` types: the core `csrf::CsrfTokenNames` (HTTP 1 headers,
+  which the Axum adapter uses; it was `axum::csrf::CsrfTokenNames` too) and the Actix
+  `csrf::actix::CsrfTokenNames` (HTTP 0.2 headers).
+
+- **`aster_forge_config` laid out by its two domains (breaking, #550)** — the root's 17 flat
+  modules are split into two public domain modules, and every item has one path:
+  - `aster_forge_config::file` is the product's `config.toml`: `config_file` becomes
+    `file::write`, `config_migrations` becomes `file::migrations` (no longer sharing a name with
+    the system-config table's migrations), and `environment` and `generated_secrets` become
+    `file::environment` and `file::generated_secrets`. The `ValidatableConfig` implementations of
+    the `database` and `logging` sections live in `file/sections/`.
+  - `aster_forge_config::system` is the runtime system configuration in the database (registry,
+    settings, values, the record, runtime snapshots, the table, its Forge migrations and reload
+    notifications). Its items are no longer re-exported from the root: `ConfigKey`,
+    `ConfigRegistry`, `SystemConfigStore`, `SystemConfigEntry`, `migrations()`, `legacy`,
+    `build_config_sync_runtime` and the rest become `aster_forge_config::system::<item>`.
+  - The root keeps what both domains share: `ValidatableConfig`, `ValidateConfig`,
+    `load_config`, `define_config_registry!`, the error types and `Result`. The test helpers
+    module `test_support` is renamed `testing` (`testing::assert_setting_round_trips`, RFC 0004).
+  - The `config-migrations` test set filters on `file::migrations`. Pure move: no behaviour
+    change.
+- **`aster_forge_tasks` laid out by domain (#551)** — the 21 private root modules are grouped by
+  domain: `queue` (the durable task queue: `consumer`, `dispatch`, `ensure`, `execution`,
+  `heartbeat`, `lease`, `registry`, `retry`, `spec`, `steps`), `scheduled` (scheduled runtime
+  tasks: `dedupe`, `key`, `metadata`, `schedule`, `store`, `migrations`) and `runtime` (`loops`,
+  `component`, `wakeup`, `temp`); `schedule.rs` is split into its types, the leased group and
+  the runner. The modules stay private and every item keeps its one path at the crate root, so no
+  public path changes. Pure move: no behaviour change.
 - **`aster_forge_external_auth` laid out by domain, one path per item (breaking, #552)** — the
   public paths are the domain modules, and the root re-exports only the crate-wide error types:
   - `provider` holds the provider kinds and options (`types`, now `provider/kind.rs`), the driver
@@ -2668,7 +2711,7 @@ cutover: stop old instances before the new one migrates. (#139)
     from that function's warnings.
 
 - **`MetricsBasicAuth::new` is infallible; the realm is a const-validated `MetricsRealm`
-  (breaking, #428)** — `aster_forge_middleware::actix::metrics_auth::MetricsRealm::new` is a
+  (breaking, #428)** — `aster_forge_middleware::metrics_auth::actix::MetricsRealm::new` is a
   `const fn` that accepts non-empty printable ASCII without `"` or `\`, so an invalid realm in a
   `const` item fails to compile. `MetricsBasicAuth::new(config, realm: MetricsRealm) -> Self`
   replaces the fallible `new(config, &str)`, and `MetricsBasicAuthError` (whose only variant was
