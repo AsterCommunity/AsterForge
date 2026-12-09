@@ -410,8 +410,6 @@ async fn contract(backend: Backend) {
     a_refused_create_leaves_the_transaction_usable(backend).await;
     concurrent_creates_of_one_name_have_one_winner(backend).await;
     concurrent_creates_of_one_address_have_one_winner(backend).await;
-    Box::pin(a_hold_answers_as_an_account_would(backend)).await;
-    Box::pin(a_hold_taken_during_upkeep_survives(backend)).await;
     a_lagging_id_sequence_is_retried(backend).await;
     a_lock_finds_live_accounts_only(backend).await;
     a_first_factor_counts_only_at_its_version(backend).await;
@@ -437,10 +435,6 @@ async fn contract(backend: Backend) {
     a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
     extras_go_with_their_session(backend).await;
     a_password_passes_through_the_verifier(backend).await;
-    Box::pin(an_account_that_may_not_sign_in_is_absent_at_sign_in(
-        backend,
-    ))
-    .await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
     the_rehash_compares_the_old_hash(backend).await;
@@ -485,12 +479,46 @@ async fn on_a_server(backend: Backend) {
     a_deletion_that_commits_while_the_purge_waits_is_held(backend).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(backend).await;
     the_administrator_reads_the_clock_after_both_locks(backend).await;
+}
+
+/// The username holds and the sign-in rule (K5b-1), on every backend, in test functions of their
+/// own: nested in the contract, their futures would outgrow a debug test thread's stack.
+async fn holds_and_sign_in(backend: Backend) {
+    Box::pin(a_hold_answers_as_an_account_would(backend)).await;
+    Box::pin(a_hold_taken_during_upkeep_survives(backend)).await;
+    Box::pin(an_account_that_may_not_sign_in_is_absent_at_sign_in(
+        backend,
+    ))
+    .await;
+}
+
+/// The holds' row-lock races (`PostgreSQL` and `MySQL`).
+#[cfg(feature = "database-container-tests")]
+async fn holds_on_a_server(backend: Backend) {
+    Box::pin(holds_and_sign_in(backend)).await;
     Box::pin(a_concurrent_create_of_a_held_name_waits(backend)).await;
     Box::pin(the_upkeep_skips_a_claimed_name(backend)).await;
     Box::pin(registrations_with_one_taken_address_do_not_deadlock(
         backend,
     ))
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_holds() {
+    Box::pin(holds_and_sign_in(Backend::Sqlite)).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_holds() {
+    Box::pin(holds_on_a_server(Backend::Postgres)).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mysql_holds() {
+    Box::pin(holds_on_a_server(Backend::MySql)).await;
 }
 
 // Boxed: in a debug build these futures are larger than a test thread's 2 MiB stack holds once
