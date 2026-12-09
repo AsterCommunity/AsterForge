@@ -128,7 +128,8 @@ impl Server {
         }
         let probe = match self.backend {
             DatabaseBackend::Postgres => {
-                "SELECT CAST(current_setting('transaction_read_only') = 'on' AS BIGINT)"
+                // `boolean` casts to `integer`, not to `bigint`.
+                "SELECT CAST(CAST(current_setting('transaction_read_only') = 'on' AS INTEGER) AS BIGINT)"
             }
             _ => "SELECT CAST(@@global.read_only AS SIGNED)",
         };
