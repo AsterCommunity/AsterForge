@@ -75,7 +75,8 @@ pub(super) async fn legacy_next_id(
 }
 
 /// Moves the account table's counter to hand out `next` next, inside the copy's transaction where
-/// the backend allows it: `PostgreSQL` sets its sequence, `SQLite` raises `sqlite_sequence`.
+/// the backend allows it, never lowering it: `PostgreSQL` sets its sequence, `SQLite` raises
+/// `sqlite_sequence`.
 /// `MySQL` moves its counter past copied ids itself; [`raise_mysql_counter`] does the rest after
 /// the commit.
 pub(super) async fn set_next_id(
@@ -88,10 +89,12 @@ pub(super) async fn set_next_id(
         DatabaseBackend::Postgres => {
             conn.execute_raw(Statement::from_sql_and_values(
                 backend,
+                // `nextval` is the value the sequence would hand out now; never set it lower.
                 format!(
-                    "SELECT setval(pg_get_serial_sequence('{}', '{}'), $1, false)",
-                    names::TABLE,
-                    names::ID
+                    "SELECT setval(pg_get_serial_sequence('{table}', '{id}'), \
+                     GREATEST($1, nextval(pg_get_serial_sequence('{table}', '{id}'))), false)",
+                    table = names::TABLE,
+                    id = names::ID
                 ),
                 [next.into()],
             ))

@@ -315,3 +315,33 @@ pub(super) async fn a_moved_table_is_left_alone(backend: Backend) {
     );
     close(database, db).await;
 }
+
+/// The import never lowers the account table's counter: one already past the legacy high-water
+/// mark stays, and the next registration takes it.
+pub(super) async fn a_higher_account_counter_is_kept(backend: Backend) {
+    let (database, db) = open(backend, Shape::Drive).await;
+    seed(
+        &db,
+        Shape::Drive,
+        &[Legacy::new(1, "anna"), Legacy::new(2, "bert")],
+    )
+    .await;
+    let raise = match db.get_database_backend() {
+        sea_orm::DatabaseBackend::Postgres => {
+            format!("SELECT setval(pg_get_serial_sequence('{TABLE}', 'id'), 50, false)")
+        }
+        sea_orm::DatabaseBackend::MySql => format!("ALTER TABLE {TABLE} AUTO_INCREMENT = 50"),
+        _ => format!("INSERT INTO sqlite_sequence (name, seq) VALUES ('{TABLE}', 49)"),
+    };
+    execute(&db, &raise).await;
+    import(Shape::Drive)
+        .run(&SchemaManager::new(&db))
+        .await
+        .expect("import");
+    assert_eq!(
+        register(&store(&db).await, &db, "carl").await.id().get(),
+        50,
+        "the counter stays where it was"
+    );
+    close(database, db).await;
+}

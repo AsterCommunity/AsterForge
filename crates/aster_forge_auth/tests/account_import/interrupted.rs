@@ -2,7 +2,6 @@
 //! nothing or the full copy, and a rerun completes it, the id counter included.
 
 use aster_forge_auth::accounts::import::AccountImportOutcome;
-use aster_forge_db::interleave::{InterleaveError, Scenario};
 
 use super::*;
 
@@ -23,22 +22,13 @@ pub(super) async fn an_import_stopped_at_any_step_completes_on_a_rerun(backend: 
         seed_counted(&db, &["anna", "bert", "carl", "dora", "emil"]).await;
         execute(&db, &format!("DELETE FROM {USERS} WHERE id > 3")).await;
 
-        let scenario = Scenario::new();
-        let point = scenario.arm(step).expect("arm");
         let task_db = db.clone();
-        let stopped = scenario.spawn("import", async move {
+        killed_at(step, async move {
             import(Shape::Drive)
                 .run(&SchemaManager::new(&task_db))
                 .await
-        });
-        let paused = point.reached().await.expect("the import reaches the step");
-        stopped.abort();
-        drop(paused);
-        assert!(matches!(
-            stopped.join().await,
-            Err(InterleaveError::TaskCancelled { .. })
-        ));
-        point.disarm();
+        })
+        .await;
         assert_eq!(
             account_rows(&db).await,
             if committed { 3 } else { 0 },

@@ -25,6 +25,7 @@ use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };
 use aster_forge_db::ExecuteSql as _;
+use aster_forge_db::interleave::{InterleaveError, Scenario};
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
@@ -47,9 +48,10 @@ mod order;
 mod refusals;
 
 use copy::{
-    a_moved_table_is_left_alone, a_rerun_copies_the_legacy_table_again,
-    every_row_becomes_its_account, new_ids_continue_after_the_high_water_mark,
-    public_ids_come_from_the_legacy_column, unconfirmed_accounts_are_listed,
+    a_higher_account_counter_is_kept, a_moved_table_is_left_alone,
+    a_rerun_copies_the_legacy_table_again, every_row_becomes_its_account,
+    new_ids_continue_after_the_high_water_mark, public_ids_come_from_the_legacy_column,
+    unconfirmed_accounts_are_listed,
 };
 use interrupted::an_import_stopped_at_any_step_completes_on_a_rerun;
 use order::{a_later_step_makes_the_account_table_the_truth, many_rows_take_several_statements};
@@ -114,6 +116,32 @@ async fn close(database: TestDatabase, db: DatabaseConnection) {
 
 fn backend_is_mysql(db: &DatabaseConnection) -> bool {
     db.get_database_backend() == sea_orm::DatabaseBackend::MySql
+}
+
+/// Runs `work` until it reaches the pause point `point` and drops it there: a process killed at
+/// that step. On one thread (a `LocalSet`), so the hit the abort releases cannot run on before
+/// the abort lands.
+async fn killed_at<F>(point: &'static str, work: F)
+where
+    F: std::future::Future + 'static,
+    F::Output: std::fmt::Debug + 'static,
+{
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let scenario = Scenario::new();
+            let armed = scenario.arm(point).expect("arm");
+            let task = scenario.spawn_local("killed", work);
+            let paused = armed.reached().await.expect("the work reaches the step");
+            task.abort();
+            drop(paused);
+            let joined = task.join().await;
+            assert!(
+                matches!(joined, Err(InterleaveError::TaskCancelled { .. })),
+                "killed at {point}: {joined:?}"
+            );
+            armed.disarm();
+        })
+        .await;
 }
 
 /// A clock reading `seconds`, for fixes.
@@ -449,6 +477,7 @@ async fn contract(backend: Backend) {
     an_import_stopped_at_any_step_completes_on_a_rerun(backend).await;
     a_later_step_makes_the_account_table_the_truth(backend).await;
     many_rows_take_several_statements(backend).await;
+    a_higher_account_counter_is_kept(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

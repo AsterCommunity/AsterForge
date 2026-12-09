@@ -4,7 +4,6 @@
 use std::num::NonZeroUsize;
 
 use aster_forge_auth::accounts::import::{AccountImportError, AccountImportOutcome};
-use aster_forge_db::interleave::{InterleaveError, Scenario};
 
 use super::*;
 
@@ -48,18 +47,11 @@ pub(super) async fn a_later_step_makes_the_account_table_the_truth(backend: Back
     let manager = SchemaManager::new(&db);
     import(Shape::Drive).run(&manager).await.expect("import");
 
-    let scenario = Scenario::new();
-    let written = scenario.arm("test.notes_written").expect("arm");
     let task_db = db.clone();
-    let killed = scenario.spawn("notes", async move { notes_migration(&task_db).await });
-    let paused = written.reached().await.expect("the row is written");
-    killed.abort();
-    drop(paused);
-    assert!(matches!(
-        killed.join().await,
-        Err(InterleaveError::TaskCancelled { .. })
-    ));
-    written.disarm();
+    killed_at("test.notes_written", async move {
+        notes_migration(&task_db).await
+    })
+    .await;
     notes_migration(&db).await;
     assert_eq!(
         scalar::<i64>(&db, &format!("SELECT COUNT(*) FROM {NOTES}")).await,
