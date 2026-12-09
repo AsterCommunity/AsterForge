@@ -84,3 +84,19 @@ fn debug_shows_no_state() {
     hasher.update(b"secret input");
     assert_eq!(format!("{hasher:?}"), "Sha256Hasher(..)");
 }
+
+#[test]
+fn sha256_hex_matches_known_vectors_and_binary_input() {
+    assert_eq!(
+        sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(
+        sha256_hex(&[0x00, 0xff, 0x10]),
+        "2da45f2cd1f9c8e69a67abf7a6b26c282533d0a7686787a9533265418680d4d2"
+    );
+}

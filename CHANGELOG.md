@@ -63,6 +63,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
+  `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
+  parse, queue and return without database work, the same for every address;
+  `DeferredMailWorker::run` delivers each request in one transaction (the account locked first,
+  the product's profile and admission through `AccountHooks`, the allowance of a new link or the
+  live one again, the link, the mail and the audit), two at a time, retrying a deadlock three
+  times, isolating a panic and draining on shutdown. `FlowStores::connect` takes the three stores
+  from one `ForgeReady`; `FlowPolicy` holds the lifetimes, the allowances and `PasswordSignIn`
+  (with it off, a reset is refused on the request path, and a queued one dropped), and
+  `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
+  dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
+  again.
+
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,
@@ -1608,12 +1621,20 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
+  `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
+  (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
+  `aster_forge_crypto::hash` and `aster_forge_crypto::secret_envelope` are removed, so every item
+  has one path, from the crate root: `hash::{sha256_hex, bytes_to_hex, hash_password, …}` and
+  `secret_envelope::{encrypt_secret, decrypt_secret}` become `aster_forge_crypto::sha256_hex` and
+  so on. Pure move: no behaviour change.
 - **`aster_forge_db`'s test support moves under `testing` (breaking, #549)** — the three
   `test-support` modules leave the crate root, where `lock_wait` sat beside the production `lock`:
   `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
   → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
   `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
   gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
+  Pure move: no behaviour change.
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
   in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
@@ -1652,6 +1673,31 @@ cutover: stop old instances before the new one migrates. (#139)
   `MfaStore::adopt_totp_secret_in` is removed, with `MfaField::{AdoptedSecret,
   AdoptedEnabledAt}`, `MfaFieldProblem::{Timestamp, OutOfRange}` and
   `MfaStoreError::AdoptedStepAfterTheWindow`.
+
+- **Mail allowances of several windows (breaking, #230)** — a cooldown allowed one send per
+  period; the design's limits are several at once (one a minute and four new links an hour;
+  three a day to the same address). `CooldownStore::try_start_in` and `CooldownDecision` are
+  replaced by `try_take_in(txn, purpose, subjects, &Allowance) -> AllowanceDecision { Taken,
+  UsedUp { retry_after } }`. An `Allowance` is one to four `AllowanceWindow`s (`count` 1 to 16
+  per `CooldownPeriod`, distinct periods), built from configuration; a plain cooldown is
+  `Allowance::one_per(period)`. Each take is a stored slot: a take needs a free slot in every
+  window of every subject, takes the earliest of each, and otherwise moves nothing. Windows are
+  named by their period, so windows of one purpose with the same period share their slots
+  across allowances (the minute shared by a new link and the same link again).
+  `CooldownSubject::Pair(subject, address)` limits one requester's mail to one address, and
+  `clear_in(txn, purpose, subjects)` frees a purpose's slots (a used link, a changed address).
+  `delete_expired` deletes slot rows that are free again, the placeholders a take leaves
+  included; it and `clear_in` lock rows one primary key at a time in key order, as a take does
+  (the upkeep skipping rows a take holds), and delete by primary key, so neither deadlocks with
+  a take. `VerificationFieldProblem::Duplicate` and `CooldownField::Windows` are new.
+  - **Migration (products):** build an `Allowance` where a `CooldownPeriod` was passed, call
+    `try_take_in` where `try_start_in` was, and match `AllowanceDecision`. The test-support read
+    `find` is replaced by `slots` (`AllowanceSlotSnapshot` per taken slot). The log event is
+    `verification allowance decided` (`decision` `taken` or `used_up`).
+  - **Schema:** the unreleased entry `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns`
+    changes in place: one row per slot, primary key `(subject_digest, purpose, period_secs,
+    slot)`. It is in no published version; databases migrated from master before this change
+    must be recreated.
 
 - **Mail allowances of several windows (breaking, #230)** — a cooldown allowed one send per
   period; the design's limits are several at once (one a minute and four new links an hour;

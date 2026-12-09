@@ -1,4 +1,9 @@
-//! HMAC (RFC 2104) with SHA-1, SHA-256, SHA-384 or SHA-512: one typed API for every algorithm.
+//! HMAC (RFC 2104) with SHA-1, SHA-256, SHA-384 or SHA-512: one typed API for every algorithm,
+//! and [`HmacSha256Key`], the key for keyed stored hashes.
+
+mod key;
+
+pub use key::HmacSha256Key;
 
 use crate::{CryptoError, Result, bytes_to_hex};
 use hmac::{Hmac, KeyInit, Mac};
