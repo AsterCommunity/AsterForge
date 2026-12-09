@@ -6,12 +6,13 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::time::storable;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _};
+use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, QuerySelect as _};
 
 use super::error::{CooldownField, Result, invalid};
 use super::{
-    Allowance, AllowanceDecision, CooldownStore, CooldownStoreError, CooldownSubject, SlotKey,
-    cooldown, database, digests_of, ensure_locked, slot_row, wait_secs,
+    Allowance, AllowanceDecision, CooldownStore, CooldownStoreError, CooldownSubject, RowKey,
+    SlotKey, WhenHeld, cooldown, database, delete_rows, digests_of, ensure_locked, key_of,
+    lock_rows, slot_row, wait_secs,
 };
 use crate::AuthTxn;
 use crate::account::stage::{Cooldown, Holder};
@@ -42,10 +43,11 @@ impl CooldownStore {
     ///
     /// **The order covers one call.** Rows stay locked until the transaction ends, so a second
     /// call in the same transaction locks its rows after the first call's. Pass every subject of
-    /// one decision in one call. When a flow needs separate decisions (an email change refuses
-    /// while the account's allowance is used up but only skips the mail while the new address's
-    /// is), make the calls in the same order in every transaction, the account's then the
-    /// address's. Two transactions that take overlapping rows in opposite orders across calls
+    /// one decision in one call. When a flow needs separate decisions, make the calls in the same
+    /// order in every transaction. An email change makes three: the account's allowance, then
+    /// the pair of the account and the new address (both refuse with an error from the callback,
+    /// which also rolls back the first call's take), then the new address's (which only skips the
+    /// mail). Two transactions that take overlapping rows in opposite orders across calls
     /// can deadlock: `PostgreSQL` and `MySQL` then abort one, whose call fails with
     /// [`CooldownStoreError::Database`], a retryable deadlock (`DbError::is_retryable`); retry the
     /// whole transaction call. `SQLite` serializes write transactions and does not deadlock here.
@@ -160,13 +162,19 @@ impl CooldownStore {
     /// free ("using a link, or a change of the account's address, clears that purpose's
     /// allowance"). Returns how many slot rows it deleted.
     ///
-    /// The delete locks the rows it removes, in key order like a take, and holds them until the
-    /// transaction ends: a concurrent take of the same rows waits and then finds them free, and
-    /// a take that committed first is cleared. That is the only lock it takes on its own. An
-    /// account subject, alone or in a pair, needs the account held, so the account lock orders
-    /// it against every take for that account; a flow subject is cleared under whatever lock the
-    /// product holds for its flow (the `Flow` stage, before `Cooldown`); an address alone is
-    /// ordered by its rows only.
+    /// It reads the subjects' slot rows, then locks them in key order like a take (one
+    /// primary-key lookup each, a record lock only, waiting for a take that holds one), and
+    /// deletes by primary key those it locked. So it never waits in a cycle with a take, and a
+    /// take of the same rows that comes later waits and then finds them free. Which takes it
+    /// orders against depends on the subject:
+    ///
+    /// - an account, alone or in a pair, needs the account held: every take for that account
+    ///   holds it too, so the clear is ordered against all of them (lock the account as the
+    ///   transaction's first statement, so `MySQL`'s snapshot of the read is current);
+    /// - a flow is ordered by the lock the product holds for it (the `Flow` stage, before
+    ///   `Cooldown`);
+    /// - an address alone is ordered only by its rows: a concurrent take that adds a slot row
+    ///   the read did not see keeps that slot.
     ///
     /// # Errors
     ///
@@ -178,21 +186,32 @@ impl CooldownStore {
         subjects: &[CooldownSubject<'_>],
     ) -> Result<u64> {
         let digests = digests_of(&self.key, subjects, txn.held_account())?;
-        let removed = cooldown::Entity::delete_many()
+        let db = &txn.transaction();
+        let keys: Vec<RowKey> = cooldown::Entity::find()
+            .select_only()
+            .column(cooldown::Column::SubjectDigest)
+            .column(cooldown::Column::Purpose)
+            .column(cooldown::Column::PeriodSecs)
+            .column(cooldown::Column::Slot)
             .filter(
                 Condition::all()
                     .add(cooldown::Column::Purpose.eq(purpose.as_str()))
                     .add(cooldown::Column::SubjectDigest.is_in(digests.iter().map(String::as_str))),
             )
-            .exec(&txn.transaction())
+            .into_tuple()
+            .all(db)
             .await
             .map_err(database)?;
+        aster_forge_db::pause_point!("verification_cooldowns.clear_read");
+        let locked = lock_rows(db, keys, WhenHeld::Wait).await?;
+        let keys: Vec<RowKey> = locked.iter().map(key_of).collect();
+        let removed = delete_rows(db, &keys).await?;
         aster_forge_logging::debug!(
             purpose = purpose.as_str(),
-            cleared = removed.rows_affected,
+            cleared = removed,
             "verification allowance cleared"
         );
-        Ok(removed.rows_affected)
+        Ok(removed)
     }
 }
 

@@ -39,14 +39,14 @@ pub(super) async fn a_window_admits_its_count_per_period(backend: Backend) {
         assert_eq!(
             take(&db, &store, &RESET, &subjects, &three).await,
             AllowanceDecision::Taken,
-            "take at +{offset}"
+            "take at +{offset}: a free slot is left, and it is the one taken"
         );
     }
     clock.set(T0 + 30);
     assert_eq!(
         take(&db, &store, &RESET, &subjects, &three).await,
         used_up(3570),
-        "the fourth waits for the earliest slot"
+        "the count bounds the takes: the fourth waits for the earliest slot"
     );
     clock.set(T0 + 3599);
     assert_eq!(
@@ -277,7 +277,7 @@ pub(super) async fn clearing_frees_a_purpose_for_its_subjects(backend: Backend) 
     assert_eq!(
         clear(ALICE, &account).await.expect("clear"),
         3,
-        "every slot row"
+        "every slot row of the account, and only those"
     );
     assert_eq!(
         take_holding(&db, &store, Some(ALICE), &RESET, &account, &limits)

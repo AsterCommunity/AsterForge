@@ -17,7 +17,8 @@
 //! - **Allowances**: `count` per `period` in each window; all or nothing across windows and
 //!   subjects, a refusal moving no slot; windows shared by period; counts changed; clearing;
 //!   requester-and-address pairs; the clock read after the last slot's lock (D1, `PostgreSQL`
-//!   and `MySQL`).
+//!   and `MySQL`); multi-window takes in opposite orders queue; `clear_in` and the upkeep beside
+//!   a take neither deadlock nor (the upkeep) wait (`PostgreSQL` and `MySQL`).
 //! - **Cleanup**: bounded deletion of free slots, the placeholders included; D6 error texts.
 
 use aster_forge_db::ExecuteSql as _;
@@ -370,6 +371,7 @@ async fn contract(backend: Backend) {
     clearing_frees_a_purpose_for_its_subjects(backend).await;
     pairs_limit_one_requester_to_one_address(backend).await;
     the_upkeep_deletes_free_slots(backend).await;
+    multi_window_takes_in_opposite_orders_queue(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -383,6 +385,8 @@ async fn postgres_cooldowns() {
     contract(Backend::Postgres).await;
     the_clock_is_read_after_the_lock(Backend::Postgres).await;
     the_clock_is_read_after_the_last_slot_lock(Backend::Postgres).await;
+    clearing_and_taking_the_same_addresses_queue(Backend::Postgres).await;
+    the_upkeep_skips_what_a_take_holds(Backend::Postgres).await;
     separate_starts_in_opposite_orders_can_deadlock(Backend::Postgres).await;
 }
 
@@ -392,6 +396,8 @@ async fn mysql_cooldowns() {
     contract(Backend::MySql).await;
     the_clock_is_read_after_the_lock(Backend::MySql).await;
     the_clock_is_read_after_the_last_slot_lock(Backend::MySql).await;
+    clearing_and_taking_the_same_addresses_queue(Backend::MySql).await;
+    the_upkeep_skips_what_a_take_holds(Backend::MySql).await;
     separate_starts_in_opposite_orders_can_deadlock(Backend::MySql).await;
 }
 
@@ -399,6 +405,8 @@ async fn mysql_cooldowns() {
 mod allowances;
 #[path = "cooldown/cleanup.rs"]
 mod cleanup;
+#[path = "cooldown/contention.rs"]
+mod contention;
 #[path = "cooldown/ordering.rs"]
 mod ordering;
 #[path = "cooldown/periods.rs"]
@@ -419,6 +427,11 @@ use allowances::{
 use cleanup::{
     a_restart_during_cleanup_survives_clock_skew, database_errors_hide_driver_text,
     delete_expired_honours_the_limit, deleting_an_account_removes_its_cooldowns,
+};
+use contention::multi_window_takes_in_opposite_orders_queue;
+#[cfg(feature = "database-container-tests")]
+use contention::{
+    clearing_and_taking_the_same_addresses_queue, the_upkeep_skips_what_a_take_holds,
 };
 use ordering::{
     concurrent_starts_have_one_winner, overlapping_starts_in_opposite_orders_queue,

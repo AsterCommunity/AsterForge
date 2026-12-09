@@ -122,7 +122,7 @@ async fn a_refused_starts_placeholder_reads_none(
         cooling(50)
     );
     assert_eq!(
-        super::ends(&store, &EMAIL_CHANGE, CooldownSubject::Address(&other)).await,
+        super::ends(store, &EMAIL_CHANGE, CooldownSubject::Address(&other)).await,
         None,
         "a placeholder is not a cooldown"
     );

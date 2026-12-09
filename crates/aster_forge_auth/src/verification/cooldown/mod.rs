@@ -2,21 +2,19 @@
 //! table of allowance slots and its store. Allowances in `allowance`, taking and clearing slots
 //! in `take`, the store and its upkeep here.
 
-use std::num::NonZeroU32;
-
 use aster_forge_db::DbError;
-use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Locked};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_validation::email::NormalizedEmail;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta};
+use sea_orm::sea_query::{LockBehavior, LockType};
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
-    QueryOrder as _, QuerySelect as _, Set,
+    ColumnTrait as _, Condition, ConnectionTrait as _, DatabaseConnection, EntityTrait as _,
+    QueryFilter as _, QuerySelect as _, Set,
 };
 
-use super::cleanup::delete_fenced;
 use super::{DOMAIN, VerificationFieldProblem, VerificationPurpose, VerificationSubject};
 use crate::AuthTxn;
 use crate::account::stage::Cooldown;
@@ -28,6 +26,7 @@ mod key;
 mod take;
 #[cfg(feature = "test-support")]
 mod test_support;
+mod upkeep;
 
 pub use crate::setting::{
     AllowanceCount, AllowanceCountBounds, CooldownPeriod, CooldownPeriodBounds,
@@ -173,9 +172,6 @@ fn wait_secs(wait: TimeDelta) -> Option<u64> {
     }
 }
 
-/// One selected slot row of [`CooldownStore::delete_expired`], with the time that fences it.
-type FencedSlot = (String, String, i32, i16, DateTime<Utc>);
-
 fn database(error: sea_orm::DbErr) -> CooldownStoreError {
     CooldownStoreError::Database(DbError::from(error))
 }
@@ -230,6 +226,84 @@ async fn ensure_locked<'t>(
     Ok(ensured)
 }
 
+/// A slot row's whole primary key: digest, purpose, period, slot. Tuples order as the key does.
+type RowKey = (String, String, i32, i16);
+
+/// The row of `key`.
+fn row_of(key: &RowKey) -> Condition {
+    Condition::all()
+        .add(cooldown::Column::SubjectDigest.eq(key.0.as_str()))
+        .add(cooldown::Column::Purpose.eq(key.1.as_str()))
+        .add(cooldown::Column::PeriodSecs.eq(key.2))
+        .add(cooldown::Column::Slot.eq(key.3))
+}
+
+/// How [`lock_rows`] treats a row another transaction holds.
+#[derive(Clone, Copy, Debug)]
+enum WhenHeld {
+    /// Wait for it.
+    Wait,
+    /// Leave it (`SKIP LOCKED`).
+    Skip,
+}
+
+/// Locks the rows of `keys` in key order, one primary-key lookup each, and returns those found,
+/// read under their locks. A lookup by the whole primary key takes a record lock only, whatever
+/// the optimizer makes of the table's size, so no range and no other subject's row is locked
+/// (`FOR UPDATE`, with `SKIP LOCKED` for [`WhenHeld::Skip`], on `PostgreSQL` and `MySQL`; `SQLite`
+/// holds the writer lock). Key order is a take's order, so this never waits in a cycle with one.
+async fn lock_rows(
+    db: &impl InTransaction,
+    mut keys: Vec<RowKey>,
+    when_held: WhenHeld,
+) -> Result<Vec<cooldown::Model>> {
+    keys.sort_unstable();
+    keys.dedup();
+    let locking = lock::supports_row_locks(db.get_database_backend());
+    let mut rows = Vec::with_capacity(keys.len());
+    for key in &keys {
+        let mut select = cooldown::Entity::find().filter(row_of(key));
+        if locking {
+            select = match when_held {
+                WhenHeld::Wait => select.lock(LockType::Update),
+                WhenHeld::Skip => {
+                    select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
+                }
+            };
+        }
+        if let Some(row) = select.one(db).await.map_err(database)? {
+            rows.push(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// Deletes the rows of `keys`, one statement each by its whole primary key (a point lookup:
+/// `MySQL` would scan a small table for a list of keys, locking every row it passes), and
+/// returns how many it deleted. The caller holds their locks.
+async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
+    let mut removed = 0;
+    for key in keys {
+        removed += cooldown::Entity::delete_many()
+            .filter(row_of(key))
+            .exec(db)
+            .await
+            .map_err(database)?
+            .rows_affected;
+    }
+    Ok(removed)
+}
+
+/// The key of `row`.
+fn key_of(row: &cooldown::Model) -> RowKey {
+    (
+        row.subject_digest.clone(),
+        row.purpose.clone(),
+        row.period_secs,
+        row.slot,
+    )
+}
+
 /// The digests of `subjects`, sorted and without repeats (the lock order), after checking that
 /// there is one and that every account they name is the one `held`.
 fn digests_of(
@@ -281,60 +355,6 @@ impl CooldownStore {
             .await
             .map_err(database)?;
         Ok(removed.rows_affected)
-    }
-
-    /// Deletes up to `limit` slot rows that are free again by now (taken slots whose period
-    /// passed, and the free placeholders takes leave), oldest first, in batches of at most 256
-    /// rows each committed on its own, and returns how many it deleted. A slot taken between the
-    /// select and the delete is not deleted: the delete matches each row's selected
-    /// `available_at`, so a take counts even when the taking instance's clock lags this one's by
-    /// more than the period. Rows stay until this removes them; run it periodically.
-    ///
-    /// # Errors
-    ///
-    /// [`CooldownStoreError::Clock`] and [`CooldownStoreError::Database`]; batches deleted
-    /// before an error stay deleted.
-    pub async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
-        let now = self
-            .clock
-            .now_unlocked(WaitBound::RowLocksOf(
-                "a cooldown start that locked a cooldown before it ended",
-            ))
-            .map_err(|_| CooldownStoreError::Clock)?;
-        let deleted = delete_fenced::<cooldown::Entity, FencedSlot>(
-            &self.db,
-            limit,
-            || {
-                cooldown::Entity::find()
-                    .select_only()
-                    .column(cooldown::Column::SubjectDigest)
-                    .column(cooldown::Column::Purpose)
-                    .column(cooldown::Column::PeriodSecs)
-                    .column(cooldown::Column::Slot)
-                    .column(cooldown::Column::AvailableAt)
-                    .filter(cooldown::Column::AvailableAt.lte(now))
-                    .order_by_asc(cooldown::Column::AvailableAt)
-            },
-            // A take moves the slot to its own `now + period`, never back to the selected value:
-            // the selected time is gone after a take, whatever the taking clock read.
-            |(digest, purpose, period_secs, slot, available_at)| {
-                Condition::all()
-                    .add(cooldown::Column::SubjectDigest.eq(digest.as_str()))
-                    .add(cooldown::Column::Purpose.eq(purpose.as_str()))
-                    .add(cooldown::Column::PeriodSecs.eq(*period_secs))
-                    .add(cooldown::Column::Slot.eq(*slot))
-                    .add(cooldown::Column::AvailableAt.eq(*available_at))
-            },
-        )
-        .await
-        .map_err(database)?;
-        aster_forge_logging::debug!(
-            table = "aster_forge_auth_verification_cooldowns",
-            deleted,
-            limit = limit.get(),
-            "expired verification rows deleted"
-        );
-        Ok(deleted)
     }
 }
 

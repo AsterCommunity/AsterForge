@@ -1605,7 +1605,9 @@ cutover: stop old instances before the new one migrates. (#139)
   `CooldownSubject::Pair(subject, address)` limits one requester's mail to one address, and
   `clear_in(txn, purpose, subjects)` frees a purpose's slots (a used link, a changed address).
   `delete_expired` deletes slot rows that are free again, the placeholders a take leaves
-  included. `VerificationFieldProblem::Duplicate` and `CooldownField::Windows` are new.
+  included; it and `clear_in` lock rows one primary key at a time in key order, as a take does
+  (the upkeep skipping rows a take holds), and delete by primary key, so neither deadlocks with
+  a take. `VerificationFieldProblem::Duplicate` and `CooldownField::Windows` are new.
   - **Migration (products):** build an `Allowance` where a `CooldownPeriod` was passed, call
     `try_take_in` where `try_start_in` was, and match `AllowanceDecision`. The test-support read
     `find` is replaced by `slots` (`AllowanceSlotSnapshot` per taken slot). The log event is

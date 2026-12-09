@@ -18,6 +18,10 @@ pub const MAX_ALLOWANCE_WINDOWS: usize = 4;
 /// and "the same link again", say). Lowering `count` leaves the higher slots unused; raising it
 /// adds free slots. A changed period is another window: its slots start free, and the old
 /// window's taken slots still count for a take that names the old period.
+///
+/// Two allowances naming one period with different counts share the lower slots: the one with
+/// the smaller count looks only at its first `count` slots, so takes of the larger can use up
+/// the smaller's, never the other way round. Give a shared window the same count everywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AllowanceWindow {
     count: AllowanceCount,
