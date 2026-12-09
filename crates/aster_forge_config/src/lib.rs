@@ -199,6 +199,7 @@ pub use system::notification::{
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
     decode_config_reload_transport_payload, handle_config_reload_notification,
 };
+pub use system::record::{PresentedSystemConfig, SystemConfigEntry};
 pub use system::registry::{
     ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
     ConfigValueLookup,
@@ -214,7 +215,6 @@ pub use system::store::{
     SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
     SystemConfigUpsert,
 };
-pub use system::record::{PresentedSystemConfig, SystemConfigEntry};
 pub use system::value::{
     ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
     parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,

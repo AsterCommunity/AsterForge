@@ -4,11 +4,11 @@
 //! ([`environment`]), and the `ValidatableConfig` implementations of the Forge sections a product
 //! embeds (`database` with feature `db`, and `logging`).
 
-#[cfg(any(feature = "generated-secrets", feature = "config-migrations"))]
-pub mod write;
-#[cfg(feature = "config-migrations")]
-pub mod migrations;
 pub mod environment;
 #[cfg(feature = "generated-secrets")]
 pub mod generated_secrets;
+#[cfg(feature = "config-migrations")]
+pub mod migrations;
 mod sections;
+#[cfg(any(feature = "generated-secrets", feature = "config-migrations"))]
+pub mod write;

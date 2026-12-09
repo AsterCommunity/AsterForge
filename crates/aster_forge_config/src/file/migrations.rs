@@ -393,8 +393,7 @@ fn run_migrations(
 ) -> Result<Migrated, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
-    let rewritten =
-        write::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
+    let rewritten = write::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
     Ok(Migrated {
         applied: rewritten.applied.unwrap_or_default(),
         backup: rewritten.backup,
@@ -528,8 +527,7 @@ fn rename(
         from,
         to,
     };
-    if write::table(document, to.table, file)?.is_some_and(|table| table.contains_key(to.key))
-    {
+    if write::table(document, to.table, file)?.is_some_and(|table| table.contains_key(to.key)) {
         return Err(conflict());
     }
     let Some(item) = write::existing_table_mut(document, from.table, file)?
