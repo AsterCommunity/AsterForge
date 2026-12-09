@@ -29,10 +29,11 @@ fn different_paths_never_encode_alike() {
             assert_eq!(i == j, left == right, "{i} {j}");
         }
     }
-    // An entry never encodes like a group or like another entry.
+    // Entries of different groups never encode alike. (An entry may encode like a group level:
+    // entries and generations are separate namespaces on both backends.)
     let group = CacheGroup::new("a");
-    assert_ne!(group.entry("b"), group.child("b").own_level());
     assert_ne!(group.entry("bc"), group.child("b").entry("c"));
+    assert_ne!(group.entry(""), group.child("").entry(""));
 }
 
 #[test]
@@ -50,7 +51,7 @@ fn debug_hides_child_segments() {
         "{:?}",
         CacheGroup::new("webdav_auth").child("alice@example.com")
     );
-    assert_eq!(shown, r#"CacheGroup { root: "webdav_auth", depth: 2 }"#);
+    assert_eq!(shown, r#"CacheGroup { root: "webdav_auth", depth: 2, .. }"#);
     let lookup = super::GroupLookup::uncached();
     assert_eq!(format!("{:?}", lookup.fill), r#"GroupFill("detached")"#);
 }

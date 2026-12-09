@@ -65,7 +65,7 @@ async fn a_slot_written_under_an_old_tag_is_invisible() {
                 tag: Arc::clone(&fill.tag),
                 version: 7,
                 value: Some(Arc::new(b"stale".to_vec())),
-                expires_at: deadline(Duration::from_secs(600)),
+                expires_at: deadline(Duration::from_mins(10)),
             },
         )
         .await;

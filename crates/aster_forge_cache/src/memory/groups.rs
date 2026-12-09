@@ -103,14 +103,14 @@ impl GroupStore {
             epoch: AtomicU64::new(0),
             sequence: AtomicU64::new(0),
             default_ttl,
-            generations: Cache::builder()
+            generations: Cache::<Box<[u8]>, Generation>::builder()
                 .max_capacity(GROUP_GENERATIONS_MAX_BYTES)
-                .weigher(|key: &Box<[u8]>, _: &Generation| weight(key, 32))
+                .weigher(|key, _| weight(key, 32))
                 .expire_after(AbsoluteExpiry)
                 .build(),
-            entries: Cache::builder()
+            entries: Cache::<Box<[u8]>, Slot>::builder()
                 .max_capacity(GROUP_ENTRIES_MAX_BYTES)
-                .weigher(|key: &Box<[u8]>, slot: &Slot| {
+                .weigher(|key, slot| {
                     let tag_bytes = slot.tag.len().saturating_mul(8);
                     let value_bytes = slot.value.as_ref().map_or(0, |value| value.len());
                     weight(

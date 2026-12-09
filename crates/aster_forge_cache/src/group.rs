@@ -23,7 +23,7 @@ use std::time::Duration;
 /// How long a miss marker lasts, and how long a lookup keeps the generations it read alive: the
 /// time a caller has to load the value and fill it. A fill after it stores nothing.
 #[cfg(feature = "memory")]
-pub(crate) const FILL_WINDOW: Duration = Duration::from_secs(60);
+pub(crate) const FILL_WINDOW: Duration = Duration::from_mins(1);
 
 /// A group of cache entries that [`CacheBackend::invalidate_group`] invalidates as a whole.
 ///
@@ -117,7 +117,7 @@ impl std::fmt::Debug for CacheGroup {
             .debug_struct("CacheGroup")
             .field("root", &self.root)
             .field("depth", &self.depth())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
