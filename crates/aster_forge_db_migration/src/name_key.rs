@@ -7,6 +7,8 @@ use aster_forge_db::transaction::with_transaction;
 use sea_orm_migration::prelude::{Expr, SchemaManager};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
+use crate::plain_identifier::is_plain_identifier;
+
 mod error;
 mod plan;
 mod sql;
@@ -14,9 +16,6 @@ mod sql;
 mod tests;
 
 pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
-
-/// The longest name accepted: `PostgreSQL`'s identifier limit in bytes (`MySQL`'s is 64).
-const NAME_MAX_LEN: usize = 63;
 
 /// The tables whose name key columns a product fills, in one call from its migrations: every
 /// table whose names become unique by key belongs in the same call, so one refusal lists every
@@ -345,15 +344,4 @@ fn refuse(collisions: Vec<NameKeyCollision>) -> Result<(), NameKeyColumnsError> 
     } else {
         Err(NameKeyColumnsError::Refused { collisions })
     }
-}
-
-/// ASCII letters, digits and underscores, not starting with a digit, 1 to 63 bytes: a name every
-/// backend accepts quoted or not, which nothing can break out of.
-fn is_plain_identifier(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() <= NAME_MAX_LEN
-        && bytes.first().is_some_and(|first| !first.is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
 }

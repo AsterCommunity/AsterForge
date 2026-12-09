@@ -7,6 +7,8 @@ use aster_forge_db::ExecuteSql as _;
 use sea_orm_migration::prelude::SchemaManager;
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement};
 
+use crate::plain_identifier::is_plain_identifier;
+
 mod definition;
 mod error;
 #[cfg(test)]
@@ -19,9 +21,6 @@ use definition::modify_clause;
 // The collation a byte-exact column gets, the type of `ddl::binary_key` (`utf8mb4_bin` pads
 // trailing spaces, so `"a"` and `"a "` would collide in a unique index).
 use crate::forge::ddl::MYSQL_BYTE_EXACT as BYTE_EXACT;
-
-/// The longest name accepted: `PostgreSQL`'s identifier limit in bytes (`MySQL`'s is 64).
-const NAME_MAX_LEN: usize = 63;
 
 /// The string columns a product makes compare byte for byte on `MySQL`, as `SQLite` (`BINARY`)
 /// and `PostgreSQL` (its deterministic default collation) already compare them.
@@ -399,15 +398,4 @@ async fn query<C: ConnectionTrait>(
             [table.into()],
         ))
         .await?)
-}
-
-/// ASCII letters, digits and underscores, not starting with a digit, 1 to 63 bytes: a name every
-/// backend accepts quoted or not, which nothing can break out of.
-fn is_plain_identifier(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() <= NAME_MAX_LEN
-        && bytes.first().is_some_and(|first| !first.is_ascii_digit())
-        && bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
 }

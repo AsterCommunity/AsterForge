@@ -29,6 +29,7 @@ pub mod legacy;
 #[cfg(feature = "name-key")]
 mod name_key;
 mod operator_detail;
+mod plain_identifier;
 mod schema;
 mod search;
 #[cfg(any(test, feature = "test-support"))]
