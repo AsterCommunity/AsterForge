@@ -69,7 +69,7 @@ pub enum AccountImportOutcome {
 ///
 /// **Order.** The account import is its own recorded product migration, the first of the
 /// adoption; each import of a table that references accounts (external identities, second
-/// factors) and the reshape ([`Self::reshape`]) follow, each in its own recorded migration. On
+/// factors) and the reshape of the legacy table follow, each in its own recorded migration. On
 /// `MySQL` every DDL statement commits, so a crash inside one migration leaves the earlier ones
 /// recorded; the next start continues with the first migration not recorded. An old version
 /// refuses to start once a migration it does not know is recorded.
@@ -211,8 +211,9 @@ impl AccountImport {
     ///
     /// [`AccountImportError::InvalidName`] before any database access;
     /// [`AccountImportError::SourceShape`] and [`AccountImportError::TableMissing`] from the
-    /// catalog; [`AccountImportError::Database`] when a read fails. Refused values are in the
-    /// report, not an error.
+    /// catalog; [`AccountImportError::Referenced`] once another table references accounts (as
+    /// [`Self::run`] would refuse); [`AccountImportError::Database`] when a read fails. Refused
+    /// values are in the report, not an error.
     pub async fn check(
         &self,
         manager: &SchemaManager<'_>,
@@ -223,6 +224,10 @@ impl AccountImport {
             return Ok(None);
         }
         source::check_shape(self, manager).await?;
+        let tables = references::referencing(manager.get_connection()).await?;
+        if !tables.is_empty() {
+            return Err(AccountImportError::Referenced { tables });
+        }
         Ok(Some(self.judge(manager).await?.report))
     }
 

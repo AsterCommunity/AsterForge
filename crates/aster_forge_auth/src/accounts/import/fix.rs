@@ -43,16 +43,17 @@ impl AccountImport {
         }
         let column = fix.field_column(self.public_id)?;
         with_transaction(manager.get_connection(), async |txn| {
-            // The lock: a write of the row to itself, the same statement on every backend (on
-            // `SQLite` it takes the database's write lock).
-            let mut lock = Query::update();
-            lock.table(Alias::new(self.users))
-                .value(Alias::new("id"), Expr::col(Alias::new("id")))
-                .and_where(Expr::col(Alias::new("id")).eq(account.get()));
-            if txn.execute(&lock).await?.rows_affected() == 0 {
+            // The lock: the row, read for update (`SQLite` serialises the writers).
+            let mut lock = Query::select();
+            lock.column(Alias::new("id"))
+                .from(Alias::new(self.users))
+                .and_where(Expr::col(Alias::new("id")).eq(account.get()))
+                .lock_exclusive();
+            if txn.query_one(&lock).await?.is_none() {
                 return Err(AccountFixError::NotFound { account });
             }
-            // Read after the lock; the write below is to the row this transaction holds.
+            // Read after the row lock: the update below is to the row this transaction holds, so
+            // nothing after the reading waits.
             let now = clock
                 .now_unlocked(WaitBound::NoLock)
                 .map_err(AccountFixError::Clock)?;

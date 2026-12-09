@@ -3,7 +3,9 @@
 //! account.
 
 use aster_forge_db::ExecuteSql as _;
-use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+use sea_orm::{
+    ConnectionTrait, DatabaseBackend, Statement, TransactionSession as _, TransactionTrait,
+};
 
 use super::error::AccountImportError;
 use crate::accounts::migrations::names;
@@ -193,9 +195,10 @@ async fn scalar(
 }
 
 /// `name` quoted for `backend`; names are checked plain identifiers.
+/// `name` quoted for `backend`, the quote character doubled inside (catalog names can hold it).
 pub(super) fn quoted(backend: DatabaseBackend, name: &str) -> String {
     match backend {
-        DatabaseBackend::MySql => format!("`{name}`"),
-        _ => format!("\"{name}\""),
+        DatabaseBackend::MySql => format!("`{}`", name.replace('`', "``")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
 }

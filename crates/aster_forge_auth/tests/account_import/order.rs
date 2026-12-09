@@ -77,6 +77,13 @@ pub(super) async fn a_later_step_makes_the_account_table_the_truth(backend: Back
         panic!("a rerun of the account import is refused");
     };
     assert_eq!(tables, [NOTES]);
+    assert!(
+        matches!(
+            import(Shape::Drive).check(&manager).await,
+            Err(AccountImportError::Referenced { .. })
+        ),
+        "the check says so too"
+    );
     assert_eq!(
         account(&store(&db).await, &db, 1).await.username(),
         "anna",
