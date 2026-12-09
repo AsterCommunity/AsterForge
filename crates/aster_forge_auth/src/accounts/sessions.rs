@@ -145,15 +145,65 @@ pub enum SessionsConnectError {
     )]
     ExtrasNotCascading {
         /// The referencing table.
-        table: String,
+        table: CatalogName,
         /// The constraint (on `SQLite`, whose keys have no names, the referencing columns).
-        constraint: String,
-        /// Its delete action, as the database names it.
-        on_delete: String,
+        constraint: CatalogName,
+        /// Its delete action.
+        on_delete: ForeignKeyAction,
     },
     /// The catalog query failed.
     #[error("the foreign keys into the sessions table could not be looked up")]
     Catalog(#[source] DbError),
+}
+
+/// A name the database's catalog reported (a table, a foreign key), as it reported it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogName(String);
+
+impl CatalogName {
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for CatalogName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// A foreign key's delete action other than `CASCADE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignKeyAction {
+    /// `RESTRICT`.
+    Restrict,
+    /// `NO ACTION` (every backend's default).
+    NoAction,
+    /// `SET NULL`.
+    SetNull,
+    /// `SET DEFAULT`.
+    SetDefault,
+}
+
+impl ForeignKeyAction {
+    /// The action as SQL names it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Restrict => "RESTRICT",
+            Self::NoAction => "NO ACTION",
+            Self::SetNull => "SET NULL",
+            Self::SetDefault => "SET DEFAULT",
+        }
+    }
+}
+
+impl std::fmt::Display for ForeignKeyAction {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
 }
 
 impl Sessions {
@@ -178,8 +228,8 @@ impl Sessions {
             .map_err(|error| SessionsConnectError::Catalog(error.into()))?
         {
             return Err(SessionsConnectError::ExtrasNotCascading {
-                table: key.table,
-                constraint: key.constraint,
+                table: CatalogName(key.table),
+                constraint: CatalogName(key.constraint),
                 on_delete: key.on_delete,
             });
         }

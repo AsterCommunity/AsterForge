@@ -5,6 +5,7 @@ use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 
+use super::ForeignKeyAction;
 use crate::{ACCOUNTS_DOMAIN, SESSIONS_TABLE};
 
 /// The verified connection and the process's clock: the account and session tables, checked as
@@ -36,8 +37,8 @@ pub(super) struct NotCascading {
     pub(super) table: String,
     /// The constraint's name (`SQLite`: the referencing columns, its keys have no names).
     pub(super) constraint: String,
-    /// Its delete action, as the database names it.
-    pub(super) on_delete: String,
+    /// Its delete action.
+    pub(super) on_delete: ForeignKeyAction,
 }
 
 /// The first foreign key into the sessions table, in the database's catalog, whose delete action
@@ -73,14 +74,25 @@ pub(super) async fn not_cascading(db: &DatabaseConnection) -> Result<Option<NotC
         ),
     };
     for row in db.query_all_raw(query).await? {
-        let on_delete: String = row.try_get_by_index(2)?;
-        if !on_delete.eq_ignore_ascii_case("CASCADE") {
-            return Ok(Some(NotCascading {
-                table: row.try_get_by_index(0)?,
-                constraint: row.try_get_by_index(1)?,
-                on_delete,
-            }));
-        }
+        let action: String = row.try_get_by_index(2)?;
+        let on_delete = match action.to_ascii_uppercase().as_str() {
+            "CASCADE" => continue,
+            "RESTRICT" => ForeignKeyAction::Restrict,
+            "NO ACTION" => ForeignKeyAction::NoAction,
+            "SET NULL" => ForeignKeyAction::SetNull,
+            "SET DEFAULT" => ForeignKeyAction::SetDefault,
+            _ => {
+                return Err(DbErr::Custom(
+                    "a foreign key into the sessions table has a delete action no backend names"
+                        .to_owned(),
+                ));
+            }
+        };
+        return Ok(Some(NotCascading {
+            table: row.try_get_by_index(0)?,
+            constraint: row.try_get_by_index(1)?,
+            on_delete,
+        }));
     }
     Ok(None)
 }

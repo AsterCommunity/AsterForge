@@ -5,8 +5,8 @@
 use std::num::NonZeroU32;
 
 use aster_forge_auth::accounts::{
-    REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo, SessionTokensError,
-    SessionsConnectError,
+    ForeignKeyAction, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo,
+    SessionTokensError, SessionsConnectError,
 };
 #[cfg(feature = "test-support")]
 use aster_forge_db::interleave::Scenario;
@@ -441,8 +441,8 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
         _ => "fk_product_restricted",
     };
     assert_eq!(
-        (table.as_str(), constraint.as_str(), on_delete.as_str()),
-        ("product_restricted", named, "RESTRICT"),
+        (table.as_str(), constraint.as_str(), on_delete),
+        ("product_restricted", named, ForeignKeyAction::Restrict),
         "the table, the constraint and its action"
     );
     close(database, db).await;

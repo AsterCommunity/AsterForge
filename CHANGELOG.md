@@ -1628,7 +1628,7 @@ cutover: stop old instances before the new one migrates. (#139)
   - `accounts::Sessions`, built with `Sessions::connect(&ready, tokens).await`. It refuses to
     start when a foreign key into the sessions table (a product's per-session extras) is not
     `ON DELETE CASCADE` (`SessionsConnectError::ExtrasNotCascading`, naming the table and the
-    constraint). `SessionTokens::new(signer, verifier)` signs and verifies a probe pair and
+    constraint as `CatalogName`s and the action as a `ForeignKeyAction`). `SessionTokens::new(signer, verifier)` signs and verifies a probe pair and
     refuses a signer and verifier that disagree (`SessionTokensError::{DomainMismatch, Signing,
     KeyMismatch}`):
     - `issue_in(SignedIn, lifetimes)` inserts the session row and signs its first pair; the
