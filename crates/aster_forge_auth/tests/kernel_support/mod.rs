@@ -34,7 +34,7 @@ use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_produc
 use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::username::{Username, UsernamePolicy};
+use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;

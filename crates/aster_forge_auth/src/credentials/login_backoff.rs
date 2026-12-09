@@ -203,7 +203,7 @@ impl Default for LoginBackoffPolicy {
 /// addresses (`::ffff:a.b.c.d`) count as the IPv4 address. Debug output never shows the identifier
 /// or source.
 ///
-/// [`LoginIdentifier`]: aster_forge_validation::login::LoginIdentifier
+/// [`LoginIdentifier`]: aster_forge_validation::identity::login::LoginIdentifier
 /// [`ExactIdentifier`]: crate::credentials::ExactIdentifier
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginBackoffKey {
@@ -224,7 +224,7 @@ impl LoginBackoffKey {
     /// earlier releases unchanged); an [`ExactIdentifier`]'s is `exact`, its namespace and its
     /// value on three lines, so the two kinds differ in their number of newlines.
     ///
-    /// [`LoginIdentifier`]: aster_forge_validation::login::LoginIdentifier
+    /// [`LoginIdentifier`]: aster_forge_validation::identity::login::LoginIdentifier
     /// [`ExactIdentifier`]: crate::credentials::ExactIdentifier
     fn from_parts(identifier: &str, source_label: &str) -> Self {
         Self {

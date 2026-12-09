@@ -137,7 +137,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 5. 产品的升级测试（迁移到某个数据迁移之前，写入旧形状的行，再跑完剩下的迁移并断言结果）用 `test_support::run_product_migrations_until::<Migrator>(&db, forge, &options, ProductMigrationStop::Before(name) | Through(name), clock)`（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）。它就是 `run_product_migrations` 本身，不是第二条路径：同一个锁、Forge 条目先全部运行、锁内的历史校验和之后的 schema 校验，只是产品 migrator 停在指定 migration 之前（`Before`）或之后（`Through`）。按名字而不是按步数停，后来插入的 migration 不会悄悄改变测试的位置。名字不存在时在访问数据库之前返回 `MigrateUntilError::UnknownProductMigration`；这个 migration 已经运行过时返回 `AlreadyApplied`（Forge 条目已运行，产品 migration 一个都没运行）。之后用 `run_product_migrations` 跑完剩下的。没有回滚 API：产品自己 `down` 的测试不经过它。
 
 ```rust
-use aster_forge_db_migration::test_support::{ProductMigrationStop, run_product_migrations_until};
+use aster_forge_db_migration::testing::{ProductMigrationStop, run_product_migrations_until};
 
 run_product_migrations_until::<Migrator>(&db, forge(), &lock(), ProductMigrationStop::Before(
     "m20261208_000001_import_forge_system_config",

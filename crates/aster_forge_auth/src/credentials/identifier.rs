@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 
 use aster_forge_utils::reverse_dns::ReverseDns;
-use aster_forge_validation::login::LoginIdentifier;
+use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::{ValidationError, ValidationErrorKind};
 
 /// Longest [`ExactIdentifier`] value, in bytes.

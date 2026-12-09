@@ -3,7 +3,7 @@
 
 use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::{AccountImportError, ReshapeOutcome};
-use aster_forge_db_migration::test_support::{SchemaCapture, capture_schema};
+use aster_forge_db_migration::testing::{SchemaCapture, capture_schema};
 use sea_orm::DatabaseBackend;
 
 use super::reshape::{Adopt, create_children, id_has_counter, seed_family};

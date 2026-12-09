@@ -4,7 +4,7 @@
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeStore as _, TableSpec};
 use aster_forge_db_migration::legacy::{LegacyImportError, LegacyImportOutcome};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{
@@ -168,7 +168,7 @@ async fn schema_equals_entity(backend: Backend) {
 async fn schema_snapshot(backend: Backend) {
     let (current, current_db) = backend.open().await;
     let (released, released_db) = backend.open().await;
-    aster_forge_db_migration::test_support::assert_schema_snapshot(
+    aster_forge_db_migration::testing::assert_schema_snapshot(
         &current_db,
         &released_db,
         required(),

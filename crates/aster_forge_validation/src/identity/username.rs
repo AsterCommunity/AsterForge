@@ -1,8 +1,8 @@
 //! Case-insensitive usernames: one parser, a product-chosen policy, and a
 //! canonical key.
 //!
-//! A [`Username`](crate::username::Username) exists only through
-//! [`UsernamePolicy::parse`](crate::username::UsernamePolicy::parse) (or the
+//! A [`Username`](crate::identity::username::Username) exists only through
+//! [`UsernamePolicy::parse`](crate::identity::username::UsernamePolicy::parse) (or the
 //! derivation helpers built on it) and holds one value: trimmed,
 //! policy-checked and ASCII-lowercased. That value is stored, shown, looked
 //! up, kept unique and used for login backoff buckets and credential
@@ -38,7 +38,7 @@ impl UsernamePolicy {
     /// and `extra`.
     ///
     /// ```
-    /// use aster_forge_validation::username::UsernamePolicy;
+    /// use aster_forge_validation::identity::username::UsernamePolicy;
     /// const HANDLES: UsernamePolicy = UsernamePolicy::new(3, 32, "_.");
     /// const LONGEST: UsernamePolicy = UsernamePolicy::new(4, 64, "-");
     /// ```
@@ -46,17 +46,17 @@ impl UsernamePolicy {
     /// An invalid policy in a `const` fails compilation:
     ///
     /// ```compile_fail
-    /// use aster_forge_validation::username::UsernamePolicy;
+    /// use aster_forge_validation::identity::username::UsernamePolicy;
     /// const BAD: UsernamePolicy = UsernamePolicy::new(4, 16, "é");
     /// ```
     ///
     /// ```compile_fail,E0080
-    /// use aster_forge_validation::username::UsernamePolicy;
+    /// use aster_forge_validation::identity::username::UsernamePolicy;
     /// const RESERVED: UsernamePolicy = UsernamePolicy::new(4, 16, "-~");
     /// ```
     ///
     /// ```compile_fail,E0080
-    /// use aster_forge_validation::username::UsernamePolicy;
+    /// use aster_forge_validation::identity::username::UsernamePolicy;
     /// const TOO_LONG: UsernamePolicy = UsernamePolicy::new(4, 65, "-");
     /// ```
     ///

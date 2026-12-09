@@ -1632,6 +1632,11 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_tasks::schedule` → `aster_forge_tasks::scheduled::schedule::run`.
 
   A filter on a crate (`aster_forge_tasks=debug`) is unchanged.
+- **`aster_forge_validation` identity and `aster_forge_db_migration` test support moved (breaking,
+  #557)** — `aster_forge_validation::login` → `aster_forge_validation::identity::login` and
+  `aster_forge_validation::username` → `aster_forge_validation::identity::username`;
+  `aster_forge_db_migration::test_support` → `aster_forge_db_migration::testing` (RFC 0004: test
+  support lives under `testing`). The items keep their names. Pure move: no behaviour change.
 - **`aster_forge_auth` laid out by domain, one path per item, its features named after the domains
   (breaking for every import and every feature list, #548)** — `src/` is grouped into
   `credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification` and `flows`,

@@ -4,7 +4,7 @@
 //! `tests/verification.rs` and `tests/cooldown.rs`.
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
-use aster_forge_db_migration::test_support::{
+use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
