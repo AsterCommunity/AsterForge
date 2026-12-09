@@ -534,7 +534,7 @@ fn rfc3253_3_8_expands_hrefs_of_stored_xml_inside_a_composed_value() {
         br#"<Z:owner xmlns:Z="DAV:">me <Z:href>/alice</Z:href></Z:owner>"#,
     )
     .expect("owner");
-    let mut lockdiscovery = aster_forge_webdav::dav_element("lockdiscovery");
+    let mut lockdiscovery = aster_forge_webdav::wire::xml::response::dav_element("lockdiscovery");
     lockdiscovery.children.push(DavXmlNode::Fragment(owner));
     let mut provider = ExpandProvider::default();
     provider.set(

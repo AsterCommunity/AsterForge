@@ -1,8 +1,10 @@
 //! The whole-tree attempt: it runs once and first, and only `Declined` continues node by node.
 
 use aster_forge_webdav::{
-    DavCopyMoveMethod, DavLockRefusal, DavMutationOutcome, DavMutationPlanError, Depth,
-    plan_copy_move_request,
+    methods::mutation::DavMutationOutcome,
+    methods::resource::{DavCopyMoveMethod, DavMutationPlanError, plan_copy_move_request},
+    ports::backend::DavLockRefusal,
+    wire::headers::Depth,
 };
 
 use super::*;
@@ -521,7 +523,7 @@ fn rfc4918_9_6_1_a_collection_that_is_no_longer_empty_stays_with_its_ancestors()
 
         assert_eq!(
             outcome.failures,
-            [aster_forge_webdav::DavMutationFailure::status(nested, 409)]
+            [aster_forge_webdav::methods::resource::DavMutationFailure::status(nested, 409)]
         );
         let commands = port.commands();
         let removed = commands

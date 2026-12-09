@@ -129,7 +129,7 @@ cargo test -p aster_forge_observability --no-default-features --features axum,pr
 
 库测试覆盖正常导出、实例注入、关闭后的 503、格式和 no-store。产品测试还必须覆盖：feature 缺失、静态开关关闭时 route 不存在、认证先于导出故障、错误凭据、认证并发预算、角色边界以及 health/readiness 不受影响。
 
-抓取端点的 HTTP Basic 认证机制由 `aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth`（`metrics-auth` feature）提供：每进程构造一次，以 `web::Data<MetricsBasicAuth>` 注册，`prometheus_resource(path).wrap(MetricsBasicAuthMiddleware)` 挂到 resource 上；本库仍不读取任何凭据。认证只在 `MetricsBasicAuthConfig.enabled = true` 时生效：`enabled = false`（包括默认值）时中间件直接放行，即使已填写用户名和密码哈希，见 [Metrics Basic Auth](/crates/aster_forge_middleware/#metrics-basic-auth)。AsterDrive 的 `src/api/routes/health` 是产品集成参考；路径、realm 与配置来源保留在产品。
+抓取端点的 HTTP Basic 认证机制由 `aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth`（`metrics-auth` feature）提供：每进程构造一次，以 `web::Data<MetricsBasicAuth>` 注册，`prometheus_resource(path).wrap(MetricsBasicAuthMiddleware)` 挂到 resource 上；本库仍不读取任何凭据。认证只在 `MetricsBasicAuthConfig.enabled = true` 时生效：`enabled = false`（包括默认值）时中间件直接放行，即使已填写用户名和密码哈希，见 [Metrics Basic Auth](/crates/aster_forge_middleware/#metrics-basic-auth)。AsterDrive 的 `src/api/routes/health` 是产品集成参考；路径、realm 与配置来源保留在产品。
 
 产品仓库自己持有调用点、验证与发行边界；本 crate 的名称不代表已提供 tracing/logging exporters。
 

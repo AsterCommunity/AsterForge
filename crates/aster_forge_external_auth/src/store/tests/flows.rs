@@ -9,9 +9,11 @@ use std::sync::Arc;
 
 use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, AuthConnection};
-use aster_forge_db::interleave::Scenario;
 use aster_forge_db::lock::StampError;
-use aster_forge_db::lock_wait::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
+use aster_forge_db::testing::interleave::Scenario;
+use aster_forge_db::testing::lock_wait::{
+    Session, assert_contends, short_lock_waits, wait_for_lock_waiter,
+};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -25,12 +27,12 @@ use super::super::flows::{
     NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
 };
 use super::super::{login_flow, pending_flow};
-use crate::test_database::{
-    Backend, SecondsClock, independent_connections, racing_connections, stores,
-};
+use crate::testing::{Backend, SecondsClock, independent_connections, racing_connections, stores};
 use crate::{
-    ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, IdentityNamespace,
-    IdentitySubject, ProviderId,
+    ExternalAuthFieldProblem,
+    store::{
+        ExternalAuthField, ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
+    },
 };
 use aster_forge_db::clock::LockAwareClock;
 
@@ -322,11 +324,8 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
 }
 
-#[path = "flows/cleanup.rs"]
 mod cleanup;
-#[path = "flows/login.rs"]
 mod login;
-#[path = "flows/pending.rs"]
 mod pending;
 
 use cleanup::{

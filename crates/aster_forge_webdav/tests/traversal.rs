@@ -7,11 +7,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavCancellation, DavDirectoryEntry,
-    DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageLimits, DavDirectoryPageRequest,
-    DavDirectoryPageState, DavDirectoryPageValidationError, DavDirectoryReadError, DavMetaData,
-    DavNeverCancelled, DavPath, DavTraversalBudget, DavTraversalErrorKind, DavTraversalLimits,
-    FsError, read_next_directory_page, validate_directory_page,
+    methods::traversal::{
+        DavCancellation, DavDirectoryPageLimits, DavDirectoryPageState,
+        DavDirectoryPageValidationError, DavDirectoryReadError, DavNeverCancelled,
+        DavTraversalBudget, DavTraversalErrorKind, DavTraversalLimits, read_next_directory_page,
+        validate_directory_page,
+    },
+    path::DavPath,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
+        DavDirectoryPage, DavDirectoryPageRequest, DavMetaData, FsError,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

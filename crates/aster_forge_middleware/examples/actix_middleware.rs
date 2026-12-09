@@ -8,20 +8,19 @@ use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
     RedisEvictionPolicy, create_cache,
 };
-use aster_forge_middleware::actix::{
-    cors::{
-        CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCors,
-        RuntimeCorsConfig, RuntimeCorsPolicy,
-    },
-    csrf::{self, CsrfTokenNames, RequestSourceMode},
-    rate_limit::{
-        GcraLimitConfig, RateLimit, RateLimitTier,
-        build_ip_rate_limit_config_with_rejection_response,
-    },
-    request_id::RequestIdMiddleware,
-    security_headers::default_headers,
+use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
+use aster_forge_middleware::cors::{
+    CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::shared::rate_limit::RateLimitMetrics;
+use aster_forge_middleware::csrf::RequestSourceMode;
+use aster_forge_middleware::csrf::actix as csrf;
+use aster_forge_middleware::csrf::actix::CsrfTokenNames;
+use aster_forge_middleware::rate_limit::actix::{
+    RateLimit, build_ip_rate_limit_config_with_rejection_response,
+};
+use aster_forge_middleware::rate_limit::{GcraLimitConfig, RateLimitMetrics, RateLimitTier};
+use aster_forge_middleware::request_id::actix::RequestIdMiddleware;
+use aster_forge_middleware::security_headers::actix::default_headers;
 use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};
 use futures::{
     FutureExt,
@@ -178,7 +177,7 @@ async fn main() -> io::Result<()> {
             .app_data(web::Data::<dyn aster_forge_metrics::MetricsRecorder>::from(
                 aster_forge_metrics::NoopMetrics::arc(),
             ))
-            .wrap(aster_forge_middleware::actix::metrics::MetricsMiddleware);
+            .wrap(aster_forge_middleware::metrics::actix::MetricsMiddleware);
         // This direct-listener example trusts no proxy. Clear origin-affecting proxy headers
         // before connection_info is first read; real products decide trust from the direct peer.
         app.wrap_fn(|mut request, service| {

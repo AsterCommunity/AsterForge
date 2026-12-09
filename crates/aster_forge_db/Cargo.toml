@@ -197,13 +197,14 @@ tests = ["forge_store_backends"]
 checks = ["test"]
 
 # Read snapshots, row locking, commit outcomes and a `Scenario::spawn_local` task pausing inside a
-# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests), and a
-# caller dropped while it begins a transaction (`dropped_begin`).
+# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests), a
+# caller dropped while it begins a transaction (`dropped_begin`), and a transaction cut at its
+# deadline letting its locks go (`transaction_deadline`).
 [[package.metadata.aster-forge.test]]
 name = "transaction-backends"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["transaction_backends", "dropped_begin"]
+tests = ["transaction_backends", "dropped_begin", "transaction_deadline"]
 checks = ["test"]
 
 # A read-only server is `ReadOnly` (`read_only`, #457).
@@ -271,13 +272,13 @@ native-tls = ["sqlx?/tls-native-tls"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
 database-container-tests = ["test-support", "postgres", "mysql"]
 # Product test support: commit failure injection (`transaction::test_support`),
-# live `pause_point!`s with the `interleave` scenario API, the lock-wait probe
-# (`lock_wait`), the statement counter (`statement_log`) and `clock::LockAwareClock`. Without it,
-# `pause_point!` expands to nothing.
+# live `pause_point!`s with the `testing::interleave` scenario API, the lock-wait probe
+# (`testing::lock_wait`), the statement counter (`testing::statement_log`) and
+# `clock::LockAwareClock`. Without it, `pause_point!` expands to nothing.
 test-support = ["tokio/sync"]
 
 [dev-dependencies]
-# `interleave` tests drive `Scenario::spawn_local` on the runtime of an actix test.
+# `testing::interleave` tests drive `Scenario::spawn_local` on the runtime of an actix test.
 actix-rt.workspace = true
 tokio-util.workspace = true
 aster_forge_logging = { workspace = true, features = ["test-support"] }
@@ -329,6 +330,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "dropped_begin"
 path = "tests/dropped_begin.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "transaction_deadline"
+path = "tests/transaction_deadline.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

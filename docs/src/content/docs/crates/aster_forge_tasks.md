@@ -46,23 +46,35 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 ## 模块地图
 
-主要 API 分组：
+源码按三个领域分组；模块都是私有的，下面的 API 都从 crate 根导出（`aster_forge_tasks::X`）。
 
-- `consumer`：独立的持久化队列消费、持续补位、状态与两阶段关闭（`runtime` feature）。
-- `dispatch`：原子 lane claim 契约、并发执行、dispatch stats、手动 drain。
-- `dedupe`：`scheduled_task_dedupe_key(...)`，返回共享的 `aster_forge_utils::idempotency_key::IdempotencyKey`。
-- `ensure`：`ensure_active_task(...)`、`TaskLifecycleState`、`LifecycleTaskRecord`、`TaskEnqueueOutcome`、`EnsuredTask`。
-- `execution`：claimed task 的完整执行生命周期。
-- `heartbeat`：lease heartbeat loop。
-- `lease`：`TaskLease`、`TaskLeaseGuard`、`TaskExecutionContext`。
-- `registry`：`TaskRecord` 和 `task_registry!`。
-- `retry`：`TaskRetryClass` 和默认 retry delay。
-- `runtime`：periodic task、dispatch worker、`BackgroundTasks`。需要 `runtime` feature。
-- `runtime_metadata`：`RuntimeTaskDefinition`、`RegisteredRuntimeTaskKind`、`RuntimeTaskName<K>` 和 `runtime_task_registry!`。
-- `schedule`：`ScheduledTaskStore`、`ScheduledPeriodicTask`、`run_scheduled_periodic_task`、`run_scheduled_claim_renewal_loop`。需要 `runtime` feature。
-- `spec`：typed task spec、payload/result codec、erased adapter。
-- `steps`：task step 状态。
-- `temp`：任务临时目录布局和准备/清理：`task_temp_dir(temp_root, task_id)`（`<temp_root>/tasks/<task_id>`）、
+持久任务队列（`queue/`，产品自己的任务表）：
+
+- `queue::consumer`：独立的持久化队列消费、持续补位、状态与两阶段关闭（`runtime` feature）。
+- `queue::dispatch`：原子 lane claim 契约、并发执行、dispatch stats、手动 drain。
+- `queue::ensure`：`ensure_active_task(...)`、`TaskLifecycleState`、`LifecycleTaskRecord`、`TaskEnqueueOutcome`、`EnsuredTask`。
+- `queue::execution`：claimed task 的完整执行生命周期。
+- `queue::heartbeat`：lease heartbeat loop。
+- `queue::lease`：`TaskLease`、`TaskLeaseGuard`、`TaskExecutionContext`。
+- `queue::registry`：`TaskRecord` 和 `task_registry!`。
+- `queue::retry`：`TaskRetryClass` 和默认 retry delay。
+- `queue::spec`：typed task spec、payload/result codec、erased adapter。
+- `queue::steps`：task step 状态。
+
+定时运行时任务（`scheduled/`，`aster_forge_scheduled_tasks` 目录表）：
+
+- `scheduled::dedupe`：`scheduled_task_dedupe_key(...)`，返回共享的 `aster_forge_utils::idempotency_key::IdempotencyKey`。
+- `scheduled::metadata`：`RuntimeTaskDefinition`、`RegisteredRuntimeTaskKind`、`RuntimeTaskName<K>` 和 `runtime_task_registry!`。
+- `scheduled::schedule`：`ScheduledTaskStore`、`ScheduledPeriodicTask`、`run_scheduled_periodic_task`、`run_scheduled_claim_renewal_loop`。需要 `runtime` feature。
+- `scheduled::key`：`ScheduledTaskKey`、`ScheduledTaskName`。
+- `scheduled::store`、`scheduled::migrations`：见下文「Scheduled task 表」（feature `store`、`migrations`）。
+
+进程里跑任务的部分（`runtime/`）：
+
+- `runtime::loops`：periodic task、dispatch worker、`BackgroundTasks`。需要 `runtime` feature。
+- `runtime::component`：`background_task_component(...)` 等 runtime component（`runtime-component` feature）。
+- `runtime::wakeup`：`TaskWakeup`（`runtime` feature）。
+- `runtime::temp`：任务临时目录布局和准备/清理：`task_temp_dir(temp_root, task_id)`（`<temp_root>/tasks/<task_id>`）、
   `task_token_temp_dir(temp_root, lease)`（再加 `/<processing_token>`）、`prepare_task_temp_dir_in_root`、
   `cleanup_task_temp_dir_for_lease_in_root`、`cleanup_task_temp_dir_for_task_in_root`。布局只在这里定义；
   通用的 best-effort 清理（`cleanup_temp_dir`、`cleanup_runtime_temp_root`）直接用 `aster_forge_utils::fs`，
@@ -623,7 +635,7 @@ group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一
 
 ### Scheduled task 表
 
-模块：`aster_forge_tasks::store`（feature `store`），migration：`aster_forge_tasks::migrations()`（feature `migrations`）
+源码：`src/scheduled/store.rs`（feature `store`），migration：`aster_forge_tasks::migrations()`（feature `migrations`，源码 `src/scheduled/migrations.rs`）
 
 `ScheduledTaskDbStore` 是 `ScheduledTaskStore` 的数据库实现，用来协调多实例服务里的固定周期任务。名字保留 `Db` 后缀，因为 `ScheduledTaskStore` 是与后端无关的契约 trait；这个类型是它的数据库实现。表、crate 私有 entity、store、migration 条目和旧表导入都在这个 crate；它不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
 

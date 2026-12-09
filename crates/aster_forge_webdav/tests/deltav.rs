@@ -6,22 +6,34 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aster_forge_webdav::{
-    DavAutoVersion, DavBackendError, DavBackendErrorKind, DavCancellationToken,
-    DavCapabilityDeclaration, DavCapabilitySnapshot, DavExpandPropertyError,
-    DavExpandPropertyProvider, DavExpandPropertyValue, DavExtensionPackage, DavExtensionSet,
-    DavLockRefusal, DavMethod, DavMethodSet, DavMultiStatusError, DavMultiStatusErrorKind,
-    DavMultiStatusLimits, DavMultiStatusProgress, DavPath, DavReportErrorResponsePolicy,
-    DavReportLimits, DavReportPlanError, DavReportRequest, DavReportType, DavRequestedProperty,
-    DavResourceState, DavResponse, DavResponseBody, DavVersionControlAction, DavVersionControlPlan,
-    DavVersionControlPlanError, DavVersionControlPort, DavVersionControlResult, DavVersionProperty,
-    DavVersionReportItem, DavVersionTreeRequest, DavVersioningCapabilities,
-    DavVersioningMethodPlan, DavVersioningPrecondition, DavVersioningState, DavWriteError,
-    DavXmlElement, DavXmlError, DavXmlFragment, DavXmlNode, Depth, dav_property_text_element,
-    execute_expand_property, execute_version_control, expand_property_error_response,
-    plan_capabilities, plan_report_request, plan_report_request_with_limits,
-    plan_version_control_request, plan_versioning_method, report_plan_error_response,
-    version_control_plan_error_response, version_control_response, version_tree_response,
-    version_tree_response_with_limits, versioning_precondition_response,
+    discovery::capability::{
+        DavAutoVersion, DavCapabilityDeclaration, DavCapabilitySnapshot, DavResourceState,
+        DavVersioningCapabilities, DavVersioningState, plan_capabilities,
+    },
+    discovery::extension::{DavExtensionPackage, DavExtensionSet, DavReportType},
+    methods::deltav::{
+        DavExpandPropertyError, DavExpandPropertyProvider, DavExpandPropertyValue,
+        DavReportErrorResponsePolicy, DavReportLimits, DavReportPlanError, DavReportRequest,
+        DavVersionControlAction, DavVersionControlPlan, DavVersionControlPlanError,
+        DavVersionControlPort, DavVersionControlResult, DavVersionProperty, DavVersionReportItem,
+        DavVersionTreeRequest, DavVersioningMethodPlan, DavVersioningPrecondition,
+        execute_expand_property, execute_version_control, expand_property_error_response,
+        plan_report_request, plan_report_request_with_limits, plan_version_control_request,
+        plan_versioning_method, report_plan_error_response, version_control_plan_error_response,
+        version_control_response, version_tree_response, version_tree_response_with_limits,
+        versioning_precondition_response,
+    },
+    methods::traversal::DavCancellationToken,
+    path::DavPath,
+    ports::backend::{DavBackendError, DavBackendErrorKind, DavLockRefusal, DavWriteError},
+    wire::headers::Depth,
+    wire::multistatus::{
+        DavMultiStatusError, DavMultiStatusErrorKind, DavMultiStatusLimits, DavMultiStatusProgress,
+    },
+    wire::request::{DavMethod, DavMethodSet},
+    wire::response::{DavResponse, DavResponseBody},
+    wire::xml::response::dav_property_text_element,
+    wire::xml::{DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlFragment, DavXmlNode},
 };
 use aster_forge_xml::BorrowedDocument;
 use async_trait::async_trait;
@@ -53,7 +65,8 @@ fn versioning_snapshot(
     declaration.compliance.class1 = true;
     declaration.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::VersionControl]);
     if methods.contains(&DavMethod::Lock) && methods.contains(&DavMethod::Unlock) {
-        declaration.locking = aster_forge_webdav::DavLockingCapability::Class2;
+        declaration.locking =
+            aster_forge_webdav::discovery::capability::DavLockingCapability::Class2;
     }
     declaration.versioning = DavVersioningCapabilities {
         state,
@@ -150,7 +163,7 @@ impl DavExpandPropertyProvider for ExpandProvider {
     }
 }
 
-fn expand_request(body: &[u8]) -> aster_forge_webdav::DavExpandPropertyRequest {
+fn expand_request(body: &[u8]) -> aster_forge_webdav::methods::deltav::DavExpandPropertyRequest {
     let snapshot = report_snapshot(DavVersioningState::CheckedIn);
     let DavReportRequest::ExpandProperty(request) =
         plan_report_request(&snapshot, body).expect("expand request")

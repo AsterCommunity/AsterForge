@@ -46,7 +46,7 @@ pub async fn prepare_state(
         cache_metrics,
     )
     .await?;
-    let config_sync = aster_forge_config::build_config_sync_runtime_with_runtime_id(
+    let config_sync = aster_forge_config::system::build_config_sync_runtime_with_runtime_id(
         &config.config_sync,
         crate::PRODUCT_NAMESPACE,
         instance.to_string(),

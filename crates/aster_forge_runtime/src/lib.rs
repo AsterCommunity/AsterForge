@@ -35,20 +35,16 @@
     )
 )]
 
-pub mod buffered;
-pub mod component;
+mod buffered;
+mod component;
 #[cfg(feature = "db")]
 mod database;
-pub mod health;
-pub mod lease;
-pub mod lifecycle;
-#[cfg(feature = "migrations")]
-mod migrations;
-pub mod phase;
-pub mod shutdown;
-pub mod startup;
-#[cfg(feature = "store")]
-mod store;
+mod health;
+mod lease;
+mod lifecycle;
+mod phase;
+mod shutdown;
+mod startup;
 
 pub use buffered::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
@@ -74,7 +70,15 @@ pub use health::{
     HealthComponentDetailValue, HealthComponentReport, HealthMetricsRecorder, HealthStatus,
     SystemHealthReport,
 };
-pub use lease::{
+#[cfg(feature = "migrations")]
+pub use lease::migrations::{legacy, migrations};
+#[cfg(feature = "test-support")]
+pub use lease::store::RuntimeLeaseSnapshot;
+#[cfg(feature = "store")]
+pub use lease::store::{
+    DOMAIN, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
+};
+pub use lease::supervisor::{
     DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL, DEFAULT_RUNTIME_LEASE_TTL, RuntimeLeaseAcquire,
     RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence, RuntimeLeaseOwner, RuntimeLeaseStore,
     run_runtime_lease_supervisor, runtime_lease_expires_at,
@@ -86,8 +90,6 @@ pub use lifecycle::{
     runtime_component, runtime_component_with_shutdown, shutdown_resource_component,
     shutdown_resource_component_after, try_runtime_component_with_shutdown,
 };
-#[cfg(feature = "migrations")]
-pub use migrations::{legacy, migrations};
 pub use phase::{PhaseError, PhasePanicked};
 pub use shutdown::{
     RuntimeSignalError, ShutdownCoordinator, ShutdownPhaseReport, ShutdownPhaseStatus,
@@ -100,7 +102,3 @@ pub use startup::{
     create_runtime_temp_dir_guard, ensure_runtime_temp_dir, run_optional_startup_phase,
     run_required_startup_phase,
 };
-#[cfg(feature = "test-support")]
-pub use store::RuntimeLeaseSnapshot;
-#[cfg(feature = "store")]
-pub use store::{DOMAIN, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError};

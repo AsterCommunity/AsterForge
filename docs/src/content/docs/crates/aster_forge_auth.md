@@ -88,7 +88,7 @@ let jobs: usize = HASH_JOBS.get();
 
 `SettingError` 的 `setting()` 是设置名（给消息用）；要按设置分支用 `error.is_for::<BackoffThreshold>()`，按类型判断，不比较名字。
 
-运行时配置声明成 `aster_forge_config::ConfigKey<TokenLifetime>` 等，用 `read` 读，放在 `DerivedConfig` 里（#478、#512）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
+运行时配置声明成 `aster_forge_config::system::ConfigKey<TokenLifetime>` 等，用 `read` 读，放在 `DerivedConfig` 里（#478、#512）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
 
 ## JWT 线格式
 
@@ -148,7 +148,7 @@ use aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, Logi
 let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy::default(), time_source.clone());
 
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
-let source = aster_forge_middleware::actix::client_ip::real_ip_from_headers(
+let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
     req.headers(), peer_ip, &trusted_proxies);
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
@@ -376,7 +376,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 // m…_000002_import_identities：单独的 migration
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-    aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
+    aster_forge_external_auth::store::legacy::identities().run(manager).await?;
     Ok(())
 }
 ```
