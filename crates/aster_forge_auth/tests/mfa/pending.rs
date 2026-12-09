@@ -58,14 +58,32 @@ pub(super) async fn continued(
     account: AccountId,
     input: SecondFactorInput<'_>,
 ) -> &'static str {
+    continued_by(
+        db,
+        store,
+        accounts,
+        (token.id(), token.token()),
+        account,
+        input,
+    )
+    .await
+}
+
+/// [`continued`] by the pending sign-in's id and token.
+async fn continued_by(
+    db: &DatabaseConnection,
+    store: &Stores,
+    accounts: &AccountStore,
+    (id, token): (&str, &str),
+    account: AccountId,
+    input: SecondFactorInput<'_>,
+) -> &'static str {
     let budget = ample().await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let ContinuedLock::Pending(pending) =
-            accounts.continue_sign_in(auth, token.token()).await?
-        else {
+        let ContinuedLock::Pending(pending) = accounts.continue_sign_in(auth, token).await? else {
             return Ok::<_, MfaStoreError>("sign_in_again");
         };
-        assert_eq!(pending.pending_id(), token.id(), "the token's own sign-in");
+        assert_eq!(pending.pending_id(), id, "the token's own sign-in");
         assert_eq!(pending.account().id(), account, "the token's own account");
         let decision = store
             .mfa
@@ -344,4 +362,74 @@ async fn sessions_at(db: &DatabaseConnection, seconds: i64) -> Sessions {
     )
     .await
     .expect("session store")
+}
+
+/// Between a continuation's unlocked read of the pending row and its lock on `PostgreSQL` and
+/// `MySQL`, a concurrent request completes the sign-in, or the cap deletes the row: the
+/// continuation then answers `sign_in_again` and signs nobody in.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_row_gone_after_the_read_signs_nobody_in(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let mut connections = independent_connections(&database, 2).await;
+    for (round, at) in [("completed", T0 + STEP), ("capped", T0 + 3 * STEP)] {
+        clock.set(at);
+        let token = started(&db, &store, &store.accounts, &first).await;
+        let (id, secret) = (token.id().to_owned(), token.token().to_owned());
+        let connection = connections.pop().expect("a connection");
+        let scenario = aster_forge_db::interleave::Scenario::new();
+        let found = scenario.arm("pending_sign_in.found").expect("arm");
+        let late = scenario.spawn("late", {
+            let store = store.clone();
+            // A code the concurrent request did not spend: only the gone row can refuse it.
+            let code = raw_code_at(FIXED, at + STEP);
+            async move {
+                let decision = continued_by(
+                    &connection,
+                    &store,
+                    &store.accounts,
+                    (&id, &secret),
+                    ALICE,
+                    SecondFactorInput::Totp(&code),
+                )
+                .await;
+                connection.close().await.expect("close");
+                decision
+            }
+        });
+        let paused = found.reached().await.expect("the row was read");
+        if round == "completed" {
+            let code = raw_code_at(FIXED, at);
+            assert_eq!(
+                continued(
+                    &db,
+                    &store,
+                    &store.accounts,
+                    &token,
+                    ALICE,
+                    SecondFactorInput::Totp(&code)
+                )
+                .await,
+                "completed",
+                "the concurrent request completes the sign-in"
+            );
+        } else {
+            for _ in 0..PENDING_SIGN_INS_KEPT {
+                started(&db, &store, &store.accounts, &first).await;
+            }
+        }
+        clock.set(at + STEP);
+        paused.release();
+        assert_eq!(
+            late.join().await.expect("join"),
+            "sign_in_again",
+            "{round}: the row read before is gone, nobody signs in"
+        );
+    }
+    db.close().await.expect("close");
+    database.cleanup().await;
 }

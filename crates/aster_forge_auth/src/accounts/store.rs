@@ -131,9 +131,11 @@ impl AccountStore {
         auth: AuthTxn<'t, Open, NoAccount>,
         token: &str,
     ) -> Result<ContinuedLock<'t>> {
-        let Some(found) = super::pending::find(&self.db, token).await? else {
+        // Read in this transaction (`SQLite`'s writer is its one connection), before any lock.
+        let Some(found) = super::pending::find(&auth.transaction(), token).await? else {
             return Ok(ContinuedLock::SignInAgain);
         };
+        aster_forge_db::pause_point!("pending_sign_in.found");
         let Ok(version) = u64::try_from(found.session_version) else {
             return Ok(ContinuedLock::SignInAgain);
         };
@@ -155,7 +157,6 @@ impl AccountStore {
             return Ok(ContinuedLock::SignInAgain);
         };
         let row = row.into_row();
-        drop(txn);
         let current = row.token_hash == super::pending::hash_of(token)
             && row.account_id == held.account().id().get()
             && u64::try_from(row.session_version).ok()

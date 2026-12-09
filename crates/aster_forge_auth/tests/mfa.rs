@@ -595,6 +595,7 @@ async fn sqlite_mfa() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_mfa() {
     contract(Backend::Postgres).await;
+    a_row_gone_after_the_read_signs_nobody_in(Backend::Postgres).await;
     confirmation_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::Postgres).await;
 }
@@ -603,6 +604,7 @@ async fn postgres_mfa() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_mfa() {
     contract(Backend::MySql).await;
+    a_row_gone_after_the_read_signs_nobody_in(Backend::MySql).await;
     confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::MySql).await;
 }
@@ -641,6 +643,8 @@ use locking::{
     compared_columns_are_byte_exact, recovery_codes_alone_are_no_totp_factor,
     the_spent_step_is_bound_to_the_secret_read,
 };
+#[cfg(feature = "database-container-tests")]
+use pending::a_row_gone_after_the_read_signs_nobody_in;
 use pending::{
     a_continued_sign_in_never_completes_without_a_code, a_pending_sign_in_completes_once,
     a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry,
