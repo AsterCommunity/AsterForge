@@ -355,7 +355,6 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
 
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    let (flows, _worker) = world.flows();
     registered(&world, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     let mut connections = independent_connections(&database, 2).await;
@@ -417,7 +416,6 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
 
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    let (flows, _worker) = world.flows();
     registered(&world, "alice").await;
     let link = last_link(&world.hooks, "alice@example.com");
     let mut connections = independent_connections(&database, 2).await;
