@@ -248,8 +248,11 @@ enum WhenHeld {
 }
 
 /// Locks the rows of `keys` in key order, one primary-key lookup each, and returns those found,
-/// read under their locks. A lookup by the whole primary key takes a record lock only, whatever
-/// the optimizer makes of the table's size, so no range and no other subject's row is locked
+/// read under their locks. A lookup by the whole primary key takes a record lock, whatever the
+/// optimizer makes of the table's size, so no range and no other subject's row is locked; where
+/// the row is gone since the caller read it, `MySQL` takes a gap lock at that key instead, held to
+/// the end of the transaction, at the place in key order a take's insert would reach (so a take
+/// only waits)
 /// (`FOR UPDATE`, with `SKIP LOCKED` for [`WhenHeld::Skip`], on `PostgreSQL` and `MySQL`; `SQLite`
 /// holds the writer lock). Key order is a take's order, so this never waits in a cycle with one.
 async fn lock_rows(

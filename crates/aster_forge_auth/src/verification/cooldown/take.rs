@@ -163,7 +163,8 @@ impl CooldownStore {
     /// allowance"). Returns how many slot rows it deleted.
     ///
     /// It reads the subjects' slot rows, then locks them in key order like a take (one
-    /// primary-key lookup each, a record lock only, waiting for a take that holds one), and
+    /// primary-key lookup each: a record lock, or on `MySQL` a gap lock at a key whose row is gone
+    /// since the read; waiting for a take that holds one), and
     /// deletes by primary key those it locked. So it never waits in a cycle with a take, and a
     /// take of the same rows that comes later waits and then finds them free. Which takes it
     /// orders against depends on the subject:
