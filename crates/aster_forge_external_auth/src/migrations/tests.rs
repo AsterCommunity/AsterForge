@@ -876,6 +876,51 @@ async fn identities_reference_accounts(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Identities imported before their accounts are refused before anything changes, naming every
+/// missing account; with the accounts in place the same import runs.
+async fn adoption_before_the_accounts_names_them(backend: Backend) {
+    let (database, db) = backend.open().await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
+    PreAdoption::up(&db, None).await.expect("legacy schema");
+    seed_legacy(&db).await;
+    run_product_migrations::<PreAdoption>(
+        &db,
+        required().extend(migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("forge tables");
+    seed_accounts(&db, [2]).await.expect("one account");
+    let manager = SchemaManager::new(&db);
+    let error = legacy::identities()
+        .run(&manager)
+        .await
+        .expect_err("accounts missing");
+    assert!(
+        matches!(
+            &error,
+            LegacyImportError::MissingParents { column: "account_id", ids, .. } if ids == &[1, 3]
+        ),
+        "{error}"
+    );
+    assert!(
+        has_table(&db, legacy::IDENTITIES_TABLE).await,
+        "nothing changed"
+    );
+    assert!(imported(&db).await.is_empty());
+    seed_accounts(&db, ACCOUNTS).await.expect("accounts");
+    legacy::identities().run(&manager).await.expect("import");
+    assert_eq!(imported(&db).await.len(), 3);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 async fn contract(backend: Backend) {
     identities_reference_accounts(backend).await;
     schema_equals_entity(backend).await;
@@ -883,6 +928,7 @@ async fn contract(backend: Backend) {
     adoption_moves_identities(backend).await;
     adoption_refuses_conflicts_and_resumes(backend).await;
     adoption_refuses_duplicates_on_a_derived_key(backend).await;
+    adoption_before_the_accounts_names_them(backend).await;
 }
 
 #[tokio::test]

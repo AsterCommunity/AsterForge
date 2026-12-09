@@ -50,6 +50,23 @@ pub enum LegacyImportError {
         /// Every duplicated key value, column by column, as text.
         values: Vec<Vec<String>>,
     },
+    /// Legacy rows name parents (`column`, a [`super::ParentKey`]) that `parent_table` does not
+    /// have yet: the table they belong to is imported later, or the rows are orphans. Every missing
+    /// parent id is listed; nothing changed.
+    #[error(
+        "{} {parent_table} ids named by {legacy_table} (as {column}) are missing; import          {parent_table} first",
+        .ids.len()
+    )]
+    MissingParents {
+        /// The legacy table.
+        legacy_table: String,
+        /// The Forge column naming the parent.
+        column: &'static str,
+        /// The parent table.
+        parent_table: &'static str,
+        /// Every missing parent id, ascending.
+        ids: Vec<i64>,
+    },
     /// Legacy rows collide on a unique key with different rows already in the Forge table.
     #[error("{rows} rows of {legacy_table} collide with existing rows of {target} on {key:?}")]
     Conflicts {

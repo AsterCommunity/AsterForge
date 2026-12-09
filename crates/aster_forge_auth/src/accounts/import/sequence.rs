@@ -56,7 +56,7 @@ pub(super) async fn legacy_next_id(
             )
             .await?
         }
-        DatabaseBackend::Sqlite => {
+        _ => {
             let has_sequence = scalar(
                 conn,
                 Statement::from_string(
@@ -96,6 +96,7 @@ pub(super) async fn set_next_id(
 ) -> Result<(), AccountImportError> {
     let backend = conn.get_database_backend();
     match backend {
+        DatabaseBackend::MySql => {}
         DatabaseBackend::Postgres => {
             conn.execute_raw(Statement::from_sql_and_values(
                 backend,
@@ -108,7 +109,7 @@ pub(super) async fn set_next_id(
             ))
             .await?;
         }
-        DatabaseBackend::Sqlite => {
+        _ => {
             // `seq` is the highest id handed out; the copy's inserts created the row unless the
             // legacy table was empty.
             let raised = conn
@@ -127,7 +128,6 @@ pub(super) async fn set_next_id(
                 .await?;
             }
         }
-        DatabaseBackend::MySql => {}
     }
     Ok(())
 }

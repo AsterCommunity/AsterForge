@@ -10,10 +10,12 @@ use sea_orm_migration::sea_orm::{
 use super::name::ColumnName;
 
 mod error;
+mod parents;
 #[cfg(test)]
 mod tests;
 
 pub use error::LegacyImportError;
+pub use parents::ParentKey;
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
 ///
@@ -46,6 +48,8 @@ pub struct LegacyImport {
     serial: Option<&'static str>,
     /// Target columns legacy rows lack, filled from each source row.
     derived: &'static [DerivedColumn],
+    /// Rows of other tables every legacy row needs first.
+    parents: &'static [ParentKey],
 }
 
 /// A column of the Forge table that legacy rows don't have, and how the import fills it from each
@@ -131,6 +135,7 @@ impl LegacyImport {
             unique: &[],
             serial: None,
             derived: &[],
+            parents: &[],
         }
     }
 
@@ -162,6 +167,13 @@ impl LegacyImport {
     #[must_use]
     pub const fn derived_columns(mut self, columns: &'static [DerivedColumn]) -> Self {
         self.derived = columns;
+        self
+    }
+
+    /// The Forge table's foreign keys: legacy rows whose parent is missing are refused first.
+    #[must_use]
+    pub const fn parents(mut self, keys: &'static [ParentKey]) -> Self {
+        self.parents = keys;
         self
     }
 
@@ -231,6 +243,7 @@ impl LegacyImport {
         let columns = self.mapped_columns(db, backend).await?;
         self.check_duplicate_keys(db, backend).await?;
         self.check_conflicts(db, backend, &columns).await?;
+        self.check_parents(manager, db, backend).await?;
 
         let transaction = db.begin().await?;
         let total = self
