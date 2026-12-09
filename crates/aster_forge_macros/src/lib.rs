@@ -169,12 +169,16 @@ impl std::error::Error for StrEnumError {}
 /// - `FromStr`, an exact, case-sensitive match (no trimming); anything else is a
 ///   [`StrEnumError`] that names the type and lists the values, never the input;
 /// - `ALL: &[Self]`, every variant in declaration order;
-/// - Serde `Serialize` and `Deserialize`, derived, each variant renamed to its value
+/// - Serde `Serialize`, derived with each variant renamed to its value
 ///   (`#[serde(rename = "..")]`), so the value is written once and every derive that reads serde's
-///   attributes (utoipa's `ToSchema`) sees it. Any other string is refused with serde's own text
-///   (``unknown variant `skip`, expected `rename` or `overwrite` ``); a non-string input gets the
-///   deserializer's type error, which may show it (`serde_json` writes ``invalid type: integer
-///   `1` ``). Consumers depend directly on `serde` with its `derive` feature.
+///   attributes (utoipa's `ToSchema`) sees it;
+/// - Serde `Deserialize` from a string only, through `FromStr`: any other string is the
+///   [`StrEnumError`] text, never the input; a non-string input gets the deserializer's type
+///   error, which may show it (`serde_json` writes ``invalid type: integer `1` ``).
+///
+/// Consumers depend directly on `serde` with its `derive` feature. `str_enum!` writes the serde
+/// attributes itself: a caller `#[serde(..)]` on the type or a variant (also in a `cfg_attr`)
+/// does not compile, since `alias`, `other` or `skip` would make serde disagree with the values.
 ///
 /// `as_str` and `ALL` take the enum's visibility. Values are written out: there is no renaming
 /// from variant names.
@@ -226,7 +230,25 @@ impl std::error::Error for StrEnumError {}
 /// aster_forge_macros::str_enum! { enum Empty {} }
 /// ```
 ///
-/// Nor a value that is not a string literal:
+/// Nor a `#[serde(..)]` of the caller's:
+///
+/// ```compile_fail
+/// aster_forge_macros::str_enum! {
+///     enum Aliased {
+///         #[serde(alias = "oauth2")]
+///         Generic => "generic_oauth2",
+///     }
+/// }
+/// ```
+///
+/// ```compile_fail
+/// aster_forge_macros::str_enum! {
+///     #[cfg_attr(all(), derive(PartialOrd), serde(rename_all = "UPPERCASE"))]
+///     enum Renamed { Only => "only" }
+/// }
+/// ```
+///
+/// Values are string literals, raw strings included (`r"a\b"`). Nor does any other value compile:
 ///
 /// ```compile_fail
 /// aster_forge_macros::str_enum! { enum Number { One => 1 } }
@@ -244,7 +266,11 @@ impl std::error::Error for StrEnumError {}
 ///
 /// - **An `OpenAPI` schema:** one line, `#[cfg_attr(feature = "openapi",
 ///   derive(utoipa::ToSchema))]`. The derive reads the generated `#[serde(rename = "..")]`, so the
-///   schema's `enum` is the declared values, whatever the variant names are.
+///   schema's `enum` is the declared values, whatever the variant names are. A macro of the
+///   consumer's that wraps `str_enum!` passes the values as tokens (`$value:tt`), never as
+///   `$value:literal` fragments: utoipa cannot see a forwarded `literal` fragment and would list
+///   the variant names instead, without an error. So a product's test asserts that the schema's
+///   `enum` equals `ALL` through `as_str`.
 /// - **A column:** sea-orm's `DeriveValueType` with `value_type = "String"` reads and writes the
 ///   value through `FromStr` and `Display`, so it stores exactly the declared values and refuses
 ///   any other string. It does not implement `ActiveEnum`: pass the value itself
@@ -277,14 +303,17 @@ impl std::error::Error for StrEnumError {}
 macro_rules! str_enum {
     // `$value` is a `tt`, not a `literal` fragment: a `literal` fragment reaches a derive wrapped in
     // an invisible group, which utoipa's derive does not look into, so its schema would miss the
-    // `#[serde(rename = ..)]` below. A value that is not a string literal fails to compile on
-    // that rename, the `is_empty` check and the `FromStr` match.
+    // `#[serde(rename = ..)]` below. A value that is not a string literal fails to compile, mostly
+    // on that rename. The attributes are tokens too, so a caller `#[serde(..)]` can be refused.
     (
-        $(#[$meta:meta])* $visibility:vis enum $name:ident {
-            $($(#[$variant_meta:meta])* $variant:ident => $value:tt),+ $(,)?
+        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
+            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:tt),+ $(,)?
         }
     ) => {
-        $(#[$meta])*
+        $($crate::__str_enum_attribute!($($attribute)*);)*
+        $($($crate::__str_enum_attribute!($($variant_attribute)*);)*)+
+
+        $(#[$($attribute)*])*
         #[derive(
             ::core::fmt::Debug,
             ::core::clone::Clone,
@@ -293,10 +322,9 @@ macro_rules! str_enum {
             ::core::cmp::Eq,
             ::core::hash::Hash,
             ::serde::Serialize,
-            ::serde::Deserialize,
         )]
         $visibility enum $name {
-            $($(#[$variant_meta])* #[serde(rename = $value)] $variant,)+
+            $($(#[$($variant_attribute)*])* #[serde(rename = $value)] $variant,)+
         }
 
         const _: () = {
@@ -347,7 +375,47 @@ macro_rules! str_enum {
                 }
             }
         }
+
+        // Strings only, through `FromStr`: the same refusal (`StrEnumError`, never the input)
+        // as every other path. The derived `Deserialize` would also take serde's map form and
+        // quote an unknown value in its error.
+        impl<'de> ::serde::Deserialize<'de> for $name {
+            fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+            where
+                D: ::serde::Deserializer<'de>,
+            {
+                let value = <::std::string::String as ::serde::Deserialize<'de>>::deserialize(
+                    deserializer,
+                )?;
+                <Self as ::core::str::FromStr>::from_str(&value)
+                    .map_err(<D::Error as ::serde::de::Error>::custom)
+            }
+        }
     };
+}
+
+/// Refuses a caller `#[serde(..)]` on a [`str_enum!`] type or variant, also inside
+/// `#[cfg_attr(..)]`: `rename`, `alias`, `other` or `skip` would make serde disagree with the
+/// declared values that `FromStr`, `as_str` and the schema use.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_attribute {
+    (serde $($arguments:tt)*) => {
+        ::core::compile_error!(
+            "str_enum! writes the serde attributes itself: a value is its declared string"
+        );
+    };
+    (cfg_attr ($($arguments:tt)*)) => {
+        $crate::__str_enum_attribute!(@scan $($arguments)*);
+    };
+    (@scan serde $($rest:tt)*) => {
+        $crate::__str_enum_attribute!(serde);
+    };
+    (@scan $first:tt $($rest:tt)*) => {
+        $crate::__str_enum_attribute!(@scan $($rest)*);
+    };
+    (@scan) => {};
+    ($($other:tt)*) => {};
 }
 
 #[cfg(test)]

@@ -72,9 +72,11 @@ fn serde_uses_the_values_and_refuses_the_rest() {
         assert_eq!(json, format!("\"{}\"", mode.as_str()));
         assert_eq!(serde_json::from_str::<Mode>(&json).unwrap(), *mode);
     }
-    // Strings that are not a value, and inputs that are not a string.
+    // Strings that are not a value, inputs that are not a string, and serde's map form of a
+    // variant (which a derived `Deserialize` would take): all refused, never quoting the input.
     for refused in [
         "\"slow\"",
+        "\"secret-value\"",
         "\"Fast\"",
         "\"fast \"",
         "\"\"",
@@ -83,18 +85,36 @@ fn serde_uses_the_values_and_refuses_the_rest() {
         "true",
         "[]",
         "{}",
+        "{\"fast\":null}",
         "{\"Fast\":null}",
     ] {
-        assert!(serde_json::from_str::<Mode>(refused).is_err(), "{refused}");
+        let error = serde_json::from_str::<Mode>(refused).unwrap_err();
+        assert!(!error.to_string().contains("secret"), "{error}");
+        assert!(!error.to_string().contains("slow"), "{error}");
     }
-    // Serde's own text for an unknown value (it names the input, unlike `FromStr`).
     let error = serde_json::from_str::<Mode>("\"slow\"").unwrap_err();
     assert!(
         error
             .to_string()
-            .starts_with("unknown variant `slow`, expected one of `fast`, `high-quality`, `🚀`"),
+            .starts_with("Mode must be one of: fast, high-quality, 🚀"),
         "{error}"
     );
+}
+
+str_enum! {
+    /// Raw string values.
+    pub(crate) enum Raw {
+        /// A backslash.
+        Backslash => r"a\b",
+    }
+}
+
+#[test]
+fn a_raw_string_is_a_value() {
+    assert_eq!(Raw::Backslash.as_str(), "a\\b");
+    assert_eq!(Raw::ALL, [Raw::Backslash]);
+    assert_eq!("a\\b".parse(), Ok(Raw::Backslash));
+    assert_eq!(serde_json::to_string(&Raw::Backslash).unwrap(), r#""a\\b""#);
 }
 
 mod shadowed {

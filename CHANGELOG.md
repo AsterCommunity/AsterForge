@@ -139,23 +139,25 @@ cutover: stop old instances before the new one migrates. (#139)
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
   crashed test left behind.
 
-- **`str_enum!` serde is derived, each variant renamed to its value (breaking, #524)** — a closed
-  string enum that is also an API type and a database column writes each value once. `str_enum!`
-  now derives `Serialize`/`Deserialize` with `#[serde(rename = "<value>")]` per variant, so
+- **`str_enum!` derives `Serialize`, each variant renamed to its value (breaking, #524)** — a
+  closed string enum that is also an API type and a database column writes each value once.
+  `str_enum!` now derives `Serialize` with `#[serde(rename = "<value>")]` per variant, so
   utoipa's `ToSchema` derive, written by the caller inside the macro
   (`#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]`), lists exactly the declared
-  values. Serialized output is unchanged. Breaking: consumers need serde's `derive` feature, and
-  deserializing an unknown value gives serde's text (``unknown variant `x`, expected one of …``,
-  which names the input) instead of `StrEnumError`'s; `FromStr` is unchanged. A value must be a
-  string literal. A column is sea-orm's own `DeriveValueType` with `value_type = "String"`
-  written inside the macro: it stores exactly the values the `DeriveActiveEnum` form did, and has
-  no `ActiveEnum`, so `Expr::value(kind)` replaces `kind.to_value()`. `wire_enum!` is unchanged.
+  values. `Deserialize` stays a string through `FromStr` (`StrEnumError`, never the input).
+  Serialized output is unchanged. Breaking: consumers need serde's `derive` feature, and a
+  caller `#[serde(..)]` on the type or a variant (also in `cfg_attr`) no longer compiles. A value
+  is a string literal (raw strings included); a macro wrapping `str_enum!` forwards values as
+  tokens, since utoipa does not see a forwarded `literal` fragment. A column is sea-orm's own
+  `DeriveValueType` with `value_type = "String"` written inside the macro: it stores exactly the
+  values the `DeriveActiveEnum` form did, and has no `ActiveEnum`, so `Expr::value(kind)`
+  replaces `kind.to_value()`. `wire_enum!` is unchanged.
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,
   `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `as_str`, `Display`, `ALL` (declaration order),
   `FromStr` (exact, case-sensitive; anything else is a `StrEnumError` naming the type and listing
-  the allowed values, never the input) and Serde (derived since #524, see above). Duplicate values, an empty value and an empty set do not compile. A
+  the allowed values, never the input) and Serde (`Serialize` derived since #524, see above). Duplicate values, an empty value and an empty set do not compile. A
   runtime setting adds one `impl aster_forge_config::SettingValue` line with
   `ConfigValueType::StringEnum`; a setting that still accepts the legacy single-item array keeps a
   wrapper over `parse_single_string_enum_selection` until #399.

@@ -12,7 +12,7 @@ title: "aster_forge_macros"
 | --- | --- | --- |
 | 集合 | 开放：协议值，未来版本会加新值 | 封闭：设置、存储列、CLI 参数 |
 | 未知字符串 | 保留为 `Unknown(String)`，原样写回 | 拒绝，`StrEnumError` 列出允许的值，不含输入 |
-| 生成 | Debug、Clone、PartialEq、Eq、Hash、Serde、两个方向的 `String` 转换 | Debug、Clone、Copy、PartialEq、Eq、Hash、`as_str`、`Display`、`FromStr`、`ALL`、Serde（derive，每个变体 `#[serde(rename = 值)]`） |
+| 生成 | Debug、Clone、PartialEq、Eq、Hash、Serde、两个方向的 `String` 转换 | Debug、Clone、Copy、PartialEq、Eq、Hash、`as_str`、`Display`、`FromStr`、`ALL`、Serde（`Serialize` derive，每个变体 `#[serde(rename = 值)]`；`Deserialize` 只收字符串，经 `FromStr`） |
 
 不包含 ACME、HTTP、数据库或产品业务状态机，也不需要 runtime component 注册。遇到未知值必须拒绝的地方（一个设置要在启动时拒绝非法存储值，#478；一个 CLI 参数要拒绝拼写错误）用 `str_enum!`，不要用 `wire_enum!` 再手动把 `Unknown` 当错误。
 
@@ -75,7 +75,7 @@ let refused = "skip".parse::<ConflictPolicy>().unwrap_err();
 assert_eq!(refused.to_string(), "ConflictPolicy must be one of: rename, overwrite");
 ```
 
-`FromStr` 精确匹配、区分大小写、不 trim；其他字符串返回 `StrEnumError`，`type_name()` 和 `allowed()` 给出类型名和允许的值，`Display` 不含输入。`ALL` 按声明顺序列出所有变体，`as_str` 和 `ALL` 的可见性与 enum 相同。Serde 是 derive 出来的，每个变体带 `#[serde(rename = 值)]`，值只写一次，读 serde 属性的其他 derive（utoipa 的 `ToSchema`）也看得到；非字符串和未知值都拒绝：未知字符串得到 serde 自己的文本（``unknown variant `x`, expected one of …``，它含输入，`FromStr` 的 `StrEnumError` 不含）；非字符串（数字、布尔、null、数组、对象）得到反序列化器自己的类型错误，可能显示输入（serde_json 会写 ``invalid type: integer `1` ``）。用作运行时设置时再加一行 `impl aster_forge_config::system::SettingValue`（`VALUE_TYPE` 为 `StringEnum`），见 [aster_forge_config](/crates/aster_forge_config/)。
+`FromStr` 精确匹配、区分大小写、不 trim；其他字符串返回 `StrEnumError`，`type_name()` 和 `allowed()` 给出类型名和允许的值，`Display` 不含输入。`ALL` 按声明顺序列出所有变体，`as_str` 和 `ALL` 的可见性与 enum 相同。`Serialize` 是 derive 出来的，每个变体带 `#[serde(rename = 值)]`，值只写一次，读 serde 属性的其他 derive（utoipa 的 `ToSchema`）也看得到；`Deserialize` 手写，只收字符串、经 `FromStr`：未知字符串的错误是 `StrEnumError` 的文本，不含输入，serde 的 map 形式（`{"fast": null}`）也拒绝；非字符串（数字、布尔、null、数组、对象）得到反序列化器自己的类型错误，可能显示输入（serde_json 会写 ``invalid type: integer `1` ``）。用作运行时设置时再加一行 `impl aster_forge_config::system::SettingValue`（`VALUE_TYPE` 为 `StringEnum`），见 [aster_forge_config](/crates/aster_forge_config/)。
 
 ## 存储列与 API schema
 
@@ -99,7 +99,7 @@ aster_forge_macros::str_enum! {
 }
 ```
 
-`aster_forge_macros` 的 `tests/str_enum_schema.rs`（schema 的 `enum` 等于 `ALL` 经 `as_str`，含不是变体名 snake_case 的值）和 `tests/str_enum_value_type.rs`（每个值经 `Value` 往返、与 `DeriveActiveEnum` 写法存的字符串和列类型相同、未知字符串被拒绝）是产品 fixture 可以照抄的模板。值必须是字符串字面量；serde 的 `alias` 之类一个值多种写法的情况 `str_enum!` 不支持。
+`aster_forge_macros` 的 `tests/str_enum_schema.rs`（schema 的 `enum` 等于 `ALL` 经 `as_str`，含不是变体名 snake_case 的值）和 `tests/str_enum_value_type.rs`（每个值经 `Value` 往返、与 `DeriveActiveEnum` 写法存的字符串和列类型相同、未知字符串被拒绝）是产品 fixture 可以照抄的模板。值必须是字符串字面量（原始字符串 `r".."` 也可以）。serde 属性由 `str_enum!` 自己写：调用方在类型或变体上写 `#[serde(..)]`（包括 `cfg_attr` 里的）编译失败，因为 `alias`、`other`、`skip` 会让 serde 和声明的值不一致；一个值多种写法的情况 `str_enum!` 不支持。产品自己的宏包一层 `str_enum!` 时，值按 token 转发（`$value:tt`），不要用 `$value:literal` 片段：utoipa 看不透转发的 `literal` 片段，schema 会无声地列出变体名（测试固定了这个行为），所以产品 fixture 必须断言 schema 的 `enum` 等于 `ALL` 经 `as_str`。
 
 ## 声明与错误边界
 
@@ -113,7 +113,7 @@ aster_forge_macros::str_enum! {
 - 拒绝 null、数字、布尔、对象和数组；不静默转换类型。
 - 调用方遮蔽 String/From（`wire_enum!`）或 String/FromStr/Display/Result、提供同名 `as_str(&self)` trait 方法、或在 `#[no_implicit_prelude]` 模块里调用（`str_enum!`）时依然可展开且行为不变。
 - 重复 wire 值、保留名称和空声明的 compile-fail 测试；`str_enum!` 另有空值的 compile-fail 测试。
-- `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串）都被拒绝（`FromStr` 的错误不含输入），非字符串 JSON 也被拒绝；`as_str` 和 `ALL` 在声明模块外按 enum 的可见性可用；用作设置时通过 `aster_forge_config::testing::assert_setting_round_trips`。
+- `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串）和 serde 的 map 形式都被拒绝且错误不含输入，非字符串 JSON 也被拒绝；调用方的 `#[serde(..)]` 编译失败；`as_str` 和 `ALL` 在声明模块外按 enum 的可见性可用；用作设置时通过 `aster_forge_config::testing::assert_setting_round_trips`。
 - 存储列与 schema 两种写法：`DeriveValueType` 每个值经 `Value` 往返且与 `DeriveActiveEnum` 写法一致、拒绝未知字符串；调用方写的 utoipa derive 得到的 schema `enum` 等于声明的值（sea-orm、utoipa 是 dev-dependency）。
 - 通过消费者测试验证实际协议枚举的已知值与执行策略。
 
