@@ -8,8 +8,8 @@ use serde_json::json;
 
 use super::*;
 use crate::ProviderFailureClass::{self, Invalid, Refused, Unavailable};
-use crate::providers::oauth2::fetch_userinfo;
-use crate::providers::test_support::http_builder;
+use crate::provider::oauth2::fetch_userinfo;
+use crate::provider::test_support::http_builder;
 use crate::{OAuth2ErrorCode, ProviderFailure, ProviderReply};
 
 /// How one endpoint answers: a status, its headers and a JSON body.
@@ -91,7 +91,7 @@ fn start_github(scenario: Scenario) -> (ExternalAuthProviderConfig, actix_web::d
     let handle = server.handle();
     tokio::spawn(server);
 
-    let mut provider = github_oauth2_config(&crate::registry::tests_for_transport_config());
+    let mut provider = github_oauth2_config(&crate::provider::tests_for_transport_config());
     provider.token_url = Some(format!("{origin}/login/oauth/access_token"));
     provider.userinfo_url = Some(format!("{origin}/user"));
     provider.outbound_http_client = Some(http_builder().no_proxy().build().unwrap());

@@ -1,4 +1,5 @@
-//! The typed values of the external auth tables.
+//! The typed identifiers of the external auth tables: provider and identity ids, and an
+//! identity's namespace and subject.
 
 use super::{ExternalAuthField, Result, check_text};
 

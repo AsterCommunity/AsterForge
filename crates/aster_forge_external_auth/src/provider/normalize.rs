@@ -5,7 +5,9 @@
 //! secrets are hashed with `aster_forge_crypto::TokenHash`. Product crates still own callback URL construction, local email validation,
 //! persisted provider rows, API error codes, and account-linking policy.
 
-use crate::{ExternalAuthError, ExternalAuthFieldProblem as Problem, ExternalAuthProtocol, Result};
+use crate::{
+    ExternalAuthError, ExternalAuthFieldProblem as Problem, Result, provider::ExternalAuthProtocol,
+};
 
 /// Default scopes used when a provider or request does not specify its own scope list.
 pub const DEFAULT_SCOPES: &str = "openid email profile";

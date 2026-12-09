@@ -3,7 +3,7 @@
 use super::*;
 use crate::ProviderFailure;
 use crate::ProviderFailureClass::{self, Invalid, Refused, Unavailable};
-use crate::providers::test_support::{http_builder, serve_once};
+use crate::provider::test_support::{http_builder, serve_once};
 
 /// Runs `step` against a server that answers with HTTP 200 and `body`, as QQ does (its JSON has
 /// the content type `text/html`).
@@ -13,7 +13,7 @@ async fn run(step: ProviderStep, body: &str) -> Result<String> {
         body.len()
     ))
     .await;
-    let mut provider = crate::registry::tests_for_transport_config();
+    let mut provider = crate::provider::tests_for_transport_config();
     provider.provider_kind = ExternalAuthProviderKind::Qq;
     provider.token_url = Some(format!("{url}/token"));
     provider.userinfo_url = Some(format!("{url}/user"));
@@ -234,7 +234,7 @@ async fn a_failed_request_keeps_the_access_token_out_of_raw() {
         serve_once(CUT_OFF).await,
         serve_once(CUT_OFF_ERROR).await,
     ] {
-        let mut provider = crate::registry::tests_for_transport_config();
+        let mut provider = crate::provider::tests_for_transport_config();
         provider.provider_kind = ExternalAuthProviderKind::Qq;
         provider.token_url = Some(format!("{origin}/oauth2.0/token"));
         let failure = failure(fetch_qq_openid(&client, &provider, "canary-access-token").await);

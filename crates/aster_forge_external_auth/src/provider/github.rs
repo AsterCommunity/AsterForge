@@ -8,13 +8,15 @@ use async_trait::async_trait;
 use reqwest::header;
 use serde::Deserialize;
 
-use crate::driver::{
-    ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
-    ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
-    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
-};
-use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ExternalAuthError, ExternalAuthFieldProblem, ProviderProblem, ProviderStep, Result};
+use crate::{
+    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    provider::{
+        ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
+        ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+    },
+};
 
 use super::endpoint::{ErrorReply, Replies, request_failed, rfc_problem};
 use super::oauth2::{
@@ -286,7 +288,7 @@ mod tests {
             key: "github".to_string(),
             provider_kind: ExternalAuthProviderKind::GitHub,
             protocol: ExternalAuthProtocol::OAuth2,
-            options: crate::types::ExternalAuthProviderOptions::default(),
+            options: crate::provider::ExternalAuthProviderOptions::default(),
             issuer_url: None,
             authorization_url: None,
             token_url: None,

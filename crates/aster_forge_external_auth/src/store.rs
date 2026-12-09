@@ -7,6 +7,9 @@
 //! - `aster_forge_external_auth_login_flows` and `aster_forge_external_auth_pending_flows`: the
 //!   short-lived state of a sign-in, used only by the kernel (crate-private).
 //!
+//! With feature `migrations`, the tables' Forge migration set is `migrations()` and the imports of
+//! the products' legacy tables are in `legacy`.
+//!
 //! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
 //! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
@@ -25,16 +28,20 @@ use crate::ExternalAuthFieldProblem;
 
 mod entity;
 mod flows;
+mod identifiers;
 mod identities;
-mod types;
+#[cfg(feature = "migrations")]
+mod migrations;
 
 #[cfg(all(test, feature = "migrations"))]
 mod tests;
 
+pub use identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
 pub use identities::{
     ExternalIdentity, ExternalIdentityStore, IdentityCursor, IdentityPage, MAX_IDENTITY_PAGE,
 };
-pub use types::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 
 pub(crate) use entity::{identity, login_flow, pending_flow};
 #[cfg(feature = "migrations")]

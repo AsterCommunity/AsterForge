@@ -22,8 +22,8 @@ use sea_orm::{
 };
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
-use crate::ExternalIdentityStore;
 use crate::store::ExternalAuthFlowStore;
+use crate::store::ExternalIdentityStore;
 
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +124,7 @@ pub(crate) async fn migrate(
         db,
         ForgeMigrations::new()
             .extend(aster_forge_auth::accounts::migrations())
-            .extend(crate::migrations()),
+            .extend(crate::store::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )

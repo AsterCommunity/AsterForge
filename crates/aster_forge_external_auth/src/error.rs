@@ -21,7 +21,7 @@
 
 use std::fmt;
 
-use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
 
 mod provider;
 

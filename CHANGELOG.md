@@ -51,7 +51,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities`,
   `…/m20261203_000002_external_auth_login_flows` and
   `…/m20261203_000003_external_auth_pending_flows`
-  (`aster_forge_external_auth::migrations()`, feature `migrations`) — the external identity,
+  (`aster_forge_external_auth::store::migrations()`, feature `migrations`) — the external identity,
   login flow and pending flow tables (#148). The identities' `account_id` references the
   account table (`ON DELETE RESTRICT`), so the set requires `com.astercosm.forge.auth.accounts`:
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
@@ -242,7 +242,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db_migration::legacy::LegacyImport::parents(&[ParentKey { column, table,
   parent_column }])` refuses, before anything changes, legacy rows whose parent row is not there
   yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
-  parent_table, ids }`). `aster_forge_external_auth::migrations::legacy::identities()` declares its
+  parent_table, ids }`). `aster_forge_external_auth::store::legacy::identities()` declares its
   account key, so identities imported before their accounts are named instead of failing at the
   first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::insert_keeping_ids(db,
   statement)` runs an `INSERT` that copies ids, keeping ids of `0` on `MySQL`, for other imports.
@@ -1682,6 +1682,29 @@ cutover: stop old instances before the new one migrates. (#139)
   `component`, `wakeup`, `temp`); `schedule.rs` is split into its types, the leased group and
   the runner. The modules stay private and every item keeps its one path at the crate root, so no
   public path changes. Pure move: no behaviour change.
+- **`aster_forge_external_auth` laid out by domain, one path per item (breaking, #552)** — the
+  public paths are the domain modules `provider`, `flow` and `store`, and the root re-exports
+  only the crate-wide error types (`ExternalAuthError`, `ExternalAuthFieldProblem`,
+  `OAuth2ErrorCode`, `ProviderFailure`, `ProviderFailureClass`, `ProviderProblem`,
+  `ProviderReply`, `ProviderStep`, `Result`). The built-in drivers are the feature-gated
+  submodules of `provider` (RFC 0004 rules 3 and 4: no `provider`/`providers` siblings).
+
+  | Before | After |
+  | --- | --- |
+  | `ExternalAuthProviderKind`, `ExternalAuthProtocol`, `ExternalAuthProviderOptions`, `MicrosoftExternalAuthProviderOptions`, `EXTERNAL_AUTH_TYPE_STORAGE_LEN`, `parse_external_auth_provider_options`, `serialize_external_auth_provider_options` (root or `types::`) | `provider::<item>` |
+  | `ExternalAuthProviderDriver`, `ExternalAuthProviderDescriptor`, `ExternalAuthProviderConfig`, `ExternalAuthProviderTestCheck`, `ExternalAuthProviderTestResult` (root or `driver::`) | `provider::<item>` |
+  | `ExternalAuthProviderRegistry`, `default_registry` (root or `registry::`) | `provider::<item>` |
+  | `normalize::<item>` | `provider::normalize::<item>` |
+  | `providers::{oidc, oauth2, github, google, microsoft, qq}::<item>` | `provider::{oidc, oauth2, github, google, microsoft, qq}::<item>` (same features) |
+  | `ExternalAuthAuthorizationStart`, `ExternalAuthCallback`, `ExternalAuthProfile` (root or `driver::`) | `flow::<item>` |
+  | `ExternalIdentityStore`, `ExternalIdentity`, `ExternalAuthField`, `ExternalAuthStoreError`, `IdentityCursor`, `IdentityPage`, `IdentityId`, `IdentityNamespace`, `IdentitySubject`, `ProviderId`, `MAX_IDENTITY_PAGE`, `DOMAIN` | `store::<item>` |
+  | `migrations()`, `legacy::<item>` | `store::migrations()`, `store::legacy::<item>` |
+
+  In the source, `types.rs` is `provider/kind.rs`, the flow values left `driver.rs` for `flow.rs`,
+  `store/types.rs` is `store/identifiers.rs`, the migrations moved under `store/`, `mod.rs` files
+  and `#[path]` are gone, the test support module is `testing`, and the long inline tests
+  (`provider/microsoft.rs`, `provider/registry.rs`) and test files (`store/migrations/tests.rs`,
+  `store/tests/identities.rs`) are split by group. Pure move: no behaviour change.
 - **`aster_forge_webdav` laid out by domain, one path per item (breaking for every import,
   #553)** — the 24 flat modules now live in five groups, and the crate root no longer re-exports
   their items: `aster_forge_webdav::DavPath` is now `aster_forge_webdav::path::DavPath`,

@@ -1,8 +1,29 @@
-//! Built-in provider drivers controlled by Cargo features.
+//! Providers: their kinds, protocols and options, the driver trait a provider implements, the
+//! registry of drivers a product uses, the normalization of provider settings, and the built-in
+//! drivers.
 //!
-//! The module tree is feature-gated so a backend can enable only the connectors it supports. The
-//! default crate features expose generic OIDC and `OAuth2`. Dedicated providers reuse those generic
+//! The built-in drivers are feature-gated submodules, so a backend compiles only the connectors it
+//! supports. The default crate features expose generic OIDC (`oidc`) and `OAuth2` (`oauth2`).
+//! Dedicated providers (`github`, `google`, `microsoft`, `qq`) reuse those generic
 //! implementations but remain opt-in at compile time.
+
+mod driver;
+mod kind;
+pub mod normalize;
+mod registry;
+
+pub use driver::{
+    ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
+    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+};
+pub use kind::{
+    EXTERNAL_AUTH_TYPE_STORAGE_LEN, ExternalAuthProtocol, ExternalAuthProviderKind,
+    ExternalAuthProviderOptions, MicrosoftExternalAuthProviderOptions,
+    parse_external_auth_provider_options, serialize_external_auth_provider_options,
+};
+#[cfg(all(test, any(feature = "oauth2", feature = "oidc")))]
+pub(crate) use registry::tests_for_transport_config;
+pub use registry::{ExternalAuthProviderRegistry, default_registry};
 
 #[cfg(feature = "github")]
 pub mod github;
@@ -25,7 +46,7 @@ mod test_support;
 mod token_reply_tests;
 
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
-use crate::{ExternalAuthError, ExternalAuthProviderKind, ProviderStep, Result};
+use crate::{ExternalAuthError, ProviderStep, Result};
 
 /// Logs one provider step at DEBUG and passes its result through (#294): the provider kind, the
 /// step, the outcome and, on failure, the structured classification only (the problem, the HTTP
