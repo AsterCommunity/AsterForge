@@ -5,13 +5,17 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use aster_forge_webdav::{
     methods::conditional::{
-        DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalPlanError,
-        DavConditionalResource, DavRangeEvaluation, plan_conditionals, plan_http_conditionals,
+        DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalPlan,
+        DavConditionalPlanError, DavConditionalResource, DavRangeEvaluation, plan_conditionals,
+        plan_http_conditionals,
     },
     path::DavPath,
-    ports::backend::{DavBackendError, DavIfResourceState, DavIfStateResolver},
-    wire::headers::DavProtocolErrorKind,
-    wire::request::DavMethod,
+    ports::backend::{
+        DavBackendError, DavIfResourceState, DavIfStateResolver, DavRequestResource, DavResolve,
+        DavResolveFuture, DavTarget,
+    },
+    wire::headers::{DavProtocolErrorKind, IfHeader},
+    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
     wire::response::protocol_error_response,
 };
 use async_trait::async_trait;
@@ -520,13 +524,65 @@ fn response_validator_contract_covers_success_and_conditional_statuses() {
     assert!(created_headers.is_empty());
 }
 
+/// A target that holds only its path.
+struct PathTarget(DavPath);
+
+impl DavTarget for PathTarget {
+    fn path(&self) -> &DavPath {
+        &self.0
+    }
+}
+
+fn target(path: &str) -> PathTarget {
+    PathTarget(DavPath::new(path).expect("path"))
+}
+
+/// Plans the conditionals of a `method` request to `target` whose `If` header is `if_header`.
+fn plan_request<R: DavIfStateResolver<Target = PathTarget>>(
+    resolver: &R,
+    target: &PathTarget,
+    if_header: Option<&IfHeader>,
+    method: DavMethod,
+    headers: &HeaderMap,
+    resource: DavConditionalResource<'_>,
+) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let uri: http::Uri = format!("/webdav{}", target.path().as_str())
+        .parse()
+        .expect("request URI");
+    let request_target =
+        DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    let mut head =
+        DavRequestHead::parse_known_method(DavMethod::Get, &request_target, &HeaderMap::new())
+            .expect("request head");
+    head.method = method;
+    head.if_header = if_header.cloned();
+    futures::executor::block_on(async {
+        let request = DavRequestResource::resolve(resolver, &head)
+            .await
+            .expect("these resolvers resolve every path");
+        plan_conditionals(resolver, &request, "/webdav", headers, resource).await
+    })
+}
+
 struct FixedResolver(DavIfResourceState);
+
+impl DavResolve for FixedResolver {
+    type Target = PathTarget;
+
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
+        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    }
+}
 
 #[async_trait]
 impl DavIfStateResolver for FixedResolver {
     async fn resolve_if_state(
         &self,
-        _path: &DavPath,
+        _target: &PathTarget,
     ) -> Result<DavIfResourceState, DavBackendError> {
         Ok(self.0.clone())
     }
@@ -534,11 +590,19 @@ impl DavIfStateResolver for FixedResolver {
 
 struct FailingResolver;
 
+impl DavResolve for FailingResolver {
+    type Target = PathTarget;
+
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
+        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    }
+}
+
 #[async_trait]
 impl DavIfStateResolver for FailingResolver {
     async fn resolve_if_state(
         &self,
-        _path: &DavPath,
+        _target: &PathTarget,
     ) -> Result<DavIfResourceState, DavBackendError> {
         Err(DavBackendError::new(
             aster_forge_webdav::ports::backend::DavBackendErrorKind::Internal,
@@ -554,24 +618,21 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
     ))
     .expect("If grammar")
     .expect("If header");
-    let request_path = DavPath::new("/file.txt").expect("path");
+    let request_target = target("/file.txt");
     let invalid_http = headers(IF_MATCH, "bare-etag");
 
     let failing_resolver = FixedResolver(DavIfResourceState {
         etag: Some("different".to_owned()),
         lock_tokens: Vec::new(),
     });
-    let error = futures::executor::block_on(plan_conditionals(
-        Some(&if_header),
+    let error = plan_request(
         &failing_resolver,
-        &request_path,
-        "/webdav",
-        "https",
-        "dav.example",
+        &request_target,
+        Some(&if_header),
         DavMethod::Put,
         &invalid_http,
         mapped(Some("required")),
-    ))
+    )
     .expect_err("WebDAV If should fail first");
     assert!(matches!(
         &error,
@@ -589,17 +650,14 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
         etag: Some("required".to_owned()),
         lock_tokens: Vec::new(),
     });
-    let error = futures::executor::block_on(plan_conditionals(
-        Some(&if_header),
+    let error = plan_request(
         &passing_resolver,
-        &request_path,
-        "/webdav",
-        "https",
-        "dav.example",
+        &request_target,
+        Some(&if_header),
         DavMethod::Put,
         &invalid_http,
         mapped(Some("required")),
-    ))
+    )
     .expect_err("HTTP condition should run after WebDAV If passes");
     assert!(matches!(
         error,
@@ -616,17 +674,14 @@ fn combined_entrypoint_preserves_backend_errors() {
     ))
     .expect("If grammar")
     .expect("If header");
-    let error = futures::executor::block_on(plan_conditionals(
-        Some(&if_header),
+    let error = plan_request(
         &FailingResolver,
-        &DavPath::new("/file.txt").expect("path"),
-        "/webdav",
-        "https",
-        "dav.example",
+        &target("/file.txt"),
+        Some(&if_header),
         DavMethod::Put,
         &HeaderMap::new(),
         mapped(Some("required")),
-    ))
+    )
     .expect_err("backend failure should remain classified");
     assert!(matches!(
         error,
@@ -644,37 +699,31 @@ fn tagged_webdav_if_and_request_target_http_conditions_keep_separate_scopes() {
     ))
     .expect("If grammar")
     .expect("If header");
-    let request_path = DavPath::new("/source.txt").expect("path");
+    let request_target = target("/source.txt");
     let resolver = FixedResolver(DavIfResourceState {
         etag: Some("destination".to_owned()),
         lock_tokens: Vec::new(),
     });
 
-    let plan = futures::executor::block_on(plan_conditionals(
-        Some(&if_header),
+    let plan = plan_request(
         &resolver,
-        &request_path,
-        "/webdav",
-        "https",
-        "dav.example",
+        &request_target,
+        Some(&if_header),
         DavMethod::Copy,
         &headers(IF_MATCH, "\"source\""),
         mapped(Some("source")),
-    ))
+    )
     .expect("tagged destination and request target both match");
     assert_eq!(plan.outcome, DavConditionalOutcome::Proceed);
 
-    let plan = futures::executor::block_on(plan_conditionals(
-        Some(&if_header),
+    let plan = plan_request(
         &resolver,
-        &request_path,
-        "/webdav",
-        "https",
-        "dav.example",
+        &request_target,
+        Some(&if_header),
         DavMethod::Copy,
         &headers(IF_MATCH, "\"other-source\""),
         mapped(Some("source")),
-    ))
+    )
     .expect("HTTP condition is evaluated against the request target");
     assert_eq!(plan.outcome, DavConditionalOutcome::PreconditionFailed);
 }

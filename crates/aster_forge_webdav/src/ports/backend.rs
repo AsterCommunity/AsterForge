@@ -18,6 +18,9 @@ use crate::{
     wire::xml::DavXmlFragment,
 };
 
+mod resolve;
+pub use resolve::{DavRequestResource, DavResolve, DavResolveError, DavResolveFuture, DavTarget};
+
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
     Pin<Box<dyn Stream<Item = Result<Bytes, DavBackendError>> + Send + 'static>>;
@@ -235,14 +238,16 @@ pub struct DavIfResourceState {
 
 /// Product adapter used while evaluating `WebDAV` `If` conditions.
 #[async_trait]
-pub trait DavIfStateResolver: Send + Sync {
-    /// Resolves the protocol-visible `If` state for one resource path.
+pub trait DavIfStateResolver: DavResolve {
+    /// Reads the protocol-visible `If` state of one resolved resource.
     ///
     /// # Errors
     ///
     /// Returns a backend error when the adapter cannot read the resource state.
-    async fn resolve_if_state(&self, path: &DavPath)
-    -> Result<DavIfResourceState, DavBackendError>;
+    async fn resolve_if_state(
+        &self,
+        target: &Self::Target,
+    ) -> Result<DavIfResourceState, DavBackendError>;
 }
 
 /// Whether a complete write may create its target, replace it, or both (RFC 9110 §9.3.4,
@@ -330,14 +335,34 @@ pub trait DavDirectoryEntry: Send {
 ///
 /// [`DavDirectoryEnumerator::read_directory_page`] receives a non-zero `maximum_entries` value.
 /// The backend must return no more than that number of entries.
-#[derive(Debug, Clone, Copy)]
-pub struct DavDirectoryPageRequest<'a, C> {
-    /// Collection whose children are enumerated.
-    pub path: &'a DavPath,
+pub struct DavDirectoryPageRequest<'a, K, C> {
+    /// Collection whose children are enumerated, as the enumerator identifies it
+    /// ([`DavDirectoryEnumerator::Collection`]).
+    pub collection: &'a K,
     /// Continuation cursor from the previous page, if any.
     pub cursor: Option<&'a C>,
     /// Upper bound on returned entries; the protocol layer always sends a non-zero value.
     pub maximum_entries: usize,
+}
+
+impl<K, C> Clone for DavDirectoryPageRequest<'_, K, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K, C> Copy for DavDirectoryPageRequest<'_, K, C> {}
+
+/// Shows the bounds of the request. The collection and the cursor are the product's opaque values
+/// and need not be `Debug`.
+impl<K, C> std::fmt::Debug for DavDirectoryPageRequest<'_, K, C> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DavDirectoryPageRequest")
+            .field("has_cursor", &self.cursor.is_some())
+            .field("maximum_entries", &self.maximum_entries)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One product-owned directory page.
@@ -355,16 +380,34 @@ pub struct DavDirectoryPage<E, C> {
 
 /// Product adapter for stable, bounded directory enumeration.
 pub trait DavDirectoryEnumerator: Send + Sync {
+    /// How a page request names its collection: the product's resolved value (for example its
+    /// [`DavTarget`], or a collection handle made from it), so paging resolves no path.
+    type Collection: Send + Sync;
     /// Opaque, product-owned continuation cursor type.
     type Cursor: Eq + Hash + Send + Sync;
     /// Entry type yielded by pages of this enumerator.
     type Entry: DavDirectoryEntry;
 
+    /// Names the collection at `path` for listing.
+    ///
+    /// The recursive COPY, MOVE and DELETE executor knows only the paths of the collections below
+    /// the request's resource. It calls this once for each collection it lists, never once per
+    /// page.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend error when the collection cannot be resolved; the walk reports it for
+    /// that collection.
+    fn collection_at<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<Self::Collection, DavBackendError>> + Send + 'a;
+
     /// Returns one page satisfying the bounds and ordering contract on
     /// [`DavDirectoryPageRequest`] and [`DavDirectoryPage`].
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     + Send
     + 'a;
@@ -473,9 +516,9 @@ pub struct DavProp {
 /// COPY, MOVE and DELETE go through [`crate::methods::mutation::DavMutationPort`]. Dead properties have no port: a
 /// product reads them by its own resource identity, in one query for each directory page, and
 /// writes them in a transaction that checks the request's credentials again.
-pub trait DavFileSystem: Send + Sync {
-    /// Reads protocol-visible metadata for one path.
-    fn metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>>;
+pub trait DavFileSystem: DavResolve {
+    /// Reads protocol-visible metadata for one resolved resource.
+    fn metadata<'a>(&'a self, target: &'a Self::Target) -> FsFuture<'a, Box<dyn DavMetaData>>;
     /// Creates the collection at `path` and checks the parent's locks again in the same
     /// transaction.
     ///
@@ -590,10 +633,17 @@ pub struct DavLockAcquireResult {
 }
 
 /// Product backend input for acquiring a new `WebDAV` lock.
+///
+/// A LOCK always locks the request's own resource, so the request carries the
+/// [`DavRequestResource`] the request resolved once, not a path. The target read before the
+/// transaction only saves work: in its transaction the backend resolves `target().path()` again,
+/// because since the pre-read the resource may have appeared, gone, or moved (a concurrent MOVE
+/// leaves an id-keyed resource at another path), and the lock is always recorded for the path.
+/// [`DavLockAcquireResult::resource_existed`] and a lock-null resource's parent come from that
+/// in-transaction resolution, never from the pre-read target.
 #[derive(Debug)]
-pub struct DavLockAcquireRequest<'a> {
-    /// Resource path the lock root covers.
-    pub path: &'a DavPath,
+pub struct DavLockAcquireRequest<'a, T> {
+    resource: &'a DavRequestResource<'a, T>,
     /// Client-supplied `owner` XML to persist with the lock.
     pub owner: Option<&'a DavXmlFragment>,
     /// Requested lifetime; the adapter may clamp it.
@@ -606,15 +656,15 @@ pub struct DavLockAcquireRequest<'a> {
     credentials: DavMutationCredentials,
 }
 
-impl<'a> DavLockAcquireRequest<'a> {
-    /// Asks for a lock on `path` in the name of the principal in `credentials`.
+impl<'a, T: DavTarget> DavLockAcquireRequest<'a, T> {
+    /// Asks for a lock on the request's `resource` in the name of the principal in `credentials`.
     ///
     /// # Errors
     ///
     /// Returns [`DavLockError::Forbidden`] for an anonymous principal, so that no lock is stored
     /// without a creator (RFC 4918 §6.4).
     pub fn new(
-        path: &'a DavPath,
+        resource: &'a DavRequestResource<'a, T>,
         owner: Option<&'a DavXmlFragment>,
         timeout: Option<Duration>,
         scope: DavLockScope,
@@ -626,7 +676,7 @@ impl<'a> DavLockAcquireRequest<'a> {
             .cloned()
             .ok_or(DavLockError::Forbidden)?;
         Ok(Self {
-            path,
+            resource,
             owner,
             timeout,
             scope,
@@ -634,6 +684,13 @@ impl<'a> DavLockAcquireRequest<'a> {
             creator,
             credentials,
         })
+    }
+
+    /// Returns the request's resolved resource, which the lock root covers. Its path is the lock
+    /// root ([`DavTarget::path`]).
+    #[must_use]
+    pub const fn target(&self) -> &'a T {
+        self.resource.target()
     }
 
     /// Returns the creator to store with the lock.
@@ -650,17 +707,25 @@ impl<'a> DavLockAcquireRequest<'a> {
 }
 
 /// Permission to remove one lock, issued by [`crate::methods::lock::unlock`].
-#[derive(Debug, Clone, Copy)]
-pub struct DavLockRemoval<'a> {
-    pub(crate) path: &'a DavPath,
+#[derive(Debug)]
+pub struct DavLockRemoval<'a, T> {
+    pub(crate) target: &'a T,
     pub(crate) token: &'a str,
 }
 
-impl<'a> DavLockRemoval<'a> {
-    /// Returns the request path, which the lock covers.
+impl<T> Clone for DavLockRemoval<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for DavLockRemoval<'_, T> {}
+
+impl<'a, T> DavLockRemoval<'a, T> {
+    /// Returns the request's target, which the lock covers.
     #[must_use]
-    pub const fn path(&self) -> &'a DavPath {
-        self.path
+    pub const fn target(&self) -> &'a T {
+        self.target
     }
 
     /// Returns the token of the lock to remove.
@@ -671,17 +736,25 @@ impl<'a> DavLockRemoval<'a> {
 }
 
 /// Permission to refresh one lock, issued by [`crate::methods::lock::refresh_lock`].
-#[derive(Debug, Clone, Copy)]
-pub struct DavLockRenewal<'a> {
-    pub(crate) path: &'a DavPath,
+#[derive(Debug)]
+pub struct DavLockRenewal<'a, T> {
+    pub(crate) target: &'a T,
     pub(crate) token: &'a str,
 }
 
-impl<'a> DavLockRenewal<'a> {
-    /// Returns the request path, which the lock covers.
+impl<T> Clone for DavLockRenewal<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for DavLockRenewal<'_, T> {}
+
+impl<'a, T> DavLockRenewal<'a, T> {
+    /// Returns the request's target, which the lock covers.
     #[must_use]
-    pub const fn path(&self) -> &'a DavPath {
-        self.path
+    pub const fn target(&self) -> &'a T {
+        self.target
     }
 
     /// Returns the token of the lock to refresh.
@@ -696,6 +769,9 @@ impl<'a> DavLockRenewal<'a> {
 /// The methods that list locks may include expired ones, which Forge drops by [`Self::now`]. In
 /// their own transactions, `lock` and `refresh` check expiry themselves.
 pub trait DavLockSystem: Send + Sync {
+    /// The resolved resource the lock reads take: the request's [`DavResolve::Target`].
+    type Target: DavTarget;
+
     /// Reads the clock that lock timeouts are measured with.
     ///
     /// # Errors
@@ -708,11 +784,19 @@ pub trait DavLockSystem: Send + Sync {
     /// # Errors
     ///
     /// Returns a preflight error when the target scope cannot accept another lock.
-    fn prepare_lock(&self, _path: &DavPath) -> LsFuture<'_, Result<(), DavLockPreflightError>> {
+    fn prepare_lock<'a>(
+        &'a self,
+        _target: &'a Self::Target,
+    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
         Box::pin(async { Ok(()) })
     }
 
     /// Acquires a new lock atomically after preflight succeeded.
+    ///
+    /// Re-resolve `request.target().path()` in the transaction: the pre-read target only saves
+    /// work, and the resource may have appeared, gone or moved since (see
+    /// [`DavLockAcquireRequest`]). Whether the resource existed, and a lock-null resource's parent,
+    /// come from that resolution.
     ///
     /// In its transaction the backend ignores expired locks, whose time it compares after the row
     /// locks (RFC 4918 §6.6).
@@ -728,21 +812,24 @@ pub trait DavLockSystem: Send + Sync {
     /// the same transaction, and returns [`DavLockError::ParentLocked`] if one blocks.
     fn lock<'a>(
         &'a self,
-        request: DavLockAcquireRequest<'a>,
+        request: DavLockAcquireRequest<'a, Self::Target>,
     ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>>;
 
     /// Removes one lock. Called through [`crate::methods::lock::unlock`], which decides whether it may go.
-    fn unlock<'a>(&'a self, removal: DavLockRemoval<'a>) -> LsFuture<'a, Result<(), DavLockError>>;
+    fn unlock<'a>(
+        &'a self,
+        removal: DavLockRemoval<'a, Self::Target>,
+    ) -> LsFuture<'a, Result<(), DavLockError>>;
     /// Refreshes one lock, optionally negotiating a new timeout. Called through
     /// [`crate::methods::lock::refresh_lock`], which decides whether the request may refresh it.
     ///
     /// The lock can expire between that decision and the transaction, and another principal may
     /// have changed the resource since. In its transaction, after the row locks, the backend
-    /// therefore checks again that the lock has not expired and covers the path, and returns
+    /// therefore checks again that the lock has not expired and covers the target, and returns
     /// [`DavLockError::TokenMismatch`] if not. An expired lock never comes back.
     fn refresh<'a>(
         &'a self,
-        renewal: DavLockRenewal<'a>,
+        renewal: DavLockRenewal<'a, Self::Target>,
         timeout: Option<Duration>,
     ) -> LsFuture<'a, Result<DavLock, DavLockError>>;
     /// Reports whether `principal`, which did not create `lock`, may remove it with UNLOCK.
@@ -757,8 +844,11 @@ pub trait DavLockSystem: Send + Sync {
     ) -> LsFuture<'a, Result<bool, DavBackendError>> {
         Box::pin(async { Ok(false) })
     }
-    /// Returns all locks directly or deeply covering `path`.
-    fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>>;
+    /// Returns all locks directly or deeply covering `target`.
+    fn discover<'a>(
+        &'a self,
+        target: &'a Self::Target,
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
     /// Returns every visible lock that covers `collection` or any of its direct members, each
     /// lock once.
     ///
@@ -770,12 +860,15 @@ pub trait DavLockSystem: Send + Sync {
     /// Returns a backend error when the lock state cannot be read; never an empty set instead.
     fn discover_members<'a>(
         &'a self,
-        collection: &'a DavPath,
+        collection: &'a Self::Target,
     ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
-    /// Returns the locks that protect `path` and, at [`DavTreeDepth::Infinity`], anything below it.
-    fn conflicting_locks(
-        &self,
-        path: &DavPath,
+    /// Returns the locks that protect `target` and, at [`DavTreeDepth::Infinity`], anything below
+    /// it.
+    ///
+    /// A target that maps to nothing is protected by the depth-infinity locks of its ancestors.
+    fn conflicting_locks<'a>(
+        &'a self,
+        target: &'a Self::Target,
         depth: DavTreeDepth,
-    ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>>;
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
 }

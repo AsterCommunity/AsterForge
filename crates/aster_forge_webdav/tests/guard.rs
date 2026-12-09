@@ -5,23 +5,87 @@ use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
     methods::conditional::{
-        DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalResource,
-        plan_conditionals_with_backends,
+        DavConditionalEvaluationError, DavConditionalOutcome, DavConditionalPlan,
+        DavConditionalResource, plan_conditionals_with_backends,
     },
-    methods::resource::{DavParentCollectionError, enforce_parent_collection},
+    methods::resource::{DavParentCollectionError, enforce_parent_collection, resolve_parent},
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavWriteError, FsError, FsFuture, LsFuture,
+        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveFuture,
+        DavTarget, DavWriteError, FsError, FsFuture, LsFuture,
     },
     ports::credential::{DavMutationCredentials, DavPrincipalId},
     wire::headers::{
-        DavIfEvaluationError, DavTreeDepth, enforce_if_header_with_backends, parse_if_header,
+        DavIfEvaluationError, DavTreeDepth, IfHeader, enforce_if_header_with_backends,
+        parse_if_header,
     },
-    wire::request::DavMethod,
+    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
 };
 use http::header::{HeaderMap, HeaderValue};
+
+/// A target that holds only its path: these backends look everything up by path.
+struct PathTarget(DavPath);
+
+impl DavTarget for PathTarget {
+    fn path(&self) -> &DavPath {
+        &self.0
+    }
+}
+
+fn target(path: &str) -> PathTarget {
+    PathTarget(DavPath::new(path).expect("test target path"))
+}
+
+/// A `method` request to `path` whose `If` header is `if_header`, parsed as a transport does.
+fn head(method: DavMethod, path: &str, if_header: Option<&IfHeader>) -> DavRequestHead {
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let uri: http::Uri = format!("/webdav{path}").parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
+        .expect("request head");
+    head.method = method;
+    head.if_header = if_header.cloned();
+    head
+}
+
+/// Plans the conditionals of a `method` request to `path` through the backends.
+fn plan_request(
+    filesystem: &TestFileSystem,
+    locks: &TestLockSystem,
+    path: &str,
+    if_header: Option<&IfHeader>,
+    method: DavMethod,
+    headers: &HeaderMap,
+    resource: DavConditionalResource<'_>,
+) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
+    let head = head(method, path, if_header);
+    futures::executor::block_on(async {
+        let request = DavRequestResource::resolve(filesystem, &head)
+            .await
+            .expect("these backends resolve every path");
+        plan_conditionals_with_backends(filesystem, locks, &request, "/webdav", headers, resource)
+            .await
+    })
+}
+
+/// Evaluates `if_header` as the `If` header of a PUT to `path` through the backends.
+async fn enforce(
+    filesystem: &TestFileSystem,
+    locks: &TestLockSystem,
+    path: &str,
+    if_header: Option<&IfHeader>,
+) -> Result<(), DavIfEvaluationError> {
+    let head = head(DavMethod::Put, path, if_header);
+    let request = DavRequestResource::resolve(filesystem, &head)
+        .await
+        .expect("these backends resolve every path");
+    enforce_if_header_with_backends(filesystem, locks, &request, "/webdav").await
+}
 
 #[derive(Clone)]
 struct TestMeta {
@@ -58,8 +122,17 @@ struct TestFileSystem {
     failures: HashMap<String, FsError>,
 }
 
+impl DavResolve for TestFileSystem {
+    type Target = PathTarget;
+
+    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
+        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    }
+}
+
 impl DavFileSystem for TestFileSystem {
-    fn metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>> {
+    fn metadata<'a>(&'a self, target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
+        let path = target.path();
         Box::pin(async move {
             if let Some(error) = self.failures.get(path.as_str()) {
                 return Err(*error);
@@ -90,37 +163,46 @@ struct TestLockSystem {
 }
 
 impl DavLockSystem for TestLockSystem {
+    type Target = PathTarget;
+
     fn now(&self) -> Result<SystemTime, DavBackendError> {
         Ok(SystemTime::UNIX_EPOCH)
     }
 
-    fn prepare_lock(&self, _path: &DavPath) -> LsFuture<'_, Result<(), DavLockPreflightError>> {
+    fn prepare_lock<'a>(
+        &'a self,
+        _target: &'a PathTarget,
+    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
         Box::pin(async { Ok(()) })
     }
 
     fn lock(
         &self,
-        _request: DavLockAcquireRequest<'_>,
+        _request: DavLockAcquireRequest<'_, PathTarget>,
     ) -> LsFuture<'_, Result<DavLockAcquireResult, DavLockError>> {
         Box::pin(async { Err(DavLockError::Backend) })
     }
 
     fn unlock<'a>(
         &'a self,
-        _removal: DavLockRemoval<'a>,
+        _removal: DavLockRemoval<'a, PathTarget>,
     ) -> LsFuture<'a, Result<(), DavLockError>> {
         Box::pin(async { Err(DavLockError::TokenMismatch) })
     }
 
     fn refresh<'a>(
         &'a self,
-        _renewal: DavLockRenewal<'a>,
+        _renewal: DavLockRenewal<'a, PathTarget>,
         _timeout: Option<Duration>,
     ) -> LsFuture<'a, Result<DavLock, DavLockError>> {
         Box::pin(async { Err(DavLockError::TokenMismatch) })
     }
 
-    fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
+    fn discover<'a>(
+        &'a self,
+        target: &'a PathTarget,
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
+        let path = target.path();
         let failure = self.discovery_failure;
         let discovered = self
             .discovered
@@ -135,16 +217,16 @@ impl DavLockSystem for TestLockSystem {
 
     fn discover_members<'a>(
         &'a self,
-        _collection: &'a DavPath,
+        _collection: &'a PathTarget,
     ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
         Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
     }
 
-    fn conflicting_locks(
-        &self,
-        _path: &DavPath,
+    fn conflicting_locks<'a>(
+        &'a self,
+        _target: &'a PathTarget,
         _depth: DavTreeDepth,
-    ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
         Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
     }
 }
@@ -164,16 +246,14 @@ fn lock(path: &str, token: &str) -> DavLock {
 
 #[test]
 fn backend_conditional_entrypoint_covers_success_backend_and_representation_failures() {
-    let path = DavPath::new("/file.txt").expect("path");
+    let path = "/file.txt";
     let mut if_headers = HeaderMap::new();
     if_headers.insert("If", HeaderValue::from_static("([\"v1\"])"));
     let if_header = parse_if_header(&if_headers)
         .expect("If grammar")
         .expect("If header");
     let mut filesystem = TestFileSystem::default();
-    filesystem
-        .etags
-        .insert(path.as_str().to_owned(), "v1".to_owned());
+    filesystem.etags.insert(path.to_owned(), "v1".to_owned());
     let locks = TestLockSystem::default();
     let resource = DavConditionalResource {
         exists: true,
@@ -181,36 +261,30 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
         last_modified: Some(SystemTime::UNIX_EPOCH),
     };
 
-    let plan = futures::executor::block_on(plan_conditionals_with_backends(
-        Some(&if_header),
+    let plan = plan_request(
         &filesystem,
         &locks,
-        &path,
-        "/webdav",
-        "https",
-        "dav.example",
+        path,
+        Some(&if_header),
         DavMethod::Put,
         &HeaderMap::new(),
         resource,
-    ))
+    )
     .expect("backend conditional plan");
     assert_eq!(plan.outcome, DavConditionalOutcome::Proceed);
 
     filesystem
         .failures
-        .insert(path.as_str().to_owned(), FsError::GeneralFailure);
-    let error = futures::executor::block_on(plan_conditionals_with_backends(
-        Some(&if_header),
+        .insert(path.to_owned(), FsError::GeneralFailure);
+    let error = plan_request(
         &filesystem,
         &locks,
-        &path,
-        "/webdav",
-        "https",
-        "dav.example",
+        path,
+        Some(&if_header),
         DavMethod::Put,
         &HeaderMap::new(),
         resource,
-    ))
+    )
     .expect_err("filesystem error should cross the backend boundary");
     assert!(matches!(
         error,
@@ -218,14 +292,11 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
             if error.kind == DavBackendErrorKind::Internal
     ));
 
-    let plan = futures::executor::block_on(plan_conditionals_with_backends(
-        None,
+    let plan = plan_request(
         &filesystem,
         &locks,
-        &path,
-        "/webdav",
-        "https",
-        "dav.example",
+        path,
+        None,
         DavMethod::Get,
         &HeaderMap::new(),
         DavConditionalResource {
@@ -233,7 +304,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
             etag: None,
             last_modified: Some(SystemTime::UNIX_EPOCH - Duration::from_secs(1)),
         },
-    ))
+    )
     .expect("unconditional planning should skip unrepresentable metadata");
     let mut response_headers = HeaderMap::new();
     plan.apply_response_headers(http::StatusCode::OK, &mut response_headers);
@@ -244,14 +315,11 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
         "If-Modified-Since",
         HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
     );
-    let error = futures::executor::block_on(plan_conditionals_with_backends(
-        None,
+    let error = plan_request(
         &filesystem,
         &locks,
-        &path,
-        "/webdav",
-        "https",
-        "dav.example",
+        path,
+        None,
         DavMethod::Get,
         &conditional_headers,
         DavConditionalResource {
@@ -259,7 +327,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
             etag: None,
             last_modified: Some(SystemTime::UNIX_EPOCH - Duration::from_secs(1)),
         },
-    ))
+    )
     .expect_err("an active date condition requires representable metadata");
     assert!(matches!(
         error,
@@ -289,8 +357,8 @@ fn if_header(value: &'static str) -> aster_forge_webdav::wire::headers::IfHeader
 
 #[test]
 fn backend_if_resolver_combines_filesystem_etag_and_lock_tokens() {
+    let path = "/a.txt";
     futures::executor::block_on(async {
-        let path = DavPath::new("/a.txt").expect("test path");
         let filesystem = TestFileSystem {
             etags: HashMap::from([("/a.txt".to_owned(), "etag-a".to_owned())]),
             ..TestFileSystem::default()
@@ -301,36 +369,25 @@ fn backend_if_resolver_combines_filesystem_etag_and_lock_tokens() {
         };
         let header = if_header("(<urn:uuid:lock-a> [\"etag-a\"])");
 
-        enforce_if_header_with_backends(
-            Some(&header),
-            &filesystem,
-            &lock_system,
-            &path,
-            "/webdav",
-            "https",
-            "dav.example",
-        )
-        .await
-        .expect("matching filesystem and lock state should satisfy If");
+        enforce(&filesystem, &lock_system, path, Some(&header))
+            .await
+            .expect("matching filesystem and lock state should satisfy If");
     });
 }
 
 #[test]
 fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
+    let path = "/a.txt";
     futures::executor::block_on(async {
-        let path = DavPath::new("/a.txt").expect("test path");
         let failing = TestFileSystem {
             failures: HashMap::from([("/a.txt".to_owned(), FsError::Forbidden)]),
             ..TestFileSystem::default()
         };
-        let error = enforce_if_header_with_backends(
-            Some(&if_header("(Not [\"etag-a\"])")),
+        let error = enforce(
             &failing,
             &TestLockSystem::default(),
-            &path,
-            "/webdav",
-            "https",
-            "dav.example",
+            path,
+            Some(&if_header("(Not [\"etag-a\"])")),
         )
         .await
         .expect_err("filesystem failure should remain a backend failure");
@@ -339,14 +396,11 @@ fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
             DavIfEvaluationError::Backend(error) if error.kind == DavBackendErrorKind::Forbidden
         ));
 
-        enforce_if_header_with_backends(
-            Some(&if_header("(Not [\"etag-a\"])")),
+        enforce(
             &TestFileSystem::default(),
             &TestLockSystem::default(),
-            &path,
-            "/webdav",
-            "https",
-            "dav.example",
+            path,
+            Some(&if_header("(Not [\"etag-a\"])")),
         )
         .await
         .expect("a missing resource should contribute empty state");
@@ -355,14 +409,11 @@ fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
             discovery_failure: Some(DavBackendErrorKind::Internal),
             ..TestLockSystem::default()
         };
-        let error = enforce_if_header_with_backends(
-            Some(&if_header("(Not <urn:uuid:missing>)")),
+        let error = enforce(
             &TestFileSystem::default(),
             &locks,
-            &path,
-            "/webdav",
-            "https",
-            "dav.example",
+            path,
+            Some(&if_header("(Not <urn:uuid:missing>)")),
         )
         .await
         .expect_err("lock discovery failure should remain a backend failure");
@@ -371,6 +422,17 @@ fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
             DavIfEvaluationError::Backend(error) if error.kind == DavBackendErrorKind::Internal
         ));
     });
+}
+
+/// Resolves the parent of `path` once and checks it as a collection, as a mutation does.
+async fn parent_collection(
+    filesystem: &TestFileSystem,
+    path: &str,
+) -> Result<(), DavParentCollectionError> {
+    let parent = resolve_parent(filesystem, &target(path))
+        .await
+        .expect("test parent resolution");
+    enforce_parent_collection(filesystem, &parent).await
 }
 
 #[test]
@@ -382,28 +444,22 @@ fn parent_collection_guard_covers_root_collection_missing_and_backend_boundaries
             failures: HashMap::from([("/private/".to_owned(), FsError::Forbidden)]),
         };
 
-        let root_error =
-            enforce_parent_collection(&filesystem, &DavPath::new("/").expect("mount root"))
-                .await
-                .expect_err("the mount root cannot be created below itself");
+        let root_error = parent_collection(&filesystem, "/")
+            .await
+            .expect_err("the mount root cannot be created below itself");
         assert!(matches!(
             root_error,
             DavParentCollectionError::MethodNotAllowed
         ));
 
         assert!(
-            enforce_parent_collection(&filesystem, &DavPath::new("/new.txt").expect("root child"))
-                .await
-                .is_ok(),
+            parent_collection(&filesystem, "/new.txt").await.is_ok(),
             "the implicit mount root is a valid parent"
         );
         assert!(
-            enforce_parent_collection(
-                &filesystem,
-                &DavPath::new("/folder/new.txt").expect("nested child"),
-            )
-            .await
-            .is_ok(),
+            parent_collection(&filesystem, "/folder/new.txt")
+                .await
+                .is_ok(),
             "an existing collection is a valid parent"
         );
         let literal_filesystem = TestFileSystem {
@@ -411,31 +467,22 @@ fn parent_collection_guard_covers_root_collection_missing_and_backend_boundaries
             ..TestFileSystem::default()
         };
         assert!(
-            enforce_parent_collection(
-                &literal_filesystem,
-                &DavPath::new("/folder%252F/new.txt").expect("literal percent parent target"),
-            )
-            .await
-            .is_ok(),
+            parent_collection(&literal_filesystem, "/folder%252F/new.txt")
+                .await
+                .is_ok(),
             "canonical literal percent parents must not be parsed as encoded request input"
         );
 
-        for target in ["/file/new.txt", "/missing/new.txt"] {
-            let response = enforce_parent_collection(
-                &filesystem,
-                &DavPath::new(target).expect("mutation target"),
-            )
-            .await
-            .expect_err("a file or missing resource cannot be a collection parent");
+        for path in ["/file/new.txt", "/missing/new.txt"] {
+            let response = parent_collection(&filesystem, path)
+                .await
+                .expect_err("a file or missing resource cannot be a collection parent");
             assert!(matches!(response, DavParentCollectionError::Conflict));
         }
 
-        let response = enforce_parent_collection(
-            &filesystem,
-            &DavPath::new("/private/new.txt").expect("forbidden parent"),
-        )
-        .await
-        .expect_err("backend errors must retain their protocol classification");
+        let response = parent_collection(&filesystem, "/private/new.txt")
+            .await
+            .expect_err("backend errors must retain their protocol classification");
         assert!(matches!(
             response,
             DavParentCollectionError::Backend(error)
