@@ -163,7 +163,7 @@ pub(super) async fn the_proposed_fixes_make_the_rows_importable(backend: Backend
         account(&store, &db, 5).await.status(),
         AccountStatus::Disabled
     );
-    assert_eq!(account(&store, &db, 6).await.session_version().get(), 1);
+    assert_eq!(account(&store, &db, 6).await.session_version().value(), 1);
     assert_ne!(
         account(&store, &db, 7)
             .await

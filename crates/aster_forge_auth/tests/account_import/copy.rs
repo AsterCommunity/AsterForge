@@ -59,7 +59,7 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     let bert = account(&store, &db, 2).await;
     assert_eq!(bert.status(), AccountStatus::Disabled);
     assert!(bert.must_change_password());
-    assert_eq!(bert.session_version().get(), 7);
+    assert_eq!(bert.session_version().value(), 7);
     let carl = account(&store, &db, 3).await;
     assert_eq!(
         (carl.standing(), carl.has_password()),

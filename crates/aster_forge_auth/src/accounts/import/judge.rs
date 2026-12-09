@@ -39,11 +39,111 @@ pub(super) struct Judged {
     pub(super) report: ImportReport,
 }
 
-/// The canonical keys already given out, and who holds each: the lowest id keeps a shared one.
+/// The judging of one run: the canonical keys already given out (the lowest id keeps a shared
+/// one), the refusals so far, and which of them are usernames to propose a name for.
 #[derive(Default)]
-struct Holders {
+struct Judge {
     usernames: BTreeMap<String, AccountId>,
     emails: BTreeMap<String, AccountId>,
+    refused: Vec<ImportRefusal>,
+    name_fixes: Vec<usize>,
+}
+
+impl Judge {
+    /// `canonical`, the parsed form of `stored`, unless it does not parse or another row holds it.
+    fn claim(
+        &mut self,
+        account: AccountId,
+        field: ImportField,
+        stored: Option<&str>,
+        canonical: Result<String, ImportProblem>,
+    ) -> Option<String> {
+        let holders = if field == ImportField::Username {
+            &mut self.usernames
+        } else {
+            &mut self.emails
+        };
+        let problem = match canonical {
+            Ok(value) => {
+                let Some(&by) = holders.get(&value) else {
+                    holders.insert(value.clone(), account);
+                    return Some(value);
+                };
+                ImportProblem::Taken { by }
+            }
+            Err(problem) => problem,
+        };
+        if field == ImportField::Username {
+            self.name_fixes.push(self.refused.len());
+        }
+        self.refused.push(refusal(account, field, stored, problem));
+        None
+    }
+
+    /// Refuses `field` of `account`, proposing `fix`.
+    fn refuse(
+        &mut self,
+        account: AccountId,
+        field: ImportField,
+        stored: Option<&str>,
+        problem: ImportProblem,
+        fix: AccountFix,
+    ) {
+        self.refused.push(ImportRefusal {
+            proposed: Some(fix),
+            ..refusal(account, field, stored, problem)
+        });
+    }
+
+    /// The row's status, session version and public id, refusing what the account table cannot
+    /// hold.
+    fn rest(
+        &mut self,
+        public_ids: PublicIdSource,
+        row: &SourceRow,
+    ) -> (Option<AccountStatus>, Option<AccountPublicId>) {
+        let id = AccountId::new(row.id);
+        let status = match row.status.as_deref() {
+            Some("active") => Some(AccountStatus::Active),
+            Some("disabled") => Some(AccountStatus::Disabled),
+            other => {
+                self.refuse(
+                    id,
+                    ImportField::Status,
+                    other,
+                    ImportProblem::UnknownStatus,
+                    AccountFix::Status(AccountStatus::Disabled),
+                );
+                None
+            }
+        };
+        if row.session_version < 1 {
+            self.refuse(
+                id,
+                ImportField::SessionVersion,
+                Some(row.session_version.to_string().as_str()),
+                ImportProblem::BelowOne,
+                AccountFix::ResetSessionVersion,
+            );
+        }
+        let public_id = match public_ids {
+            PublicIdSource::Generate => Some(AccountPublicId::generate()),
+            PublicIdSource::Column(_) => {
+                let parsed = row.public_id.as_deref().and_then(public_id);
+                if parsed.is_none() {
+                    self.refuse(
+                        id,
+                        ImportField::PublicId,
+                        row.public_id.as_deref(),
+                        ImportProblem::NotAPublicId,
+                        AccountFix::NewPublicId,
+                    );
+                }
+                parsed
+            }
+        };
+        (status, public_id)
+    }
 }
 
 /// Judges `rows` (by id). `linked` counts each account's linked identities, `credentials` each
@@ -54,108 +154,25 @@ pub(super) fn judge(
     linked: &BTreeMap<i64, u64>,
     credentials: &[BTreeMap<i64, u64>],
 ) -> Judged {
-    let mut holders = Holders::default();
-    let mut refused = Vec::new();
+    let mut judge = Judge::default();
     let mut accounts = Vec::with_capacity(rows.len());
     let mut unverified = Vec::new();
-    let mut name_fixes = Vec::new();
     for row in rows {
         let id = AccountId::new(row.id);
-        let before = refused.len();
-        let username = match username(import.policy, row.username.as_deref()) {
-            Ok(name) => match holders.usernames.get(name.as_str()) {
-                Some(&by) => {
-                    refused.push(refusal(
-                        id,
-                        ImportField::Username,
-                        row.username.as_deref(),
-                        ImportProblem::Taken { by },
-                    ));
-                    name_fixes.push(refused.len() - 1);
-                    None
-                }
-                None => {
-                    holders.usernames.insert(name.as_str().to_owned(), id);
-                    Some(name.into_string())
-                }
-            },
-            Err(problem) => {
-                refused.push(refusal(
-                    id,
-                    ImportField::Username,
-                    row.username.as_deref(),
-                    problem,
-                ));
-                name_fixes.push(refused.len() - 1);
-                None
-            }
-        };
-        let email = match email(row.email.as_deref()) {
-            Ok(address) => match holders.emails.get(address.as_str()) {
-                Some(&by) => {
-                    refused.push(refusal(
-                        id,
-                        ImportField::Email,
-                        row.email.as_deref(),
-                        ImportProblem::Taken { by },
-                    ));
-                    None
-                }
-                None => {
-                    holders.emails.insert(address.as_str().to_owned(), id);
-                    Some(address.into_string())
-                }
-            },
-            Err(problem) => {
-                refused.push(refusal(
-                    id,
-                    ImportField::Email,
-                    row.email.as_deref(),
-                    problem,
-                ));
-                None
-            }
-        };
-        let status = match row.status.as_deref() {
-            Some("active") => Some(AccountStatus::Active),
-            Some("disabled") => Some(AccountStatus::Disabled),
-            other => {
-                refused.push(ImportRefusal {
-                    proposed: Some(AccountFix::Status(AccountStatus::Disabled)),
-                    ..refusal(id, ImportField::Status, other, ImportProblem::UnknownStatus)
-                });
-                None
-            }
-        };
-        if row.session_version < 1 {
-            refused.push(ImportRefusal {
-                proposed: Some(AccountFix::ResetSessionVersion),
-                ..refusal(
-                    id,
-                    ImportField::SessionVersion,
-                    Some(row.session_version.to_string().as_str()),
-                    ImportProblem::BelowOne,
-                )
-            });
-        }
-        let public_id = match import.public_id {
-            PublicIdSource::Generate => Some(AccountPublicId::generate()),
-            PublicIdSource::Column(_) => {
-                let parsed = row.public_id.as_deref().and_then(public_id);
-                if parsed.is_none() {
-                    refused.push(ImportRefusal {
-                        proposed: Some(AccountFix::NewPublicId),
-                        ..refusal(
-                            id,
-                            ImportField::PublicId,
-                            row.public_id.as_deref(),
-                            ImportProblem::NotAPublicId,
-                        )
-                    });
-                }
-                parsed
-            }
-        };
+        let before = judge.refused.len();
+        let username = judge.claim(
+            id,
+            ImportField::Username,
+            row.username.as_deref(),
+            username(import.policy, row.username.as_deref()).map(Username::into_string),
+        );
+        let email = judge.claim(
+            id,
+            ImportField::Email,
+            row.email.as_deref(),
+            email(row.email.as_deref()).map(NormalizedEmail::into_string),
+        );
+        let (status, public_id) = judge.rest(import.public_id, row);
         let linked_identities = linked.get(&row.id).copied().unwrap_or(0);
         // §1.3: who stands behind the address, and whether the stored hash still signs in.
         let (standing, password_hash) = match row.email_verified_at {
@@ -181,7 +198,7 @@ pub(super) fn judge(
                     .collect(),
             });
         }
-        if refused.len() != before {
+        if judge.refused.len() != before {
             continue;
         }
         if let (Some(username), Some(email), Some(status), Some(public_id)) =
@@ -202,12 +219,19 @@ pub(super) fn judge(
             });
         }
     }
-    propose_names(import.policy, &holders, &mut refused, &name_fixes);
-    refused.sort_by_key(|refusal| (refusal.account, refusal.field));
+    propose_names(
+        import.policy,
+        &judge.usernames,
+        &mut judge.refused,
+        &judge.name_fixes,
+    );
+    judge
+        .refused
+        .sort_by_key(|refusal| (refusal.account, refusal.field));
     Judged {
         report: ImportReport {
             accounts: u64::try_from(rows.len()).unwrap_or(u64::MAX),
-            refused,
+            refused: judge.refused,
             unverified,
         },
         accounts,
@@ -270,7 +294,7 @@ pub(super) fn public_id(stored: &str) -> Option<AccountPublicId> {
 /// proposed again.
 fn propose_names(
     policy: UsernamePolicy,
-    holders: &Holders,
+    taken: &BTreeMap<String, AccountId>,
     refused: &mut [ImportRefusal],
     name_fixes: &[usize],
 ) {
@@ -283,7 +307,7 @@ fn propose_names(
             .derive(&refusal.stored)
             .or_else(|| policy.derive(&format!("user{}", refusal.account)));
         let free = |name: &Username| {
-            !holders.usernames.contains_key(name.as_str()) && !proposed.contains(name.as_str())
+            !taken.contains_key(name.as_str()) && !proposed.contains(name.as_str())
         };
         let name = base.and_then(|base| {
             if free(&base) {
