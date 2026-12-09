@@ -295,7 +295,7 @@ def crypto_consumers(base):
         ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac", "sha1"}),
         ("hmac", {"argon2", "aes-gcm", "hkdf", "rand"}),
         ("master-key", {"argon2", "aes-gcm", "base64", "sha1"}),
-        ("secret-envelope-format", {"argon2", "aes-gcm", "hkdf", "hmac", "rand", "sha1", "sha2"}),
+        ("secret-envelope-format", {"argon2", "aes-gcm", "hkdf", "hmac", "rand", "sha1", "sha2", "zeroize"}),
         ("secret-envelope", {"argon2", "sha1"}),
     ]:
         deps = resolved(crypto, [feature])
@@ -317,6 +317,7 @@ def crypto_consumers(base):
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::HmacSha256Key::new(&[0; 32])", "HmacSha256Key")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
+    negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretEnvelope::parse("")', "SecretEnvelope")
 
 
 def external_auth_consumer(base):

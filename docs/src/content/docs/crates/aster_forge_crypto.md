@@ -247,7 +247,7 @@ wrapper 之前会 trim key，去掉配置里的首尾空白后旧 envelope 仍�
 仍可恢复：迁移时用 `decrypt_secret` 和旧 key 的原始字节解密，再用合法 key `seal`（或让用户
 重新绑定 MFA）。`MasterKey` 对正在使用的 key 的校验不放宽。
 
-**只检查格式**：`SecretEnvelope::parse(text)`（也实现 `FromStr`/`Display`，feature `secret-envelope-format`）确认一段已存文本是格式正确的 v1 envelope：三段、nonce 是 12 字节、密文非空、都是无填充 URL-safe base64；不需要 key，也不验证内容（只有用 key 打开才认证）。它是 envelope 格式唯一的解析器，`decrypt_secret` 用的也是它。用途是在没有 key 的地方拒绝明文，比如“以密封形式存的配置”的写入检查（#522）。错误只有 `InvalidSecretEnvelope` / `UnsupportedSecretEnvelopeVersion`，`Debug` 不打印 envelope。
+**只检查格式**：`SecretEnvelope::parse(text)`（也实现 `FromStr`/`Display`，feature `secret-envelope-format`）确认一段已存文本是格式正确的 v1 envelope：三段、nonce 是 12 字节、密文至少 16 字节（GCM tag 的长度，空明文的密文正好 16 字节）、都是无填充 URL-safe base64；不需要 key，也不验证内容（只有用 key 打开才认证）。它是 envelope 格式唯一的解析器，`decrypt_secret` 用的也是它。用途是在没有 key 的地方拒绝明文，比如“以密封形式存的配置”的写入检查（#522）。错误只有 `InvalidSecretEnvelope` / `UnsupportedSecretEnvelopeVersion`，`Debug` 不打印 envelope。
 
 产品负责 key 的配置字段名、加载、实体相关 AAD、错误映射和把旧明文值升级为 envelope。
 `CryptoError` 的 secret-envelope variants 只暴露稳定分类，不包含 master key、AAD、

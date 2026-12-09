@@ -68,7 +68,8 @@ cutover: stop old instances before the new one migrates. (#139)
   envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
   write check of a sealed setting does (#522). `SecretEnvelope::parse` (also `FromStr` and
   `Display`) accepts exactly the v1 format `encrypt_secret` writes: three parts, a 12-byte
-  nonce, a non-empty ciphertext, unpadded URL-safe base64; it authenticates nothing. It is the
+  nonce, a ciphertext of at least the 16-byte GCM tag, unpadded URL-safe base64; it
+  authenticates nothing. It is the
   one parser of the format: `decrypt_secret` uses it, and the private `parse_envelope` is gone.
   The new feature pulls only `base64`; `secret-envelope` includes it. Errors and `Debug` never
   show the envelope.
