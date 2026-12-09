@@ -6,7 +6,7 @@ title: "aster_forge_auth"
 
 本 crate 拥有产品无关的本地网页会话机制：严格 JWT 签发/验证、AccountPublicId/SessionId/RefreshJti/SessionVersion 类型，以及（`accounts`）Forge 自己的账号表和会话表：签发、每个请求的会话检查、refresh 轮换、吊销、设备列表和清理。
 
-可选 `login-backoff` feature 另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避；`credentials` 提供所有本地密码路径共用的验证入口（见下文）。
+`credentials` feature 另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避，以及所有本地密码路径共用的验证入口（见下文）。
 
 账号、租户、权限、MFA/step-up、数据库实体/migration、事务、Cookie/CSRF、会话与 token 缓存、审计和最终 HTTP 错误由产品拥有。它不是 OAuth/OIDC Authorization Server，也不属于上游认证客户端 `external_auth` 或加密原语 `crypto`。
 
@@ -20,17 +20,29 @@ title: "aster_forge_auth"
 
 ```toml
 [dependencies]
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["tokens"] }
 # 最小接入示例里的时间来源（`TimeSource`、`SystemClock`）来自 utils。
 aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-`jwt` 是默认 feature，提供 JWT 验证，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）；会话、签发和 refresh 轮换在 `accounts` 里。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
+没有默认 feature（#548）：消费者写明自己用到的。feature 和公开模块按领域对应，每个条目只有一条公开路径：全 crate 共用的条目在 crate 根上，其余从各自的领域模块导入：
 
-只需要 `password`、`login-backoff` 或 `credentials` 的消费者可关闭默认 features，只编译所需能力：
+| 模块 | feature | 内容 |
+| --- | --- | --- |
+| crate 根 | 无（锁序见证和表名要 `accounts`） | `AccountId`、`AccountPublicId`、`SessionVersion`、`SessionId`/`RefreshJti`（`tokens`）、`AuthError`、`AuthTxn`、`AuthConnection`、`stage`、`ACCOUNTS_TABLE` 等表名 |
+| `credentials` | `password`、`credentials` | `PasswordHashRuntime`（`password` 只有它）、`LoginBackoff`、`CredentialVerifier` |
+| `tokens` | `tokens` | `JwtVerifier`、`JwtDomain`、claims；`JwtSigner`、`IdSource`（`accounts`） |
+| `accounts` | `accounts` | `AccountStore`、`ACCOUNTS_DOMAIN`、账号模型和列表；`migrations()`、`import`（`migrations`） |
+| `sessions` | `accounts` | `Sessions`、`SessionProof`、`SessionLock`、`SignedIn`、bearer 会话、pending sign-in 的查找 |
+| `sign_in` | `accounts` | `FirstFactor`、`PendingSignIn`、`SignInLock`、`NoSecondFactors`；`SignInDecision`（`mfa`） |
+| `mfa`、`verification`、`flows` | 同名 | 第二因子；一次性验证 token 与冷却（`VERIFICATION_DOMAIN`）；寄链接的账号流程 |
+
+`tokens` 提供 JWT 验证，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）；会话、签发和 refresh 轮换在 `accounts` 里。原来启用 `jwt` 的消费者改用 `tokens`，`account-flows` 改名 `flows`，`store` 并入 `accounts`，`login-backoff` 并入 `credentials`。
+
+只需要 `password` 或 `credentials` 的消费者只编译所需能力：
 
 ```toml
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["password"] }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["password"] }
 ```
 
 `aster_forge_middleware` 的 `metrics-auth` 就是这样只依赖 `password`。
@@ -39,7 +51,7 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", defau
 
 `verify_password` 是等待语义，账号敏感验证的默认选择：已知账号与未知标识符的虚拟验证（dummy burn）共用同一排队行为，响应时间不泄露账号是否存在。`try_verify_password` 在池满时立即返回 `Busy`，只适用于响应时间不泄露账号信息的固定凭据检查（例如 metrics Basic auth 共享密码）；把它用于登录或 dummy burn 路径会让攻击者用并发请求制造饱和并凭响应时间探测账号存在性（AsterYggdrasil PR #14 的实际教训）。
 
-可选 `login-backoff` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）和 `aster_forge_crypto/sha256`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。auth 自己直接依赖 `aster_forge_logging` 只在 `login-backoff` 和 `mfa` 下发生，但 `aster_forge_logging` 总在依赖树里：auth 始终依赖的 `aster_forge_utils` 总是依赖它。
+`credentials` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）和 `aster_forge_crypto/sha256`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。auth 自己直接依赖 `aster_forge_logging` 只在 `credentials` 和 `mfa` 下发生，但 `aster_forge_logging` 总在依赖树里：auth 始终依赖的 `aster_forge_utils` 总是依赖它。
 
 默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。
 
@@ -88,7 +100,7 @@ let jobs: usize = HASH_JOBS.get();
 
 `SettingError` 的 `setting()` 是设置名（给消息用）；要按设置分支用 `error.is_for::<BackoffThreshold>()`，按类型判断，不比较名字。
 
-运行时配置声明成 `aster_forge_config::ConfigKey<TokenLifetime>` 等，用 `read` 读，放在 `DerivedConfig` 里（#478、#512）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
+运行时配置声明成 `aster_forge_config::system::ConfigKey<TokenLifetime>` 等，用 `read` 读，放在 `DerivedConfig` 里（#478、#512）：存储的值解析不了时**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN。
 
 ## JWT 线格式
 
@@ -96,7 +108,7 @@ JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求�
 
 ## 最小接入
 
-`jwt` feature 只做验证：`JwtVerifier` 和 claims，网关或只验 token 的 WebSocket 服务用它就够了，不带数据库。签发在 `accounts` 里：只有会话 store（`accounts::Sessions`）签 token，而且每对 token 背后都有它写的一行会话。完整流程（迁移、建账号、登录、签发、校验请求、refresh、登出）在 `crates/aster_forge_auth/examples/session_flow.rs`，跑在 SQLite 上：
+`tokens` feature 只做验证：`JwtVerifier` 和 claims，网关或只验 token 的 WebSocket 服务用它就够了，不带数据库。签发在 `accounts` 里：只有会话 store（`sessions::Sessions`）签 token，而且每对 token 背后都有它写的一行会话。完整流程（迁移、建账号、登录、签发、校验请求、refresh、登出）在 `crates/aster_forge_auth/examples/session_flow.rs`，跑在 SQLite 上：
 
 ```bash
 cargo run -p aster_forge_auth --no-default-features --features accounts,migrations --example session_flow
@@ -106,7 +118,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 `sub` 只能是 `AccountPublicId`（#227）：签发只接受它，验证后的 `TokenClaims::sub` 也是它。它的文本形式只有一种，即小写、带连字符的规范 UUID v4（RFC 9562 变体）；`sub` 是整数 id、大写/无连字符/带花括号/URN 形式的 UUID、或别的版本的 UUID 时，token 一律返回 `InvalidToken`。升级前签发的 token（`sub` 是整数 id）因此全部失效，用户重新登录，没有兼容路径。
 
-## 会话（`accounts::Sessions`）
+## 会话（`sessions::Sessions`）
 
 会话表 `aster_forge_auth_sessions` 归 Forge 所有，只有内核写它（47，2026-12-09）。产品把每个会话自己的附加信息（地址、user agent、最后活跃时间、设备名）放在以 `sid` 为键的自己的表里，Forge 从不读它。
 
@@ -136,19 +148,19 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 `AuthError` 只描述机制失败，产品选择状态码、文案和审计 action。token、key 和 JTI 不出现在 Debug/Display。产品审计使用稳定 session/actor 标识，不能记录 refresh 凭据或 JTI。
 
-## 登录失败退避（`login-backoff`）
+## 登录失败退避（`credentials`）
 
 `LoginBackoff` 是产品登录入口（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth）显式调用的三步原语，不是中间件：
 
 ```rust
-use aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
+use aster_forge_auth::credentials::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
 
 // 启动时构建一次，clone 后共享；rate limiting 关闭时用 LoginBackoff::disabled()。
 // time_source：进程唯一的 Arc<dyn TimeSource>，与 aster_forge_db::clock::Clock::new 用的是同一个（#443）。
 let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy::default(), time_source.clone());
 
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
-let source = aster_forge_middleware::actix::client_ip::real_ip_from_headers(
+let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
     req.headers(), peer_ip, &trusted_proxies);
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
@@ -182,16 +194,14 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 ## 本地密码验证入口（`credentials`）
 
-`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。一个 verifier 服务一种标识符：`CredentialVerifier<P>` 的 `P: IdentifierParser` 决定提交的标识符怎么解析，用户名或邮箱登录用 `UsernamePolicy`（解析为 `LoginIdentifier`），WebDAV 账号这类独立命名空间用产品自己的解析器（解析为 `ExactIdentifier`，见下）。`credentials` 只依赖 `password` 和 `login-backoff`，不需要 JWT：
+`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。一个 verifier 服务一种标识符：`CredentialVerifier<P>` 的 `P: IdentifierParser` 决定提交的标识符怎么解析，用户名或邮箱登录用 `UsernamePolicy`（解析为 `LoginIdentifier`），WebDAV 账号这类独立命名空间用产品自己的解析器（解析为 `ExactIdentifier`，见下）。`credentials` 隐含 `password`，带上登录失败退避，不需要 JWT：
 
 ```toml
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["credentials"] }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["credentials"] }
 ```
 
 ```rust
-use aster_forge_auth::{
-    CredentialAttempt, CredentialIdentifier, CredentialOutcome, CredentialVerifier, LoginBackoff,
-};
+use aster_forge_auth::credentials::{CredentialAttempt, CredentialIdentifier, CredentialOutcome, CredentialVerifier, LoginBackoff};
 use aster_forge_validation::username::UsernamePolicy;
 
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
@@ -223,7 +233,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 - **精确标识符（`ExactIdentifier`，#379）**：WebDAV 账号等不是用户名也不是邮箱的账号名。`ExactIdentifier::new(namespace, value)` 只拒绝任何命名空间都不能安全保存的值：空值、超过 `MAX_EXACT_IDENTIFIER_BYTES`（255 字节）、含控制字符（`char::is_control`）或不可见的格式字符（Unicode Cf 类，如零宽空格、双向控制符，与用户名和邮箱解析一致），错误是 `identifier` 字段的 `ValidationError`，不带输入。值原样保存（可以含 `@`、`.`、空格和大小写），只通过 `CredentialIdentifier::login_key()` 读取（lookup 用的就是这个值），`Debug` 只显示命名空间。产品更严格的规则放在自己的 `IdentifierParser` 里、在构造之前检查（Drive 的 WebDAV 账号是 1–64 字节、不含空格和 `:` 的可见 ASCII `0x21–0x7e`，RFC 7617）。通过原始输入检查（非空、不超过 `CredentialLimits` 的标识符上限，否则是 `InvalidInput`）之后被解析器拒绝的输入，与其他无法解析的标识符一样是 `MalformedIdentifier`；两者都不碰退避桶、不 lookup、不哈希：
 
   ```rust
-  use aster_forge_auth::{CredentialIdentifier, CredentialVerifier, ExactIdentifier, IdentifierParser};
+  use aster_forge_auth::credentials::{CredentialIdentifier, CredentialVerifier, ExactIdentifier, IdentifierParser};
 
   #[derive(Debug, Clone, Copy)]
   struct WebdavAccounts;
@@ -246,22 +256,22 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 - **接入前提**：不符合当前 `UsernamePolicy` 的历史用户名无法再用用户名登录（解析失败即拒绝），产品接入前要先迁移这类用户名或让用户改用邮箱登录。
 - **产品保留**：用户名策略的取值、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
-## 账号与锁序（`store`）
+## 账号与锁序
 
-`AccountId(i64)` 是账号的 id（不带 feature），即 Forge 账号表（`ACCOUNTS_TABLE`，`accounts` feature，见下一节）的 `id`。Forge 拥有的 auth 表都存这个 id；MFA 和外部身份表对它有 `ON DELETE RESTRICT` 外键，它们的迁移集合因此 `requires(ACCOUNTS_DOMAIN)`。`ACCOUNTS_DOMAIN` 和 `ACCOUNTS_TABLE` 在 `store` 下就有，引用账号的其他领域不需要 `accounts` feature。
+`AccountId(i64)` 是账号的 id（不带 feature），即 Forge 账号表（`ACCOUNTS_TABLE`，`accounts` feature，见下一节）的 `id`。Forge 拥有的 auth 表都存这个 id；MFA 和外部身份表对它有 `ON DELETE RESTRICT` 外键，它们的迁移集合因此 `requires(ACCOUNTS_DOMAIN)`。`accounts::ACCOUNTS_DOMAIN` 和 `ACCOUNTS_TABLE` 都要 `accounts` feature（原来的 `store` 已并入 `accounts`）。
 
 `AccountPublicId` 是账号的公开身份，也是唯一的 JWT subject（不带 feature）：随机 UUID v4，存在产品 `users` 表自己的列里（服务端用 `AccountPublicId::generate()` 生成、唯一、不再修改），产品把它解析回自己的 `AccountId`。两者之间没有任何转换，公开 id 也不从内部 id 推导。它是身份而不是凭据，知道它不授予任何权限。从字符串只接受规范形式（`FromStr`），从产品的 UUID 列读出时用 `TryFrom<Uuid>`，两者都只接受 v4，错误是 `AccountPublicIdError::{NotCanonical, NotVersion4}`。账号表之后移入 Forge 时（#230 第 2 阶段），这一列原样导入。
 
-`AuthTxn<'t, Stage, Holder = AccountHeld>`（feature `store`）是 auth 写入全局锁序的见证：
+`AuthTxn<'t, Stage, Holder = AccountHeld>`（feature `accounts`）是 auth 写入全局锁序的见证：
 
 **（open →）account → flow → mfa → cooldown → token → identity**
 
 ```toml
 [dependencies]
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["store"] }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["accounts"] }
 ```
 
-`store` 不选数据库 TLS 后端，由产品在 `aster_forge_db` 上选一次。
+`accounts` 不选数据库 TLS 后端，由产品在 `aster_forge_db` 上选一次。
 
 ```rust
 use aster_forge_auth::stage::Flow;
@@ -291,14 +301,16 @@ Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较�
 
 ## 账号表（`accounts`）
 
-`accounts` feature（隐含 `store`、`credentials` 和 `jwt`）提供 Forge 拥有的账号表 `aster_forge_auth_accounts` 和它的 `AccountStore`，domain 是 `ACCOUNTS_DOMAIN`（`com.astercosm.forge.auth.accounts`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`：用账号的产品不会多出验证 token 表，只用验证 token 的产品也不会多出账号表。产品的角色、配额、显示名等仍在产品自己的资料表里，主键引用账号的 `id`（RFC 0001 的公开键）。
+`accounts` feature（隐含 `credentials` 和 `tokens`，也带锁序见证）提供 Forge 拥有的账号表 `aster_forge_auth_accounts` 和它的 `AccountStore`，domain 是 `ACCOUNTS_DOMAIN`（`com.astercosm.forge.auth.accounts`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`：用账号的产品不会多出验证 token 表，只用验证 token 的产品也不会多出账号表。产品的角色、配额、显示名等仍在产品自己的资料表里，主键引用账号的 `id`（RFC 0001 的公开键）。
 
 只使用账号的运行时组件用 `features = ["accounts"]`，跑迁移的组件用 `features = ["accounts", "migrations"]`：
 
 ```rust
-use aster_forge_auth::accounts::{AccountStore, Recency, RegistrationWindow, SessionLock, SignInLock};
-use aster_forge_auth::accounts::SecondFactorInput;
-use aster_forge_auth::mfa::SignInDecision;
+use aster_forge_auth::accounts::{AccountStore, RegistrationWindow};
+use aster_forge_auth::sessions::{Recency, SessionLock};
+use aster_forge_auth::sign_in::SignInLock;
+use aster_forge_auth::sign_in::SecondFactorInput;
+use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_db::schema::ForgeStore as _; // AccountStore::connect_with
 
 // 启动时
@@ -379,7 +391,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 // m…_000002_import_identities：单独的 migration
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-    aster_forge_external_auth::migrations::legacy::identities().run(manager).await?;
+    aster_forge_external_auth::store::legacy::identities().run(manager).await?;
     Ok(())
 }
 ```
@@ -403,7 +415,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 - **修正**：`fix(&manager, &clock, account, AccountFix)` 在升级前改旧表的一行，不用手写 SQL。它在线上的旧表上运行，一个事务：先锁住这一行，新用户名、新地址按导入的规则解析并存规范形式，和别的行相同时拒绝（`AccountFixError::Refused { problem }`），然后写入新值和 `updated_at`（锁之后从 `clock` 读）。旧版本同时不加锁地写别的行时看不到，所以在旧版本停下或空闲时运行，之后再 `check` 一次。命令名和参数是产品的：Forge 只给结构化数据，`ImportRefusal` 的 `Display` 用文字说明问题和修法，产品从 `AccountFix` 拼出自己的命令行（例如 Drive 的 `accounts fix --id 42 --username alice-2`）。
 - **id 的高水位**：新账号的 id 从旧表发出过的最大 id 之后开始，被删掉的最新几行也算在内（PostgreSQL 读旧表的序列，MySQL 读 `AUTO_INCREMENT`（为此在同一个连接上临时把 `information_schema_stats_expiry` 设为 0，读完无论成败都恢复），SQLite 读 `AUTOINCREMENT` 表的 `sqlite_sequence`，都不低于 `MAX(id) + 1`），所以旧用户的 id 不会落到新账号上。PostgreSQL 和 SQLite 在拷贝事务里设置计数器；MySQL 的 `ALTER TABLE … AUTO_INCREMENT` 隐式提交，在提交之后执行，只往上调，中断时重跑会再设一次。导入之后马上注册的账号拿到下一个 id，不会因为序列落后变成可重试的 `GeneratedKeyTaken`。
 - **中断**：在拷贝事务的任何一步停下（进程被杀、连接断开）都什么也没留下，在提交之后停下留下完整的拷贝；两种情况重跑都完成，包括计数器。暂停点 `account_import.emptied`、`account_import.copied`、`account_import.committed` 被测试使用，改名要一起改。
-- **重整**：`reshape(manager)` 在账号导入之后、在它自己记录的 migration 里把旧表变成产品的资料表 `ACCOUNT_PROFILES_TABLE`（`account_profiles`，crate 根上的常量，feature `store`，产品的 entity 和 migration 都从这里取名字）。产品先把自己旧资料表的列加到旧表（可空）并填好，重整之后再删掉旧资料表。三步，每一步都按目录判断，所以 MySQL 上在两条语句之间崩溃后重跑会接着做：
+- **重整**：`reshape(manager)` 在账号导入之后、在它自己记录的 migration 里把旧表变成产品的资料表 `ACCOUNT_PROFILES_TABLE`（`account_profiles`，crate 根上的常量，feature `accounts`，产品的 entity 和 migration 都从这里取名字）。产品先把自己旧资料表的列加到旧表（可空）并填好，重整之后再删掉旧资料表。三步，每一步都按目录判断，所以 MySQL 上在两条语句之间崩溃后重跑会接着做：
   1. 删掉搬走的列（`username`、`email`、`password_hash`、`status`、`must_change_password`、`session_version`、`email_verified_at`、`pending_email`，以及公开 id 列；`created_at`、`updated_at` 留给资料行），同一条语句加上 `id` 指向账号表 `id` 的外键（`ON DELETE RESTRICT`）。`password_hash` 删掉之前旧表都是事实；
   2. 去掉 `id` 自己的计数器（PostgreSQL 的 identity 或序列，MySQL 的 `AUTO_INCREMENT`，SQLite 的 `AUTOINCREMENT`）：资料行的 id 就是账号的 id；
   3. 改名为 `account_profiles`，产品其他表指向它的外键跟着走。
@@ -419,14 +431,14 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 
 ```toml
 [dependencies]
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["mfa"] }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["mfa"] }
 ```
 
 跑迁移的组件（二选一，不要在同一个 `[dependencies]` 里写两次）：
 
 ```toml
 [dependencies]
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["mfa", "migrations"] }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["mfa", "migrations"] }
 ```
 
 ```rust
@@ -485,17 +497,17 @@ match outcome {
 - **替换恢复码**：先删旧码再插新码，都在 auth 事务里。出错时把错误从事务回调返回，事务回滚，否则提交会留下"旧码已删、新码未插"。取消整个事务调用的结果见验证码一节的「取消与超时」；只取消回调里这个方法的 future（比如单独给它套 `timeout`）不会结束事务，这个超时必须作为错误从回调返回，不能吞掉后返回 `Ok`。事务调用返回 `Ok`（已提交）后再展示新码。
 - **恢复码**：默认 10 个（`RecoveryCodeCount`，1 到 32 个），每个 16 个 base32 字符（80 位随机），显示为 `XXXX-XXXX-XXXX-XXXX`，只返回一次。存储的是带固定前缀的 SHA-256：80 位随机量离线无法暴力破解，所以快速哈希足够，按索引查找并用一条条件更新消费（`used_at IS NULL`）。每个码至多使用一次，并发时也一样，且不会被别的账号用掉；输入里的空白和 `-` 忽略、字母转大写。`replace_recovery_codes_in` 整组替换。
 - **尝试预算**：`SecondFactorBudget` 是 cache 的 `GcraLimiter` 上每个账号一个 GCRA 档位（产品 `[rate_limit]` 里的一个 `GcraLimitConfig`），用 `scope` 区分登录和敏感操作；Redis 不可用时的降级策略由产品在构造时传入 `GcraFallback`，没有默认值。**推荐 `GcraFallback::Local`**：运行中降级而不是失败（启动时 fail-fast，运行时降级），代价是 Redis 不可用期间预算变成每个实例各自一份（见下文 N × `burst_size`）。每次检查在任何 MFA store 操作**之前**扣一次尝试（产品在同一事务里自己的锁更早）：超出预算的尝试直接返回 `Limited { retry_after }`，不查询也不写入 MFA 表，所以用不掉账号主人当前的码。到达 store 的次数取决于 bucket 在哪：共享 Redis 时所有实例共用每个账号一个 bucket，并发突发最多 `burst_size` 次到达 store，之后每 `seconds_per_request` 一次；memory cache 下，以及 Redis 不可用且产品选了 `Local` 时，每个实例各有一个 bucket，N 个实例的突发最多 N × `burst_size` 次，回填也是每 `seconds_per_request` N 次；选了 `Refuse` 时，Redis 不可用期间每次检查都返回 `MfaStoreError::Budget`，没有人能通过二次验证，直到 Redis 恢复。通过的尝试同样消耗预算（GCRA 没有重置，靠时间回填）。bucket 表满或 cache 给不出判定时返回 `MfaStoreError::Budget`，按"不放行"处理，也不碰 store。
-- **时钟**：store 构造时从 `ForgeReady` 得到的时钟（`Clock`，#286；生成 `ForgeReady` 时传入，没有默认值，#445；测试传包着 `ManualClock` 的句柄），方法不接收时钟参数。在 MFA 行锁之后读取（需要时间却还没有因子行的写入——第一次注册、导入、生成恢复码——先 ensure 一行空因子行再读，恢复码的使用按那一个码行的锁读），读数是`Clock` 读数的存储形式，一次读数同时用于步数计算（读数的整秒）和这次操作的所有时间戳（微秒）。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或晚到注册过期时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999，三种后端都能存的最晚时间）时返回 `MfaStoreError::Clock`（这一步最多已插入那行空因子行，回滚事务即可）；`adopt_totp_secret_in` 的 `enabled_at` 经共享的 `storable` 校验（截断到微秒；闰秒或超出 1000-01-01T00:00:00 到 `LATEST_STORABLE` 时 `InvalidEntry { AdoptedEnabledAt, Timestamp(TimestampProblem::…) }`）。上界对所有后端统一，取 MySQL 文档写明的 `DATETIME` 范围（最严格的那个）。
+- **时钟**：store 构造时从 `ForgeReady` 得到的时钟（`Clock`，#286；生成 `ForgeReady` 时传入，没有默认值，#445；测试传包着 `ManualClock` 的句柄），方法不接收时钟参数。在 MFA 行锁之后读取（需要时间却还没有因子行的写入——第一次注册、导入、生成恢复码——先 ensure 一行空因子行再读，恢复码的使用按那一个码行的锁读），读数是`Clock` 读数的存储形式，一次读数同时用于步数计算（读数的整秒）和这次操作的所有时间戳（微秒）。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或晚到注册过期时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999，三种后端都能存的最晚时间）时返回 `MfaStoreError::Clock`（这一步最多已插入那行空因子行，回滚事务即可）；导入的 `enabled_at` 经共享的 `storable` 校验（截断到微秒；闰秒或超出 1000-01-01T00:00:00 到 `LATEST_STORABLE` 时 `TotpImportProblem::EnabledAt`）。上界对所有后端统一，取 MySQL 文档写明的 `DATETIME` 范围（最严格的那个）。
 - **事务**：所有写入都在产品的一次 `AuthConnection` 事务里（`*_in(&AuthTxn<'_, Mfa>, …)`）。产品的 flow 消费和 Forge 消费的码一起提交；回调返回错误时一起回滚，码（或步数）恢复可用，但已经在 cache 里扣掉的预算尝试不会退还。
-- **失败模型**：结果只有 `Accepted`、`Rejected`（格式不对、码错误、重放、已用、过期、没有因子，统一一个回答）和 `Limited`。错误是结构化的 `MfaStoreError::{InvalidEntry { field, problem }, SecretUnreadable, Sealing, Clock, AdoptedStepAfterTheWindow, Budget, Database}`。`InvalidEntry` 在任何写入之前拒绝，什么都没写；`Clock` 和 `AdoptedStepAfterTheWindow` 发生在因子行的锁之后，这把锁可能已插入一行空因子行（没有 secret、没有注册，不算因子），从事务回调返回错误让事务回滚即可。错误没有 `#[error(transparent)]`，`Display` 不带 secret、码或驱动文本。
+- **失败模型**：结果只有 `Accepted`、`Rejected`（格式不对、码错误、重放、已用、过期、没有因子，统一一个回答）和 `Limited`。错误是结构化的 `MfaStoreError::{InvalidEntry { field, problem }, SecretUnreadable, Sealing, Clock, Budget, Database}`。`InvalidEntry` 在任何写入之前拒绝，什么都没写；`Clock` 发生在因子行的锁之后，这把锁可能已插入一行空因子行（没有 secret、没有注册，不算因子），从事务回调返回错误让事务回滚即可。错误没有 `#[error(transparent)]`，`Display` 不带 secret、码或驱动文本。
 - **同一个数据库**：所有 `*_in` 调用拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务（连接或连接池不限）。写入落在事务所在的数据库，`status` 读的是验证过的那个；如果事务开在另一个（哪怕迁移相同的）数据库上，写入会落到 `status` 永远看不到的地方，而且不会报错。
 - **删除与重置**：`delete_account_in` 删掉账号的 TOTP 行和所有恢复码，用于删账号和管理员重置 MFA；谁可以这样做由产品决定。两条 DELETE 在同一个 auth 事务里：出错时把错误从回调返回让事务回滚，否则提交可能只删了 TOTP 行、留下恢复码。取消整个事务调用的结果见验证码一节的「取消与超时」；只取消回调里这个方法的 future 不会结束事务，超时必须作为错误从回调返回；事务调用返回 `Ok` 后才能报告重置成功。
-- **接入已有数据**：`adopt_totp_secret_in` 接收产品用自己的 key 和 context 解密出的原始 secret，用 Forge 的 key 和 context 重新封装为活动 secret，供产品一次性的导入迁移使用。`last_used_step: Option<TotpStep>` 带入产品的重放状态：产品已用步数记录里最大的一步。保证针对步数：导入后这一步及更早的步都被拒绝。只有产品记下的是 Forge 会消费的那一步（窗口内两步同码时取较晚的一步）时，这才覆盖产品接受过的所有码；产品若记的是较早一步，同一串数字还可能对较晚那步再被接受一次。不能排除这种情况的产品，像传 `None` 一样在导入前停止验证、等最后一个窗口过去。晚于当前窗口（当前步 + 1 之后）的值返回 `MfaStoreError::AdoptedStepAfterTheWindow`：窗口按行锁之后读的时钟算，此时锁可能已插入一行空因子行，所以它不是 `InvalidEntry`；返回它让事务回滚，硬要提交也只留下那行空因子行，账号仍然没有因子。传 `None` 时重放标记从空开始，前提是产品停止 TOTP 验证的时间足够长，使它最后接受的步不可能还在 Forge 的窗口里：产品最多接受向前一步（和 Forge 一样）且两边时钟一致时是 90 秒（三步）；产品每多接受向前一步、两边时钟每差一步，就再加一步。
+- **接入已有数据**：`mfa::TotpImport`（feature `migrations`）是产品一次性导入自己 TOTP 因子的唯一入口，放在账号导入之后、自己单独记录的一个产品迁移里。产品用自己的 key 和 context 解密出原始 secret，连同账号、启用时间和自己已用步数记录里最大的一步，交给 `ImportedTotp::new(account, TotpImportSecret::new(bytes), enabled_at, last_used_step)`；`TotpImportSecret` 没有显示值的 `Debug` 或 `Display`，drop 时清零，任何拒绝、错误和日志都只带账号 id 和原因，从不带 secret。`TotpImport::new(MfaSecretKeys, Clock)` 用 MFA store 的 key 和进程的时钟：`check(manager, &records)` 只判定不写，`run(manager, records)` 先判定全部记录，再在一个事务里用 Forge 的 key 和 context 重新封装、写入。拒绝（`TotpImportError::Refused`，报告逐条列出账号和 `TotpImportProblem`）：同一账号出现两次（`Duplicate`）、账号表里没有这个存活账号（`UnknownAccount`）、账号已有 Forge 的活动 secret（`FactorExists`）、secret 不在 16 到 64 字节之间（`SecretSize`，多半是 key 或 context 不对）、启用时间存不下（`EnabledAt`）、重放标记晚于当前窗口（`StepAfterTheWindow`）；有任何一条拒绝就什么都不写。所有记录的账号都已经有 Forge secret 时是 `TotpImportOutcome::AlreadyImported`（迁移还没记录时重跑），什么都不做。导入不删除产品的任何东西：删掉产品自己的 MFA 表是产品之后的迁移，在这次导入记录之后。重放标记的保证针对步数：导入后这一步及更早的步都被拒绝。只有产品记下的是 Forge 会消费的那一步（窗口内两步同码时取较晚的一步）时，这才覆盖产品接受过的所有码；不能排除时，像传 `None` 一样在导入前停止验证、等最后一个窗口过去。传 `None` 时重放标记从空开始，前提是产品停止 TOTP 验证的时间足够长：产品最多接受向前一步（和 Forge 一样）且两边时钟一致时是 90 秒（三步），产品每多接受向前一步、两边时钟每差一步，就再加一步。恢复码目前不导入：产品存的是 Argon2 哈希，Forge 存 SHA-256，明文已经没有了，无法转换。
 - **产品保留**：注册与登录挑战的 HTTP flow 及其 flow token、UI、审计事件、哪些账号必须启用 MFA、与 passkey 的关系。邮件验证码这类第二因子不在这里，用 `verification` 的验证码（主体 `product_flow`）。
 
 ## 一次性验证 token（`verification`）
 
-`verification` feature（隐含 `store`）提供一次性链接和验证码，表 `aster_forge_auth_verification_tokens` 归 Forge，domain 是 `DOMAIN`（`com.astercosm.forge.auth`），迁移集合是 `verification::migrations()`（需要 `migrations`），条目 `com.astercosm.forge.auth/m20261203_000001_verification_tokens`。用于账号激活、密码重置、邮箱变更和邮件验证码；用途（purpose）、确认后改什么、邮件、URL 和错误回答都归产品。
+`verification` feature（隐含 `accounts`）提供一次性链接和验证码，表 `aster_forge_auth_verification_tokens` 归 Forge，domain 是 `verification::VERIFICATION_DOMAIN`（`com.astercosm.forge.auth`，原来的根常量 `DOMAIN`），迁移集合是 `verification::migrations()`（需要 `migrations`），条目 `com.astercosm.forge.auth/m20261203_000001_verification_tokens`。用于账号激活、密码重置、邮箱变更和邮件验证码；用途（purpose）、确认后改什么、邮件、URL 和错误回答都归产品。
 
 ```rust
 use aster_forge_auth::stage::Token;
@@ -616,9 +628,9 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 - **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或名额的空闲时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
 - **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，额度也从空开始。
 
-## 寄链接的账号流程（`account-flows`）
+## 寄链接的账号流程（`flows`）
 
-feature `account-flows`（隐含 `accounts`、`verification`、`credentials`）提供 `flows`：密码重置和"再发一次激活邮件"。
+feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `flows`：密码重置和"再发一次激活邮件"。
 
 - **请求路径不碰数据库**：`AccountFlows::request_password_reset(email, ctx)` 和 `request_activation(identifier, ctx)` 不是 `async`，只解析输入、入队、返回，对任何地址（存在与否）都一样。可能的拒绝是 `RequestRefused::{Disabled, Malformed, WorkerStopped}`：密码登录关闭时重置直接 `Disabled`（不解析地址），输入不合法是 `Malformed`，worker 没在运行是 `WorkerStopped`（对所有人都是 503）。
 - **队列**：最多 `DEFERRED_QUEUE_CAPACITY`（1024）个等待中的请求，每个（流程, 地址或用户名）只占一项。队列满时照样回答"已接受"，这一段只记一条 WARN。worker 没在运行时的拒绝也是这一段只记一条 ERROR，worker 启动时记一条 INFO 带上之前拒绝的次数。
@@ -657,43 +669,39 @@ feature `account-flows`（隐含 `accounts`、`verification`、`credentials`）�
 - 会话（`tests/accounts/sessions.rs`，SQLite、PostgreSQL、MySQL）：domain 或 key 不一致的签发器和验证器在启动时被拒；会话在 refresh 到期、版本推进（同时吊销行）或账号被禁用之前有效；refresh 轮换，被换掉的 token 在宽限窗口末尾仍拿到同一对，晚一秒只吊销这个会话、同账号的其他会话不受影响，时钟落后于轮换时也拿到同一对；吊销一台、其他、这台各自只结束那些行；清理只删已结束的行，清理读出候选之后被另一实例刷新的会话（清理时钟走快）留下，`ON DELETE CASCADE` 的附加信息随会话删除，不是 `CASCADE` 的外键让会话 store 拒绝启动并写出表和约束。只在 PostgreSQL 和 MySQL 上跑：同一 token 的两次并发 refresh 拿到同一对、不吊销；清理和版本推进互不等待；清理批次持有事务时，别的账号的 refresh 和新登录不等它（短锁等待）。
 - 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
-- 锁序见证（`tests/account.rs`，SQLite，账号由 `AccountStore` 锁住）：`AuthConnection` 上的事务在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、产品自己声明持有账号、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
-- 账号表（`tests/accounts.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪，不 extend 时 connect 精确列出表和 domain 且不建表；用户名和地址只差大小写或尾部空格是不同的行，查找只找到完全相同的值；store 从不写入的值（状态、地址状态、没有证明时间的 `proven`、有证明时间的其他状态、公开 id、负的会话版本）对读和锁都是 `CorruptRow` 并指出列，其他账号不受影响；新账号带锁返回、字段与提交的一致、时间是插入后读的时钟；被占的用户名（大小写不同也算）和地址是结果、不写入，两者都占时报告用户名；被拒的创建之后事务仍可执行语句并提交；8 个独立连接并发注册同一用户名、或不同用户名同一地址，都恰好一个成功；比序列靠前的显式 id 不会让注册报成名字或地址被占（PostgreSQL 上先是可重试的 `GeneratedKeyTaken`，再试成功）；锁只找存活账号，返回锁下的行和锁后的时钟；第一因子在版本推进、等待激活或认领、禁用之后被拒，`unchecked` 和 `proven` 可以登录；会话的 `Recent` 在 600 秒（两个方向）内成立、601 秒不成立，`Any` 不看时间，禁用和退出所有设备之后要求重新登录；三种证明按 restriction 的矩阵接受或拒绝，refresh token、别的账号的 token、已结束会话的 token 和已禁用账号都被拒；受限会话只能用自己的证明加锁；刷新一小时后的 token 仍按登录时间判断 `Recent`；密码经过 `CredentialVerifier` 按用户名或地址通过并签发会话，已删除账号视为不存在；推进会话版本在后续阶段也可以，回滚时不变，版本用尽时拒绝且不写入；rehash 只替换登录时读到的那个 hash，过时的登录、没有密码和已删除的账号都不写；已删除账号对每个查找、锁和 rehash 都不存在，只有 `any_ever_in` 算它，用户名仍被占、地址可以给新账号。只在 PostgreSQL 和 MySQL 上跑（锁等待视图确认在等）：`lock_session` 在等锁之后读时钟判断 `Recent`；等锁期间提交的禁用或版本推进决定结果；rehash 等改密码的事务提交后什么都不写。迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
+- 锁序见证（`tests/txn.rs`，SQLite，账号由 `AccountStore` 锁住）：`AuthConnection` 上的事务在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、产品自己声明持有账号、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
+- 账号表（`tests/accounts.rs`，会话在 `tests/sessions.rs`；SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪，不 extend 时 connect 精确列出表和 domain 且不建表；用户名和地址只差大小写或尾部空格是不同的行，查找只找到完全相同的值；store 从不写入的值（状态、地址状态、没有证明时间的 `proven`、有证明时间的其他状态、公开 id、负的会话版本）对读和锁都是 `CorruptRow` 并指出列，其他账号不受影响；新账号带锁返回、字段与提交的一致、时间是插入后读的时钟；被占的用户名（大小写不同也算）和地址是结果、不写入，两者都占时报告用户名；被拒的创建之后事务仍可执行语句并提交；8 个独立连接并发注册同一用户名、或不同用户名同一地址，都恰好一个成功；比序列靠前的显式 id 不会让注册报成名字或地址被占（PostgreSQL 上先是可重试的 `GeneratedKeyTaken`，再试成功）；锁只找存活账号，返回锁下的行和锁后的时钟；第一因子在版本推进、等待激活或认领、禁用之后被拒，`unchecked` 和 `proven` 可以登录；会话的 `Recent` 在 600 秒（两个方向）内成立、601 秒不成立，`Any` 不看时间，禁用和退出所有设备之后要求重新登录；三种证明按 restriction 的矩阵接受或拒绝，refresh token、别的账号的 token、已结束会话的 token 和已禁用账号都被拒；受限会话只能用自己的证明加锁；刷新一小时后的 token 仍按登录时间判断 `Recent`；密码经过 `CredentialVerifier` 按用户名或地址通过并签发会话，已删除账号视为不存在；推进会话版本在后续阶段也可以，回滚时不变，版本用尽时拒绝且不写入；rehash 只替换登录时读到的那个 hash，过时的登录、没有密码和已删除的账号都不写；已删除账号对每个查找、锁和 rehash 都不存在，只有 `any_ever_in` 算它，用户名仍被占、地址可以给新账号。只在 PostgreSQL 和 MySQL 上跑（锁等待视图确认在等）：`lock_session` 在等锁之后读时钟判断 `Recent`；等锁期间提交的禁用或版本推进决定结果；rehash 等改密码的事务提交后什么都不写。迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `accounts` 和 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
 - 发送额度（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：每小时 3 次的窗口放行 3 次、第 4 次等到最早的名额空闲（恰好一小时）；每分钟 1 次加每小时 4 次时两个窗口都要有空闲名额，任何一个拒绝都不挪动另一个的名额；两个主体里一个用完时另一个的名额不动；周期相同的窗口跨 `Allowance` 共用名额；调低、调高 `count`；`clear_in` 只清这个用途和这些主体，账号或 pair 主体要求持有账号；pair 限制同一请求方对同一地址，别的地址、别的请求方各自独立；`delete_expired` 删空闲占位行和周期已过的名额，只留还被占着的；只锁住最后一个名额时，读时钟在最后一个锁之后（PostgreSQL 和 MySQL）。普通冷却部分：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期改了就是另一个窗口（旧窗口的名额照样计数直到到期）；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
-cargo test -p aster_forge_auth --all-targets
-cargo test -p aster_forge_auth --doc
-cargo test -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets
-cargo clippy -p aster_forge_auth --features password --all-targets -- -D warnings
-cargo clippy -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets -- -D warnings
-cargo test -p aster_forge_auth --features login-backoff --all-targets
+cargo test -p aster_forge_auth --no-default-features --features tokens --all-targets
+cargo test -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets
+cargo clippy -p aster_forge_auth --no-default-features --features password --all-targets -- -D warnings
+cargo clippy -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets -- -D warnings
+cargo test -p aster_forge_auth --no-default-features --features credentials --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis   # 需要 Docker
-cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
-cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
-cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
-cargo test -p aster_forge_auth --no-default-features --features store --doc
-cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --lib --test accounts
+cargo test -p aster_forge_auth --no-default-features --features accounts,migrations,test-support --lib --test accounts --test sessions --test txn
+cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --doc
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
-cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
-cargo test -p aster_forge_auth --no-default-features --features accounts,mfa,verification,migrations,test-support --test account_import
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test mfa --test verification --test cooldown --test account_import   # 需要 Docker
+cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations,test-support --lib --test verification --test cooldown --test decision_events --test account_import
+cargo test -p aster_forge_auth --no-default-features --features flows,migrations,test-support --lib --test flows
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test sessions --test mfa --test verification --test cooldown --test account_import --test flows   # 需要 Docker
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`accounts` + `migrations`、`mfa` 和 `accounts` + `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`accounts`、`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc；`containers` 在 PostgreSQL 和 MySQL 上跑账号、MFA 与 verification 的表、schema 快照和账号导入；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `accounts` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`tokens`（tests、doctests、Clippy）、`tokens` + `credentials`（tests、doctests、Clippy、rustdoc）、不启用 token 的 `credentials`（tests、Clippy）、`accounts` + `migrations`（账号、会话和锁序见证的 tests、doctests、example、Clippy、rustdoc）、`mfa`、`accounts` + `mfa` + `verification` + `migrations`、`flows` + `migrations`（tests、doctests、Clippy、rustdoc）；`accounts`、`mfa`、`verification`、`flows` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc；`containers` 在 PostgreSQL 和 MySQL 上跑账号、会话、MFA、verification 与 flows 的表、schema 快照和账号导入；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `tokens` + `credentials` + `accounts` + `mfa` + `verification` + `flows` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 
 | 原模块 | Forge 机制 | 产品保留责任 | 行为测试 |
 | --- | --- | --- | --- |
 | Drive JWT encode/decode | `JwtSigner` / `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
-| Drive/Ygg `auth_sessions` 与 refresh 流程 | `accounts::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
+| Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
 | Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
 
@@ -703,4 +711,4 @@ Drive 账号 generation 使用同事务的原子递增，改密、账号级撤�
 
 AsterGate 后续同样以 `AccountPublicId` 为 subject，使用独立 issuer/audience/key，保留自己的实体、即时撤销、system permissions、step-up 和 audit；不能照搬 Drive 的 access 到期窗口。
 
-`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；HMAC 只由 `jwt` 通过 `aster_forge_crypto/hmac` 引入。
+`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；HMAC 只由 `tokens` 通过 `aster_forge_crypto/hmac` 引入。

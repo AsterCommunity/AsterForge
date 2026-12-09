@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use aster_forge_auth::{
+use aster_forge_auth::credentials::{
     BackoffSecondsBounds, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
 };
 use aster_forge_cache::CacheBackend;

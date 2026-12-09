@@ -1,19 +1,27 @@
-//! A session's life on a SQLite database, the path every product takes: migrate, create an
+//! A session's life on a `SQLite` database, the path every product takes: migrate, create an
 //! account, sign in (a first factor, then the second-factor step), issue the session, check a
 //! request against it, refresh it, sign it out.
 
 use std::error::Error;
 use std::sync::Arc;
 
+use aster_forge_auth::AuthConnection;
 use aster_forge_auth::accounts::{
-    AccountStore, Created, FirstFactor, LiveRequest, NewAccount, NewStanding, NoSecondFactors,
-    PasskeyVerification, Recency, Refresh, RegistrationWindow, SecondFactorInput, SessionLock,
-    SessionProof, SessionTokens, Sessions, SignInLock,
+    AccountStore, Created, NewAccount, NewStanding, RegistrationWindow,
+};
+use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
+use aster_forge_auth::sessions::SessionLock;
+use aster_forge_auth::sessions::{
+    LiveRequest, Recency, Refresh, SessionProof, SessionTokens, Sessions,
+};
+use aster_forge_auth::sign_in::SignInLock;
+use aster_forge_auth::sign_in::{
+    FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
 use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{
-    AuthConnection, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, PasswordHashConcurrency,
-    PasswordHashRuntime, RandomIdSource, TokenLifetime, TokenLifetimes,
+use aster_forge_auth::tokens::{
+    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
+    TokenLifetimes,
 };
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction::with_transaction;

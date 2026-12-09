@@ -45,7 +45,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 
 ## 邮件设置类型
 
-模块：`aster_forge_mail::config`
+源码：`src/config.rs`（模块私有，条目从 crate 根导出）
 
 主要类型：
 
@@ -59,10 +59,10 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - `MAIL_TEMPLATE_MAX_BODY_LEN`
 - `MAIL_FROM_NAME_MAX_LEN`
 
-每个邮件设置是一个类型，实现 `aster_forge_config::SettingValue`：产品把设置声明成 `ConfigKey<SmtpHost>` 等（#512），保存时按类型的 `FromStr` 检查并存它的 `Display`，读取时解析成这个类型，`as_str()` / `into_string()` 取出存储的文本。存储形式和原来的 `normalize_*_config_value` 写的完全一样，已有的行原样能解析，升级不会重写。规则：
+每个邮件设置是一个类型，实现 `aster_forge_config::system::SettingValue`：产品把设置声明成 `ConfigKey<SmtpHost>` 等（#512），保存时按类型的 `FromStr` 检查并存它的 `Display`，读取时解析成这个类型，`as_str()` / `into_string()` 取出存储的文本。存储形式和原来的 `normalize_*_config_value` 写的完全一样，已有的行原样能解析，升级不会重写。规则：
 
 - `SmtpHost` 会 trim、转小写，空值表示未配置，非空值不能包含空白字符。
-- SMTP port 是类型化设置 `SmtpPort`（#505）：`1..=65535` 的整数，按 `get::<u16>()` 使用。产品把端口设置声明成 `aster_forge_config::ConfigKey<SmtpPort>`（#512），读取和保存都按这个类型，和其他类型化设置一样：存储的值解析不了时拒绝启动，不会退回默认值。拒绝是 `aster_forge_utils::setting::SettingError`（`SMTP port must be between 1 and 65535`）。
+- SMTP port 是类型化设置 `SmtpPort`（#505）：`1..=65535` 的整数，按 `get::<u16>()` 使用。产品把端口设置声明成 `aster_forge_config::system::ConfigKey<SmtpPort>`（#512），读取和保存都按这个类型，和其他类型化设置一样：存储的值解析不了时拒绝启动，不会退回默认值。拒绝是 `aster_forge_utils::setting::SettingError`（`SMTP port must be between 1 and 65535`）。
 - `MailFromAddress` 会 trim、转小写，空值表示未配置，非空值必须符合 Aster 轻量 email 规则。
 - `MailFromName` 会 trim，最长 128 字节。
 - 加密开关是 `ConfigKey<aster_forge_utils::setting::Switch>`（boolean 类型的定义，存 `true` / `false`）；原来的 `normalize_mail_security_config_value` 已删除。
@@ -89,7 +89,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 示例：
 
 ```rust
-use aster_forge_config::ConfigKey;
+use aster_forge_config::system::ConfigKey;
 use aster_forge_mail::{MailTemplateSubject, SmtpHost};
 use aster_forge_utils::setting::Switch;
 
@@ -244,7 +244,7 @@ store
 
 ## Sender
 
-模块：`aster_forge_mail::sender`
+源码：`src/sender.rs`（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 
@@ -319,7 +319,7 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 
 ## Outbox
 
-模块：`aster_forge_mail::outbox`
+源码：`src/outbox.rs`（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 
@@ -452,7 +452,7 @@ impl aster_forge_mail::MailOutboxDispatchRow for mail_outbox::Model {
 
 ### Runtime Component
 
-模块：`aster_forge_mail::component`
+源码：`src/component.rs`（模块私有，条目从 crate 根导出）
 
 `MAIL_OUTBOX_COMPONENT` 是稳定组件名，默认 API 可用，方便 database、audit 等 crate 声明依赖而不启用 mail runtime 组件。
 
@@ -511,7 +511,7 @@ let mark: MailOutboxMark = retry_mark_sent(
 
 ## Message Model
 
-模块：`aster_forge_mail::message`
+源码：`src/message.rs`（模块私有，条目从 crate 根导出）
 
 主要类型：
 
@@ -544,7 +544,7 @@ let message = MailMessage {
 
 ## Template Registry
 
-模块：`aster_forge_mail::template`
+源码：`src/template.rs`（`template/catalog.rs`、`template/render.rs`、`template/text.rs`）（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 

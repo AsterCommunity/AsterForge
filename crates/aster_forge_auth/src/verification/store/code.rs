@@ -14,7 +14,7 @@ use super::{
     database, ensure_locked, key, live, lock_existing, log_consumed, record, token, write_issue,
 };
 use crate::AuthTxn;
-use crate::account::stage::{Holder, Token};
+use crate::stage::{Holder, Token};
 
 impl VerificationTokenStore {
     /// Issues a code of `policy` for `purpose` and `subject`, superseding any token there. It

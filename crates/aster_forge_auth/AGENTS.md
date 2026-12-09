@@ -2,11 +2,13 @@
 
 本 crate 只负责产品无关的本地会话机制：JWT 校验与 typed claims，以及（`accounts`）Forge 自己的账号表和会话表：签发、每个请求的会话检查、refresh、吊销和设备列表都由内核完成。
 
-可选 `login-backoff` feature 提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`）。`aster_forge_cache` 只在两个 feature 下依赖：`login-backoff` 用于登录失败退避，`mfa` 用于二次验证预算（`SecondFactorBudget`）。来源以 `IpAddr` 传入，客户端 IP 提取与可信代理仍归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4）。什么算失败、调用顺序、429 渲染和开关由产品决定。
+`src/` 按领域分模块（#548），公开路径就是领域模块，每个条目只有一条路径：私有的 `shared`（id、`AuthError`、锁序见证、表名）由 crate 根 re-export（RFC 0004 规则 2，不要把它改成 `pub mod`），其余是公开的领域模块 `credentials`、`tokens`、`accounts`（账号表和 store，以及会话、pending sign-in 两张表的 entity：迁移归 accounts 这个 DB 领域）、`sessions`（会话、会话证明、pending sign-in）、`sign_in`（第一因子、`PendingSignIn`、第二因子步骤）、`mfa`、`verification`、`flows`。依赖只往下：flows → sign_in → {sessions, accounts, mfa, verification} → {credentials, tokens} → shared；同层只允许 sessions → accounts。sign-in 和会话的加锁方法写在 `sign_in/`、`sessions/` 里的 `impl AccountStore` 块中，不要搬回 `accounts/`；`hold`、`hold_signed_in` 留在 `accounts/store.rs`，签名只用账号类型。feature 跟领域走：没有默认 feature，`tokens`、`password`、`credentials`、`accounts`、`migrations`、`mfa`、`verification`、`flows`，测试用 `test-support`、`database-container-tests`、`login-backoff-redis-tests`。
+
+`credentials` feature 提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`）。`aster_forge_cache` 只在两个 feature 下依赖：`credentials` 用于登录失败退避，`mfa` 用于二次验证预算（`SecondFactorBudget`）。来源以 `IpAddr` 传入，客户端 IP 提取与可信代理仍归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4）。什么算失败、调用顺序、429 渲染和开关由产品决定。
 
 可选 `credentials` feature 提供 `CredentialVerifier`：所有本地密码路径的唯一入口，按「用 verifier 的 `IdentifierParser` 解析标识符（`UsernamePolicy` → `LoginIdentifier`，产品解析器 → 原样匹配的 `ExactIdentifier`，#379） → 退避检查 → 产品 lookup → 一个哈希许可内的密码验证（无账号或 hash 不可用时验 dummy）→ 交还账号」的固定顺序执行，拒绝是不透明的 `CredentialRejection`。不要为某个产品路径绕开它、增加读取账号状态的回调、让任何路径排队两次，或用 `#[error(transparent)]` 把驱动消息转进 `Display`。
 
-`AccountId` 是账号表的 id，只在服务端使用；`AccountPublicId`（UUID v4）是账号的公开身份，也是唯一的 JWT subject。不要给 JWT subject 加字符串或整数构造入口、`AccountId` 与 `AccountPublicId` 之间的转换，或接受非规范形式的解析。`AuthTxn<'t, Stage>`（`store`）见证全局锁序 account → flow → mfa → cooldown → token → identity。见证只从 `aster_forge_db` 的事务边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开，入口是 `AuthConnection`（`TransactionSource`，#477）：`with_transaction`、`with_effects` 和它们的 retry 形式都接收它，不要另写 auth 专用的边界函数；借用回调的事务，构造函数 crate 私有；`transaction()` 只借出 `&aster_forge_db::transaction::TransactionRef`（`ConnectionTrait` + `InTransaction`，可传给其他领域的 `_in` 方法）。不要加公开构造入口、接收产品事务（包括 savepoint）的入口、`Clone`/`Copy`、回退的阶段转换、交出原始 `DatabaseTransaction` 或事务控制（begin/commit/rollback）的方法，也不要为见证另写一个事务边界。见证只约束 Forge 的 store，产品经 `transaction()` 的自有 SQL 自己守锁序。新的 store 方法要求自己那一阶段的 `AuthTxn`（需要账号的还要 `AccountHeld`），只往后 `advance`。 只有 `AccountStore` 的锁能进入 `stage::Account`（`AuthTxn::account_locked` 是 `pub(crate)`，只在锁住账号行之后调用）：不要把它重新公开，也不要为测试加公开入口，测试经 `AccountStore` 锁真实的账号（`tests/account_support`）。引用账号的表（MFA、外部身份）对 `ACCOUNTS_TABLE` 的 `id` 建 `ON DELETE RESTRICT` 外键，集合 `requires(ACCOUNTS_DOMAIN)`；新的此类表照做。管理员写入只经 `lock_for_admin`（按 id 升序锁操作者和目标，先判断操作者），清理已删除账号只经 `lock_deleted`，不要加绕过它们的锁。
+`AccountId` 是账号表的 id，只在服务端使用；`AccountPublicId`（UUID v4）是账号的公开身份，也是唯一的 JWT subject。不要给 JWT subject 加字符串或整数构造入口、`AccountId` 与 `AccountPublicId` 之间的转换，或接受非规范形式的解析。`AuthTxn<'t, Stage>`（`accounts`）见证全局锁序 account → flow → mfa → cooldown → token → identity。见证只从 `aster_forge_db` 的事务边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开，入口是 `AuthConnection`（`TransactionSource`，#477）：`with_transaction`、`with_effects` 和它们的 retry 形式都接收它，不要另写 auth 专用的边界函数；借用回调的事务，构造函数 crate 私有；`transaction()` 只借出 `&aster_forge_db::transaction::TransactionRef`（`ConnectionTrait` + `InTransaction`，可传给其他领域的 `_in` 方法）。不要加公开构造入口、接收产品事务（包括 savepoint）的入口、`Clone`/`Copy`、回退的阶段转换、交出原始 `DatabaseTransaction` 或事务控制（begin/commit/rollback）的方法，也不要为见证另写一个事务边界。见证只约束 Forge 的 store，产品经 `transaction()` 的自有 SQL 自己守锁序。新的 store 方法要求自己那一阶段的 `AuthTxn`（需要账号的还要 `AccountHeld`），只往后 `advance`。 只有 `AccountStore` 的锁能进入 `stage::Account`（`AuthTxn::account_locked` 是 `pub(crate)`，只在锁住账号行之后调用）：不要把它重新公开，也不要为测试加公开入口，测试经 `AccountStore` 锁真实的账号（`tests/account_support`）。引用账号的表（MFA、外部身份）对 `ACCOUNTS_TABLE` 的 `id` 建 `ON DELETE RESTRICT` 外键，集合 `requires(ACCOUNTS_DOMAIN)`；新的此类表照做。管理员写入只经 `lock_for_admin`（按 id 升序锁操作者和目标，先判断操作者），清理已删除账号只经 `lock_deleted`，不要加绕过它们的锁。
 
 可选 `accounts` feature 拥有 `aster_forge_auth_accounts`（domain `com.astercosm.forge.auth.accounts`，`accounts::migrations()` 需要 `migrations`）。entity 只在 `accounts/rows.rs` 里可见，所有查找和锁都从 `live()`（`deleted_at IS NULL`）开始；写入要么作用于已锁住的存活行（`set_session_version`），要么自己带 `deleted_at IS NULL` 条件（`replace_hash`）。`any_ever` 和 `insert` 被拒后的用户名、地址检查（`taken_key`）是仅有的不经 `live()` 的读，不要在别处直接读表，也不要加不过 `live()` 的公开读。锁（`lock`、`lock_first_factor`、`lock_session`）和 `create` 只接受 `AuthTxn<'_, Open, NoAccount>`，锁是事务里的第一条语句，时钟在锁（或插入）之后读，判断只用锁下读到的行；`Held` 只由 store 构造。`create` 不先读（`insert_locked`），不要改成先查再插；名字和地址都没被占时是生成的键被占（PostgreSQL 落后的序列或公开 id），换新键重试一次，之后是可重试的 `GeneratedKeyTaken`。`lock_session` 只有一个，接受密封的 `SessionKind`（三种证明），不要为某种证明另加加锁方法。`rehash` 是一条带旧 hash 条件的更新，不要改成先读后写。`SessionProof` 只来自无 restriction 的访问 token，登录时间是产品 session 行的创建时间而不是 `iat`；不要给证明类型加公开构造入口或从 `FirstFactor` 转换。列表只有 keyset 分页（47 定，2026-12-09），不要加 offset 窗口；`AccountScope` 只能变成 `id IN (子查询)`，不要给它加别的拼接方式；`restrict` 和 `page_in` 都从 `live()` 的条件出发，已删除账号只经 `page_deleted_in` 和 `labels_in`。计数只有 `count_in`，不要给 `page_in` 加总数或开关。列表遇到读不出的行放进 `unreadable` 并只记 id 和列名，不要让一行坏数据挡住整个列表，也不要在日志里写值；单个读取仍然报 `CorruptRow`。账号导入（`accounts::import`）在旧表还有 `password_hash` 时每次都清空账号表再整张拷贝，这是“旧表是事实”的保证，不要改成增量或 upsert；所有拒绝在写入之前一次列出，不要在拷贝中途跳过或修正行；`Display`、`Debug` 和日志不写地址；命令行语法属于产品，Forge 只给 `AccountFix` 等结构化数据。重整（`reshape`）每一步都按目录判断、可重跑，不要改成按迁移记录判断；SQLite 上从不切换 `foreign_keys`（打开时拒绝），MySQL 上关掉的 `foreign_key_checks` 在同一个固定连接上无论成败都要打开回去。`UsernamePolicy` 拒绝 `~` 和超过 64 个字符是这张表的契约（`~<id>` 留给释放的名字），不要放宽。
 
@@ -16,34 +18,31 @@
 
 同一 feature 还拥有 `aster_forge_auth_verification_cooldowns`（同一 domain 的第二个条目），存发送额度的名额：每个窗口（`AllowanceWindow`，`count` 次每 `period`）的每个名额一行，主键 `(subject_digest, purpose, period_secs, slot)`，窗口按周期命名，周期相同的窗口跨 `Allowance` 共用名额。`CooldownStore::try_take_in` 是唯一的占用入口，多窗口、多主体全有或全无：按 (digest, 周期, 编号) 排序逐行 ensure-and-lock（每行在自己的锁下读出，`aster_forge_db::lock::ensure_locked`），最后一个锁之后才读时钟；拒绝不挪动任何名额（不延长、不部分占用）。`clear_in` 删一个用途下这些主体的名额（用过链接或换地址时）。表里只存编码后主体在 `CooldownKey`（标签 `aster-forge/verification-cooldown/v1`）下的 HMAC，不存地址或无 key 哈希；编码（`address:`、token 主体原样、pair 为 `<主体>|address:<地址>`）和标签是持久化契约，改了会让已占用的名额全部失效。不要为额度加 GCRA/缓存路径、单窗口或单主体的第二个入口或区分"为什么用完"的返回值。排序只覆盖一次调用：文档和注释不要声称跨调用也不会死锁，也不要把 `try_take_in` 改成消耗见证、一个事务只能调一次（邮箱变更要在同一事务里先对账号、再对新地址做两次不同回答的决定）；跨调用的规则是每个事务按同一顺序调用，`tests/cooldown.rs` 钉住了同序排队和反序死锁两种情况。`delete_expired`（`cooldown/upkeep.rs`）和 `clear_in` 都先不加锁读出行，再按主键顺序逐个按完整主键锁（清理用 `SKIP LOCKED`，`clear_in` 等待），最后逐行按完整主键删：不要改回一条 `DELETE … IN/OR` 或范围的 `FOR UPDATE`（锁的顺序由执行计划决定，会和按主键顺序加锁的占用死锁；MySQL 在小表上整表扫描，会锁住别的主体的行）。清理的 fence 是选中时读到的 `available_at`，删之前在锁下再比一次，不要退回只用 `available_at <= now`（时钟偏差超过周期时会删掉刚被占用的名额）。token 表仍用共用的 `delete_fenced`。暂停点 `verification_cooldowns.locked`（每锁一行触发一次）、`verification_cooldowns.clear_read` 和 `verification_cleanup.expired_selected` 被 `tests/cooldown.rs` 的交错测试使用，改名要一起改。
 
-产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn`、Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）和账号导入对产品表的一次性读取与重整（`accounts::import`，只经产品 migration 的 `SchemaManager`，按产品给的名称）；JWT、密码、退避和 credentials 的代码不得依赖它。
+产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `accounts` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn`、Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）和账号导入对产品表的一次性读取与重整（`accounts::import`，只经产品 migration 的 `SchemaManager`，按产品给的名称）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
 ## 验证
 
 ```bash
-cargo test -p aster_forge_auth
-cargo test -p aster_forge_auth --all-targets
-cargo test -p aster_forge_auth --doc
-cargo clippy -p aster_forge_auth --all-targets -- -D warnings
-cargo test -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets
-cargo clippy -p aster_forge_auth --no-default-features --features jwt,credentials --all-targets -- -D warnings
-cargo test -p aster_forge_auth --features login-backoff --all-targets
+cargo test -p aster_forge_auth --no-default-features --features tokens --all-targets
+cargo test -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets
+cargo clippy -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets -- -D warnings
+cargo test -p aster_forge_auth --no-default-features --features credentials --all-targets
 cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis
-cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets -- -D warnings
-cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
-cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
-cargo test -p aster_forge_auth --no-default-features --features store --doc
-cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --lib --test accounts
+cargo test -p aster_forge_auth --no-default-features --features accounts,migrations,test-support --lib --test accounts --test sessions --test txn
+cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --doc
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
-cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
-cargo test -p aster_forge_auth --no-default-features --features accounts,mfa,verification,migrations,test-support --test account_import
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test mfa --test verification --test cooldown --test account_import
+cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations,test-support --lib --test verification --test cooldown --test decision_events --test account_import
+cargo test -p aster_forge_auth --no-default-features --features flows,migrations,test-support --lib --test flows
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test sessions --test mfa --test verification --test cooldown --test account_import --test flows
+cargo clippy -p aster_forge_auth --all-targets --all-features -- -D warnings
 bash scripts/test-auth-features.sh
 ```
 
+产品的 TOTP 因子只经 `mfa::TotpImport` 导入：先判定全部记录、有拒绝就什么都不写，再一个事务写入；不要加回逐账号的公开导入入口（`adopt_totp_secret_in` 已删除，写入步骤 `store/adopt.rs` 是 crate 私有的），也不要让拒绝、错误或日志带 secret（`TotpImportSecret` 没有显示值的 `Debug`）。导入不删产品的表。
+
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 
-JWT 校验（jwt、ids）由默认 `jwt` feature 启用，不带数据库；签发（`JwtSigner` 的签名、`IdSource`）只在 `accounts` 下，由会话 store 调用。关闭默认 feature 后，密码验证、退避和 credentials 可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
+JWT 校验（`tokens` 模块）由 `tokens` feature 启用，不带数据库；签发（`JwtSigner` 的签名、`IdSource`）只在 `accounts` 下，由会话 store 调用。`password`、`credentials` 不带 `tokens` 时可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
 
 refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refresh id 在 `REFRESH_REUSE_GRACE` 内返回同一对，之后只吊销这个会话；不要恢复进程内协调器或按账号全部吊销。宽限窗口的年龄是墙钟差，为负（本实例时钟落后于轮换的实例、时钟回拨）时饱和为零、算在窗口内，不要加回 `age >= 0` 的下限。
 

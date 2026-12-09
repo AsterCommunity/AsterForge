@@ -18,7 +18,7 @@ pub const MAX_TOTP_SECRET_BYTES: usize = 64;
 
 /// A TOTP time step: unix seconds divided by [`TOTP_STEP_SECONDS`], so never negative. The
 /// replay marker of an active secret is the latest step accepted for it; see
-/// [`MfaStore::adopt_totp_secret_in`](super::MfaStore::adopt_totp_secret_in).
+/// `TotpImport` (feature `migrations`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TotpStep(i64);
 

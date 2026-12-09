@@ -1,8 +1,8 @@
 //! Two runtimes claim one firing (#449): the claim's `UPDATE` alone decides, whatever the loser
 //! read or waited for. `SQLite` runs one writer at a time, so the facade tests cover it.
 
-use aster_forge_db::interleave::Scenario;
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+use aster_forge_db::testing::interleave::Scenario;
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 
 use super::*;
 

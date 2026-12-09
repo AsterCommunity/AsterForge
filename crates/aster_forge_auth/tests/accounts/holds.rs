@@ -4,7 +4,7 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_db::interleave::Scenario;
+use aster_forge_db::testing::interleave::Scenario;
 
 use super::*;
 

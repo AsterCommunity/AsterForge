@@ -43,7 +43,7 @@ fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
 
 /// `n` independent connections to the same database, each a pool of exactly one connection,
 /// for transactions that really race; a test observes a contender's lock wait through its
-/// session (`aster_forge_db::lock_wait::Session::of`). On `SQLite` they are separate
+/// session (`aster_forge_db::testing::lock_wait::Session::of`). On `SQLite` they are separate
 /// connections to one file: writers then contend for the file lock, and a loser may fail with
 /// `SQLITE_BUSY` instead of waiting.
 pub async fn independent_connections(database: &TestDatabase, n: usize) -> Vec<DatabaseConnection> {

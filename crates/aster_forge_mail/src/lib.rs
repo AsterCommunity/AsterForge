@@ -25,7 +25,7 @@
 //!
 //! The SMTP TLS backend is chosen at compile time (RFC 0003, #166): one of
 //! `rustls-aws-lc-rs` (the default) or `native-tls`, or none, in which case
-//! settings that require TLS fail with [`sender::MailDeliveryError::Tls`] before connecting.
+//! settings that require TLS fail with [`MailDeliveryError::Tls`] before connecting.
 #![cfg_attr(
     not(test),
     deny(
@@ -48,16 +48,12 @@ compile_error!(
 
 #[cfg(feature = "runtime-component")]
 mod component;
-pub mod config;
-pub mod message;
-#[cfg(feature = "migrations")]
-mod migrations;
-pub mod outbox;
+mod config;
+mod message;
+mod outbox;
 mod redacted;
-pub mod sender;
-#[cfg(feature = "store")]
-mod store;
-pub mod template;
+mod sender;
+mod template;
 #[cfg(test)]
 mod test_smtp;
 
@@ -74,25 +70,25 @@ pub use config::{
 };
 pub use message::{MailMessage, MailRecipient};
 #[cfg(feature = "migrations")]
-pub use migrations::{legacy, migrations};
+pub use outbox::migrations::{legacy, migrations};
+#[cfg(feature = "store")]
+pub use outbox::store::{
+    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
+    MailOutboxStore, MailOutboxStoreError,
+};
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
     MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxClaim, MailOutboxDelivery,
     MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
     MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
     MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox,
-    retry_mark_sent, truncate_error,
+    retry_delay_secs, retry_mark_sent, truncate_error,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
     MailSendResult, MailSendTimeout, MailSendTimeoutError, MailSender, MailSettingsProblem,
     MemoryMailSender, SmtpFailure, SmtpFailureKind, SmtpMailSender, memory_sender,
     memory_sender_ref, send_rendered_with, smtp_sender,
-};
-#[cfg(feature = "store")]
-pub use store::{
-    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
-    MailOutboxStore, MailOutboxStoreError,
 };
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,

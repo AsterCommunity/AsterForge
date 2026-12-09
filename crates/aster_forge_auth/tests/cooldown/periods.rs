@@ -17,7 +17,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     .await
     .expect("no domain");
     let error = CooldownStore::connect_with(&ready, key()).expect_err("not extended");
-    assert_eq!(error.domain(), &DOMAIN);
+    assert_eq!(error.domain(), &VERIFICATION_DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(
         error
@@ -46,7 +46,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
         ],
         "the account tables, which cooldown tests lock accounts in, come along"
     );
-    assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, DOMAIN);
+    assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, VERIFICATION_DOMAIN);
     let store = CooldownStore::connect_with(&ready, key()).expect("store");
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];

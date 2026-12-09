@@ -1,7 +1,7 @@
 //! Public CORS response-factory contracts, including transport parity.
 #![cfg(any(feature = "actix", feature = "axum"))]
 
-use aster_forge_middleware::shared::cors::{
+use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareErrorKind, CorsRejection, RuntimeCorsPolicy,
 };
 use http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -309,7 +309,7 @@ fn assert_wire(case: Case, calls: &Calls, wire: &Wire) {
 
 #[cfg(feature = "axum")]
 async fn axum_wire(case: Case) -> Wire {
-    use aster_forge_middleware::axum::cors::{RuntimeCorsConfig, runtime_cors};
+    use aster_forge_middleware::cors::axum::{RuntimeCorsConfig, runtime_cors};
     use axum::{
         Router,
         body::{Body, to_bytes},
@@ -385,7 +385,7 @@ async fn axum_wire(case: Case) -> Wire {
 #[cfg(feature = "actix")]
 async fn actix_wire(case: Case) -> Wire {
     use actix_web::{App, HttpResponse, test, web};
-    use aster_forge_middleware::actix::cors::{RuntimeCors, RuntimeCorsConfig};
+    use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
     let calls = Arc::new(Calls::default());
     let errors = calls.clone();
     let mut config = RuntimeCorsConfig::new(

@@ -1,0 +1,488 @@
+//! Bearer sessions (a launcher's): live until they end like a browser session, rotated in place
+//! with a fence, capped per account, revoked apart from browser sessions, and never acting as a
+//! signed-in user.
+
+use aster_forge_auth::sessions::BearerSessions;
+use aster_forge_auth::sessions::{Actor, AdminLock};
+use aster_forge_auth::sessions::{BearerIssue, IssuedBearer, SessionCredential};
+
+use super::*;
+
+/// A launcher token lives a day.
+const BEARER_LIFETIME: TokenLifetime = TokenLifetime::secs::<86_400>();
+
+/// What issuing a bearer session of `account` the real way at `signed_in` gives, keeping at most
+/// `keep` per account.
+async fn issue_bearer(
+    db: &DatabaseConnection,
+    account: &Account,
+    signed_in: i64,
+    keep: BearerSessions,
+) -> Result<IssuedBearer, Restriction> {
+    let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
+        .await
+        .expect("migrate");
+    let accounts = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store");
+    let sessions = sessions_at(db, signed_in).await;
+    let no_second = NoSecondFactors::connect(&ready)
+        .await
+        .expect("no second factors");
+    let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
+            panic!("the account may sign in");
+        };
+        let signed_in = no_second
+            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+            .await?
+            .expect("signed in");
+        Ok::<_, AccountStoreError>(
+            match sessions
+                .issue_bearer_in(signed_in, BEARER_LIFETIME, keep)
+                .await?
+            {
+                BearerIssue::Issued(_, issued) => Ok(issued),
+                BearerIssue::Restricted(_, restriction) => Err(restriction),
+            },
+        )
+    })
+    .await
+    .expect("issue")
+}
+
+/// A bearer session of `account` issued the real way at `signed_in`, keeping at most `keep` per
+/// account: its `sid` and token.
+async fn bearer_session(
+    db: &DatabaseConnection,
+    account: &Account,
+    signed_in: i64,
+    keep: BearerSessions,
+) -> (SessionId, String) {
+    let issued = issue_bearer(db, account, signed_in, keep)
+        .await
+        .expect("an unrestricted account");
+    let session = issued.session().clone();
+    (session, issued.into_token().into_string())
+}
+
+/// The launcher's invalidate of `token` under `account`'s lock at `now`.
+async fn invalidated(db: &DatabaseConnection, account: AccountId, token: &str, now: i64) -> bool {
+    let sessions = sessions_at(db, now).await;
+    let store = ready_store(db, Arc::new(ManualClock::new(at(now)))).await;
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let AccountLock::Held(held) = store.lock(auth, account).await? else {
+            panic!("live");
+        };
+        sessions.revoke_bearer_in(&held, token).await
+    })
+    .await
+    .expect("invalidate")
+}
+
+/// Whether `token` has a live bearer session at `now`.
+async fn bearer_live(db: &DatabaseConnection, token: &str, now: i64) -> bool {
+    sessions_at(db, now)
+        .await
+        .bearer(token)
+        .await
+        .expect("read")
+        .is_some()
+}
+
+/// The rotation of `token` under `account`'s lock, the store's clock at `now`.
+async fn rotated(
+    db: &DatabaseConnection,
+    account: AccountId,
+    token: &str,
+    now: i64,
+) -> Option<IssuedBearer> {
+    let sessions = sessions_at(db, now).await;
+    let store = ready_store(db, Arc::new(ManualClock::new(at(now)))).await;
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let AccountLock::Held(held) = store.lock(auth, account).await? else {
+            panic!("live");
+        };
+        sessions
+            .rotate_bearer_in(&held, token, BEARER_LIFETIME)
+            .await
+    })
+    .await
+    .expect("rotate")
+}
+
+const KEEP: BearerSessions = BearerSessions::new::<10>();
+
+/// A bearer session is live until its expiry, a version bump or the account's disabling ends it;
+/// it is listed as a bearer session; its token is no access token.
+pub(super) async fn a_bearer_session_is_live_until_it_ends(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (session, token) = bearer_session(&db, &alice, T0, KEEP).await;
+    assert_eq!(token.len(), 32, "32 hex characters, as launchers know them");
+    let request = sessions_at(&db, T0)
+        .await
+        .bearer(&token)
+        .await
+        .expect("read")
+        .expect("issued");
+    assert_eq!(
+        (request.account().id(), request.session()),
+        (alice.id(), &session)
+    );
+    assert!(
+        !bearer_live(&db, "0123456789abcdef0123456789abcdef", T0).await,
+        "unknown"
+    );
+    assert_eq!(
+        sessions_at(&db, T0)
+            .await
+            .list_in(&db, alice.id())
+            .await
+            .expect("list")
+            .iter()
+            .map(|info| (info.session.clone(), info.credential))
+            .collect::<Vec<_>>(),
+        vec![(session, SessionCredential::Bearer)],
+        "listed as a bearer session"
+    );
+    assert!(
+        sessions_at(&db, T0)
+            .await
+            .live(&token)
+            .await
+            .expect("read")
+            .is_none(),
+        "a bearer token makes no session proof"
+    );
+    assert!(
+        !bearer_live(&db, &token, T0 + BEARER_LIFETIME.get::<i64>()).await,
+        "expired"
+    );
+
+    bump(&db, &store, alice.id()).await;
+    assert!(!bearer_live(&db, &token, T0).await, "the bump ended it");
+    let moved = locked(&db, &store, alice.id()).await.expect("live");
+    let (_, again) = bearer_session(&db, &moved, T0, KEEP).await;
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET status = 'disabled' WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
+    assert!(!bearer_live(&db, &again, T0).await, "a disabled account");
+    close(database, db).await;
+}
+
+/// The rotation gives a new token on the same `sid` and stops the old one; a second rotation of
+/// the old token (a concurrent refresh, a replay) gets nothing, as does another account's lock.
+pub(super) async fn a_rotation_replaces_the_token_once(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(
+        &db,
+        &store,
+        "bobby",
+        "bob@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    let (session, first) = bearer_session(&db, &alice, T0, KEEP).await;
+    assert!(
+        rotated(&db, bob.id(), &first, T0 + 10).await.is_none(),
+        "another account's lock rotates nothing"
+    );
+    let second = rotated(&db, alice.id(), &first, T0 + 10)
+        .await
+        .expect("the current token rotates");
+    assert_eq!(second.session(), &session, "the same sid");
+    let second = second.into_token().into_string();
+    assert_ne!(second, first, "a new token");
+    assert!(
+        !bearer_live(&db, &first, T0 + 10).await,
+        "the old token stops"
+    );
+    assert!(
+        bearer_live(&db, &second, T0 + 10).await,
+        "the new one is live"
+    );
+    assert!(
+        rotated(&db, alice.id(), &first, T0 + 11).await.is_none(),
+        "the old token rotates nothing a second time"
+    );
+    assert!(
+        bearer_live(&db, &second, T0 + BEARER_LIFETIME.get::<i64>()).await,
+        "the rotation renewed the expiry"
+    );
+    assert!(
+        !invalidated(&db, alice.id(), &first, T0 + 12).await,
+        "the replaced token invalidates nothing"
+    );
+    assert!(
+        bearer_live(&db, &second, T0 + 12).await,
+        "the rotated session stays"
+    );
+    assert!(
+        !invalidated(&db, bob.id(), &second, T0 + 12).await,
+        "nor does another account's lock"
+    );
+    assert!(
+        invalidated(&db, alice.id(), &second, T0 + 12).await,
+        "the current token invalidates"
+    );
+    assert!(!bearer_live(&db, &second, T0 + 12).await, "invalidated");
+    close(database, db).await;
+}
+
+/// Issuing beyond the cap revokes the oldest live bearer sessions, by their latest rotation or
+/// issue; browser sessions don't count.
+pub(super) async fn the_cap_revokes_the_oldest_bearer_sessions(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let keep = BearerSessions::new::<2>();
+    let (browser, _) = live_session(&db, &alice, T0).await;
+    let (_, oldest) = bearer_session(&db, &alice, T0, keep).await;
+    let (_, middle) = bearer_session(&db, &alice, T0 + 10, keep).await;
+    let oldest = rotated(&db, alice.id(), &oldest, T0 + 20)
+        .await
+        .expect("rotates")
+        .into_token()
+        .into_string();
+    let (_, newest) = bearer_session(&db, &alice, T0 + 30, keep).await;
+    assert_eq!(
+        (
+            bearer_live(&db, &oldest, T0 + 30).await,
+            bearer_live(&db, &middle, T0 + 30).await,
+            bearer_live(&db, &newest, T0 + 30).await,
+        ),
+        (true, false, true),
+        "the least recently rotated or issued one went"
+    );
+    assert!(
+        is_live_request(&db, &browser.access_token, T0 + 30).await,
+        "the browser session doesn't count"
+    );
+    close(database, db).await;
+}
+
+/// A launcher's sign out ends the account's bearer sessions only; a browser's "sign out other
+/// devices" ends browser sessions only; and a bearer row never acts for a session proof.
+pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (this, this_live) = live_session(&db, &alice, T0).await;
+    let (other, _) = live_session(&db, &alice, T0).await;
+    let (_, launcher) = bearer_session(&db, &alice, T0, KEEP).await;
+    let proof = SessionProof::new(&this_live).expect("a proof");
+    let sessions = sessions_at(&db, T0).await;
+
+    let others = with_transaction(&AuthConnection::new(&db), async |auth| {
+        let SessionLock::Held(held) = store.lock_session(auth, &proof, Recency::Any).await? else {
+            panic!("live");
+        };
+        sessions.revoke_others_in(&held).await
+    })
+    .await
+    .expect("revoke others");
+    assert!(
+        bearer_live(&db, &launcher, T0).await,
+        "the launcher stays signed in"
+    );
+    assert_eq!(others, 1, "the other browser session only");
+    assert!(!is_live_request(&db, &other.access_token, T0).await);
+
+    let revoked = with_transaction(&AuthConnection::new(&db), async |auth| {
+        let AccountLock::Held(held) = store.lock(auth, alice.id()).await? else {
+            panic!("live");
+        };
+        sessions.revoke_bearers_in(&held).await
+    })
+    .await
+    .expect("sign out the launchers");
+    assert!(
+        is_live_request(&db, &this.access_token, T0).await,
+        "the browser stays signed in"
+    );
+    assert_eq!(revoked, 1, "the launcher session only");
+    assert!(
+        !bearer_live(&db, &launcher, T0).await,
+        "the launcher signed out"
+    );
+    assert_eq!(
+        locked(&db, &store, alice.id())
+            .await
+            .expect("live")
+            .session_version(),
+        alice.session_version(),
+        "no version bump"
+    );
+
+    let (_, again) = bearer_session(&db, &alice, T0, KEEP).await;
+    let by_admin = with_transaction(&AuthConnection::new(&db), async |auth| {
+        let AdminLock::Held(held) = store
+            .lock_for_admin(auth, &Actor::Offline, alice.id(), Recency::Any)
+            .await?
+        else {
+            panic!("administered");
+        };
+        sessions.revoke_bearers_in(&held).await
+    })
+    .await
+    .expect("an administrator signs the launchers out");
+    assert_eq!(by_admin, 1);
+    assert!(
+        !bearer_live(&db, &again, T0).await,
+        "an administrator ends the launchers"
+    );
+    assert!(
+        is_live_request(&db, &this.access_token, T0).await,
+        "and leaves the browser"
+    );
+    close(database, db).await;
+}
+
+/// An account that must change its password gets no bearer session: a launcher can't act on the
+/// restriction. Nothing is written.
+pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET must_change_password = TRUE WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
+    let restricted = locked(&db, &store, alice.id()).await.expect("live");
+    assert_eq!(
+        issue_bearer(&db, &restricted, T0, KEEP).await.err(),
+        Some(Restriction::MustChangePassword),
+        "refused as restricted"
+    );
+    assert!(
+        sessions_at(&db, T0)
+            .await
+            .list_in(&db, alice.id())
+            .await
+            .expect("list")
+            .is_empty(),
+        "nothing written"
+    );
+    close(database, db).await;
+}
+
+/// Whether `access_token` has a live browser session at `now`.
+async fn is_live_request(db: &DatabaseConnection, access_token: &str, now: i64) -> bool {
+    sessions_at(db, now)
+        .await
+        .live(access_token)
+        .await
+        .expect("read")
+        .is_some()
+}
+
+/// Two rotations of one token at once on `PostgreSQL` and `MySQL` (a launcher retrying its
+/// refresh): exactly one gets a new token.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn concurrent_rotations_get_one_token(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let (_, token) = bearer_session(&db, &alice, T0, KEEP).await;
+    let connections = independent_connections(&database, 2).await;
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let tasks: Vec<_> = connections
+        .into_iter()
+        .map(|connection| {
+            let (barrier, token, store) = (barrier.clone(), token.clone(), store.clone());
+            let account = alice.id();
+            tokio::spawn(async move {
+                let sessions = sessions_at(&connection, T0 + 5).await;
+                barrier.wait().await;
+                let rotated = with_transaction(&AuthConnection::new(&connection), async |auth| {
+                    let AccountLock::Held(held) = store.lock(auth, account).await? else {
+                        panic!("live");
+                    };
+                    sessions
+                        .rotate_bearer_in(&held, &token, BEARER_LIFETIME)
+                        .await
+                })
+                .await
+                .expect("rotate");
+                connection.close().await.expect("close");
+                rotated.is_some()
+            })
+        })
+        .collect();
+    let mut winners = 0;
+    for task in tasks {
+        winners += usize::from(task.await.expect("task"));
+    }
+    assert_eq!(winners, 1, "one rotation wins");
+    close(database, db).await;
+}
+
+/// Rotating or invalidating another account's token, on `PostgreSQL` and `MySQL`, neither locks
+/// nor changes that account's row: another transaction can still lock it at once.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(
+        &db,
+        &store,
+        "bobby",
+        "bob@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    let (session, token) = bearer_session(&db, &alice, T0, KEEP).await;
+    let mut connections = independent_connections(&database, 1).await;
+    let probe = connections.pop().expect("probe");
+    let sessions = sessions_at(&db, T0).await;
+    let lock_now = format!(
+        "SELECT id FROM {} WHERE id = '{}' FOR UPDATE NOWAIT",
+        aster_forge_auth::SESSIONS_TABLE,
+        session.as_str()
+    );
+    // Decide inside bob's transaction, assert after it ended: a panic with the transaction open
+    // would leave its locks to the test database's teardown.
+    let (rotated, invalidated, probed) =
+        with_transaction(&AuthConnection::new(&db), async |auth| {
+            let AccountLock::Held(held) = store.lock(auth, bob.id()).await? else {
+                panic!("live");
+            };
+            let rotated = sessions
+                .rotate_bearer_in(&held, &token, BEARER_LIFETIME)
+                .await?
+                .is_some();
+            let invalidated = sessions.revoke_bearer_in(&held, &token).await?;
+            // One statement on its own connection, outside any transaction: it locks or fails
+            // at once.
+            let probed = probe.execute_sql(&lock_now).await.map(|_| ());
+            Ok::<_, AccountStoreError>((rotated, invalidated, probed))
+        })
+        .await
+        .expect("bob's transaction");
+    assert!(
+        probed.is_ok(),
+        "alice's row is not locked by bob's transaction: {probed:?}"
+    );
+    assert!(
+        !rotated && !invalidated,
+        "bob's lock acts on nothing of alice's"
+    );
+    assert!(
+        bearer_live(&db, &token, T0).await,
+        "alice's token untouched"
+    );
+    probe.close().await.expect("close");
+    close(database, db).await;
+}

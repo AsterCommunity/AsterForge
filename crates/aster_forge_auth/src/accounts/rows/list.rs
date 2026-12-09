@@ -73,6 +73,28 @@ fn chunk_size(conn: &impl ConnectionTrait) -> usize {
     items_per_statement(conn.get_database_backend(), NonZeroUsize::MIN).get()
 }
 
+/// The ids among `ids` of live accounts, in as many statements as the bind limit needs: the one
+/// definition of "live" for the other domains of the crate (the TOTP import).
+#[cfg(all(feature = "mfa", feature = "migrations"))]
+pub(crate) async fn live_ids(
+    conn: &impl ConnectionTrait,
+    ids: &[AccountId],
+) -> std::result::Result<std::collections::BTreeSet<i64>, sea_orm::DbErr> {
+    let mut live_ids = std::collections::BTreeSet::new();
+    for chunk in ids.chunks(chunk_size(conn)) {
+        live_ids.extend(
+            live()
+                .select_only()
+                .column(Column::Id)
+                .filter(Column::Id.is_in(chunk.iter().map(|id| id.get())))
+                .into_tuple::<i64>()
+                .all(conn)
+                .await?,
+        );
+    }
+    Ok(live_ids)
+}
+
 /// The live accounts among `ids`, in id order, in as many statements as the bind limit needs.
 pub(in crate::accounts) async fn find_many(
     conn: &impl ConnectionTrait,

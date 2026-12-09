@@ -34,20 +34,24 @@ mod interleavings;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use aster_forge_config::config_value_audit_string;
+use aster_forge_config::system::config_value_audit_string;
 use aster_forge_config::{
-    ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigCoreError, ConfigDefinition,
-    ConfigKey, ConfigNotification, ConfigNotificationError, ConfigNotificationSource,
-    ConfigRegistry, ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue,
-    ConfigValueLookup, ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
-    SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, SyncRuntimeConfig, SystemConfigEntry,
-    SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
-    SystemConfigUpsert, migrations,
+    ConfigCoreError, ConfigNotificationError,
+    system::{
+        ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigDefinition, ConfigKey,
+        ConfigNotification, ConfigNotificationSource, ConfigRegistry, ConfigReloadMessage,
+        ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
+        ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport,
+        Seeded, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
+        SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
+    },
 };
 use aster_forge_db::DbError;
-use aster_forge_db::lock_wait::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
+};
+use aster_forge_db::testing::lock_wait::{
+    Session, assert_contends, short_lock_waits, wait_for_lock_waiter,
 };
 use aster_forge_db::transaction::{self, with_transaction};
 use aster_forge_db_migration::{

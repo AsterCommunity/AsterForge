@@ -19,7 +19,7 @@ use super::{
     database, key, live, lock_existing, token,
 };
 use crate::AuthTxn;
-use crate::account::stage::{Holder, Token};
+use crate::stage::{Holder, Token};
 
 impl VerificationTokenStore {
     /// The live token of `purpose` and `subject`, without its secret, read outside any
