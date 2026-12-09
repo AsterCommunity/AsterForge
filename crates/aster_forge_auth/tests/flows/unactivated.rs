@@ -150,11 +150,29 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         "the link ended with the window"
     );
     let mailed = mails_of(&world, MailFlow::Activation, "alice@example.com");
-    deliver(&world, &[(MailFlow::Activation, "alice")]).await;
+    let profile_locks = world.hooks.0.profile_locks.load(Ordering::SeqCst);
+    // The resend policy's allowance takes another new link: only the window refuses it.
+    let (resending, worker) = world.flows_with(FlowPolicy::new(
+        UsernamePolicy::ASCII_4_TO_16,
+        PasswordSignIn::Enabled,
+        links(),
+        links(),
+        allowance(&[(1, 3600), (3, 86_400)]),
+    ));
+    let running = start(worker);
+    resending
+        .request_activation("alice", "request")
+        .expect("queued");
+    running.drain().await;
     assert_eq!(
         mails_of(&world, MailFlow::Activation, "alice@example.com"),
         mailed,
         "no link after the window: the account awaits its removal"
+    );
+    assert_eq!(
+        world.hooks.0.profile_locks.load(Ordering::SeqCst),
+        profile_locks,
+        "refused before the product's hooks, not by a link that cannot be issued"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
