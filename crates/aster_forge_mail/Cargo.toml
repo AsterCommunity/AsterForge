@@ -155,6 +155,8 @@ utoipa = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
+# `test_support::assert_setting_round_trips` for the mail setting types (#512).
+aster_forge_config = { workspace = true, features = ["test-support"] }
 # Tests connect in plaintext (SQLite and the test containers): no database TLS backend, so the
 # crate's own TLS sets keep a single rustls provider; `test-support` arms pause points.
 aster_forge_db = { workspace = true, features = ["test-support"] }

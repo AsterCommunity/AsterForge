@@ -174,3 +174,33 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
     let stored = std::collections::HashMap::from([("mail_smtp_host".to_owned(), saved)]);
     assert_eq!(HOST.read(&stored).unwrap().as_str(), "smtp.example.com");
 }
+
+/// Every mail setting type stores what it reads, the port and the encryption switch included.
+#[test]
+fn mail_setting_types_store_what_they_read() {
+    use aster_forge_config::ConfigKey;
+    use aster_forge_config::test_support::assert_setting_round_trips;
+    use aster_forge_utils::setting::Switch;
+
+    use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, SmtpPort};
+
+    const HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
+    const PORT: ConfigKey<SmtpPort> = ConfigKey::new("mail_smtp_port", || DEFAULT_MAIL_SMTP_PORT);
+    const SECURITY: ConfigKey<Switch> =
+        ConfigKey::new("mail_security", || Switch::from(DEFAULT_MAIL_SECURITY));
+    const FROM: ConfigKey<MailFromAddress> =
+        ConfigKey::new("mail_from_address", MailFromAddress::default);
+    const NAME: ConfigKey<MailFromName> = ConfigKey::new("mail_from_name", MailFromName::default);
+    const SUBJECT: ConfigKey<MailTemplateSubject> =
+        ConfigKey::new("mail_subject", || "Reset your password".parse().unwrap());
+    const BODY: ConfigKey<MailTemplateBody> =
+        ConfigKey::new("mail_body", || "<p>Hi</p>".parse().unwrap());
+
+    assert_setting_round_trips(&HOST, &["", " SMTP.Example.COM "]);
+    assert_setting_round_trips(&PORT, &["587", " 465 ", "65535"]);
+    assert_setting_round_trips(&SECURITY, &["true", " off "]);
+    assert_setting_round_trips(&FROM, &["", " Ops@Example.COM "]);
+    assert_setting_round_trips(&NAME, &["", "  Aster Ops  "]);
+    assert_setting_round_trips(&SUBJECT, &["  Hello  "]);
+    assert_setting_round_trips(&BODY, &["line1\r\nline2\r", " <p>x</p>\n"]);
+}

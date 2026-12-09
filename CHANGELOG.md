@@ -1599,6 +1599,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `normalize_email_policy_items` and the lenient readers `display_text_or_default`,
     `public_asset_url_or_default`, `strip_control_chars` and `EmailPolicyList::from_items_lossy`,
     which replaced or skipped an invalid stored value at startup too.
+  - `aster_forge_config::test_support::assert_setting_round_trips(&KEY, samples)` (feature
+    `test-support`) checks that a setting type stores what it reads: each sample parses, its
+    `Display` parses back to an equal value that prints the same text, and so does the key's
+    default. Every Forge setting type is tested with it; call it once per product type.
   - Removed: `ConfigDefinition`'s public fields, `ConfigDefinition::private_system()`,
     `ConfigNormalizer` and the `normalize_fn` field, `read_parsed`, `normalize_parsed`,
     `normalize_string_enum_set_selection` (use `parse_string_enum_set_selection`, whose result is

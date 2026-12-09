@@ -19,7 +19,8 @@
 //!   removed `config.toml` keys, applied at startup. Both rewrite the file through
 //!   `config_file`'s write path.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `SystemConfigStore::delete_any`,
-//!   which deletes a system row too, for tests simulating a lost row.
+//!   which deletes a system row too, for tests simulating a lost row, and
+//!   `test_support::assert_setting_round_trips`, which checks a setting type stores what it reads.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -189,6 +190,8 @@ mod setting;
 #[cfg(feature = "store")]
 mod store;
 mod system_config;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod value;
 
 pub use error::{

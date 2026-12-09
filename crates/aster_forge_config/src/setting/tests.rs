@@ -429,3 +429,47 @@ fn validation_text_settings_check_and_store_their_canonical_form() {
     assert!(source.downcast_ref::<ValidationError>().is_some());
     assert!(!chain_text(&error).contains("secret"));
 }
+
+/// Every setting type Forge ships stores what it reads, its defaults included.
+#[test]
+fn forge_setting_types_store_what_they_read() {
+    use aster_forge_utils::avatar::GravatarBaseUrl;
+    use aster_forge_utils::url::PublicSiteOrigins;
+    use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
+    use aster_forge_validation::email_policy::EmailPolicyList;
+
+    use crate::test_support::assert_setting_round_trips;
+
+    enum Text {}
+    impl TextBounds for Text {
+        const MAX_BYTES: usize = 64;
+        const NAME: &'static str = "text";
+    }
+
+    const GRAVATAR: ConfigKey<GravatarBaseUrl> =
+        ConfigKey::new("gravatar_base_url", GravatarBaseUrl::default);
+    const SITE: ConfigKey<PublicSiteOrigins> =
+        ConfigKey::new("public_site_url", PublicSiteOrigins::default);
+    const TITLE_TEXT: ConfigKey<DisplayText<Text>> =
+        ConfigKey::new("branding_title", DisplayText::default);
+    const ASSET: ConfigKey<PublicAssetUrl<Text>> =
+        ConfigKey::new("branding_favicon_url", PublicAssetUrl::default);
+    const POLICY: ConfigKey<EmailPolicyList> =
+        ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
+
+    assert_setting_round_trips(&RETENTION, &["1", " 30 ", "0030", "3650"]);
+    assert_setting_round_trips(&SIGNUP, &["true", "false", " on ", "0", "YES"]);
+    assert_setting_round_trips(&STRICT, &["true", "false"]);
+    assert_setting_round_trips(&RATIO, &["0.25", " 1e-1 ", "-3", "0"]);
+    assert_setting_round_trips(&TITLE, &["", " kept as given "]);
+    assert_setting_round_trips(&FOOTER, &["a\n b ", "a\r\nb"]);
+    assert_setting_round_trips(&DOMAINS, &[r#" [ "a.example" , "b\"q" ] "#, "[]"]);
+    assert_setting_round_trips(&GRAVATAR, &["", " https://m.example/avatar/ "]);
+    assert_setting_round_trips(
+        &SITE,
+        &[r#"[" HTTPS://A.example/ ", "", "https://a.example"]"#, "[]"],
+    );
+    assert_setting_round_trips(&TITLE_TEXT, &["  Aster  ", ""]);
+    assert_setting_round_trips(&ASSET, &[" /i.svg?v=1 ", "", "https://cdn.example/i.svg"]);
+    assert_setting_round_trips(&POLICY, &[r#"[" B@X.example ", "@a.example", ""]"#, "[]"]);
+}
