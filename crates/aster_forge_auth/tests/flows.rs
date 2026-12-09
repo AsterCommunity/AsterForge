@@ -18,9 +18,13 @@
     reason = "the shared support module serves the other store targets too"
 )]
 mod account_support;
-#[expect(
-    dead_code,
-    reason = "the shared support module serves the other store targets too"
+// Its container connections serve `flows/races.rs`, on `PostgreSQL` and `MySQL` only.
+#[cfg_attr(
+    not(feature = "database-container-tests"),
+    expect(
+        dead_code,
+        reason = "the shared support module serves the other store targets too"
+    )
 )]
 mod database_support;
 
