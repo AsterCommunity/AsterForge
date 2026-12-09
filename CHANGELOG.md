@@ -1598,10 +1598,10 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
   there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
-  comparisons on these columns give the same order on all three backends; a `C` index also
-  serves prefix `LIKE`. The unreleased Forge entries that use it change in place, and the
-  PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects the collation on
-  PostgreSQL.
+  comparisons on these columns give the same order on all three backends (prefix queries use the
+  range form, `k >= 'ab' AND k < 'ac'`). The unreleased Forge entries that use it change in
+  place, and the PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects
+  the collation on PostgreSQL.
   Comparing such a column with a default-collation column needs nothing (the non-default
   implicit collation wins); only a column declared with another non-default collation needs
   `COLLATE "C"` on one side. On PostgreSQL, `LOWER`, `ILIKE` and `~*` fold ASCII only on these
