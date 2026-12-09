@@ -67,7 +67,11 @@ pub async fn migrate(
 /// nothing to run, so a test can have stores on several clocks).
 pub async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> AccountStore {
     let ready = migrate(db, clock).await.expect("migrate");
-    AccountStore::connect(&ready).expect("store")
+    AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store")
 }
 
 /// An empty database on `backend` with a ready store on a manual clock at [`T0`].
@@ -141,7 +145,7 @@ pub async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccou
         Ok::<_, AccountStoreError>(match store.create(auth, new).await? {
             Created::Held(held) => Made::New(held.account().clone()),
             Created::UsernameTaken => Made::UsernameTaken,
-            Created::EmailTaken => Made::EmailTaken,
+            Created::EmailTaken(_) => Made::EmailTaken,
         })
     })
     .await
@@ -350,7 +354,11 @@ pub async fn live_session(
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
-    let accounts = AccountStore::connect(&ready).expect("store");
+    let accounts = AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store");
     let sessions = sessions_at(db, signed_in).await;
     let no_second = NoSecondFactors::connect(&ready)
         .await

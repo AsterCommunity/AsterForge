@@ -72,19 +72,25 @@ fn serde_uses_the_values_and_refuses_the_rest() {
         assert_eq!(json, format!("\"{}\"", mode.as_str()));
         assert_eq!(serde_json::from_str::<Mode>(&json).unwrap(), *mode);
     }
+    // Strings that are not a value, inputs that are not a string, and serde's map form of a
+    // variant (which a derived `Deserialize` would take): all refused, never quoting the input.
     for refused in [
         "\"slow\"",
         "\"secret-value\"",
         "\"Fast\"",
+        "\"fast \"",
+        "\"\"",
         "null",
         "1",
         "true",
         "[]",
         "{}",
+        "{\"fast\":null}",
         "{\"Fast\":null}",
     ] {
         let error = serde_json::from_str::<Mode>(refused).unwrap_err();
         assert!(!error.to_string().contains("secret"), "{error}");
+        assert!(!error.to_string().contains("slow"), "{error}");
     }
     let error = serde_json::from_str::<Mode>("\"slow\"").unwrap_err();
     assert!(
@@ -93,6 +99,22 @@ fn serde_uses_the_values_and_refuses_the_rest() {
             .starts_with("Mode must be one of: fast, high-quality, 🚀"),
         "{error}"
     );
+}
+
+str_enum! {
+    /// Raw string values.
+    pub(crate) enum Raw {
+        /// A backslash.
+        Backslash => r"a\b",
+    }
+}
+
+#[test]
+fn a_raw_string_is_a_value() {
+    assert_eq!(Raw::Backslash.as_str(), "a\\b");
+    assert_eq!(Raw::ALL, [Raw::Backslash]);
+    assert_eq!("a\\b".parse(), Ok(Raw::Backslash));
+    assert_eq!(serde_json::to_string(&Raw::Backslash).unwrap(), r#""a\\b""#);
 }
 
 mod shadowed {
@@ -121,7 +143,7 @@ mod shadowed {
     #[test]
     fn generated_paths_are_hygienic() {
         uses_shadowed_traits::<String>();
-        // `Display` and `Serialize` use the inherent `as_str`, not the caller's trait.
+        // `Display` uses the inherent `as_str`, not the caller's trait; serde is derived.
         assert_eq!(AsStr::as_str(&Local::Known), "shadowed");
         assert_eq!("known".parse::<Local>(), Ok(Local::Known));
         assert_eq!(Local::ALL, [Local::Known]);

@@ -14,8 +14,12 @@
 //!   The sign-in locks ([`crate::sign_in`]) and the session locks ([`crate::sessions`]) are
 //!   methods of [`AccountStore`] too, so every auth write starts here.
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
-//!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] is the one
-//!   read that counts the others.
+//!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] tells
+//!   whether any account ever existed, from a record of the first one rather than the rows. One
+//!   exception (feature `flows`): an account a registration created that never activated within
+//!   its [`RegistrationWindow`] ([`Account::registration_expires_at`]) is removed for good
+//!   (`AccountFlows::delete_unactivated`), and its username and address are free again; it never
+//!   signed in, so its public id was never handed out. Imported accounts are never removed so.
 //!
 //! Every transaction that writes runs on `aster_forge_db`'s retrying boundaries over an
 //! [`AuthConnection`](crate::AuthConnection).
@@ -40,7 +44,9 @@
 
 pub(crate) mod entity;
 mod error;
+mod first_account;
 mod held;
+mod holds;
 #[cfg(feature = "migrations")]
 pub mod import;
 mod list;
@@ -49,13 +55,21 @@ mod migrations;
 mod model;
 pub(crate) mod rows;
 mod store;
+#[cfg(feature = "flows")]
+mod unactivated;
 
+#[cfg(feature = "flows")]
+pub(crate) use holds::upkeep::ExpiredHold;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 
+pub use crate::shared::setting::{RegistrationWindow, RegistrationWindowBounds};
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
-pub use held::{AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount};
+pub use held::{
+    AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount, NewlyCreated,
+    TakenAddress,
+};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,

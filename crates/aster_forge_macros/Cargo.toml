@@ -17,6 +17,10 @@ layer = "L0"
 same-layer-deps = []
 
 [dev-dependencies]
+# The str_enum! column and schema patterns (#524): sea-orm's `DeriveValueType` and utoipa's
+# `ToSchema` derive, written inside the macro; these tests are the templates products copy.
+sea-orm.workspace = true
+utoipa.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 

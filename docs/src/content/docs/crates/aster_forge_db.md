@@ -45,7 +45,7 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 | --- | --- |
 | `sqlite` | SQLite 驱动（sea-orm 的 `sqlx-sqlite`，含内置的 libsqlite3），并开启 `sqlite-use-returning-for-3_35` |
 | `postgres` | PostgreSQL 驱动（sea-orm 的 `sqlx-postgres`） |
-| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。启动时还不检查服务器版本（#536） |
+| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。`Database::open` 连上后读一次 `VERSION()`，低于 8.0.19、MariaDB 或读不出版本都拒绝启动（#536） |
 | 都不开 | 能编译。所有数据库 URL 都在 `DatabaseConfig::validate()`（配置加载时）和 `Database::open` 里、连接之前被拒绝，返回不重试的 `DbError::BackendNotCompiled { backend, feature }`，写明要开启的 feature |
 
 - **在哪里选**：产品依赖 `aster_forge_db_migration` 时在它上面选（它把同名 feature 转发给这个 crate），否则在这里选。反过来只在这里开了某个后端、`aster_forge_db_migration` 却没开，构建会失败：这个 crate 声明 `links = "aster_forge_db"`，build script 把编进的后端写进 Cargo 的 `links` 元数据，`aster_forge_db_migration` 的 build script 读到自己缺的后端就报 `cargo::error`，写明要在它上面开哪个 feature。
@@ -116,10 +116,37 @@ db.record_pool_metrics("main");
   non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。URL 只接受 `sqlite:`、`postgres://`、
   `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
   #174），在连接前返回 `DbError::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
+- 连上 MySQL 之后，每次 `open()` 用一条语句读 `VERSION()` 和有没有 Aria 存储引擎（`open_dedicated` 不再读），
+  拒绝 Forge 不支持的服务器（#536），关掉刚建的池，返回不重试的错误：低于 8.0.19 是
+  `DbError::ServerTooOld { found, minimum }`（`ServerVersion`，只有三个数字，不带服务器原文）；MariaDB 是
+  `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }`，任何版本都拒绝（#174）：
+  `VERSION()` 带 `-MariaDB` 后缀（MariaDB 文档规定的格式），或者服务器有 Aria 引擎（每个 MariaDB 都有，MySQL
+  没有；用 `--version=…` 去掉了后缀的 MariaDB 也认得出）；读不出开头的
+  `major.minor.patch` 是 `DbError::ServerVersionUnreadable { minimum }`。版本号后面跟非数字后缀
+  （`8.0.36-0ubuntu0.22.04.1`、Percona 的 `8.0.36-28`）照常识别。PostgreSQL 还没有写下最低版本，不检查；
+  SQLite 用内置的 libsqlite3。
 - 打开后 reader 就是 writer。产品跑完 migration 后调用 `attach_reader()`：文件型 SQLite 打开独立的
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
   存在之前打开。重复调用返回错误。
+- PostgreSQL 和 MySQL 的池在交出空闲连接之前检查服务器是否接受写入（#467），代替原来每次取连接时的 ping，
+  代价相同（一次往返）：PostgreSQL 读 `current_setting('transaction_read_only')`，MySQL 读
+  `@@global.read_only OR @@global.innodb_read_only`（`super_read_only` 会同时置上 `read_only`）。服务器拒绝写入时，
+  整个池每 2 秒最多关掉一个连接（第一次拒绝立即关）、新建一个；新连接按主机名重新解析（sqlx 每次建连都
+  `TcpStream::connect((host, port))`），所以故障切换后主机名已指向新主库时，池在大约「连接数 × 2 秒」内全部移到新主库，
+  不用重启，也不用等 sqlx 默认 30 分钟的 `max_lifetime`。两次替换之间，拒绝写入的连接照常交出：读正常，写入照常
+  失败为 `ReadOnly`。所以只读窗口（维护时的 `super_read_only`、提升前的几秒、DNS TTL）里不会每个请求都重连，
+  被降级的服务器每个池每 2 秒只多一个新连接。第一次拒绝记一条 WARN，它的恢复记一条 INFO；同时连到可写和只读
+  服务器（切换中新旧连接并存，或轮询 DNS 混进了副本）时每次探测都会翻转，WARN 每分钟最多一条，只有记过 WARN
+  的拒绝才在恢复时记 INFO，其余是 DEBUG（只是继续用着的连接是 TRACE）。SQLite 保持 ping。
+  `tests/read_only_failover.rs` 让池经过一个测试自己的 TCP 转发器（代替主机名）连接，旧服务器变只读后把转发器指向
+  另一台可写服务器，断言替换频率和写入落到新服务器。
+  - 每个 Forge 池都是写池，都会检查。把 Forge 池指向只读副本，会每 2 秒换一个连接（不会失败，但连接持续重建）；
+    产品以后要加副本池时，再为它加一个明确的访问类型。
+  - MySQL 上拥有 `SUPER` 或 `CONNECTION_ADMIN` 的账号在只有 `read_only`（没有 `super_read_only`）时仍能写入，
+    检查照样把服务器当作只读；产品的数据库账号不要有这两个权限（这也能防止写到被降级的旧主库）。
+  - 不覆盖：前面有代理（PgBouncer、ProxySQL 等）、代理把新连接继续路由到旧主库的情况。关掉客户端连接不会让代理
+    换后端。也不设 `max_lifetime`。
 - 句柄保存打开时的 recorder：查询回调、reader 的回调和 `record_pool_metrics` 都用它。
   `DbHandles::single(connection)` 包装已有连接，没有 recorder，`attach_reader` 继续经它读。
 
@@ -282,6 +309,7 @@ db_handles.close().await?;
 - `ReadOnly`（#457）：服务器拒绝写入，例如被故障切换降级的主库。PostgreSQL `25006`、MySQL `1290`
   （`read_only`/`super_read_only`）和 `1836`、SQLite `SQLITE_READONLY` 家族。什么都没写入；是否重试由调用方
   决定，`is_retryable()` 不重试。PostgreSQL 和 SQLite 上由 `tests/read_only.rs`（测试集 `read-only`）真实触发。
+  池不会一直把连接留在这样的服务器上：见“连接与关闭”里取连接前的写入检查（#467，`tests/read_only_failover.rs`）。
 - `QueryCancelled`：服务器取消了语句：取消请求（PostgreSQL `pg_cancel_backend`、MySQL `KILL QUERY`，
   `RetryConfig::within` 的期限就这样取消）或语句超时。PostgreSQL `57014` `query_canceled` 两者都是；MySQL
   `1317` `ER_QUERY_INTERRUPTED` 和 `3024` `ER_QUERY_TIMEOUT`（`max_execution_time`）。连接还在；不重试。
@@ -330,6 +358,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 | `Config(DbConfigProblem)` | 连接前拒绝的配置 | 否 |
 | `ReaderAlreadyAttached` | `attach_reader` 调了两次 | 否 |
 | `Tls(TlsNotCompiled)`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }` | 连接前拒绝的 URL | 否 |
+| `ServerTooOld { found, minimum }`、`ServerUnsupported { server, minimum }`、`ServerVersionUnreadable { minimum }` | `open` 连上后拒绝的 MySQL 服务器（#536） | 否 |
 
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
@@ -1006,6 +1035,12 @@ let others = OtherDbStore::connect(&ready)?;
   `SchemaPreflightError::{DuplicateStore, Check}`，同一个 store 被 require 两次时在任何 catalog 查询之前就报
   `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的 `source()` 是 `DbError`，
   它的 `Display`、`Debug` 都不带驱动错误文本。
+- `ForgeReady::missing_tables(&["表名", ...])`（#530）问的是数据库本身，不是这份证明校验过的集合：在已校验的连接上跑
+  一次同样的 catalog 查询，按传入顺序返回什么都解析不到的表名（传两次报两次；不传名字就不查询），失败返回 `DbError`。
+  同名的表和 view 在三个后端都不算缺失；其他对象按各后端的 catalog 算：PostgreSQL 是 `to_regclass` 能解析的任何关系
+  （索引、序列、本会话的临时表都算存在）；SQLite 是 `pragma_table_list` 列出的表、view 和虚拟表（同名索引、触发器算缺失）；
+  MySQL 是当前库 `information_schema.tables` 里的基表和 view（`TEMPORARY` 表算缺失）。用于启动时取决于别的组件迁了哪些表的决定，比如 `aster_forge_auth` 的 `NoSecondFactors::connect`
+  在库里已有二次验证表时拒绝构造，哪怕自己的组件只校验了账号表。它不是 store 方法里的 schema 检查。
 - store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
 - 每张 Forge 自有表的 store 都是 `ForgeStore`，表、store 和迁移集合都在拥有它的领域 crate 里：
 
@@ -1033,7 +1068,7 @@ let others = OtherDbStore::connect(&ready)?;
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
 - 数据库 URL 写的后端没有编进来时，`DbError::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::system::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
-- 产品的 `From<DbError>` 按变体映射：`Driver` / `CommitOutcomeUnknown` / `Timeout` / `Inferred` 是内部错误（`is_retryable()`、`database_error_kind()` 决定重试和冲突语义），`Config`、`Tls`、`UnsupportedUrlScheme`、`BackendNotCompiled` 是启动配置错误，`ReaderAlreadyAttached` 是产品 bug。不要调用 `DriverError::driver()` 拼文案。
+- 产品的 `From<DbError>` 按变体映射：`Driver` / `CommitOutcomeUnknown` / `Timeout` / `Inferred` 是内部错误（`is_retryable()`、`database_error_kind()` 决定重试和冲突语义），`Config`、`Tls`、`UnsupportedUrlScheme`、`BackendNotCompiled` 是启动配置错误，`ServerTooOld`、`ServerUnsupported`、`ServerVersionUnreadable` 是部署错误（换服务器），都直接拒绝启动，`ReaderAlreadyAttached` 是产品 bug。不要调用 `DriverError::driver()` 拼文案。
 
 ## 测试要求
 
@@ -1047,6 +1082,9 @@ let others = OtherDbStore::connect(&ready)?;
   错误种类、`57P01`–`57P03`、`1053`/`4031` 在单元测试里覆盖，真实断连（`pg_terminate_backend`、
   `KILL CONNECTION`、`wait_timeout`、对一次性 MySQL 容器执行 `SHUTDOWN`）在 `tests/connection_lost.rs`
   （测试集 `connection-lost`）里断言下一条语句和随后的提交。
+- MySQL 服务器版本检查（#536）：`connection::server` 的单元测试覆盖版本解析（带后缀、缺段、溢出）、最低版本两侧、
+  MariaDB 和读不出版本；`tests/server_version.rs`（测试集 `server-version`）在真实的 MySQL 8.0.18 上断言
+  `open` 拒绝、在 8.0.19 上断言能打开，在用 `--version` 去掉了后缀的 MariaDB 11.4 上断言拒绝。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。

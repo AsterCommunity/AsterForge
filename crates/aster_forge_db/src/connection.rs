@@ -6,8 +6,15 @@ use crate::{DbConfigProblem, DbError, DriverError, DriverStage, Result, retry};
 use sea_orm::{ConnectOptions, DatabaseBackend, DatabaseConnection};
 
 // The split `SQLite` reader pool, which needs the `SQLite` driver.
+// The server check of `DatabaseOpen::open` (#536).
+mod server;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+// The write probe of `PostgreSQL` and `MySQL` pools (#467).
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+mod writable;
+
+pub use server::{ServerVersion, UnsupportedServer};
 
 /// Database connection URL input.
 #[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -387,7 +394,8 @@ impl DatabaseOpen {
         self
     }
 
-    /// Validates the configuration, then connects the writer with the configured retries.
+    /// Validates the configuration, connects the writer with the configured retries, then checks
+    /// that Forge supports the server (`MySQL` 8.0.19 or later, not `MariaDB`; #536).
     ///
     /// The reader is the writer until [`DbHandles::attach_reader`] runs, which a product calls
     /// after its migrations: a split `SQLite` reader is read-only and cannot open before the
@@ -396,8 +404,10 @@ impl DatabaseOpen {
     /// # Errors
     ///
     /// Returns the configuration error of [`DatabaseConfig::validate`] (or [`DbError::Tls`] for
-    /// a URL that requires TLS in a build without it), or the connection error once retries are
-    /// exhausted.
+    /// a URL that requires TLS in a build without it), the connection error once retries are
+    /// exhausted, or, for a `MySQL` server Forge does not support (#536), [`DbError::ServerTooOld`]
+    /// (older than 8.0.19), [`DbError::ServerUnsupported`] (`MariaDB`) or
+    /// [`DbError::ServerVersionUnreadable`]. These refuse to start; none is retryable.
     pub async fn open(self) -> Result<DbHandles> {
         self.config.validate()?;
         let url = self.config.url.resolve()?;
@@ -412,6 +422,13 @@ impl DatabaseOpen {
             Box::pin(connect_once(&config, &url, metrics.clone()))
         })
         .await?;
+        // Before anything runs on the server, once per `open`: a dedicated connection reaches
+        // the same server and is not checked again.
+        if let Err(refusal) = server::check(&writer).await {
+            // The refusal is returned; the pool it opened is not kept.
+            let _closed = writer.close().await;
+            return Err(refusal);
+        }
         // Once per process; a dedicated connection may be opened again and again.
         let backend = writer.get_database_backend();
         aster_forge_logging::info!(
@@ -722,12 +739,18 @@ async fn connect_once(
     let is_sqlite = url.starts_with("sqlite:");
     let max_connections = max_connections(cfg, is_sqlite);
 
+    let backend = backend_from_url(&url);
+    // The backends `writable::probe_before_acquire` installs the write probe for.
+    let write_probe = matches!(
+        backend,
+        Some(DatabaseBackend::Postgres | DatabaseBackend::MySql)
+    );
     aster_forge_logging::debug!(
         backend = backend_of_url(&url),
         role = "writer",
         max_connections,
         min_connections = MIN_CONNECTIONS,
-        test_before_acquire = true,
+        before_acquire = if write_probe { "write_probe" } else { "ping" },
         "database pool options resolved"
     );
     let mut opt = ConnectOptions::new(&url);
@@ -735,6 +758,11 @@ async fn connect_once(
         .min_connections(MIN_CONNECTIONS)
         .sqlx_logging(false)
         .test_before_acquire(true);
+    // A `PostgreSQL` or `MySQL` pool checks that the server accepts writes instead of pinging.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    if let Some(backend) = backend {
+        writable::probe_before_acquire(&mut opt, backend);
+    }
 
     // SeaORM's generic Database::connect() pre-validates URLs with url::Url::parse(),
     // which rejects Windows-style SQLite paths containing backslashes. Route SQLite
@@ -792,15 +820,20 @@ const SQLITE_BUSY_TIMEOUT_MS: u64 = 15_000;
 /// statement).
 const SQLITE_BUSY_TIMEOUT_PRAGMA: &str = "PRAGMA busy_timeout=15000;";
 
-/// The `backend` log field of a database URL, from its scheme, before it connects.
-fn backend_of_url(url: &str) -> &'static str {
+/// The backend a database URL names, from its scheme, before it connects.
+fn backend_from_url(url: &str) -> Option<DatabaseBackend> {
     SCHEMES
         .iter()
         .find(|scheme| {
             url.split_once(':')
                 .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(scheme.name))
         })
-        .map_or("other", |scheme| crate::backend_name(scheme.backend))
+        .map(|scheme| scheme.backend)
+}
+
+/// The `backend` log field of a database URL, from its scheme, before it connects.
+fn backend_of_url(url: &str) -> &'static str {
+    backend_from_url(url).map_or("other", crate::backend_name)
 }
 
 /// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without

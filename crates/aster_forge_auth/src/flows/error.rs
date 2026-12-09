@@ -7,6 +7,7 @@ use aster_forge_mail::MailOutboxStoreError;
 use aster_forge_utils::idempotency_key::IdempotencyKeyError;
 
 use crate::accounts::AccountStoreError;
+use crate::credentials::PasswordWorkError;
 use crate::verification::{CooldownStoreError, VerificationStoreError};
 
 /// Why a request was not queued. Answer [`Self::Disabled`] as the instance's public policy,
@@ -14,8 +15,8 @@ use crate::verification::{CooldownStoreError, VerificationStoreError};
 /// (503) for everyone alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RequestRefused {
-    /// The policy does not take this flow (a password reset with password sign-in off): the
-    /// same answer for every address, without parsing it. Nothing was queued.
+    /// The policy does not take this flow (password sign-in is off, so there is no reset and no
+    /// activation): the same answer for every input, without parsing it. Nothing was queued.
     #[error("the flow is switched off")]
     Disabled,
     /// The address or identifier does not parse; nothing was queued.
@@ -27,29 +28,60 @@ pub enum RequestRefused {
     WorkerStopped,
 }
 
-/// What ended a deferred request's transaction. The worker logs it (never the address) and drops
-/// the request: nothing of it was written, and nothing was charged to the allowance.
+/// Why a flow call failed: a store, the product's hook, password work, or the policy. Nothing of
+/// the call was written (its transaction rolled back), and nothing was charged to an allowance.
+/// The worker logs it for a deferred request (never the address) and drops the request.
+///
+/// Which variants each call returns:
+///
+/// | Call | Variants |
+/// |---|---|
+/// | `activation_mail` | `Disabled`, `NotAwaitingActivation` |
+/// | `hold_taken_address_in` | `Disabled`, `Accounts` |
+/// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
+/// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
+/// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Outbox`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `Hook` |
 #[derive(Debug, thiserror::Error)]
-pub(super) enum FlowError<E> {
+pub enum FlowError<E> {
+    /// The account store failed.
     #[error("the account store failed")]
     Accounts(#[from] AccountStoreError),
+    /// The verification token store failed.
     #[error("the verification token store failed")]
     Tokens(#[from] VerificationStoreError),
+    /// The allowance store failed.
     #[error("the cooldown store failed")]
     Cooldowns(#[from] CooldownStoreError),
+    /// The mail outbox store failed.
     #[error("the mail outbox store failed")]
     Outbox(#[from] MailOutboxStoreError),
+    /// The audit log store failed.
     #[error("the audit log store failed")]
     Audit(#[from] AuditLogStoreError),
+    /// The fresh idempotency key of a mail or an audit row was refused.
     #[error("the delivery's idempotency key was refused")]
     DeliveryKey(#[from] IdempotencyKeyError),
-    /// The delivery's own fresh key was already in the outbox or the audit log.
+    /// The own fresh key of a mail or an audit row was already in the outbox or the audit log.
     #[error("the delivery's idempotency key is already taken")]
     KeyTaken,
+    /// Beginning or committing the transaction failed, or it passed its deadline
+    /// (`DbError::PastDeadline`).
     #[error("the transaction failed")]
     Database(#[from] DbError),
+    /// The password could not be verified (the hash workers are closed or failed).
+    #[error("password verification failed")]
+    PasswordWork(#[from] PasswordWorkError),
+    /// A product hook failed.
     #[error("a product hook failed")]
     Hook(#[source] E),
+    /// The policy does not take the flow: registering with an activation mail while password
+    /// sign-in is off. The product offers no local registration then.
+    #[error("the flow is switched off")]
+    Disabled,
+    /// The new account given to `AccountFlows::activation_mail` does not await activation (it was
+    /// created otherwise, activation off): nothing to mail.
+    #[error("the account does not await activation")]
+    NotAwaitingActivation,
 }
 
 impl<E> FlowError<E> {
@@ -74,7 +106,10 @@ impl<E> FlowError<E> {
             | Self::Outbox(_)
             | Self::Audit(_)
             | Self::DeliveryKey(_)
-            | Self::KeyTaken => false,
+            | Self::KeyTaken
+            | Self::PasswordWork(_)
+            | Self::Disabled
+            | Self::NotAwaitingActivation => false,
             Self::Hook(error) => hook(error),
         }
     }

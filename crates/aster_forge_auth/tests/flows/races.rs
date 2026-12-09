@@ -21,6 +21,7 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
     let ready = ready_on(&worker_db, &world.clock).await;
     let (flows, worker) = AccountFlows::new(
         flow_stores(&ready),
+        world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
     );

@@ -8,10 +8,9 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hkdf::Hkdf;
 use sha2::Sha256;
 
+use super::format::{ENVELOPE_VERSION, NONCE_LEN, split};
 use crate::{CryptoError, Result};
 
-const ENVELOPE_VERSION: &str = "v1";
-const NONCE_LEN: usize = 12;
 const KEY_LEN: usize = 32;
 type AesNonce = Nonce<<Aes256Gcm as AeadCore>::NonceSize>;
 
@@ -50,7 +49,7 @@ pub fn decrypt_secret(
     if context.is_empty() {
         return Err(CryptoError::InvalidSecretEnvelopePolicy);
     }
-    let (nonce, ciphertext) = parse_envelope(envelope)?;
+    let (nonce, ciphertext) = split(envelope)?;
     let cipher = cipher(master_key, context)?;
     let nonce =
         AesNonce::try_from(nonce.as_slice()).map_err(|_| CryptoError::InvalidSecretEnvelope)?;
@@ -74,33 +73,6 @@ fn cipher(master_key: &[u8], context: &[u8]) -> Result<Aes256Gcm> {
     hkdf.expand(context, &mut key)
         .map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)?;
     Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)
-}
-
-fn parse_envelope(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
-    let mut parts = envelope.split(':');
-    let version = parts.next().ok_or(CryptoError::InvalidSecretEnvelope)?;
-    let nonce = parts.next().ok_or(CryptoError::InvalidSecretEnvelope)?;
-    let ciphertext = parts.next().ok_or(CryptoError::InvalidSecretEnvelope)?;
-    if parts.next().is_some() || nonce.is_empty() || ciphertext.is_empty() {
-        return Err(CryptoError::InvalidSecretEnvelope);
-    }
-    if version != ENVELOPE_VERSION {
-        return Err(CryptoError::UnsupportedSecretEnvelopeVersion);
-    }
-
-    let nonce = URL_SAFE_NO_PAD
-        .decode(nonce)
-        .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
-    let nonce: [u8; NONCE_LEN] = nonce
-        .try_into()
-        .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
-    let ciphertext = URL_SAFE_NO_PAD
-        .decode(ciphertext)
-        .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
-    if ciphertext.is_empty() {
-        return Err(CryptoError::InvalidSecretEnvelope);
-    }
-    Ok((nonce, ciphertext))
 }
 
 fn encrypt_secret_with_nonce(

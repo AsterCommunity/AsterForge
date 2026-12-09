@@ -119,6 +119,34 @@ impl ForgeReady {
         &self.tables
     }
 
+    /// Which of `tables` the database has nothing of that name for, in their order, whatever
+    /// this proof verified: one catalog query on the verified connection, resolving each name as
+    /// the stores' unqualified SQL does (like [`verify`]). A table or a view of that name is not
+    /// missing on any backend; other objects count as each backend's catalog lists them:
+    ///
+    /// - `PostgreSQL`: any relation `to_regclass` resolves through the search path is present,
+    ///   an index, a sequence or a session's own temporary table included;
+    /// - `SQLite`: tables, views and virtual tables (`pragma_table_list`) are present, in `temp`,
+    ///   `main` and attached schemas; an index or a trigger of that name is missing;
+    /// - `MySQL`: base tables and views of the current database (`information_schema.tables`) are
+    ///   present; a `TEMPORARY` table is missing.
+    ///
+    /// A name asked twice is answered twice. No query for no names.
+    ///
+    /// For a decision that depends on tables another component migrated: a store refuses a
+    /// database that already has tables it must not run beside (`aster_forge_auth`'s
+    /// `NoSecondFactors::connect` refuses one with the second-factor tables).
+    ///
+    /// # Errors
+    ///
+    /// The catalog query's [`DbError`](crate::DbError).
+    pub async fn missing_tables(
+        &self,
+        tables: &[&'static str],
+    ) -> crate::Result<Vec<&'static str>> {
+        catalog::missing(&self.db, tables).await
+    }
+
     /// What of `required` the verified set lacks: tables it does not contain, and columns it
     /// did not check.
     fn unverified(&self, required: &[TableSpec]) -> Vec<SchemaGap> {

@@ -108,6 +108,40 @@ pub(super) async fn inspect<C: ConnectionTrait>(
     })
 }
 
+/// Which of `names` the catalog query resolves to nothing, in their order (what counts per
+/// backend: `ForgeReady::missing_tables`). One catalog query, as [`inspect`] runs it; none for no
+/// names.
+///
+/// # Errors
+///
+/// Returns the catalog query's error.
+pub(super) async fn missing<C: ConnectionTrait>(
+    db: &C,
+    names: &[&'static str],
+) -> crate::Result<Vec<&'static str>> {
+    // `resolve` takes distinct names; a name given twice is answered twice.
+    let mut tables: Vec<TableSpec> = Vec::with_capacity(names.len());
+    for &table in names {
+        if !tables.iter().any(|spec| spec.table == table) {
+            tables.push(TableSpec {
+                table,
+                columns: Vec::new(),
+            });
+        }
+    }
+    let (resolved, _server) = resolve(db, db.get_database_backend(), &tables).await?;
+    Ok(names
+        .iter()
+        .copied()
+        .filter(|&name| {
+            tables
+                .iter()
+                .zip(&resolved)
+                .any(|(spec, resolved)| spec.table == name && matches!(resolved, Resolved::Missing))
+        })
+        .collect())
+}
+
 fn gap(backend: DatabaseBackend, spec: &TableSpec, resolved: &Resolved) -> Option<SchemaGap> {
     let table = spec.table;
     let present = match resolved {

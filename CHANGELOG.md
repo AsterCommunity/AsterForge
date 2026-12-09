@@ -63,6 +63,31 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
+  (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
+  envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
+  write check of a sealed setting does (#522). `SecretEnvelope::parse` (also `FromStr` and
+  `Display`) accepts exactly the v1 format `encrypt_secret` writes: three parts, a 12-byte
+  nonce, a ciphertext of at least the 16-byte GCM tag, unpadded URL-safe base64; it
+  authenticates nothing. It is the
+  one parser of the format: `decrypt_secret` uses it, and the private `parse_envelope` is gone.
+  The new feature pulls only `base64`; `secret-envelope` includes it. Errors and `Debug` never
+  show the envelope.
+- **`ForgeReady::missing_tables` (#530)** — which of the named tables the database has nothing
+  of that name for, whatever the proof verified: one catalog query on the verified connection,
+  resolving names as `verify` does, in the order asked, no query for no names. A table or a view
+  is present on every backend; other objects follow each catalog (`PostgreSQL` any relation,
+  `SQLite` not an index, `MySQL` not a `TEMPORARY` table). For a startup decision that depends on tables another component migrated.
+- **`Database::open` refuses MySQL servers Forge does not support (breaking for older servers,
+  #536)** — once connected to `MySQL` it reads `VERSION()` and whether the Aria engine exists
+  (one statement per `open`) and refuses to start, closing the pool, with a non-retryable error: `DbError::ServerTooOld { found, minimum }` below 8.0.19 (an
+  older server ignores `CHECK` constraints or fails the name-key fill partway),
+  `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }` for `MariaDB` at
+  any version (#174), known by its `-MariaDB` suffix or, under `--version=…`, by its Aria engine,
+  and `DbError::ServerVersionUnreadable { minimum }` when the version has no
+  `major.minor.patch`. Versions are the new `ServerVersion` (three numbers, never the server's
+  text). New `DbError` variants break exhaustive matches. `PostgreSQL` is not checked until a
+  minimum is written down.
 - **A transaction deadline that frees its locks on the server (#230)** —
   `RetryConfig::within(deadline)` bounds a whole transaction, retries included, in
   `with_transaction_retry` and `with_effects_retry`. When the deadline passes, the runner cancels
@@ -78,6 +103,89 @@ cutover: stop old instances before the new one migrates. (#139)
   cancel and is dropped at the deadline. New `DatabaseErrorKind::QueryCancelled`: `PostgreSQL`
   `57014`, `MySQL` `1317` and `3024`. **Breaking:** `RetryConfig` gains the public `deadline`
   field, so struct literals add `deadline: None` or `..RetryConfig::deadlock()`.
+- **Username holds and the registration window (breaking, #230)** — a registration with a taken
+  address holds the name it tried, so registering the name again answers "username taken" as it
+  would after a registration with a free address. `AccountStore` is built with the instance's
+  `RegistrationWindow` (`accounts::RegistrationWindow`, 10 minutes to 30 days):
+  `AccountStore::connect_with(&ready, window)` replaces `connect`, and `FlowStores::connect` takes
+  the window too. `AccountStore::create` first claims the username in the new
+  `aster_forge_auth_username_holds` (a new entry in `accounts::migrations()`: a product that
+  extends the set already gets it on its next migration run), one upsert whose row lock makes a concurrent `create` of the
+  name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
+  `TakenAddress` (`auth()` for the product's SQL), which `AccountStore::hold_in(taken)` turns into
+  a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
+  a hold counts until the upkeep deletes it, not until it expires),
+  and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
+  witness of a new account. The upkeep of holds is `AccountFlows::delete_unactivated` (below);
+  there is no separate `delete_expired_holds`, so a hold is never freed apart from its
+  registration's account. A hold names no account and holds no address. A refused `create` reads
+  the taken keys with shared locks.
+  - **Sign-in sees only accounts that may sign in (47, 2026-12-09):** `find_login_in`, the
+    verifier's lookup, leaves out an account awaiting activation or a claim, or disabled, as it
+    does an unknown name: the dummy hash runs, the failure counts toward the backoff, and the
+    answer is the same, so a right password never resets the backoff for such an account.
+    Products show a standing "Not activated yet? Send the activation link again" hint on the
+    sign-in page.
+
+- **Accounts that never activated are removed (#230)** — feature `flows`.
+  `AccountStore::create` gives an account created awaiting activation a window end, the claim
+  plus the `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
+  `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`),
+  and holds its name until the same end, exactly as `hold_in` holds the name of a registration
+  with a taken address. Every other account, imported ones included, has no window and is never
+  removed this way (47, 2026-12-10). The end only makes an account eligible: the next run of
+  `AccountFlows::delete_unactivated(limit)` removes it. That run is the products' one registration
+  upkeep and the one way a held name is freed: it deletes the placeholders (which hold nothing),
+  then reads the holds expired at its start in the order `(held_until, username)` and releases
+  them one transaction each until `limit` names are freed. A release locks the hold
+  (`SKIP LOCKED`, judged again under the lock), then the account with the name, if any
+  (waiting for an activation, a delivery or an administrator that holds it, so its owner cannot
+  delay the release; judged again); an account still awaiting activation past its window is removed
+  (the product's rows through the new `AccountHooks::remove_unactivated_in`, which may keep it,
+  rolling everything back; then its allowance slots, its links and the row itself, for good), an
+  activated one keeps the name; then the hold is deleted. A limit, a backlog or an interruption
+  cuts the order at one place, so a name registered with a free address and one registered with a
+  taken address are freed in the same run. A release whose hook fails, or whose account row's
+  delete the database refuses with an integrity error, is skipped with a WARN; any other error
+  ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
+  link ends no later than its account's window, and none is mailed after it: a delivery for an
+  account past its window is refused before it locks the account.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
+  Release notes for the product upgrade: accounts registered after it and not activated within
+  the window are removed; imported accounts awaiting activation stay until activated, reset or
+  opened by an administrator.
+  - **First-run setup stays closed (#230):** `AccountStore::any_ever_in` reads the one row of the
+    new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
+    transaction of the first account's `create` or import and never deleted, instead of the
+    account rows, so removing the last account, one that never activated, does not offer
+    first-run setup again. The entry writes the row from the earliest account on a database
+    that already has account rows.
+
+- **Registration that doesn't reveal a taken address, and the activation with the password
+  (#230)** — feature `flows`. Both registrations have the same shape and answer alike:
+  `AccountStore::create` claims the username first; with a free address it inserts the account
+  and `AccountFlows::activation_mail(&created)` names the mail; with a taken one
+  (`Created::EmailTaken(TakenAddress)`) `hold_taken_address_in(taken)` holds the username for the
+  registration window, so registering it again answers "username taken" either way. After
+  the commit `queue_registration_mail(mail, ctx)` queues the activation mail or the owner's notice
+  (its own allowance, `ADDRESS_TAKEN_NOTICE`, by address) for the worker; a lost activation mail
+  leaves the account awaiting activation until "send the activation mail again" within the
+  window, and a lost notice is not sent again (there is no account to send it for). Residual: one small write
+  against another may differ in timing. `confirm_activation(link, password, source, ctx)`
+  activates only with the account's password (D1), checked with the product's verifier and its
+  backoff, and answers `Activation::{Activated(FirstFactor), ActivatedSignInAnotherWay,
+  LinkNotValid, WrongPassword, Backoff}`; a wrong password is audited
+  (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
+  registration and no activation mail; a link mailed before still activates.
+  - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
+    `CredentialVerifier`; `AccountHooks::flow_mail` composes a `FlowMail` (`Link` or
+    `AddressTaken`) and `flow_audit` a `FlowAudit` of an `AccountEvent` (the mailed links, the
+    notice, the activation, a refusal, a wrong password), both written by Forge in the
+    transaction of the event; `MailFlow` gains `AddressTaken`;
+    `FlowPolicy::new` takes the notices' `Allowance`; `FlowError` is public.
+  - `FoundLink::target` gives what a found link carries, to compare with the account under its
+    lock.
+
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
   (except `1052` `ER_NON_UNIQ_ERROR`, an ambiguous column) plus `3819` and `1364` (SQLSTATE
@@ -87,6 +195,7 @@ cutover: stop old instances before the new one migrates. (#139)
   integrity error. Unique and foreign-key violations the driver names keep their kinds;
   `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
   class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
+
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
@@ -94,8 +203,8 @@ cutover: stop old instances before the new one migrates. (#139)
   the product's profile and admission through `AccountHooks`, the allowance of a new link or the
   live one again, the link, then the outbox row and the audit row), two at a time, retrying a
   deadlock three times, isolating a panic and draining on shutdown. The product composes the two
-  rows in the synchronous `AccountHooks::link_mail` and `link_audit` (no transaction, nothing to
-  wait on; `link_audit` returns `None` when the product's audit scope declines the entry, and the
+  rows in the synchronous `AccountHooks::flow_mail` and `flow_audit` (no transaction, nothing to
+  wait on; `flow_audit` returns `None` when the product's audit scope declines the entry, and the
   link is mailed without one), keyed by a fresh idempotency key per delivery; Forge writes them with
   `MailOutboxStore::create_in` and `AuditLogStore::create_in` in the delivery's transaction, so a
   mail is queued only if the delivery commits. A delivery is bounded by the policy's
@@ -108,14 +217,30 @@ cutover: stop old instances before the new one migrates. (#139)
   queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a
   full queue, a request dropped after its retries or past the deadline, a killed process) wrote
   nothing and took no allowance; the user asks again.
+- **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
+  one test alone, for a test that changes a server-wide setting: a unique name per call, never
+  reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
+  crashed test left behind.
 
+- **`str_enum!` derives `Serialize`, each variant renamed to its value (breaking, #524)** — a
+  closed string enum that is also an API type and a database column writes each value once.
+  `str_enum!` now derives `Serialize` with `#[serde(rename = "<value>")]` per variant, so
+  utoipa's `ToSchema` derive, written by the caller inside the macro
+  (`#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]`), lists exactly the declared
+  values. `Deserialize` stays a string through `FromStr` (`StrEnumError`, never the input).
+  Serialized output is unchanged. Breaking: consumers need serde's `derive` feature, and a
+  caller `#[serde(..)]` on the type or a variant (also in `cfg_attr`) no longer compiles. A value
+  is a string literal (raw strings included); a macro wrapping `str_enum!` forwards values as
+  tokens, since utoipa does not see a forwarded `literal` fragment. A column is sea-orm's own
+  `DeriveValueType` with `value_type = "String"` written inside the macro: it stores exactly the
+  values the `DeriveActiveEnum` form did, and has no `ActiveEnum`, so `Expr::value(kind)`
+  replaces `kind.to_value()`. `wire_enum!` is unchanged.
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,
   `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `as_str`, `Display`, `ALL` (declaration order),
   `FromStr` (exact, case-sensitive; anything else is a `StrEnumError` naming the type and listing
-  the allowed values, never the input) and Serde through `as_str`/`FromStr` (consumers depend on
-  `serde`, without `derive`). Duplicate values, an empty value and an empty set do not compile. A
+  the allowed values, never the input) and Serde (`Serialize` derived since #524, see above). Duplicate values, an empty value and an empty set do not compile. A
   runtime setting adds one `impl aster_forge_config::SettingValue` line with
   `ConfigValueType::StringEnum`; a setting that still accepts the legacy single-item array keeps a
   wrapper over `parse_single_string_enum_selection` until #399.
@@ -190,7 +315,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
     `GeneratedKeyTaken`).
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
-    sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
+    sees; only `any_ever_in` counts it (it reads a record of the first account, not the rows). Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
   - "Confirm it's you" in place: `reverify(auth, &SessionProof)` is `ReverifyLock::Pending` when,
     under the account's lock, the session is live; else `SignInAgain`. The second-factor step
@@ -1654,6 +1779,29 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
+  were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
+  `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC
+  step now goes through one private module on the pinned `icu_normalizer` 2.4.0 and its data
+  (Unicode 18.0.0); `unicode-normalization` is no longer a dependency. `icu_normalizer` and
+  `icu_normalizer_data` are now regular dependencies, not part of feature `name-key` (`idna`
+  already pulled `icu_normalizer` into every build). No API change; pinned vectors hold file-name
+  NFC and the name key together. Stored names and addresses keep their form: Unicode's
+  normalization stability fixes the result for every character both versions assign.
+- **One identifier check and one refusal report in `aster_forge_db_migration` (breaking, #514)** —
+  the index and search helpers had their own name checks, looser than the plain-identifier rule
+  the byte-exact and name-key helpers share, and the name-key helper built its refusal report by
+  hand. Now:
+  - `is_plain_identifier` (new, public) is the one rule: ASCII letters, digits and underscores,
+    not starting with a digit, 1 to 63 bytes. `rename_mysql_index_if_exists`,
+    `mysql_fulltext_index_sql` and the `SQLite` FTS builders use it, so they now refuse a name
+    with a leading digit (`MySQL` took one before) or over 63 bytes; their errors are unchanged.
+    A rule of its own (lowercase only) is checked next to it, never as a second implementation.
+  - `RefusalReport` and `REFUSAL_REPORT_LINES` (new, public) write a refusal into
+    `DbErr::Migration`: the summary, one line per refused item (control characters escaped, so
+    a stored value cannot forge a line), at most 100, then how many more. `NameKeyColumnsError`
+    reports through it; its text is unchanged. `aster_forge_auth`'s account import moves onto
+    both in a follow-up.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
@@ -1847,6 +1995,70 @@ cutover: stop old instances before the new one migrates. (#139)
 
   `aster_forge_webdav::path` stays a root module: every group uses it.
 
+- **`aster_forge_webdav` read ports take the backend's resolved target (breaking, #533)** — a
+  backend that stores resources by id resolved the same path several times per request (the
+  engine's `If` evaluation, every lock check of a MOVE). Now a request resolves each resource once,
+  and the read ports take the result, so a second resolution has no input to start from.
+  - New trait `ports::backend::DavTarget` (`fn path(&self) -> &DavPath`), implemented by the
+    product's resolved type.
+  - New trait `ports::backend::DavResolve` (`type Target: DavTarget`,
+    `resolve(&DavPath) -> DavResolveFuture<Target>`), the one resolution port: `DavFileSystem` and
+    `DavIfStateResolver` extend it, and `DavFileSystem::metadata` takes `&Self::Target`. Every
+    path in the mount resolves: an unmapped one, also below a missing collection, gives a target
+    whose `metadata` is `FsError::NotFound`. Its error, `DavResolveError` (`Forbidden`,
+    `InvalidInput`, `Internal`), has no "not found", so an id-keyed adapter returns an unmapped
+    target at the first missing segment, and the engine answers 412 and 409 as before.
+  - New `ports::backend::DavRequestResource<'h, T>`: the request's own resource, built only by
+    `DavRequestResource::resolve(resolver, &DavRequestHead)`, and holding that head. The paths of
+    `DavRequestHead` and `DavRequestTarget` become private (read them with `target()`), so a head
+    comes only from parsing a request. `enforce_if_header`, `enforce_if_header_with_backends`,
+    `plan_conditionals`, `plan_conditionals_with_backends` and `resolve_mutation_credentials` take
+    the resource and read the `If` header, the origin and the method from its head, so the header
+    and the resource cannot come from different requests, and a destination, a parent or a tagged
+    resource cannot stand in for it. Untagged lists and lists tagged with the request's resource
+    (either spelling of a collection) read it without resolving; every other tagged resource is
+    resolved and read once per evaluation.
+  - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's (the engine
+    functions take `&dyn DavFileSystem<Target = T>` and `&dyn DavLockSystem<Target = T>`).
+    `prepare_lock`, `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
+    `DavLockRemoval<'a, T>` and `DavLockRenewal<'a, T>` carry it, and `target()` replaces `path()`.
+  - `DavIfStateResolver::resolve_if_state` takes `&Self::Target`.
+  - `DavDirectoryEnumerator` gains `type Collection: Send + Sync` and
+    `collection_at(&DavPath) -> Collection`; `DavDirectoryPageRequest<'a, K, C>` carries
+    `collection: &K` instead of `path`, and `read_next_directory_page` takes `&E::Collection`. The
+    recursive executor names each collection it lists once through `collection_at`, so one
+    enumerator serves a listing and the executor. `DavDirectoryPageRequest`'s `Debug` no longer
+    shows the collection or the cursor, and needs neither to be `Debug`.
+  - `methods::lock::{enforce_unlocked, unlock, refresh_lock, member_locks}` take `&T`.
+  - New `methods::resource::{DavParent, resolve_parent}`: `resolve_parent` resolves a target's
+    parent once, and `enforce_parent_collection` and `methods::lock::enforce_parent_unlocked` take
+    only that `DavParent`.
+  - Writes that commit (`create_dir`, `open_write`, `open_random_write`) still take a path and
+    re-check in their transaction.
+  - LOCK acquisition takes the request's resource (#579): `DavLockAcquireRequest<'a, T>::new`
+    takes `&DavRequestResource<T>` instead of `&DavPath`, the public field `path` is replaced by
+    `target()`, and `DavLockSystem::lock` takes `DavLockAcquireRequest<'a, Self::Target>`. A
+    backend reads before its transaction whether the resource exists, and where a lock-null
+    resource goes, from that target instead of resolving the path again; its transaction still
+    checks both.
+
+  Migration:
+
+  | Before | After |
+  |---|---|
+  | `fs.metadata(&path)` | `let resource = DavRequestResource::resolve(fs, &request_head).await?;` once per request, then `fs.metadata(resource.target())`; other paths through `fs.resolve(&path)` |
+  | `request_head.target`, `request_target.target` | `request_head.target()`, `request_target.target()` |
+  | `enforce_if_header(if_header, resolver, &path, prefix, scheme, host)` | `enforce_if_header(resolver, &resource, prefix)` |
+  | `plan_conditionals(if_header, resolver, &path, prefix, scheme, host, method, headers, meta)` | `plan_conditionals(resolver, &resource, prefix, headers, meta)`; the `_with_backends` form likewise |
+  | `enforce_if_header_with_backends(if_header, fs, locks, &path, prefix, scheme, host)` | `enforce_if_header_with_backends(fs, locks, &resource, prefix)` |
+  | `enforce_parent_unlocked(locks, &path, &credentials)` | `let parent = resolve_parent(fs, &target).await?;` then `enforce_parent_unlocked(locks, &parent, &credentials)` |
+  | `enforce_parent_collection(fs, &path)` | `enforce_parent_collection(fs, &parent)`, with the same `parent` |
+  | `transport::actix::enforce_if_header_with_backends` (removed, a forwarder) | `wire::headers::enforce_if_header_with_backends` |
+  | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(principal, fs, locks, &resource, prefix)` |
+  | `read_next_directory_page(&enumerator, &path, …)` | `read_next_directory_page(&enumerator, &collection, …)`, `collection: &E::Collection` |
+  | `DavLockAcquireRequest::new(&path, …)`, `request.path` | `DavLockAcquireRequest::new(&resource, …)`, `request.target()` |
+  | in `DavLockSystem::lock`: re-resolving `request.path` in the transaction | re-resolve `request.target().path()` in the transaction; the target read before it only saves work |
+
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
   (`master_key`, `sealer`, `secret_envelope`); the `#[path]` module is gone. The public modules
@@ -1953,6 +2165,21 @@ cutover: stop old instances before the new one migrates. (#139)
     changes in place: one row per slot, primary key `(subject_digest, purpose, period_secs,
     slot)`. It is in no published version; databases migrated from master before this change
     must be recreated.
+- **A pool leaves a server that turned read-only (#467)** — `aster_forge_db`'s `PostgreSQL` and
+  `MySQL` pools check, before handing out an idle connection, that the server accepts writes
+  (`current_setting('transaction_read_only')`; `@@global.read_only OR @@global.innodb_read_only`),
+  instead of pinging it, at the same cost of one round trip. While the server refuses writes, the
+  pool closes one connection per 2 seconds (the first at once) and opens a new one, which resolves
+  the host name again: after a failover that leaves the old primary running read-only, the pool
+  has moved to the new primary within about its size times 2 seconds, without a restart or sqlx's
+  30-minute `max_lifetime`. Between replacements a refused connection is still handed out (reads
+  work, a write fails as `ReadOnly`), so a read-only window never costs a new connection per
+  request. The first refusal logs a WARN (at most one a minute when the pool reaches writable and
+  read-only servers at once), its recovery an INFO. Every Forge pool is a writer pool: pointed at a
+  read replica, a pool replaces a connection every 2 seconds (no replica access type yet; one comes
+  with a product that needs a replica pool). Not covered: a proxy that keeps routing new
+  connections to the old primary. A `MySQL` account with `SUPER` or `CONNECTION_ADMIN` writes under
+  `read_only` alone, but its pool still treats the server as read-only.
 
 - **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
   there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
@@ -2032,6 +2259,47 @@ cutover: stop old instances before the new one migrates. (#139)
     `RandomIdSource` need `accounts`. The JWT contract tests moved in-crate, and the
     `session_flow` example runs the whole path on SQLite.
 
+- **The config store takes only values the registry made (breaking, #522)** — a registered
+  setting could still be saved without its write check (`upsert` took a string), so a value its
+  type refuses could reach the table and refuse the next start. Every store write now takes a
+  value only `ConfigRegistry` makes, so an unchecked save of a registered key does not compile.
+  - New in `aster_forge_config::system`: `CheckedValue` (a registered setting's value that passed
+    `normalize_value`), `CustomValue` (a custom key's value) and
+    `StorageValue::{Registered, Custom}`. Their fields are private and only the registry builds
+    them. `normalize_value` and `value_to_normalized_storage` return `CheckedValue`,
+    `value_to_storage_for_key` returns `StorageValue` (still the one entry for a request), and
+    the new `ConfigRegistry::custom_value(key, value)` builds a `CustomValue` from a stored form,
+    refusing a registered key with the new `ConfigCoreError::RegisteredKeyAsCustom`.
+  - `SystemConfigUpsert` drops `key` (the value carries it) and its `value` is a
+    `&StorageValue`. `ensure_system_value_if_missing` takes a `&CheckedValue`, and the
+    `rewrite_value_in` closure returns `Option<CheckedValue>`; a rewrite returning another key's
+    value is refused with the new `SystemConfigStoreError::RewriteKeyMismatch` and writes
+    nothing. The store writes only what its own registry made: a `CheckedValue` carries the
+    `RegistryId` of the registry that checked it, and one from any other registry (even for the
+    same key) is the new `SystemConfigStoreError::ForeignCheckedValue`; a custom value of a key
+    the registry declares is the new `SystemConfigStoreError::RegisteredKeyAsCustom`.
+    `rewrite_value_in` now refuses a key the registry does not declare with
+    `UnregisteredSystemKey`, before any statement (it used to rewrite a custom row too).
+  - `ConfigRegistry::new` is gone: a registry is built only by `define_config_registry!`, which
+    gives it its new `RegistryId` (`ConfigRegistry::id`): the `TypeId` of a marker type private
+    to that invocation, so two registries never share one and no code can copy one. The macro also
+    takes a definitions slice: `define_config_registry! { pub static CONFIG_REGISTRY =
+    ALL_CONFIGS; }`, with the same compile-time key checks.
+  - Secrets: the new `SealedSecret` setting type (not set, or a well-formed secret envelope)
+    and `SettingValue::SEALED`. A sealed setting is sensitive, its check accepts only an
+    envelope (plaintext is `InvalidTypedValue`), and `value_to_storage_for_key` /
+    `value_to_normalized_storage` refuse it with the new `ConfigCoreError::SealedSetting`: the
+    product checks the plaintext, seals it and passes the envelope to `normalize_value`. The
+    check is `aster_forge_crypto::SecretEnvelope` (feature `secret-envelope-format`, under Added).
+  - Check against a lookup read in the writing transaction. Startup seeding and legacy repair
+    check against the stored rows (repair a setting others depend on first):
+    `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.
+  - There is no bypass, not even behind `test-support`: a test that needs a stored value the
+    check refuses seeds the row with plain SQL.
+  - **Migration (products):** build the value with the registry before the store call:
+    `upsert_in(txn, SystemConfigUpsert { value: &registry.value_to_storage_for_key(&lookup, key,
+    &value)?, .. })`, `ensure_system_value_if_missing(&registry.normalize_value(&lookup, key,
+    value)?)`, and end a legacy repair with `normalize_value` on the repaired text.
 - **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
   the read-only FUSE mount was one backend request (128 KiB kernel reads under
   `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.

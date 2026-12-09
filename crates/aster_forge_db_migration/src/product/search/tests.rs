@@ -250,8 +250,9 @@ fn search_statement_builders_reject_empty_and_unsafe_identifiers() {
     assert!(mysql_fulltext_index_sql("idx-name", "files", &["name"]).is_err());
     assert!(mysql_fulltext_index_sql("idx_name", "files; DROP TABLE users", &["name"]).is_err());
     assert!(mysql_fulltext_index_sql("idx_name", "files", &["name`, secret"]).is_err());
-    // MySQL accepts unquoted names with a leading digit; only SQLite FTS names may not.
-    assert!(mysql_fulltext_index_sql("idx_name", "1files", &["name"]).is_ok());
+    // One plain-identifier rule on every backend (#514): no leading digit, at most 63 bytes.
+    assert!(mysql_fulltext_index_sql("idx_name", "1files", &["name"]).is_err());
+    assert!(mysql_fulltext_index_sql(&"i".repeat(64), "files", &["name"]).is_err());
     assert!(mysql_fulltext_index_sql("123", "files", &["name"]).is_err());
     assert!(mysql_fulltext_index_sql("idx_name", "456", &["name"]).is_err());
     assert!(mysql_fulltext_index_sql("idx_name", "files", &["789"]).is_err());

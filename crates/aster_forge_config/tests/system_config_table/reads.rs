@@ -17,11 +17,11 @@ pub(super) async fn reads_in_a_transaction_see_its_writes(backend: Backend) {
     let store = migrated(&db, SEED_CONFIG).await;
     store.ensure_defaults().await.expect("seed");
     let kept = store
-        .upsert(upsert("custom.kept", "kept"))
+        .upsert(upsert(&seed_value("custom.kept", "kept")))
         .await
         .expect("custom row");
     store
-        .upsert(upsert("custom.gone", "gone"))
+        .upsert(upsert(&seed_value("custom.gone", "gone")))
         .await
         .expect("custom row");
     let committed = store.list_all().await.expect("list");
@@ -85,11 +85,11 @@ async fn write_and_read_back(
     committed: &[SystemConfigEntry],
 ) -> (Vec<SystemConfigEntry>, SystemConfigEntry) {
     let inserted = store
-        .upsert_in(txn, upsert("custom.new", "inserted"))
+        .upsert_in(txn, upsert(&seed_value("custom.new", "inserted")))
         .await
         .expect("insert");
     let updated = store
-        .upsert_in(txn, upsert("site_name", "updated"))
+        .upsert_in(txn, upsert(&seed_value("site_name", "updated")))
         .await
         .expect("update");
     store
@@ -137,7 +137,7 @@ pub(super) async fn delete_any_removes_any_row(backend: Backend) {
     let store = migrated(&db, SEED_CONFIG).await;
     store.ensure_defaults().await.expect("seed");
     store
-        .upsert(upsert("custom.kept", "kept"))
+        .upsert(upsert(&seed_value("custom.kept", "kept")))
         .await
         .expect("custom row");
     let before = store.list_all().await.expect("list");

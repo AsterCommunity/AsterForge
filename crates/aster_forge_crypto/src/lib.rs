@@ -26,7 +26,7 @@
 
 mod constant_time;
 mod digest;
-#[cfg(feature = "master-key")]
+#[cfg(any(feature = "master-key", feature = "secret-envelope-format"))]
 mod envelope;
 mod error;
 #[cfg(feature = "hmac")]
@@ -38,6 +38,8 @@ pub use constant_time::constant_time_eq;
 pub use digest::bytes_to_hex;
 #[cfg(feature = "sha256")]
 pub use digest::{Sha256Hasher, TokenHash, sha256_hex};
+#[cfg(feature = "secret-envelope-format")]
+pub use envelope::SecretEnvelope;
 #[cfg(feature = "master-key")]
 pub use envelope::{
     MAX_MASTER_KEY_BYTES, MIN_MASTER_KEY_BYTES, MIN_MASTER_KEY_DISTINCT_BYTES, MasterKey,

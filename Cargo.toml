@@ -108,9 +108,9 @@ libc = { version = "0.2" }
 log = { version = "0.4.35", features = ["std"] }
 proptest = { version = "1.12.0" }
 roxmltree = { version = "0.21.2" }
-unicode-normalization = { version = "0.1" }
-# The name key's folding (`aster_forge_validation::name_key`): exact versions, because stored
-# keys depend on the Unicode data they carry; a different version is a migration that recomputes
+# `aster_forge_validation`'s one Unicode normalizer (#513: file names, email addresses) and the
+# name key's folding (`aster_forge_validation::name_key`): exact versions, because stored keys
+# depend on the Unicode data they carry; a different version is a migration that recomputes
 # every key (#474).
 icu_casemap = { version = "=2.4.0" }
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }

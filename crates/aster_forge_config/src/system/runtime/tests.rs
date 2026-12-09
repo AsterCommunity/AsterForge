@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     ConfigCoreError, Result,
-    system::{ConfigKey, ConfigRegistry, ConfigSource, ConfigValueType, ConfigVisibility},
+    system::{CheckedValue, ConfigKey, ConfigSource, ConfigValueType, ConfigVisibility},
 };
 
 pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
@@ -279,20 +279,26 @@ const SUPERSAMPLING: ConfigKey<Bounded<Supersampling>> =
     ConfigKey::new("supersampling", Bounded::new::<2>);
 const SCALE: ConfigKey<FiniteF32> = ConfigKey::new("scale", || FiniteF32::try_from(1.0).unwrap());
 
-static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
-    SWITCH.definition(),
-    STRICT.definition(),
-    INTERVAL.definition(),
-    SUPERSAMPLING.definition(),
-    SCALE.definition(),
-]);
+crate::define_config_registry! {
+    static WRITE_REGISTRY = [
+        SWITCH.definition(),
+        STRICT.definition(),
+        INTERVAL.definition(),
+        SUPERSAMPLING.definition(),
+        SCALE.definition(),
+    ];
+}
 
 /// The write path parses the value and stores it in its type's form; a refusal names the key and
 /// the rule, never the value.
 #[test]
 fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
     let lookup = std::collections::HashMap::<String, String>::new();
-    let normalize = |key: &str, value: &str| WRITE_REGISTRY.normalize_value(&lookup, key, value);
+    let normalize = |key: &str, value: &str| {
+        WRITE_REGISTRY
+            .normalize_value(&lookup, key, value)
+            .map(CheckedValue::into_stored)
+    };
     for (value, stored) in [(" true ", "true"), ("false", "false")] {
         assert_eq!(normalize("switch", value).unwrap(), stored);
     }

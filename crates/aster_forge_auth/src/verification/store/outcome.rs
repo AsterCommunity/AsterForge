@@ -96,10 +96,11 @@ impl std::fmt::Debug for IssuedCode {
 /// [`subject`](Self::subject) tells the product which account (or flow) to lock before
 /// [`VerificationTokenStore::consume_link_in`](super::VerificationTokenStore::consume_link_in). It fences the issue it found: after a re-issue it
 /// consumes nothing.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct FoundLink {
     pub(super) purpose: VerificationPurpose,
     pub(super) subject: VerificationSubject,
+    pub(super) target: Option<VerificationTarget>,
     pub(super) issue_id: IssueId,
 }
 
@@ -114,6 +115,15 @@ impl FoundLink {
     #[must_use]
     pub const fn subject(&self) -> &VerificationSubject {
         &self.subject
+    }
+
+    /// What the link carries, as issued: compare it with the account under its lock (an address
+    /// changed since the issue refuses the link). It cannot change without a new issue, which
+    /// [`VerificationTokenStore::consume_link_in`](super::VerificationTokenStore::consume_link_in)
+    /// fences off.
+    #[must_use]
+    pub const fn target(&self) -> Option<&VerificationTarget> {
+        self.target.as_ref()
     }
 }
 

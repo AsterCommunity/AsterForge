@@ -48,7 +48,7 @@ pub mod transaction;
 
 pub use connection::{
     DEFAULT_POOL_SIZE, DEFAULT_RETRY_COUNT, Database, DatabaseConfig, DatabaseConfigInput,
-    DatabaseOpen, DatabaseUrl, DbHandles, ping_database,
+    DatabaseOpen, DatabaseUrl, DbHandles, ServerVersion, UnsupportedServer, ping_database,
 };
 pub use driver::{DriverCode, DriverError, DriverStage, SqlState};
 pub use metrics::{
@@ -448,6 +448,39 @@ pub enum DbError {
         backend: sea_orm::DatabaseBackend,
         /// The feature that compiles it, on `aster_forge_db_migration` and on `aster_forge_db`.
         feature: &'static str,
+    },
+    /// The `MySQL` server is older than the oldest version Forge supports (#536): an older one
+    /// ignores `CHECK` constraints or fails a migration partway. Returned by
+    /// [`DatabaseOpen::open`] once it connected; not retryable.
+    #[error(
+        "the MySQL server is version {found}, and Forge requires MySQL {minimum} or later: upgrade the server"
+    )]
+    ServerTooOld {
+        /// The server's version.
+        found: ServerVersion,
+        /// The oldest version Forge supports.
+        minimum: ServerVersion,
+    },
+    /// The server behind a `mysql://` URL is one Forge does not support at any version (#536).
+    /// Returned by [`DatabaseOpen::open`] once it connected; not retryable.
+    #[error(
+        "the server behind the mysql:// URL is {server}, which Forge does not support (#174): use MySQL {minimum} or later"
+    )]
+    ServerUnsupported {
+        /// The server.
+        server: UnsupportedServer,
+        /// The oldest `MySQL` Forge supports.
+        minimum: ServerVersion,
+    },
+    /// The `MySQL` server's `VERSION()` has no `major.minor.patch` Forge can read, so it cannot
+    /// tell whether the server is supported (#536). Returned by [`DatabaseOpen::open`] once it
+    /// connected; not retryable.
+    #[error(
+        "the MySQL server's version could not be read, and Forge requires MySQL {minimum} or later"
+    )]
+    ServerVersionUnreadable {
+        /// The oldest version Forge supports.
+        minimum: ServerVersion,
     },
 }
 

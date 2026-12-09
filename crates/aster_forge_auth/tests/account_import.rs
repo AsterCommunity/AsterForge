@@ -178,7 +178,11 @@ async fn store(db: &DatabaseConnection) -> AccountStore {
     )
     .await
     .expect("migrate");
-    AccountStore::connect(&ready).expect("store")
+    AccountStore::connect_with(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+    )
+    .expect("store")
 }
 
 /// The legacy users table of `shape`, as the products create it.
@@ -520,7 +524,7 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
             .await?;
         Ok::<_, AccountStoreError>(match created {
             Created::Held(held) => held.account().clone(),
-            Created::UsernameTaken | Created::EmailTaken => panic!("registration refused"),
+            Created::UsernameTaken | Created::EmailTaken(_) => panic!("registration refused"),
         })
     })
     .await
@@ -572,20 +576,20 @@ async fn mysql_account_import() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sqlite_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::Sqlite).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Sqlite)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::Sqlite).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::Postgres).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Postgres)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::MySql).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::MySql)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::MySql).await;
 }

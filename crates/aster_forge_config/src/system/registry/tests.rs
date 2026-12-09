@@ -5,7 +5,8 @@ use std::str::FromStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
-    ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup, ConfigValueType,
+    CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup,
+    ConfigValueType, CustomValue, StorageValue,
 };
 use crate::{
     ConfigCoreError, ConfigDefinitionProblem, ConfigValueProblem,
@@ -13,6 +14,15 @@ use crate::{
         ConfigKey, ConfigSource, ConfigValue, ConfigVisibility, SettingValue, SystemConfigEntry,
     },
 };
+
+/// A registry built without the macro's compile-time key checks (duplicate and empty keys are the
+/// cases under test), with an id of its own: a marker type private to each expansion.
+macro_rules! hand_built {
+    ($definitions:expr $(,)?) => {{
+        struct Marker;
+        ConfigRegistry::__from_macro::<Marker>($definitions)
+    }};
+}
 
 /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].
 #[derive(Debug, thiserror::Error)]
@@ -80,7 +90,7 @@ const DEPENDENT: ConfigDefinition = DEPENDENT_KEY
 
 /// A definition under `key` for the key checks, whatever setting it stands for.
 const fn keyed(key: &'static str) -> ConfigDefinition {
-    ConfigDefinition::of(key, ConfigValueType::String, &PRIMARY_KEY).in_category("general")
+    ConfigDefinition::of(key, ConfigValueType::String, false, &PRIMARY_KEY).in_category("general")
 }
 
 const DUPLICATE: ConfigDefinition = keyed("primary");
@@ -124,7 +134,7 @@ fn definition_takes_key_type_and_default_from_the_setting() {
 
 #[test]
 fn registry_finds_definitions_by_key() {
-    let registry = ConfigRegistry::new(&[PRIMARY]);
+    let registry = hand_built!(&[PRIMARY]);
 
     let definition = registry.require("primary").unwrap();
 
@@ -181,7 +191,7 @@ fn static_key_validation_rejects_empty_last_key() {
 
 #[test]
 fn registry_rejects_duplicate_keys_and_unknown_categories() {
-    let duplicate_registry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
+    let duplicate_registry = hand_built!(&[PRIMARY, DUPLICATE]);
     assert!(matches!(
         duplicate_registry.validate_unique_keys(),
         Err(ConfigCoreError::InvalidDefinition {
@@ -190,7 +200,7 @@ fn registry_rejects_duplicate_keys_and_unknown_categories() {
         })
     ));
 
-    let category_registry = ConfigRegistry::new(&[PRIMARY]);
+    let category_registry = hand_built!(&[PRIMARY]);
     assert!(category_registry.validate_categories(&["general"]).is_ok());
     let error = category_registry
         .validate_categories(&["other"])
@@ -210,11 +220,10 @@ fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
     const TABBED: ConfigDefinition = keyed("\t\n");
 
     DEFAULT_CALLS.store(0, Ordering::Relaxed);
-    let duplicate_registry = ConfigRegistry::new(&[PRIMARY, DUPLICATE]);
+    let duplicate_registry = hand_built!(&[PRIMARY, DUPLICATE]);
     assert!(duplicate_registry.default_seed_records().is_err());
 
-    let duplicate_with_counting_default =
-        ConfigRegistry::new(&[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT]);
+    let duplicate_with_counting_default = hand_built!(&[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT],);
     assert!(
         duplicate_with_counting_default
             .default_seed_records()
@@ -222,25 +231,26 @@ fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
     );
     assert_eq!(DEFAULT_CALLS.load(Ordering::Relaxed), 0);
 
-    let empty_registry = ConfigRegistry::new(&[EMPTY]);
+    let empty_registry = hand_built!(&[EMPTY]);
     assert!(empty_registry.default_seed_records().is_err());
 
-    let whitespace_registry = ConfigRegistry::new(&[WHITESPACE_ONLY]);
+    let whitespace_registry = hand_built!(&[WHITESPACE_ONLY]);
     assert!(whitespace_registry.default_seed_records().is_err());
 
-    let tabbed_registry = ConfigRegistry::new(&[TABBED]);
+    let tabbed_registry = hand_built!(&[TABBED]);
     assert!(tabbed_registry.default_seed_records().is_err());
 }
 
 #[test]
 fn registry_normalizes_and_validates_known_values() {
-    let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
+    let registry = hand_built!(&[ENABLED, DEPENDENT]);
     let lookup = HashMap::from([("enabled".to_string(), "true".to_string())]);
 
     assert_eq!(
         registry
             .normalize_value(&lookup, "dependent", "  demo  ")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "demo"
     );
     let error = registry
@@ -265,7 +275,7 @@ fn registry_normalizes_and_validates_known_values() {
 
 #[test]
 fn registry_dependency_validation_uses_lookup() {
-    let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
+    let registry = hand_built!(&[ENABLED, DEPENDENT]);
     let failing_lookup = HashMap::from([("enabled".to_string(), "false".to_string())]);
 
     let error = registry
@@ -289,25 +299,31 @@ fn function_lookup_can_back_runtime_readers() {
 
 #[test]
 fn registry_converts_api_values_into_normalized_storage() {
-    let registry = ConfigRegistry::new(&[PRIMARY]);
+    let registry = hand_built!(&[PRIMARY]);
 
     assert_eq!(
         registry
             .value_to_normalized_storage(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "x"
     );
 }
 
 #[test]
 fn registry_converts_registered_and_custom_values_for_storage() {
-    let registry = ConfigRegistry::new(&[PRIMARY]);
+    let registry = hand_built!(&[PRIMARY]);
 
     assert_eq!(
         registry
             .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
             .unwrap(),
-        "x"
+        StorageValue::Registered(CheckedValue::new(
+            registry.id(),
+            0,
+            "primary",
+            "x".to_owned()
+        ))
     );
     assert_eq!(
         registry
@@ -317,7 +333,10 @@ fn registry_converts_registered_and_custom_values_for_storage() {
                 &ConfigValue::from("  x  ")
             )
             .unwrap(),
-        "  x  "
+        StorageValue::Custom(CustomValue::new(
+            "custom.banner".to_owned(),
+            "  x  ".to_owned()
+        ))
     );
     assert!(matches!(
         registry.value_to_storage_for_key(
@@ -333,8 +352,28 @@ fn registry_converts_registered_and_custom_values_for_storage() {
 }
 
 #[test]
+fn registry_refuses_a_registered_key_as_custom() {
+    let registry = hand_built!(&[PRIMARY]);
+
+    let error = registry.custom_value("primary", "x").unwrap_err();
+    assert!(matches!(
+        &error,
+        ConfigCoreError::RegisteredKeyAsCustom { key } if key == "primary"
+    ));
+    assert_eq!(
+        error.to_string(),
+        "a registered config key cannot be written as a custom key"
+    );
+
+    assert_eq!(
+        registry.custom_value("custom.banner", "  x  ").unwrap(),
+        CustomValue::new("custom.banner".to_owned(), "  x  ".to_owned())
+    );
+}
+
+#[test]
 fn registry_applies_definition_metadata_to_system_rows() {
-    let registry = ConfigRegistry::new(&[DEPENDENT]);
+    let registry = hand_built!(&[DEPENDENT]);
     let row = SystemConfigEntry {
         id: 7,
         key: "dependent".to_string(),
@@ -362,7 +401,7 @@ fn registry_applies_definition_metadata_to_system_rows() {
 
 #[test]
 fn registry_builds_normalized_default_seed_records() {
-    let registry = ConfigRegistry::new(&[ENABLED, DEPENDENT]);
+    let registry = hand_built!(&[ENABLED, DEPENDENT]);
 
     assert_eq!(
         registry.default_seed_records().unwrap(),
@@ -391,4 +430,79 @@ fn registry_builds_normalized_default_seed_records() {
             },
         ]
     );
+}
+
+/// A setting stored sealed takes only an envelope through the check, is sensitive, and the
+/// request path refuses it whatever the value: plaintext never reaches the store as checked.
+#[test]
+fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
+    use crate::system::SealedSecret;
+
+    const SIGNING_KEY: ConfigKey<SealedSecret> =
+        ConfigKey::new("signing_key", SealedSecret::default);
+    crate::define_config_registry! {
+        static SEALED = [SIGNING_KEY.definition()];
+    }
+    const ENVELOPE: &str = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw";
+    let lookup = HashMap::<String, String>::new();
+    let definition = SEALED.require("signing_key").unwrap();
+    assert!(definition.is_sealed() && definition.is_sensitive());
+
+    assert_eq!(
+        SEALED
+            .normalize_value(&lookup, "signing_key", ENVELOPE)
+            .unwrap()
+            .as_str(),
+        ENVELOPE
+    );
+    assert_eq!(
+        SEALED
+            .normalize_value(&lookup, "signing_key", "")
+            .unwrap()
+            .as_str(),
+        "",
+        "not set"
+    );
+    for plaintext in [
+        "-----BEGIN PRIVATE KEY-----",
+        "hunter2",
+        " v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw",
+        // A ciphertext shorter than the GCM tag: never written by the sealer.
+        "v1:AAECAwQFBgcICQoL:c2VhbGVk",
+    ] {
+        let error = SEALED
+            .normalize_value(&lookup, "signing_key", plaintext)
+            .unwrap_err();
+        assert!(
+            matches!(&error, ConfigCoreError::InvalidTypedValue { key, .. } if key == "signing_key"),
+            "{error:?}"
+        );
+        assert!(
+            !format!("{error} {error:?}").contains(plaintext.trim()),
+            "{error:?}"
+        );
+    }
+
+    for value in [ENVELOPE, "hunter2"] {
+        let refusals = [
+            SEALED
+                .value_to_storage_for_key(&lookup, "signing_key", &ConfigValue::from(value))
+                .map(|_| ())
+                .unwrap_err(),
+            SEALED
+                .value_to_normalized_storage(&lookup, "signing_key", &ConfigValue::from(value))
+                .map(|_| ())
+                .unwrap_err(),
+        ];
+        for error in refusals {
+            assert!(
+                matches!(&error, ConfigCoreError::SealedSetting { key } if key == "signing_key"),
+                "{error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                "a sealed config setting is written only as an envelope the product sealed"
+            );
+        }
+    }
 }

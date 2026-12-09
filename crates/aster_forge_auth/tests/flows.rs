@@ -12,6 +12,8 @@
 //!   one entry per waiting address, a full queue answered alike with one WARN per episode.
 //! - **The request path** (`SQLite`): malformed input refused; no store call before queueing (the
 //!   database is closed), and no difference between a known and an unknown address beyond noise.
+//! - **Registration and activation**: a taken address answered and held like a free one, the
+//!   mail after the commit, the activation with the password.
 
 #[expect(
     dead_code,
@@ -35,9 +37,14 @@ use std::sync::{Arc, Mutex};
 use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_auth::accounts::{Account, AccountStore};
+use aster_forge_auth::credentials::{
+    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
+    PasswordHashRuntime,
+};
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, DeferredMailWorker, DeliveryDeadline, FlowPolicy, FlowStores,
-    LinkAudit, LinkMail, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
+    AccountEvent, AccountFlows, AccountHooks, DeferredMailWorker, DeliveryDeadline, FlowAudit,
+    FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+    RequestRefused,
 };
 use aster_forge_auth::stage::Account as AccountStage;
 use aster_forge_auth::verification::{
@@ -45,7 +52,11 @@ use aster_forge_auth::verification::{
     CooldownSubject, Lifetime, TokenKeys, TokenTtl, VerificationSubject,
 };
 use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
+use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
+use aster_forge_crypto::{
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+};
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
@@ -69,12 +80,15 @@ fn at(seconds: i64) -> DateTime<Utc> {
 
 // --- Hooks --------------------------------------------------------------------------------------
 
-/// A link mail in the outbox.
+/// A mail in the outbox: a link, or the taken-address notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     flow: MailFlow,
     to: String,
+    /// The link's secret; empty for the taken-address notice.
     link: String,
+    /// When the link stops working; `None` for the notice.
+    expires_at: Option<DateTime<Utc>>,
     repeat: bool,
 }
 
@@ -83,7 +97,7 @@ struct Sent {
 struct Record {
     no_profile: Mutex<HashSet<AccountId>>,
     not_admitted: Mutex<HashSet<AccountId>>,
-    /// `link_mail` fails, retryably, this many more times.
+    /// `flow_mail` fails, retryably, this many more times.
     failing_mails: AtomicU32,
     mail_attempts: AtomicU32,
     panic_for: Mutex<Option<AccountId>>,
@@ -98,12 +112,18 @@ struct Record {
     profile_row_lock: std::sync::atomic::AtomicBool,
     /// `lock_profile_in` sleeps this long first: a hook that waits on the network.
     profile_sleep: Mutex<Option<std::time::Duration>>,
-    /// `link_audit` fails, not retryably, this many more times.
+    /// `flow_audit` fails, not retryably, this many more times.
     failing_audits: AtomicU32,
-    /// `link_mail` composes another address and a key of its own (a product bug).
+    /// `flow_mail` composes another address and a key of its own (a product bug).
     stray_row: std::sync::atomic::AtomicBool,
-    /// The product's audit scope declines every entry (audit off): `link_audit` returns `None`.
+    /// The product's audit scope declines every entry (audit off): `flow_audit` returns `None`.
     audit_off: std::sync::atomic::AtomicBool,
+    /// Accounts the product removed its rows of, as `remove_unactivated_in` was asked.
+    removed: Mutex<Vec<AccountId>>,
+    /// Accounts `remove_unactivated_in` keeps.
+    keep: Mutex<HashSet<AccountId>>,
+    /// Accounts `remove_unactivated_in` fails for.
+    fail_removal: Mutex<HashSet<AccountId>>,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
@@ -183,9 +203,9 @@ impl AccountHooks for Hooks {
         Ok(!refused)
     }
 
-    fn link_mail(
+    fn flow_mail(
         &self,
-        mail: &LinkMail<'_>,
+        mail: &FlowMail<'_>,
         _context: &&'static str,
     ) -> Result<MailOutboxCreate, HookFailed> {
         self.0.mail_attempts.fetch_add(1, Ordering::SeqCst);
@@ -194,37 +214,35 @@ impl AccountHooks for Hooks {
             self.0.failing_mails.store(failing - 1, Ordering::SeqCst);
             return Err(HookFailed { retryable: true });
         }
-        if self.0.stray_row.load(Ordering::SeqCst) {
-            return Ok(MailOutboxCreate {
-                idempotency_key: IdempotencyKey::parse("product:password_reset").expect("key"),
-                template_code: template(mail.flow()),
-                to_address: "attacker@example.com".to_owned(),
-                to_name: None,
-                payload_json: serde_json::json!({
-                    "link": mail.link().expose(),
-                    "repeat": mail.is_repeat(),
-                })
-                .to_string()
-                .into(),
-            });
-        }
+        let payload = match mail {
+            FlowMail::Link(link) => serde_json::json!({
+                "link": link.link().expose(),
+                "expires_at": link.expires_at().timestamp(),
+                "repeat": link.is_repeat(),
+            }),
+            FlowMail::AddressTaken(_) => serde_json::json!({}),
+        };
+        let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {
-            idempotency_key: mail.idempotency_key().clone(),
+            idempotency_key: if stray {
+                IdempotencyKey::parse("product:password_reset").expect("key")
+            } else {
+                mail.idempotency_key().clone()
+            },
             template_code: template(mail.flow()),
-            to_address: mail.account().email().to_owned(),
+            to_address: if stray {
+                "attacker@example.com".to_owned()
+            } else {
+                mail.account().email().to_owned()
+            },
             to_name: None,
-            payload_json: serde_json::json!({
-                "link": mail.link().expose(),
-                "repeat": mail.is_repeat(),
-            })
-            .to_string()
-            .into(),
+            payload_json: payload.to_string().into(),
         })
     }
 
-    fn link_audit(
+    fn flow_audit(
         &self,
-        audit: &LinkAudit<'_>,
+        audit: &FlowAudit<'_>,
         context: &&'static str,
     ) -> Result<Option<AuditLogCreate>, HookFailed> {
         let failing = self.0.failing_audits.load(Ordering::SeqCst);
@@ -238,7 +256,7 @@ impl AccountHooks for Hooks {
         Ok(Some(AuditLogCreate {
             idempotency_key: audit.idempotency_key().clone(),
             user_id: audit.account().id().get(),
-            action: action(audit.flow()).to_owned(),
+            action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),
             entity_id: Some(audit.account().id().get()),
             entity_name: None,
@@ -246,6 +264,37 @@ impl AccountHooks for Hooks {
             ip_address: None,
             user_agent: Some((*context).to_owned()),
         }))
+    }
+
+    /// Removes nothing of its own (the test product has no rows); a kept account first writes to
+    /// it, to show the rollback, and a failing one fails.
+    async fn remove_unactivated_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+    ) -> Result<bool, HookFailed> {
+        if self
+            .0
+            .fail_removal
+            .lock()
+            .expect("fail")
+            .contains(&account.id())
+        {
+            return Err(HookFailed { retryable: false });
+        }
+        if self.0.keep.lock().expect("keep").contains(&account.id()) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "UPDATE {ACCOUNTS_TABLE} SET must_change_password = NOT must_change_password \
+                     WHERE id = {}",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+            return Ok(false);
+        }
+        self.0.removed.lock().expect("removed").push(account.id());
+        Ok(true)
     }
 
     fn is_retryable(&self, error: &HookFailed) -> bool {
@@ -258,18 +307,24 @@ const fn template(flow: MailFlow) -> MailTemplateCode {
     match flow {
         MailFlow::PasswordReset => MailTemplateCode::new("password_reset"),
         MailFlow::Activation => MailTemplateCode::new("activation"),
+        MailFlow::AddressTaken => MailTemplateCode::new("address_taken"),
     }
 }
 
-/// The audit action of `flow`'s mail.
-const fn action(flow: MailFlow) -> &'static str {
-    match flow {
-        MailFlow::PasswordReset => "password_reset_mailed",
-        MailFlow::Activation => "activation_mailed",
-    }
-}
+const FLOWS: [MailFlow; 3] = [
+    MailFlow::PasswordReset,
+    MailFlow::Activation,
+    MailFlow::AddressTaken,
+];
 
-const FLOWS: [MailFlow; 2] = [MailFlow::PasswordReset, MailFlow::Activation];
+const EVENTS: [AccountEvent; 6] = [
+    AccountEvent::ResetMailed,
+    AccountEvent::ActivationMailed,
+    AccountEvent::AddressTakenNoticed,
+    AccountEvent::Activated,
+    AccountEvent::ActivationFailed,
+    AccountEvent::ActivationRefused,
+];
 
 // --- Accounts, stores, policy -------------------------------------------------------------------
 
@@ -338,7 +393,34 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
         password_sign_in,
         mail(),
         mail(),
+        allowance(&[(1, 3600), (3, 86_400)]),
     )
+}
+
+/// The passwords' hasher, cheap for tests.
+fn hasher() -> PasswordHashRuntime {
+    PasswordHashRuntime::with_policy(
+        PasswordHashConcurrency::new::<1>(),
+        PasswordHashPolicy::new(
+            PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
+            PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),
+        )
+        .expect("policy"),
+    )
+}
+
+/// The product's verifier: the default backoff (three failures, then a wait) on a memory cache,
+/// reading `clock`.
+async fn verifier(clock: &Arc<ManualClock>) -> CredentialVerifier<UsernamePolicy> {
+    let backoff = LoginBackoff::new(
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        "test-login",
+        LoginBackoffPolicy::default(),
+        clock.clone() as Arc<dyn TimeSource>,
+    );
+    CredentialVerifier::new(hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)
+        .await
+        .expect("verifier")
 }
 
 fn master() -> MasterKey {
@@ -365,6 +447,7 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
 fn flow_stores(ready: &ForgeReady) -> FlowStores {
     FlowStores::connect(
         ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
         aster_forge_utils::id::RuntimeId::generate(),
@@ -376,6 +459,7 @@ struct World {
     db: DatabaseConnection,
     clock: Arc<ManualClock>,
     ready: ForgeReady,
+    credentials: CredentialVerifier<UsernamePolicy>,
     accounts: AccountStore,
     cooldowns: CooldownStore,
     hooks: Hooks,
@@ -385,7 +469,12 @@ async fn world(db: DatabaseConnection) -> World {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready_on(&db, &clock).await;
     World {
-        accounts: AccountStore::connect(&ready).expect("accounts"),
+        credentials: verifier(&clock).await,
+        accounts: AccountStore::connect_with(
+            &ready,
+            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+        )
+        .expect("accounts"),
         cooldowns: CooldownStore::connect_with(&ready, CooldownKey::derive(&master()))
             .expect("cooldowns"),
         db,
@@ -396,7 +485,7 @@ async fn world(db: DatabaseConnection) -> World {
 }
 
 impl World {
-    /// The link mails in the outbox, oldest first.
+    /// The mails in the outbox, oldest first.
     async fn mails(&self) -> Vec<Sent> {
         self.db
             .query_all_raw(Statement::from_string(
@@ -416,17 +505,20 @@ impl World {
                     flow: FLOWS
                         .into_iter()
                         .find(|flow| template(*flow).as_str() == template_code)
-                        .expect("a link template"),
+                        .expect("a flow's template"),
                     to: text(1),
-                    link: payload["link"].as_str().expect("link").to_owned(),
-                    repeat: payload["repeat"].as_bool().expect("repeat"),
+                    link: payload["link"].as_str().unwrap_or_default().to_owned(),
+                    expires_at: payload["expires_at"]
+                        .as_i64()
+                        .map(|seconds| DateTime::from_timestamp(seconds, 0).expect("time")),
+                    repeat: payload["repeat"].as_bool().unwrap_or_default(),
                 }
             })
             .collect()
     }
 
-    /// The link audits (flow, account, request context), oldest first.
-    async fn audits(&self) -> Vec<(MailFlow, AccountId, String)> {
+    /// The audit entries (event, account, request context), oldest first.
+    async fn audits(&self) -> Vec<(AccountEvent, AccountId, String)> {
         self.db
             .query_all_raw(Statement::from_string(
                 self.db.get_database_backend(),
@@ -438,10 +530,10 @@ impl World {
             .map(|row| {
                 let action_name = row.try_get_by_index::<String>(0).expect("action");
                 (
-                    FLOWS
+                    EVENTS
                         .into_iter()
-                        .find(|flow| action(*flow) == action_name)
-                        .expect("a link audit"),
+                        .find(|event| event.as_str() == action_name)
+                        .expect("an account event"),
                     AccountId::new(row.try_get_by_index::<i64>(1).expect("user")),
                     row.try_get_by_index::<String>(2).expect("context"),
                 )
@@ -454,7 +546,12 @@ impl World {
     }
 
     fn flows_with(&self, policy: FlowPolicy) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
-        AccountFlows::new(flow_stores(&self.ready), self.hooks.clone(), policy)
+        AccountFlows::new(
+            flow_stores(&self.ready),
+            self.credentials.clone(),
+            self.hooks.clone(),
+            policy,
+        )
     }
 
     /// The verification link rows.
@@ -539,6 +636,7 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
         let queued = match flow {
             MailFlow::PasswordReset => flows.request_password_reset(identifier, "request"),
             MailFlow::Activation => flows.request_activation(identifier, "request"),
+            MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
         };
         queued.expect("queued");
     }
@@ -559,6 +657,30 @@ async fn contract(backend: Backend) {
     losses::a_mailed_link_writes_its_outbox_and_audit_rows(backend).await;
     losses::a_declined_audit_still_mails(backend).await;
     losses::forge_owns_the_key_and_the_recipient(backend).await;
+    registration::registration_mails_the_link_after_the_commit(backend).await;
+    registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
+    registration::an_assumed_account_has_no_activation_mail(backend).await;
+    registration::a_taken_address_answers_as_a_free_one(backend).await;
+    registration::taken_address_notices_have_their_own_allowance(backend).await;
+    activation::the_activation_needs_the_password(backend).await;
+    activation::the_activation_clears_the_allowance(backend).await;
+    activation::a_live_link_is_refused_for_a_changed_account(backend).await;
+    activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
+    activation::a_dead_link_checks_no_password(backend).await;
+    activation::an_unparseable_username_cannot_activate(backend).await;
+    Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
+    Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
+    Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
+    Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
+    Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;
+    Box::pin(unactivated::an_imported_account_is_never_removed(backend)).await;
+    Box::pin(unactivated::a_store_error_ends_the_run(backend)).await;
+    Box::pin(unactivated::the_last_removal_keeps_setup_closed(backend)).await;
+    Box::pin(unactivated::a_name_is_freed_alike_behind_a_backlog(backend)).await;
+    Box::pin(unactivated::a_hold_taken_while_placeholders_go_survives(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -575,6 +697,7 @@ async fn sqlite_flows() {
     worker::a_queued_reset_is_dropped_once_password_sign_in_is_off().await;
     worker::refusals_log_once_per_episode().await;
     losses::a_delivery_past_the_deadline_is_rolled_back().await;
+    Box::pin(unactivated::a_refusing_trigger_is_skipped()).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -583,6 +706,15 @@ async fn postgres_flows() {
     contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
+    activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
+    activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
+    activation::two_confirmations_of_one_link_activate_once(Backend::Postgres).await;
+    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
+        .await;
+    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -591,14 +723,25 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
+    activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
+    activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
+    activation::two_confirmations_of_one_link_activate_once(Backend::MySql).await;
+    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
+    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
 }
 
+#[path = "flows/activation.rs"]
+mod activation;
 #[path = "flows/losses.rs"]
 mod losses;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
+#[path = "flows/registration.rs"]
+mod registration;
 #[path = "flows/rows.rs"]
 mod rows;
+#[path = "flows/unactivated.rs"]
+mod unactivated;
 #[path = "flows/worker.rs"]
 mod worker;

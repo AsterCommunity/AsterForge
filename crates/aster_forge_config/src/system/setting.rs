@@ -38,7 +38,7 @@
 //! }
 //! # assert_eq!(trash_days(&SyncConfigSnapshot::default()).unwrap(), 7);
 //! # let lookup = std::collections::HashMap::<String, String>::new();
-//! # assert_eq!(REGISTRY.normalize_value(&lookup, "trash_retention_days", " 30 ").unwrap(), "30");
+//! # assert_eq!(REGISTRY.normalize_value(&lookup, "trash_retention_days", " 30 ").unwrap().as_str(), "30");
 //! # assert!(REGISTRY.normalize_value(&lookup, "trash_retention_days", "-3").is_err());
 //! ```
 
@@ -46,6 +46,7 @@ use std::error::Error;
 use std::fmt::{self, Display};
 use std::str::FromStr;
 
+use aster_forge_crypto::{CryptoError, SecretEnvelope};
 use aster_forge_utils::avatar::GravatarBaseUrl;
 use aster_forge_utils::setting::{Bounded, Bounds, FiniteF32, Switch};
 use aster_forge_utils::url::PublicSiteOrigins;
@@ -68,7 +69,8 @@ use crate::{
 /// Forge implements it for [`Bounded`] and [`FiniteF32`] (numbers), [`Switch`] and `bool`
 /// (booleans; `bool` takes only `true` and `false`), `String` and [`MultilineText`] (stored as
 /// given), [`StringList`], and Forge's own settings: [`GravatarBaseUrl`], [`PublicSiteOrigins`],
-/// [`DisplayText`], [`PublicAssetUrl`] and [`EmailPolicyList`] here, the mail settings in
+/// [`DisplayText`], [`PublicAssetUrl`] and [`EmailPolicyList`] here, [`SealedSecret`] for a
+/// setting stored sealed, the mail settings in
 /// `aster_forge_mail`. A closed set of values is an `aster_forge_macros::str_enum!` type plus one
 /// `SettingValue` impl (`VALUE_TYPE` `StringEnum`). A setting with other rules of its own (an
 /// origin list, a trimmed text) is a type of the product's with its own `FromStr`, `Display` and
@@ -76,6 +78,12 @@ use crate::{
 pub trait SettingValue: FromStr<Err: Error + Send + Sync + 'static> + Display + 'static {
     /// How the value is stored and shown.
     const VALUE_TYPE: ConfigValueType;
+
+    /// Whether the value is stored sealed: its stored form is a secret envelope, never the
+    /// secret (only [`SealedSecret`] says so). A sealed setting is sensitive, and the registry
+    /// refuses it on the request path (`value_to_storage_for_key`): the product seals the value
+    /// and checks the envelope with `normalize_value` (#522).
+    const SEALED: bool = false;
 }
 
 impl<B: Bounds> SettingValue for Bounded<B> {
@@ -118,6 +126,78 @@ impl<B: TextBounds> SettingValue for PublicAssetUrl<B> {
 
 impl SettingValue for EmailPolicyList {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
+}
+
+/// A setting stored sealed (#522): not set (stored as the empty text) or a well-formed secret
+/// envelope ([`SecretEnvelope`]), never the secret itself. Its check accepts nothing else, so a
+/// write path that forgot to seal is refused instead of storing plaintext as a checked value.
+/// The product checks the plaintext by its own rules, seals it (`SecretSealer::seal`) and passes
+/// the envelope to `ConfigRegistry::normalize_value`; reading opens it with the product's key.
+///
+/// ```
+/// use aster_forge_config::system::{ConfigKey, ConfigRegistry, SealedSecret, SettingValue};
+///
+/// const SIGNING_KEY: ConfigKey<SealedSecret> = ConfigKey::new("signing_key", SealedSecret::default);
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY = [SIGNING_KEY.definition()];
+/// }
+/// let lookup = std::collections::HashMap::<String, String>::new();
+/// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw").is_ok());
+/// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "-----BEGIN PRIVATE KEY-----").is_err());
+/// assert!(REGISTRY.get("signing_key").is_some_and(|definition| definition.is_sensitive()));
+/// assert!(SealedSecret::SEALED);
+/// ```
+///
+/// `Debug` hides the envelope.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SealedSecret(Option<SecretEnvelope>);
+
+impl SealedSecret {
+    /// The envelope, or `None` when nothing is set.
+    #[must_use]
+    pub const fn envelope(&self) -> Option<&SecretEnvelope> {
+        self.0.as_ref()
+    }
+}
+
+impl From<SecretEnvelope> for SealedSecret {
+    fn from(envelope: SecretEnvelope) -> Self {
+        Self(Some(envelope))
+    }
+}
+
+/// The empty text is "not set"; anything else must be a well-formed envelope.
+impl FromStr for SealedSecret {
+    type Err = CryptoError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if value.is_empty() {
+            return Ok(Self(None));
+        }
+        SecretEnvelope::parse(value).map(|envelope| Self(Some(envelope)))
+    }
+}
+
+impl Display for SealedSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0
+            .as_ref()
+            .map_or(Ok(()), |envelope| formatter.write_str(envelope.as_str()))
+    }
+}
+
+impl fmt::Debug for SealedSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SealedSecret")
+            .field("set", &self.0.is_some())
+            .finish()
+    }
+}
+
+impl SettingValue for SealedSecret {
+    const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
+    const SEALED: bool = true;
 }
 
 /// A multi-line text, stored as it is.
@@ -218,7 +298,7 @@ impl<T: SettingValue> ConfigKey<T> {
     /// builder methods ([`ConfigDefinition::i18n`], [`ConfigDefinition::in_category`], ...).
     #[must_use]
     pub const fn definition(&'static self) -> ConfigDefinition {
-        ConfigDefinition::of(self.key, T::VALUE_TYPE, self)
+        ConfigDefinition::of(self.key, T::VALUE_TYPE, T::SEALED, self)
     }
 }
 

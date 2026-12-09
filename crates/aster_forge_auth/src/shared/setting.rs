@@ -241,6 +241,36 @@ impl CountBounds for InputBytesBounds {}
 #[cfg(feature = "credentials")]
 pub type InputBytes = Bounded<InputBytesBounds>;
 
+/// How long a registration waits for its activation (feature `accounts`): a username a
+/// registration with a taken address tried is held as long, and an account still awaiting
+/// activation is kept as long. One value for both, so a taken address and a free one look the
+/// same throughout. 10 minutes to 30 days.
+#[cfg(feature = "accounts")]
+#[derive(Debug)]
+pub enum RegistrationWindowBounds {}
+
+#[cfg(feature = "accounts")]
+impl Bounds for RegistrationWindowBounds {
+    const MIN: u64 = 10 * 60;
+    const MAX: u64 = 30 * 24 * 60 * 60;
+    const NAME: &'static str = "registration window (seconds)";
+}
+
+#[cfg(feature = "accounts")]
+impl DurationBounds for RegistrationWindowBounds {}
+
+/// A value of [`RegistrationWindowBounds`]. A constant out of range does not compile:
+///
+/// ```compile_fail,E0080
+/// const TOO_SHORT: aster_forge_auth::accounts::RegistrationWindow = aster_forge_auth::accounts::RegistrationWindow::secs::<599>();
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TOO_LONG: aster_forge_auth::accounts::RegistrationWindow = aster_forge_auth::accounts::RegistrationWindow::secs::<2592001>();
+/// ```
+#[cfg(feature = "accounts")]
+pub type RegistrationWindow = Bounded<RegistrationWindowBounds>;
+
 /// A verification link's or code's lifetime: 1 second to 30 days.
 #[cfg(feature = "verification")]
 #[derive(Debug)]

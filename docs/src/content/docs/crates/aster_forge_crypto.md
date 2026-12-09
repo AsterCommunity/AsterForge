@@ -42,7 +42,8 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | `sha256` | SHA-256 digest（`sha256_hex`）和增量 hasher `Sha256Hasher` |
 | `hmac` | HMAC-SHA-1/256/384/512 的统一类型化 API（`HmacAlgorithm`、`hmac_sign`、`hmac_verify`）和带密钥存储摘要 `HmacSha256Key`（同时开 `master-key` 时可用 `HmacSha256Key::derive`），同时启用 `sha256` |
 | `master-key` | 校验型 `MasterKey`、生成与 HKDF-SHA256 子密钥（`derive_subkey`）；同时启用 `sha256`，不引入 AEAD |
-| `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与绑定用途的 `SecretSealer`；同时启用 `master-key` |
+| `secret-envelope-format` | 只检查 envelope 文本格式的 `SecretEnvelope`（不需要 key、不解密）；只引入 base64 |
+| `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与绑定用途的 `SecretSealer`；同时启用 `master-key` 和 `secret-envelope-format` |
 
 未启用的算法模块和 API 不参与编译，算法及持久化格式不改变。
 
@@ -245,6 +246,8 @@ wrapper 之前会 trim key，去掉配置里的首尾空白后旧 envelope 仍�
 也不检查长度，用带首尾空白或过短的 key 加密的数据无法再用任何 `SecretSealer` 打开。这些数据
 仍可恢复：迁移时用 `decrypt_secret` 和旧 key 的原始字节解密，再用合法 key `seal`（或让用户
 重新绑定 MFA）。`MasterKey` 对正在使用的 key 的校验不放宽。
+
+**只检查格式**：`SecretEnvelope::parse(text)`（也实现 `FromStr`/`Display`，feature `secret-envelope-format`）确认一段已存文本是格式正确的 v1 envelope：三段、nonce 是 12 字节、密文至少 16 字节（GCM tag 的长度，空明文的密文正好 16 字节）、都是无填充 URL-safe base64；不需要 key，也不验证内容（只有用 key 打开才认证）。它是 envelope 格式唯一的解析器，`decrypt_secret` 用的也是它。用途是在没有 key 的地方拒绝明文，比如“以密封形式存的配置”的写入检查（#522）。错误只有 `InvalidSecretEnvelope` / `UnsupportedSecretEnvelopeVersion`，`Debug` 不打印 envelope。
 
 产品负责 key 的配置字段名、加载、实体相关 AAD、错误映射和把旧明文值升级为 envelope。
 `CryptoError` 的 secret-envelope variants 只暴露稳定分类，不包含 master key、AAD、

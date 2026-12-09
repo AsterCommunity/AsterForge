@@ -18,6 +18,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Verification behavior must not leak additional account state. Collapse implementation errors into `CryptoError`, then let products map presentation.
 - Hash output, parameter upgrades, and wire/storage compatibility are persistence contracts. Changes require a strategy for verifying and migrating old values.
 - Digest helpers must define byte inputs and output size explicitly, and hex casing must remain stable.
+- The envelope format has one parser, `envelope/format.rs` (`SecretEnvelope::parse`, feature `secret-envelope-format`); `decrypt_secret` and every format check use it. Do not parse `v1:<nonce>:<ciphertext>` anywhere else.
 - `SecretSealer` must open every envelope `encrypt_secret` ever wrote with a key `MasterKey` accepts; envelopes of keys it refuses migrate through `decrypt_secret` with the old key bytes. Never loosen `MasterKey::new` to read them. The frozen fixtures in `tests/secret_sealer_legacy.rs` are outputs of an older release: never regenerate or edit them; add one for each new product context.
 
 ## Validation

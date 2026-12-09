@@ -209,6 +209,7 @@ impl VerificationTokenStore {
         Ok(row.filter(|row| live(row, now)).map(|row| FoundLink {
             purpose: purpose.clone(),
             subject: VerificationSubject::stored(row.subject),
+            target: VerificationTarget::stored(row.target, row.binding),
             issue_id: IssueId::stored(row.issue_id),
         }))
     }
