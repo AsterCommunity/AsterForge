@@ -82,6 +82,8 @@ pub mod mfa;
 #[cfg(feature = "mfa")]
 pub use mfa::MFA_DOMAIN;
 
+#[cfg(feature = "account-flows")]
+pub mod flows;
 #[cfg(feature = "verification")]
 pub mod verification;
 #[cfg(feature = "verification")]
