@@ -217,7 +217,7 @@ impl purpose::Complete for NewSession {
     type Input<'a> = SecondFactorInput<'a>;
     type Done<'t> = SignedIn<'t>;
 
-    fn plan<'a>(&self, _account: &Account, input: SecondFactorInput<'a>) -> Plan<'a> {
+    fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match (self.factors, input) {
             (Factors::Both, _) => Plan::Accept,
             (Factors::FirstOnly | Factors::AwaitsSecond, SecondFactorInput::Totp(code)) => {
@@ -255,7 +255,7 @@ impl purpose::Complete for InPlace {
     type Input<'a> = ReverifyInput<'a>;
     type Done<'t> = Reverified<'t>;
 
-    fn plan<'a>(&self, account: &Account, input: ReverifyInput<'a>) -> Plan<'a> {
+    fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match input {
             ReverifyInput::FirstFactor(factor)
                 if factor.account != account.id()
