@@ -295,7 +295,7 @@ mod containers {
         let mut contender = sea_orm::ConnectOptions::new(database.url());
         contender.max_connections(1);
         let contender = sea_orm::Database::connect(contender).await.expect("mysql");
-        aster_forge_db::lock_wait::short_lock_waits(&contender)
+        aster_forge_db::testing::lock_wait::short_lock_waits(&contender)
             .await
             .expect("short lock waits");
         super::create_tables(&db).await;

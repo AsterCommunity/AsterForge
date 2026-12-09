@@ -163,7 +163,7 @@ async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
         let mut options = sea_orm::ConnectOptions::new(url);
         options.max_connections(1);
         let db = sea_orm::Database::connect(options).await.expect("sqlite");
-        crate::lock_wait::short_lock_waits(&db)
+        crate::testing::lock_wait::short_lock_waits(&db)
             .await
             .expect("short lock waits");
         db

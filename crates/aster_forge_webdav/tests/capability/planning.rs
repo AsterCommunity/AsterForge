@@ -43,13 +43,13 @@ fn every_package_plans_on_an_applicable_resource_and_projects_its_catalog() {
             if package != DavExtensionPackage::VersionControl
                 || matches!(
                     property,
-                    aster_forge_webdav::DavLiveProperty::Comment
-                        | aster_forge_webdav::DavLiveProperty::CreatorDisplayName
-                        | aster_forge_webdav::DavLiveProperty::SupportedMethodSet
-                        | aster_forge_webdav::DavLiveProperty::SupportedLivePropertySet
-                        | aster_forge_webdav::DavLiveProperty::SupportedReportSet
-                        | aster_forge_webdav::DavLiveProperty::CheckedIn
-                        | aster_forge_webdav::DavLiveProperty::AutoVersion
+                    aster_forge_webdav::discovery::extension::DavLiveProperty::Comment
+                        | aster_forge_webdav::discovery::extension::DavLiveProperty::CreatorDisplayName
+                        | aster_forge_webdav::discovery::extension::DavLiveProperty::SupportedMethodSet
+                        | aster_forge_webdav::discovery::extension::DavLiveProperty::SupportedLivePropertySet
+                        | aster_forge_webdav::discovery::extension::DavLiveProperty::SupportedReportSet
+                        | aster_forge_webdav::discovery::extension::DavLiveProperty::CheckedIn
+                        | aster_forge_webdav::discovery::extension::DavLiveProperty::AutoVersion
                 )
             {
                 assert!(snapshot.supports_live_property(*property));
@@ -239,7 +239,9 @@ fn ordinary_post_does_not_imply_the_rfc_5995_add_member_package() {
     assert!(!ordinary.supports_extension(DavExtensionPackage::AddMember));
     assert_eq!(
         ordinary.body_policy(DavMethod::Post, 64),
-        Ok(Some(aster_forge_webdav::DavBodyPolicy::Stream))
+        Ok(Some(
+            aster_forge_webdav::wire::request::DavBodyPolicy::Stream
+        ))
     );
 
     let mut add_member = declaration(
@@ -251,7 +253,9 @@ fn ordinary_post_does_not_imply_the_rfc_5995_add_member_package() {
     assert!(add_member.supports_extension(DavExtensionPackage::AddMember));
     assert_eq!(
         add_member.body_policy(DavMethod::Post, 64),
-        Ok(Some(aster_forge_webdav::DavBodyPolicy::Stream))
+        Ok(Some(
+            aster_forge_webdav::wire::request::DavBodyPolicy::Stream
+        ))
     );
 }
 
@@ -277,10 +281,9 @@ fn search_generates_dasl_without_inventing_a_dav_token() {
         "<DAV:basicsearch>, <https://example.test/query>"
     );
     assert!(snapshot.supports(DavMethod::Search));
-    assert!(
-        snapshot
-            .supports_live_property(aster_forge_webdav::DavLiveProperty::SupportedQueryGrammarSet)
-    );
+    assert!(snapshot.supports_live_property(
+        aster_forge_webdav::discovery::extension::DavLiveProperty::SupportedQueryGrammarSet
+    ));
 
     let invalid_grammars: [(&'static [DavSearchGrammar], DavCapabilityPlanError); 6] = [
         (
@@ -353,7 +356,9 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
     .expect("plain MKCOL");
     assert_eq!(
         basic.body_policy(DavMethod::Mkcol, 64),
-        Ok(Some(aster_forge_webdav::DavBodyPolicy::Empty))
+        Ok(Some(
+            aster_forge_webdav::wire::request::DavBodyPolicy::Empty
+        ))
     );
 
     let mut extended = declaration(
@@ -364,9 +369,9 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
     let extended = plan_capabilities(extended).expect("extended MKCOL");
     assert_eq!(
         extended.body_policy(DavMethod::Mkcol, 64),
-        Ok(Some(aster_forge_webdav::DavBodyPolicy::BoundedXml {
-            maximum: 64,
-        }))
+        Ok(Some(
+            aster_forge_webdav::wire::request::DavBodyPolicy::BoundedXml { maximum: 64 }
+        ))
     );
     assert_eq!(
         extended.dav_header().expect("DAV header"),
@@ -381,9 +386,9 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
     let sync = plan_capabilities(sync).expect("collection sync");
     assert_eq!(
         sync.body_policy(DavMethod::Report, 128),
-        Ok(Some(aster_forge_webdav::DavBodyPolicy::BoundedXml {
-            maximum: 128,
-        }))
+        Ok(Some(
+            aster_forge_webdav::wire::request::DavBodyPolicy::BoundedXml { maximum: 128 }
+        ))
     );
     assert!(sync.supports_report(DavReportType::SyncCollection));
 
@@ -395,9 +400,9 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
     let acl = plan_capabilities(acl).expect("ACL report snapshot");
     assert_eq!(
         acl.body_policy(DavMethod::Report, 96),
-        Ok(Some(aster_forge_webdav::DavBodyPolicy::BoundedXml {
-            maximum: 96,
-        }))
+        Ok(Some(
+            aster_forge_webdav::wire::request::DavBodyPolicy::BoundedXml { maximum: 96 }
+        ))
     );
 
     assert_eq!(
@@ -413,7 +418,9 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
     for method in [DavMethod::Get, DavMethod::Head] {
         assert_eq!(
             get.body_policy(method, 128),
-            Ok(Some(aster_forge_webdav::DavBodyPolicy::Unused))
+            Ok(Some(
+                aster_forge_webdav::wire::request::DavBodyPolicy::Unused
+            ))
         );
     }
 

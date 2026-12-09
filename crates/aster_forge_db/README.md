@@ -55,7 +55,7 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
 A test then forces the order it wants to check:
 
 ```rust,ignore
-use aster_forge_db::interleave::Scenario;
+use aster_forge_db::testing::interleave::Scenario;
 
 let scenario = Scenario::new();
 let after_read = scenario.arm("policy_snapshot.after_read")?;

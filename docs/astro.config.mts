@@ -124,6 +124,11 @@ const sidebar = assertUniqueSidebarLinks([
 				label: '0003 TLS 后端与加密实现',
 				translations: { en: '0003 TLS Backends and Crypto Provider' },
 				link: '/rfcs/0003-tls-backends-and-crypto-provider/'
+			},
+			{
+				label: '0004 公开路径与模块布局',
+				translations: { en: '0004 Public Paths and Module Layout' },
+				link: '/rfcs/0004-public-paths-and-module-layout/'
 			}
 		]
 	},

@@ -24,7 +24,7 @@ mod compiled_out {
 /// through the public API.
 #[cfg(feature = "test-support")]
 mod live {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
     use std::sync::{Arc, Mutex};
 
     async fn record(log: Arc<Mutex<Vec<&'static str>>>, task: &'static str) {

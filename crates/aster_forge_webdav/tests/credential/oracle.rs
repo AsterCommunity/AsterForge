@@ -3,7 +3,7 @@
 //! All combinations of one and two locks, and of three shared or exclusive locks that are either
 //! Alice's with a submitted token or Bob's, over a small tree.
 
-use aster_forge_webdav::DavLockFacts;
+use aster_forge_webdav::ports::credential::DavLockFacts;
 
 use super::*;
 

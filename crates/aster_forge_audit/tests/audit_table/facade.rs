@@ -400,7 +400,7 @@ pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
 /// The clock is read for a new row only after its insert (D1, #286): a create paused right after
 /// the insert, while the clock moves on, is dated with the later reading.
 pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;

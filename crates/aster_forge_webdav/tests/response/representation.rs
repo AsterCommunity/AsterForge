@@ -56,7 +56,7 @@ impl DavMetaData for Version<'_> {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(representation_time())
     }
 
@@ -73,7 +73,7 @@ impl DavMetaData for Version<'_> {
         (self.etag == "v2").then_some("image/png")
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
         Ok(representation_time())
     }
 }
@@ -108,8 +108,8 @@ impl DavRepresentation for Version<'_> {
 fn plan<'a>(
     version: Version<'a>,
     headers: &HeaderMap,
-) -> aster_forge_webdav::DavDownloadPlan<Version<'a>> {
-    aster_forge_webdav::plan_download_response_with_multi_range(
+) -> aster_forge_webdav::wire::response::DavDownloadPlan<Version<'a>> {
+    aster_forge_webdav::wire::response::plan_download_response_with_multi_range(
         headers,
         DavDownloadMethod::Get,
         version,
@@ -127,7 +127,7 @@ fn headers(fields: &[(http::HeaderName, &'static str)]) -> HeaderMap {
 
 type Opened = Result<Option<DavOpenedDownload>, DavDownloadOpenError>;
 
-fn open(download: aster_forge_webdav::DavPlannedDownload<Version<'_>>) -> Opened {
+fn open(download: aster_forge_webdav::wire::response::DavPlannedDownload<Version<'_>>) -> Opened {
     futures::executor::block_on(download.open())
 }
 

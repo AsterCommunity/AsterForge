@@ -45,9 +45,11 @@ use aster_forge_config::{
     SystemConfigUpsert, migrations,
 };
 use aster_forge_db::DbError;
-use aster_forge_db::lock_wait::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
+};
+use aster_forge_db::testing::lock_wait::{
+    Session, assert_contends, short_lock_waits, wait_for_lock_waiter,
 };
 use aster_forge_db::transaction::{self, with_transaction};
 use aster_forge_db_migration::{

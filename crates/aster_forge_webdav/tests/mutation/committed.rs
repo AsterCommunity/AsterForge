@@ -76,7 +76,7 @@ fn run_cancelled_after_commit(
     enumerator: &Enumerator,
     pause_at: usize,
 ) -> (
-    aster_forge_webdav::DavMutationOutcome,
+    aster_forge_webdav::methods::mutation::DavMutationOutcome,
     Vec<DavMutationCommand>,
 ) {
     let (port, committed, resume) = PausingPort::new(pause_at);
@@ -98,7 +98,7 @@ fn run_cancelled_after_commit(
     (outcome, commands)
 }
 
-fn status(outcome: &aster_forge_webdav::DavMutationOutcome) -> StatusCode {
+fn status(outcome: &aster_forge_webdav::methods::mutation::DavMutationOutcome) -> StatusCode {
     mutation_outcome_response("/webdav", outcome, DavMultiStatusLimits::default())
         .unwrap()
         .status
