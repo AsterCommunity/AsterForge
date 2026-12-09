@@ -5,7 +5,7 @@ title: "RFC 0004: One public path per item, and module files that match the modu
 | Field | Value |
 | --- | --- |
 | Number | RFC 0004 |
-| Status | Draft |
+| Status | Accepted (2026-12-10) |
 | Date | 2026-12-10 |
 | Tracking issue | [#561](https://github.com/AsterCommunity/AsterForge/issues/561) |
 | Related | RFC 0001 (#178), epic #558 (#548–#557) |
