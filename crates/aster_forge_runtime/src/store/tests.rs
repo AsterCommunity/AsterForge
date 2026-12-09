@@ -279,7 +279,7 @@ async fn every_takeover_increments_the_generation_and_renewal_never_does() {
 /// `tests/runtime_lease_table/interleavings.rs`.
 #[tokio::test]
 async fn reacquisitions_by_the_same_owner_reading_one_generation_have_exactly_one_winner() {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     let store = sqlite_store().await;
     let now = start();

@@ -5,10 +5,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavBackendErrorKind, DavEvent, DavEventOutcome, DavEventSink, DavMethod, DavObservationError,
-    DavOperation, DavOperationObservations, DavOverwrite, DavPath, DavProtocolFailureClass,
-    DavRequestHead, DavRequestOrigin, DavStreamOutcome, Destination, IfHeader, IfResourceGroup,
-    IfStateCondition, IfStateList, NoopDavEventSink, publish_non_authoritative,
+    path::DavPath,
+    ports::backend::DavBackendErrorKind,
+    ports::event::{
+        DavEvent, DavEventOutcome, DavEventSink, DavObservationError, DavOperation,
+        DavOperationObservations, DavProtocolFailureClass, DavStreamOutcome, NoopDavEventSink,
+        publish_non_authoritative,
+    },
+    wire::headers::{
+        DavOverwrite, Destination, IfHeader, IfResourceGroup, IfStateCondition, IfStateList,
+    },
+    wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
 };
 
 #[test]
@@ -79,7 +86,7 @@ fn completed_event_copies_only_protocol_routing_data() {
         event
             .destination
             .as_ref()
-            .map(aster_forge_webdav::DavPath::as_str),
+            .map(aster_forge_webdav::path::DavPath::as_str),
         Some("/destination.txt")
     );
     assert_eq!(

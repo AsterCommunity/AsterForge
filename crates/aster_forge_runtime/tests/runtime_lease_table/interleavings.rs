@@ -8,7 +8,7 @@
 //! lock) are in `races` (`PostgreSQL` and `MySQL`).
 
 use super::*;
-use aster_forge_db::interleave::{PausePoint, Paused, Scenario, ScenarioTask};
+use aster_forge_db::testing::interleave::{PausePoint, Paused, Scenario, ScenarioTask};
 
 /// The step between an acquisition's read of an existing row and its compare-and-set.
 pub(super) const AFTER_READ: &str = "runtime_lease_acquire.after_read";
@@ -458,7 +458,7 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
     .expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = second_connection(&database).await;
-    aster_forge_db::lock_wait::short_lock_waits(&store_db)
+    aster_forge_db::testing::lock_wait::short_lock_waits(&store_db)
         .await
         .expect("short lock waits");
     let store = store_on(&store_db).await;

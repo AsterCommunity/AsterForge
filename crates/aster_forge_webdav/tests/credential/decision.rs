@@ -2,7 +2,11 @@
 //!
 //! The hierarchy here is made of numbers, as a product that identifies resources by id would use.
 
-use aster_forge_webdav::{DavLockFacts, DavLockRefusal, DavLockScope, DavTreeDepth};
+use aster_forge_webdav::{
+    ports::backend::{DavLockRefusal, DavLockScope},
+    ports::credential::DavLockFacts,
+    wire::headers::DavTreeDepth,
+};
 
 use super::*;
 

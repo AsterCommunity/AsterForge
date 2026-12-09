@@ -71,8 +71,8 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 
 ### 测试专用 feature 与 release 构建
 
-`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API、
-`fail_commit` 提交失败注入和锁等待探针 `lock_wait`（见「测试要求」）编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
+`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`testing::interleave` 场景 API、
+`fail_commit` 提交失败注入和锁等待探针 `testing::lock_wait`（见「测试要求」）编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
 Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `aster_forge_db` 的 `build.rs` 直接拒绝构建：
 
 - **检测条件**：feature 开启（`CARGO_FEATURE_TEST_SUPPORT`）**且** Cargo 的 `PROFILE` 为 `release`。`PROFILE`
@@ -624,7 +624,7 @@ let error = transaction::with_effects(db, effects, async |txn, effects| {
 
 ### 交错测试（pause points）
 
-模块：`interleave`（`Scenario`、`PausePoint`、`Paused`、`ScenarioTask`），宏：`pause_point!`
+模块：`testing::interleave`（`Scenario`、`PausePoint`、`Paused`、`ScenarioTask`），宏：`pause_point!`
 
 竞态缺陷（读后写覆盖新快照、并发 claim、延迟递减复活旧代数）都依赖「A 停在两步之间、B 跑完」这一种交错。
 不要用 sleep 碰运气：在生产代码里给这一步起名，测试里把交错固定下来。
@@ -696,7 +696,7 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
 #### 示例：读后写覆盖快照
 
 下面两个测试对应 AsterDrive#799 的策略组快照回写，完整代码在
-`crates/aster_forge_db/src/interleave/tests/snapshot_race.rs`。
+`crates/aster_forge_db/src/testing/interleave/tests/snapshot_race.rs`。
 
 不加串行化时，A 读到旧值后停住，B 读到新值并写入，A 再写回旧值：
 
@@ -758,7 +758,7 @@ assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
 
 `fail_commit` 固定「提交结果未知」，暂停点固定之后的交错。例如 A 的提交结果未知、在对账前停住，B 抢先提交同一行，
 A 对账时必须按自己的 token 判断，而不是看到行存在就认为自己成功
-（`crates/aster_forge_db/src/interleave/tests/commit_outcome.rs`）：
+（`crates/aster_forge_db/src/testing/interleave/tests/commit_outcome.rs`）：
 
 ```rust
 let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
@@ -1027,7 +1027,7 @@ let others = OtherDbStore::connect(&ready)?;
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
 - 提交副作用测试覆盖三种结局、回调失败前已登记的副作用、future 被取消时的 WARN，以及结果未知不重试。
-- 竞态修复用 `pause_point!` 和 `interleave::Scenario` 固定交错，并同时保留「未修复时复现」和「修复后通过」
+- 竞态修复用 `pause_point!` 和 `testing::interleave::Scenario` 固定交错，并同时保留「未修复时复现」和「修复后通过」
   的测试，不用 sleep 制造竞态。
 - `test-support` 和 `database-container-tests` 只放在 `[dev-dependencies]`。release profile 下跑需要它们的测试时，
   只给这次测试命令设置 `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`。
@@ -1036,7 +1036,7 @@ let others = OtherDbStore::connect(&ready)?;
 - 锁见证在三种后端上由 `tests/lock_witness.rs`（集合 `lock-witness`）验证：被占用的主键和次级唯一键都返回 `None` 且事务
   继续，给定主键和生成主键的表都覆盖（MySQL 的 `CLIENT_FOUND_ROWS` 陷阱），未提交的插入、ensure 的行和加锁读到的行都让
   另一个事务等到锁超时。
-- 锁等待测试只用 `lock_wait`（`test-support`，#270），不要自己写探针：
+- 锁等待测试只用 `testing::lock_wait`（`test-support`，#270），不要自己写探针：
   - 竞争者用**只有一个连接的连接池**，在竞争开始前取 `Session::of`（`SQLite` 返回 `None`），再用
     `wait_for_lock_waiter(observer, &[session], &mut contender, what)` 等到服务器显示它在等锁；多个竞争者各用一个
     连接池、一起等。`Session::of` 和 `short_lock_waits` 拒绝多连接的池。竞争者是 future 本身或它的
@@ -1056,7 +1056,7 @@ let others = OtherDbStore::connect(&ready)?;
     `assert_contends`（必须是可重试的 `LockTimeout`，成功也算失败）。SQLite 在 `BEGIN IMMEDIATE` 处竞争，用
     这一对断言。事务级的 `SET LOCAL` 留在测试里。
   - `tests/lock_wait.rs`（测试集 `lock-wait`）在 PostgreSQL/MySQL 上验证探针，SQLite 部分在模块单元测试里。
-- 断言一次 store 调用执行了哪些语句时用 `statement_log::StatementLog`（`test-support`，#449）：把它作为 handles 的
+- 断言一次 store 调用执行了哪些语句时用 `testing::statement_log::StatementLog`（`test-support`，#449）：把它作为 handles 的
   metrics recorder，准备完成后 `clear()`，调用之后用 `take()` 按顺序取出每条语句的类型和成败。它数的是语句，不是网络
   往返：`BEGIN`/`COMMIT`/`ROLLBACK`、没传 recorder 的 unprepared SQL、连接池取连接时的 ping、连接初始化语句，以及每个
   连接首次执行某语句时的 prepare 往返都不在其中。

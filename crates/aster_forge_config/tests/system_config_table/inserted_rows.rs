@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use aster_forge_config::system::{SystemConfigStore, SystemConfigStoreConfig};
 use aster_forge_db::clock::LockAwareClock;
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::ForgeStore as _;
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, Utc};
