@@ -179,6 +179,42 @@ pub async fn concurrent_misses_share_one_fill(cache: Arc<dyn CacheBackend>, pref
             .await
     );
     assert_eq!(read(&cache, &group, "a").await, Some(b"second".to_vec()));
+
+    // The same race run concurrently: of eight fills sharing one marker, exactly one lands, and
+    // the stored value is the winner's.
+    const RACERS: usize = 8;
+    let group = scenario(prefix, "shared-concurrent");
+    let mut fills = Vec::with_capacity(RACERS);
+    for _ in 0..RACERS {
+        let lookup = cache.lookup_in_group(&group, "a").await;
+        assert_eq!(lookup.value, None);
+        fills.push(lookup.fill);
+    }
+    let barrier = Arc::new(tokio::sync::Barrier::new(RACERS));
+    let racers: Vec<_> = fills
+        .into_iter()
+        .enumerate()
+        .map(|(index, fill)| {
+            let cache = Arc::clone(&cache);
+            let barrier = Arc::clone(&barrier);
+            tokio::spawn(async move {
+                barrier.wait().await;
+                let value = format!("racer-{index}").into_bytes();
+                cache
+                    .fill_in_group(fill, value.clone(), LONG_TTL)
+                    .await
+                    .then_some(value)
+            })
+        })
+        .collect();
+    let mut winners = Vec::new();
+    for racer in racers {
+        if let Some(value) = racer.await.expect("racer task") {
+            winners.push(value);
+        }
+    }
+    assert_eq!(winners.len(), 1, "exactly one concurrent fill lands");
+    assert_eq!(read(&cache, &group, "a").await, winners.pop());
 }
 
 /// Deleting entries removes exactly those; a zero-TTL fill stores nothing and removes the

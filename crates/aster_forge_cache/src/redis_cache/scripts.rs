@@ -91,9 +91,10 @@ return {ARGV[3]}
 /// every level. Versions are random and never repeat, and the lookup wrote or read that version
 /// under the generations it saw, so this one comparison fails after any invalidation of a level
 /// (a missing or new generation changes the current tag), delete or other fill in between. It
-/// then keeps every generation live at least as long as the entry: a generation never expires
-/// under a live entry, and expires on its own once no entry needs it. A TTL of `0` removes the
-/// entry instead. Replies `1` when stored, `0` otherwise.
+/// first keeps every generation live at least as long as the entry, then stores it: a generation
+/// never expires under a live entry, and expires on its own once no entry needs it. Extending
+/// first means a refused `PEXPIRE` (an ACL) aborts the script before anything is published. A TTL
+/// of `0` removes the entry instead. Replies `1` when stored, `0` otherwise.
 pub(super) const GROUP_FILL_SCRIPT: &str = r"
 redis.replicate_commands()
 local depth = #KEYS - 1
@@ -116,12 +117,12 @@ if ttl == 0 then
     redis.call('DEL', entry)
     return 0
 end
-redis.call('SET', entry, tag .. ARGV[2] .. 'v' .. ARGV[3], 'PX', ARGV[4])
 for i = 1, depth do
     if redis.call('PTTL', KEYS[i]) < ttl then
         redis.call('PEXPIRE', KEYS[i], ARGV[4])
     end
 end
+redis.call('SET', entry, tag .. ARGV[2] .. 'v' .. ARGV[3], 'PX', ARGV[4])
 return 1
 ";
 

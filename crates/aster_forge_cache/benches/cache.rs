@@ -132,10 +132,21 @@ fn bench_memory_group_invalidation(c: &mut Criterion) {
             }
         });
         group.bench_with_input(BenchmarkId::new("entries", entries), &entries, |b, _| {
-            b.to_async(&runtime).iter(|| {
+            // Every timed invalidation drops a live generation: an untimed lookup recreates it
+            // first (the entries stay; only the generation is new).
+            b.to_async(&runtime).iter_custom(|iterations| {
                 let cache = Arc::clone(&cache);
                 let cache_group = cache_group.clone();
-                async move { cache.invalidate_group(&cache_group).await }
+                async move {
+                    let mut timed = std::time::Duration::ZERO;
+                    for _ in 0..iterations {
+                        cache.lookup_in_group(&cache_group, "0").await;
+                        let started = std::time::Instant::now();
+                        cache.invalidate_group(&cache_group).await;
+                        timed += started.elapsed();
+                    }
+                    timed
+                }
             });
         });
     }

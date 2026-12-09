@@ -370,7 +370,9 @@ async fn test_memory_cache_satisfies_the_group_contract() {
 async fn test_redis_cache_satisfies_the_group_contract() {
     let container = RedisTestContainer::start(test_suite()).await;
     let url = container.url().to_string();
-    group_contract::run_all(&unique_key("group"), || {
+    // The container keeps data across runs, and a PID can repeat: add a random run id.
+    let prefix = format!("{}:{:016x}", unique_key("group"), rand::random::<u64>());
+    group_contract::run_all(&prefix, || {
         let url = url.clone();
         async move { wait_for_redis_cache(url).await }
     })

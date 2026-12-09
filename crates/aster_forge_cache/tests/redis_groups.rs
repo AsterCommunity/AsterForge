@@ -13,12 +13,14 @@ fn test_suite() -> &'static TestContainerSuite {
     SUITE.get_or_init(|| TestContainerSuite::new("asterforge-cache"))
 }
 
-/// The shared container keeps data across runs, so groups must be unique per test process.
+/// The shared container keeps data across runs and a PID can repeat, so groups carry a random
+/// run id.
 fn unique(name: &str) -> String {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    static RUN: OnceLock<u64> = OnceLock::new();
     format!(
-        "{}:{}:{name}",
-        std::process::id(),
+        "{:016x}:{}:{name}",
+        RUN.get_or_init(rand::random::<u64>),
         COUNTER.fetch_add(1, Ordering::SeqCst)
     )
 }
@@ -61,8 +63,10 @@ async fn fill(cache: &RedisCache, group: &CacheGroup, leaf: &str, value: &[u8], 
     );
 }
 
-/// A lookup creates each level's generation for the fill window; a fill keeps every level's
-/// generation live at least as long as the entry, and never shortens it.
+/// A lookup creates a missing generation for the fill window and keeps an existing one at least
+/// that long; a fill keeps every level's generation live at least as long as the entry, and
+/// never shortens it. The root is shared with earlier runs of the persistent container, so only
+/// the new child's lifetime has an upper bound here.
 #[tokio::test]
 async fn generations_outlive_their_entries() {
     let container = RedisTestContainer::start(test_suite()).await;
@@ -73,9 +77,11 @@ async fn generations_outlive_their_entries() {
     let child_key = generation_key(&["lifetimes", &child]);
 
     let lookup = cache.lookup_in_group(&group, "a").await;
+    let child_ttl: i64 = conn.pttl(&child_key).await.expect("PTTL");
+    assert!((50_000..=60_000).contains(&child_ttl), "{child_ttl}");
+    let root_ttl: i64 = conn.pttl(&root_key).await.expect("PTTL");
+    assert!(root_ttl >= 50_000, "{root_ttl}");
     for key in [&root_key, &child_key] {
-        let ttl: i64 = conn.pttl(key).await.expect("PTTL");
-        assert!((50_000..=60_000).contains(&ttl), "{ttl}");
         let generation: Vec<u8> = conn.get(key).await.expect("GET");
         assert_eq!(generation.len(), 16);
     }
@@ -84,13 +90,19 @@ async fn generations_outlive_their_entries() {
             .fill_in_group(lookup.fill, b"long".to_vec(), Some(600))
             .await
     );
-    let ttl: i64 = conn.pttl(&child_key).await.expect("PTTL");
-    assert!((590_000..=600_000).contains(&ttl), "{ttl}");
+    for key in [&root_key, &child_key] {
+        let ttl: i64 = conn.pttl(key).await.expect("PTTL");
+        assert!(ttl >= 590_000, "{ttl}");
+    }
+    let child_ttl: i64 = conn.pttl(&child_key).await.expect("PTTL");
+    assert!(child_ttl <= 600_000, "{child_ttl}");
 
-    // A shorter fill keeps the longer lifetime.
+    // A shorter fill keeps the longer lifetime on both levels.
     fill(&cache, &group, "b", b"short", 5).await;
-    let ttl: i64 = conn.pttl(&child_key).await.expect("PTTL");
-    assert!(ttl > 590_000, "{ttl}");
+    for key in [&root_key, &child_key] {
+        let ttl: i64 = conn.pttl(key).await.expect("PTTL");
+        assert!(ttl > 590_000, "{ttl}");
+    }
 }
 
 /// A generation key that disappears (evicted under memory pressure, or expired) costs a miss,
@@ -119,7 +131,8 @@ async fn an_evicted_generation_is_a_miss_never_a_stale_hit() {
 }
 
 /// Invalidation deletes one generation key and touches no entry: with 10 or 10,000 entries the
-/// keyspace shrinks by exactly one key, and every entry misses afterwards.
+/// keyspace shrinks by exactly one key, and every entry misses afterwards. (Timing is in the
+/// ignored probe below, not here: a wall-clock bound would measure the machine.)
 #[tokio::test]
 async fn invalidation_deletes_one_key_whatever_the_group_holds() {
     let container = RedisTestContainer::start(test_suite()).await;
@@ -138,18 +151,12 @@ async fn invalidation_deletes_one_key_whatever_the_group_holds() {
             .query_async(&mut conn)
             .await
             .expect("DBSIZE");
-        let started = std::time::Instant::now();
         cache.invalidate_group(&group).await;
-        let elapsed = started.elapsed();
         let after: usize = redis::cmd("DBSIZE")
             .query_async(&mut conn)
             .await
             .expect("DBSIZE");
         assert_eq!(before - after, 1, "{entries} entries");
-        assert!(
-            elapsed < std::time::Duration::from_millis(250),
-            "{entries} entries: {elapsed:?}"
-        );
         for index in (0..entries).step_by(1_000) {
             assert_eq!(
                 cache
@@ -225,4 +232,51 @@ fn report(entries: usize, scan: std::time::Duration, group: std::time::Duration)
         scan.as_micros(),
         group.as_micros()
     );
+}
+
+/// A fill whose generation extension Redis refuses (an ACL without `PEXPIRE`) publishes nothing:
+/// the script extends the generations before it stores the value, and a refused command aborts
+/// it. The lookup runs on an unrestricted connection; its fill is used on the restricted one.
+#[tokio::test]
+async fn a_refused_generation_extension_publishes_nothing() {
+    let container = RedisTestContainer::start(test_suite()).await;
+    let (cache, mut conn) = connect(container.url()).await;
+    let user = format!("group-no-pexpire-{}", unique("acl").replace(':', "-"));
+    redis::cmd("ACL")
+        .arg("SETUSER")
+        .arg(&user)
+        .arg("on")
+        .arg(">secret-pass")
+        .arg("~*")
+        .arg("+@all")
+        .arg("-pexpire")
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("create an ACL user");
+    let restricted_url =
+        container
+            .url()
+            .replacen("redis://", &format!("redis://{user}:secret-pass@"), 1);
+    let (restricted, _restricted_conn) = connect(&restricted_url).await;
+
+    let group = CacheGroup::new("acl").child(unique("pexpire"));
+    let lookup = cache.lookup_in_group(&group, "a").await;
+    // 600 s outlives the 60 s generation, so the fill must extend it first.
+    assert!(
+        !restricted
+            .fill_in_group(lookup.fill, b"unpublished".to_vec(), Some(600))
+            .await
+    );
+    assert_eq!(cache.lookup_in_group(&group, "a").await.value, None);
+    restricted
+        .health_check()
+        .await
+        .expect("a refused command is not an outage");
+
+    redis::cmd("ACL")
+        .arg("DELUSER")
+        .arg(&user)
+        .query_async::<()>(&mut conn)
+        .await
+        .expect("remove the ACL user");
 }
