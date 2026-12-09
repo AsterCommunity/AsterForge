@@ -459,6 +459,7 @@ async fn contract(backend: Backend) {
     losses::a_dropped_worker_rolls_its_delivery_back(backend).await;
     registration::registration_mails_the_link_after_the_commit(backend).await;
     registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
+    registration::an_assumed_account_has_no_activation_mail(backend).await;
     registration::a_taken_address_answers_as_a_free_one(backend).await;
     registration::taken_address_notices_have_their_own_allowance(backend).await;
     activation::the_activation_needs_the_password(backend).await;

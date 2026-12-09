@@ -178,6 +178,49 @@ pub(super) async fn registration_mails_the_link_after_the_commit(backend: Backen
     database.cleanup().await;
 }
 
+/// Only an account created awaiting activation has an activation mail: one created `Assumed`
+/// (activation off) is refused with `NotAwaitingActivation`, and nothing is queued.
+pub(super) async fn an_assumed_account_has_no_activation_mail(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("alice")
+        .expect("username");
+    let email = NormalizedEmail::parse("alice@example.com").expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    let accounts = world.accounts.clone();
+    let refused = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let Created::Held(created) = accounts
+            .create(
+                auth,
+                NewAccount {
+                    username: &username,
+                    email: &email,
+                    password: &hash,
+                    standing: NewStanding::Assumed,
+                    must_change_password: false,
+                },
+            )
+            .await
+            .map_err(|error| NotRegistered::Flow(FlowError::Accounts(error)))?
+        else {
+            panic!("a free name and address");
+        };
+        flows.activation_mail(&created).map_err(NotRegistered::Flow)
+    })
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(NotRegistered::Flow(FlowError::NotAwaitingActivation))
+        ),
+        "{refused:?}"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// With no worker running the registration still commits and answers alike; its mail is lost,
 /// and "send the activation mail again" recovers it.
 pub(super) async fn a_stopped_worker_still_registers_and_a_resend_mails(backend: Backend) {
