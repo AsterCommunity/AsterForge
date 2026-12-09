@@ -31,7 +31,7 @@ title: "aster_forge_cloud_files_linux"
 - `LinuxRemoteEntry`/`LinuxRemoteChange` 把产品已提交的 remote upsert/delete 恢复到 engine overlay；
 - `spawn_mount_read_only`/`spawn_mount_writable` 返回 background session，`LinuxKernelNotifier` 应用 engine 产生的 entry/inode/delete invalidation plan。
 
-当前不包含：writable mount 的 kernel page cache 与 writeback cache（writable 句柄仍是 `FOPEN_DIRECT_IO`）、`mmap`/大文件实机矩阵、Linux engine 内建 transport/worker、产品 metadata 数据库、change cursor policy、冲突策略、retry/backoff、daemon/service packaging 或桌面 UX。`fuser 0.19` dispatcher 对 `FUSE_INTERRUPT` 返回 `ENOSYS`，因此当前没有 request-unique 级精确 native cancellation；产品仍可使用 core hydration/upload/mutation cancellation 和 generation fence。Linux crate 不选择 operation/idempotency/item/inode identity，不持有 endpoint、认证、DTO 或产品错误文案。
+当前不包含：kernel page cache 与 writeback cache（所有句柄都是 `FOPEN_DIRECT_IO`，原因见“分块读取与预读”）、`mmap`/大文件实机矩阵、Linux engine 内建 transport/worker、产品 metadata 数据库、change cursor policy、冲突策略、retry/backoff、daemon/service packaging 或桌面 UX。`fuser 0.19` dispatcher 对 `FUSE_INTERRUPT` 返回 `ENOSYS`，因此当前没有 request-unique 级精确 native cancellation；产品仍可使用 core hydration/upload/mutation cancellation 和 generation fence。Linux crate 不选择 operation/idempotency/item/inode identity，不持有 endpoint、认证、DTO 或产品错误文案。
 
 ## Cargo 集成
 
@@ -91,19 +91,11 @@ let filesystem = LinuxReadOnlyFilesystem::new(engine, runtime.handle().clone(), 
 
 `open` 拒绝非只读 access mode，mount 使用 `RO`、`DefaultPermissions`、`NoDev`、`NoSuid`、`NoExec`。成功 open 会捕获当前 `ContentRevision` 和 size；随后的 `read` 必须返回这个 revision 的 exact range bytes，revision drift 映射为 `ESTALE`，而不是混合不同版本的内容。
 
-### 分块读取、预读与 page cache（#453）
+### 分块读取与预读（#453）
 
-每个打开的文件句柄有一个 core `ContentReader`：kernel 的小块 `read`（默认最大 128 KiB）不再各自变成一次远端请求，而是按整块（`ReadAheadPolicy`，默认 1 MiB）向 backend 取，顺序读时再保持后面 `chunks_ahead` 块（默认 4）在途，让一次请求的延迟和其他块的传输重叠。内存有两层上界：一个读者只保留当前读需要的块加预读窗口，读过的块随窗口前移释放；所有读者的预读块共享 `ReadAhead` 的字节预算，预算不足时只是少预读。读者跳到别处时不预读，已在途的预读请求跑完后释放。失败的块会被丢弃，下一次读重新请求。`ReadAheadPolicy::within(&limits)` 按会话的 `max_transfer_chunk` 和 `max_in_flight_requests` 收紧策略。
+每个打开的文件句柄有一个 core `ContentReader`：kernel 的小块 `read`（默认最大 128 KiB）不再各自变成一次远端请求，而是按整块（`ReadAheadPolicy`，默认 1 MiB）向 backend 取，顺序读时再保持后面 `chunks_ahead` 块（默认 4）在途，让一次请求的延迟和其他块的传输重叠。内存有两层上界：一个读者只保留当前读需要的块加预读窗口，读过的块随窗口前移释放；所有读者的预读块共享 `ReadAhead` 的字节预算（预读请求结束前它占用的预算不会释放，读者关闭也一样），预算不足时只是少预读。失败的块会被丢弃，下一次读重新请求。`ReadAheadPolicy::within(&limits)` 按会话的 `max_transfer_chunk` 和 `max_in_flight_requests` 收紧策略。
 
-只读 mount 不再对所有句柄设置 `FOPEN_DIRECT_IO`，kernel page cache 与 kernel 预读因此生效。page cache 按 inode 共享，而每个句柄只读自己 open 时的 revision，所以 engine 按 inode 记录 page cache 当前对应的 revision，并在 `open_file` 返回 `LinuxPageCache`：
-
-| 情况 | `LinuxPageCache` | FUSE open flag |
-| --- | --- | --- |
-| page cache 已是这个 revision | `Keep` | `FOPEN_KEEP_CACHE` |
-| 没有使用 page cache 的句柄还开着，revision 不同或首次打开 | `Replace` | 无（kernel 在 open 时丢弃该 inode 的页） |
-| 还有使用 page cache 的句柄开着，且 revision 不同 | `Bypass` | `FOPEN_DIRECT_IO` |
-
-一致性边界：远端文件变化后，backend 的 `get_item` 一旦报告新 revision，之后开始的 open 不会读到旧内容（要么丢弃旧页，要么绕过 page cache）；已经打开的句柄继续读它 open 时的 revision，与之前相同。剩下的边界是属性缓存：kernel 用缓存的文件大小截断 page cache 读，所以文件在远端变大后，最长 `LinuxAttributePolicy` 的 `cache_ttl` 内，新 open 的读可能在旧大小处提前结束；`DIRECT_IO` 句柄不受这个限制。产品需要更短的边界时调小 `cache_ttl`，或在 remote change 后用 `LinuxKernelNotifier` 失效该 inode。
+只读 mount 仍对每个文件句柄设置 `FOPEN_DIRECT_IO`。kernel page cache 和它的文件大小（`i_size`）属于 inode，而每个句柄读的是它 open 时的 revision 和大小：远端文件大小变化、属性刷新后，经 page cache 的旧句柄读取会在新大小处截断，或在 kernel 处理短读时被补零并缩小 `i_size`。直接 I/O 下每次读都由句柄自己的 `ContentReader` 回答，不受共享 `i_size` 影响。吞吐来自预读，不依赖 page cache；重复读同一文件会再次请求远端，这是保持每个句柄 revision 一致的代价。
 
 ## Writable Existing-File Engine
 

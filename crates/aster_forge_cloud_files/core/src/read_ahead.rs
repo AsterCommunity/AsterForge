@@ -13,7 +13,7 @@
 //! every reader of a provider, and a reader that cannot get them simply reads ahead less. Chunks
 //! a read needs never wait for the budget: they are bounded by the reads in flight. A read-ahead
 //! fetch the window has already dropped (the reader seeked away) still runs to its end; its bytes
-//! are freed when it finishes.
+//! are freed when it finishes, and its budget bytes with them.
 //!
 //! A reader serves exactly one [`ContentRevision`], like every other content read: it never
 //! mixes bytes of two revisions, and a backend that no longer serves the revision fails the
@@ -200,20 +200,30 @@ struct ReadAheadBudget {
 }
 
 impl ReadAheadBudget {
-    fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<BudgetPermit> {
-        self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
-                used.checked_add(bytes).filter(|total| *total <= self.limit)
-            })
-            .ok()?;
-        Some(BudgetPermit {
+    fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<Arc<BudgetPermit>> {
+        let mut used = self.used.load(Ordering::Acquire);
+        loop {
+            let next = used
+                .checked_add(bytes)
+                .filter(|total| *total <= self.limit)?;
+            match self
+                .used
+                .compare_exchange_weak(used, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => break,
+                Err(actual) => used = actual,
+            }
+        }
+        Some(Arc::new(BudgetPermit {
             budget: Arc::clone(self),
             bytes,
-        })
+        }))
     }
 }
 
-/// Bytes of a read-ahead budget held by one chunk, returned when the chunk is dropped.
+/// Bytes of a read-ahead budget held by one read-ahead chunk. The window and the background fetch
+/// share it, so the bytes return only once the chunk has left the window *and* its fetch has
+/// finished: a reader that moves on or closes cannot free budget its fetch still uses.
 #[derive(Debug)]
 struct BudgetPermit {
     budget: Arc<ReadAheadBudget>,
@@ -231,7 +241,8 @@ type ChunkFuture = Shared<BoxFuture<'static, ContentReadResult<Bytes>>>;
 struct Chunk {
     future: ChunkFuture,
     /// Held while a read-ahead chunk waits ahead of the reader; dropped once a read needs it.
-    permit: Option<BudgetPermit>,
+    /// The background fetch holds its own share until it finishes.
+    permit: Option<Arc<BudgetPermit>>,
 }
 
 struct Window {
@@ -345,23 +356,20 @@ impl ContentReader {
             .retain(|index, _| *index >= first && *index <= keep_until);
         let mut needed = Vec::with_capacity(usize::try_from(last - first + 1).unwrap_or(1));
         for index in first..=last {
-            let future = match window.chunks.get_mut(&index) {
-                Some(existing) => {
-                    // Read now: bounded by the reads in flight, no longer by the budget.
-                    existing.permit = None;
-                    existing.future.clone()
-                }
-                None => {
-                    let future = self.fetch(index);
-                    window.chunks.insert(
-                        index,
-                        Chunk {
-                            future: future.clone(),
-                            permit: None,
-                        },
-                    );
-                    future
-                }
+            let future = if let Some(existing) = window.chunks.get_mut(&index) {
+                // Read now: bounded by the reads in flight, no longer by the budget.
+                existing.permit = None;
+                existing.future.clone()
+            } else {
+                let future = self.fetch(index);
+                window.chunks.insert(
+                    index,
+                    Chunk {
+                        future: future.clone(),
+                        permit: None,
+                    },
+                );
+                future
             };
             needed.push((index, future));
         }
@@ -374,7 +382,8 @@ impl ContentReader {
                     break;
                 };
                 let future = self.fetch(index);
-                (self.spawner)(future.clone().map(drop).boxed());
+                let fetch_permit = Arc::clone(&permit);
+                (self.spawner)(future.clone().map(move |_| drop(fetch_permit)).boxed());
                 window.chunks.insert(
                     index,
                     Chunk {
@@ -437,15 +446,13 @@ fn assemble(parts: &[(u64, Bytes)], offset: u64, end: u64, chunk: u64) -> Bytes 
         let to = usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX);
         bytes.slice(from.min(bytes.len())..to.min(bytes.len()))
     };
-    match parts {
-        [(index, bytes)] => slice(*index, bytes),
-        _ => {
-            let total = usize::try_from(end - offset).unwrap_or(0);
-            let mut joined = BytesMut::with_capacity(total);
-            for (index, bytes) in parts {
-                joined.extend_from_slice(&slice(*index, bytes));
-            }
-            joined.freeze()
-        }
+    if let [(index, bytes)] = parts {
+        return slice(*index, bytes);
     }
+    let total = usize::try_from(end - offset).unwrap_or(0);
+    let mut joined = BytesMut::with_capacity(total);
+    for (index, bytes) in parts {
+        joined.extend_from_slice(&slice(*index, bytes));
+    }
+    joined.freeze()
 }

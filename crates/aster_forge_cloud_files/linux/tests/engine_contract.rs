@@ -176,8 +176,7 @@ async fn paged_directory_snapshot_and_revision_bound_range_read_work() {
     let handle = engine
         .open_file(file.attributes().inode())
         .await
-        .expect("file should open")
-        .handle();
+        .expect("file should open");
     assert_ne!(handle.get(), 0);
     assert_eq!(file.attributes().kind(), LinuxNodeKind::File);
     assert_eq!(file.attributes().links(), 1);

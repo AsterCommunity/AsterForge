@@ -1545,20 +1545,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **Chunked reads with read-ahead, and the page cache on read-only Linux mounts (breaking, #453)** —
-  every read of the read-only FUSE mount was one backend request (`FOPEN_DIRECT_IO`, 128 KiB kernel
-  reads), so a sequential read was bound by request latency. `aster_forge_cloud_files_core` adds
-  `ContentReader` (one revision of one file, read in whole chunks, the next chunks kept in flight
-  while a reader moves forward), `ReadAhead` (policy, a byte budget shared by every reader, a
-  spawner), `ReadAheadPolicy` (default 1 MiB chunks, 4 ahead; `within(&limits)`),
-  `ContentReadError` and `CloudFilesCoreError::InvalidReadAheadPolicy`. In a model of a 64 MiB
-  read with 20 ms per request and a 100 MiB/s link, the reader is at least ten times faster
-  (contract benchmark). The Linux read-only mount drops `FOPEN_DIRECT_IO` where the revision
-  allows: `open_file` returns `LinuxOpenedFile { handle, page_cache: LinuxPageCache }`, keeping
-  the page cache when it holds the opened revision, replacing it when no cached handle is open,
-  and bypassing it while cached handles of another revision are open. Writable mounts keep
-  `FOPEN_DIRECT_IO`, and their opens still read the whole file (#509).
+- **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
+  the read-only FUSE mount was one backend request (128 KiB kernel reads under
+  `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.
+  `aster_forge_cloud_files_core` adds `ContentReader` (one revision of one file, read in whole
+  chunks, the next chunks kept in flight while a reader moves forward), `ReadAhead` (policy, a
+  byte budget shared by every reader and held until each read-ahead fetch finishes, a spawner),
+  `ReadAheadPolicy` (default 1 MiB chunks, 4 ahead; `within(&limits)`), `ContentReadError` and
+  `CloudFilesCoreError::InvalidReadAheadPolicy`. In a model of a 64 MiB read with 20 ms per
+  request and a 100 MiB/s link, the reader is at least ten times faster (contract benchmark).
+  The Linux read-only engine reads through it. `FOPEN_DIRECT_IO` stays: the kernel page cache and
+  its file size belong to the inode, and a remote size change would cut or zero-fill an older
+  handle's reads. Writable opens still read the whole file (#509).
   - **Migration (products):** `LinuxReadOnlyEngine::new` takes a `ReadAhead` as its fourth
+    argument (`ReadAhead::new(ReadAheadPolicy::DEFAULT, budget_bytes, spawn_read_ahead)`; a
+    budget of 0 for the engine inside a writable mount).
+- **Migration (products):** `LinuxReadOnlyEngine::new` takes a `ReadAhead` as its fourth
     argument (`ReadAhead::new(ReadAheadPolicy::DEFAULT, budget_bytes, spawn_read_ahead)`; a
     budget of 0 for the engine inside a writable mount), and `open_file` returns
     `LinuxOpenedFile` (`.handle()` for the old value).

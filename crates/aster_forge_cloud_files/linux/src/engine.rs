@@ -18,11 +18,6 @@ use crate::{
     LinuxInodeTable, Result,
 };
 
-mod page_cache;
-
-pub use page_cache::LinuxPageCache;
-use page_cache::PageCacheState;
-
 const FUSE_BLOCK_SIZE: u64 = 512;
 
 /// The read-ahead spawner for Linux: runs a read-ahead fetch on the Tokio runtime the read runs
@@ -31,27 +26,6 @@ const FUSE_BLOCK_SIZE: u64 = 512;
 pub fn spawn_read_ahead(future: BoxFuture<'static, ()>) {
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         drop(runtime.spawn(future));
-    }
-}
-
-/// A regular file opened by [`LinuxReadOnlyEngine::open_file`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LinuxOpenedFile {
-    handle: LinuxFileHandle,
-    page_cache: LinuxPageCache,
-}
-
-impl LinuxOpenedFile {
-    /// The FUSE file handle.
-    #[must_use]
-    pub const fn handle(self) -> LinuxFileHandle {
-        self.handle
-    }
-
-    /// How the kernel may cache this handle's pages.
-    #[must_use]
-    pub const fn page_cache(self) -> LinuxPageCache {
-        self.page_cache
     }
 }
 
@@ -445,7 +419,6 @@ impl LinuxDirectorySnapshot {
 struct OpenFile {
     inode: LinuxInode,
     reader: Arc<ContentReader>,
-    page_cache: LinuxPageCache,
 }
 
 #[derive(Default)]
@@ -453,7 +426,6 @@ struct HandleState {
     next: u64,
     files: HashMap<LinuxFileHandle, OpenFile>,
     directories: HashMap<LinuxDirectoryHandle, LinuxDirectorySnapshot>,
-    page_cache: PageCacheState,
 }
 
 impl HandleState {
@@ -561,13 +533,12 @@ where
         self.node_from_item(&item)
     }
 
-    /// Opens a regular file and captures its exact content revision for subsequent range reads,
-    /// and decides how the kernel may cache the handle's pages (see [`LinuxPageCache`]).
+    /// Opens a regular file and captures its exact content revision for subsequent range reads.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    pub async fn open_file(&self, inode: LinuxInode) -> Result<LinuxOpenedFile> {
+    pub async fn open_file(&self, inode: LinuxInode) -> Result<LinuxFileHandle> {
         let item = self.load_item_for_overlay(inode).await?;
         if item.kind() != CloudItemKind::File {
             return Err(LinuxCloudFilesError::NotFile);
@@ -586,16 +557,8 @@ where
         ));
         let mut handles = lock(&self.inner.handles);
         let handle = LinuxFileHandle(handles.allocate()?);
-        let page_cache = handles.page_cache.open(inode, content.revision());
-        handles.files.insert(
-            handle,
-            OpenFile {
-                inode,
-                reader,
-                page_cache,
-            },
-        );
-        Ok(LinuxOpenedFile { handle, page_cache })
+        handles.files.insert(handle, OpenFile { inode, reader });
+        Ok(handle)
     }
 
     pub(crate) async fn hydrate_for_write(
@@ -683,11 +646,9 @@ where
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
     pub fn release_file(&self, handle: LinuxFileHandle) -> Result<()> {
-        let mut handles = lock(&self.inner.handles);
-        let Some(opened) = handles.files.remove(&handle) else {
+        if lock(&self.inner.handles).files.remove(&handle).is_none() {
             return Err(LinuxCloudFilesError::StaleHandle);
-        };
-        handles.page_cache.release(opened.inode, opened.page_cache);
+        }
         Ok(())
     }
 

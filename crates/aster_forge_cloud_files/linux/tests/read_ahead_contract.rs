@@ -1,5 +1,5 @@
-//! Read-only file reads through `ContentReader`, and which handles may use the kernel page cache
-//! when the remote revision changes (#453).
+//! Read-only file reads through `ContentReader` (#453): chunked backend requests, one revision
+//! per handle.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,7 +13,7 @@ use aster_forge_cloud_files_core::{
 };
 use aster_forge_cloud_files_linux::{
     LINUX_ROOT_INODE, LinuxAttributePolicy, LinuxInode, LinuxInodeGeneration, LinuxInodeRecord,
-    LinuxInodeTable, LinuxPageCache, LinuxReadOnlyEngine, spawn_read_ahead,
+    LinuxInodeTable, LinuxReadOnlyEngine, spawn_read_ahead,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -172,43 +172,29 @@ fn read_ahead(budget: u64) -> ReadAhead {
     ReadAhead::new(ReadAheadPolicy::DEFAULT, budget, spawn_read_ahead)
 }
 
-/// A changed remote file is never served stale to a later open: while a handle of the old
-/// revision is open the new handle bypasses the page cache, each handle reads its own revision,
-/// and once the old handles are gone the next open replaces the cache. Reopening the revision the
-/// cache holds keeps it.
+/// Every handle reads the revision it opened, through its own reader: a handle opened before a
+/// remote change keeps the old revision and its size, one opened after gets the new one.
 #[tokio::test]
-async fn a_new_revision_never_shares_the_page_cache_with_the_old_one() {
+async fn each_handle_reads_the_revision_it_opened() {
     let backend = ChangingBackend::new(4096);
-    let engine = backend.engine(read_ahead(0));
+    let engine = backend.engine(read_ahead(64 * MIB));
 
-    let first = engine.open_file(file_inode()).await.unwrap();
-    assert_eq!(first.page_cache(), LinuxPageCache::Replace);
-    let second = engine.open_file(file_inode()).await.unwrap();
-    assert_eq!(second.page_cache(), LinuxPageCache::Keep);
-
+    let old = engine.open_file(file_inode()).await.unwrap();
     backend.change("b2", 2048);
-    let changed = engine.open_file(file_inode()).await.unwrap();
-    assert_eq!(changed.page_cache(), LinuxPageCache::Bypass);
-    let old = engine
-        .read_file(file_inode(), first.handle(), 10, 4)
-        .await
-        .unwrap();
-    let new = engine
-        .read_file(file_inode(), changed.handle(), 10, 4)
-        .await
-        .unwrap();
+    let new = engine.open_file(file_inode()).await.unwrap();
+    let old_bytes = engine.read_file(file_inode(), old, 10, 4).await.unwrap();
+    let new_bytes = engine.read_file(file_inode(), new, 10, 4).await.unwrap();
     assert_eq!(
-        old.as_ref(),
+        old_bytes.as_ref(),
         (10..14).map(|o| byte("a1", o)).collect::<Vec<_>>()
     );
     assert_eq!(
-        new.as_ref(),
+        new_bytes.as_ref(),
         (10..14).map(|o| byte("b2", o)).collect::<Vec<_>>()
     );
-    // Each handle keeps its revision's size.
     assert_eq!(
         engine
-            .read_file(file_inode(), first.handle(), 4000, 200)
+            .read_file(file_inode(), old, 4000, 200)
             .await
             .unwrap()
             .len(),
@@ -216,32 +202,14 @@ async fn a_new_revision_never_shares_the_page_cache_with_the_old_one() {
     );
     assert!(
         engine
-            .read_file(file_inode(), changed.handle(), 2048, 1)
+            .read_file(file_inode(), new, 2048, 1)
             .await
             .unwrap()
             .is_empty()
     );
-
-    engine.release_file(first.handle()).unwrap();
-    // One old cached handle is still open.
-    let still_bypassed = engine.open_file(file_inode()).await.unwrap();
-    assert_eq!(still_bypassed.page_cache(), LinuxPageCache::Bypass);
-    engine.release_file(second.handle()).unwrap();
-    engine.release_file(changed.handle()).unwrap();
-    engine.release_file(still_bypassed.handle()).unwrap();
-
-    let replaced = engine.open_file(file_inode()).await.unwrap();
-    assert_eq!(replaced.page_cache(), LinuxPageCache::Replace);
-    engine.release_file(replaced.handle()).unwrap();
-    let kept = engine.open_file(file_inode()).await.unwrap();
-    assert_eq!(kept.page_cache(), LinuxPageCache::Keep);
-    engine.release_file(kept.handle()).unwrap();
-    // A released handle is stale; releasing it again changes no count.
-    assert!(engine.release_file(kept.handle()).is_err());
-    assert_eq!(
-        engine.open_file(file_inode()).await.unwrap().page_cache(),
-        LinuxPageCache::Keep
-    );
+    engine.release_file(old).unwrap();
+    engine.release_file(new).unwrap();
+    assert!(engine.release_file(new).is_err());
 }
 
 /// Kernel-sized sequential reads (128 KiB) of a 5 MiB file reach the backend as whole 1 MiB
@@ -254,7 +222,7 @@ async fn sequential_reads_reach_the_backend_in_chunks() {
     let mut offset = 0;
     while offset < 5 * MIB {
         let bytes = engine
-            .read_file(file_inode(), opened.handle(), offset, 128 * 1024)
+            .read_file(file_inode(), opened, offset, 128 * 1024)
             .await
             .unwrap();
         assert_eq!(bytes.len(), 128 * 1024);

@@ -271,8 +271,7 @@ async fn content_revision_substitution_is_rejected_after_open_fence() {
     let handle = engine
         .open_file(LinuxInode::new(2).expect("inode should be valid"))
         .await
-        .expect("file should open with the original metadata revision")
-        .handle();
+        .expect("file should open with the original metadata revision");
     assert!(matches!(
         engine
             .read_file(

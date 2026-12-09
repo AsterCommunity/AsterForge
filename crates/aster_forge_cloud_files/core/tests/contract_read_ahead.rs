@@ -50,6 +50,8 @@ struct Behaviour {
     wrong_revision: bool,
     /// Per-request latency, then a link of this many bytes per second shared by all requests.
     latency: Option<(Duration, u64)>,
+    /// Requests past offset 0 wait for a permit of this gate.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 struct Backend {
@@ -92,12 +94,20 @@ impl CloudContentBackend for Backend {
             .lock()
             .unwrap()
             .push((range.offset(), range.length()));
-        let (fail, wrong_revision, latency) = {
+        let (fail, wrong_revision, latency, gate) = {
             let mut behaviour = self.behaviour.lock().unwrap();
             let fail = behaviour.fail_next > 0;
             behaviour.fail_next = behaviour.fail_next.saturating_sub(1);
-            (fail, behaviour.wrong_revision, behaviour.latency)
+            (
+                fail,
+                behaviour.wrong_revision,
+                behaviour.latency,
+                behaviour.gate.clone(),
+            )
         };
+        if let Some(gate) = gate.filter(|_| range.offset() > 0) {
+            gate.acquire().await.unwrap().forget();
+        }
         if let Some((latency, bytes_per_second)) = latency {
             tokio::time::sleep(latency).await;
             let _link = self.link.lock().await;
@@ -105,7 +115,9 @@ impl CloudContentBackend for Backend {
             tokio::time::sleep(Duration::from_micros(micros)).await;
         }
         if fail {
-            return Err(CloudBackendError::new(CloudBackendErrorKind::Unavailable));
+            return Err(CloudBackendError::new(
+                CloudBackendErrorKind::TemporarilyUnavailable,
+            ));
         }
         let served = if wrong_revision {
             revision("v2")
@@ -294,6 +306,41 @@ async fn memory_stays_within_the_window() {
     assert_eq!(backend.requests().len(), 64);
 }
 
+/// A read-ahead fetch still in flight keeps its budget after its reader closed: a new reader
+/// cannot start a read-ahead the budget no longer covers. Its bytes return once it finishes.
+#[tokio::test]
+async fn a_fetch_in_flight_keeps_its_budget_after_the_reader_closes() {
+    let backend = Backend::new(4 * KIB);
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    backend.behaviour.lock().unwrap().gate = Some(Arc::clone(&gate));
+    let read_ahead = ReadAhead::new(policy(KIB, 1), KIB, spawn);
+    let first = reader(&backend, &read_ahead);
+    first.read(0, 10).await.unwrap();
+    settle().await;
+    assert_eq!(read_ahead.budget_used(), KIB);
+    drop(first);
+    settle().await;
+    assert_eq!(
+        read_ahead.budget_used(),
+        KIB,
+        "the fetch of chunk 1 is still running"
+    );
+
+    let second = reader(&backend, &read_ahead);
+    second.read(0, 10).await.unwrap();
+    settle().await;
+    assert_eq!(
+        backend.requests(),
+        [(0, KIB), (0, KIB), (KIB, KIB)],
+        "no read-ahead past the budget"
+    );
+
+    gate.add_permits(16);
+    settle().await;
+    assert_eq!(read_ahead.budget_used(), 0);
+    drop(second);
+}
+
 /// A spawner that runs nothing disables read-ahead in the background; the reads still work.
 #[tokio::test]
 async fn a_spawner_that_runs_nothing_only_loses_the_overlap() {
@@ -318,7 +365,7 @@ async fn a_failed_chunk_is_fetched_again() {
     backend.behaviour.lock().unwrap().fail_next = 1;
     assert!(matches!(
         reader.read(0, 10).await,
-        Err(ContentReadError::Backend(error)) if error.kind() == CloudBackendErrorKind::Unavailable
+        Err(ContentReadError::Backend(error)) if error.kind() == CloudBackendErrorKind::TemporarilyUnavailable
     ));
     assert_eq!(
         reader.read(0, 10).await.unwrap().as_ref(),
