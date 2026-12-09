@@ -16,9 +16,12 @@ pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
     /// [`Reverified`](crate::accounts::Reverified) to move the session's sign-in time, in this
     /// transaction.
     Completed(P::Done<'t>),
-    /// The account has a second factor and none was given (or the first factor was recorded for
-    /// a second-factor step): ask for it. Nothing was written or spent.
-    SecondFactorNeeded,
+    /// The account has a second factor and none was given: ask for it. For a new sign-in the
+    /// [`PendingToken`](crate::accounts::PendingToken) of the pending row just started, which
+    /// the client brings back with the code
+    /// ([`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in));
+    /// `()` for a continued sign-in or a confirmation in place. Nothing was spent.
+    SecondFactorNeeded(P::Needed),
     /// The code was wrong, malformed, used, or there is no such factor ([`SecondFactorOutcome`]):
     /// one answer for all. The attempt counted; commit, so a spent attempt stays spent.
     Rejected,
@@ -36,7 +39,7 @@ impl<P: SignInPurpose> SignInDecision<'_, P> {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Completed(_) => "completed",
-            Self::SecondFactorNeeded => "second_factor_needed",
+            Self::SecondFactorNeeded(_) => "second_factor_needed",
             Self::Rejected => "rejected",
             Self::Limited { .. } => "limited",
         }
@@ -54,9 +57,12 @@ impl MfaStore {
     /// | First factor | `input` | Decision |
     /// |---|---|---|
     /// | Passkey with user verification | any (not read) | completed: the passkey counts as both factors |
-    /// | Password, passkey with presence only | `None` | completed when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] |
-    /// | Recorded for a second-factor step ([`FirstFactor::from_mfa_flow`](crate::accounts::FirstFactor::from_mfa_flow)) | `None` | [`SignInDecision::SecondFactorNeeded`]: never completed without a second factor |
-    /// | Any of the last two | `Totp`, `RecoveryCode` | completed when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
+    /// | Password, passkey with presence only | `None` | completed when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] with a new pending sign-in's token (at most [`PENDING_SIGN_INS_KEPT`](crate::accounts::PENDING_SIGN_INS_KEPT) per account) |
+    /// | Password, passkey with presence only | `Totp`, `RecoveryCode` | completed when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
+    ///
+    /// For a sign-in continued from its pending row ([`Continued`](crate::accounts::Continued)),
+    /// only a code completes, as above, and completing deletes the row; `None` is
+    /// [`SignInDecision::SecondFactorNeeded`].
     ///
     /// Confirming in place ([`InPlace`](crate::accounts::InPlace), with a
     /// [`ReverifyInput`](crate::accounts::ReverifyInput)), the live session is one factor: an
@@ -90,11 +96,11 @@ impl MfaStore {
                     LockedOne::Absent => false,
                 };
                 if has_totp {
-                    return Ok(decided(SignInDecision::SecondFactorNeeded));
+                    return needed(pending).await;
                 }
                 SecondFactorOutcome::Accepted
             }
-            Plan::AskForCode => return Ok(decided(SignInDecision::SecondFactorNeeded)),
+            Plan::AskForCode => return needed(pending).await,
             Plan::Refuse => SecondFactorOutcome::Rejected,
         };
         Ok(decided(match checked {
@@ -108,6 +114,17 @@ impl MfaStore {
             SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
         }))
     }
+}
+
+/// Asks for the code: a new sign-in starts its pending row.
+async fn needed<P: SignInPurpose>(
+    pending: PendingSignIn<'_, Mfa, P>,
+) -> Result<SignInDecision<'_, P>> {
+    let needed = pending
+        .needed()
+        .await
+        .map_err(super::MfaStoreError::Database)?;
+    Ok(decided(SignInDecision::SecondFactorNeeded(needed)))
 }
 
 /// Logs the decision at DEBUG, never the code.

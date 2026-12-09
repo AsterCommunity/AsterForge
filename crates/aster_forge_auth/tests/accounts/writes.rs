@@ -238,16 +238,11 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
         );
     }
     assert_eq!(locked(&db, &store, alice.id()).await, None);
-    let deleted_version = aster_forge_auth::SessionVersion::new(2);
+    let deleted = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
     assert_eq!(
-        signed_in(
-            &db,
-            &store,
-            &FirstFactor::from_mfa_flow(alice.id(), deleted_version)
-        )
-        .await,
+        signed_in(&db, &store, &deleted).await,
         None,
-        "not even at the version deletion moved to"
+        "a first factor of the deleted account"
     );
     for recency in [Recency::Any, Recency::Recent] {
         assert_eq!(in_session(&db, &store, &session, recency).await, None);

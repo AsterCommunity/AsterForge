@@ -1,0 +1,347 @@
+//! Pending sign-ins: the first request of a TOTP account starts one and answers with its token; the
+//! second continues it from the token alone, while the account's version, the row's expiry and the
+//! per-account cap allow, and completing it deletes the row.
+
+use std::num::NonZeroU32;
+
+use aster_forge_auth::accounts::{
+    Account, AccountStore, ContinuedLock, FirstFactor, PENDING_SIGN_IN_LIFETIME,
+    PENDING_SIGN_INS_KEPT, PasskeyVerification, PendingToken, SecondFactorInput, SessionTokens,
+    Sessions, SignInLock,
+};
+use aster_forge_auth::mfa::SignInDecision;
+use aster_forge_auth::{
+    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, PENDING_SIGN_INS_TABLE, RandomIdSource,
+};
+
+use super::*;
+
+/// The account store reading `clock`: it dates the pending rows and judges their expiry.
+async fn accounts_at(db: &DatabaseConnection, clock: Arc<TestClock>) -> AccountStore {
+    let ready = migrate_mfa(db, clock).await.expect("migrate");
+    AccountStore::connect(&ready).expect("account store")
+}
+
+/// The first request of a sign-in by `first` without a code, on an account with TOTP: the pending
+/// sign-in it starts.
+pub(super) async fn started(
+    db: &DatabaseConnection,
+    store: &Stores,
+    accounts: &AccountStore,
+    first: &FirstFactor,
+) -> PendingToken {
+    let budget = ample().await;
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, first).await? else {
+            panic!("the account may sign in");
+        };
+        match store
+            .mfa
+            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .await?
+        {
+            SignInDecision::SecondFactorNeeded(token) => Ok::<_, MfaStoreError>(token),
+            other => panic!("the code is asked for, got {}", other.as_str()),
+        }
+    })
+    .await
+    .expect("the first request")
+}
+
+/// The second request of `token` with `input`: the decision's name, or `sign_in_again` when the
+/// continuation is refused. A completed sign-in is `account`'s.
+pub(super) async fn continued(
+    db: &DatabaseConnection,
+    store: &Stores,
+    accounts: &AccountStore,
+    token: &PendingToken,
+    account: AccountId,
+    input: SecondFactorInput<'_>,
+) -> &'static str {
+    let budget = ample().await;
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        let ContinuedLock::Pending(pending) =
+            accounts.continue_sign_in(auth, token.token()).await?
+        else {
+            return Ok::<_, MfaStoreError>("sign_in_again");
+        };
+        assert_eq!(pending.pending_id(), token.id(), "the token's own sign-in");
+        assert_eq!(pending.account().id(), account, "the token's own account");
+        let decision = store
+            .mfa
+            .second_factor_in(pending.advance::<Mfa>(), input, &budget)
+            .await?;
+        Ok(decision.as_str())
+    })
+    .await
+    .expect("the second request")
+}
+
+/// `id` as read now.
+async fn account_of(store: &Stores, db: &DatabaseConnection, id: AccountId) -> Account {
+    store
+        .accounts
+        .find_in(db, id)
+        .await
+        .expect("read")
+        .expect("seeded")
+}
+
+/// The pending rows of `account`.
+async fn pending_rows(db: &DatabaseConnection, account: AccountId) -> i64 {
+    scalar::<i64>(
+        db,
+        &format!("SELECT COUNT(*) FROM {PENDING_SIGN_INS_TABLE} WHERE account_id = {account}"),
+    )
+    .await
+    .unwrap_or_default()
+}
+
+fn lifetime() -> i64 {
+    <i64 as TryFrom<u64>>::try_from(PENDING_SIGN_IN_LIFETIME.as_secs()).expect("seconds")
+}
+
+/// A pending sign-in continues with a code, once: a wrong code leaves it for another try, the
+/// right one completes it and deletes the row, and the token then continues nothing.
+pub(super) async fn a_pending_sign_in_completes_once(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let token = started(&db, &store, &store.accounts, &first).await;
+    assert_eq!(
+        pending_rows(&db, ALICE).await,
+        1,
+        "the row of the first request"
+    );
+    let go = |input| continued(&db, &store, &store.accounts, &token, ALICE, input);
+    assert_eq!(
+        go(SecondFactorInput::None).await,
+        "second_factor_needed",
+        "no code: asked again, never completed"
+    );
+    let wrong = wrong_code(FIXED, T0);
+    assert_eq!(go(SecondFactorInput::Totp(&wrong)).await, "rejected");
+    let right = raw_code_at(FIXED, T0);
+    assert_eq!(
+        go(SecondFactorInput::Totp(&right)).await,
+        "completed",
+        "a wrong code left the sign-in for another try"
+    );
+    assert_eq!(
+        pending_rows(&db, ALICE).await,
+        0,
+        "completing deleted the row"
+    );
+    assert_eq!(
+        go(SecondFactorInput::Totp(&right)).await,
+        "sign_in_again",
+        "a completed sign-in can't be replayed"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A continued sign-in completes only with a code, even when the account's TOTP is gone by the
+/// second request.
+pub(super) async fn a_continued_sign_in_never_completes_without_a_code(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let token = started(&db, &store, &store.accounts, &first).await;
+    execute(
+        &db,
+        &format!("DELETE FROM {TOTP_TABLE} WHERE account_id = {ALICE}"),
+    )
+    .await;
+    assert_eq!(
+        continued(
+            &db,
+            &store,
+            &store.accounts,
+            &token,
+            ALICE,
+            SecondFactorInput::None
+        )
+        .await,
+        "second_factor_needed",
+        "TOTP removed between the requests: still no completion without a code"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A pending sign-in ends with the account's sessions (a password change, "sign out everywhere"),
+/// and at its expiry: the continuation is refused before any code is read.
+pub(super) async fn a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let right = raw_code_at(FIXED, T0);
+
+    let token = started(&db, &store, &store.accounts, &first).await;
+    with_transaction(&AuthConnection::new(&db), async |auth| {
+        let mut held = hold(&store.accounts, auth, ALICE).await;
+        store.accounts.bump_session_version(&mut held).await
+    })
+    .await
+    .expect("sign out everywhere");
+    assert_eq!(
+        continued(
+            &db,
+            &store,
+            &store.accounts,
+            &token,
+            ALICE,
+            SecondFactorInput::Totp(&right)
+        )
+        .await,
+        "sign_in_again",
+        "the sessions ended after the first factor"
+    );
+    assert_eq!(
+        verify(&db, &store, ALICE, &ample().await, &right).await,
+        SecondFactorOutcome::Accepted,
+        "the refused continuation spent no code"
+    );
+
+    let clock = TestClock::at(T0);
+    let dated = accounts_at(&db, clock.clone()).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let token = started(&db, &store, &dated, &first).await;
+    clock.advance(lifetime() - 1);
+    assert_eq!(
+        continued(&db, &store, &dated, &token, ALICE, SecondFactorInput::None).await,
+        "second_factor_needed",
+        "a second before its expiry"
+    );
+    clock.advance(1);
+    assert_eq!(
+        continued(&db, &store, &dated, &token, ALICE, SecondFactorInput::None).await,
+        "sign_in_again",
+        "at its expiry"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An account keeps its newest pending sign-ins only: starting one more deletes the oldest.
+pub(super) async fn an_account_keeps_its_newest_pending_sign_ins(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let clock = TestClock::at(T0);
+    let dated = accounts_at(&db, clock.clone()).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let mut tokens = Vec::new();
+    for _ in 0..=PENDING_SIGN_INS_KEPT {
+        tokens.push(started(&db, &store, &dated, &first).await);
+        clock.advance(1);
+    }
+    assert_eq!(
+        pending_rows(&db, ALICE).await,
+        i64::try_from(PENDING_SIGN_INS_KEPT).expect("count"),
+        "the cap"
+    );
+    assert_eq!(
+        continued(
+            &db,
+            &store,
+            &dated,
+            &tokens[0],
+            ALICE,
+            SecondFactorInput::None
+        )
+        .await,
+        "sign_in_again",
+        "the oldest went"
+    );
+    assert_eq!(
+        continued(
+            &db,
+            &store,
+            &dated,
+            &tokens[1],
+            ALICE,
+            SecondFactorInput::None
+        )
+        .await,
+        "second_factor_needed",
+        "the next oldest stays"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The cleanup deletes expired pending sign-ins and leaves current ones.
+pub(super) async fn the_cleanup_deletes_expired_pending_sign_ins(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let clock = TestClock::at(T0);
+    let dated = accounts_at(&db, clock.clone()).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    started(&db, &store, &dated, &first).await;
+    clock.advance(lifetime() / 2);
+    let current = started(&db, &store, &dated, &first).await;
+    let sessions = sessions_at(&db, T0 + lifetime()).await;
+    assert_eq!(
+        sessions
+            .delete_expired(NonZeroU32::new(10).expect("limit"))
+            .await
+            .expect("cleanup"),
+        1,
+        "the expired one"
+    );
+    clock.set(T0 + lifetime());
+    assert_eq!(
+        continued(
+            &db,
+            &store,
+            &dated,
+            &current,
+            ALICE,
+            SecondFactorInput::None
+        )
+        .await,
+        "second_factor_needed",
+        "the current one stays"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The session store, its clock at `seconds`.
+async fn sessions_at(db: &DatabaseConnection, seconds: i64) -> Sessions {
+    const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let domain = || JwtDomain::new("issuer", "local-web").expect("domain");
+    let clock = TestClock::at(seconds);
+    let ready = migrate_mfa(db, clock.clone()).await.expect("migrate");
+    Sessions::connect(
+        &ready,
+        SessionTokens::new(
+            JwtSigner::new(
+                JwtKey::hmac(KEY).expect("key"),
+                domain(),
+                Arc::new(RandomIdSource),
+            ),
+            JwtVerifier::new(
+                JwtKey::hmac(KEY).expect("key"),
+                domain(),
+                JwtLeeway::secs::<0>(),
+                clock,
+            ),
+        )
+        .expect("one key and domain"),
+    )
+    .await
+    .expect("session store")
+}

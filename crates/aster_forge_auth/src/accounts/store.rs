@@ -8,8 +8,8 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
 use super::held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, HeldSession,
-    HoldsAccount, ReverifyLock, SessionLock, SignInLock,
+    AccountLock, Actor, AdminHeld, AdminLock, ContinuedLock, Created, DeletedHeld, DeletedLock,
+    Held, HeldSession, HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
@@ -19,9 +19,9 @@ use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind, SessionProof};
 use super::rows;
-use super::sign_in::{InPlace, NewSession, PendingSignIn};
+use super::sign_in::{Continued, InPlace, NewSession, PendingSignIn};
 use crate::ACCOUNTS_DOMAIN;
-use crate::account::stage::{NoAccount, Open};
+use crate::account::stage::{self, NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
@@ -107,6 +107,65 @@ impl AccountStore {
                 None => SignInLock::Refused,
             },
         )
+    }
+
+    /// Continues the sign-in of `token` (a [`PendingToken`](super::PendingToken) the second-factor
+    /// step gave), to complete it in this transaction with the second factor. The pending row is
+    /// read by the token's hash without a lock, its account locked, then the row locked by its key
+    /// at the `Flow` stage and checked again. It is [`ContinuedLock::SignInAgain`], with nothing
+    /// written, when the token is unknown or used, the row expired
+    /// ([`PENDING_SIGN_IN_LIFETIME`](super::PENDING_SIGN_IN_LIFETIME)), the account's session
+    /// version moved since the first factor passed (a password change, "sign out everywhere"), or
+    /// the account may no longer sign in.
+    ///
+    /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at
+    /// the `Flow` stage, then hand the code to the second-factor step (`MfaStore::second_factor_in`,
+    /// feature `mfa`). Completing deletes the row, so the token signs in once; a wrong code or a
+    /// spent budget leaves it for another try.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn continue_sign_in<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        token: &str,
+    ) -> Result<ContinuedLock<'t>> {
+        let Some(found) = super::pending::find(&self.db, token).await? else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let Ok(version) = u64::try_from(found.session_version) else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let Some(held) = self
+            .hold_signed_in(
+                auth,
+                AccountId::new(found.account_id),
+                SessionVersion::new(version),
+            )
+            .await?
+        else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let held = held.advance::<stage::Flow>();
+        let aster_forge_db::lock::LockedOne::Found(row) =
+            super::pending::lock(&held.auth().transaction(), &found.id).await?
+        else {
+            return Ok(ContinuedLock::SignInAgain);
+        };
+        let row = row.into_row();
+        let current = row.token_hash == super::pending::hash_of(token)
+            && row.account_id == held.account().id().get()
+            && u64::try_from(row.session_version).ok()
+                == Some(held.account().session_version().value())
+            && held.locked_at() < row.expires_at;
+        if !current {
+            return Ok(ContinuedLock::SignInAgain);
+        }
+        Ok(ContinuedLock::Pending(PendingSignIn::new(
+            held,
+            Continued::new(row.id),
+        )))
     }
 
     /// Locks the account of a session, then the session's own row (`FOR UPDATE`), for something

@@ -42,12 +42,23 @@
 //! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
 //! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
 //!     SignInDecision::Completed(signed_in) => signed_in,
-//!     SignInDecision::SecondFactorNeeded => return Ok(SignIn::AskForTheCode),
+//!     // A pending sign-in started: send its token in a `__Host-` cookie and ask for the code.
+//!     SignInDecision::SecondFactorNeeded(pending) => return Ok(SignIn::AskForTheCode(pending)),
 //!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
 //!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
 //! };
 //! let (held, issued) = sessions.issue_in(signed_in, lifetimes).await?;
 //! insert_session_extras(&held.auth().transaction(), issued.session(), ..).await?;
+//! ```
+//!
+//! The second request continues the pending sign-in from its token alone:
+//!
+//! ```ignore
+//! let ContinuedLock::Pending(pending) = accounts.continue_sign_in(txn, &cookie_token).await? else {
+//!     return Ok(SignIn::Again);
+//! };
+//! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
+//! let decision = mfa.second_factor_in(pending.advance(), SecondFactorInput::Totp(&code), &budget).await?;
 //! ```
 //!
 //! Anything that gives access (a passkey, an app password, a share) is inserted under the
@@ -68,6 +79,7 @@ mod list;
 #[cfg(feature = "migrations")]
 mod migrations;
 mod model;
+mod pending;
 mod proof;
 mod rows;
 mod sessions;
@@ -76,8 +88,8 @@ mod store;
 
 pub use error::AccountStoreError;
 pub use held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, HeldSession,
-    HoldsAccount, ReverifyLock, SessionLock, SignInLock,
+    AccountLock, Actor, AdminHeld, AdminLock, ContinuedLock, Created, DeletedHeld, DeletedLock,
+    Held, HeldSession, HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
@@ -89,6 +101,9 @@ pub use migrations::migrations;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
+#[cfg(feature = "mfa")]
+pub use pending::PendingToken;
+pub use pending::{PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT};
 pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
@@ -101,7 +116,7 @@ pub use sessions::{
 #[cfg(feature = "mfa")]
 pub(crate) use sign_in::purpose::Plan;
 pub use sign_in::{
-    InPlace, NewSession, NoSecondFactors, NoSecondFactorsError, PendingSignIn, Reverified,
-    ReverifyInput, SecondFactorInput, SignInPurpose, SignedIn,
+    Continued, InPlace, NewSession, NoSecondFactors, NoSecondFactorsError, PendingSignIn,
+    Reverified, ReverifyInput, SecondFactorInput, SignInPurpose, SignedIn,
 };
 pub use store::AccountStore;

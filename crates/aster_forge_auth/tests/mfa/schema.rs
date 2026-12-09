@@ -17,6 +17,7 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
         [
             ACCOUNTS_TABLE,
             aster_forge_auth::SESSIONS_TABLE,
+            aster_forge_auth::PENDING_SIGN_INS_TABLE,
             TOTP_TABLE,
             RECOVERY_TABLE
         ]
@@ -163,6 +164,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
         [
             "com.astercosm.forge.auth.accounts/m20261208_000001_accounts",
             "com.astercosm.forge.auth.accounts/m20261209_000001_sessions",
+            "com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins",
             "com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors",
             "com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes",
             auth_domain::ENTRY,

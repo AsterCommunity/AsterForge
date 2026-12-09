@@ -370,8 +370,8 @@ pub(super) async fn a_refresh_during_the_cleanup_survives_clock_skew(backend: Ba
 }
 
 /// Products' per-session extras keyed `ON DELETE CASCADE` go with their session; a key into the
-/// sessions table that does not cascade refuses the session store's start, naming the table and
-/// the constraint.
+/// sessions or pending sign-in table that does not cascade refuses the session store's start,
+/// naming the table and the constraint.
 pub(super) async fn extras_go_with_their_session(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
@@ -444,6 +444,27 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
         (table.as_str(), constraint.as_str(), on_delete),
         ("product_restricted", named, ForeignKeyAction::Restrict),
         "the table, the constraint and its action"
+    );
+
+    execute(&db, "DROP TABLE product_restricted").await;
+    execute(
+        &db,
+        &format!(
+            "CREATE TABLE product_pending_extras (pending_id {column} NOT NULL PRIMARY KEY, \
+             CONSTRAINT fk_product_pending_extras FOREIGN KEY (pending_id) REFERENCES {} (id) \
+             ON DELETE RESTRICT)",
+            aster_forge_auth::PENDING_SIGN_INS_TABLE
+        ),
+    )
+    .await;
+    let refused = Sessions::connect(&ready, session_tokens(T0)).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(SessionsConnectError::ExtrasNotCascading { table, .. })
+                if table == "product_pending_extras"
+        ),
+        "a pending sign-in's extras must cascade too: {refused:?}"
     );
     close(database, db).await;
 }

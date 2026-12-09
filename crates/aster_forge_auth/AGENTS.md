@@ -51,6 +51,8 @@ refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refre
 
 bearer 会话（启动器）和浏览器会话在同一张表里，用 `kind` 区分：不要另建 bearer 凭据表，也不要让 bearer 行满足 `lock_session`、recency 或 reverify（`live_row` 只认浏览器行），不要给 `bearer()` 加缓存。轮换和 invalidate 先不加锁按 hash 读行，确认属于锁住的账号后才按主键锁行再检查（不要改回按 hash 直接 `FOR UPDATE`：那会在没有那个账号的锁时锁住别的账号的行），同一个 token 只能轮换一次。必须改密码的账号拿不到 bearer 会话。两种行的列由 CHECK 约束 `ck_aster_forge_auth_sessions_kind` 分开，改列时一起改约束和 `rows/tests.rs` 里的声明。
 
+两次请求之间的登录只存在 `aster_forge_auth_pending_sign_ins` 里：不要加回产品记录第一因子的入口（`from_mfa_flow`）或产品自己的 flow 表，也不要给这张表加产品列（回跳路径、地址等放产品按 id 的附加信息表）。`continue_sign_in` 先不加锁按 hash 读行，再锁账号，再按主键锁行再检查；完成时删行，不留 consumed 标记；尝试次数只由账号的 `SecondFactorBudget` 限制。
+
 `SessionTokens::new` 在启动时用一对探针 token 做签发再验证的往返，签发器和验证器的 domain 或 key 不一致就拒绝启动（`SessionTokensError`）；不要把它改回不检查的构造函数。`revoke_others_in`、`sign_out_in` 只接受 `HeldSession`（账号锁和它的活会话是一个值），不要加回分别传锁和会话的签名。
 
 会话证明只能从 `Sessions::live` 的结果造出来；不要加回从 token 和账号直接造证明的构造函数，也不要给产品签 token 的公开入口。

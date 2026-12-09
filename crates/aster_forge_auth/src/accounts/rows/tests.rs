@@ -17,7 +17,8 @@ use super::{Insert, insert, insert_with_ids};
 use crate::ACCOUNTS_DOMAIN;
 use crate::AccountPublicId;
 use crate::accounts::migrations::{
-    m20261208_000001_accounts, m20261209_000001_sessions, migrations, names,
+    m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
+    migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use aster_forge_validation::email::NormalizedEmail;
@@ -84,12 +85,42 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
         m20261209_000001_sessions::ENTRY.table(),
         names::SESSIONS_TABLE
     );
+    assert_eq!(
+        m20261209_000002_pending_sign_ins::ENTRY.name(),
+        "m20261209_000002_pending_sign_ins"
+    );
+    assert_eq!(
+        m20261209_000002_pending_sign_ins::ENTRY.table(),
+        names::PENDING_TABLE
+    );
 }
 
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
+    assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
+}
+
+fn pending_table() -> EntityTable {
+    EntityTable::of::<crate::accounts::pending::entity::Entity>()
+        .unique_index(
+            names::PENDING_TOKEN_HASH_INDEX,
+            &[names::PENDING_TOKEN_HASH],
+        )
+        .index(
+            names::PENDING_ACCOUNT_INDEX,
+            &[names::PENDING_ACCOUNT_ID, names::PENDING_CREATED_AT],
+        )
+        .index(names::PENDING_EXPIRY_INDEX, &[names::PENDING_EXPIRES_AT])
+        .binary_key(names::PENDING_ID)
+        .binary_key(names::PENDING_TOKEN_HASH)
+        .foreign_key(ForgeForeignKey::new(
+            names::PENDING_ACCOUNT_KEY,
+            names::PENDING_ACCOUNT_ID,
+            ForgeTableName::new(crate::ACCOUNTS_TABLE),
+            "id",
+        ))
 }
 
 fn session_table() -> EntityTable {
@@ -173,7 +204,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
         &migrated_db,
         &expected_db,
         ForgeMigrations::new(),
-        [account_table(), session_table()],
+        [account_table(), session_table(), pending_table()],
     )
     .await;
     migrated_db.close().await.expect("close");
