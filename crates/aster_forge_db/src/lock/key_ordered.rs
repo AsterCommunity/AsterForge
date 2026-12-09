@@ -23,7 +23,7 @@ type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 ///
 /// 1. reads the primary keys [`rows`](Self::rows) selects, in the transaction, without a lock
 ///    (its order and limit choose which rows; the writes ignore that order);
-/// 2. sorts them and drops repeats;
+/// 2. sorts them by Rust's `Ord` of the key value and drops repeats;
 /// 3. writes each row by its full primary key, in that order, with the
 ///    [`recheck`](Self::recheck) condition: a statement by the full key takes a record lock
 ///    only, whatever the optimizer makes of the table's size. With
@@ -33,14 +33,22 @@ type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 ///
 /// Without `skip_locked` there is no separate lock statement: the `UPDATE` or `DELETE` by the
 /// full key takes the same row lock a `FOR UPDATE` would, waits for it the same way, and decides
-/// the recheck on the row it waited for (`PostgreSQL` evaluates the condition again on the row's
-/// latest version once the lock is granted; `MySQL` writes with a current read, not the
-/// transaction's snapshot). Locking first would only add a statement per key. So a write is
+/// the recheck on the row it waited for (`PostgreSQL` under `READ COMMITTED`, Forge's write
+/// isolation, evaluates the condition again on the row's latest version once the lock is
+/// granted, where `REPEATABLE READ` would fail with `40001` instead; `MySQL` writes with a current
+/// read, not the transaction's snapshot). Locking first would only add a statement per key. So a write is
 /// 1 + n statements, and 1 + 2n with `skip_locked` on `PostgreSQL` and `MySQL`, where `DELETE`
 /// and `UPDATE` have no `SKIP LOCKED` of their own.
 ///
 /// A row deleted since step 1 is no longer written. On `MySQL` (repeatable read) the statement
-/// for such a key takes a gap lock there until the transaction ends.
+/// for such a key takes a gap lock there until the transaction ends, and a waiting-mode
+/// statement keeps the lock on a row that failed the recheck to the end of the transaction too
+/// (`PostgreSQL` does not); neither changes the order locks are taken in.
+///
+/// Key order is Rust's order of the key values. Another writer that locks the same rows with
+/// SQL `ORDER BY` agrees with it where the database orders keys as Rust does: integers, UUIDs
+/// and byte-exact strings (`binary_key`, `"C"` collation). A text key under a locale or `_ci`
+/// collation can order differently.
 ///
 /// On `SQLite` the transaction holds the database's writer lock from `BEGIN IMMEDIATE` (see the
 /// [module documentation](super)), so no other writer runs between the steps, and nothing is

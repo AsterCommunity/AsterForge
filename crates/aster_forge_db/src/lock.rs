@@ -37,7 +37,9 @@
 //! transaction may have begun `DEFERRED`.
 //!
 //! A write to several rows goes through [`KeyOrdered`], which writes them one full primary key at
-//! a time, in key order, so it never waits in a cycle with another writer that locks in key order.
+//! a time, in key order, so it never waits in a cycle with another writer that does the same.
+//! `scripts/ci/check-bulk-writes.py` refuses sea-orm's bulk writes elsewhere in every crate's
+//! `src/` outside its EXEMPT and PENDING tables.
 //!
 //! # Witnesses
 //!

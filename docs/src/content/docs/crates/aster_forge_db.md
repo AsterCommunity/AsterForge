@@ -940,9 +940,15 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
   MySQL 上那条语句仍可能扫过别人持有的行。
 - 读出之后被删掉的行不再写；MySQL（可重复读）上这样的主键会在那个位置加间隙锁，直到事务结束。
 - SQLite 上事务从 `BEGIN IMMEDIATE` 起持有写锁，各步之间没有别的写者，`skip_locked` 什么也不会跳过。
-- `aster_forge_auth` 里的 `delete_many()` / `update_many()` 由 `scripts/ci/check-bulk-writes.py` 拦下：多行写用
-  `KeyOrdered`，按完整主键、在调用方已持有的锁下写一行的放进一个具名 helper，列进脚本的 `EXEMPT` 并写明原因；
-  尚未改写的列在 `PENDING`，两张表都只减不增。
+- 主键顺序是 Rust 对键值的 `Ord`。别的写者用 SQL `ORDER BY` 锁同样的行时，只有数据库的排序和 Rust 一致才同序：
+  整数、UUID、逐字节比较的字符串（`binary_key`、`"C"` 排序规则）；按区域或 `_ci` 排序规则比较的文本键可能不一致。
+- PostgreSQL 的重新判断依赖 `READ COMMITTED`（Forge 写事务的隔离级别）；MySQL 上等待模式里没通过 `recheck` 的行也
+  一直锁到事务结束（PostgreSQL 不锁），都不改变加锁顺序。
+- 所有 crate 的 `src/` 里 sea-orm 的批量写（`Entity::delete_many()`、`update_many()`、`Delete::many`、`Update::many`、
+  sea-query 的 `Query::delete`/`update`）由 `scripts/ci/check-bulk-writes.py` 拦下：多行写用 `KeyOrdered`；
+  按完整主键、在调用方已持有的锁下写一行的（或迁移期的写）放进一个具名 helper，列进脚本的 `EXEMPT` 并写明原因；
+  尚未改写的列在 `PENDING`（`aster_forge_auth` 在 #543 第二个 PR，其他 crate 在第三个）。两张表只减不增，
+  CI 和 PR 的 base 比对。裸 SQL 和宏里的调用不在扫描范围内，留给 review。
 - `tests/key_ordered.rs`（测试集 `key-ordered`）在 PostgreSQL 和 MySQL 上钉住：两个写者以相反顺序选中同样的行时
   排队而不死锁、等待中的写者不持有别的行；`SKIP LOCKED` 写者越过被持有的行不等待；`recheck` 在锁下判断。
 

@@ -193,9 +193,14 @@ async fn opposite_orders_queue(fixture: &Fixture) {
 }
 
 /// A `SKIP LOCKED` writer passes the row a holder has, without waiting (its lock waits are short,
-/// so a wait would fail it), and writes the others.
+/// so a wait would fail it), and a free row that fails the recheck, and writes the others.
 async fn skip_locked_passes_a_held_row(fixture: &Fixture) {
-    fixture.rows(&[1, 2, 3]).await;
+    fixture.rows(&[1, 2, 3, 4]).await;
+    fixture
+        .observer
+        .execute_sql("UPDATE key_ordered_items SET value = 5 WHERE id = 4")
+        .await
+        .expect("row 4 no longer matches");
     let holder_db = fixture.one().await;
     let holder = hold(&holder_db, 2).await;
 
@@ -204,15 +209,16 @@ async fn skip_locked_passes_a_held_row(fixture: &Fixture) {
     let deleted = with_transaction(&writer, async |txn| {
         KeyOrdered::rows(Entity::find())
             .skip_locked()
+            .recheck(Condition::all().add(Column::Value.eq(0)))
             .delete(txn)
             .await
             .map_err(DbError::from)
     })
     .await
     .expect("a held row is skipped, not waited for");
-    assert_eq!(deleted, 2);
+    assert_eq!(deleted, 2, "rows 1 and 3");
     transaction::rollback(holder).await.expect("release");
-    assert_eq!(fixture.left().await, [(2, 0)]);
+    assert_eq!(fixture.left().await, [(2, 0), (4, 5)]);
 
     // Without `skip_locked` the same writer waits, and its short wait fails it.
     let holder = hold(&holder_db, 2).await;

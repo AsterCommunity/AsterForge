@@ -70,9 +70,12 @@ cutover: stop old instances before the new one migrates. (#139)
   `skip_locked`, each row is first locked with `FOR UPDATE SKIP LOCKED` and a held row is left).
   A statement by the full key takes a record lock only, so it never waits in a cycle with another
   key-ordered writer, and on `MySQL` it never scans past the rows it writes. A new guard,
-  `scripts/ci/check-bulk-writes.py`, refuses `delete_many()` and `update_many()` in
-  `aster_forge_auth`'s non-test code outside its `EXEMPT` table (each entry with a reason) and its
-  `PENDING` table (today's call sites, converted in a later PR); both tables only shrink.
+  `scripts/ci/check-bulk-writes.py`, refuses sea-orm's bulk writes (`Entity::delete_many()`,
+  `update_many()`, `Delete::many`, `Update::many`, sea-query's `Query::delete`/`update`) in every
+  crate's non-test `src/` outside its `EXEMPT` table (one row by its full key under a held lock,
+  or migration time, each with a reason) and its `PENDING` table (today's 53 call sites:
+  `aster_forge_auth` in #543's second PR, the other crates in its third). Both tables only
+  shrink, checked against the PR's base. Raw SQL and macro bodies stay review items.
 - **`Database::open` refuses MySQL servers Forge does not support (breaking for older servers,
   #536)** — once connected to `MySQL` it reads `VERSION()` and whether the Aria engine exists
   (one statement per `open`) and refuses to start, closing the pool, with a non-retryable error: `DbError::ServerTooOld { found, minimum }` below 8.0.19 (an
