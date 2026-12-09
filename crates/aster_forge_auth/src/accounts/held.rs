@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
 use super::proof::SessionProof;
+use super::sign_in::PendingSignIn;
 use crate::AccountId;
 use crate::account::{AuthTxn, Precedes, stage};
 
@@ -85,8 +86,9 @@ pub enum AccountLock<'t> {
 #[derive(Debug)]
 #[must_use]
 pub enum SignInLock<'t> {
-    /// The factor still counts: issue the session in this transaction.
-    Held(Held<'t>),
+    /// The factor still counts: the sign-in waits for the second-factor step in this
+    /// transaction, which alone completes it.
+    Pending(PendingSignIn<'t>),
     /// The account is gone, disabled or awaiting activation or a claim, or its sessions were ended
     /// after the factor passed. Nothing was written.
     Refused,

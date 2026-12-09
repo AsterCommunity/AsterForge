@@ -61,15 +61,17 @@ pub(super) async fn a_lock_finds_live_accounts_only(backend: Backend) {
 pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let passkey = FirstFactor::passkey(&alice);
+    let passkey = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
     assert_eq!(passkey.account(), alice.id());
     assert_eq!(passkey.session_version(), alice.session_version());
     assert_eq!(signed_in(&db, &store, &passkey).await, Some(alice.clone()));
     let from_flow = FirstFactor::from_mfa_flow(alice.id(), alice.session_version());
     assert_eq!(
-        from_flow, passkey,
-        "the same factor, recorded in a flow row"
+        (from_flow.account(), from_flow.session_version()),
+        (passkey.account(), passkey.session_version()),
+        "the same account and version, recorded in a flow row"
     );
+    assert_ne!(from_flow, passkey, "but awaiting its second factor");
     assert!(signed_in(&db, &store, &from_flow).await.is_some());
 
     bump(&db, &store, alice.id()).await;
@@ -84,9 +86,13 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
         .expect("find")
         .expect("alice");
     assert!(
-        signed_in(&db, &store, &FirstFactor::passkey(&current))
-            .await
-            .is_some()
+        signed_in(
+            &db,
+            &store,
+            &FirstFactor::passkey(&current, PasskeyVerification::UserVerified)
+        )
+        .await
+        .is_some()
     );
 
     let pending = create_with(
@@ -99,7 +105,12 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     .await
     .account();
     assert_eq!(
-        signed_in(&db, &store, &FirstFactor::passkey(&pending)).await,
+        signed_in(
+            &db,
+            &store,
+            &FirstFactor::passkey(&pending, PasskeyVerification::UserVerified)
+        )
+        .await,
         None,
         "awaiting activation"
     );
@@ -112,7 +123,12 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     )
     .await;
     assert_eq!(
-        signed_in(&db, &store, &FirstFactor::passkey(&pending)).await,
+        signed_in(
+            &db,
+            &store,
+            &FirstFactor::passkey(&pending, PasskeyVerification::UserVerified)
+        )
+        .await,
         None,
         "awaiting a claim"
     );
@@ -127,9 +143,13 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
         )
         .await;
         assert!(
-            signed_in(&db, &store, &FirstFactor::passkey(&pending))
-                .await
-                .is_some(),
+            signed_in(
+                &db,
+                &store,
+                &FirstFactor::passkey(&pending, PasskeyVerification::UserVerified)
+            )
+            .await
+            .is_some(),
             "{standing} may sign in"
         );
     }
@@ -142,7 +162,12 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     )
     .await;
     assert_eq!(
-        signed_in(&db, &store, &FirstFactor::passkey(&current)).await,
+        signed_in(
+            &db,
+            &store,
+            &FirstFactor::passkey(&current, PasskeyVerification::UserVerified)
+        )
+        .await,
         None,
         "disabled"
     );
@@ -285,7 +310,7 @@ pub(super) async fn recency_reads_the_clock_after_the_lock_wait(backend: Backend
 pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let factor = FirstFactor::passkey(&alice);
+    let factor = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
     let session = session_of(&alice, T0);
     for (change, judge_session) in [
         ("status = 'disabled'", false),
@@ -338,5 +363,46 @@ pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Ba
         )
         .await;
     }
+    close(database, db).await;
+}
+
+/// In a product without second factors ([`NoSecondFactors`]) a password or a passkey completes the
+/// sign-in under the account's lock; a first factor recorded for a second-factor step does not,
+/// and a product with Forge's second-factor tables can't make the step at all (the MFA tests).
+pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Backend) {
+    let (database, db, store, clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let no_second = NoSecondFactors::connect(&migrate(&db, clock).await.expect("migrate"))
+        .expect("no second-factor tables");
+    let complete = async |by: &FirstFactor| {
+        with_transaction(&AuthConnection::new(&db), async |auth| {
+            let SignInLock::Pending(pending) = store.lock_first_factor(auth, by).await? else {
+                return Ok::<_, AccountStoreError>(None);
+            };
+            Ok(no_second
+                .sign_in(pending.advance::<Mfa>())
+                .map(|signed_in| signed_in.held().account().id()))
+        })
+        .await
+        .expect("sign-in")
+    };
+    assert_eq!(
+        complete(&FirstFactor::passkey(
+            &alice,
+            PasskeyVerification::PresenceOnly
+        ))
+        .await,
+        Some(alice.id()),
+        "one factor is enough without second factors"
+    );
+    assert_eq!(
+        complete(&FirstFactor::from_mfa_flow(
+            alice.id(),
+            alice.session_version()
+        ))
+        .await,
+        None,
+        "a recorded first factor never signs in alone"
+    );
     close(database, db).await;
 }

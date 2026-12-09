@@ -9,9 +9,16 @@
 //!   inside it, the store's lock is the first statement, and the decision is made on the row it
 //!   returns ([`Held::account`]). On `MySQL` an earlier plain read would fix the transaction's
 //!   snapshot, and later plain reads would not see what committed while it waited for the lock.
-//! - **A first factor is not a session.** [`FirstFactor`] (password, passkey) is for issuing a
-//!   session only; everything a signed-in user does takes a [`SessionProof`], which a refresh token
-//!   or a restricted session never gives.
+//! - **A first factor is not a session.** [`FirstFactor`] (password, passkey) starts a sign-in
+//!   only; everything a signed-in user does takes a [`SessionProof`], which a refresh token or a
+//!   restricted session never gives.
+//! - **The second factor is the kernel's.** The account's lock gives a [`PendingSignIn`] that signs
+//!   nobody in; only the second-factor step under the same lock makes a [`SignedIn`]
+//!   (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors`] for a product without
+//!   second factors). An account with TOTP needs a code or a recovery code, whatever the first
+//!   factor, except a passkey asserted with user verification ([`PasskeyVerification`]), which
+//!   counts as both. Forge does not verify WebAuthn assertions (#529): the product does. An
+//!   instance's email-code requirement is the product's to enforce until Forge has email codes.
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] is the one
 //!   read that counts the others.
@@ -20,9 +27,17 @@
 //! [`AuthConnection`](crate::AuthConnection). Issuing a session:
 //!
 //! ```ignore
-//! let SignInLock::Held(held) = accounts.lock_first_factor(txn, &first_factor).await? else {
+//! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
 //!     return Ok(SignIn::Refused);
 //! };
+//! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
+//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
+//!     SignInDecision::SignedIn(signed_in) => signed_in,
+//!     SignInDecision::SecondFactorNeeded => return Ok(SignIn::AskForTheCode),
+//!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
+//!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
+//! };
+//! let held = signed_in.held();
 //! insert_session(&held.auth().transaction(), held.account().id(), ..).await?;
 //! ```
 //!
@@ -46,6 +61,7 @@ mod migrations;
 mod model;
 mod proof;
 mod rows;
+mod sign_in;
 mod store;
 
 pub use error::AccountStoreError;
@@ -63,8 +79,10 @@ pub use migrations::migrations;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
+pub(crate) use proof::Factors;
 pub use proof::{
-    AccessReviewProof, FirstFactor, PasswordChangeProof, RECENT_SIGN_IN, Recency, SessionKind,
-    SessionProof, SessionProofError,
+    AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
+    Recency, SessionKind, SessionProof, SessionProofError,
 };
+pub use sign_in::{NoSecondFactors, PendingSignIn, SecondFactorsMigrated, SignedIn};
 pub use store::AccountStore;
