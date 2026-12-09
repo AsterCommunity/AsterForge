@@ -557,8 +557,14 @@ let file = transaction::with_transaction_retry(
 每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
 
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
-失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
-数据库错误，其余一律返回 `DbError::CommitOutcomeUnknown`。
+失败使用同一分类：只有错误能证明事务没有提交时返回带分类的普通数据库错误，其余一律返回
+`DbError::CommitOutcomeUnknown`。能证明的情况按后端（#575）：
+
+| COMMIT 失败的分类 | PostgreSQL | SQLite | MySQL |
+| --- | --- | --- | --- |
+| 死锁、序列化失败 | 已回滚 | 已回滚 | 已回滚 |
+| 完整性约束（deferred 外键、deferred 唯一约束，`is_integrity_constraint()`） | 已回滚：COMMIT 失败时服务端回滚 | 已回滚：事务仍开着（只有 deferred 外键会在 COMMIT 失败），失败事务被丢弃时在这条连接的下一条语句之前排上 ROLLBACK | 结果未知：MySQL 没有 deferred 约束，COMMIT 不会这样失败；真遇到也没有证据 |
+| 连接断开等其他错误 | 结果未知 | 结果未知 | 结果未知 |
 
 ### 事务内的参数：`InTransaction`
 
@@ -655,10 +661,12 @@ retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`�
 每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
 
 测试「提交结果未知」时，开启 `test-support` feature，在事务回调里调用
-`transaction::test_support::fail_commit(txn)`：它写入一行违反 deferred 外键的临时表数据，让真实的 COMMIT
-失败，Forge 报告 `CommitOutcomeUnknown`，副作用收到同样的结局。服务端实际已回滚，所以测试应断言报告的
-结局和副作用，而不是断言写入已持久化。支持 SQLite（需 `PRAGMA foreign_keys=ON`，Forge 的 `connect`
-默认开启）和 PostgreSQL；MySQL 没有 deferred 约束，会直接返回错误。产品 repo 不需要改签名：
+`transaction::test_support::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
+执行 `pg_terminate_backend(pg_backend_pid())` 结束自己的会话。客户端看到连接在 COMMIT 中途断开，这正是结果未知的
+那种失败，Forge 报告 `CommitOutcomeUnknown`（`kind()` 为 `ConnectionLost`），副作用收到同样的结局。会话在提交记录之前
+结束，实际没有提交，所以测试应断言报告的结局和副作用，而不是断言写入已持久化；连接池会换一个新连接。**只支持
+PostgreSQL**（#575）：COMMIT 时失败的约束在 PostgreSQL 和 SQLite 上都是已确认回滚，SQLite 和 MySQL 也没法从事务内部
+丢掉一次 COMMIT，所以「结果未知」的测试跑在 PostgreSQL 容器上；SQLite、MySQL 上直接返回错误。产品 repo 不需要改签名：
 
 ```toml
 [dev-dependencies]
@@ -811,7 +819,7 @@ assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
 
 `fail_commit` 固定「提交结果未知」，暂停点固定之后的交错。例如 A 的提交结果未知、在对账前停住，B 抢先提交同一行，
 A 对账时必须按自己的 token 判断，而不是看到行存在就认为自己成功
-（`crates/aster_forge_db/src/testing/interleave/tests/commit_outcome.rs`）：
+（`crates/aster_forge_db/tests/commit_outcome.rs`，PostgreSQL）：
 
 ```rust
 let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
