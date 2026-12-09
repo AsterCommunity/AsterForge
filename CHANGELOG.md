@@ -129,6 +129,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - `FoundLink::target` gives what a found link carries, to compare with the account under its
     lock.
 
+- **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
+  other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
+  plus `3819` and `1364` (SQLSTATE `HY000`), and every `SQLite` `SQLITE_CONSTRAINT` (19) code. It
+  covers a `SQLite` `ON DELETE RESTRICT` key, which `SQLite` reports as
+  `SQLITE_CONSTRAINT_TRIGGER` (1811) rather than its foreign-key code, and a trigger that raises an
+  integrity error. Unique and foreign-key violations the driver names keep their kinds;
+  `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
+  class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;

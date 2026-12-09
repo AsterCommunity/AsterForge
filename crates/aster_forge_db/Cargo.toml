@@ -214,6 +214,15 @@ services = ["postgres"]
 tests = ["read_only"]
 checks = ["test"]
 
+# A delete an integrity rule refuses is an integrity constraint on every backend: a `RESTRICT` or
+# `NO ACTION` key and a trigger raising class 23 (`integrity_constraint`).
+[[package.metadata.aster-forge.test]]
+name = "integrity-constraint"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["integrity_constraint"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
