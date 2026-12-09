@@ -1608,6 +1608,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav` modules grouped by role (breaking for module paths, #553)** — the 24
+  flat modules now live in five groups. Items re-exported at the crate root keep their root
+  path (`aster_forge_webdav::DavPath` and the rest); only module paths change. Pure move: no
+  behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_webdav::{actix, axum}` | `aster_forge_webdav::transport::{actix, axum}` |
+  | `aster_forge_webdav::{request, response, xml, multistatus}` | `aster_forge_webdav::wire::{request, response, xml, multistatus}` |
+  | `aster_forge_webdav::protocol` | `aster_forge_webdav::wire::headers` |
+  | `aster_forge_webdav::xml_response` | `aster_forge_webdav::wire::xml::response` |
+  | `aster_forge_webdav::{put, patch, lock, mutation, property, deltav, traversal, conditional, resource}` | `aster_forge_webdav::methods::{…}` |
+  | `aster_forge_webdav::{capability, extension, preference}` | `aster_forge_webdav::discovery::{…}` |
+  | `aster_forge_webdav::{backend, credential, event}` | `aster_forge_webdav::ports::{…}` |
+
+  `aster_forge_webdav::path` stays at the root: every group uses it.
+
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
   in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
