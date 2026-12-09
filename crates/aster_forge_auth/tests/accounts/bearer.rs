@@ -447,32 +447,38 @@ pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
         aster_forge_auth::SESSIONS_TABLE,
         session.as_str()
     );
-    with_transaction(&AuthConnection::new(&db), async |auth| {
-        let AccountLock::Held(held) = store.lock(auth, bob.id()).await? else {
-            panic!("live");
-        };
-        assert!(
-            sessions
+    // Decide inside bob's transaction, assert after it ended: a panic with the transaction open
+    // would leave its locks to the test database's teardown.
+    let (rotated, invalidated, probed) =
+        with_transaction(&AuthConnection::new(&db), async |auth| {
+            let AccountLock::Held(held) = store.lock(auth, bob.id()).await? else {
+                panic!("live");
+            };
+            let rotated = sessions
                 .rotate_bearer_in(&held, &token, BEARER_LIFETIME)
                 .await?
-                .is_none()
-        );
-        assert!(!sessions.revoke_bearer_in(&held, &token).await?);
-        let probed: Result<(), aster_forge_db::DbError> = with_transaction(&probe, async |txn| {
-            txn.execute_sql(&lock_now)
-                .await
-                .map(|_| ())
-                .map_err(aster_forge_db::DbError::from)
+                .is_some();
+            let invalidated = sessions.revoke_bearer_in(&held, &token).await?;
+            let probed: Result<(), aster_forge_db::DbError> =
+                with_transaction(&probe, async |txn| {
+                    txn.execute_sql(&lock_now)
+                        .await
+                        .map(|_| ())
+                        .map_err(aster_forge_db::DbError::from)
+                })
+                .await;
+            Ok::<_, AccountStoreError>((rotated, invalidated, probed))
         })
-        .await;
-        assert!(
-            probed.is_ok(),
-            "alice's row is not locked by bob's transaction: {probed:?}"
-        );
-        Ok::<_, AccountStoreError>(())
-    })
-    .await
-    .expect("bob's transaction");
+        .await
+        .expect("bob's transaction");
+    assert!(
+        probed.is_ok(),
+        "alice's row is not locked by bob's transaction: {probed:?}"
+    );
+    assert!(
+        !rotated && !invalidated,
+        "bob's lock acts on nothing of alice's"
+    );
     assert!(
         bearer_live(&db, &token, T0).await,
         "alice's token untouched"

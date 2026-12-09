@@ -11,7 +11,6 @@ use super::entity::{self as session, Column};
 use super::{SessionCredential, Sessions, after, rows, version_column};
 use crate::account::stage;
 use crate::accounts::error::{AccountStoreError, Result};
-use crate::accounts::held::sealed::HoldsAccount as _;
 use crate::accounts::held::{Held, HoldsAccount};
 use crate::accounts::model::Account;
 use crate::accounts::sign_in::SignedIn;
