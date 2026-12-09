@@ -495,6 +495,7 @@ async fn contract(backend: Backend) {
     activation::an_unparseable_username_cannot_activate(backend).await;
     unactivated::an_unactivated_account_is_removed_after_its_window(backend).await;
     unactivated::activation_links_end_with_the_window(backend).await;
+    unactivated::an_account_activated_meanwhile_stays(backend).await;
     unactivated::a_referenced_account_is_skipped(backend).await;
 }
 

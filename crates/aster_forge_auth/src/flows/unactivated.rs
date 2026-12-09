@@ -63,11 +63,12 @@ impl<H: AccountHooks> AccountFlows<H> {
             holds: inner.accounts.delete_expired_holds(limit).await?,
             ..Removed::default()
         };
-        for id in inner
+        let candidates = inner
             .accounts
             .unactivated_candidates(u64::from(limit.get()))
-            .await?
-        {
+            .await?;
+        aster_forge_db::pause_point!("unactivated.selected");
+        for id in candidates {
             match inner.remove_one(id).await {
                 Ok(Outcome::Removed) => removed.accounts += 1,
                 Ok(Outcome::Kept) => removed.kept += 1,

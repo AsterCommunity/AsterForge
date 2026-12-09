@@ -161,6 +161,50 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     database.cleanup().await;
 }
 
+/// An account activated between the removal's read and its lock is judged again under the lock
+/// and stays (on `SQLite` too).
+pub(super) async fn an_account_activated_meanwhile_stays(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    world.clock.set(at(T0 + 3600));
+    let (flows, _worker) = world.flows();
+    let scenario = Scenario::new();
+    let selected = scenario.arm("unactivated.selected").expect("arm");
+    let removal = {
+        let flows = flows.clone();
+        scenario.spawn(
+            "removal",
+            async move { flows.delete_unactivated(limit()).await },
+        )
+    };
+    let paused = selected.reached().await.expect("alice is a candidate");
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email_standing = 'proven', email_proven_at = created_at \
+             WHERE username = 'alice'"
+        ))
+        .await
+        .expect("alice activated");
+    paused.release();
+    assert_eq!(
+        removal
+            .join()
+            .await
+            .expect("removal")
+            .expect("upkeep")
+            .accounts,
+        0,
+        "judged again under the lock: alice is activated now"
+    );
+    assert!(find(&world, "alice").await.is_some(), "alice stays");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A key into the account table the product's hook leaves refuses one account's removal: it is
 /// skipped, and the rest of the run goes on.
 pub(super) async fn a_referenced_account_is_skipped(backend: Backend) {
