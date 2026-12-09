@@ -9,7 +9,7 @@ use aster_forge_crypto::{
 use aster_forge_metrics::{
     MetricDescriptor, MetricsBasicAuthConfig, MetricsProvider, ObservabilityConfig, ProductCounter,
 };
-use aster_forge_middleware::actix::metrics_auth::{
+use aster_forge_middleware::metrics_auth::actix::{
     MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
 };
 use aster_forge_observability::actix::prometheus_resource;

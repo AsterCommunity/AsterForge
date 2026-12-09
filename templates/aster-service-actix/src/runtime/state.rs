@@ -28,7 +28,7 @@ pub struct AppState {
     pub mail_outbox: aster_forge_mail::MailOutboxStore,
     /// Process-wide Prometheus scrape checker; every HTTP worker shares its password budget.
     pub metrics_auth:
-        actix_web::web::Data<aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth>,
+        actix_web::web::Data<aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth>,
 }
 
 impl AppState {
@@ -41,7 +41,7 @@ impl AppState {
         metrics: aster_forge_metrics::SharedMetricsRecorder,
         mail_sender: Arc<dyn aster_forge_mail::MailSender>,
         metrics_auth: actix_web::web::Data<
-            aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth,
+            aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth,
         >,
     ) -> Self {
         Self {

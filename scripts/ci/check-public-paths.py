@@ -46,12 +46,10 @@ PENDING: dict[str, int] = {
     "crates/aster_forge_db_migration": 557,
     "crates/aster_forge_external_auth": 552,
     "crates/aster_forge_mail": 557,
-    "crates/aster_forge_middleware": 554,
     "crates/aster_forge_observability": 557,
     "crates/aster_forge_process": 557,
     "crates/aster_forge_runtime": 557,
     "crates/aster_forge_storage_core": 557,
-    "crates/aster_forge_tasks": 551,
 }
 
 HOW = "RFC 0004 (docs/src/content/docs/en/rfcs/0004-public-paths-and-module-layout.md)"
