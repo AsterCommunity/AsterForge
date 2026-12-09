@@ -1711,6 +1711,20 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A deferred constraint that fails at `COMMIT` is a known rollback; `fail_commit` is PostgreSQL
+  only (breaking, #575)** — `commit` (and every boundary built on it) now reports an integrity
+  constraint at `COMMIT` (`DatabaseErrorKind::is_integrity_constraint`: a `DEFERRABLE INITIALLY
+  DEFERRED` key or unique constraint) as a plain `DbError::Driver` with its kind and
+  `TransactionOutcome::RolledBack` on `PostgreSQL` (the server rolls back a failed `COMMIT`) and
+  `SQLite` (the transaction stays open and its drop queues the `ROLLBACK` ahead of any later
+  statement), instead of `CommitOutcomeUnknown`. `MySQL` has no deferred constraints and keeps
+  "unknown" for any such failure. `transaction::test_support::fail_commit` no longer uses a
+  deferred key, which is now a known rollback: it adds a deferred constraint trigger that ends the
+  session (`pg_terminate_backend(pg_backend_pid())`) during `COMMIT`, a real unknown outcome
+  (`kind()` `ConnectionLost`), and it refuses `SQLite` as well as `MySQL`. Tests of an unknown
+  outcome move to PostgreSQL containers; at the Forge adoption that is
+  AsterDrive `src/services/commit_effects/tests.rs` (`UnknownCommitOutcome` on SQLite lib tests)
+  and AsterYggdrasil `src/services/texture/asset/lifecycle_tests.rs:821`.
 - **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
   were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
   `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC

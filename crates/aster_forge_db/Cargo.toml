@@ -208,6 +208,16 @@ services = ["postgres", "mysql"]
 tests = ["transaction_backends", "dropped_begin", "transaction_deadline"]
 checks = ["test"]
 
+# Commit outcomes on PostgreSQL (#575): a deferred key or unique constraint failing at COMMIT is a
+# known rollback; `fail_commit` is an unknown outcome that effects see, a retry never replays and
+# a reconciling read resolves (`commit_outcome`).
+[[package.metadata.aster-forge.test]]
+name = "commit-outcome"
+features = ["database-container-tests"]
+services = ["postgres"]
+tests = ["commit_outcome"]
+checks = ["test"]
+
 # `Database::open` refuses MySQL below 8.0.19, opens MySQL 8.0.19 and refuses MariaDB without its
 # version suffix (`server_version`, #536), each on a real server.
 [[package.metadata.aster-forge.test]]
@@ -342,6 +352,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "forge_store_backends"
 path = "tests/forge_store_backends.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "commit_outcome"
+path = "tests/commit_outcome.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

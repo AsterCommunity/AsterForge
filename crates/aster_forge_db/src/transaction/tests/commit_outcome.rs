@@ -1,5 +1,7 @@
-//! Commit failures are reported as unknown unless the driver proves a rollback.
+//! Commit failures are reported as unknown unless the backend proves the transaction did not
+//! commit (#575 for an integrity constraint checked at `COMMIT`).
 
+use super::super::test_support::fail_commit;
 use super::super::{
     TransactionOutcome, commit, commit_error, commit_outcome_known_rolled_back, driver_error,
     run_transaction, with_transaction,
@@ -15,8 +17,8 @@ const DEFERRED_FK_SCHEMA: &str = "PRAGMA foreign_keys = ON; \
      CREATE TABLE child (id INTEGER PRIMARY KEY, \
          parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);";
 
-/// `SQLite` checks deferred foreign keys at COMMIT, so the commit itself fails
-/// with a constraint error that carries no rollback guarantee.
+/// `SQLite` checks deferred foreign keys at COMMIT, so the commit itself fails with a constraint
+/// error. The transaction stays open, and its drop rolls it back: a known rollback (#575).
 async fn deferred_fk_db() -> DatabaseConnection {
     let db = sqlite_db().await;
     db.execute_sql(DEFERRED_FK_SCHEMA)
@@ -25,30 +27,59 @@ async fn deferred_fk_db() -> DatabaseConnection {
     db
 }
 
+/// What each backend proves about a failed `COMMIT` (#575): a deadlock or serialization failure
+/// is a rollback everywhere; an integrity constraint at `COMMIT` is one on `PostgreSQL` and
+/// `SQLite`, never on `MySQL` (which has no deferred constraints); nothing else is.
 #[test]
-fn only_deadlock_and_serialization_failures_prove_a_rollback() {
-    for kind in [
-        DatabaseErrorKind::Deadlock,
-        DatabaseErrorKind::SerializationFailure,
-    ] {
-        assert!(commit_outcome_known_rolled_back(Some(kind)), "{kind:?}");
+fn each_backend_proves_a_rollback_only_where_it_guarantees_one() {
+    use sea_orm::DatabaseBackend::{MySql, Postgres, Sqlite};
+    for backend in [Postgres, MySql, Sqlite] {
+        for kind in [
+            DatabaseErrorKind::Deadlock,
+            DatabaseErrorKind::SerializationFailure,
+        ] {
+            assert!(
+                commit_outcome_known_rolled_back(backend, Some(kind)),
+                "{backend:?} {kind:?}"
+            );
+        }
+        for kind in [
+            DatabaseErrorKind::UniqueConstraint,
+            DatabaseErrorKind::ForeignKeyConstraint,
+            DatabaseErrorKind::IntegrityConstraint,
+        ] {
+            assert_eq!(
+                commit_outcome_known_rolled_back(backend, Some(kind)),
+                backend != MySql,
+                "{backend:?} {kind:?}"
+            );
+        }
+        for kind in [
+            DatabaseErrorKind::LockTimeout,
+            // The connection broke after COMMIT was sent: the server may have committed.
+            DatabaseErrorKind::ConnectionLost,
+            DatabaseErrorKind::ReadOnly,
+            DatabaseErrorKind::QueryCancelled,
+        ] {
+            assert!(
+                !commit_outcome_known_rolled_back(backend, Some(kind)),
+                "{backend:?} {kind:?}"
+            );
+        }
+        assert!(
+            !commit_outcome_known_rolled_back(backend, None),
+            "{backend:?}"
+        );
+        let unclassified = commit_error(
+            backend,
+            DriverError::new(
+                DriverStage::Commit,
+                sea_orm::DbErr::Custom("commit".to_owned()),
+            ),
+        );
+        assert!(unclassified.commit_outcome_is_unknown());
+        assert_eq!(unclassified.database_error_kind(), None);
     }
-    for kind in [
-        DatabaseErrorKind::LockTimeout,
-        DatabaseErrorKind::UniqueConstraint,
-        DatabaseErrorKind::ForeignKeyConstraint,
-        // The connection broke after COMMIT was sent: the server may have committed.
-        DatabaseErrorKind::ConnectionLost,
-        DatabaseErrorKind::ReadOnly,
-    ] {
-        assert!(!commit_outcome_known_rolled_back(Some(kind)), "{kind:?}");
-    }
-    let unclassified = commit_error(DriverError::new(
-        DriverStage::Commit,
-        sea_orm::DbErr::Custom("commit".to_owned()),
-    ));
-    assert!(unclassified.commit_outcome_is_unknown());
-    assert_eq!(unclassified.database_error_kind(), None);
 }
 
 /// A lost connection on `COMMIT` is an unknown outcome that keeps its kind.
@@ -57,7 +88,10 @@ fn a_lost_commit_keeps_its_kind() {
     let lost = sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
         sea_orm::sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()),
     )));
-    let error = commit_error(DriverError::new(DriverStage::Commit, lost));
+    let error = commit_error(
+        sea_orm::DatabaseBackend::Postgres,
+        DriverError::new(DriverStage::Commit, lost),
+    );
     let DbError::CommitOutcomeUnknown(driver) = &error else {
         panic!("expected an unknown outcome, got {error:?}");
     };
@@ -101,10 +135,16 @@ fn outcome_predicates_separate_idempotent_and_irreversible_follow_ups() {
     assert!(!TransactionOutcome::RolledBack.may_have_committed());
 }
 
+/// A deferred foreign key that fails at `COMMIT` is a known rollback on `SQLite`: the error keeps
+/// its kind, nothing persists, and the connection's transaction really ended (the next write
+/// transaction on the one writer connection begins and commits).
 #[tokio::test]
-async fn with_transaction_reports_an_unprovable_commit_failure_as_unknown() {
+async fn with_transaction_reports_a_deferred_key_failure_as_a_rollback() {
     let db = deferred_fk_db().await;
     let error = with_transaction(&db, async |txn| {
+        txn.execute_sql("INSERT INTO parent VALUES (7)")
+            .await
+            .map_err(DbError::from)?;
         txn.execute_sql("INSERT INTO child VALUES (1, 99)")
             .await
             .map_err(DbError::from)?;
@@ -113,15 +153,28 @@ async fn with_transaction_reports_an_unprovable_commit_failure_as_unknown() {
     .await
     .expect_err("the deferred constraint must fail the commit");
 
-    assert!(error.commit_outcome_is_unknown(), "{error:?}");
+    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert!(matches!(error, DbError::Driver(_)), "{error:?}");
     assert_eq!(
         error.database_error_kind(),
         Some(DatabaseErrorKind::ForeignKeyConstraint)
     );
+    with_transaction(&db, async |txn| {
+        txn.execute_sql("INSERT INTO parent VALUES (8)")
+            .await
+            .map_err(DbError::from)
+    })
+    .await
+    .expect("the failed transaction ended, so a new one begins and commits");
+    assert_eq!(
+        parents(&db).await,
+        [8],
+        "the failed transaction's parent row is gone"
+    );
 }
 
 #[tokio::test]
-async fn manual_commit_reports_an_unprovable_commit_failure_as_unknown() {
+async fn manual_commit_reports_a_deferred_key_failure_as_a_rollback() {
     let db = deferred_fk_db().await;
     #[expect(
         clippy::disallowed_methods,
@@ -135,7 +188,34 @@ async fn manual_commit_reports_an_unprovable_commit_failure_as_unknown() {
     let error = commit(txn)
         .await
         .expect_err("the deferred constraint must fail the commit");
-    assert!(error.commit_outcome_is_unknown(), "{error:?}");
+    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(
+        error.database_error_kind(),
+        Some(DatabaseErrorKind::ForeignKeyConstraint)
+    );
+}
+
+/// `fail_commit` refuses `SQLite`: it can't make a `COMMIT`'s outcome unknown there (#575).
+#[tokio::test]
+async fn commit_failure_injection_refuses_sqlite() {
+    let db = deferred_fk_db().await;
+    let error = with_transaction(&db, async |txn| fail_commit(txn).await)
+        .await
+        .expect_err("injection is PostgreSQL only");
+    assert!(error.to_string().contains("not supported"), "{error}");
+    assert!(!error.commit_outcome_is_unknown());
+}
+
+async fn parents(db: &DatabaseConnection) -> Vec<i64> {
+    db.query_all_raw(sea_orm::Statement::from_string(
+        sea_orm::DatabaseBackend::Sqlite,
+        "SELECT id FROM parent ORDER BY id",
+    ))
+    .await
+    .expect("parents")
+    .into_iter()
+    .map(|row| row.try_get_by_index(0).expect("id"))
+    .collect()
 }
 
 #[tokio::test]
@@ -161,15 +241,15 @@ async fn boundary_outcome_matches_each_way_a_transaction_ends() {
     assert!(result.is_err());
     assert_eq!(outcome, TransactionOutcome::RolledBack);
 
-    // A commit failure without rollback evidence is unknown.
+    // A deferred key that fails at COMMIT is a known rollback on SQLite (#575).
     let (result, outcome) = run_transaction(&db, 0, async |txn| {
         txn.execute_sql("INSERT INTO child VALUES (1, 99)")
             .await
             .map_err(DbError::from)
     })
     .await;
-    assert!(result.is_err_and(|error| error.commit_outcome_is_unknown()));
-    assert_eq!(outcome, TransactionOutcome::CommitOutcomeUnknown);
+    assert!(result.is_err_and(|error| !error.commit_outcome_is_unknown()));
+    assert_eq!(outcome, TransactionOutcome::RolledBack);
 
     // An unclassified commit failure (connection lost) is unknown too.
     let (result, outcome) =

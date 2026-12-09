@@ -7,8 +7,8 @@ pub(crate) mod rollback_failure;
 mod send;
 mod snapshot;
 use super::{
-    Attempt, RetryRefusal, TransactionOutcome, commit_outcome_known_rolled_back, retry_refusal,
-    rollback, transaction_delay, with_transaction,
+    Attempt, RetryRefusal, TransactionOutcome, retry_refusal, rollback, transaction_delay,
+    with_transaction,
 };
 use crate::{DbError, connection::DatabaseConfig};
 use rollback_failure::FAILING_ROLLBACK;
@@ -298,15 +298,6 @@ fn retry_never_replays_an_unknown_commit_and_respects_the_budget() {
         0,
         "the predicate is not consulted when no retry is possible"
     );
-    assert!(commit_outcome_known_rolled_back(Some(
-        crate::DatabaseErrorKind::Deadlock
-    )));
-    assert!(commit_outcome_known_rolled_back(Some(
-        crate::DatabaseErrorKind::SerializationFailure
-    )));
-    assert!(!commit_outcome_known_rolled_back(Some(
-        crate::DatabaseErrorKind::LockTimeout
-    )));
 }
 
 #[expect(
