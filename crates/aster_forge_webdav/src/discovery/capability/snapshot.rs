@@ -166,9 +166,6 @@ impl DavCapabilitySnapshot {
             )
         };
         Ok(match method {
-            // A dispatched PATCH is the sabre/dav partial update (planning refuses a PATCH
-            // without it), which streams its content into the range write as a PUT does.
-            DavMethod::Patch => Some(DavBodyPolicy::Stream),
             DavMethod::Mkcol => Some(extension_kind().map_or(DavBodyPolicy::Empty, |kind| {
                 extension_body_policy(kind, xml_limit)
             })),
@@ -183,7 +180,9 @@ impl DavCapabilitySnapshot {
             DavMethod::Post => Some(extension_kind().map_or(DavBodyPolicy::Stream, |kind| {
                 extension_body_policy(kind, xml_limit)
             })),
-            DavMethod::Put => Some(DavBodyPolicy::Stream),
+            // A dispatched PATCH is the sabre/dav partial update (planning refuses a PATCH
+            // without it), which streams its content into the range write as a PUT does.
+            DavMethod::Put | DavMethod::Patch => Some(DavBodyPolicy::Stream),
             DavMethod::Get | DavMethod::Head => Some(DavBodyPolicy::Unused),
             DavMethod::Acl
             | DavMethod::Report
