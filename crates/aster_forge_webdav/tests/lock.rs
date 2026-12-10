@@ -985,3 +985,34 @@ fn rfc9110_13_2_1_a_parent_lock_precedes_the_if_header() {
     assert_eq!(response.status, StatusCode::LOCKED);
     assert_eq!(memory.calls(), NO_CALLS);
 }
+
+/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a lock port refusing on
+/// a server limit that is neither quota nor disk (a lock-metadata budget) answers LOCK and UNLOCK
+/// with a plain 507 and no precondition body.
+#[test]
+fn rfc4918_11_5_a_lock_over_a_storage_limit_is_a_plain_507() {
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.hold(held(
+        "urn:uuid:alice",
+        "/a.txt",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    memory.failure = Some(DavBackendErrorKind::StorageLimit);
+    let locked = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
+    assert_eq!(locked.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(
+        matches!(locked.body, DavResponseBody::Empty),
+        "{}",
+        body(&locked)
+    );
+    let unlocked = send_unlock(
+        &memory,
+        alice(),
+        "/a.txt",
+        &[("Lock-Token", "<urn:uuid:alice>")],
+    );
+    assert_eq!(unlocked.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(matches!(unlocked.body, DavResponseBody::Empty));
+}
