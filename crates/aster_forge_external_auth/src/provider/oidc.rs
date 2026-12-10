@@ -537,6 +537,7 @@ pub(super) fn profile_from_id_token(
         display_name,
         preferred_username,
         tenant: None,
+        domain_owner_verified: false,
     })
 }
 

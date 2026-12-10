@@ -504,6 +504,7 @@ fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthPr
         display_name: Some("Alice Example".to_owned()),
         preferred_username: Some("alice".to_owned()),
         tenant: None,
+        domain_owner_verified: false,
     }
 }
 
@@ -646,6 +647,14 @@ async fn a_new_identity_is_judged(backend: Backend) {
         pending_email_of(&world, "n3").await,
         None,
         "m2: the raw verified flag is never kept"
+    );
+    assert!(verify(
+        &finish(&world, &profile("n3a", Some("n3a@corp.example"), true)).await
+    ));
+    assert_eq!(
+        pending_email_of(&world, "n3a").await,
+        None,
+        "m2: not in an authoritative domain either, without a trusted tenant's member"
     );
     set_policy(&world, |policy| policy.kind = ExternalAuthProviderKind::Qq);
     assert!(verify(

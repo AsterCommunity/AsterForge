@@ -87,6 +87,10 @@ pub struct ExternalAuthProfile {
     /// The Microsoft tenant that issued the token: crate-private, so only this crate's Microsoft
     /// driver sets it ([`Self::tenant`]).
     pub(crate) tenant: Option<MicrosoftTenantId>,
+    /// Whether the token is its tenant's own member's and Microsoft marks its address's domain as
+    /// verified by that tenant (`xms_edov`): crate-private, so only this crate's Microsoft driver
+    /// sets it ([`Self::domain_owner_verified`]).
+    pub(crate) domain_owner_verified: bool,
 }
 
 impl ExternalAuthProfile {
@@ -102,6 +106,7 @@ impl ExternalAuthProfile {
             display_name: None,
             preferred_username: None,
             tenant: None,
+            domain_owner_verified: false,
         }
     }
 
@@ -111,6 +116,15 @@ impl ExternalAuthProfile {
     #[must_use]
     pub const fn tenant(&self) -> Option<&MicrosoftTenantId> {
         self.tenant.as_ref()
+    }
+
+    /// Whether the token's tenant vouches for the address: reported only by the built-in
+    /// Microsoft driver, for a member of the tenant (no `idp` other than the issuer, `acct` absent
+    /// or 0; a B2B guest is homed elsewhere) whose `xms_edov` optional claim is `true` (the
+    /// address's domain verified by the tenant). An absent claim counts as `false`.
+    #[must_use]
+    pub const fn domain_owner_verified(&self) -> bool {
+        self.domain_owner_verified
     }
 }
 
@@ -127,6 +141,7 @@ impl fmt::Debug for ExternalAuthProfile {
                 &presence(self.preferred_username.as_ref()),
             )
             .field("tenant", &self.tenant)
+            .field("domain_owner_verified", &self.domain_owner_verified)
             .finish()
     }
 }
