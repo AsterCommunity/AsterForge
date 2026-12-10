@@ -106,14 +106,15 @@ struct RecordingVersionControlPort {
     result: Result<DavVersionControlResult, DavWriteError>,
 }
 
-#[async_trait]
 impl DavVersionControlPort for RecordingVersionControlPort {
-    async fn version_control(
+    fn version_control(
         &self,
         plan: DavVersionControlPlan,
-    ) -> Result<DavVersionControlResult, DavWriteError> {
-        self.seen.lock().expect("recording lock").push(plan);
-        self.result.clone()
+    ) -> impl Future<Output = Result<DavVersionControlResult, DavWriteError>> + Send {
+        std::future::ready({
+            self.seen.lock().expect("recording lock").push(plan);
+            self.result.clone()
+        })
     }
 }
 

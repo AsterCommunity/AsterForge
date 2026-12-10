@@ -1,0 +1,485 @@
+//! An in-memory backend that behaves as RFC 4918 asks, for protocol tests of Forge's method
+//! runners.
+//!
+//! It implements only the ports, the way a product does, and records every call, so a test can
+//! show both the response and what Forge asked the backend to do.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+use aster_forge_webdav::{
+    path::DavPath,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
+        DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal, DavLockScope,
+        DavLockSystem, DavMetaData, DavResolve, DavResolveError, DavTarget, DavWriteError,
+    },
+    ports::credential::{DavLockFacts, DavMutationCredentials, DavPrincipalId},
+    wire::headers::DavTreeDepth,
+};
+
+/// The clock of every lock: lock timeouts are measured from here.
+pub const NOW: SystemTime = SystemTime::UNIX_EPOCH;
+
+/// A target that holds only its path: this backend looks everything up by path.
+#[derive(Debug)]
+pub struct PathTarget(pub DavPath);
+
+impl DavTarget for PathTarget {
+    fn path(&self) -> &DavPath {
+        &self.0
+    }
+}
+
+/// The metadata of one resource.
+#[derive(Debug, Clone)]
+pub struct Meta {
+    pub is_dir: bool,
+    pub etag: Option<String>,
+    pub len: u64,
+}
+
+impl DavMetaData for Meta {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn modified(&self) -> Result<SystemTime, DavBackendError> {
+        Ok(NOW)
+    }
+
+    fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+
+    fn etag(&self) -> Option<String> {
+        self.etag.clone()
+    }
+
+    fn created(&self) -> Result<SystemTime, DavBackendError> {
+        Ok(NOW)
+    }
+}
+
+/// A lock that `creator` took on `root`, as the backend would store it, valid for an hour.
+pub fn held(
+    token: &str,
+    root: &str,
+    creator: &str,
+    scope: DavLockScope,
+    depth: DavTreeDepth,
+) -> DavLock {
+    DavLock {
+        token: token.to_owned(),
+        path: Box::new(DavPath::new(root).expect("lock root")),
+        creator: DavPrincipalId::new(creator),
+        owner: None,
+        timeout_at: Some(NOW + Duration::from_hours(1)),
+        timeout: Some(Duration::from_hours(1)),
+        scope,
+        depth,
+    }
+}
+
+/// One port call, in the order Forge made them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    Lock {
+        path: String,
+        scope: DavLockScope,
+        depth: DavTreeDepth,
+        timeout: Duration,
+        creator: String,
+    },
+    Refresh {
+        token: String,
+        timeout: Duration,
+    },
+    Unlock {
+        token: String,
+    },
+    CreateDir {
+        path: String,
+    },
+}
+
+/// Resources by path (a collection without its trailing slash), and the locks on them.
+pub struct Memory {
+    collections: Mutex<BTreeSet<String>>,
+    files: Mutex<BTreeMap<String, String>>,
+    locks: Mutex<Vec<DavLock>>,
+    calls: Mutex<Vec<Call>>,
+    next_token: Mutex<u32>,
+    /// The most locks the backend stores; one more is [`DavLockError::LimitExceeded`].
+    pub lock_limit: usize,
+    /// Principals that may remove locks they did not create ([`DavLockSystem::may_remove_lock`]).
+    pub lock_administrators: Vec<String>,
+    /// A failure every port call but `resolve` returns, for the mapping of backend errors.
+    pub failure: Option<DavBackendErrorKind>,
+}
+
+fn key(path: &DavPath) -> String {
+    let trimmed = path.as_str().trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+impl Memory {
+    /// A namespace with these collections (and the root) and these files, each with etag `"v1"`.
+    pub fn new(collections: &[&str], files: &[&str]) -> Self {
+        let mut all = collections
+            .iter()
+            .map(|path| key(&DavPath::new(path).expect("collection path")))
+            .collect::<BTreeSet<_>>();
+        all.insert("/".to_owned());
+        Self {
+            collections: Mutex::new(all),
+            files: Mutex::new(
+                files
+                    .iter()
+                    .map(|path| {
+                        (
+                            key(&DavPath::new(path).expect("file path")),
+                            "v1".to_owned(),
+                        )
+                    })
+                    .collect(),
+            ),
+            locks: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            next_token: Mutex::new(0),
+            lock_limit: usize::MAX,
+            lock_administrators: Vec::new(),
+            failure: None,
+        }
+    }
+
+    /// Stores `lock` as if a request had created it.
+    pub fn hold(&self, lock: DavLock) {
+        self.locks.lock().expect("locks").push(lock);
+    }
+
+    /// The locks the backend stores now.
+    pub fn locks(&self) -> Vec<DavLock> {
+        self.locks.lock().expect("locks").clone()
+    }
+
+    /// The port calls Forge made, in order.
+    pub fn calls(&self) -> Vec<Call> {
+        self.calls.lock().expect("calls").clone()
+    }
+
+    /// Whether a file is mapped at `path`.
+    pub fn has_file(&self, path: &str) -> bool {
+        self.files
+            .lock()
+            .expect("files")
+            .contains_key(&key(&DavPath::new(path).expect("path")))
+    }
+
+    fn fail(&self) -> Result<(), DavBackendError> {
+        self.failure
+            .map_or(Ok(()), |kind| Err(DavBackendError::new(kind)))
+    }
+
+    fn record(&self, call: Call) {
+        self.calls.lock().expect("calls").push(call);
+    }
+
+    fn lookup(&self, path: &DavPath) -> Option<Meta> {
+        let key = key(path);
+        if self.collections.lock().expect("collections").contains(&key) {
+            return Some(Meta {
+                is_dir: true,
+                etag: None,
+                len: 0,
+            });
+        }
+        self.files
+            .lock()
+            .expect("files")
+            .get(&key)
+            .map(|etag| Meta {
+                is_dir: false,
+                etag: Some(etag.clone()),
+                len: 0,
+            })
+    }
+
+    /// The active locks that protect `path`, and at depth infinity anything below it.
+    fn protecting(&self, path: &DavPath, depth: DavTreeDepth) -> Vec<DavLock> {
+        self.locks
+            .lock()
+            .expect("locks")
+            .iter()
+            .filter(|lock| {
+                lock.covers(path)
+                    || (depth == DavTreeDepth::Infinity && path_below(&key(&lock.path), &key(path)))
+            })
+            .cloned()
+            .collect()
+    }
+}
+
+/// Whether `member` is strictly below `collection`.
+fn path_below(member: &str, collection: &str) -> bool {
+    if collection == "/" {
+        return member != "/";
+    }
+    member
+        .strip_prefix(collection)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The ports' work, done synchronously; the ports below answer with it at once.
+impl Memory {
+    fn create_dir_now(&self, path: &DavPath) -> Result<(), DavWriteError> {
+        self.fail()?;
+        self.record(Call::CreateDir {
+            path: path.as_str().to_owned(),
+        });
+        if self.lookup(path).is_some() {
+            return Err(DavBackendError::new(DavBackendErrorKind::AlreadyExists).into());
+        }
+        self.collections
+            .lock()
+            .expect("collections")
+            .insert(key(path));
+        Ok(())
+    }
+
+    fn lock_now(
+        &self,
+        request: &DavLockAcquireRequest<'_, PathTarget>,
+    ) -> Result<DavLockAcquireResult, DavLockError> {
+        self.fail()?;
+        let path = request.target().path().clone();
+        self.record(Call::Lock {
+            path: path.as_str().to_owned(),
+            scope: request.scope(),
+            depth: request.depth(),
+            timeout: request.timeout(),
+            creator: request.creator().as_str().to_owned(),
+        });
+        let existed = self.lookup(&path).is_some();
+        if !existed {
+            let parent = path.parent().unwrap_or_else(DavPath::root);
+            if !self.lookup(&parent).is_some_and(|meta| meta.is_dir) {
+                return Err(DavLockError::ParentMissing);
+            }
+            // RFC 4918 §7.4: the parent's locks, checked again in the "transaction".
+            let parent_locks = self.protecting(&parent, DavTreeDepth::Zero);
+            let roots = parent_locks
+                .iter()
+                .map(|lock| lock.path.segments().collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            let facts = parent_locks
+                .iter()
+                .zip(&roots)
+                .map(|(lock, root)| DavLockFacts::new(lock, root))
+                .collect::<Vec<_>>();
+            let segments = parent.segments().collect::<Vec<_>>();
+            if let Some(blocking) =
+                request
+                    .credentials()
+                    .blocking_lock(&segments, DavTreeDepth::Zero, &facts, NOW)
+            {
+                return Err(DavLockError::ParentLocked(
+                    blocking.refusal(&parent_locks[blocking.index()].path),
+                ));
+            }
+        }
+        // RFC 4918 §9.10.5: shared locks are compatible with each other, nothing else is.
+        if let Some(conflict) = self
+            .protecting(&path, request.depth())
+            .into_iter()
+            .find(|held| {
+                held.scope == DavLockScope::Exclusive || request.scope() == DavLockScope::Exclusive
+            })
+        {
+            return Err(DavLockError::Conflict {
+                lock_root: (*conflict.path).clone(),
+            });
+        }
+        if self.locks.lock().expect("locks").len() >= self.lock_limit {
+            return Err(DavLockError::LimitExceeded);
+        }
+        if !existed {
+            self.files
+                .lock()
+                .expect("files")
+                .insert(key(&path), "empty".to_owned());
+        }
+        let token = {
+            let mut next = self.next_token.lock().expect("token");
+            *next += 1;
+            format!("urn:uuid:memory-{next}")
+        };
+        let lock = DavLock {
+            token,
+            path: Box::new(path),
+            creator: Some(request.creator().clone()),
+            owner: request.owner().cloned(),
+            timeout_at: Some(NOW + request.timeout()),
+            timeout: Some(request.timeout()),
+            scope: request.scope(),
+            depth: request.depth(),
+        };
+        self.hold(lock.clone());
+        Ok(DavLockAcquireResult {
+            lock,
+            resource_existed: existed,
+        })
+    }
+
+    fn unlock_now(&self, removal: DavLockRemoval<'_, PathTarget>) -> Result<(), DavLockError> {
+        self.fail()?;
+        self.record(Call::Unlock {
+            token: removal.token().to_owned(),
+        });
+        self.locks
+            .lock()
+            .expect("locks")
+            .retain(|lock| lock.token != removal.token());
+        Ok(())
+    }
+
+    fn refresh_now(
+        &self,
+        renewal: DavLockRenewal<'_, PathTarget>,
+    ) -> Result<DavLock, DavLockError> {
+        self.fail()?;
+        self.record(Call::Refresh {
+            token: renewal.token().to_owned(),
+            timeout: renewal.timeout(),
+        });
+        let mut locks = self.locks.lock().expect("locks");
+        let lock = locks
+            .iter_mut()
+            .find(|lock| lock.token == renewal.token())
+            .ok_or(DavLockError::TokenMismatch)?;
+        lock.timeout_at = Some(NOW + renewal.timeout());
+        lock.timeout = Some(renewal.timeout());
+        Ok(lock.clone())
+    }
+
+    fn members_now(&self, collection: &DavPath) -> Result<Vec<DavLock>, DavBackendError> {
+        self.fail()?;
+        let collection = key(collection);
+        Ok(self
+            .locks
+            .lock()
+            .expect("locks")
+            .iter()
+            .filter(|lock| {
+                let root = key(&lock.path);
+                root == collection
+                    || path_below(&root, &collection)
+                    || path_below(&collection, &root)
+            })
+            .cloned()
+            .collect())
+    }
+}
+
+impl DavResolve for Memory {
+    type Target = PathTarget;
+
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(PathTarget(path.clone())))
+    }
+}
+
+impl DavFileSystem for Memory {
+    type Metadata = Meta;
+
+    fn metadata(
+        &self,
+        target: &PathTarget,
+    ) -> impl Future<Output = Result<Meta, DavBackendError>> + Send {
+        std::future::ready(self.fail().and_then(|()| {
+            self.lookup(target.path())
+                .ok_or(DavBackendError::new(DavBackendErrorKind::NotFound))
+        }))
+    }
+
+    fn create_dir(
+        &self,
+        path: &DavPath,
+        _credentials: DavMutationCredentials,
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(self.create_dir_now(path))
+    }
+}
+
+impl DavLockSystem for Memory {
+    type Target = PathTarget;
+
+    fn now(&self) -> Result<SystemTime, DavBackendError> {
+        Ok(NOW)
+    }
+
+    fn lock(
+        &self,
+        request: DavLockAcquireRequest<'_, PathTarget>,
+    ) -> impl Future<Output = Result<DavLockAcquireResult, DavLockError>> + Send {
+        std::future::ready(self.lock_now(&request))
+    }
+
+    fn unlock(
+        &self,
+        removal: DavLockRemoval<'_, PathTarget>,
+    ) -> impl Future<Output = Result<(), DavLockError>> + Send {
+        std::future::ready(self.unlock_now(removal))
+    }
+
+    fn refresh(
+        &self,
+        renewal: DavLockRenewal<'_, PathTarget>,
+    ) -> impl Future<Output = Result<DavLock, DavLockError>> + Send {
+        std::future::ready(self.refresh_now(renewal))
+    }
+
+    fn may_remove_lock(
+        &self,
+        principal: &DavPrincipalId,
+        _lock: &DavLock,
+    ) -> impl Future<Output = Result<bool, DavBackendError>> + Send {
+        std::future::ready(Ok(self
+            .lock_administrators
+            .iter()
+            .any(|administrator| administrator == principal.as_str())))
+    }
+
+    fn discover(
+        &self,
+        target: &PathTarget,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(
+            self.fail()
+                .map(|()| self.protecting(target.path(), DavTreeDepth::Zero)),
+        )
+    }
+
+    fn discover_members(
+        &self,
+        collection: &PathTarget,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(self.members_now(collection.path()))
+    }
+
+    fn conflicting_locks(
+        &self,
+        target: &PathTarget,
+        depth: DavTreeDepth,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(self.fail().map(|()| self.protecting(target.path(), depth)))
+    }
+}

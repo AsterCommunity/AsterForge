@@ -1,7 +1,6 @@
 //! Resolution: a path becomes the backend's resolved resource once per request.
 
 use std::future::Future;
-use std::pin::Pin;
 
 use super::{DavBackendError, DavBackendErrorKind};
 use crate::{path::DavPath, wire::request::DavRequestHead};
@@ -59,10 +58,6 @@ impl From<DavResolveError> for DavBackendError {
     }
 }
 
-/// Pinned future returned by [`DavResolve::resolve`].
-pub type DavResolveFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, DavResolveError>> + Send + 'a>>;
-
 /// Turns a path into the backend's resolved resource: the one port that resolves, shared by
 /// [`DavFileSystem`](super::DavFileSystem) and [`DavIfStateResolver`](super::DavIfStateResolver).
 pub trait DavResolve: Send + Sync {
@@ -72,7 +67,8 @@ pub trait DavResolve: Send + Sync {
     /// Resolves `path` once for the request. Every later read of the resource takes the result.
     ///
     /// Every path in the mount resolves. A path that maps to nothing, **also one below a missing
-    /// collection**, resolves to an unmapped target, whose metadata is [`FsError::NotFound`](super::FsError::NotFound) and
+    /// collection**, resolves to an unmapped target, whose metadata is
+    /// [`DavBackendErrorKind::NotFound`] and
     /// whose `If` state has no entity tag. An adapter that looks paths up by id stops its walk at
     /// the first missing segment and returns that unmapped target: the protocol answers for it
     /// are the engine's (412 for an `If` condition that needs state, 409 for a missing parent,
@@ -82,7 +78,10 @@ pub trait DavResolve: Send + Sync {
     /// # Errors
     ///
     /// Returns a failure when the adapter cannot read the namespace or may not look at it.
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, Self::Target>;
+    fn resolve<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<Self::Target, DavResolveError>> + Send + 'a;
 }
 
 /// The resource a request names in its own URL, resolved once: the one its untagged `If` lists and
@@ -138,8 +137,8 @@ impl<'h, T: DavTarget> DavRequestResource<'h, T> {
     /// # Errors
     ///
     /// Returns the backend's failure when it cannot resolve the path.
-    pub async fn resolve(
-        resolver: &dyn DavResolve<Target = T>,
+    pub async fn resolve<R: DavResolve<Target = T>>(
+        resolver: &R,
         head: &'h DavRequestHead,
     ) -> Result<Self, DavResolveError> {
         let target = resolver.resolve(head.target()).await?;

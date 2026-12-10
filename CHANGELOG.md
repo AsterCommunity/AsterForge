@@ -1781,6 +1781,77 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`: LOCK and UNLOCK run in Forge; the ports have one error type and one future
+  style (breaking, #618)** — a product implemented the lock port and then wrote the whole LOCK
+  sequence again in its handler (parse, `If`, the parent's locks of a lock that creates a resource,
+  the acquisition, the error responses), and Forge's own tests wrote it a third time. Now Forge runs
+  the method and the product implements only the port.
+  - New `methods::lock::lock(filesystem, lock_system, &request, principal, body, maximum_timeout,
+    prefix) -> DavResponse` runs a LOCK as [RFC 4918 §9.10](https://www.rfc-editor.org/rfc/rfc4918#section-9.10)
+    describes it: 403 for an anonymous principal (§6.4), the `Timeout` negotiation (§10.7), a
+    refresh without a body naming one token in `If` (§9.10.2, `Depth` ignored as it MUST be), a
+    new lock from `DAV:lockinfo` with `Depth` 0 or infinity (§9.10.3), the `If` header (412), the
+    parent's locks of a lock on an unmapped URL (§7.3, §7.4), then the port, and every status of
+    §9.10.6: 200/201 with `Lock-Token`, 423 `no-conflicting-lock`, 412
+    `lock-token-matches-request-uri`, 409, and 507 for a full lock store (§11.5). Every response is
+    `no-store` (§9.10).
+  - New `methods::lock::unlock(filesystem, lock_system, &request, principal, prefix) ->
+    DavResponse` runs an UNLOCK (§9.11): 400 without a Coded-URL `Lock-Token`, the `If` header,
+    403 for a principal that neither created the lock nor passes `may_remove_lock`, 409
+    `lock-token-matches-request-uri`, 204.
+  - Removed: `plan_lock_request`, `DavLockPlan`, `DavLockPlanError`, `refresh_lock`, the typed
+    `unlock`, and the response builders `lock_acquire_success_response`,
+    `lock_refresh_success_response`, `lock_acquire_conflict_response`,
+    `refresh_token_mismatch_response`, `unlock_token_mismatch_response`, `lock_forbidden_response`,
+    `unlock_success_response`, `lock_limit_response`, `lock_xml_error_response`; and from
+    `wire::headers`, `parse_lock_depth`, `parse_lock_timeout` and `parse_lock_token_header`. A
+    product that refused lock management before calling Forge answers with its own 403.
+  - `DavRequestHead` keeps the request's headers (`headers()`), which the method runners read, and
+    no longer parses a LOCK's `Depth` (`depth` is `None` for a LOCK): a refresh must ignore it, and
+    only the body says whether a LOCK is one.
+  - `DavLockAcquireRequest<'a, T>` is built only by Forge (`testing::lock_acquire_request` for a
+    product's port tests): its fields are private (`target()`, `owner()`, `timeout()`, `scope()`,
+    `depth()`, `creator()`, `credentials()`), it holds the target, not a `DavRequestResource`, and
+    `timeout` is a `Duration`. `DavLockRenewal` carries the negotiated `timeout()`, so
+    `DavLockSystem::refresh(renewal)` lost its second argument.
+  - `DavLockSystem::prepare_lock` and `DavLockPreflightError` are removed: the port enforces its
+    lock limit in `lock`'s transaction and returns `DavLockError::LimitExceeded`.
+  - `DavLockError` is a thiserror enum: `Conflict { lock_root: DavPath }` (was
+    `Conflict(Box<DavLock>)`), `ParentLocked`, `ParentMissing`, `TokenMismatch`, `Forbidden`,
+    `LimitExceeded`, and `Backend(DavBackendError)` (was a unit `Backend`; `NotFound` became
+    `Backend` with `DavBackendErrorKind::NotFound`).
+  - One backend error: `FsError`, `FsResult` and their conversion are removed. `DavMetaData::
+    modified`/`created` and `DavFileSystem::metadata` return `DavBackendError`; an unmapped target
+    is `DavBackendErrorKind::NotFound`.
+  - One future style: every port method returns `impl Future<Output = ...> + Send` (an
+    implementation may write `async fn`). `FsFuture`, `LsFuture`, `DavResolveFuture` and the
+    `async-trait` dependency are removed; `DavIfStateResolver`, `DavVersionControlPort`,
+    `DavExpandPropertyProvider`, `DavLivePropertyProvider` and `DavCapabilityProvider` follow.
+    The engine functions are generic over the ports (`F: DavFileSystem`,
+    `L: DavLockSystem<Target = F::Target>`) instead of taking `&dyn`.
+  - `DavFileSystem` gains `type Metadata: DavMetaData`, and `metadata` returns it instead of
+    `Box<dyn DavMetaData>`. `DavFileSystem::get_quota` is removed: quota is a live property
+    ([RFC 4331 §3](https://www.rfc-editor.org/rfc/rfc4331#section-3)) that
+    `DavLivePropertyValueSnapshot::quota` supplies, and its default reported 0 bytes used.
+  - New `wire::response::if_evaluation_error_response`.
+  - New feature `test-support` with module `testing`: `lock_acquire_request`, `lock_renewal`,
+    `lock_removal` and `mutation_credentials`, so a product tests its lock port without a request
+    head.
+
+  | Before | After |
+  | --- | --- |
+  | the product's LOCK handler (`plan_lock_request`, `resolve_mutation_credentials`, `refresh_lock` or `prepare_lock` + `enforce_parent_unlocked` + `DavLockAcquireRequest::new` + `lock`, error `match`) | `methods::lock::lock(&fs, &locks, &resource, principal, body, maximum_timeout, prefix)` |
+  | the product's UNLOCK handler | `methods::lock::unlock(&fs, &locks, &resource, principal, prefix)` |
+  | `FsError::NotFound` / `FsResult<T>` | `DavBackendError::new(DavBackendErrorKind::NotFound)` / `Result<T, DavBackendError>` |
+  | `fn resolve<'a>(..) -> DavResolveFuture<'a, T>` / `-> LsFuture<'a, R>` / `-> FsFuture<'a, R>` / `#[async_trait]` | `async fn resolve(&self, path: &DavPath) -> Result<T, DavResolveError>` (any port method) |
+  | `fn metadata(..) -> FsFuture<Box<dyn DavMetaData>>` | `type Metadata = ..; async fn metadata(..) -> Result<Self::Metadata, DavBackendError>` |
+  | `fn prepare_lock` | the limit check inside `lock`, `DavLockError::LimitExceeded` |
+  | `request.owner`, `request.timeout` (`Option<Duration>`), `request.scope`, `request.depth` | `request.owner()`, `request.timeout()` (`Duration`), `request.scope()`, `request.depth()` |
+  | `fn refresh(&self, renewal, timeout: Option<Duration>)` | `fn refresh(&self, renewal)`, `renewal.timeout()` |
+  | `DavLockError::Conflict(Box::new(lock))` / `DavLockError::Backend` / `DavLockError::NotFound` | `DavLockError::Conflict { lock_root }` / `DavLockError::Backend(error)` / `DavLockError::Backend(DavBackendError::new(DavBackendErrorKind::NotFound))` |
+  | `fs.get_quota()` | the product's `DavLivePropertyValueSnapshot::quota` |
+  | `&dyn DavLockSystem<Target = T>` | `&L` where `L: DavLockSystem` |
+
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
@@ -2051,10 +2122,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - New trait `ports::backend::DavTarget` (`fn path(&self) -> &DavPath`), implemented by the
     product's resolved type.
   - New trait `ports::backend::DavResolve` (`type Target: DavTarget`,
-    `resolve(&DavPath) -> DavResolveFuture<Target>`), the one resolution port: `DavFileSystem` and
+    `resolve(&DavPath)`), the one resolution port: `DavFileSystem` and
     `DavIfStateResolver` extend it, and `DavFileSystem::metadata` takes `&Self::Target`. Every
     path in the mount resolves: an unmapped one, also below a missing collection, gives a target
-    whose `metadata` is `FsError::NotFound`. Its error, `DavResolveError` (`Forbidden`,
+    whose `metadata` is not found. Its error, `DavResolveError` (`Forbidden`,
     `InvalidInput`, `Internal`), has no "not found", so an id-keyed adapter returns an unmapped
     target at the first missing segment, and the engine answers 412 and 409 as before.
   - New `ports::backend::DavRequestResource<'h, T>`: the request's own resource, built only by
@@ -2067,9 +2138,8 @@ cutover: stop old instances before the new one migrates. (#139)
     resource cannot stand in for it. Untagged lists and lists tagged with the request's resource
     (either spelling of a collection) read it without resolving; every other tagged resource is
     resolved and read once per evaluation.
-  - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's (the engine
-    functions take `&dyn DavFileSystem<Target = T>` and `&dyn DavLockSystem<Target = T>`).
-    `prepare_lock`, `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
+  - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's.
+    `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
     `DavLockRemoval<'a, T>` and `DavLockRenewal<'a, T>` carry it, and `target()` replaces `path()`.
   - `DavIfStateResolver::resolve_if_state` takes `&Self::Target`.
   - `DavDirectoryEnumerator` gains `type Collection: Send + Sync` and

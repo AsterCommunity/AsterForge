@@ -6,7 +6,6 @@ use std::pin::Pin;
 use std::time::{Duration, SystemTime};
 
 use aster_forge_utils::http_range::HttpByteRange;
-use async_trait::async_trait;
 use bytes::Bytes;
 use futures::Stream;
 
@@ -19,7 +18,7 @@ use crate::{
 };
 
 mod resolve;
-pub use resolve::{DavRequestResource, DavResolve, DavResolveError, DavResolveFuture, DavTarget};
+pub use resolve::{DavRequestResource, DavResolve, DavResolveError, DavTarget};
 
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
@@ -172,52 +171,6 @@ impl DavLockRefusal {
     }
 }
 
-/// Low-level file-system failure exposed by the product adapter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum FsError {
-    /// Target path does not exist.
-    #[error("not found")]
-    NotFound,
-    /// Adapter policy or permission denied the file-system operation.
-    #[error("forbidden")]
-    Forbidden,
-    /// Failure that fits no more specific file-system category.
-    #[error("general failure")]
-    GeneralFailure,
-    /// Target name already exists.
-    #[error("already exists")]
-    Exists,
-    /// Storage quota or space is exhausted.
-    #[error("insufficient storage")]
-    InsufficientStorage,
-    /// Payload exceeds the storage size limit.
-    #[error("too large")]
-    TooLarge,
-    /// Request arguments are invalid for the file-system port.
-    #[error("bad request")]
-    BadRequest,
-}
-
-impl From<FsError> for DavBackendError {
-    fn from(error: FsError) -> Self {
-        let kind = match error {
-            FsError::NotFound => DavBackendErrorKind::NotFound,
-            FsError::Forbidden => DavBackendErrorKind::Forbidden,
-            FsError::GeneralFailure => DavBackendErrorKind::Internal,
-            FsError::Exists => DavBackendErrorKind::AlreadyExists,
-            FsError::InsufficientStorage => DavBackendErrorKind::InsufficientStorage,
-            FsError::TooLarge => DavBackendErrorKind::PayloadTooLarge,
-            FsError::BadRequest => DavBackendErrorKind::InvalidInput,
-        };
-        Self::new(kind)
-    }
-}
-
-/// Result type used by the canonical [`DavFileSystem`] port.
-pub type FsResult<T> = Result<T, FsError>;
-/// Pinned future type used by the canonical [`DavFileSystem`] port.
-pub type FsFuture<'a, T> = Pin<Box<dyn Future<Output = FsResult<T>> + Send + 'a>>;
-
 /// `WebDAV` resource type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DavResourceKind {
@@ -237,17 +190,16 @@ pub struct DavIfResourceState {
 }
 
 /// Product adapter used while evaluating `WebDAV` `If` conditions.
-#[async_trait]
 pub trait DavIfStateResolver: DavResolve {
     /// Reads the protocol-visible `If` state of one resolved resource.
     ///
     /// # Errors
     ///
     /// Returns a backend error when the adapter cannot read the resource state.
-    async fn resolve_if_state(
-        &self,
-        target: &Self::Target,
-    ) -> Result<DavIfResourceState, DavBackendError>;
+    fn resolve_if_state<'a>(
+        &'a self,
+        target: &'a Self::Target,
+    ) -> impl Future<Output = Result<DavIfResourceState, DavBackendError>> + Send + 'a;
 }
 
 /// Whether a complete write may create its target, replace it, or both (RFC 9110 §9.3.4,
@@ -285,11 +237,12 @@ pub struct DavWriteOptions {
 pub trait DavMetaData: Send + Sync {
     /// Representation size in bytes; collections report zero.
     fn len(&self) -> u64;
+    /// Last modification time of the representation.
     ///
     /// # Errors
     ///
     /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn modified(&self) -> FsResult<SystemTime>;
+    fn modified(&self) -> Result<SystemTime, DavBackendError>;
     /// Reports whether the resource is a `WebDAV` collection.
     fn is_dir(&self) -> bool;
     /// Current entity tag used for conditional requests, when the adapter provides one.
@@ -298,11 +251,12 @@ pub trait DavMetaData: Send + Sync {
     fn content_type(&self) -> Option<&str> {
         None
     }
+    /// Creation time of the resource.
     ///
     /// # Errors
     ///
     /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn created(&self) -> FsResult<SystemTime>;
+    fn created(&self) -> Result<SystemTime, DavBackendError>;
     /// Reports whether the representation carries no bytes.
     fn is_empty(&self) -> bool {
         self.len() == 0
@@ -511,14 +465,28 @@ pub struct DavProp {
     pub xml: Option<Vec<u8>>,
 }
 
-/// Resource port for metadata, MKCOL and quota.
+/// Resource port for metadata and MKCOL.
 ///
 /// COPY, MOVE and DELETE go through [`crate::methods::mutation::DavMutationPort`]. Dead properties have no port: a
 /// product reads them by its own resource identity, in one query for each directory page, and
-/// writes them in a transaction that checks the request's credentials again.
+/// writes them in a transaction that checks the request's credentials again. Quota is a live
+/// property ([RFC 4331 §3](https://www.rfc-editor.org/rfc/rfc4331#section-3)), read with the
+/// others through [`DavLivePropertyValueSnapshot::quota`](crate::methods::property::DavLivePropertyValueSnapshot::quota).
 pub trait DavFileSystem: DavResolve {
+    /// The metadata this backend reads for one resolved resource.
+    type Metadata: DavMetaData;
+
     /// Reads protocol-visible metadata for one resolved resource.
-    fn metadata<'a>(&'a self, target: &'a Self::Target) -> FsFuture<'a, Box<dyn DavMetaData>>;
+    ///
+    /// # Errors
+    ///
+    /// [`DavBackendErrorKind::NotFound`] for an unmapped target; another kind when the metadata
+    /// cannot be read.
+    fn metadata<'a>(
+        &'a self,
+        target: &'a Self::Target,
+    ) -> impl Future<Output = Result<Self::Metadata, DavBackendError>> + Send + 'a;
+
     /// Creates the collection at `path` and checks the parent's locks again in the same
     /// transaction.
     ///
@@ -532,12 +500,7 @@ pub trait DavFileSystem: DavResolve {
         &'a self,
         path: &'a DavPath,
         credentials: DavMutationCredentials,
-    ) -> Pin<Box<dyn Future<Output = Result<(), DavWriteError>> + Send + 'a>>;
-
-    /// Returns used bytes and the quota limit, when the adapter enforces one.
-    fn get_quota(&self) -> FsFuture<'_, (u64, Option<u64>)> {
-        Box::pin(async { Ok((0, None)) })
-    }
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send + 'a;
 }
 
 /// Protocol-visible lock state persisted by the product adapter.
@@ -587,40 +550,48 @@ impl DavLock {
     }
 }
 
-/// Pinned future type used by the [`DavLockSystem`] port.
-pub type LsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Failure reported by lock preflight before persistence is touched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DavLockPreflightError {
-    /// Lock count or depth limit for the target scope is exceeded.
-    LimitExceeded,
-    /// Preflight failure without a more specific category.
-    GeneralFailure,
-}
-
-/// Failure while acquiring, refreshing, validating, or removing locks.
-#[derive(Debug, Clone)]
+/// Failure while acquiring, refreshing or removing a lock.
+///
+/// [`crate::methods::lock::lock`] and [`crate::methods::lock::unlock`] answer each with the status
+/// RFC 4918 gives it; a backend never builds a response.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavLockError {
-    /// An existing lock conflicts with the requested one: 423 from
-    /// [`lock_acquire_conflict_response`](crate::methods::lock::lock_acquire_conflict_response).
-    Conflict(Box<DavLock>),
-    /// The lock would create a resource, and the request does not satisfy a lock on its parent
-    /// (RFC 4918 §7.4). The client lacks a token here, not a compatible lock, so the response is
-    /// [`write_error_response`](crate::methods::lock::write_error_response) for the refusal, as for any write.
+    /// An existing lock conflicts with the requested one
+    /// ([RFC 4918 §9.10.5](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.5)): 423 with
+    /// `DAV:no-conflicting-lock` naming its root
+    /// ([§9.10.6](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.6)).
+    #[error("a lock on `{lock_root:?}` conflicts with the requested lock")]
+    Conflict {
+        /// Root of the conflicting lock.
+        lock_root: DavPath,
+    },
+    /// The lock would create a resource ([RFC 4918 §7.3](https://www.rfc-editor.org/rfc/rfc4918#section-7.3)),
+    /// and the request does not satisfy a lock on its parent, which protects "any request that
+    /// would create a new resource in a write locked collection"
+    /// ([§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)). The client lacks a token
+    /// here, not a compatible lock, so the response is the one for any refused write.
+    #[error(transparent)]
     ParentLocked(DavLockRefusal),
-    /// Parent collection required by the lock request does not exist.
+    /// The lock would create a resource whose parent collection does not exist: 409
+    /// ([RFC 4918 §9.10.6](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.6)).
+    #[error("the parent collection of the lock target does not exist")]
     ParentMissing,
-    /// Submitted token does not match the lock being modified.
+    /// No visible lock with the submitted token covers the request's resource: 412 for a refresh
+    /// ([§9.10.6](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.6)), 409 for UNLOCK
+    /// ([§9.11.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.11.1)).
+    #[error("no lock with the submitted token covers the resource")]
     TokenMismatch,
-    /// The requesting principal may not refresh or remove the lock: 403 (RFC 4918 §9.11.1).
+    /// The principal may not hold, refresh or remove the lock: 403
+    /// ([§9.11.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.11.1)).
+    #[error("the principal may not use this lock")]
     Forbidden,
-    /// Lock count or depth limit for the target scope is exceeded.
+    /// The backend stores no more locks for this scope: 507
+    /// ([RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5)).
+    #[error("the lock limit is reached")]
     LimitExceeded,
-    /// Referenced lock or resource does not exist.
-    NotFound,
-    /// Adapter-side persistence failure without a protocol mapping.
-    Backend,
+    /// Any other backend failure, answered by its kind.
+    #[error(transparent)]
+    Backend(#[from] DavBackendError),
 }
 
 /// Outcome of a successful lock acquisition.
@@ -632,77 +603,91 @@ pub struct DavLockAcquireResult {
     pub resource_existed: bool,
 }
 
-/// Product backend input for acquiring a new `WebDAV` lock.
+/// A new lock on the request's own resource, which only [`crate::methods::lock::lock`] builds.
 ///
-/// A LOCK always locks the request's own resource, so the request carries the
-/// [`DavRequestResource`] the request resolved once, not a path. The target read before the
-/// transaction only saves work: in its transaction the backend resolves `target().path()` again,
-/// because since the pre-read the resource may have appeared, gone, or moved (a concurrent MOVE
-/// leaves an id-keyed resource at another path), and the lock is always recorded for the path.
+/// A LOCK always locks the request's resource. The target read before the transaction only saves
+/// work: in its transaction the backend resolves `target().path()` again, because since the
+/// pre-read the resource may have appeared, gone, or moved (a concurrent MOVE leaves an id-keyed
+/// resource at another path), and the lock is always recorded for the path.
 /// [`DavLockAcquireResult::resource_existed`] and a lock-null resource's parent come from that
 /// in-transaction resolution, never from the pre-read target.
 #[derive(Debug)]
 pub struct DavLockAcquireRequest<'a, T> {
-    resource: &'a DavRequestResource<'a, T>,
-    /// Client-supplied `owner` XML to persist with the lock.
-    pub owner: Option<&'a DavXmlFragment>,
-    /// Requested lifetime; the adapter may clamp it.
-    pub timeout: Option<Duration>,
-    /// Exclusive or shared.
-    pub scope: DavLockScope,
-    /// The lock root alone, or the whole subtree below it.
-    pub depth: DavTreeDepth,
-    creator: DavPrincipalId,
-    credentials: DavMutationCredentials,
+    target: &'a T,
+    owner: Option<&'a DavXmlFragment>,
+    timeout: Duration,
+    scope: DavLockScope,
+    depth: DavTreeDepth,
+    creator: &'a DavPrincipalId,
+    credentials: &'a DavMutationCredentials,
 }
 
-impl<'a, T: DavTarget> DavLockAcquireRequest<'a, T> {
-    /// Asks for a lock on the request's `resource` in the name of the principal in `credentials`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DavLockError::Forbidden`] for an anonymous principal, so that no lock is stored
-    /// without a creator (RFC 4918 §6.4).
-    pub fn new(
-        resource: &'a DavRequestResource<'a, T>,
+impl<'a, T> DavLockAcquireRequest<'a, T> {
+    /// Asks for a lock on `target` in the name of the principal in `credentials`, or `None` for an
+    /// anonymous principal: no lock is stored without a creator
+    /// ([RFC 4918 §6.4](https://www.rfc-editor.org/rfc/rfc4918#section-6.4)).
+    pub(crate) fn new(
+        target: &'a T,
         owner: Option<&'a DavXmlFragment>,
-        timeout: Option<Duration>,
+        timeout: Duration,
         scope: DavLockScope,
         depth: DavTreeDepth,
-        credentials: DavMutationCredentials,
-    ) -> Result<Self, DavLockError> {
-        let creator = credentials
-            .principal_id()
-            .cloned()
-            .ok_or(DavLockError::Forbidden)?;
-        Ok(Self {
-            resource,
+        credentials: &'a DavMutationCredentials,
+    ) -> Option<Self> {
+        Some(Self {
+            target,
             owner,
             timeout,
             scope,
             depth,
-            creator,
+            creator: credentials.principal_id()?,
             credentials,
         })
     }
 
-    /// Returns the request's resolved resource, which the lock root covers. Its path is the lock
-    /// root ([`DavTarget::path`]).
+    /// Returns the request's resolved resource. Its path is the lock root ([`DavTarget::path`]).
     #[must_use]
     pub const fn target(&self) -> &'a T {
-        self.resource.target()
+        self.target
     }
 
-    /// Returns the creator to store with the lock.
+    /// Returns the client's `DAV:owner` XML, which the backend stores unchanged
+    /// ([RFC 4918 §9.10.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.1)).
     #[must_use]
-    pub const fn creator(&self) -> &DavPrincipalId {
-        &self.creator
+    pub const fn owner(&self) -> Option<&'a DavXmlFragment> {
+        self.owner
+    }
+
+    /// Returns the lifetime Forge negotiated from the `Timeout` header
+    /// ([RFC 4918 §10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)).
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// Returns the requested scope.
+    #[must_use]
+    pub const fn scope(&self) -> DavLockScope {
+        self.scope
+    }
+
+    /// Returns the requested depth: 0 or infinity
+    /// ([RFC 4918 §9.10.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.3)).
+    #[must_use]
+    pub const fn depth(&self) -> DavTreeDepth {
+        self.depth
+    }
+
+    /// Returns the creator to store with the lock: the principal of [`Self::credentials`].
+    #[must_use]
+    pub const fn creator(&self) -> &'a DavPrincipalId {
+        self.creator
     }
 
     /// Returns the request's credentials, for the parent's locks when the lock creates a resource.
     #[must_use]
-    pub const fn credentials(&self) -> &DavMutationCredentials {
-        &self.credentials
+    pub const fn credentials(&self) -> &'a DavMutationCredentials {
+        self.credentials
     }
 }
 
@@ -735,11 +720,12 @@ impl<'a, T> DavLockRemoval<'a, T> {
     }
 }
 
-/// Permission to refresh one lock, issued by [`crate::methods::lock::refresh_lock`].
+/// Permission to refresh one lock, issued by [`crate::methods::lock::lock`].
 #[derive(Debug)]
 pub struct DavLockRenewal<'a, T> {
     pub(crate) target: &'a T,
     pub(crate) token: &'a str,
+    pub(crate) timeout: Duration,
 }
 
 impl<T> Clone for DavLockRenewal<'_, T> {
@@ -762,6 +748,13 @@ impl<'a, T> DavLockRenewal<'a, T> {
     pub const fn token(&self) -> &'a str {
         self.token
     }
+
+    /// Returns the new lifetime Forge negotiated from the `Timeout` header
+    /// ([RFC 4918 §9.10.2](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.2)).
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
+    }
 }
 
 /// Canonical lock persistence and conflict backend port.
@@ -779,19 +772,9 @@ pub trait DavLockSystem: Send + Sync {
     /// Returns a backend error when the time is unknown. No lock decision is made then.
     fn now(&self) -> Result<SystemTime, DavBackendError>;
 
-    /// Runs adapter-side preflight checks before a lock is created.
-    ///
-    /// # Errors
-    ///
-    /// Returns a preflight error when the target scope cannot accept another lock.
-    fn prepare_lock<'a>(
-        &'a self,
-        _target: &'a Self::Target,
-    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    /// Acquires a new lock atomically after preflight succeeded.
+    /// Acquires a new lock atomically. Called through [`crate::methods::lock::lock`], which has
+    /// evaluated the request's `If` header and checked the parent's locks of a lock that creates a
+    /// resource.
     ///
     /// Re-resolve `request.target().path()` in the transaction: the pre-read target only saves
     /// work, and the resource may have appeared, gone or moved since (see
@@ -799,11 +782,13 @@ pub trait DavLockSystem: Send + Sync {
     /// come from that resolution.
     ///
     /// In its transaction the backend ignores expired locks, whose time it compares after the row
-    /// locks (RFC 4918 §6.6).
+    /// locks ([RFC 4918 §6.6](https://www.rfc-editor.org/rfc/rfc4918#section-6.6)), and enforces
+    /// its own limit on the number of locks ([`DavLockError::LimitExceeded`]).
     ///
-    /// The lock compatibility of RFC 4918 §9.10.5 applies to locks with a creator. A lock without
-    /// one is somebody else's whatever its scope, so it conflicts with every new lock, shared or
-    /// exclusive, that would protect a resource it protects.
+    /// The lock compatibility of [RFC 4918 §9.10.5](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.5)
+    /// applies to locks with a creator. A lock without one is somebody else's whatever its scope,
+    /// so it conflicts with every new lock, shared or exclusive, that would protect a resource it
+    /// protects.
     ///
     /// # Errors
     ///
@@ -813,15 +798,17 @@ pub trait DavLockSystem: Send + Sync {
     fn lock<'a>(
         &'a self,
         request: DavLockAcquireRequest<'a, Self::Target>,
-    ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>>;
+    ) -> impl Future<Output = Result<DavLockAcquireResult, DavLockError>> + Send + 'a;
 
-    /// Removes one lock. Called through [`crate::methods::lock::unlock`], which decides whether it may go.
+    /// Removes one lock. Called through [`crate::methods::lock::unlock`], which decides whether it
+    /// may go.
     fn unlock<'a>(
         &'a self,
         removal: DavLockRemoval<'a, Self::Target>,
-    ) -> LsFuture<'a, Result<(), DavLockError>>;
-    /// Refreshes one lock, optionally negotiating a new timeout. Called through
-    /// [`crate::methods::lock::refresh_lock`], which decides whether the request may refresh it.
+    ) -> impl Future<Output = Result<(), DavLockError>> + Send + 'a;
+
+    /// Refreshes one lock with the timeout in `renewal`. Called through
+    /// [`crate::methods::lock::lock`], which decides whether the request may refresh it.
     ///
     /// The lock can expire between that decision and the transaction, and another principal may
     /// have changed the resource since. In its transaction, after the row locks, the backend
@@ -830,30 +817,33 @@ pub trait DavLockSystem: Send + Sync {
     fn refresh<'a>(
         &'a self,
         renewal: DavLockRenewal<'a, Self::Target>,
-        timeout: Option<Duration>,
-    ) -> LsFuture<'a, Result<DavLock, DavLockError>>;
+    ) -> impl Future<Output = Result<DavLock, DavLockError>> + Send + 'a;
+
     /// Reports whether `principal`, which did not create `lock`, may remove it with UNLOCK.
     ///
-    /// RFC 4918 §6.4 allows this for privileged users such as the resource owner or an
-    /// administrator. The privilege covers UNLOCK only, never a change of the locked resource or a
-    /// refresh, and Forge never asks about a lock without a creator. Nobody has it by default.
+    /// [RFC 4918 §6.4](https://www.rfc-editor.org/rfc/rfc4918#section-6.4) allows this for
+    /// privileged users such as the resource owner or an administrator. The privilege covers
+    /// UNLOCK only, never a change of the locked resource or a refresh, and Forge never asks about
+    /// a lock without a creator. Nobody has it by default.
     fn may_remove_lock<'a>(
         &'a self,
         _principal: &'a DavPrincipalId,
         _lock: &'a DavLock,
-    ) -> LsFuture<'a, Result<bool, DavBackendError>> {
-        Box::pin(async { Ok(false) })
+    ) -> impl Future<Output = Result<bool, DavBackendError>> + Send + 'a {
+        async { Ok(false) }
     }
+
     /// Returns all locks directly or deeply covering `target`.
     fn discover<'a>(
         &'a self,
         target: &'a Self::Target,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send + 'a;
+
     /// Returns every visible lock that covers `collection` or any of its direct members, each
     /// lock once.
     ///
-    /// Called through [`crate::methods::lock::member_locks`]. An implementation reads the locks in a fixed number
-    /// of queries, never one per member.
+    /// Called through [`crate::methods::lock::member_locks`]. An implementation reads the locks in
+    /// a fixed number of queries, never one per member.
     ///
     /// # Errors
     ///
@@ -861,7 +851,8 @@ pub trait DavLockSystem: Send + Sync {
     fn discover_members<'a>(
         &'a self,
         collection: &'a Self::Target,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send + 'a;
+
     /// Returns the locks that protect `target` and, at [`DavTreeDepth::Infinity`], anything below
     /// it.
     ///
@@ -870,5 +861,5 @@ pub trait DavLockSystem: Send + Sync {
         &'a self,
         target: &'a Self::Target,
         depth: DavTreeDepth,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send + 'a;
 }

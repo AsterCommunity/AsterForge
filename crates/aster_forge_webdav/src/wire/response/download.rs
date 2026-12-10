@@ -89,7 +89,7 @@ fn plan_representation<R: DavRepresentation>(
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
     let last_modified = representation
         .modified()
-        .map_err(|error| DavDownloadPlanError::Backend(error.into()))?;
+        .map_err(DavDownloadPlanError::Backend)?;
     let ResponseShell { response, body } = plan_response_shell(
         headers,
         method,

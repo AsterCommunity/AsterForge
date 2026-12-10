@@ -1,35 +1,15 @@
-//! Contract tests for backend ports:
-//! filesystem error mapping to protocol backend categories and write-handle behavior.
+//! Contract tests for the write-handle ports.
 
 use std::sync::{Arc, Mutex};
 
 use aster_forge_webdav::{
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavRandomWriteHandle, DavRandomWriteSystem,
-        DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem, FsError,
+        DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem,
     },
     ports::credential::{DavMutationCredentials, DavPrincipal},
 };
 use bytes::Bytes;
-
-#[test]
-fn filesystem_errors_map_exhaustively_to_protocol_backend_categories() {
-    let cases = [
-        (FsError::NotFound, DavBackendErrorKind::NotFound),
-        (FsError::Forbidden, DavBackendErrorKind::Forbidden),
-        (FsError::GeneralFailure, DavBackendErrorKind::Internal),
-        (FsError::Exists, DavBackendErrorKind::AlreadyExists),
-        (
-            FsError::InsufficientStorage,
-            DavBackendErrorKind::InsufficientStorage,
-        ),
-        (FsError::TooLarge, DavBackendErrorKind::PayloadTooLarge),
-        (FsError::BadRequest, DavBackendErrorKind::InvalidInput),
-    ];
-    for (error, expected) in cases {
-        assert_eq!(DavBackendError::from(error).kind, expected);
-    }
-}
 
 fn write_options() -> DavWriteOptions {
     DavWriteOptions {

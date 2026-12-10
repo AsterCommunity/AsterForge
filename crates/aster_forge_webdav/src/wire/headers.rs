@@ -10,12 +10,13 @@ use crate::methods::lock::active_locks;
 use crate::{
     path::DavPath,
     ports::backend::{
-        DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem,
-        DavRequestResource, DavResolve, DavResolveFuture, DavTarget, FsError,
+        DavBackendError, DavBackendErrorKind, DavFileSystem, DavIfResourceState,
+        DavIfStateResolver, DavLockSystem, DavMetaData, DavRequestResource, DavResolve,
+        DavResolveError, DavTarget,
     },
 };
 use aster_forge_utils::http_validators;
-use async_trait::async_trait;
+use std::future::Future;
 
 /// `WebDAV` `Depth` header value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,20 +197,9 @@ pub fn parse_delete_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError
     Ok(parse_depth_header(headers)?.unwrap_or(Depth::Infinity))
 }
 
-/// Parses the `Depth` semantics used by `LOCK`.
-///
-/// # Errors
-///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_lock_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError> {
-    match parse_depth_header(headers)? {
-        None | Some(Depth::Infinity) => Ok(Depth::Infinity),
-        Some(Depth::Zero) => Ok(Depth::Zero),
-        Some(Depth::One) => Err(DavProtocolError::bad_request("Invalid Depth header")),
-    }
-}
-
-fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolError> {
+/// Parses the `Depth` header (RFC 4918 §10.2), `None` when it is absent. Each method decides what
+/// an absent or a disallowed value means.
+pub(crate) fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolError> {
     let Some(value) = headers.get("Depth") else {
         return Ok(None);
     };
@@ -359,9 +349,9 @@ pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProto
 /// # Errors
 ///
 /// Returns an error when resource state lookup fails or no submitted state list matches.
-pub async fn enforce_if_header<T: DavTarget>(
-    resolver: &dyn DavIfStateResolver<Target = T>,
-    request: &DavRequestResource<'_, T>,
+pub async fn enforce_if_header<R: DavIfStateResolver>(
+    resolver: &R,
+    request: &DavRequestResource<'_, R::Target>,
     prefix: &str,
 ) -> Result<(), DavIfEvaluationError> {
     let head = request.head();
@@ -424,12 +414,16 @@ pub async fn enforce_if_header<T: DavTarget>(
 /// # Errors
 ///
 /// Returns an error when filesystem or lock state lookup fails, or conditions do not match.
-pub async fn enforce_if_header_with_backends<T: DavTarget>(
-    filesystem: &dyn DavFileSystem<Target = T>,
-    lock_system: &dyn DavLockSystem<Target = T>,
-    request: &DavRequestResource<'_, T>,
+pub async fn enforce_if_header_with_backends<F, L>(
+    filesystem: &F,
+    lock_system: &L,
+    request: &DavRequestResource<'_, F::Target>,
     prefix: &str,
-) -> Result<(), DavIfEvaluationError> {
+) -> Result<(), DavIfEvaluationError>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
     let resolver = BackendIfStateResolver {
         filesystem,
         lock_system,
@@ -437,26 +431,39 @@ pub async fn enforce_if_header_with_backends<T: DavTarget>(
     enforce_if_header(&resolver, request, prefix).await
 }
 
-struct BackendIfStateResolver<'a, T> {
-    filesystem: &'a dyn DavFileSystem<Target = T>,
-    lock_system: &'a dyn DavLockSystem<Target = T>,
+struct BackendIfStateResolver<'a, F, L> {
+    filesystem: &'a F,
+    lock_system: &'a L,
 }
 
-impl<T: DavTarget> DavResolve for BackendIfStateResolver<'_, T> {
-    type Target = T;
+impl<F, L> DavResolve for BackendIfStateResolver<'_, F, L>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
+    type Target = F::Target;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, T> {
+    fn resolve<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<F::Target, DavResolveError>> + Send + 'a {
         self.filesystem.resolve(path)
     }
 }
 
-#[async_trait]
-impl<T: DavTarget> DavIfStateResolver for BackendIfStateResolver<'_, T> {
-    async fn resolve_if_state(&self, target: &T) -> Result<DavIfResourceState, DavBackendError> {
+impl<F, L> DavIfStateResolver for BackendIfStateResolver<'_, F, L>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
+    async fn resolve_if_state(
+        &self,
+        target: &F::Target,
+    ) -> Result<DavIfResourceState, DavBackendError> {
         let etag = match self.filesystem.metadata(target).await {
             Ok(metadata) => metadata.etag(),
-            Err(FsError::NotFound) => None,
-            Err(error) => return Err(error.into()),
+            Err(error) if error.kind == DavBackendErrorKind::NotFound => None,
+            Err(error) => return Err(error),
         };
         let lock_tokens = active_locks(self.lock_system, self.lock_system.discover(target).await?)?
             .into_iter()
@@ -510,12 +517,10 @@ fn tagged_dav_path(
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))
 }
 
-/// Parses a bounded LOCK timeout using a product-supplied maximum duration.
-///
-/// # Errors
-///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_lock_timeout(
+/// Negotiates the lock lifetime from the `Timeout` header
+/// ([RFC 4918 §10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)): the first value
+/// Forge understands, at most `maximum`. An absent header and `Infinite` get `maximum`.
+pub(crate) fn parse_lock_timeout(
     headers: &HeaderMap,
     maximum: Duration,
 ) -> Result<Duration, DavProtocolError> {
@@ -543,12 +548,9 @@ pub fn parse_lock_timeout(
     Err(DavProtocolError::bad_request("Invalid Timeout header"))
 }
 
-/// Parses the required angle-bracketed `Lock-Token` request header.
-///
-/// # Errors
-///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, DavProtocolError> {
+/// Parses the `Lock-Token` header of an UNLOCK, a Coded-URL
+/// ([RFC 4918 §10.5](https://www.rfc-editor.org/rfc/rfc4918#section-10.5)).
+pub(crate) fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, DavProtocolError> {
     let raw = headers
         .get("Lock-Token")
         .ok_or_else(|| DavProtocolError::bad_request("Missing Lock-Token header"))?

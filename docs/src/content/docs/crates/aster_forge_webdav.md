@@ -345,7 +345,7 @@ stream；它不会把 representation 拼成完整 `Vec<u8>`。short read、过�
 轮询 backend：stream 唤醒自身并返回 `Pending`，避免持续空 chunk 时空转。客户端取消时，尚未消费的 backend
 streams 会随 transport stream 一起释放。
 
-PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声明能力后使用 `DavRandomWriteSystem` 或产品自己的原子 staging/session adapter。LOCK 创建空 lock-null resource 时，`ensure_lock_target_exists` 同时接收资源 backend 和顺序 write backend，并以 `finish` 作为创建提交点。
+PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声明能力后使用 `DavRandomWriteSystem` 或产品自己的原子 staging/session adapter。LOCK 在未映射 URL 上创建空资源（§7.3），由 `DavLockSystem::lock` 在同一个事务里创建资源并加锁。
 
 这一版直接移除了混合 `DavFile` 与 `OpenOptions`。下游迁移时把原 `open` 拆为 download、sequential write 和可选 random write impl；不保留只返回 unsupported/forbidden 的旧 read/seek facade。
 
@@ -354,27 +354,30 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 读端口不接受 `DavPath`，而是接受产品自己的已解析值：`DavResolve::Target`。`DavResolve` 是唯一的解析端口，
 `DavFileSystem` 和 `DavIfStateResolver` 都以它为父 trait。产品在请求开始时调用一次
 `DavRequestResource::resolve(&filesystem, &request_head)`，之后 `metadata`、`DavLockSystem` 的 `discover`、
-`discover_members`、`conflicting_locks`、`prepare_lock`，以及 `unlock` / `refresh` 收到的
+`discover_members`、`conflicting_locks`，以及 `lock` / `unlock` / `refresh` 收到的 `DavLockAcquireRequest` /
 `DavLockRemoval` / `DavLockRenewal`，都拿这个值。按 id 存资源的产品因此每个请求只把路径转成资源一次；
 第二次解析同一个 target 没有输入可用，由编译器保证。
 
 - target 实现 `DavTarget`，Forge 只通过 `DavTarget::path` 读它的路径，所以路径和解析结果不会不一致。
 - 类型归产品所有，只由产品的 `resolve` 构造。Forge 不要求 `Clone` 或 `'static`，也不跨调用保存它。
-- `DavLockSystem::Target` 必须与 `DavFileSystem::Target` 相同：引擎函数写成
-  `&dyn DavFileSystem<Target = T>` 和 `&dyn DavLockSystem<Target = T>`，两个 backend 不一致时无法编译。
+- `DavLockSystem::Target` 必须与 `DavFileSystem::Target` 相同：引擎函数对两个端口泛型，写成
+  `F: DavFileSystem` 和 `L: DavLockSystem<Target = F::Target>`，两个 backend 不一致时无法编译。
+- 所有端口方法都返回 `impl Future<Output = ...> + Send`，实现可以直接写 `async fn`；错误统一是
+  `DavBackendError`（按 `DavBackendErrorKind` 分类），没有第二套文件系统错误。
 - 请求自己的资源是 `DavRequestResource<'h, T>`，只能由 `DavRequestResource::resolve` 从解析好的 `DavRequestHead` 构造，
   并持有这个 head。`DavRequestHead` 和 `DavRequestTarget` 的路径字段是私有的（读用 `target()`），只来自对请求的解析，
   所以不能为别的路径造一个 head。`enforce_if_header`、`enforce_if_header_with_backends`、`plan_conditionals*` 和
   `resolve_mutation_credentials` 只收这个资源，`If` header、origin 和 method 都从它的 head 读，资源和 header 不会来自两个请求；
   目的地、父级或 `If` 标签资源都是普通的 `T`，传不进去。
 - mount 内每个路径都能解析。不存在的路径，**包括祖先集合不存在的路径**，解析为未映射的 target，它的 `metadata` 是
-  `FsError::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
+  `DavBackendErrorKind::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
   （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 的错误是 `DavResolveError`
   （`Forbidden`、`InvalidInput`、`Internal`），没有 “not found”，返回它的 adapter 编译不过。
 - target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`）仍收路径，在自己的事务里复核。
-- LOCK 总是锁请求自己的资源：`DavLockAcquireRequest::new` 收 `&DavRequestResource<T>`，`DavLockSystem::lock` 通过
-  `request.target()` 拿到同一个解析结果。backend 在事务前从它判断资源是否存在、lock-null 资源建在哪里，不再解析路径；
-  事务里仍要复核，因为资源可能已经出现或消失。
+- LOCK 总是锁请求自己的资源：只有 `methods::lock::lock` 构造 `DavLockAcquireRequest`，`DavLockSystem::lock` 通过
+  `request.target()` 拿到请求的同一个解析结果。backend 在事务前从它判断资源是否存在、lock-null 资源建在哪里，不再解析路径；
+  事务里仍要复核，因为资源可能已经出现或消失。产品测试自己的锁端口时，用 `test-support` feature 的
+  `testing::{lock_acquire_request, lock_renewal, lock_removal, mutation_credentials}` 构造这些值，不需要请求 head。
 - `If` header：无标签的列表和标签等于请求资源的列表读请求的 target，不再解析；集合带不带结尾 `/` 算同一个资源。
   其他标签资源每个资源解析一次、读一次状态，不论有几个列表提到它。
 - 修改还要检查父集合：`resolve_parent` 解析一次父级，得到 `DavParent<T>`，再传给 `enforce_parent_collection` 和
@@ -422,8 +425,8 @@ aster_forge_webdav::methods::lock::enforce_parent_unlocked(&locks, &source_paren
 ```
 
 - `DavPrincipalId` 是不透明的稳定标识，只用于比较，不会发给客户端。
-- 匿名请求不能创建或刷新锁，也不满足任何锁。`plan_lock_request` 返回 `AnonymousPrincipal`，用
-  `lock_forbidden_response` 回 403。能认证客户端的服务器应改回 401，并带上自己的 `WWW-Authenticate`。
+- 匿名请求不能创建或刷新锁，也不满足任何锁。`methods::lock::lock` 在读 body 之前回 403（RFC 4918 §6.4 不要求服务器接受匿名 LOCK）。
+  能认证客户端的服务器应在调用前自己回 401，并带上自己的 `WWW-Authenticate`。
 - `creator` 为 `None` 表示这把锁不是由 WebDAV principal 创建的，或者没有记录创建者。它照常出现在 `lockdiscovery`
   中，但任何 WebDAV 请求都不能使用、刷新或解除它，只能等它超时或由产品解除。
 - 别人的共享锁 L 不会阻止请求，条件是自己有一把已满足的共享锁，覆盖了 L 在本次操作范围内保护的全部资源（§6.2、§7.4）。
@@ -433,19 +436,52 @@ aster_forge_webdav::methods::lock::enforce_parent_unlocked(&locks, &source_paren
   创建新资源时只查父集合。完整的表在 `blocking_lock` 和 `DavMutationStepKind` 的文档里。
 - `creator` 为 `None` 的锁无论是否共享，都会阻止请求，也与任何新的 WebDAV 锁冲突。
 - 列表中过期的锁由 Forge 按 `DavLockSystem::now` 排除。`lock` 和 `refresh` 在自己的事务里、拿到行锁之后检查过期：新锁忽略过期锁，过期的锁不能被刷新复活。
-- 加锁冲突用 `lock_acquire_conflict_response` 回 423 和 `no-conflicting-lock`（§7.4）。
+- 加锁冲突（`DavLockError::Conflict { lock_root }`）回 423 和指向锁根的 `no-conflicting-lock`（§9.10.6）。
 - 修改单个资源时，预检和写事务用同一个错误类型 `DavWriteError`，并都由 `write_error_response` 生成响应。`create_dir`、
   `open_write`、`open_random_write`、`finish` 和 `version_control` 在事务里才发现的锁，因此与预检得到同样的 423。
   token 已提交但锁不能用时，423 不带 `lock-token-submitted`，以免让客户端重复提交。
 - 锁拒绝请求的原因只有一种表示：`DavLockRefusal`。`TokenNotSubmitted` 是没有提交 token，`NotUsable` 是提交了 token
   但这个 principal 不能用这把锁。它由 `blocking_lock` 返回值的 `refusal(&lock_root)` 生成，`DavWriteError::Locked`、
   `DavMutationStepError::Locked` 和 `DavLockError::ParentLocked` 都原样持有它，不逐字段复制。
-- LOCK 会新建资源、而父集合的锁不满足时，`DavLockSystem::lock` 返回 `DavLockError::ParentLocked(refusal)`。handler 用
-  `write_error_response(prefix, &refusal.into())` 回应，因为客户端缺的是 token，不是锁冲突（§7.4）。
+- LOCK 会新建资源、而父集合的锁不满足时，Forge 在调用端口前回 423 和 `lock-token-submitted`；端口在事务里复核，
+  返回 `DavLockError::ParentLocked(refusal)`，回应相同，因为客户端缺的是 token，不是锁冲突（§7.3、§7.4）。
 - MKCOL 有两个自己的状态码：`AlreadyExists` 回 405，`NotFound`（缺少父集合）回 409（§9.3.1）。
-- `unlock` 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
+- UNLOCK 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
   只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。
-- `refresh_lock` 只允许创建者。
+- 刷新只允许创建者。
+
+## LOCK 与 UNLOCK 由 Forge 执行
+
+产品只实现 `DavLockSystem`，整个方法由 Forge 跑完（[RFC 4918 §9.10](https://www.rfc-editor.org/rfc/rfc4918#section-9.10)、
+[§9.11](https://www.rfc-editor.org/rfc/rfc4918#section-9.11)）：
+
+```rust
+let resource = DavRequestResource::resolve(&filesystem, &request_head).await?;
+let response = match request_head.method {
+    DavMethod::Lock => {
+        aster_forge_webdav::methods::lock::lock(
+            &filesystem, &locks, &resource, principal, body, maximum_timeout, prefix,
+        )
+        .await
+    }
+    DavMethod::Unlock => {
+        aster_forge_webdav::methods::lock::unlock(&filesystem, &locks, &resource, principal, prefix).await
+    }
+    _ => unreachable!(),
+};
+```
+
+| 步骤 | 规则 | 结果 |
+| --- | --- | --- |
+| 匿名 principal | §6.4 | 403，不读 body |
+| `Timeout` | §10.7：取第一个能识别的值，不超过 `maximum_timeout`；`Infinite` 和缺省取上限 | 无法识别的值 400 |
+| 刷新：无 body，`If` 恰好一个锁 token | §9.10.2；忽略 `Depth` | 否则 400 |
+| 新锁：`DAV:lockinfo`，`Depth` 0 或 infinity，缺省 infinity | §9.10.3、§14.11 | 否则 400；外部实体 403 |
+| `If` header | §10.4 | 为假 412 |
+| 未映射 URL 上的新锁会新建资源 | §7.3、§7.4：父集合的锁 | 不满足 423 `lock-token-submitted` |
+| 端口 `lock` / `refresh` / `unlock` | §9.10.6、§9.11.1 | 200/201 + `Lock-Token`；刷新 200 无 `Lock-Token`；423 `no-conflicting-lock`；刷新 412 / UNLOCK 409 `lock-token-matches-request-uri`；父集合缺失 409；锁数量上限 507（§11.5）；UNLOCK 204 |
+
+所有 LOCK 和 UNLOCK 响应都带 `Cache-Control: no-store`（§9.10、§9.11：响应不得缓存）。
 
 ## 协议所有权
 
@@ -457,7 +493,7 @@ Forge 负责：
 - WebDAV 方法、`Depth`、`Overwrite`、`Destination`、`If`、`Timeout` 和 `Lock-Token` header 解析。
 - `If` tagged-resource 归一化、AND/OR/Not 状态机，以及只暴露 ETag/lock token 的 resolver port。
 - 通过 `DavFileSystem` / `DavWriteSystem` / `DavLockSystem` 统一执行 `If`、资源锁、父级锁、父集合存在性与 LOCK lock-null 文件前置条件；产品不再复制 resolver/guard。
-- LOCK acquire/refresh 选择、timeout/token/body 校验与成功响应 composition。
+- LOCK/UNLOCK 整个方法：acquire/refresh 选择、timeout/token/body 校验、`If`、父集合锁、端口调用和全部响应。
 - COPY/MOVE/DELETE 的资源路径关系、typed partial failure、207 与 201/204 响应选择。
 - 每个标准 DAV 方法的 empty/bounded XML/stream/unused body policy、PATCH format 专属 bounded/stream policy，以及 Actix bounded-body adapter。
 - request head 保留规范化后的请求 origin；Actix adapter 按已规划的 body policy 完成 empty/XML/bounded/stream body preparation。
@@ -482,7 +518,7 @@ Forge 负责：
 - 通用解析、安全限制、namespace 和 reader/writer 由 `aster_forge_xml` 承担。
 - DAV error、multistatus/propstat、dead property、supportedlock/lockdiscovery 和 DeltaV nested
   response grammar。
-- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata、MKCOL 和 quota，`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交，`DavRandomWriteSystem` 只负责显式随机写，`DavLockSystem` 负责锁持久化与冲突查询。
+- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata 和 MKCOL（quota 是 live property，由 `DavLivePropertyValueSnapshot::quota` 提供），`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交，`DavRandomWriteSystem` 只负责显式随机写，`DavLockSystem` 负责锁持久化与冲突查询。
 - `DavLockSystem` 的 `discover`、`discover_members` 和 conflict lookup 都返回 typed backend failure；产品 adapter 不得把查询失败降级成空锁集合，Forge 会让 `If`、mutation guard 和 `lockdiscovery` fail closed。
 - `Depth: 1` PROPFIND 的锁可以每个请求只读一次：`member_locks(locks, collection)` 返回覆盖该集合或其直接成员的全部可见锁，`DavLock::covers` 再为每个成员选出适用的锁（RFC 4918 §6.1、§7.4）。
 - Forge 没有读写 dead property 的 port。PROPPATCH 在产品自己的事务内写入，并用同一份 credentials 复核锁。产品在目录分页时已经拿到资源 id，应按 id 每页批量查询一次，不要再逐个解析路径。

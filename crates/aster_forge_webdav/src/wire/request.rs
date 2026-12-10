@@ -5,8 +5,8 @@ use http::{HeaderMap, Method, Uri};
 use crate::ports::event::DavOperation;
 use crate::wire::headers::{
     DavProtocolError, Depth, Destination, IfHeader, destination_relative_path, parse_copy_depth,
-    parse_delete_depth, parse_if_header, parse_lock_depth, parse_move_depth, parse_overwrite,
-    parse_propfind_depth, strip_mount_prefix,
+    parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
+    strip_mount_prefix,
 };
 use crate::{path::DavPath, wire::headers::DavOverwrite};
 
@@ -444,7 +444,10 @@ pub struct DavRequestHead {
     target: DavPath,
     /// Origin used for same-origin validation.
     pub origin: DavRequestOrigin,
-    /// Parsed `Depth` header, when the method contract accepts one.
+    /// Parsed `Depth` header of a PROPFIND, COPY, MOVE or DELETE. A LOCK reads its `Depth` only
+    /// when it creates a lock: "A server MUST ignore the Depth header on a LOCK refresh"
+    /// ([RFC 4918 §9.10.2](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.2)), and whether a
+    /// LOCK is a refresh depends on its body.
     pub depth: Option<Depth>,
     /// The `Overwrite` header of a COPY or MOVE, with its default `T` applied when it is absent
     /// (RFC 4918 §10.6), so no caller picks a default. Other methods ignore the header and carry
@@ -454,6 +457,7 @@ pub struct DavRequestHead {
     pub destination: Option<Destination>,
     /// Parsed `If` header with tags and state tokens, when present.
     pub if_header: Option<IfHeader>,
+    headers: HeaderMap,
 }
 
 impl DavRequestTarget<'_> {
@@ -469,6 +473,13 @@ impl DavRequestHead {
     #[must_use]
     pub const fn target(&self) -> &DavPath {
         &self.target
+    }
+
+    /// The request's headers, for the method-specific ones that Forge's method runners read only
+    /// when the request needs them, such as `Timeout` and `Lock-Token`.
+    #[must_use]
+    pub const fn headers(&self) -> &HeaderMap {
+        &self.headers
     }
 
     /// Parses a mount-relative target before method dispatch or product code runs.
@@ -508,7 +519,6 @@ impl DavRequestHead {
             DavMethod::Copy => Some(parse_copy_depth(headers)?),
             DavMethod::Move => Some(parse_move_depth(headers)?),
             DavMethod::Delete => Some(parse_delete_depth(headers)?),
-            DavMethod::Lock => Some(parse_lock_depth(headers)?),
             _ => None,
         };
         let (overwrite, destination) = match method {
@@ -532,6 +542,7 @@ impl DavRequestHead {
             overwrite,
             destination,
             if_header: parse_if_header(headers)?,
+            headers: headers.clone(),
         })
     }
 }
