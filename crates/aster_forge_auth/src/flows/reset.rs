@@ -350,7 +350,8 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// The reset's last steps, at the end of the lock order: the product's credentials of an
-    /// unproven account (its rows and the external identities), the notice, and the audit.
+    /// unproven account (its rows and the external identities), the product's own pending changes
+    /// ([`AccountHooks::account_recovered_in`]), the notice, and the audit.
     async fn finish_reset_in(
         &self,
         txn: &AuthTxn<'_, Identity>,
@@ -364,6 +365,11 @@ impl<H: AccountHooks> Inner<H> {
                 .await
                 .map_err(FlowError::Hook)?;
         }
+        // Every reset: the product's own pending changes go too.
+        self.hooks
+            .account_recovered_in(txn, account, credentials_removed)
+            .await
+            .map_err(FlowError::Hook)?;
         let key = fresh_key(AccountEvent::PasswordReset.as_str())?;
         self.queue_mail_in(
             txn,
