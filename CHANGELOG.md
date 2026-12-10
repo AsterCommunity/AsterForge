@@ -76,7 +76,16 @@ cutover: stop old instances before the new one migrates. (#139)
   `#[expect(clippy::panic)]` on them with constants. `aster_forge_validation::text` holds the const
   text checks other crates use (`is_trimmed`, `is_blank`, by the rules of `str::trim` and
   `char::is_whitespace`), and `display::is_public_asset_url` is a `const fn`.
-
+- **`ForgeMigrations::tables` lists the Forge tables of a product (`aster_forge_db_migration`)** —
+  `forge.tables()` returns the tables the extended sets declare, in run order (required domains
+  first, each set's tables in declaration order), without touching the database; the history
+  table `aster_forge_migrations` is not in it. It checks the sets as `run_product_migrations`
+  does and returns the same `ForgeMigrationsAssemblyError` when they are assembled wrong. Tools
+  that copy or inspect a product database (the products' copy-between-backends CLIs) take Forge's
+  tables from it instead of listing `aster_forge_*` names by hand, so a table a Forge release
+  adds is included without the tool changing. The crate-private, test-only `declared_tables` it
+  replaces is removed; `testing::assert_schema_equals_entities` now panics up front on sets
+  assembled wrong.
 - **A mail can supersede the unsent mails of its purpose to its recipient (#149)** —
   `MailOutboxCreate` has a new required field `supersede: MailSupersede { Never, Unsent }`. With
   `Unsent`, `create_in` marks the unsent rows (pending or retry) with the same template code and

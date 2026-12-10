@@ -434,6 +434,46 @@ async fn a_key_without_its_requirement_fails_the_snapshot_check() {
     assert!(!message.contains("has a foreign key"), "{message}");
 }
 
+/// `tables` lists every extended set's tables in run order: the required parent first although
+/// its domain sorts last and it is extended last, then the child's in declaration order. A list
+/// that skips a set, or follows `extend` or domain order, differs.
+#[test]
+fn tables_lists_every_set_in_run_order() {
+    let run_order = [PARENTS.as_str(), NOTES.as_str(), CHILDREN.as_str()];
+    let extended_last = ForgeMigrations::new()
+        .extend(child_set())
+        .extend(parent_set());
+    assert_eq!(extended_last.tables().expect("assembled"), run_order);
+    let extended_first = ForgeMigrations::new()
+        .extend(parent_set())
+        .extend(child_set());
+    assert_eq!(extended_first.tables().expect("assembled"), run_order);
+    assert_eq!(
+        ForgeMigrations::new().tables().expect("assembled"),
+        Vec::<&str>::new()
+    );
+}
+
+/// Sets `run_product_migrations` refuses give no list either, with the same error.
+#[test]
+fn tables_refuses_sets_assembled_wrong() {
+    assert_eq!(
+        ForgeMigrations::new().extend(child_set()).tables(),
+        Err(ForgeMigrationsAssemblyError::MissingRequiredDomain {
+            domain: CHILD,
+            required: PARENT,
+        })
+    );
+    assert_eq!(
+        ForgeMigrations::new()
+            .extend(parent_set())
+            .extend(child_set())
+            .extend(parent_set())
+            .tables(),
+        Err(ForgeMigrationsAssemblyError::DuplicateDomain(PARENT))
+    );
+}
+
 fn sqlite() -> TestDatabase {
     TestDatabase::sqlite("migration-requirements")
 }

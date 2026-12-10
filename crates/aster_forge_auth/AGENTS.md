@@ -24,6 +24,8 @@
 
 产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `accounts` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn`、Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）和账号导入对产品表的一次性读取与重整（`accounts::import`，只经产品 migration 的 `SchemaManager`，按产品给的名称）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
+产品要的账号行为不在这里加开关。规则只有一份（`accounts::lifecycle` 的 `next`），产品能改变的只有 hook 的回答（`AccountHooks`、`ExternalHooks`）。不要为某个产品加开关、可选分支、替代流程或可注入的转移规则（一个实现才用的开关违反 API 形状规矩）。某个产品真的需要内核和 hook 都表达不了的流程时，由它在自己的仓库里 vendor 这些 auth crate 并自己维护（47，2026-12-10）。Forge 只在两个以上产品需要、而且能写成产品无关的规则时才收进来，收进来时改的是 `next` 本身。
+
 审查和改动以 crate 文档页的“威胁模型”一节为边界：只修对应到“防”的行；新的探测途径先开 issue，加行由 47 拍板；改了机制要同步更新对应的行。
 
 ## 验证

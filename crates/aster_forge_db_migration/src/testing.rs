@@ -118,7 +118,11 @@ pub async fn assert_schema_equals_entities(
         backend,
         "both databases use one backend"
     );
-    let forge_declared: BTreeSet<&'static str> = forge.declared_tables().collect();
+    let forge_declared: BTreeSet<&'static str> = forge
+        .tables()
+        .unwrap_or_else(|error| panic!("the Forge sets are assembled wrong: {error}"))
+        .into_iter()
+        .collect();
     let tables: Vec<EntityTable> = tables.into_iter().collect();
     for table in &tables {
         assert!(
