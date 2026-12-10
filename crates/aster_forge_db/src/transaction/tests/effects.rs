@@ -390,8 +390,8 @@ fn the_returned_future_is_send_for_send_inputs() {
 fn retry_config(max_retries: u32) -> crate::retry::RetryConfig {
     crate::retry::RetryConfig {
         max_retries,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     }
 }

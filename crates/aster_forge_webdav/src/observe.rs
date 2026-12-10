@@ -1,7 +1,11 @@
-//! Observable `WebDAV` operation events.
+//! Observation helpers: the values a product builds to report one finished `WebDAV` operation
+//! to its own tracing, metrics or audit.
+//!
+//! Forge emits no events: the product dispatches each request, so it records the operation, the
+//! status and the observations it sees, and publishes them to a sink of its own. This is not a
+//! port, since Forge calls nothing here.
 
 use std::time::Duration;
-use std::{panic::AssertUnwindSafe, panic::catch_unwind};
 
 use crate::{path::DavPath, ports::backend::DavBackendErrorKind, wire::request::DavRequestHead};
 
@@ -153,11 +157,6 @@ pub struct DavOperationObservations {
     pub stream: Option<DavStreamOutcome>,
 }
 
-/// Failure reported by a non-authoritative observation sink.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("WebDAV observation sink failed")]
-pub struct DavObservationError;
-
 impl DavEventOutcome {
     /// Classifies a completed response. Informational, success, and redirection statuses are
     /// successful protocol outcomes; client and server errors are failures.
@@ -243,36 +242,5 @@ impl DavEvent {
             elapsed,
             observations,
         }
-    }
-}
-
-/// Non-authoritative observer for audit adapters, metrics, tracing, and notifications.
-///
-/// Required mutations, quota updates, lock persistence, and cache correctness must complete in
-/// the synchronous backend operation before this observer is called. `publish` must return
-/// promptly without blocking on I/O; products that need asynchronous work must use a bounded,
-/// non-blocking enqueue into a product-owned worker.
-pub trait DavEventSink: Send + Sync {
-    ///
-    /// # Errors
-    ///
-    /// Returns an observation error when the configured event sink rejects the event.
-    fn publish(&self, event: &DavEvent) -> Result<(), DavObservationError>;
-}
-
-/// Publishes a non-authoritative event without allowing observer failure to affect the operation.
-pub fn publish_non_authoritative(sink: Option<&dyn DavEventSink>, event: &DavEvent) {
-    if let Some(sink) = sink {
-        let _ = catch_unwind(AssertUnwindSafe(|| sink.publish(event)));
-    }
-}
-
-/// Event sink used when a product does not need protocol-level observation.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoopDavEventSink;
-
-impl DavEventSink for NoopDavEventSink {
-    fn publish(&self, _event: &DavEvent) -> Result<(), DavObservationError> {
-        Ok(())
     }
 }

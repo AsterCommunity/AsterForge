@@ -16,7 +16,6 @@ fuzz_target!(|input: &[u8]| {
         max_text_bytes: max_input_bytes,
         max_events: 262_144,
         max_namespace_bindings: 128,
-        reject_doctype: true,
     };
     let validation = validate_xml_input(input, policy);
     let options = ParseOptions::new().safety_policy(policy);

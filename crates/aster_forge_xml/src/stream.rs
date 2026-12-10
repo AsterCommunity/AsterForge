@@ -333,8 +333,6 @@ pub enum XmlStreamEvent<'a> {
     ProcessingInstruction(StreamProcessingInstruction<'a>),
     /// The XML declaration.
     Declaration,
-    /// A document type declaration.
-    DocType,
     /// The end of the input.
     Eof,
 }
@@ -508,15 +506,8 @@ impl<R: BufRead> XmlStreamReader<R> {
                 check_declaration_is_first(self.state.events == 1)?;
                 Ok(XmlStreamEvent::Declaration)
             }
-            Event::DocType(_) => {
-                if self.state.policy.reject_doctype {
-                    return Err(XmlSafetyError::ExternalEntity.into());
-                }
-                if self.state.root_seen || self.state.depth != 0 || self.state.root_complete {
-                    return Err(XmlSafetyError::Malformed.into());
-                }
-                Ok(XmlStreamEvent::DocType)
-            }
+            // Every document type declaration is refused ([`XmlSafetyError::ExternalEntity`]).
+            Event::DocType(_) => Err(XmlSafetyError::ExternalEntity.into()),
             Event::Eof => {
                 if self.state.depth != 0 || !self.state.root_complete {
                     return Err(XmlSafetyError::Malformed.into());
@@ -545,7 +536,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 XmlStreamEvent::Start(_) | XmlStreamEvent::Empty(_) => {
                     return Err(XmlSyntaxError::new(XmlSyntaxProblem::NestedElement).into());
                 }
-                XmlStreamEvent::Declaration | XmlStreamEvent::DocType | XmlStreamEvent::Eof => {
+                XmlStreamEvent::Declaration | XmlStreamEvent::Eof => {
                     return Err(XmlSafetyError::Malformed.into());
                 }
             }
@@ -628,7 +619,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                     builder.cdata(&cdata.raw, outer(cdata.namespaces))?;
                 }
                 XmlStreamEvent::Comment(_) | XmlStreamEvent::ProcessingInstruction(_) => {}
-                XmlStreamEvent::Declaration | XmlStreamEvent::DocType | XmlStreamEvent::Eof => {
+                XmlStreamEvent::Declaration | XmlStreamEvent::Eof => {
                     return Err(XmlSafetyError::Malformed.into());
                 }
             }

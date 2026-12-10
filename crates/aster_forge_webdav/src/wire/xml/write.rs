@@ -4,12 +4,44 @@ use std::collections::BTreeMap;
 use std::io::Write;
 
 use aster_forge_xml::{
-    DEFAULT_XML_MAX_DEPTH, XML_NAMESPACE_URI, XmlDataProblem, XmlError, XmlSafetyPolicy,
-    XmlStreamWriter, XmlWriteAttribute, XmlWriteOptions,
+    DEFAULT_XML_MAX_DEPTH, XML_NAMESPACE_URI, XmlError, XmlSafetyPolicy, XmlStreamWriter,
+    XmlWriteAttribute, XmlWriteOptions,
 };
 
 use super::{DavXmlElement, DavXmlNode};
 use crate::wire::xml::DavPropertyElement;
+
+/// Why the server could not write XML it composed: the XML writer refused it, or the composed model
+/// breaks a rule of the `WebDAV` elements it builds. The last three are this crate's own, so the
+/// generic XML error type carries no `WebDAV` meaning.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DavComposeError {
+    /// The XML writer refused the output.
+    #[error(transparent)]
+    Xml(#[from] XmlError),
+    /// One element binds a prefix to two namespaces.
+    #[error("an element binds one prefix to two namespaces")]
+    ConflictingNamespaceBinding,
+    /// One element binds the default namespace twice.
+    #[error("an element binds the default namespace twice")]
+    ConflictingDefaultNamespace,
+    /// A `DAV:status` code is not an HTTP status
+    /// ([RFC 4918 §14.28](https://www.rfc-editor.org/rfc/rfc4918#section-14.28)).
+    #[error("a status code is not an HTTP status")]
+    InvalidStatusCode,
+}
+
+impl DavComposeError {
+    /// The XML writer's error, when it was the writer that refused the output.
+    pub(crate) const fn xml(&self) -> Option<&XmlError> {
+        match self {
+            Self::Xml(error) => Some(error),
+            Self::ConflictingNamespaceBinding
+            | Self::ConflictingDefaultNamespace
+            | Self::InvalidStatusCode => None,
+        }
+    }
+}
 
 /// Limits of a response: any [`DavXmlFragment`](crate::wire::xml::DavXmlFragment) fits below the elements
 /// that the server puts around it, so one stored value cannot make a response fail.
@@ -76,10 +108,10 @@ pub(crate) fn write_property<W: Write>(
     writer: &mut XmlStreamWriter<W>,
     property: &DavPropertyElement,
     scope: &mut NamespaceScope,
-) -> Result<(), XmlError> {
+) -> Result<(), DavComposeError> {
     match property {
         DavPropertyElement::Element(element) => write_element(writer, element, scope),
-        DavPropertyElement::Fragment(fragment) => writer.write_fragment(fragment.xml()),
+        DavPropertyElement::Fragment(fragment) => Ok(writer.write_fragment(fragment.xml())?),
     }
 }
 
@@ -87,7 +119,7 @@ pub(crate) fn write_element<W: Write>(
     writer: &mut XmlStreamWriter<W>,
     element: &DavXmlElement,
     scope: &mut NamespaceScope,
-) -> Result<(), XmlError> {
+) -> Result<(), DavComposeError> {
     let mark = scope.replaced.len();
     let result = write_element_in_scope(writer, element, scope);
     scope.restore(mark);
@@ -98,7 +130,7 @@ fn write_element_in_scope<W: Write>(
     writer: &mut XmlStreamWriter<W>,
     element: &DavXmlElement,
     scope: &mut NamespaceScope,
-) -> Result<(), XmlError> {
+) -> Result<(), DavComposeError> {
     let qualified_name = element.prefix.as_ref().map_or_else(
         || element.name.clone(),
         |prefix| format!("{prefix}:{}", element.name),
@@ -124,13 +156,13 @@ fn write_element_in_scope<W: Write>(
                 .insert(declaration_name(prefix), namespace)
                 .is_some()
             {
-                return Err(XmlDataProblem::ConflictingNamespaceBinding.into());
+                return Err(DavComposeError::ConflictingNamespaceBinding);
             }
             scope.bind(prefix, namespace);
         }
     } else if element.prefix.is_none() && scope.get("").is_some_and(|uri| !uri.is_empty()) {
         if attributes.insert(declaration_name(""), "").is_some() {
-            return Err(XmlDataProblem::ConflictingDefaultNamespace.into());
+            return Err(DavComposeError::ConflictingDefaultNamespace);
         }
         scope.bind("", "");
     }
@@ -139,7 +171,7 @@ fn write_element_in_scope<W: Write>(
         .iter()
         .map(|(name, value)| XmlWriteAttribute::new(name, value));
     if element.children.is_empty() {
-        return writer.empty_element(&qualified_name, write_attributes);
+        return Ok(writer.empty_element(&qualified_name, write_attributes)?);
     }
     writer.start_element(&qualified_name, write_attributes)?;
     for child in &element.children {
@@ -149,7 +181,7 @@ fn write_element_in_scope<W: Write>(
             DavXmlNode::Fragment(fragment) => writer.write_fragment(fragment.xml())?,
         }
     }
-    writer.end_element()
+    Ok(writer.end_element()?)
 }
 
 fn declaration_name(prefix: &str) -> String {

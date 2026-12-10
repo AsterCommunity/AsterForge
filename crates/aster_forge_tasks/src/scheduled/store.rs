@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 use chrono::{DateTime, Utc};
 use sea_orm::{

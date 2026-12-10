@@ -20,7 +20,7 @@ mod common;
 
 use std::time::Duration;
 
-use aster_forge_db::ForgeReady;
+use aster_forge_db::schema::ForgeReady;
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
 };

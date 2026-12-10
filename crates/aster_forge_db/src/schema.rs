@@ -41,7 +41,7 @@ impl std::fmt::Display for SchemaGap {
 
 mod catalog;
 
-pub use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 use aster_forge_logging::Instrument as _;
 

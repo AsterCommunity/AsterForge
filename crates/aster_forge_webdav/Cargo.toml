@@ -17,11 +17,11 @@ layer = "L2"
 same-layer-deps = []
 
 # CI test sets (RFC 0002). The Actix and Axum adapter tests are gated on the `actix` and `axum`
-# features, so the default-feature run skips them.
+# features, so the default-feature run skips them; `transport` runs one suite through both.
 [[package.metadata.aster-forge.test]]
 name = "transport-adapters"
 all-features = true
-tests = ["actix", "axum"]
+tests = ["actix", "axum", "transport"]
 checks = ["test"]
 
 # The `testing` constructors a product's lock-port tests use.
@@ -68,6 +68,13 @@ tower = { workspace = true, features = ["util"] }
 name = "testing"
 path = "tests/testing.rs"
 required-features = ["test-support"]
+
+# Peak heap, wall time and port calls of the request paths Forge runs (`cargo bench -p
+# aster_forge_webdav --bench resources`): a counting allocator in the bench binary, never in the
+# library. `cargo test --all-targets` runs it as a smoke test with small sizes.
+[[bench]]
+name = "resources"
+harness = false
 
 [lints]
 workspace = true

@@ -262,7 +262,7 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
         ready
             .tables()
             .iter()
-            .map(aster_forge_db::TableSpec::table)
+            .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
         [TABLE]
     );

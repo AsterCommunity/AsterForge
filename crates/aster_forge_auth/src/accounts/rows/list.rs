@@ -3,8 +3,9 @@
 
 use std::num::NonZeroUsize;
 
+use aster_forge_api::SortOrder;
 use aster_forge_db::bind_limit::items_per_statement;
-use aster_forge_db::sort::{SortOrder, order_by_column_with_id, order_by_id};
+use aster_forge_db::sort::{order_by_column_with_id, order_by_id};
 use sea_orm::ExprTrait as _;
 use sea_orm::sea_query::{Expr, IntoColumnRef, LikeExpr, NullOrdering, Order, Query};
 use sea_orm::{
