@@ -75,12 +75,11 @@ pub async fn prepare_database_handles(
     };
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
     // The audit writer opens its own connection from the handles the store is connected with.
-    let audit =
-        <aster_forge_audit::AuditLogStore as aster_forge_db::schema::ForgeStore>::connect(
-            &ready,
-            db_handles.clone(),
-        )
-        .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
+    let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::schema::ForgeStore>::connect(
+        &ready,
+        db_handles.clone(),
+    )
+    .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
     let mail_outbox =
         <aster_forge_mail::MailOutboxStore as aster_forge_db::schema::ForgeStore>::connect(
             &ready, instance,
