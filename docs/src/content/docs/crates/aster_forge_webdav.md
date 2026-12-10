@@ -373,7 +373,7 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
   `DavBackendErrorKind::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
   （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 的错误是 `DavResolveError`
   （`Forbidden`、`InvalidInput`、`Internal`），没有 “not found”，返回它的 adapter 编译不过。
-- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`）收同一个 target，在自己的事务里按路径重新解析并复核；`DavWriteOptions::conditional` 为真时（请求带 `If-Match`、`If-None-Match` 或 `If-Unmodified-Since`），只在 target 解析到的表示仍是当前表示时提交（RFC 9110 §13.1.1）。
+- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`）收同一个 target，在自己的事务里按路径重新解析并复核。`DavWriteMode` 是前置条件求值时的状态：`ReplaceUnchanged(&metadata)` 带着 Forge 读到并求值的元数据，backend 只在它仍是当前表示时提交，否则 `PreconditionFailed`（412，RFC 9110 §13.1.1），所以求值和提交之间插进来的写入不会被覆盖。
 - 请求的路径在 head 之前就有（`DavRequestTarget::target()`）。产品在这里解析一次，能力快照用它，解析出 head 后用 `DavRequestResource::bind(&head, target)` 绑定；路径不一致返回 `DavTargetMismatch`。
 - LOCK 总是锁请求自己的资源：只有 `methods::lock::lock` 构造 `DavLockAcquireRequest`，`DavLockSystem::lock` 通过
   `request.target()` 拿到请求的同一个解析结果。backend 在事务前从它判断资源是否存在、lock-null 资源建在哪里，不再解析路径；
@@ -457,12 +457,14 @@ aster_forge_webdav::methods::lock::enforce_parent_unlocked(&locks, &source_paren
 
 | 方法 | 顺序与状态码 |
 | --- | --- |
-| `methods::put::put` | 无父集合 409（[RFC 4918 §9.7.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.7.1)）→ 集合或未声明 405（§9.7.2，Forge 的选择）→ HTTP 前置条件 412 → `If` 412 → 资源或父集合的锁 423 → `open_write`、逐块写入 body、`finish` → 201 + `Content-Location` / 204。body 读取失败时 abort，回 400。部分写入暂回 501。 |
-| `methods::resource::mkcol` | mount root 或已映射 URL 405（[§9.3.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.3.1)）→ 无父集合 409 → `If` 412 → 父集合的锁 423 → `create_dir` → 201 + `Content-Location`；事务里发现已存在 405、父集合消失 409、空间不足 507。所有响应 `no-store`。MKCOL body 由 transport 按空 body policy 回 415（§9.3）。 |
+| `methods::put::put` | 未声明 405（不读 backend）→ 无父集合 409（[RFC 4918 §9.7.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.7.1)）→ 集合 405（§9.7.2，Forge 的选择）→ 资源或父集合的锁 423 → `If` 和 HTTP 前置条件 412 → `open_write`（带求值时的 `DavWriteMode`）、逐块写入 body、`finish` → 201 + `Content-Location` / 204。body 读取失败时 abort，回 400。部分写入暂回 501（与下一个 PR 一起发布）。 |
+| `methods::resource::mkcol` | mount root 或已映射 URL 405（[§9.3.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.3.1)）→ 无父集合 409 → 父集合的锁 423 → `If` 和对未映射目标求值的 HTTP 前置条件 412（`If-Match` 在这里总为假）→ `create_dir` → 201 + `Content-Location`；事务里发现已存在 405、父集合消失 409、空间不足 507。所有响应 `no-store`。MKCOL body 由 transport 按空 body policy 回 415（§9.3）。 |
+
+锁的拒绝（423）在前置条件（412）之前：RFC 9110 §13.2.1 规定在方法执行前就能发现的失败优先；锁 token 无论 `If` 是否成立都算提交（RFC 4918 §10.4.1），LOCK 新建资源时的父集合检查同理。
 
 transport 用 `transport::actix::body_stream(&mut payload)` 或 `transport::axum::body_stream(body)` 把请求内容交给 `put`。
 
-COPY/MOVE 的某一步被锁拒绝时，端口只返回 `DavMutationStepError::Locked(refusal)`；Forge 从锁的根和深度判断是哪一侧（§7.4、§9.8.5、§9.9.4）：COPY 总是目标侧；MOVE 中保护源或以源的父集合为根的锁是源侧，其余是目标侧。
+COPY/MOVE 的某一步被锁拒绝时，端口只返回 `DavMutationStepError::Locked(refusal)`；`refusal.checked()` 是被拒绝的那次检查的资源，Forge 据此判断是哪一侧（§9.8.5、§9.9.4）：COPY 总是目标侧；MOVE 中检查的是源或源的父集合（§7.4）时是源侧，其余是目标侧。共享锁可能在源侧被自己的锁放行、在目标侧拒绝，这时报在目标 URL 下。
 
 ## LOCK 与 UNLOCK 由 Forge 执行
 
