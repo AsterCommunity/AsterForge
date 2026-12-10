@@ -4,8 +4,7 @@ use std::rc::Rc;
 use actix_web::http::StatusCode;
 use actix_web::{App, HttpResponse, test as actix_test, web};
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password_with_policy,
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
 use futures::FutureExt;
 
@@ -21,7 +20,7 @@ fn hash(password: &str) -> String {
         PasswordHashVerificationLimits::default(),
     )
     .unwrap();
-    hash_password_with_policy(password, &policy).unwrap()
+    hash_password(password, &policy).unwrap()
 }
 
 fn config_for(username: &str, password: &str) -> MetricsBasicAuthConfig {

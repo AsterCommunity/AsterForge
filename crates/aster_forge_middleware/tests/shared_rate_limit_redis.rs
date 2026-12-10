@@ -9,8 +9,7 @@ use std::time::Duration;
 
 use actix_web::{App, HttpResponse, test as actix_test, web};
 use aster_forge_cache::{
-    CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, RedisCache,
-    RedisEvictionPolicy,
+    CacheBackend, GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy,
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
@@ -25,6 +24,24 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use axum::{Router, body::Body, extract::ConnectInfo, middleware, routing::get};
 use http::{Request, StatusCode};
 use tower::ServiceExt;
+
+/// The Redis cache [`create_cache`](aster_forge_cache::create_cache) builds for `url`: the one
+/// constructor (#614).
+async fn connect_redis(
+    url: &str,
+    default_ttl: u64,
+) -> Result<std::sync::Arc<dyn aster_forge_cache::CacheBackend>, aster_forge_cache::CacheError> {
+    aster_forge_cache::create_cache(
+        &aster_forge_cache::CacheConfig {
+            backend: "redis".to_owned(),
+            endpoint: url.into(),
+            default_ttl,
+        },
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+        aster_forge_cache::CacheMetrics::disabled(),
+    )
+    .await
+}
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
@@ -53,11 +70,9 @@ fn limit(seconds_per_request: u64, burst: u32) -> GcraLimitConfig {
 
 /// One instance: its own Redis connection and its own GCRA limiter, as a separate process has.
 async fn instance(url: &str) -> GcraLimiter {
-    let cache: Arc<dyn CacheBackend> = Arc::new(
-        RedisCache::new(url, 60, CacheMetrics::disabled())
-            .await
-            .expect("Redis cache should connect to the test container"),
-    );
+    let cache: Arc<dyn CacheBackend> = connect_redis(url, 60)
+        .await
+        .expect("Redis cache should connect to the test container");
     GcraLimiter::new(
         cache,
         RedisEvictionPolicy::RequireNoEviction,

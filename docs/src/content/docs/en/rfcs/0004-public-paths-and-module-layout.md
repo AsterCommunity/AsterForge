@@ -44,7 +44,7 @@ An item is public through exactly one path.
 - `pub use` of another crate's item (`pub use sea_orm::DatabaseConnection`) is a different item's path and isn't judged by this rule. Forge crates don't re-export items of other Forge crates; the caller depends on the owning crate.
 
 Exceptions:
-- A `#[doc(hidden)] pub mod` that exists for macro expansion (`aster_forge_db::schema`) isn't part of the API and is exempt.
+- A `#[doc(hidden)] pub mod` that exists for macro expansion isn't part of the API and is exempt, as long as nothing re-exports from it. Re-exporting its items gives them a second, documented path, which the rule refuses like any other (amendment of 2026-12-10, #616).
 - There is no `prelude` module. If one is ever proposed, it needs its own RFC.
 
 ### 2. The crate's shape decides which path
@@ -82,15 +82,16 @@ A feature that gates a domain module has that module's name (`aster_forge_auth`:
 
 ## Enforcement
 
-The guard `scripts/ci/check-public-paths.py` runs in the policies job of `rust.yml`. It reads every `src/` with tree-sitter and fails on four things:
-- a `pub use` that re-exports from a `pub mod` declared next to it (rule 1);
+The guard `scripts/ci/check-public-paths.py` runs in the policies job of `rust.yml`. It reads every `src/` with tree-sitter and fails on these things:
+- a `pub use` that re-exports from a `pub mod` declared next to it, including a `#[doc(hidden)] pub mod`, and a `pub use` of an item of a crate the same module also re-exports whole (`pub use redis;` next to `pub use redis::aio::ConnectionManager;`) (rule 1);
+- a `pub use` of another `aster_forge_*` crate's item (rule 1's last point). A crate's own proc-macro companion (`aster_forge_config` re-exporting `aster_forge_config_macros::ValidateConfig`) is part of it. Neither rustc nor clippy can express this: `clippy::pub_use` refuses every `pub use`, and no lint knows which crates are Forge's (#616);
 - two modules declared side by side whose names differ only by an `s`, or where one is the other with a prefix (`<other>_`) or a suffix (`_<other>`) (rule 4). It judges the module tree (the `mod` declarations of one file or inline module), not file names. Test modules (`#[cfg(test)]`, `tests`, `*_tests` and the modules declared inside a test file) are exempt. A pair related by design is listed in the guard's `ALLOWED_PAIRS` with its reason, for example middleware `metrics` / `metrics_auth`. An entry whose pair is gone fails, so the table only holds live pairs;
 - a `#[path]` on a module in `src/` (rule 5);
 - a `mod.rs` file (rule 5).
 
 Rules 2, 3 and 6 are judgement and belong to review, as is a rule 4 pair the name check can't see (two names that mean nearly the same thing). The guard can't tell a domain from a helper.
 
-Crates that still violate the guard are listed in its `PENDING` table, each with its layout issue. Their findings are printed but don't fail CI, and a listed crate with no findings left fails until its entry is removed. The table only shrinks: the PR that fixes a crate removes its entry, and no new entry may be added.
+Crates that still violate the guard are listed in its `PENDING` table, each with its layout issue. Their findings are printed but don't fail CI, and a listed crate with no findings left fails until its entry is removed. The table only shrinks: the PR that fixes a crate removes its entry, and no new entry may be added. The re-export findings of the two checks added by #616 have their own table, `PENDING_REEXPORTS`, one entry per `(file, name)` with the issue that removes it (#611, #615), under the same rules.
 
 ## Migration
 

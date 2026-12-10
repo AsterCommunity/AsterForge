@@ -141,7 +141,6 @@ async fn input_limits_are_inclusive() {
 #[tokio::test]
 async fn known_and_unknown_identifiers_both_queue_for_exactly_one_hash() {
     let fixture = fixture(16, 1).await;
-    let budget = fixture.verifier.hasher.budget_for_tests();
     for (identifier, password, hashes) in [
         ("nobody", "right horse", true),
         ("extern", "right horse", true),
@@ -152,20 +151,11 @@ async fn known_and_unknown_identifiers_both_queue_for_exactly_one_hash() {
         ("alice", "", false),
         ("", "right horse", false),
     ] {
-        let taken = fixture.verifier.hasher.permits_taken_for_tests();
-        let permit = Arc::clone(&budget).acquire_owned().await.unwrap();
-        let attempt = fixture.verify(identifier, password);
-        tokio::pin!(attempt);
-        let finished = tokio::time::timeout(Duration::from_millis(50), &mut attempt).await;
-        assert_eq!(finished.is_err(), hashes, "{identifier:?} {password:?}");
-        drop(permit);
-        if hashes {
-            let _ = attempt.await;
-        }
-        assert_eq!(
-            fixture.verifier.hasher.permits_taken_for_tests() - taken,
-            usize::from(hashes),
-            "{identifier:?} {password:?}"
-        );
+        let (_, permits) = permits(
+            &fixture.verifier.hasher,
+            fixture.verify(identifier, password),
+        )
+        .await;
+        assert_eq!(permits, usize::from(hashes), "{identifier:?} {password:?}");
     }
 }

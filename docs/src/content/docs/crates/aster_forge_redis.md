@@ -38,7 +38,7 @@ Forge 内部 crate 依赖它时一律 `default-features = false`，不带 TLS fe
 
 - `RedisEndpoint`：完整 URL（`Url`），或不含 userinfo 的 base URL 加原始用户名、密码（`Credentials`，没有用户名只有密码就是无 ACL 用户的部署形式）。`Debug` 不输出 URL 和凭据。
 - `client(&endpoint) -> Result<redis::Client, RedisClientError>`：只构造客户端，不连接。
-- `connection_manager(client, RedisConnectionPolicy) -> Result<ConnectionManager, RedisClientError>`：按显式的响应超时、连接超时和重连延迟、次数上限建立 `ConnectionManager`。没有默认值，每个组件写明自己能容忍的延迟。
+- `connection_manager(client, RedisConnectionPolicy) -> Result<ConnectionManager, RedisClientError>`：按显式的响应超时、连接超时和重连延迟、次数上限建立 `ConnectionManager`。没有默认值，每个组件写明自己能容忍的延迟。它不连接（同步、惰性）：第一条命令才建立连接，连接失败后下一条命令自己重连，所以进程启动时 Redis 宕机、之后恢复也能用上，不用重建 manager（#614）。启动时需要确认 Redis 能应答的调用方自己发一条命令（cache 发 `PING`），这条命令的错误就是首次连接的错误。须在 Tokio runtime 内调用。
 - `RedisClientError`：`InvalidEndpoint`（base URL 与凭据无法组合，source 是写明规则的 `UtilsError`）、`InvalidUrl`（redis-rs 拒绝 URL，source 是 `RedisDriverError`）、`Tls`（TLS endpoint 但没编译 TLS 后端，source 是 `TlsNotCompiled`）、`Connect`（首次连接失败或超时，source 是 `RedisDriverError`）。`Display`、`Debug` 和整条 source 链都不包含 URL 或凭据。
 - `RedisDriverError`：包住 `redis::RedisError` 的 newtype（#307）。redis-rs 的 `Display`/`Debug` 会带上被拒绝的 URL 参数值、服务端回复原文（可能引用命令参数）或底层 I/O、TLS 错误，所以这个类型只打印 `kind` 和服务端错误码（如 `WRONGTYPE`、`NOPERM`，只接受全大写的代码词），没有 `source()`。方法：
   - `kind()`：redis-rs 的 `ErrorKind`。

@@ -34,10 +34,31 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Current tracked heap allocation in bytes for system-allocator builds.
 #[cfg(not(feature = "jemalloc"))]
-pub static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
 /// Peak tracked heap allocation in bytes for system-allocator builds.
 #[cfg(not(feature = "jemalloc"))]
-pub static PEAK: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// Heap statistics in bytes. Which fields are present depends on the allocator the build
+/// selects, never on the call:
+///
+/// | Build | `allocated_bytes` | `peak_bytes` | `resident_bytes` |
+/// | --- | --- | --- | --- |
+/// | system allocator with `TrackingAlloc` | tracked | tracked | `None` |
+/// | `jemalloc-stats` | jemalloc `stats.allocated` | `None` | jemalloc `stats.resident` |
+/// | `jemalloc` alone | `None` | `None` | `None` |
+///
+/// A jemalloc read that fails is `None` too. The system counters only move when the product
+/// installs `TrackingAlloc` (system-allocator builds) as its `#[global_allocator]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AllocStats {
+    /// Bytes currently allocated.
+    pub allocated_bytes: Option<u64>,
+    /// The most bytes allocated at once since the process started.
+    pub peak_bytes: Option<u64>,
+    /// Bytes in physically resident pages the allocator maps.
+    pub resident_bytes: Option<u64>,
+}
 
 /// Global allocator wrapper that records current and peak allocation sizes.
 #[cfg(not(feature = "jemalloc"))]
@@ -103,215 +124,41 @@ unsafe impl GlobalAlloc for TrackingAlloc {
     }
 }
 
-/// Returns current and peak tracked allocations in MiB for system-allocator builds.
+/// Heap statistics for system-allocator builds: the [`TrackingAlloc`] counters.
 #[cfg(not(feature = "jemalloc"))]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "Allocator metrics are approximate diagnostics reported as f64 MiB values."
-)]
 #[must_use]
-pub fn stats() -> (f64, f64) {
-    let allocated = ALLOCATED.load(Ordering::Relaxed) as f64 / 1_048_576.0;
-    let peak = PEAK.load(Ordering::Relaxed) as f64 / 1_048_576.0;
-    (allocated, peak)
+pub fn stats() -> AllocStats {
+    AllocStats {
+        allocated_bytes: Some(bytes(ALLOCATED.load(Ordering::Relaxed))),
+        peak_bytes: Some(bytes(PEAK.load(Ordering::Relaxed))),
+        resident_bytes: None,
+    }
 }
 
-/// Returns current allocated and resident memory in MiB for jemalloc stats builds.
+/// Heap statistics for `jemalloc-stats` builds, read after advancing the stats epoch.
 #[cfg(feature = "jemalloc-stats")]
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "Allocator metrics are approximate diagnostics reported as f64 MiB values."
-)]
 #[must_use]
-pub fn stats() -> (f64, f64) {
+pub fn stats() -> AllocStats {
     epoch::refresh();
-
-    let allocated = tikv_jemalloc_ctl::stats::allocated::read().unwrap_or(0) as f64 / 1_048_576.0;
-    let resident = tikv_jemalloc_ctl::stats::resident::read().unwrap_or(0) as f64 / 1_048_576.0;
-    (allocated, resident)
+    AllocStats {
+        allocated_bytes: tikv_jemalloc_ctl::stats::allocated::read().ok().map(bytes),
+        peak_bytes: None,
+        resident_bytes: tikv_jemalloc_ctl::stats::resident::read().ok().map(bytes),
+    }
 }
 
-/// Returns zeroed counters for jemalloc builds without the stats feature.
+/// Heap statistics for jemalloc builds without `jemalloc-stats`: nothing is read.
 #[cfg(all(feature = "jemalloc", not(feature = "jemalloc-stats")))]
-pub fn stats() -> (f64, f64) {
-    (0.0, 0.0)
+#[must_use]
+pub fn stats() -> AllocStats {
+    AllocStats::default()
+}
+
+/// A byte count as `u64`; `usize` is at most 64 bits on every supported target.
+#[cfg(any(not(feature = "jemalloc"), feature = "jemalloc-stats"))]
+fn bytes(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]
-mod tests {
-    #[cfg(not(feature = "jemalloc"))]
-    use std::{
-        alloc::{GlobalAlloc, Layout},
-        ptr,
-        sync::{Mutex, MutexGuard},
-    };
-
-    #[cfg(not(feature = "jemalloc"))]
-    static TEST_ALLOC_LOCK: Mutex<()> = Mutex::new(());
-
-    #[cfg(not(feature = "jemalloc"))]
-    fn reset_tracking_counters() -> MutexGuard<'static, ()> {
-        let guard = TEST_ALLOC_LOCK.lock().unwrap();
-        super::ALLOCATED.store(0, std::sync::atomic::Ordering::Relaxed);
-        super::PEAK.store(0, std::sync::atomic::Ordering::Relaxed);
-        guard
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    fn assert_stats_bytes(allocated: usize, peak: usize) {
-        let (allocated_mib, peak_mib) = super::stats();
-        let mib_per_byte = 1.0 / 1_048_576.0;
-        let expected_allocated_mib =
-            f64::from(u32::try_from(allocated).expect("test allocation fits in u32"))
-                * mib_per_byte;
-        let expected_peak_mib =
-            f64::from(u32::try_from(peak).expect("test allocation fits in u32")) * mib_per_byte;
-
-        assert!((allocated_mib - expected_allocated_mib).abs() < f64::EPSILON);
-        assert!((peak_mib - expected_peak_mib).abs() < f64::EPSILON);
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    #[test]
-    fn stats_returns_non_negative_counters() {
-        let (allocated, peak) = super::stats();
-
-        assert!(allocated >= 0.0);
-        assert!(peak >= 0.0);
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    #[test]
-    fn record_alloc_updates_current_and_peak_bytes() {
-        let _guard = reset_tracking_counters();
-
-        super::record_alloc(256);
-        assert_stats_bytes(256, 256);
-
-        super::record_alloc(128);
-        assert_stats_bytes(384, 384);
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    #[test]
-    fn record_dealloc_reduces_current_without_lowering_peak() {
-        let _guard = reset_tracking_counters();
-
-        super::record_alloc(512);
-        super::record_dealloc(128);
-
-        assert_stats_bytes(384, 512);
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    #[test]
-    fn tracking_alloc_records_alloc_and_dealloc() {
-        let _guard = reset_tracking_counters();
-        let allocator = super::TrackingAlloc;
-        let layout = Layout::from_size_align(64, 8).unwrap();
-
-        // SAFETY: `layout` is non-zero and valid. The returned pointer is checked
-        // for null before use and released once with the same allocator and layout.
-        let ptr = unsafe { allocator.alloc(layout) };
-        assert!(!ptr.is_null());
-        assert_stats_bytes(64, 64);
-
-        // SAFETY: `ptr` was allocated by `allocator.alloc(layout)` above and has
-        // not been deallocated yet.
-        unsafe { allocator.dealloc(ptr, layout) };
-        assert_stats_bytes(0, 64);
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    #[test]
-    fn tracking_alloc_zeroed_returns_zeroed_memory_and_records_size() {
-        let _guard = reset_tracking_counters();
-        let allocator = super::TrackingAlloc;
-        let layout = Layout::from_size_align(32, 8).unwrap();
-
-        // SAFETY: `layout` is non-zero and valid. The returned pointer is checked
-        // for null before reading and released once with the same allocator/layout.
-        let ptr = unsafe { allocator.alloc_zeroed(layout) };
-        assert!(!ptr.is_null());
-
-        // SAFETY: `ptr` references `layout.size()` initialized bytes because
-        // `alloc_zeroed` succeeded.
-        let bytes = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-        assert!(bytes.iter().all(|byte| *byte == 0));
-        assert_stats_bytes(32, 32);
-
-        // SAFETY: `ptr` was allocated by `allocator.alloc_zeroed(layout)` above
-        // and has not been deallocated yet.
-        unsafe { allocator.dealloc(ptr, layout) };
-        assert_stats_bytes(0, 32);
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    #[test]
-    fn tracking_alloc_realloc_grow_and_shrink_adjusts_counters() {
-        let _guard = reset_tracking_counters();
-        let allocator = super::TrackingAlloc;
-        let initial_layout = Layout::from_size_align(16, 8).unwrap();
-
-        // SAFETY: `initial_layout` is non-zero and valid. The returned pointer is
-        // checked for null before use and remains owned until the final dealloc.
-        let ptr = unsafe { allocator.alloc(initial_layout) };
-        assert!(!ptr.is_null());
-
-        // SAFETY: `ptr` references at least 16 writable bytes from the allocation above.
-        unsafe { ptr::write_bytes(ptr, 0xAB, initial_layout.size()) };
-
-        // SAFETY: `ptr` was allocated with `initial_layout` and has not been freed.
-        let grown_ptr = unsafe { allocator.realloc(ptr, initial_layout, 64) };
-        assert!(!grown_ptr.is_null());
-        assert_stats_bytes(64, 64);
-
-        // SAFETY: The first 16 bytes must remain valid after successful `realloc`.
-        let preserved = unsafe { std::slice::from_raw_parts(grown_ptr, initial_layout.size()) };
-        assert!(preserved.iter().all(|byte| *byte == 0xAB));
-
-        let grown_layout = Layout::from_size_align(64, 8).unwrap();
-        // SAFETY: `grown_ptr` was allocated by the successful realloc above with
-        // `grown_layout.size()` bytes and has not been freed.
-        let shrunk_ptr = unsafe { allocator.realloc(grown_ptr, grown_layout, 24) };
-        assert!(!shrunk_ptr.is_null());
-        assert_stats_bytes(24, 64);
-
-        let shrunk_layout = Layout::from_size_align(24, 8).unwrap();
-        // SAFETY: `shrunk_ptr` is the live pointer from the successful shrink and
-        // `shrunk_layout` matches the new allocation size and alignment.
-        unsafe { allocator.dealloc(shrunk_ptr, shrunk_layout) };
-        assert_stats_bytes(0, 64);
-    }
-
-    #[cfg(not(feature = "jemalloc"))]
-    #[test]
-    fn tracking_alloc_realloc_same_size_leaves_counters_unchanged() {
-        let _guard = reset_tracking_counters();
-        let allocator = super::TrackingAlloc;
-        let layout = Layout::from_size_align(40, 8).unwrap();
-
-        // SAFETY: `layout` is non-zero and valid. The returned pointer is checked
-        // for null before use and remains owned until the final dealloc.
-        let ptr = unsafe { allocator.alloc(layout) };
-        assert!(!ptr.is_null());
-        assert_stats_bytes(40, 40);
-
-        // SAFETY: `ptr` was allocated with `layout` and has not been freed. Passing
-        // the existing allocation size exercises the equal-size realloc path.
-        let same_size_ptr = unsafe { allocator.realloc(ptr, layout, layout.size()) };
-        assert!(!same_size_ptr.is_null());
-        assert_stats_bytes(40, 40);
-
-        // SAFETY: `same_size_ptr` is the live pointer returned by realloc and
-        // `layout` still matches the allocation size and alignment.
-        unsafe { allocator.dealloc(same_size_ptr, layout) };
-        assert_stats_bytes(0, 40);
-    }
-
-    #[cfg(all(feature = "jemalloc", not(feature = "jemalloc-stats")))]
-    #[test]
-    fn jemalloc_without_stats_returns_zeroes() {
-        assert_eq!(super::stats(), (0.0, 0.0));
-    }
-}
+mod tests;

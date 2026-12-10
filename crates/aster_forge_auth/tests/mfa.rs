@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use account_support::{hold, seed_accounts};
+use aster_forge_auth::AuthTxn;
 use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::mfa::MFA_DOMAIN;
@@ -31,7 +32,10 @@ use aster_forge_auth::mfa::{
     SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpImport, TotpImportError,
     TotpImportOutcome, TotpImportProblem, TotpImportSecret, TotpStep,
 };
-use aster_forge_auth::stage::Mfa;
+use aster_forge_auth::sign_in::{
+    FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
+};
+use aster_forge_auth::stage::{Mfa, NoAccount, Open};
 use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
@@ -303,6 +307,64 @@ async fn confirm(
     .expect("confirm")
 }
 
+/// The first factor the checks below start from: a passkey with presence only, one factor, so
+/// the second-factor step checks the code. Read before the check's transaction.
+async fn one_factor(db: &DatabaseConnection, store: &Stores, account: AccountId) -> FirstFactor {
+    let account = store
+        .accounts
+        .find_in(db, account)
+        .await
+        .expect("find")
+        .expect("seeded");
+    FirstFactor::passkey(&account, PasskeyVerification::PresenceOnly)
+}
+
+/// A second factor checked as products check one, in `auth`'s transaction: `first` locks its
+/// account, then `MfaStore::second_factor_in` checks `input`. The step's decision as the check's
+/// outcome (completed is accepted).
+async fn check_in(
+    store: &Stores,
+    auth: AuthTxn<'_, Open, NoAccount>,
+    first: &FirstFactor,
+    budget: &SecondFactorBudget,
+    input: SecondFactorInput<'_>,
+) -> Result<SecondFactorOutcome, MfaStoreError> {
+    let SignInLock::Pending(pending) = store
+        .accounts
+        .lock_first_factor(auth, first)
+        .await
+        .expect("lock")
+    else {
+        panic!("the account may sign in");
+    };
+    Ok(
+        match store
+            .second_factor_in(pending.advance::<Mfa>(), input, budget)
+            .await?
+        {
+            SignInDecision::Completed(_) => SecondFactorOutcome::Accepted,
+            SignInDecision::Rejected => SecondFactorOutcome::Rejected,
+            SignInDecision::Limited { retry_after } => SecondFactorOutcome::Limited { retry_after },
+            other => panic!("a code was given: {}", other.as_str()),
+        },
+    )
+}
+
+/// [`check_in`] in a transaction of its own, committed whatever it answered.
+async fn check(
+    db: &DatabaseConnection,
+    store: &Stores,
+    account: AccountId,
+    budget: &SecondFactorBudget,
+    input: SecondFactorInput<'_>,
+) -> Result<SecondFactorOutcome, MfaStoreError> {
+    let first = one_factor(db, store, account).await;
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        check_in(store, auth, &first, budget, input).await
+    })
+    .await
+}
+
 async fn verify(
     db: &DatabaseConnection,
     store: &Stores,
@@ -310,9 +372,9 @@ async fn verify(
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(store, db, account, |auth| store
-        .verify_totp_in(auth, budget, code))
-    .expect("verify")
+    check(db, store, account, budget, SecondFactorInput::Totp(code))
+        .await
+        .expect("verify")
 }
 
 async fn use_code(
@@ -322,8 +384,14 @@ async fn use_code(
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(store, db, account, |auth| store
-        .use_recovery_code_in(auth, budget, code))
+    check(
+        db,
+        store,
+        account,
+        budget,
+        SecondFactorInput::RecoveryCode(code),
+    )
+    .await
     .expect("use recovery code")
 }
 
@@ -357,15 +425,16 @@ async fn race(
     code: String,
     recovery: bool,
 ) -> Result<SecondFactorOutcome, RaceError> {
+    let first = one_factor(&db, &store, ALICE).await;
+    let input = if recovery {
+        SecondFactorInput::RecoveryCode(&code)
+    } else {
+        SecondFactorInput::Totp(&code)
+    };
     with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
-        let auth = held.auth();
-        if recovery {
-            store.use_recovery_code_in(auth, &budget, &code).await
-        } else {
-            store.verify_totp_in(auth, &budget, &code).await
-        }
-        .map_err(RaceError::Store)
+        check_in(&store, auth, &first, &budget, input)
+            .await
+            .map_err(RaceError::Store)
     })
     .await
 }
