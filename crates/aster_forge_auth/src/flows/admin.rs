@@ -2,17 +2,21 @@
 //! administrator's lock, with the product's say ([`AccountHooks::may_administer_in`]), the
 //! session version, the reset links, the notices and the audit: [`AccountFlows::administer_in`].
 
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
-use super::policy::PASSWORD_RESET;
+use super::hooks::{
+    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, NoticeMail,
+};
+use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
 use super::{AccountFlows, Inner, SecondFactors};
-use crate::accounts::{AccountStatus, AdminHeld, EmailStanding, Renamed};
+use crate::accounts::{Account, AccountStatus, AddressWrite, AdminHeld, EmailStanding, Renamed};
 use crate::credentials::NewPasswordHash;
 use crate::stage::{Identity, Mfa, Token};
 use crate::verification::VerificationSubject;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 /// An administrative change of an account, for [`AccountFlows::administer_in`]. Exhaustive: the
 /// product's `may_administer_in` matches every change, so a new one is a compile error there, not
@@ -47,6 +51,12 @@ pub enum AdminChange<'a> {
     /// (live or deleted) has, or a registration holds, is taken. An account awaiting activation
     /// is not renamed (its name is held for its registration window): activate it first.
     Rename(&'a Username),
+    /// Another address, claimed by a locking read (another live account's is
+    /// [`AdminOutcome::EmailTaken`]): assumed (an administrator can waive the proof, not supply
+    /// it; an account awaiting activation or a claim keeps that standing), nothing pending, every
+    /// session ended, the reset and email-change links ended, a notice to the former address
+    /// ([`FlowMail::EmailChanged`]).
+    Email(&'a NormalizedEmail),
 }
 
 /// With [`AdminChange::TemporaryPassword`]: whether the account keeps the other ways in.
@@ -78,6 +88,8 @@ pub enum AdminAction {
     RemoveSecondFactor,
     /// [`AdminChange::Rename`].
     Rename,
+    /// [`AdminChange::Email`].
+    Email,
     /// The account's deletion ([`AccountFlows::delete_account_in`]).
     Delete,
     /// The release of a deleted account's name ([`AccountFlows::release_deleted_name_in`]).
@@ -97,6 +109,7 @@ impl AdminAction {
             Self::Activate => "admin_activated",
             Self::RemoveSecondFactor => "admin_second_factor_removed",
             Self::Rename => "admin_renamed",
+            Self::Email => "admin_email_changed",
             Self::Delete => "admin_deleted",
             Self::ReleaseName => "admin_name_released",
         }
@@ -114,13 +127,14 @@ impl AdminAction {
             Self::Activate => "admin_activated_refused",
             Self::RemoveSecondFactor => "admin_second_factor_removed_refused",
             Self::Rename => "admin_renamed_refused",
+            Self::Email => "admin_email_changed_refused",
             Self::Delete => "admin_deleted_refused",
             Self::ReleaseName => "admin_name_released_refused",
         }
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::RequirePasswordChange,
         Self::TemporaryPassword,
         Self::Enable,
@@ -129,6 +143,7 @@ impl AdminAction {
         Self::Activate,
         Self::RemoveSecondFactor,
         Self::Rename,
+        Self::Email,
         Self::Delete,
         Self::ReleaseName,
     ];
@@ -147,6 +162,7 @@ impl AdminChange<'_> {
             Self::Activate => AdminAction::Activate,
             Self::RemoveSecondFactor => AdminAction::RemoveSecondFactor,
             Self::Rename(_) => AdminAction::Rename,
+            Self::Email(_) => AdminAction::Email,
         }
     }
 }
@@ -162,6 +178,8 @@ pub enum AdminOutcome {
     NothingToDo,
     /// A [`AdminChange::Rename`]'s name is taken. Nothing was written.
     UsernameTaken,
+    /// A [`AdminChange::Email`]'s address is another live account's. Nothing was written.
+    EmailTaken,
     /// A [`AdminChange::Rename`] of an account awaiting activation inside its window: activate it
     /// first (in the same batch, say). Nothing was written.
     AwaitsActivation,
@@ -179,6 +197,7 @@ impl AdminOutcome {
             Self::Done => "done",
             Self::NothingToDo => "nothing_to_do",
             Self::UsernameTaken => "username_taken",
+            Self::EmailTaken => "email_taken",
             Self::AwaitsActivation => "awaits_activation",
             Self::Refused => "refused",
         }
@@ -231,16 +250,17 @@ impl<'t> Administered<'t> {
 
 /// The order a batch is applied in, whatever order the product gave: the status and the
 /// activation first (the checks of the later changes read the account as they leave it), then
-/// the name, the password, the second factors and the sessions.
+/// the name, the address, the password, the second factors and the sessions.
 const fn rank(change: &AdminChange<'_>) -> u8 {
     match change {
         AdminChange::Status(_) => 0,
         AdminChange::Activate => 1,
         AdminChange::Rename(_) => 2,
-        AdminChange::TemporaryPassword(..) => 3,
-        AdminChange::RequirePasswordChange => 4,
-        AdminChange::RemoveSecondFactor => 5,
-        AdminChange::EndSessions => 6,
+        AdminChange::Email(_) => 3,
+        AdminChange::TemporaryPassword(..) => 4,
+        AdminChange::RequirePasswordChange => 5,
+        AdminChange::RemoveSecondFactor => 6,
+        AdminChange::EndSessions => 7,
     }
 }
 
@@ -272,13 +292,27 @@ fn check_batch<E>(changes: &[AdminChange<'_>]) -> Result<(), FlowError<E>> {
 enum Notice {
     PasswordChanged,
     SecondFactorRemoved,
+    /// To the former address.
+    EmailChanged,
 }
 
 impl Notice {
-    const fn mail(self, notice: NoticeMail<'_>) -> FlowMail<'_> {
+    /// The notice's mail: to `account`'s address, or for [`Self::EmailChanged`] to `former`, the
+    /// address the account had before the batch.
+    const fn mail<'a>(
+        self,
+        account: &'a Account,
+        former: &'a str,
+        key: &'a IdempotencyKey,
+    ) -> FlowMail<'a> {
         match self {
-            Self::PasswordChanged => FlowMail::PasswordChanged(notice),
-            Self::SecondFactorRemoved => FlowMail::SecondFactorRemoved(notice),
+            Self::PasswordChanged => FlowMail::PasswordChanged(NoticeMail { account, key }),
+            Self::SecondFactorRemoved => FlowMail::SecondFactorRemoved(NoticeMail { account, key }),
+            Self::EmailChanged => FlowMail::EmailChanged(AddressNotice {
+                account,
+                to: former,
+                key,
+            }),
         }
     }
 
@@ -286,6 +320,7 @@ impl Notice {
         match change {
             AdminChange::TemporaryPassword(..) => Some(Self::PasswordChanged),
             AdminChange::RemoveSecondFactor => Some(Self::SecondFactorRemoved),
+            AdminChange::Email(_) => Some(Self::EmailChanged),
             _ => None,
         }
     }
@@ -364,10 +399,11 @@ impl<H: AccountHooks> AccountFlows<H> {
                 });
             }
         };
+        let former = held.target().email().to_owned();
         for change in &ordered {
             inner.write_target_in(&mut held, change).await?;
         }
-        inner.finish_in(held, ordered, context).await
+        inner.finish_in(held, ordered, &former, context).await
     }
 }
 
@@ -417,6 +453,14 @@ impl<H: AccountHooks> Inner<H> {
                         }
                     }
                 }
+                AdminChange::Email(address) => {
+                    if held.target().email() == address.as_str() {
+                        continue;
+                    }
+                    if self.accounts.address_taken_in(held, address).await? {
+                        return Ok(Checked::Stop(AdminOutcome::EmailTaken, None));
+                    }
+                }
                 AdminChange::TemporaryPassword(..) => {
                     if status == AccountStatus::Disabled {
                         return Ok(Checked::Stop(
@@ -455,6 +499,11 @@ impl<H: AccountHooks> Inner<H> {
             AdminChange::Status(to) => accounts.set_status_in(held, *to).await?,
             AdminChange::Activate => accounts.activate_in(held).await?,
             AdminChange::Rename(username) => accounts.rename_in(held, username).await?,
+            AdminChange::Email(address) => {
+                if accounts.set_email_in(held, address, false).await? == AddressWrite::Taken {
+                    return Err(FlowError::AddressTakenMeanwhile);
+                }
+            }
             AdminChange::EndSessions | AdminChange::RemoveSecondFactor => {}
         }
         Ok(())
@@ -467,6 +516,7 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         held: AdminHeld<'t>,
         mut written: Vec<&AdminChange<'_>>,
+        former: &str,
         context: &H::Context,
     ) -> Result<Administered<'t>, FlowError<H::Error>> {
         let mut mfa: AdminHeld<'t, Mfa> = held.advance();
@@ -495,12 +545,24 @@ impl<H: AccountHooks> Inner<H> {
         if written.iter().any(|change| {
             matches!(
                 change,
-                AdminChange::TemporaryPassword(..) | AdminChange::Status(AccountStatus::Disabled)
+                AdminChange::TemporaryPassword(..)
+                    | AdminChange::Status(AccountStatus::Disabled)
+                    | AdminChange::Email(_)
             )
         }) {
             let subject = VerificationSubject::account_of(token.auth())?;
             self.tokens
                 .revoke_in(token.auth(), &PASSWORD_RESET, &subject)
+                .await?;
+        }
+        // A new address: the pending change was cleared with it, its link goes too.
+        if written
+            .iter()
+            .any(|change| matches!(change, AdminChange::Email(_)))
+        {
+            let subject = VerificationSubject::account_of(token.auth())?;
+            self.tokens
+                .revoke_in(token.auth(), &EMAIL_CHANGE, &subject)
                 .await?;
         }
         let identity: AdminHeld<'t, Identity> = token.advance();
@@ -521,15 +583,8 @@ impl<H: AccountHooks> Inner<H> {
             let action = change.action();
             let key = fresh_key(action.as_str())?;
             if let Some(notice) = Notice::of(change) {
-                self.queue_mail_in(
-                    identity.auth(),
-                    &notice.mail(NoticeMail {
-                        account: identity.target(),
-                        key: &key,
-                    }),
-                    context,
-                )
-                .await?;
+                let mail = notice.mail(identity.target(), former, &key);
+                self.queue_mail_in(identity.auth(), &mail, context).await?;
                 mailed = true;
             }
             self.audit_in(

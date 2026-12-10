@@ -182,6 +182,8 @@ pub(super) fn eligible(flow: MailFlow, account: &Account) -> bool {
             account.status() == AccountStatus::Active
                 && matches!(account.standing(), EmailStanding::AwaitingActivation)
         }
+        // Mailed in the request's own transaction, never queued.
+        MailFlow::EmailChange => false,
     }
 }
 
@@ -472,6 +474,7 @@ impl<H: AccountHooks> Inner<H> {
         let mail = FlowMail::Link(LinkMail {
             flow,
             account: &account,
+            to: account.email(),
             link: link.secret(),
             expires_at: link.expires_at(),
             repeat,
@@ -529,14 +532,15 @@ impl<H: AccountHooks> Inner<H> {
             .hooks
             .flow_mail(mail, context)
             .map_err(FlowError::Hook)?;
-        // Forge's, whatever the product composed: the mail's own key, the account's address as
-        // read under its lock, and the supersede (#149): a link or an address-taken notice
+        // Forge's, whatever the product composed: the mail's own key, its recipient (the
+        // account's address as read under its lock, or the address the mail names), and the
+        // supersede (#149): a link or an address-taken notice
         // mailed again replaces the unsent one before it; a notice of a change never does (each
         // reports its own change). Exact, as the flow holds the account's lock before it reads
         // anything.
         let outbox_row = MailOutboxCreate {
             idempotency_key: mail.idempotency_key().clone(),
-            to_address: mail.account().email().to_owned(),
+            to_address: mail.recipient().to_owned(),
             supersede: mail.supersede(),
             ..outbox_row
         };

@@ -44,6 +44,8 @@
 
 #[cfg(feature = "flows")]
 mod admin;
+#[cfg(feature = "flows")]
+mod email;
 pub(crate) mod entity;
 mod error;
 mod first_account;
@@ -62,6 +64,8 @@ mod unactivated;
 
 #[cfg(feature = "flows")]
 pub(crate) use admin::Renamed;
+#[cfg(feature = "flows")]
+pub(crate) use email::AddressWrite;
 #[cfg(feature = "flows")]
 pub(crate) use holds::upkeep::ExpiredHold;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
