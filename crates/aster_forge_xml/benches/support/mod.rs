@@ -183,8 +183,7 @@ pub(crate) fn walk_forge_stream(input: &[u8]) -> usize {
             }
             XmlStreamEvent::Comment(_)
             | XmlStreamEvent::ProcessingInstruction(_)
-            | XmlStreamEvent::Declaration
-            | XmlStreamEvent::DocType => {}
+            | XmlStreamEvent::Declaration => {}
             XmlStreamEvent::Eof => break,
         }
     }

@@ -17,7 +17,7 @@ use rand::RngExt as _;
 use super::Inner;
 use super::error::FlowError;
 use super::hooks::{
-    AccountEvent, AccountHooks, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
+    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
 };
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
@@ -507,7 +507,8 @@ impl<H: AccountHooks> Inner<H> {
             txn,
             &FlowAudit {
                 event,
-                account: mail.account(),
+                account: AuditedAccount::Live(mail.account()),
+                actor: None,
                 repeat,
                 key: mail.idempotency_key(),
             },

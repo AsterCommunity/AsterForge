@@ -8,8 +8,8 @@ use aster_forge_xml::{
     XmlStreamWriter,
 };
 
+use crate::wire::xml::{DavComposeError, NamespaceScope, response_write_options, write_element};
 use crate::wire::xml::{DavXmlElement, DavXmlFragment};
-use crate::wire::xml::{NamespaceScope, response_write_options, write_element};
 
 /// Returns every `DAV:href` below the root of `property`, in document order: its place in the text
 /// of `property`, and its own trimmed text. It does not look inside an href.
@@ -52,8 +52,7 @@ pub(super) fn dav_hrefs(
             XmlStreamEvent::Eof => return Ok(hrefs),
             XmlStreamEvent::Comment(_)
             | XmlStreamEvent::ProcessingInstruction(_)
-            | XmlStreamEvent::Declaration
-            | XmlStreamEvent::DocType => None,
+            | XmlStreamEvent::Declaration => None,
         };
         if let Some((_, start, text)) = closed {
             hrefs.push((start..position(&reader)?, text.trim().to_owned()));
@@ -79,7 +78,7 @@ pub(super) fn replace_dav_hrefs(
     property: &DavXmlFragment,
     responses: impl IntoIterator<Item = (Range<usize>, DavXmlElement)>,
     maximum_bytes: usize,
-) -> Result<DavXmlFragment, XmlError> {
+) -> Result<DavXmlFragment, DavComposeError> {
     let source = property.as_str().as_bytes();
     let mut xml = Vec::new();
     let mut copied = 0;
@@ -88,29 +87,35 @@ pub(super) fn replace_dav_hrefs(
         xml.extend(element_bytes(&response, maximum_bytes)?);
         copied = place.end;
         if xml.len() > maximum_bytes {
-            return Err(XmlSafetyError::OutputTooLarge.into());
+            return Err(XmlError::from(XmlSafetyError::OutputTooLarge).into());
         }
     }
     xml.extend_from_slice(source.get(copied..).unwrap_or_default());
-    composed_fragment(&xml, maximum_bytes)
+    Ok(composed_fragment(&xml, maximum_bytes)?)
 }
 
 /// Turns a composed property into a fragment, so that its hrefs are found like a stored one's.
 pub(super) fn fragment_of(
     property: &DavXmlElement,
     maximum_bytes: usize,
-) -> Result<DavXmlFragment, XmlError> {
-    composed_fragment(&element_bytes(property, maximum_bytes)?, maximum_bytes)
+) -> Result<DavXmlFragment, DavComposeError> {
+    Ok(composed_fragment(
+        &element_bytes(property, maximum_bytes)?,
+        maximum_bytes,
+    )?)
 }
 
 /// Writes `element` so that it can stand anywhere: it declares every prefix it uses. It can come
 /// below a default namespace, which does not reach its properties: each declares its own namespace
 /// or has the prefix `xml`.
-fn element_bytes(element: &DavXmlElement, maximum_bytes: usize) -> Result<Vec<u8>, XmlError> {
+fn element_bytes(
+    element: &DavXmlElement,
+    maximum_bytes: usize,
+) -> Result<Vec<u8>, DavComposeError> {
     let options = response_write_options().max_output_bytes(maximum_bytes);
     let mut writer = XmlStreamWriter::with_options(Vec::new(), options)?;
     write_element(&mut writer, element, &mut NamespaceScope::default())?;
-    writer.finish()
+    Ok(writer.finish()?)
 }
 
 fn composed_fragment(xml: &[u8], maximum_bytes: usize) -> Result<DavXmlFragment, XmlError> {
@@ -129,6 +134,5 @@ fn policy(maximum_bytes: usize) -> XmlSafetyPolicy {
         max_events: usize::MAX,
         max_attributes_per_element: options.max_attributes_per_element,
         max_namespace_bindings: options.max_namespace_bindings,
-        ..XmlSafetyPolicy::untrusted()
     }
 }

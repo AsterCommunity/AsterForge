@@ -17,11 +17,11 @@ layer = "L2"
 same-layer-deps = []
 
 # CI test sets (RFC 0002). The Actix and Axum adapter tests are gated on the `actix` and `axum`
-# features, so the default-feature run skips them.
+# features, so the default-feature run skips them; `transport` runs one suite through both.
 [[package.metadata.aster-forge.test]]
 name = "transport-adapters"
 all-features = true
-tests = ["actix", "axum"]
+tests = ["actix", "axum", "transport"]
 checks = ["test"]
 
 # The `testing` constructors a product's lock-port tests use.

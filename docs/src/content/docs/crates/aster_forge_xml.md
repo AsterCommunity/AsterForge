@@ -16,7 +16,7 @@ Forge XML 负责：
 - 保留 mixed content、CDATA、comment、processing instruction 的顺序。
 - 正确处理 default namespace、prefix shadowing、undeclaration 和 attribute namespace。
 - 统一限制输入字节、深度、元素、属性、文本和事件数量。
-- 默认拒绝 DTD、自定义 entity、多个 root、尾部垃圾和非法编码。
+- 一律拒绝 DTD（没有开关）和自定义 entity，也拒绝多个 root、尾部垃圾和非法编码。外部 entity 和 entity 展开都在 DTD 里（XML 1.0 §4.2.2）；WebDAV 不处理外部 entity 时按 [RFC 4918 §20.6](https://www.rfc-editor.org/rfc/rfc4918#section-20.6) 回 `DAV:no-external-entities`。
 - 按 XML 1.0 和 Namespaces in XML 1.0 拒绝：expanded name 相同的属性（§6.3，含两个 prefix 绑定同一 namespace）、root 外的 CDATA/字符引用/非 `S` 空白（§2.1、§2.8 `Misc`）、不在文档开头或重复出现的 XML declaration（§2.8）、含 `--` 或以 `-` 结尾的 comment（§2.5）、文本里的 `]]>`（§2.4）、前面没有空白的属性和含 `<` 的属性值（§3.1），以及违反 Namespaces in XML 1.0 §3/§5 绑定规则的 namespace 声明（声明 `xmlns` 前缀、把 `xml` 绑到别的 namespace、把 XML 或 `xmlns` 的 namespace name 绑给其他前缀或设为 default、`xmlns:p=""` 取消前缀绑定、值不是 URI reference；`xmlns=""` 和 `xmlns:xml` 绑定自身 URI 合法）、不是 `QName` 的元素/属性/声明名（XML 1.0 §2.3、Namespaces §4/§7，如 `<1a/>`、`<a:b:c>`、`xmlns:="…"`），以及作用域内没有绑定的前缀（Namespaces §5，含 `xmlns` 前缀的元素名，§3）。namespace name 一律取声明的 normalized value（Namespaces §2.3）：`xmlns:D="DA&#x56;:"` 在 DOM 和 stream reader 上都是 `DAV:`。scanner、DOM 和 stream reader 规则一致，名称字符表和绑定规则在 crate 内只有一份，writer 也用同一份。
 - 文本和 CDATA 的换行按 XML 1.0 §2.11 归一化：字面的 CRLF 和 CR 读成 LF，`&#13;` 保持为 CR。
 - 对任意 `BufRead` 做有界流式读取，并允许直接跳过或只保留选中的 subtree。
@@ -190,7 +190,6 @@ let policy = XmlSafetyPolicy {
     max_text_bytes: 512 * 1024,
     max_events: 100_000,
     max_namespace_bindings: 128,
-    reject_doctype: true,
 };
 
 validate_xml_input(body, policy)?; // event-only，不构建 DOM
