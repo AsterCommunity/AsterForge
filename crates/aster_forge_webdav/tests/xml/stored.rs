@@ -41,6 +41,7 @@ fn response(property: DavPropertyElement) -> String {
         vec![DavPropStat {
             status: 200,
             properties: vec![property],
+            error: None,
         }],
     );
     let bytes = dav_multistatus_bytes([item], DavMultiStatusLimits::default()).expect("response");

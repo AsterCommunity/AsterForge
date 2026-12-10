@@ -2,19 +2,23 @@ use std::sync::Arc;
 
 use super::LoggedStatement::{Failed, Succeeded};
 use super::StatementLog;
-use crate::{Database, DatabaseConfig, DbError, DbHandles, DbQueryKind, ExecuteSql as _};
+use crate::{DatabaseConfig, DbError, DbHandles, DbQueryKind, ExecuteSql as _};
 
 async fn logged() -> (DbHandles, Arc<StatementLog>) {
     let log = Arc::new(StatementLog::default());
-    let db = Database::connect(&DatabaseConfig {
+    let db = (DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .metrics(log.clone())
     .open()
     .await
-    .expect("open");
+    .expect("open")
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     db.writer()
         .execute_sql("CREATE TABLE items (id integer primary key)")
         .await

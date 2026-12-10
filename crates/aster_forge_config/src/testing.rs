@@ -17,7 +17,7 @@ use crate::system::{ConfigKey, SettingValue, validate_storage_value};
 /// Panics, naming the key and the sample's position, when a sample does not parse or does not
 /// read back as it was stored. The message quotes the samples and stored forms: they are test
 /// data.
-pub fn assert_setting_round_trips<T>(key: &ConfigKey<T>, samples: &[&str])
+pub fn assert_setting_round_trips<T, R>(key: &ConfigKey<T, R>, samples: &[&str])
 where
     T: SettingValue + PartialEq + Debug,
 {

@@ -293,57 +293,92 @@ pub enum DavLivePropertyEvaluationError {
     Property(#[from] DavLivePropertyError),
 }
 
-/// Atomic PROPPATCH execution decision and per-property protocol statuses.
+/// The outcome of one property in a PROPPATCH, as its `propstat` reports it.
+///
+/// A protected property is its own outcome, not a 403: only that refusal carries
+/// `DAV:cannot-modify-protected-property`, so the reason travels typed from the plan to the
+/// `propstat` and is never read back from a status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DavProppatchOutcome {
+    /// The property is protected, so the client may not set or remove it: 403 with
+    /// `DAV:cannot-modify-protected-property`
+    /// ([RFC 4918 §9.2.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.2.1),
+    /// [§16](https://www.rfc-editor.org/rfc/rfc4918#section-16)).
+    Protected,
+    /// Any other outcome, reported with its status and no precondition: 200 when the
+    /// transaction applied, 424 for a property that failed because another did (§9.2.1), or a
+    /// product's own refusal (a 403 "for reasons the server chooses not to specify", 409, 507).
+    Status(StatusCode),
+}
+
+impl DavProppatchOutcome {
+    /// The status of the property's `propstat`.
+    #[must_use]
+    pub const fn status(self) -> StatusCode {
+        match self {
+            Self::Protected => StatusCode::FORBIDDEN,
+            Self::Status(status) => status,
+        }
+    }
+}
+
+/// Atomic PROPPATCH execution decision and per-property outcomes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavProppatchAtomicPlan {
     /// Whether the product adapter should persist every requested property mutation.
     pub apply: bool,
-    /// Status assigned to each property in request order.
-    pub statuses: Vec<StatusCode>,
+    /// Outcome of each property in request order.
+    pub outcomes: Vec<DavProppatchOutcome>,
 }
 
-/// Selects the RFC 4918 atomic PROPPATCH statuses from product-owned protection decisions.
+/// Selects the RFC 4918 atomic PROPPATCH outcomes from product-owned protection decisions.
 ///
-/// When any property is protected, that property receives `403` and every otherwise valid
-/// property receives `424`. If none are protected, every property receives `200` and the adapter
-/// may apply the entire transaction.
+/// When any property is protected, that property is [`DavProppatchOutcome::Protected`] and every
+/// other one fails with `424`. If none are protected, every property receives `200` and the
+/// adapter may apply the entire transaction.
 pub fn plan_atomic_proppatch(protected: impl IntoIterator<Item = bool>) -> DavProppatchAtomicPlan {
     let protected = protected.into_iter().collect::<Vec<_>>();
     let has_protected = protected.iter().any(|protected| *protected);
-    let statuses = protected
+    let outcomes = protected
         .into_iter()
         .map(|protected| {
-            if has_protected {
-                if protected {
-                    StatusCode::FORBIDDEN
-                } else {
-                    StatusCode::FAILED_DEPENDENCY
-                }
+            if !has_protected {
+                DavProppatchOutcome::Status(StatusCode::OK)
+            } else if protected {
+                DavProppatchOutcome::Protected
             } else {
-                StatusCode::OK
+                DavProppatchOutcome::Status(StatusCode::FAILED_DEPENDENCY)
             }
         })
         .collect();
     DavProppatchAtomicPlan {
         apply: !has_protected,
-        statuses,
+        outcomes,
     }
 }
 
-/// Builds one PROPPATCH multistatus item by grouping property outcomes by status.
+/// Builds one PROPPATCH multistatus item, one `propstat` per distinct outcome.
+///
+/// Protected properties and properties refused with a bare 403 are separate `propstat` groups:
+/// only the first carries `DAV:cannot-modify-protected-property`.
 pub fn build_proppatch_item(
     href: String,
-    outcomes: impl IntoIterator<Item = (u16, DavXmlElement)>,
+    outcomes: impl IntoIterator<Item = (DavProppatchOutcome, DavXmlElement)>,
 ) -> DavMultiStatusItem {
-    let mut groups = BTreeMap::<u16, Vec<DavPropertyElement>>::new();
-    for (status, property) in outcomes {
-        groups.entry(status).or_default().push(property.into());
+    let mut groups = BTreeMap::<DavProppatchOutcome, Vec<DavPropertyElement>>::new();
+    for (outcome, property) in outcomes {
+        groups.entry(outcome).or_default().push(property.into());
     }
     DavMultiStatusItem::properties(
         href,
         groups
             .into_iter()
-            .map(|(status, properties)| DavPropStat { status, properties })
+            .map(|(outcome, properties)| DavPropStat {
+                status: outcome.status().as_u16(),
+                properties,
+                error: matches!(outcome, DavProppatchOutcome::Protected)
+                    .then_some(DavErrorCondition::CannotModifyProtectedProperty),
+            })
             .collect(),
     )
 }
@@ -428,12 +463,14 @@ fn propstat_groups(
         groups.push(DavPropStat {
             status: 200,
             properties: ok,
+            error: None,
         });
     }
     if !missing.is_empty() {
         groups.push(DavPropStat {
             status: 404,
             properties: missing,
+            error: None,
         });
     }
     groups

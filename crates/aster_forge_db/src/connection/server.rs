@@ -5,14 +5,14 @@
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 
-use crate::{DbError, Result};
+use crate::{DbOpenError, DriverError, DriverStage, ServerProblem};
 
 /// The oldest `MySQL` Forge supports. `CHECK` constraints are enforced only from 8.0.16 (older
 /// servers parse and ignore them), and `aster_forge_db_migration`'s name-key fill uses row
 /// constructors in a derived table, which need 8.0.19.
 pub(super) const MYSQL_MINIMUM: ServerVersion = ServerVersion::new(8, 0, 19);
 
-/// A database server's version, as its three numbers: what [`DbError::ServerTooOld`] reports,
+/// A database server's version, as its three numbers: what [`ServerProblem::TooOld`] reports,
 /// never the server's own text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ServerVersion {
@@ -80,7 +80,7 @@ impl std::fmt::Display for ServerVersion {
     }
 }
 
-/// A server Forge does not support at all, whatever its version: [`DbError::ServerUnsupported`].
+/// A server Forge does not support at all, whatever its version: [`ServerProblem::Unsupported`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnsupportedServer {
     /// `MariaDB` behind a `mysql://` URL (#174). Its version numbers are not `MySQL`'s, and a
@@ -102,28 +102,28 @@ const MYSQL_SERVER_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
 
 /// The refusal of a server behind a `mysql://` URL whose `VERSION()` is `version` (`None` when it
 /// returned no value) and that has the Aria storage engine or not, or `None` for a supported one.
-pub(super) fn mysql_refusal(version: Option<&str>, aria: bool) -> Option<DbError> {
+pub(super) fn mysql_refusal(version: Option<&str>, aria: bool) -> Option<ServerProblem> {
     // MariaDB's VERSION() carries `-MariaDB` after the version
     // (https://mariadb.com/kb/en/version/), and its numbers (10.x, 11.x) would pass the MySQL
     // minimum. A server started with `--version=…` drops the suffix, so the Aria engine, which
     // every MariaDB has (it holds MariaDB's own internal temporary tables) and MySQL lacks, is
     // the second signal (https://mariadb.com/kb/en/aria/).
     if aria || version.is_some_and(|version| version.contains("-MariaDB")) {
-        return Some(DbError::ServerUnsupported {
+        return Some(ServerProblem::Unsupported {
             server: UnsupportedServer::MariaDb,
             minimum: MYSQL_MINIMUM,
         });
     }
     let Some(version) = version else {
-        return Some(DbError::ServerVersionUnreadable {
+        return Some(ServerProblem::VersionUnreadable {
             minimum: MYSQL_MINIMUM,
         });
     };
     match ServerVersion::parse_mysql(version) {
-        None => Some(DbError::ServerVersionUnreadable {
+        None => Some(ServerProblem::VersionUnreadable {
             minimum: MYSQL_MINIMUM,
         }),
-        Some(found) if found < MYSQL_MINIMUM => Some(DbError::ServerTooOld {
+        Some(found) if found < MYSQL_MINIMUM => Some(ServerProblem::TooOld {
             found,
             minimum: MYSQL_MINIMUM,
         }),
@@ -137,21 +137,27 @@ pub(super) fn mysql_refusal(version: Option<&str>, aria: bool) -> Option<DbError
 ///
 /// # Errors
 ///
-/// [`DbError::ServerTooOld`], [`DbError::ServerUnsupported`] or
-/// [`DbError::ServerVersionUnreadable`]; or the driver error of the query.
-pub(super) async fn check(db: &DatabaseConnection) -> Result<()> {
+/// [`ServerProblem::TooOld`], [`ServerProblem::Unsupported`] or
+/// [`ServerProblem::VersionUnreadable`]; or the driver error of the query.
+pub(super) async fn check(db: &DatabaseConnection) -> Result<(), DbOpenError> {
     let backend = db.get_database_backend();
     if backend != DatabaseBackend::MySql {
         return Ok(());
     }
+    let failed = |error| DbOpenError::Connect(DriverError::new(DriverStage::Operation, error));
     let row = db
         .query_one_raw(Statement::from_string(backend, MYSQL_SERVER_QUERY))
-        .await?;
+        .await
+        .map_err(failed)?;
     let (version, aria): (Option<String>, i64) = match row {
-        Some(row) => (row.try_get_by_index(0)?, row.try_get_by_index(1)?),
+        Some(row) => (
+            row.try_get_by_index(0).map_err(failed)?,
+            row.try_get_by_index(1).map_err(failed)?,
+        ),
         None => (None, 0),
     };
-    mysql_refusal(version.as_deref(), aria > 0).map_or(Ok(()), Err)
+    mysql_refusal(version.as_deref(), aria > 0)
+        .map_or(Ok(()), |problem| Err(DbOpenError::Server(problem)))
 }
 
 #[cfg(test)]

@@ -16,7 +16,8 @@ use crate::{
     },
     wire::response::DavResponse,
     wire::xml::response::{
-        DavMultiStatusItem, DavPropStat, dav_element, dav_property_name_element, dav_text_element,
+        DavMultiStatusItem, DavPropStat, dav_element, dav_error_element, dav_property_name_element,
+        dav_text_element,
     },
     wire::xml::{
         DavComposeError, DavPropertyElement, DavRequestedProperty, DavXmlElement, DavXmlError,
@@ -221,7 +222,11 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
                 href,
                 groups
                     .into_iter()
-                    .map(|(status, properties)| DavPropStat { status, properties })
+                    .map(|(status, properties)| DavPropStat {
+                        status,
+                        properties,
+                        error: None,
+                    })
                     .collect(),
             ))
         }
@@ -415,6 +420,13 @@ fn nested_response_element(item: DavMultiStatusItem) -> DavXmlElement {
             "status",
             status_line(propstat.status),
         )));
+        // Expand-property builds no propstat with a precondition; the branch keeps this grammar
+        // the same as the Multi-Status writer's (RFC 4918 §14.22).
+        if let Some(error) = &propstat.error {
+            element
+                .children
+                .push(DavXmlNode::Element(dav_error_element(error)));
+        }
         response.children.push(DavXmlNode::Element(element));
     }
     response

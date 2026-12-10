@@ -7,8 +7,8 @@ use std::str::FromStr;
 use aster_forge_config::{
     ConfigCoreError, Result,
     system::{
-        ConfigDefinition, ConfigKey, ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue,
-        StorageValue, StringList,
+        ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue, StorageValue,
+        validate_storage_value,
     },
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, SettingError, Switch};
@@ -73,21 +73,27 @@ impl SettingValue for Ttl {
 #[error("requires enabled=true")]
 struct RequiresEnabled;
 
-fn validate_dependency(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Result<()> {
-    lookup.get_config_value("dependency_called");
+fn validate_dependency(
+    lookup: &dyn ConfigValueLookup<Registry>,
+    key: &str,
+    value: &str,
+) -> Result<()> {
+    let _ = DEPENDENCY_CALLED.read(lookup);
     assert!(matches!(value, "1" | "5" | "60"));
-    if lookup.get_config_value("enabled").as_deref() != Some("true") {
+    if !matches!(ENABLED.read(lookup), Ok(true)) {
         return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
     }
     Ok(())
 }
 
-const TTL_SETTING: ConfigKey<Ttl> = ConfigKey::new("ttl", || Ttl::Valid(Bounded::secs::<5>()));
-
-const TTL: ConfigDefinition = TTL_SETTING.definition().validated_with(validate_dependency);
-
 aster_forge_config::define_config_registry! {
-    static REGISTRY = [TTL];
+    static REGISTRY: ConfigRegistry<Registry>;
+    const TTL_SETTING: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()))
+        .validated_with(validate_dependency);
+    /// Read by the validator only to record that it ran.
+    const DEPENDENCY_CALLED: String = ("dependency_called", String::new);
+    /// The switch the dependency needs.
+    const ENABLED: bool = ("enabled", || false);
 }
 
 /// A lookup that records every key it is asked for and has `enabled` set to `enabled`.
@@ -101,33 +107,34 @@ fn recording_lookup(enabled: bool) -> impl Fn(&str) -> Option<String> {
 #[test]
 fn structure_validation_does_not_enforce_domain_rules() {
     for value in ["0", "61", "13", "1.5", "-1"] {
-        REGISTRY.validate_value_structure("ttl", value).unwrap();
+        validate_storage_value(ConfigValueType::Number, value).unwrap();
     }
     for value in ["", "text", "NaN", "inf", "-inf", "1e999"] {
-        assert!(REGISTRY.validate_value_structure("ttl", value).is_err());
+        assert!(validate_storage_value(ConfigValueType::Number, value).is_err());
     }
-    assert!(matches!(
-        REGISTRY.validate_value_structure("unknown", "5"),
-        Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"
-    ));
     assert!(take_stages().is_empty(), "structure checks parse nothing");
 }
 
 #[derive(Clone, Copy, Debug)]
 enum EntryPoint {
     LogicalString,
-    KnownApiValue,
+    StorageString,
     RegisteredOrCustomApiValue,
 }
 
-fn normalize(entry: EntryPoint, lookup: &dyn ConfigValueLookup, value: &str) -> Result<String> {
+fn normalize(
+    entry: EntryPoint,
+    lookup: &dyn ConfigValueLookup<Registry>,
+    value: &str,
+) -> Result<String> {
     match entry {
         EntryPoint::LogicalString => REGISTRY
             .normalize_value(lookup, "ttl", value)
             .map(|value| value.as_str().to_owned()),
-        EntryPoint::KnownApiValue => REGISTRY
-            .value_to_normalized_storage(lookup, "ttl", &ConfigValue::from(value))
-            .map(|value| value.as_str().to_owned()),
+        EntryPoint::StorageString => REGISTRY.storage_value(lookup, "ttl", value).map(|value| {
+            assert!(matches!(value, StorageValue::Registered(_)), "{value:?}");
+            value.as_str().to_owned()
+        }),
         EntryPoint::RegisteredOrCustomApiValue => REGISTRY
             .value_to_storage_for_key(lookup, "ttl", &ConfigValue::from(value))
             .map(|value| {
@@ -141,7 +148,7 @@ fn normalize(entry: EntryPoint, lookup: &dyn ConfigValueLookup, value: &str) -> 
 fn every_full_validation_entry_obeys_stage_order_and_short_circuits() {
     for entry in [
         EntryPoint::LogicalString,
-        EntryPoint::KnownApiValue,
+        EntryPoint::StorageString,
         EntryPoint::RegisteredOrCustomApiValue,
     ] {
         for (input, enabled, expected_stages, expected_value) in [
@@ -162,7 +169,7 @@ fn every_full_validation_entry_obeys_stage_order_and_short_circuits() {
                 Some("5"),
             ),
         ] {
-            let result = normalize(entry, &recording_lookup(enabled), input);
+            let result = normalize(entry, &REGISTRY.lookup(recording_lookup(enabled)), input);
             match expected_value {
                 Some(expected) => assert_eq!(result.unwrap(), expected, "{entry:?}: {input}"),
                 None => assert!(result.is_err(), "{entry:?}: {input}"),
@@ -176,7 +183,7 @@ fn every_full_validation_entry_obeys_stage_order_and_short_circuits() {
 /// error; output the type stores in the wrong shape is a structural refusal.
 #[test]
 fn setting_and_output_refusals_are_classified() {
-    let lookup = recording_lookup(true);
+    let lookup = REGISTRY.lookup(recording_lookup(true));
     let error = REGISTRY.normalize_value(&lookup, "ttl", "61").unwrap_err();
     let ConfigCoreError::InvalidTypedValue { key, source } = &error else {
         panic!("unexpected {error:?}");
@@ -195,7 +202,7 @@ fn setting_and_output_refusals_are_classified() {
 
 #[test]
 fn the_setting_type_enforces_closed_integer_bounds() {
-    let lookup = |key: &str| (key == "enabled").then(|| "true".to_string());
+    let lookup = REGISTRY.lookup(|key: &str| (key == "enabled").then(|| "true".to_string()));
     for (input, expected) in [("1", "1"), ("60", "60"), (" 005 ", "5")] {
         assert_eq!(
             REGISTRY
@@ -226,7 +233,7 @@ fn the_setting_type_enforces_closed_integer_bounds() {
 
 #[test]
 fn missing_dependency_is_rejected() {
-    let lookup = |_: &str| None;
+    let lookup = REGISTRY.lookup(|_: &str| None);
     let error = REGISTRY.normalize_value(&lookup, "ttl", "5").unwrap_err();
     assert!(
         matches!(&error, ConfigCoreError::RejectedValue { key, source }
@@ -237,19 +244,17 @@ fn missing_dependency_is_rejected() {
 
 #[test]
 fn unknown_key_and_wrong_api_shape_do_not_invoke_callbacks() {
-    let lookup = |_: &str| -> Option<String> { panic!("callbacks must not run") };
-    for result in [
+    let lookup = REGISTRY.lookup(|_: &str| -> Option<String> { panic!("callbacks must not run") });
+    assert!(matches!(
         REGISTRY.normalize_value(&lookup, "unknown", "5"),
-        REGISTRY.value_to_normalized_storage(&lookup, "unknown", &ConfigValue::from("5")),
-    ] {
-        assert!(matches!(result, Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"));
-    }
+        Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"
+    ));
+    // A key the registry does not declare is a custom key's value, checked by nothing.
+    assert!(matches!(
+        REGISTRY.storage_value(&lookup, "unknown", "5"),
+        Ok(StorageValue::Custom(_))
+    ));
     let array = ConfigValue::StringArray(vec!["5".to_string()]);
-    assert!(
-        REGISTRY
-            .value_to_normalized_storage(&lookup, "ttl", &array)
-            .is_err()
-    );
     assert!(
         REGISTRY
             .value_to_storage_for_key(&lookup, "ttl", &array)
@@ -260,7 +265,8 @@ fn unknown_key_and_wrong_api_shape_do_not_invoke_callbacks() {
 
 #[test]
 fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
-    let lookup = |_: &str| -> Option<String> { panic!("custom keys have no registry callbacks") };
+    let lookup = REGISTRY
+        .lookup(|_: &str| -> Option<String> { panic!("custom keys have no registry callbacks") });
     for input in [
         "",
         "  custom value  ",
@@ -281,14 +287,16 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
     );
 }
 
+aster_forge_config::define_config_registry! {
+    static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator>;
+    const UNVALIDATED_TTL: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()));
+}
+
 /// Without a dependency validator, the setting's own write check still runs: no definition can
 /// store a value its type refuses.
 #[test]
 fn a_definition_without_a_dependency_validator_still_checks_its_type() {
-    aster_forge_config::define_config_registry! {
-        static WITHOUT_VALIDATOR = [TTL_SETTING.definition()];
-    }
-    let lookup = recording_lookup(false);
+    let lookup = WITHOUT_VALIDATOR.lookup(recording_lookup(false));
     assert_eq!(
         WITHOUT_VALIDATOR
             .normalize_value(&lookup, "ttl", "005")
@@ -305,57 +313,81 @@ fn a_definition_without_a_dependency_validator_still_checks_its_type() {
 
 #[test]
 fn array_and_boolean_structure_boundaries_match_registered_types() {
-    const ARRAY: ConfigKey<StringList> = ConfigKey::new("array", StringList::default);
-    const BOOLEAN: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
-    aster_forge_config::define_config_registry! {
-        static REGISTRY = [ARRAY.definition(), BOOLEAN.definition()];
-    }
     for value in ["[]", r#"["", "https://example.com"]"#] {
-        REGISTRY.validate_value_structure("array", value).unwrap();
+        validate_storage_value(ConfigValueType::StringArray, value).unwrap();
     }
     for value in ["", "null", "{}", "[1]", "[true]", "[null]", "[\"x\",]"] {
         assert!(
-            REGISTRY.validate_value_structure("array", value).is_err(),
+            validate_storage_value(ConfigValueType::StringArray, value).is_err(),
             "{value}"
         );
     }
     for value in ["true", "false"] {
-        REGISTRY.validate_value_structure("boolean", value).unwrap();
+        validate_storage_value(ConfigValueType::Boolean, value).unwrap();
     }
     for value in ["", "yes", "1", "null"] {
         assert!(
-            REGISTRY.validate_value_structure("boolean", value).is_err(),
+            validate_storage_value(ConfigValueType::Boolean, value).is_err(),
             "{value}"
         );
     }
+}
+
+aster_forge_config::define_config_registry! {
+    static BOOLEANS: ConfigRegistry<Booleans>;
+    const SWITCH: Switch = ("boolean", || Switch::from(false));
+    const STRICT: bool = ("strict", || false);
+}
+
+// The same keys read with the other boolean type, as a product that changed a setting's type
+// would: each type takes the stored form.
+aster_forge_config::define_config_registry! {
+    static RETYPED: ConfigRegistry<Retyped>;
+    const SWITCH_AS_BOOL: bool = ("boolean", || false);
+    const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
 }
 
 /// A boolean saved with surrounding whitespace is stored as `true` or `false`, so the strict
 /// reader takes what the write path accepted: a saved value never refuses the next start.
 #[test]
 fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
-    const SWITCH: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
-    const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
-    aster_forge_config::define_config_registry! {
-        static REGISTRY = [SWITCH.definition(), STRICT.definition()];
-    }
-    let lookup = |_: &str| -> Option<String> { None };
+    let nothing = |_: &str| -> Option<String> { None };
     for (key, input, stored, on) in [
         ("boolean", " true", "true", true),
         ("boolean", "false \n", "false", false),
         // The input is trimmed before the setting's type parses it.
         ("strict", " true ", "true", true),
     ] {
-        let normalized = REGISTRY
-            .normalize_value(&lookup, key, input)
+        // Each type's write check stores the same form.
+        let saved = BOOLEANS
+            .normalize_value(&BOOLEANS.lookup(nothing), key, input)
             .unwrap()
             .as_str()
             .to_owned();
-        assert_eq!(normalized, stored);
-        let stored = std::collections::HashMap::from([(key.to_owned(), normalized)]);
-        let as_bool: ConfigKey<bool> = ConfigKey::new(key, || false);
-        let as_switch: ConfigKey<Switch> = ConfigKey::new(key, || Switch::from(false));
-        assert_eq!(as_bool.read(&stored).ok(), Some(on));
-        assert_eq!(as_switch.read(&stored).map(bool::from).ok(), Some(on));
+        let saved_retyped = RETYPED
+            .normalize_value(&RETYPED.lookup(nothing), key, input)
+            .unwrap()
+            .as_str()
+            .to_owned();
+        assert_eq!(
+            (saved.as_str(), saved_retyped.as_str()),
+            (stored, stored),
+            "{key}"
+        );
+        // And each type reads it back.
+        let rows = std::collections::HashMap::from([(key.to_owned(), saved)]);
+        let (in_booleans, in_retyped) = (BOOLEANS.lookup(rows.clone()), RETYPED.lookup(rows));
+        let (as_bool, as_switch) = if key == "boolean" {
+            (
+                SWITCH_AS_BOOL.read(&in_retyped).ok(),
+                SWITCH.read(&in_booleans).map(bool::from).ok(),
+            )
+        } else {
+            (
+                STRICT.read(&in_booleans).ok(),
+                STRICT_AS_SWITCH.read(&in_retyped).map(bool::from).ok(),
+            )
+        };
+        assert_eq!((as_bool, as_switch), (Some(on), Some(on)), "{key}");
     }
 }

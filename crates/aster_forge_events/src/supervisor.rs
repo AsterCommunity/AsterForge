@@ -44,6 +44,21 @@ pub struct EventConnectionObservation {
     pub backoff: Duration,
 }
 
+/// Receives subscriber lifecycle observations.
+pub trait EventConnectionObserver: Send + Sync {
+    /// Records one connection transition.
+    fn observe_event_connection(&self, observation: EventConnectionObservation);
+}
+
+impl<F> EventConnectionObserver for F
+where
+    F: Fn(EventConnectionObservation) + Send + Sync,
+{
+    fn observe_event_connection(&self, observation: EventConnectionObservation) {
+        self(observation);
+    }
+}
+
 /// Reconnect policy for a transient event subscription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventReconnectPolicy {

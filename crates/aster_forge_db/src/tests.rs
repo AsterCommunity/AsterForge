@@ -375,10 +375,6 @@ fn db_errors_display_fixed_text() {
         "the row holding the key disappeared (classified as serialization failure)"
     );
     assert_eq!(
-        DbError::ReaderAlreadyAttached.to_string(),
-        "the database reader is already attached"
-    );
-    assert_eq!(
         DbError::CommitOutcomeUnknown(crate::DriverError::new(
             crate::DriverStage::Commit,
             sea_orm::DbErr::Custom("lost".to_owned()),
@@ -416,7 +412,6 @@ fn retryable_classification_matches_error_kind() {
             "{kind:?} should not be retryable"
         );
     }
-    assert!(!DbError::ReaderAlreadyAttached.is_retryable());
     // A lost connection is classified, but not a transient locking conflict.
     let lost = inferred(DatabaseErrorKind::ConnectionLost);
     assert!(!DatabaseErrorKind::ConnectionLost.is_transient_locking());
@@ -433,7 +428,7 @@ fn commit_outcome_unknown_is_marked_and_not_retryable() {
         crate::DriverStage::Commit,
         sea_orm::DbErr::Custom("connection lost after COMMIT".to_owned()),
     ));
-    assert!(error.commit_outcome_is_unknown());
+    assert_eq!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(error.database_error_kind(), None);
     assert!(!error.is_retryable());
 }
@@ -446,4 +441,163 @@ fn sea_orm_errors_are_driver_errors_at_the_operation_stage() {
         matches!(&error, DbError::Driver(driver) if driver.stage() == crate::DriverStage::Operation)
     );
     assert!(!error.to_string().contains("custom failure"));
+}
+
+/// `DbError::kind` says whether the work may have been applied (#611, review of D): only a
+/// failure before any statement reached the server is `Unavailable`; a connection lost while a
+/// statement ran is `OutcomeUnknown`, since the driver cannot tell before the send from after.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+#[test]
+fn kind_says_whether_the_work_may_have_been_applied() {
+    use crate::{DbErrorKind, DriverError, DriverStage};
+    use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
+    use std::sync::Arc;
+
+    let lost = || {
+        DbErr::Exec(RuntimeErr::SqlxError(Arc::new(sea_orm::sqlx::Error::Io(
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "broken pipe"),
+        ))))
+    };
+    let driver = |stage, error| DbError::Driver(DriverError::new(stage, error));
+    // No connection: nothing was sent, whatever stage the caller named.
+    for error in [
+        DbErr::ConnectionAcquire(ConnAcquireErr::Timeout),
+        DbErr::ConnectionAcquire(ConnAcquireErr::ConnectionClosed),
+        DbErr::Conn(RuntimeErr::Internal("refused".to_owned())),
+    ] {
+        for stage in [DriverStage::Operation, DriverStage::Begin] {
+            let error = driver(stage, error.clone());
+            assert_eq!(error.kind(), DbErrorKind::Unavailable, "{error:?}");
+        }
+    }
+    // The connection broke while a statement ran: it may have applied.
+    let error = driver(DriverStage::Operation, lost());
+    assert_eq!(
+        error.database_error_kind(),
+        Some(DatabaseErrorKind::ConnectionLost)
+    );
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
+    // A lost BEGIN or ROLLBACK, or a COMMIT known not to have been sent, leaves no transaction.
+    for stage in [
+        DriverStage::Begin,
+        DriverStage::Rollback,
+        DriverStage::Commit,
+    ] {
+        let error = driver(stage, lost());
+        assert_eq!(
+            error.kind(),
+            DbErrorKind::RolledBack,
+            "{stage:?}: {error:?}"
+        );
+    }
+    // A failed pool close says nothing about the work before it.
+    let error = driver(DriverStage::Close, lost());
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
+    // A store's inferred conflict, and a deadline that cancelled the work before its COMMIT,
+    // wrote nothing.
+    for error in [
+        DbError::Inferred {
+            kind: DatabaseErrorKind::UniqueConstraint,
+            what: "a key taken by another row",
+        },
+        DbError::PastDeadline {
+            deadline: std::time::Duration::from_millis(5),
+            commit_in_flight: false,
+        },
+    ] {
+        assert_eq!(error.kind(), DbErrorKind::RolledBack, "{error:?}");
+    }
+    let error = DbError::PastDeadline {
+        deadline: std::time::Duration::from_millis(5),
+        commit_in_flight: true,
+    };
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
+    // A statement failure the server did not answer may have followed an applied write.
+    let sqlx = |error: sea_orm::sqlx::Error| DbErr::Exec(RuntimeErr::SqlxError(Arc::new(error)));
+    for error in [
+        sqlx(sea_orm::sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "keepalive",
+        ))),
+        sqlx(sea_orm::sqlx::Error::Tls("handshake".into())),
+        sqlx(sea_orm::sqlx::Error::Protocol(
+            "unexpected message".to_owned(),
+        )),
+        sqlx(sea_orm::sqlx::Error::WorkerCrashed),
+        DbErr::Type("a RETURNING row that did not decode".to_owned()),
+        DbErr::Custom("unknown".to_owned()),
+    ] {
+        let error = driver(DriverStage::Operation, error);
+        assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
+    }
+    // A statement that affected no row applied nothing.
+    for error in [
+        DbErr::RecordNotInserted,
+        DbErr::RecordNotUpdated,
+        DbErr::BackendNotSupported {
+            db: "SQLite",
+            ctx: "refused before it was sent",
+        },
+    ] {
+        let error = driver(DriverStage::Operation, error);
+        assert_eq!(error.kind(), DbErrorKind::RolledBack, "{error:?}");
+    }
+    // A commit whose answer was lost may have committed.
+    let error = DbError::CommitOutcomeUnknown(DriverError::new(DriverStage::Commit, lost()));
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown);
+}
+
+/// A real pool whose one connection is taken: the statement waits for a connection, times out at
+/// acquire and never reaches the server, so it is `Unavailable` (safe to repeat).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn an_acquire_timeout_is_unavailable() {
+    use crate::ExecuteSql as _;
+
+    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
+    options
+        .max_connections(1)
+        .min_connections(1)
+        .acquire_timeout(std::time::Duration::from_millis(50));
+    let db = sea_orm::SqlxSqliteConnector::connect(options)
+        .await
+        .expect("sqlite");
+    let holder = crate::transaction::begin(&db).await.expect("begin");
+    let error = DbError::from(
+        db.execute_sql("SELECT 1")
+            .await
+            .expect_err("no free connection"),
+    );
+    assert!(
+        matches!(&error, DbError::Driver(driver) if driver.stage() == crate::DriverStage::Connect),
+        "{error:?}"
+    );
+    assert_eq!(error.kind(), crate::DbErrorKind::Unavailable);
+    crate::transaction::rollback(holder)
+        .await
+        .expect("rollback");
+}
+
+/// A statement the server refused with an error of its own (here `SQLite`'s constraint failure)
+/// applied nothing: `RolledBack`, on a real connection.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_statement_the_server_refused_is_rolled_back() {
+    use crate::ExecuteSql as _;
+
+    let db = sea_orm::Database::connect("sqlite::memory:")
+        .await
+        .expect("sqlite");
+    db.execute_sql("CREATE TABLE refused (id INTEGER PRIMARY KEY)")
+        .await
+        .expect("table");
+    db.execute_sql("INSERT INTO refused (id) VALUES (1)")
+        .await
+        .expect("row");
+    let error = DbError::from(
+        db.execute_sql("INSERT INTO refused (id) VALUES (1)")
+            .await
+            .expect_err("a taken key"),
+    );
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
 }

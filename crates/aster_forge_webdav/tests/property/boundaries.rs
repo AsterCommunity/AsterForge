@@ -82,23 +82,29 @@ fn standard_live_properties_are_protected_but_unknown_dead_properties_are_not() 
 fn atomic_proppatch_and_response_helpers_preserve_existing_error_boundaries() {
     let success = plan_atomic_proppatch([false, false]);
     assert!(success.apply);
-    assert_eq!(success.statuses, [StatusCode::OK, StatusCode::OK]);
+    assert_eq!(
+        success.outcomes,
+        [
+            DavProppatchOutcome::Status(StatusCode::OK),
+            DavProppatchOutcome::Status(StatusCode::OK)
+        ]
+    );
 
     let rejected = plan_atomic_proppatch([false, true, false]);
     assert!(!rejected.apply);
     assert_eq!(
-        rejected.statuses,
+        rejected.outcomes,
         [
-            StatusCode::FAILED_DEPENDENCY,
-            StatusCode::FORBIDDEN,
-            StatusCode::FAILED_DEPENDENCY,
+            DavProppatchOutcome::Status(StatusCode::FAILED_DEPENDENCY),
+            DavProppatchOutcome::Protected,
+            DavProppatchOutcome::Status(StatusCode::FAILED_DEPENDENCY),
         ]
     );
 
     let item = build_proppatch_item(
         "/documents/".to_owned(),
         [(
-            200,
+            DavProppatchOutcome::Status(StatusCode::OK),
             dav_property_name_element(&property("color", Some("urn:test"), Some("x"))),
         )],
     );

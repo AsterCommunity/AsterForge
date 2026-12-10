@@ -211,6 +211,7 @@ fn property_names<V: DavLivePropertyValueSnapshot>(
         vec![DavPropStat {
             status: 200,
             properties: names,
+            error: None,
         }]
     })
 }

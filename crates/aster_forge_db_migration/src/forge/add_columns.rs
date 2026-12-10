@@ -31,7 +31,7 @@ use super::{ForgeIndex, ForgeTableName};
 /// index is never unique (a [`ForgeIndex::unique`] index fails the build: a unique index over
 /// existing rows can fail on old data or reject an old writer's insert), and nothing drops,
 /// renames or retypes. A contract step
-/// is a different entry type, added when first needed. `test_support::assert_expand_only` checks
+/// is a different entry type, added when first needed. `testing::assert_expand_only` checks
 /// the rendered DDL as well.
 ///
 /// Each step is idempotent: a column is added only when the table lacks it and an index only when

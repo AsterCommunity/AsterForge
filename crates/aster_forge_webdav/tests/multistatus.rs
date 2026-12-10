@@ -27,6 +27,7 @@ fn property_item(href: &str, property_count: usize) -> DavMultiStatusItem {
             properties: (0..property_count)
                 .map(|index| dav_element(&format!("property-{index}")).into())
                 .collect(),
+            error: None,
         }],
     )
 }
@@ -204,6 +205,7 @@ fn complete_writer_rejects_zero_limits_and_invalid_response_forms() {
             vec![DavPropStat {
                 status: 200,
                 properties: vec![dav_element("displayname").into()],
+                error: None,
             }],
         ),
         DavMultiStatusItem::properties("/dav/empty", Vec::new()),
@@ -213,6 +215,7 @@ fn complete_writer_rejects_zero_limits_and_invalid_response_forms() {
             propstats: vec![DavPropStat {
                 status: 200,
                 properties: vec![dav_element("displayname").into()],
+                error: None,
             }],
             error: None,
         },
@@ -222,6 +225,7 @@ fn complete_writer_rejects_zero_limits_and_invalid_response_forms() {
             vec![DavPropStat {
                 status: 1_000,
                 properties: vec![dav_element("displayname").into()],
+                error: None,
             }],
         ),
     ];
@@ -256,6 +260,7 @@ fn complete_writer_maps_real_xml_data_and_depth_failures() {
             vec![DavPropStat {
                 status: 200,
                 properties: vec![property.into()],
+                error: None,
             }],
         )],
         DavMultiStatusLimits::default(),

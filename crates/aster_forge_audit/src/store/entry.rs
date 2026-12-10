@@ -157,7 +157,7 @@ impl std::fmt::Debug for ErrorClass<'_> {
                 .debug_struct("Database")
                 .field("kind", &error.database_error_kind())
                 .field("retryable", &error.is_retryable())
-                .field("commit_outcome_unknown", &error.commit_outcome_is_unknown())
+                .field("outcome", &error.kind().as_str())
                 .finish_non_exhaustive(),
         }
     }

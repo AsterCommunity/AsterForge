@@ -89,7 +89,7 @@ impl fmt::Debug for CheckedValue {
 }
 
 /// A value of a custom key: one the registry does not declare, stored as a scalar string. Only
-/// the registry makes one ([`ConfigRegistry::custom_value`](crate::system::ConfigRegistry::custom_value)),
+/// the registry makes one ([`ConfigRegistry::storage_value`](crate::system::ConfigRegistry::storage_value)),
 /// and it refuses a registered key, so a registered setting never reaches the store this way.
 /// The product owns a custom key's other rules.
 ///

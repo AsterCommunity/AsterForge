@@ -30,17 +30,6 @@ impl Level {
             Self::Trace => "trace",
         }
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn from_tracing(level: tracing::Level) -> Self {
-        match level {
-            tracing::Level::ERROR => Self::Error,
-            tracing::Level::WARN => Self::Warn,
-            tracing::Level::INFO => Self::Info,
-            tracing::Level::DEBUG => Self::Debug,
-            tracing::Level::TRACE => Self::Trace,
-        }
-    }
 }
 
 impl fmt::Display for Level {
