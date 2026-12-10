@@ -122,8 +122,8 @@ async fn a_recent_session_links(backend: Backend) {
     database.cleanup().await;
 }
 
-/// What links nothing: an old sign-in, another browser, a declined flow, an off provider, an
-/// address outside the domain list, a disabled account, another account's address (shown).
+/// What links nothing: an old sign-in, another browser, an off provider, the provider's or the
+/// account's address outside the domain list; another account's address is shown.
 async fn the_link_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
@@ -166,7 +166,36 @@ async fn the_link_is_refused(backend: Backend) {
         complete(&world, &by, &link).await,
         LinkCompletion::NotLinked(NotLinked::DomainNotAllowed)
     );
-    set_policy(&world, |policy| policy.allowed_domains = None);
+    // The provider's address within the list, the account's own outside it (Drive's rule).
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_auth_accounts SET email = 'owner@corp.example' WHERE id = {}",
+            owner.id().get()
+        ))
+        .await
+        .expect("outside the list");
+    set_policy(&world, |policy| {
+        policy.allowed_domains = Some(vec!["example.com".to_owned()]);
+    });
+    assert_eq!(
+        complete(&world, &by, &link).await,
+        LinkCompletion::NotLinked(NotLinked::DomainNotAllowed),
+        "the account's own address"
+    );
+    assert!(mails(&world).is_empty(), "nothing noticed");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The sign-in admission and the flow: a disabled account's or one awaiting activation's session
+/// holds nothing, and a declined flow links nothing later.
+async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let owner = account_by(&world, "user5@example.com").await;
+    let link = to_link(&world, "k3", "user6@example.com").await;
+    let by = session_of(&world, &owner, 0).await;
     world
         .db
         .execute_sql(&format!(
@@ -251,5 +280,6 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
 pub(super) async fn contract(backend: Backend) {
     Box::pin(a_recent_session_links(backend)).await;
     Box::pin(the_link_is_refused(backend)).await;
+    Box::pin(the_account_and_the_flow_must_allow_it(backend)).await;
     Box::pin(the_snapshot_follows_and_never_links(backend)).await;
 }

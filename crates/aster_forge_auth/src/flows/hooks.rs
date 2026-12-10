@@ -79,21 +79,6 @@ pub enum FlowMail<'a> {
 }
 
 impl FlowMail<'_> {
-    /// The account, as read under its lock; `None` for the external mail step, which has none.
-    #[must_use]
-    pub const fn account(&self) -> Option<&Account> {
-        Some(match self {
-            Self::Link(mail) => mail.account,
-            Self::AddressTaken(notice)
-            | Self::PasswordChanged(notice)
-            | Self::SecondFactorRemoved(notice) => notice.account,
-            Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.account,
-            Self::EmailCode(mail) => mail.account,
-            Self::SignInMethodAdded(notice) => notice.account,
-            Self::ExternalMailStep(_) => return None,
-        })
-    }
-
     /// Whom the mail goes to: the account's address, or the one a link or notice names. Forge
     /// sets [`MailOutboxCreate::to_address`] to it whatever the hook wrote.
     #[must_use]

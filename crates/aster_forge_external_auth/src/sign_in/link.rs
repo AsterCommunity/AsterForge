@@ -39,7 +39,7 @@ pub enum NotLinked {
     ProviderSlotTaken,
     /// The provider is gone or off.
     ProviderUnavailable,
-    /// The identity's address is outside the provider's domain list.
+    /// The identity's address, or the account's own, is outside the provider's domain list.
     DomainNotAllowed,
     /// The pending sign-in is gone or expired: "start again".
     Expired,
@@ -251,7 +251,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             .provider_email
             .as_deref()
             .and_then(|email| NormalizedEmail::parse(email).ok());
-        if address.as_ref().is_some_and(|email| !policy.admits(email)) {
+        // The provider's address and the account's own: a domain list admits both (Drive's rule).
+        let own = NormalizedEmail::parse(held.account().email()).ok();
+        if address
+            .iter()
+            .chain(own.iter())
+            .any(|email| !policy.admits(email))
+        {
             return Err(Abort::NotLinked(NotLinked::DomainNotAllowed));
         }
         let held = held.advance::<Identity>();

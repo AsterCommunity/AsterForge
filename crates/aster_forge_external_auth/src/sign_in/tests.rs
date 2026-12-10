@@ -360,7 +360,13 @@ fn flow_policy() -> FlowPolicy {
 }
 
 async fn world_on(db: DatabaseConnection) -> World {
+    world_with_token_clock(db, Arc::new(SystemClock)).await
+}
+
+/// As [`world_on`], the external flows' token store reading `token_clock`.
+async fn world_with_token_clock(db: DatabaseConnection, token_clock: Arc<dyn TimeSource>) -> World {
     let ready = migrate_all(&db).await;
+    let token_ready = migrate_at(&db, token_clock).await;
     seed_accounts(&db, 1..=9).await.expect("accounts");
     if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
         // The seeded ids were written explicitly: move the sequence past them, as the import
@@ -375,7 +381,7 @@ async fn world_on(db: DatabaseConnection) -> World {
     let master = MasterKey::generate();
     let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<3600>())
         .expect("account store");
-    let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master))
+    let tokens = VerificationTokenStore::connect_with(&token_ready, TokenKeys::derive(&master))
         .expect("token store");
     let cooldowns =
         CooldownStore::connect_with(&ready, CooldownKey::derive(&master)).expect("cooldown store");

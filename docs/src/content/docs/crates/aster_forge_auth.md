@@ -806,14 +806,14 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个得到"登录再关联"，不会出错；用户名最多试 5 个 | `two_first_callbacks_create_one_account`（PostgreSQL、MySQL） |
 | O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged` |
 | O55 | 邮件步骤的链接被别处打开（邮件扫描器、另一个浏览器） | 防 | 链接绑定待定流程，确认还要发起浏览器的 cookie；别处回答"在开始的窗口里粘贴"，什么都不写 | `the_confirmation_is_refused` |
-| O56 | 邮件步骤淹没一个邮箱 | 防 | 按身份和按地址各每分钟 1 封、每天 3 封；身份用完回答 429，地址用完回答一样但不铸链接、不寄信 | `the_ask_is_refused_and_limited` |
-| O57 | 邮件步骤暴露地址是否已注册 | 防 | 请求不读账号，回答只取决于身份和流程；只有打开了寄到这个邮箱的链接的人才得知"登录再关联" | `the_ask_is_refused_and_limited`、`an_address_with_an_account_signs_in_to_link` |
+| O56 | 邮件步骤淹没一个邮箱 | 防 | 按身份和按地址各每分钟 1 封、每天 3 封；身份用完回答 429，地址用完回答一样但不铸链接、不寄信。**残余，待 47 接受**：地址额度是所有身份共享的，有三个免费 IdP 账号的人一天内就能让受害者的邮件步骤只回答"已寄出"而收不到信，和 O43 是同一个取舍 | `the_ask_is_refused_and_limited` |
+| O57 | 邮件步骤暴露地址是否已注册 | 防 | 请求不读账号，回答只取决于身份和流程；只有打开了寄到这个邮箱的链接的人才得知"登录再关联"。两种"已寄出"写入一样（流程都延长），只在时间上不同，最多透露"这个地址的邮件步骤额度用完了" | `the_ask_is_refused_and_limited`、`an_address_with_an_account_signs_in_to_link` |
 | O58 | 邮箱确认把身份关联到已有账号（邮箱即关联） | 防 | 确认只建新账号；地址已有账号时回答登录再关联，链接不消费，什么都不关联 | `an_address_with_an_account_signs_in_to_link` |
-| O59 | 关联页把身份关联到别人的或旧的会话的账号 | 防 | 需要 10 分钟内登录过的会话、发起浏览器里存活的待定流程、能登录的账号（与经 provider 登录同一准入）；给账号地址寄"新的登录方式"通知并记审计 | `a_recent_session_links`、`the_link_is_refused` |
+| O59 | 关联页把身份关联到别人的或旧的会话的账号 | 防 | 需要 10 分钟内登录过的会话、发起浏览器里存活的待定流程、能登录的账号（与经 provider 登录同一准入）；provider 有域名列表时，provider 的地址和账号自己的地址都必须在列表里（Drive 的规则）；完成和拒绝只接受带产品 CSRF token 的 POST（`Lax` cookie 会跟着顶层 GET）；给账号地址寄"新的登录方式"通知并记审计 | `a_recent_session_links`、`the_link_is_refused`、`the_account_and_the_flow_must_allow_it` |
 | O60 | 关联或确认期间 provider 被关闭或修改（G1） | 防 | 两步都在 `Provider` 阶段锁并重读 provider；确认的建账号事务里关闭、注册关闭、不在域名列表里都回滚 | `the_link_is_refused`、`the_confirmation_is_refused` |
 | O61 | 邮箱快照被当成关联依据，或显示过时的地址 | 防 | 快照只显示，每次登录跟着 provider 刷新（没有报告就是 `NULL`），从不比较、从不按它找账号 | `the_snapshot_follows_and_never_links` |
 | O62 | 关联请求重复（丢了响应）写两次、寄两封 | 防 | 流程已消费且身份已关联到这个账号时回答 `AlreadyLinked`，什么都不写（G2） | `a_recent_session_links` |
-| O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用 | `an_extension_stops_at_the_cap` |
+| O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用；到上限时 token store 读到的时间已过流程的新期限，回答"重新开始"，什么都不写 | `an_extension_stops_at_the_cap`、`the_ask_at_the_cap_starts_again` |
 
 ### 4. 数据库只读泄漏（A5）
 

@@ -38,7 +38,7 @@ async fn confirm(world: &World, secret: &str, link: &PendingLink) -> MailStepCon
         .expect("confirm")
 }
 
-/// The pending flow's stored expiry and creation, in seconds.
+/// The pending flow's stored creation and expiry, in microseconds.
 pub(super) async fn flow_times(world: &World, link: &PendingLink) -> (i64, i64) {
     let row = world
         .db
@@ -56,7 +56,7 @@ pub(super) async fn flow_times(world: &World, link: &PendingLink) -> (i64, i64) 
     let read = |index| {
         row.try_get_by_index::<chrono::DateTime<chrono::Utc>>(index)
             .expect("time")
-            .timestamp()
+            .timestamp_micros()
     };
     (read(0), read(1))
 }
@@ -80,10 +80,8 @@ async fn a_confirmed_mail_creates_the_account(backend: Backend) {
         let (created, before) = flow_times(&world, &link).await;
         assert_eq!(ask(&world, &link, email).await, MailStepRequest::Sent);
         let (_, after) = flow_times(&world, &link).await;
-        assert!(
-            after >= before && after >= created + 900 - 5,
-            "kept 15 minutes"
-        );
+        assert!(after > before, "kept 15 minutes from the ask");
+        assert!(after - created <= 3_600_000_000, "within the cap");
         let mail = mails(&world).pop().expect("a mail");
         assert_eq!(mail.kind, "external_mail_step");
         assert_eq!(mail.to, email);
@@ -178,6 +176,7 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let link = pending(&world, "r1", "fay@mail.example").await;
+    let untouched = flow_times(&world, &link).await;
     assert_eq!(
         world
             .flows
@@ -213,20 +212,35 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
     set_policy(&world, |policy| policy.enabled = true);
     assert!(mails(&world).is_empty(), "nothing mailed");
     assert_eq!(
+        flow_times(&world, &link).await,
+        untouched,
+        "the refused asks kept the flow as it was"
+    );
+    assert_eq!(
         ask(&world, &link, "fay@mail.example").await,
-        MailStepRequest::Sent
+        MailStepRequest::Sent,
+        "and spent no allowance"
+    );
+    assert!(
+        flow_times(&world, &link).await.1 > untouched.1,
+        "the mailed answer keeps the flow"
     );
     assert!(matches!(
         ask(&world, &link, "fay@mail.example").await,
         MailStepRequest::Limited { .. }
     ));
     let second = pending(&world, "r2", "fay@mail.example").await;
+    let (_, second_before) = flow_times(&world, &second).await;
     assert_eq!(
         ask(&world, &second, "fay@mail.example").await,
         MailStepRequest::Sent,
         "the address's allowance answers the same"
     );
     assert_eq!(mails(&world).len(), 1, "but mails nothing");
+    assert!(
+        flow_times(&world, &second).await.1 > second_before,
+        "the silent answer keeps its flow the same way (N1)"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -259,6 +273,7 @@ async fn the_confirmation_is_refused(backend: Backend) {
         MailStepConfirmation::PasteInStartingWindow
     ));
     set_policy(&world, |policy| policy.registration_open = false);
+    let before = flow_times(&world, &link).await;
     assert_eq!(
         confirm(&world, &secret, &link).await.rejection(),
         Some(MailStepRejection::RegistrationClosed)
@@ -275,6 +290,11 @@ async fn the_confirmation_is_refused(backend: Backend) {
             .is_none(),
         "rolled back"
     );
+    assert_eq!(
+        flow_times(&world, &link).await,
+        before,
+        "the flow untouched"
+    );
     set_policy(&world, |policy| policy.registration_open = true);
     world
         .flows
@@ -288,6 +308,32 @@ async fn the_confirmation_is_refused(backend: Backend) {
         ),
         "a declined flow confirms nothing"
     );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// At the cap the token store may read the clock after the flow's new expiry (its own reading):
+/// the link would outlive the flow, so the ask answers "start again", never an error, and writes
+/// nothing (N3).
+async fn the_ask_at_the_cap_starts_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let now = aster_forge_db::clock::Clock::new(Arc::new(SystemClock) as Arc<dyn TimeSource>)
+        .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
+        .expect("now");
+    let past_the_flow = now + chrono::TimeDelta::hours(2);
+    let world = world_with_token_clock(
+        db,
+        Arc::new(aster_forge_utils::time::ManualClock::new(past_the_flow)),
+    )
+    .await;
+    let link = pending(&world, "t1", "ida@mail.example").await;
+    let before = flow_times(&world, &link).await;
+    assert_eq!(
+        ask(&world, &link, "ida@mail.example").await,
+        MailStepRequest::StartAgain
+    );
+    assert_eq!(flow_times(&world, &link).await, before, "rolled back");
+    assert!(mails(&world).is_empty());
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -311,4 +357,5 @@ pub(super) async fn contract(backend: Backend) {
     Box::pin(an_address_with_an_account_signs_in_to_link(backend)).await;
     Box::pin(the_ask_is_refused_and_limited(backend)).await;
     Box::pin(the_confirmation_is_refused(backend)).await;
+    Box::pin(the_ask_at_the_cap_starts_again(backend)).await;
 }

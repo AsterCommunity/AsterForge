@@ -10,8 +10,8 @@ use aster_forge_auth::sign_in::FirstFactor;
 use aster_forge_auth::stage::{Cooldown, Flow, Identity, NoAccount, Open, Provider, Token};
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownPeriod, CooldownSubject,
-    FoundLink, Lifetime, LinkSecret, TokenTtl, VerificationPurpose, VerificationSubject,
-    VerificationTarget,
+    FoundLink, Lifetime, LinkSecret, TokenTtl, VerificationFieldProblem, VerificationPurpose,
+    VerificationStoreError, VerificationSubject, VerificationTarget,
 };
 use aster_forge_auth::{AuthConnection, AuthTxn};
 use aster_forge_crypto::Sha256Hasher;
@@ -263,7 +263,16 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .plan_link_in(&auth, &EXTERNAL_MAIL_STEP, &flow_subject, Some(&target))
                 .await?;
             let lifetime = Lifetime::new(TokenTtl::secs::<900>()).not_after(expires_at);
-            Some(tokens.mail_link_in(&auth, plan, lifetime).await?)
+            // The flow may end between the flow store's reading and the token store's: at the
+            // cap, the link would outlive it. Start again, as for a flow already gone.
+            match tokens.mail_link_in(&auth, plan, lifetime).await {
+                Ok(mailed) => Some(mailed),
+                Err(VerificationStoreError::InvalidEntry {
+                    problem: VerificationFieldProblem::NotInTheFuture,
+                    ..
+                }) => return Err(Abort::Paste),
+                Err(error) => return Err(error.into()),
+            }
         } else {
             None
         };
@@ -586,17 +595,20 @@ fn step_allowance<E>() -> Result<Allowance, Abort<E>> {
 /// The allowance subject of the flow's identity (its namespace and subject).
 fn identity_subject(flow: &PendingFlow) -> VerificationSubject {
     let mut hasher = Sha256Hasher::new();
-    hasher.update(b"external-identity");
-    hasher.update(flow.namespace.as_str().as_bytes());
-    hasher.update(flow.subject.as_str().as_bytes());
+    // Framed fields: no two (namespace, subject) pairs share an allowance.
+    hasher
+        .update(b"com.astercosm.forge.external_auth/mail-step-identity/v1")
+        .update_framed(flow.namespace.as_str().as_bytes())
+        .update_framed(flow.subject.as_str().as_bytes());
     VerificationSubject::flow(&hasher.finalize())
 }
 
 /// The token subject of the pending flow `flow_hash`.
 fn flow_subject(flow_hash: &FlowHash) -> VerificationSubject {
     let mut hasher = Sha256Hasher::new();
-    hasher.update(b"external-pending-flow");
-    hasher.update(flow_hash.as_str().as_bytes());
+    hasher
+        .update(b"com.astercosm.forge.external_auth/mail-step-flow/v1")
+        .update_framed(flow_hash.as_str().as_bytes());
     VerificationSubject::flow(&hasher.finalize())
 }
 

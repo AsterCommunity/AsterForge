@@ -320,11 +320,13 @@ cutover: stop old instances before the new one migrates. (#139)
   none). `ExternalStores::delete_expired_flows`, `PendingLink::parse`. In `aster_forge_auth`:
   `AccountFlows::mail_external_step_in` / `identity_linked_in`, `FlowMail::{ExternalMailStep,
   SignInMethodAdded}`, `AccountEvent::IdentityLinked`.
-  **Breaking for the unreleased API:** `FlowMail::account` returns `Option<&Account>`;
+  **Breaking for the unreleased API:** `FlowMail::account` is gone (use `recipient()` and each
+  variant's own accessor);
   `ExternalStores::connect` takes the token and cooldown stores and the mail wakeup;
   `ProviderPolicy` gains `display_name`; the pending-flow offer columns (`offer_account_id`,
   `offer_basis`, `offer_email`) are dropped from the unreleased migration entry, and
-  `ExternalIdentityStore::delete_account_in` no longer touches pending flows. Products drop
+  `ExternalIdentityStore::delete_account_in` no longer touches pending flows (a development
+  database that ran the old entry keeps the three columns: recreate it). Products drop
   `link_with_password`.
 - **Email codes as a second factor (#230, #153)** — `AccountFlows::email_codes_in` decides,
   under the account's lock, whether email codes are a second factor of a sign-in's account: a

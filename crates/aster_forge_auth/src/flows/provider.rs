@@ -9,9 +9,7 @@ use aster_forge_validation::identity::username::Username;
 use super::AccountFlows;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{
-    AccountEvent, AccountHooks, AuditedAccount, ExternalStepMail, FlowAudit, FlowMail, MethodNotice,
-};
+use super::hooks::{AccountEvent, AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
 use crate::AuthTxn;
 use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, NewStanding};
 use crate::stage::{NoAccount, Open};
@@ -199,27 +197,21 @@ impl<H: AccountHooks> AccountFlows<H> {
         external_account: &str,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
-        let inner = &self.inner;
-        let account = held.account();
         let key = fresh_key(AccountEvent::IdentityLinked.as_str())?;
         let notice = FlowMail::SignInMethodAdded(MethodNotice {
-            account,
+            account: held.account(),
             provider,
             external_account,
             key: &key,
         });
-        inner.queue_mail_in(held.auth(), &notice, context).await?;
-        inner
-            .audit_in(
-                held.auth(),
-                &FlowAudit {
-                    event: AccountEvent::IdentityLinked,
-                    account: AuditedAccount::Live(account),
-                    actor: None,
-                    repeat: false,
-                    key: &key,
-                },
+        self.inner
+            .queue_mail_and_audit(
+                held,
+                &notice,
+                AccountEvent::IdentityLinked,
+                false,
                 context,
+                None,
             )
             .await
     }
