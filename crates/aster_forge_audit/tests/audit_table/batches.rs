@@ -387,7 +387,9 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
             .require::<AuditLogStore>()
             .run()
             .await
-            .expect("preflight"), ())
+            .expect("preflight"),
+            (),
+        )
         .expect("store");
         connections.push((connection, store));
     }

@@ -185,8 +185,8 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
             ]);
         db.execute(&insert).await.expect("seed legacy row");
     }
-    let store = MailOutboxStore::connect(&adopt(&db).await.expect("adopt"), instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect(&adopt(&db).await.expect("adopt"), instance()).expect("store");
     assert!(!has_table(&db, "mail_outbox").await);
     assert_eq!(count_rows(&db, TABLE).await, 3);
     assert_eq!(

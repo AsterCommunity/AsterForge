@@ -70,8 +70,7 @@ pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
 pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     let row = enqueue(&store, &db, request("message-id@example.com"))
         .await
@@ -131,8 +130,7 @@ pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Back
 pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     let row = enqueue(&store, &db, request("unsent@example.com"))
         .await

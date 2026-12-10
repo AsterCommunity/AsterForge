@@ -238,7 +238,9 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
         .require::<AuditLogStore>()
         .run()
         .await
-        .expect("preflight"), ())
+        .expect("preflight"),
+        (),
+    )
     .expect("other store");
     let entry = AuditLogCreate {
         idempotency_key: key("snapshot:1"),
@@ -397,7 +399,9 @@ pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Bac
             .require::<AuditLogStore>()
             .run()
             .await
-            .expect("preflight"), ())
+            .expect("preflight"),
+            (),
+        )
         .expect("store");
         connections.push((connection, store));
     }

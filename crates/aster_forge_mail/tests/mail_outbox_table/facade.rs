@@ -7,8 +7,7 @@ use super::*;
 pub(super) async fn facade_round_trip(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(0, 2));
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let address = format!("{}@example.com", long("a", 255 - "@example.com".len()));
     // A product's own code at the column's width.
     let code = format!("share_notice_{}", long("x", 64 - "share_notice_".len()));
@@ -234,8 +233,7 @@ pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(10, 0));
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let scenario = Scenario::new();
     let inserted = scenario
         .arm("mail_outbox_create.after_insert")

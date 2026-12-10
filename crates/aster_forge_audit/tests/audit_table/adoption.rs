@@ -279,7 +279,9 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
             )),
         )
         .await
-        .expect("pre-adoption"), ())
+        .expect("pre-adoption"),
+        (),
+    )
     .expect("store");
     let taken = create(
         &store,

@@ -546,9 +546,8 @@ async fn accounts_from_before_the_entry_are_recorded(database: TestDatabase) {
     )
     .await
     .expect("the rest");
-    let store =
-        AccountStore::connect(&ready, crate::accounts::RegistrationWindow::secs::<3600>())
-            .expect("store");
+    let store = AccountStore::connect(&ready, crate::accounts::RegistrationWindow::secs::<3600>())
+        .expect("store");
     assert!(
         store.any_ever_in(&db).await.expect("any"),
         "accounts existed before the entry: first-run setup stays closed"

@@ -17,8 +17,7 @@ fn utc(text: &str) -> DateTime<Utc> {
 pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let sub_micro = Duration::nanoseconds(999);
     let cases = [
         (at(0, 1) + sub_micro, at(0, 1)),
@@ -121,8 +120,7 @@ fn leap_second(nanos: u32) -> DateTime<Utc> {
 pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let before = utc("2016-12-31T23:59:59.999999Z");
     let next_second = utc("2017-01-01T00:00:00Z");
     for reading in [
@@ -387,8 +385,7 @@ pub(super) async fn a_failed_stamp_rolls_back_and_a_retry_queues_once(backend: B
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(30, 0));
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("once:1"),
         ..request("once@example.com")

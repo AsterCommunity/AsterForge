@@ -111,8 +111,7 @@ fn spawn_runner(
 pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let sender = memory_sender();
     let wakeup = TaskWakeup::default();
     let consumer = MailOutboxConsumer::new(
@@ -144,8 +143,7 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
 pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let mut ids = Vec::new();
     for to in ["a@example.com", "b@example.com", "c@example.com"] {
         ids.push(
@@ -212,8 +210,7 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
 pub(super) async fn an_unstarted_claim_is_released(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let row = enqueue(&store, &db, request("unstarted@example.com"))
         .await
         .expect("enqueue")
@@ -266,9 +263,8 @@ pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
     .await
     .expect("recorded connection");
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(handles.writer(), &clock).await, instance())
-            .expect("store");
+    let store = MailOutboxStore::connect(&ready_at(handles.writer(), &clock).await, instance())
+        .expect("store");
     for to in ["a@example.com", "b@example.com"] {
         let _queued = enqueue(&store, &db, request(to))
             .await
@@ -313,8 +309,7 @@ pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
 pub(super) async fn a_send_started_too_late_is_released_unsent(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let row = enqueue(&store, &db, request("late-send@example.com"))
         .await
         .expect("enqueue")
@@ -479,8 +474,7 @@ pub(super) async fn a_failed_claim_releases_the_batch_claimed_so_far(backend: Ba
 async fn a_claim_waits_for_a_write_of_the_same_row(backend: Backend, holder_sql: &str, what: &str) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let row = enqueue(&store, &db, request("raced@example.com"))
         .await
         .expect("enqueue")
@@ -490,8 +484,8 @@ async fn a_claim_waits_for_a_write_of_the_same_row(backend: Backend, holder_sql:
         .await
         .expect("session")
         .expect("not SQLite");
-    let waiter = MailOutboxStore::connect(&ready_at(&waiter_db, &clock).await, instance())
-        .expect("store");
+    let waiter =
+        MailOutboxStore::connect(&ready_at(&waiter_db, &clock).await, instance()).expect("store");
     let sender = memory_sender();
     let consumer = MailOutboxConsumer::new(
         waiter,
