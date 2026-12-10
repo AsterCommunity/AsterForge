@@ -2,6 +2,7 @@ use super::{
     RateLimit, RateLimitKeyExtractor, RateLimiterConfig, TrustedProxies,
     TrustedProxyIpKeyExtractor, build_ip_rate_limit_config,
 };
+use crate::rate_limit::sweep_probe::SweepProbe;
 use crate::rate_limit::{RateLimitTier, memory_limiter, test_tier};
 use actix_web::dev::ServiceRequest;
 use actix_web::{
@@ -729,13 +730,19 @@ async fn requests_sweep_expired_buckets_without_a_product_call() {
         .await;
         assert_eq!(response.status(), StatusCode::OK);
     }
-    assert_eq!(config.limiter.tracked_keys(), 100);
+    let probe = SweepProbe::new();
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 100);
 
     clock.advance(Duration::from_mins(2));
-    let response = actix_test::call_service(&app, keyed_request("fresh").to_request()).await;
+    let response = probe
+        .run(actix_test::call_service(
+            &app,
+            keyed_request("fresh").to_request(),
+        ))
+        .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(config.limiter.sweeps(), 1);
-    assert_eq!(config.limiter.tracked_keys(), 1);
+    assert_eq!(probe.sweeps(), 1);
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
 }
 
 #[actix_web::test]
@@ -748,12 +755,23 @@ async fn request_path_sweeps_exactly_at_the_interval_boundary() {
     )
     .await;
     let tick = Duration::from_nanos(1);
+    let probe = SweepProbe::new();
     clock.advance(Duration::from_secs(30).saturating_sub(tick));
-    actix_test::call_service(&app, keyed_request("a").to_request()).await;
-    assert_eq!(config.limiter.sweeps(), 0);
+    probe
+        .run(actix_test::call_service(
+            &app,
+            keyed_request("a").to_request(),
+        ))
+        .await;
+    assert_eq!(probe.sweeps(), 0);
     clock.advance(tick);
-    actix_test::call_service(&app, keyed_request("b").to_request()).await;
-    assert_eq!(config.limiter.sweeps(), 1);
+    probe
+        .run(actix_test::call_service(
+            &app,
+            keyed_request("b").to_request(),
+        ))
+        .await;
+    assert_eq!(probe.sweeps(), 1);
 }
 
 #[actix_web::test]
@@ -774,8 +792,14 @@ async fn sweep_keeps_the_remaining_quota_of_live_buckets() {
         assert_eq!(response.status(), expected);
     }
     clock.advance(Duration::from_mins(1));
-    actix_test::call_service(&app, keyed_request("other").to_request()).await;
-    assert_eq!(config.limiter.sweeps(), 1);
+    let probe = SweepProbe::new();
+    probe
+        .run(actix_test::call_service(
+            &app,
+            keyed_request("other").to_request(),
+        ))
+        .await;
+    assert_eq!(probe.sweeps(), 1);
     for expected in [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS] {
         let response = actix_test::call_service(&app, keyed_request("busy").to_request()).await;
         assert_eq!(
@@ -803,7 +827,7 @@ async fn rotating_keys_keep_tracked_buckets_bounded() {
             let response = actix_test::call_service(&app, keyed_request(&key).to_request()).await;
             assert_eq!(response.status(), StatusCode::OK);
         }
-        peak = peak.max(config.limiter.tracked_keys());
+        peak = peak.max(SweepProbe::new().tracked_keys(|| config.retain_recent()));
         clock.advance(Duration::from_secs(1));
     }
     assert_eq!(peak, 2 * per_interval);
@@ -821,11 +845,10 @@ async fn explicit_retain_recent_on_the_config_still_sweeps_and_keeps_live_keys()
     actix_test::call_service(&app, keyed_request("old").to_request()).await;
     clock.advance(Duration::from_secs(90));
     actix_test::call_service(&app, keyed_request("live").to_request()).await;
-    config.retain_recent();
-    assert_eq!(config.limiter.tracked_keys(), 2);
+    let probe = SweepProbe::new();
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 2);
     clock.advance(Duration::from_secs(30));
-    config.retain_recent();
-    assert_eq!(config.limiter.tracked_keys(), 1);
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
     let response = actix_test::call_service(&app, keyed_request("live").to_request()).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 }
@@ -834,6 +857,7 @@ async fn explicit_retain_recent_on_the_config_still_sweeps_and_keeps_live_keys()
 fn concurrent_worker_apps_share_one_sweep_per_interval() {
     let (clock, config) = header_config(10, 1);
     let workers = 4;
+    let probe = SweepProbe::new();
     for round in 1..=3_u64 {
         clock.advance(Duration::from_secs(10));
         let barrier = std::sync::Barrier::new(workers);
@@ -841,8 +865,9 @@ fn concurrent_worker_apps_share_one_sweep_per_interval() {
             for worker in 0..workers {
                 let config = config.clone();
                 let barrier = &barrier;
+                let probe = probe.clone();
                 scope.spawn(move || {
-                    actix_web::rt::System::new().block_on(async move {
+                    actix_web::rt::System::new().block_on(probe.clone().run(async move {
                         let app = actix_test::init_service(
                             App::new()
                                 .wrap(RateLimit::new(&config))
@@ -854,10 +879,10 @@ fn concurrent_worker_apps_share_one_sweep_per_interval() {
                             let key = format!("{round}-{worker}-{request}");
                             actix_test::call_service(&app, keyed_request(&key).to_request()).await;
                         }
-                    });
+                    }));
                 });
             }
         });
-        assert_eq!(config.limiter.sweeps(), round);
+        assert_eq!(probe.sweeps(), round);
     }
 }

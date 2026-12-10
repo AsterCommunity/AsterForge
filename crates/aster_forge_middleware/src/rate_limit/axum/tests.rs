@@ -1,4 +1,5 @@
 use super::*;
+use crate::rate_limit::sweep_probe::SweepProbe;
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
@@ -387,11 +388,15 @@ async fn ip_limit_sweeps_expired_peers_without_a_product_call() {
     for peer in 0..100 {
         assert_eq!(status(&router, peer_request(peer)).await, StatusCode::OK);
     }
-    assert_eq!(config.limiter.tracked_keys(), 100);
+    let probe = SweepProbe::new();
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 100);
     clock.advance(Duration::from_mins(2));
-    assert_eq!(status(&router, peer_request(1_000)).await, StatusCode::OK);
-    assert_eq!(config.limiter.sweeps(), 1);
-    assert_eq!(config.limiter.tracked_keys(), 1);
+    assert_eq!(
+        probe.run(status(&router, peer_request(1_000))).await,
+        StatusCode::OK
+    );
+    assert_eq!(probe.sweeps(), 1);
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
 }
 
 #[tokio::test]
@@ -399,12 +404,13 @@ async fn ip_limit_sweeps_exactly_at_the_interval_boundary() {
     let (clock, config) = fake_ip_config(30, 1);
     let router = fake_ip_app(&config);
     let tick = Duration::from_nanos(1);
+    let probe = SweepProbe::new();
     clock.advance(Duration::from_secs(30).saturating_sub(tick));
-    status(&router, peer_request(1)).await;
-    assert_eq!(config.limiter.sweeps(), 0);
+    probe.run(status(&router, peer_request(1))).await;
+    assert_eq!(probe.sweeps(), 0);
     clock.advance(tick);
-    status(&router, peer_request(2)).await;
-    assert_eq!(config.limiter.sweeps(), 1);
+    probe.run(status(&router, peer_request(2))).await;
+    assert_eq!(probe.sweeps(), 1);
 }
 
 #[tokio::test]
@@ -419,8 +425,9 @@ async fn ip_limit_sweep_keeps_the_remaining_quota_of_live_peers() {
         assert_eq!(status(&router, peer_request(1)).await, expected);
     }
     clock.advance(Duration::from_mins(1));
-    status(&router, peer_request(2)).await;
-    assert_eq!(config.limiter.sweeps(), 1);
+    let probe = SweepProbe::new();
+    probe.run(status(&router, peer_request(2))).await;
+    assert_eq!(probe.sweeps(), 1);
     assert_eq!(status(&router, peer_request(1)).await, StatusCode::OK);
     let response = router.clone().oneshot(peer_request(1)).await.unwrap();
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -438,7 +445,7 @@ async fn rotating_ipv6_peers_keep_tracked_buckets_bounded() {
             let request = peer_request(interval * per_interval + peer);
             assert_eq!(status(&router, request).await, StatusCode::OK);
         }
-        peak = peak.max(config.limiter.tracked_keys());
+        peak = peak.max(SweepProbe::new().tracked_keys(|| config.retain_recent()));
         clock.advance(Duration::from_secs(1));
     }
     assert_eq!(peak, 2 * per_interval as usize);
@@ -451,11 +458,10 @@ async fn explicit_retain_recent_on_the_ip_config_still_sweeps_and_keeps_live_pee
     status(&router, peer_request(1)).await;
     clock.advance(Duration::from_secs(90));
     status(&router, peer_request(2)).await;
-    config.retain_recent();
-    assert_eq!(config.limiter.tracked_keys(), 2);
+    let probe = SweepProbe::new();
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 2);
     clock.advance(Duration::from_secs(30));
-    config.retain_recent();
-    assert_eq!(config.limiter.tracked_keys(), 1);
+    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
     assert_eq!(
         status(&router, peer_request(2)).await,
         StatusCode::TOO_MANY_REQUESTS
@@ -466,14 +472,16 @@ async fn explicit_retain_recent_on_the_ip_config_still_sweeps_and_keeps_live_pee
 async fn concurrent_requests_run_at_most_one_sweep_per_interval() {
     let (clock, config) = fake_ip_config(10, 1);
     let router = fake_ip_app(&config);
+    let probe = SweepProbe::new();
     for round in 1..=3_u32 {
         clock.advance(Duration::from_secs(10));
         let mut jobs = Vec::new();
         for peer in 0..64 {
             let router = router.clone();
+            let probe = probe.clone();
             jobs.push(tokio::spawn(async move {
-                router
-                    .oneshot(peer_request(round * 1_000 + peer))
+                probe
+                    .run(router.oneshot(peer_request(round * 1_000 + peer)))
                     .await
                     .unwrap()
                     .status()
@@ -482,7 +490,7 @@ async fn concurrent_requests_run_at_most_one_sweep_per_interval() {
         for job in jobs {
             assert_eq!(job.await.unwrap(), StatusCode::OK);
         }
-        assert_eq!(config.limiter.sweeps(), u64::from(round));
+        assert_eq!(probe.sweeps(), u64::from(round));
     }
 }
 
@@ -528,11 +536,15 @@ async fn keyed_limit_sweeps_expired_keys_without_a_product_call() {
             StatusCode::OK
         );
     }
-    assert_eq!(limiter.sweeping().tracked_keys(), 50);
+    let probe = SweepProbe::new();
+    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 50);
     clock.advance(Duration::from_mins(2));
-    assert_eq!(status(&router, keyed("Fresh")).await, StatusCode::OK);
-    assert_eq!(limiter.sweeping().sweeps(), 1);
-    assert_eq!(limiter.sweeping().tracked_keys(), 1);
+    assert_eq!(
+        probe.run(status(&router, keyed("Fresh"))).await,
+        StatusCode::OK
+    );
+    assert_eq!(probe.sweeps(), 1);
+    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 1);
     assert_eq!(
         status(&router, keyed(" fresh ")).await,
         StatusCode::TOO_MANY_REQUESTS

@@ -1,4 +1,5 @@
 use super::*;
+use crate::rate_limit::sweep_probe::SweepProbe;
 use governor::clock::FakeRelativeClock;
 use std::num::{NonZeroU32, NonZeroU64};
 #[test]
@@ -107,13 +108,31 @@ async fn normalized_string_limiter_can_be_disabled() {
     assert!(limiter.check("admin@example.com").await.is_none());
     assert!(limiter.check("admin@example.com").await.is_none());
 }
-fn fake_limiter(
-    seconds_per_request: u64,
-    burst: u32,
-) -> (
-    FakeRelativeClock,
-    SweepingKeyedLimiter<u32, FakeRelativeClock>,
-) {
+/// A limiter whose sweeps are read from their events.
+struct Probed {
+    limiter: SweepingKeyedLimiter<u32, FakeRelativeClock>,
+    probe: SweepProbe,
+}
+
+impl Probed {
+    fn check(&self, key: &u32) -> Result<(), RateLimitRejection> {
+        self.probe.capture(|| self.limiter.check(key))
+    }
+
+    fn retain_recent(&self) {
+        self.probe.capture(|| self.limiter.retain_recent());
+    }
+
+    fn sweeps(&self) -> u64 {
+        self.probe.sweeps()
+    }
+
+    fn tracked_keys(&self) -> usize {
+        self.probe.tracked_keys(|| self.limiter.retain_recent())
+    }
+}
+
+fn fake_limiter(seconds_per_request: u64, burst: u32) -> (FakeRelativeClock, Probed) {
     let clock = FakeRelativeClock::default();
     let quota = rate_limit_quota(
         crate::rate_limit::GcraLimitConfig::new(
@@ -122,7 +141,13 @@ fn fake_limiter(
         )
         .unwrap(),
     );
-    (clock.clone(), SweepingKeyedLimiter::new(quota, clock))
+    (
+        clock.clone(),
+        Probed {
+            limiter: SweepingKeyedLimiter::new(quota, clock),
+            probe: SweepProbe::new(),
+        },
+    )
 }
 
 #[test]
@@ -397,6 +422,7 @@ async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
         ),
         clock.clone(),
     );
+    let probe = SweepProbe::new();
     for user in 0..100 {
         assert!(
             limiter
@@ -405,11 +431,16 @@ async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
                 .is_none()
         );
     }
-    assert_eq!(limiter.sweeping().tracked_keys(), 100);
+    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 100);
     clock.advance(Duration::from_mins(2));
-    assert!(limiter.check(" Fresh@Example.com ").await.is_none());
-    assert_eq!(limiter.sweeping().sweeps(), 1);
-    assert_eq!(limiter.sweeping().tracked_keys(), 1);
+    assert!(
+        probe
+            .run(limiter.check(" Fresh@Example.com "))
+            .await
+            .is_none()
+    );
+    assert_eq!(probe.sweeps(), 1);
+    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 1);
     assert!(limiter.check("fresh@example.com").await.is_some());
 }
 
@@ -432,11 +463,10 @@ async fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
     clock.advance(Duration::from_secs(90));
     assert!(limiter.check("live").await.is_none());
     // 90s is below old's 120s expiry; a product sweep keeps both.
-    limiter.retain_recent();
-    assert_eq!(limiter.sweeping().tracked_keys(), 2);
+    let probe = SweepProbe::new();
+    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 2);
     clock.advance(Duration::from_secs(30));
-    limiter.retain_recent();
-    assert_eq!(limiter.sweeping().tracked_keys(), 1);
+    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 1);
     assert!(
         limiter.check("live").await.is_some(),
         "the live key keeps its count"
@@ -459,7 +489,10 @@ async fn disabled_normalized_limiter_tracks_nothing() {
     for user in 0..10 {
         assert!(limiter.check(&format!("user{user}")).await.is_none());
     }
-    assert_eq!(limiter.sweeping().tracked_keys(), 0);
+    assert_eq!(
+        SweepProbe::new().tracked_keys(|| limiter.retain_recent()),
+        0
+    );
 }
 
 #[tokio::test]
