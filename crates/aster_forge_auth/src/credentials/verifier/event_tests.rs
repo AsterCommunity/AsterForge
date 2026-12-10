@@ -46,7 +46,7 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        "test:login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),
@@ -214,7 +214,7 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        "test:login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),

@@ -359,7 +359,7 @@ fn hasher() -> PasswordHashRuntime {
 async fn verifier(clock: &Arc<ManualClock>) -> CredentialVerifier<UsernamePolicy> {
     let backoff = LoginBackoff::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
-        "test-login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::default(),
         clock.clone() as Arc<dyn TimeSource>,
     );
@@ -510,6 +510,7 @@ async fn contract(backend: Backend) {
     registration::an_assumed_account_has_no_activation_mail(backend).await;
     registration::a_taken_address_answers_as_a_free_one(backend).await;
     registration::taken_address_notices_have_their_own_allowance(backend).await;
+    Box::pin(holds::a_hold_answers_as_an_account_would(backend)).await;
     activation::the_activation_needs_the_password(backend).await;
     activation::the_activation_clears_the_allowance(backend).await;
     activation::a_live_link_is_refused_for_a_changed_account(backend).await;
@@ -555,6 +556,14 @@ async fn postgres_flows() {
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
     activation::two_confirmations_of_one_link_activate_once(Backend::Postgres).await;
+    Box::pin(holds::a_concurrent_create_of_a_held_name_waits(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(holds::registrations_with_one_taken_address_do_not_deadlock(
+        Backend::Postgres,
+    ))
+    .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
@@ -571,12 +580,22 @@ async fn mysql_flows() {
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
     activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
     activation::two_confirmations_of_one_link_activate_once(Backend::MySql).await;
+    Box::pin(holds::a_concurrent_create_of_a_held_name_waits(
+        Backend::MySql,
+    ))
+    .await;
+    Box::pin(holds::registrations_with_one_taken_address_do_not_deadlock(
+        Backend::MySql,
+    ))
+    .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
 }
 
 #[path = "flows/activation.rs"]
 mod activation;
+#[path = "flows/holds.rs"]
+mod holds;
 #[path = "flows/losses.rs"]
 mod losses;
 #[cfg(feature = "database-container-tests")]

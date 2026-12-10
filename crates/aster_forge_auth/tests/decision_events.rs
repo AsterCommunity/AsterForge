@@ -18,11 +18,12 @@ use aster_forge_auth::mfa::{
     ImportedTotp, MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome, TotpImport,
     TotpImportSecret,
 };
+use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
-    Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict,
-    CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, LinkKey, TokenKeys,
-    TokenTtl, VerificationPurpose, VerificationSubject, VerificationTokenStore,
+    Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodePolicy, CodeVerdict, CooldownKey,
+    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenKeys, TokenTtl,
+    VerificationPurpose, VerificationSubject, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
@@ -111,10 +112,7 @@ async fn issue_code_and_link(
 
 /// The token store under fixed keys.
 fn token_store(ready: &ForgeReady) -> VerificationTokenStore {
-    let keys = TokenKeys::new(
-        CodeHashKey::new(&[0x42; 32]).expect("key"),
-        LinkKey::new(&[0x24; 32]).expect("link key"),
-    );
+    let keys = TokenKeys::derive(&master());
     VerificationTokenStore::connect_with(ready, keys).expect("store")
 }
 
@@ -322,18 +320,32 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
             .await
             .expect("import");
         for expected in [SecondFactorOutcome::Rejected.as_str(), "limited"] {
-            let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
+            let account = accounts
+                .find_in(&db, ALICE)
+                .await
+                .expect("find")
+                .expect("seeded");
+            let first = FirstFactor::passkey(&account, PasskeyVerification::PresenceOnly);
+            let decided = with_transaction(&AuthConnection::new(&db), async |auth| {
+                let SignInLock::Pending(pending) = accounts
+                    .lock_first_factor(auth, &first)
+                    .await
+                    .expect("lock")
+                else {
+                    panic!("the account may sign in");
+                };
                 store
-                    .verify_totp_in(
-                        hold(&accounts, auth, ALICE).await.advance::<Mfa>().auth(),
+                    .second_factor_in(
+                        pending.advance::<Mfa>(),
+                        SecondFactorInput::Totp("canary"),
                         &budget,
-                        "canary",
                     )
                     .await
+                    .map(|decision| decision.as_str())
             })
             .await
             .expect("verify");
-            assert_eq!(outcome.as_str(), expected);
+            assert_eq!(decided, expected);
         }
     })
     .await;

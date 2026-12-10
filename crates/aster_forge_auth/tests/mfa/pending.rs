@@ -13,9 +13,7 @@ use aster_forge_auth::sessions::{
 use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_auth::sign_in::{ContinuedLock, SignInLock};
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput};
-use aster_forge_auth::tokens::{
-    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
-};
+use aster_forge_auth::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier};
 
 use super::sign_in::StepError;
 use super::*;
@@ -452,20 +450,13 @@ pub(super) async fn sessions_on(ready: &ForgeReady, clock: Arc<dyn TimeSource>) 
     let domain = || JwtDomain::new("issuer", "local-web").expect("domain");
     Sessions::connect(
         ready,
-        SessionTokens::new(
-            JwtSigner::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                Arc::new(RandomIdSource),
-            ),
-            JwtVerifier::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                JwtLeeway::secs::<0>(),
-                clock,
-            ),
-        )
-        .expect("one key and domain"),
+        SessionTokens::new(JwtVerifier::new(
+            JwtKey::hmac(KEY).expect("key"),
+            domain(),
+            JwtLeeway::secs::<0>(),
+            clock,
+        ))
+        .expect("a key long enough"),
     )
     .await
     .expect("session store")

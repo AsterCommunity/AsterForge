@@ -78,7 +78,7 @@ impl MfaStore {
     /// [`MfaStoreError::Budget`],
     /// [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`].
-    pub async fn use_recovery_code_in(
+    pub(crate) async fn use_recovery_code_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
         budget: &SecondFactorBudget,

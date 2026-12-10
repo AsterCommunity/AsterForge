@@ -356,12 +356,12 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 /// at [`stage::Open`]: pass it where `aster_forge_db`'s transaction boundaries take a connection.
 ///
 /// ```ignore
-/// let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
+/// let removed = with_transaction(&AuthConnection::new(&db), async |auth| {
 ///     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
-///         return Ok(SecondFactorOutcome::Rejected);
+///         return Ok(None);
 ///     };
 ///     let mfa = held.advance::<Mfa>();
-///     store.verify_totp_in(mfa.auth(), &budget, &code).await
+///     store.delete_account_in(mfa.auth()).await.map(Some)
 /// })
 /// .await?;
 /// ```
