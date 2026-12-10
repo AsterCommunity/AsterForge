@@ -1,0 +1,619 @@
+//! Administration (§3.7): every change under the administrator's lock, with the product's say,
+//! the session version, the reset links, the notices and the audit.
+
+use std::num::{NonZeroU32, NonZeroU64};
+
+use aster_forge_auth::accounts::AccountStoreError;
+use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
+use aster_forge_auth::credentials::{DEFAULT_MAX_PASSWORD_BYTES, NewPasswordHash};
+use aster_forge_auth::flows::{AdminOutcome, FlowError, OtherWaysIn};
+use aster_forge_auth::mfa::{RecoveryCodeCount, SecondFactorBudget};
+use aster_forge_auth::sessions::{
+    Actor, AdminLock, PasswordChangeProof, Recency, SessionProof, SessionTokens, Sessions,
+};
+use aster_forge_auth::sign_in::{
+    FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
+};
+use aster_forge_auth::stage::Mfa;
+use aster_forge_auth::tokens::{
+    JwtDomain, JwtKey, JwtLeeway, JwtVerifier, Restriction, TokenLifetime, TokenLifetimes,
+};
+use aster_forge_cache::{GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy};
+use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_validation::identity::username::UsernamePolicy;
+
+use super::reset::confirm_reset;
+use super::*;
+
+pub(super) const LIFETIMES: TokenLifetimes = TokenLifetimes {
+    access: TokenLifetime::secs::<600>(),
+    refresh: TokenLifetime::secs::<86_400>(),
+};
+
+/// The world's session store, its tokens verified at the world's clock.
+pub(super) async fn sessions(world: &World) -> Sessions {
+    let key = || JwtKey::hmac([9; 32]).expect("key");
+    let domain = || JwtDomain::new("issuer", "web").expect("domain");
+    let tokens = SessionTokens::new(JwtVerifier::new(
+        key(),
+        domain(),
+        JwtLeeway::secs::<0>(),
+        world.clock.clone() as Arc<dyn TimeSource>,
+    ))
+    .expect("tokens");
+    Sessions::connect(&world.ready, tokens)
+        .await
+        .expect("sessions")
+}
+
+pub(super) async fn budget(world: &World) -> SecondFactorBudget {
+    let limiter = GcraLimiter::new(
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        RedisEvictionPolicy::RequireNoEviction,
+        world.clock.clone() as Arc<dyn TimeSource>,
+    )
+    .await
+    .expect("limiter");
+    SecondFactorBudget::new(
+        limiter,
+        GcraLimitConfig::new(
+            NonZeroU64::new(1).expect("seconds"),
+            NonZeroU32::new(1_000).expect("burst"),
+        )
+        .expect("limit"),
+        ReverseDns::new("com.example.test.admin"),
+        GcraFallback::Local,
+    )
+}
+
+pub(super) fn mfa(world: &World) -> MfaStore {
+    MfaStore::connect(&world.ready, MfaSecretKeys::new(master())).expect("mfa")
+}
+
+/// Signs `id` in with a passkey (both factors): its access token, and the restriction.
+pub(super) async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (String, Restriction) {
+    let account = find_account(world, id).await;
+    let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
+    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    let issued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
+            panic!("the account may sign in");
+        };
+        let SignInDecision::Completed(signed_in) = store
+            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .await
+            .expect("second factor")
+        else {
+            panic!("a passkey with user verification signs in");
+        };
+        Ok::<_, AccountStoreError>(sessions.issue_in(signed_in, LIFETIMES).await?.1)
+    })
+    .await
+    .expect("issue");
+    let access_token = issued.into_tokens().access_token;
+    let live = sessions
+        .live(&access_token)
+        .await
+        .expect("live")
+        .expect("a live session");
+    (access_token, live.restriction())
+}
+
+pub(super) async fn find_account(world: &World, id: i64) -> Account {
+    world
+        .accounts
+        .find_in(&world.db, AccountId::new(id))
+        .await
+        .expect("find")
+        .expect("live")
+}
+
+/// Makes `change` to `target` from the server's command line, in its own transaction.
+pub(super) async fn administer(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    target: i64,
+    change: AdminChange<'_>,
+) -> (AdminOutcome, bool) {
+    administer_as(world, flows, &Actor::Offline, target, change).await
+}
+
+async fn administer_as(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    actor: &Actor<'_>,
+    target: i64,
+    change: AdminChange<'_>,
+) -> (AdminOutcome, bool) {
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let AdminLock::Held(held) = accounts
+            .lock_for_admin(auth, actor, AccountId::new(target), Recency::Any)
+            .await
+            .map_err(FlowError::Accounts)?
+        else {
+            panic!("the target is live and the actor signed in");
+        };
+        let done = flows.administer_in(held, &[change], &"admin").await?;
+        Ok::<_, FlowError<HookFailed>>((done.outcome(), done.mailed()))
+    })
+    .await
+    .expect("administer")
+}
+
+pub(super) fn admin_events(audits: &[(AccountEvent, AccountId, String)]) -> Vec<AccountEvent> {
+    audits
+        .iter()
+        .map(|(event, _, _)| *event)
+        .filter(|event| {
+            matches!(
+                event,
+                AccountEvent::Administered(_) | AccountEvent::AdministrationRefused(_)
+            )
+        })
+        .collect()
+}
+
+pub(super) async fn notices(world: &World, template: &str) -> usize {
+    world
+        .db
+        .query_one_raw(Statement::from_sql_and_values(
+            world.db.get_database_backend(),
+            match world.db.get_database_backend() {
+                DatabaseBackend::Postgres => {
+                    "SELECT COUNT(*) FROM aster_forge_mail_outbox WHERE template_code = $1"
+                }
+                _ => "SELECT COUNT(*) FROM aster_forge_mail_outbox WHERE template_code = ?",
+            },
+            [template.into()],
+        ))
+        .await
+        .expect("count")
+        .expect("a row")
+        .try_get_by_index::<i64>(0)
+        .expect("count")
+        .try_into()
+        .expect("count")
+}
+
+/// "Must change password" (47, 2026-12-09): signed out everywhere, the next session restricted
+/// to the change (a password-change proof takes it, a session proof does not), and no bearer
+/// session for a launcher. Audited, no mail.
+pub(super) async fn a_required_password_change_signs_out_everywhere(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (before, _) = sign_in(&world, &sessions, 1).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        administer(&world, &flows, 1, AdminChange::RequirePasswordChange).await,
+        (AdminOutcome::Done, false)
+    );
+    assert!(
+        sessions.live(&before).await.expect("live").is_none(),
+        "every session ended"
+    );
+    let account = find_account(&world, 1).await;
+    assert!(account.must_change_password());
+    assert_eq!(account.session_version().value(), 2);
+    let (token, restriction) = sign_in(&world, &sessions, 1).await;
+    assert_eq!(restriction, Restriction::MustChangePassword);
+    let live = sessions.live(&token).await.expect("live").expect("live");
+    assert!(SessionProof::new(&live).is_err(), "not a full session");
+    assert!(PasswordChangeProof::new(&live).is_ok(), "the change works");
+    assert_eq!(
+        admin_events(&world.audits().await),
+        [AccountEvent::Administered(
+            AdminAction::RequirePasswordChange
+        )]
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A temporary password (R8): set, a change due, signed out everywhere, the outstanding reset
+/// link ended (it was issued before; a new request issues a new one), the notice mailed, audited.
+/// With "remove other ways in", the product's credentials go too. An account awaiting a claim
+/// becomes assumed; a disabled one is refused with only the refusal audited.
+pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    for (id, standing, status) in [
+        (1, "proven", "active"),
+        (2, "awaiting_claim", "active"),
+        (3, "assumed", "disabled"),
+    ] {
+        seed(&world.db, id, standing, status).await;
+    }
+    deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+    let link = super::activation::last_link(&world, "user1@example.com").await;
+    let hash = temporary_password(&world).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        administer(
+            &world,
+            &flows,
+            1,
+            AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
+        )
+        .await,
+        (AdminOutcome::Done, true)
+    );
+    let account = find_account(&world, 1).await;
+    assert!(account.has_password() && account.must_change_password());
+    assert_eq!(account.session_version().value(), 2);
+    assert!(
+        matches!(
+            confirm_reset(&flows, &link, "a password of my own").await,
+            aster_forge_auth::flows::PasswordReset::LinkNotValid
+        ),
+        "the link issued before is dead"
+    );
+    assert_eq!(notices(&world, "password_changed").await, 1);
+    assert!(
+        world
+            .hooks
+            .0
+            .credentials_removed
+            .lock()
+            .expect("removed")
+            .is_empty(),
+        "kept"
+    );
+    assert_eq!(
+        administer(
+            &world,
+            &flows,
+            2,
+            AdminChange::TemporaryPassword(&hash, OtherWaysIn::Remove)
+        )
+        .await,
+        (AdminOutcome::Done, true)
+    );
+    assert_eq!(
+        find_account(&world, 2).await.standing(),
+        EmailStanding::Assumed,
+        "claimed by the administrator: the proof waived, not supplied"
+    );
+    assert_eq!(
+        *world.hooks.0.credentials_removed.lock().expect("removed"),
+        [AccountId::new(2)],
+        "the other ways in removed"
+    );
+    assert_eq!(
+        administer(
+            &world,
+            &flows,
+            3,
+            AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
+        )
+        .await,
+        (AdminOutcome::Refused, false)
+    );
+    let disabled = find_account(&world, 3).await;
+    assert!(!disabled.has_password(), "nothing written");
+    assert_eq!(disabled.session_version().value(), 1);
+    assert_eq!(
+        admin_events(&world.audits().await),
+        [
+            AccountEvent::Administered(AdminAction::TemporaryPassword),
+            AccountEvent::Administered(AdminAction::TemporaryPassword),
+            AccountEvent::AdministrationRefused(AdminAction::TemporaryPassword),
+        ]
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Disabling ends sessions and the reset link issued before; enabling again doesn't bring the
+/// link back. Each status change once: the same status again is nothing to do. "Sign out
+/// everywhere" moves the version alone.
+pub(super) async fn disabling_ends_the_reset_links(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 4, "assumed", "active").await;
+    deliver(&world, &[(MailFlow::PasswordReset, "user4@example.com")]).await;
+    let link = super::activation::last_link(&world, "user4@example.com").await;
+    let (flows, _worker) = world.flows();
+    let disable = AdminChange::Status(AccountStatus::Disabled);
+    let enable = AdminChange::Status(AccountStatus::Active);
+    assert_eq!(
+        administer(&world, &flows, 4, disable).await.0,
+        AdminOutcome::Done
+    );
+    assert_eq!(
+        administer(&world, &flows, 4, disable).await.0,
+        AdminOutcome::NothingToDo
+    );
+    assert_eq!(
+        administer(&world, &flows, 4, enable).await.0,
+        AdminOutcome::Done
+    );
+    let account = find_account(&world, 4).await;
+    assert_eq!(account.status(), AccountStatus::Active);
+    assert_eq!(account.session_version().value(), 3, "both changes");
+    assert!(
+        matches!(
+            confirm_reset(&flows, &link, "a password of my own").await,
+            aster_forge_auth::flows::PasswordReset::LinkNotValid
+        ),
+        "the link issued before the disabling stays dead once enabled"
+    );
+    assert_eq!(
+        administer(&world, &flows, 4, AdminChange::EndSessions)
+            .await
+            .0,
+        AdminOutcome::Done
+    );
+    assert_eq!(find_account(&world, 4).await.session_version().value(), 4);
+    assert_eq!(
+        admin_events(&world.audits().await),
+        [
+            AccountEvent::Administered(AdminAction::Disable),
+            AccountEvent::Administered(AdminAction::Enable),
+            AccountEvent::Administered(AdminAction::EndSessions),
+        ]
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Activating an account awaiting activation makes it assumed and ends its window, so the
+/// removal leaves it alone; any other account: nothing to do.
+pub(super) async fn activation_by_an_administrator_ends_the_window(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    super::registration::registered(&world, "alice").await;
+    seed(&world.db, 5, "proven", "active").await;
+    let alice = super::registration::find(&world, "alice")
+        .await
+        .expect("alice")
+        .id()
+        .get();
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        administer(&world, &flows, alice, AdminChange::Activate)
+            .await
+            .0,
+        AdminOutcome::Done
+    );
+    let account = find_account(&world, alice).await;
+    assert_eq!(account.standing(), EmailStanding::Assumed);
+    assert_eq!(account.registration_expires_at(), None);
+    assert_eq!(
+        administer(&world, &flows, 5, AdminChange::Activate).await.0,
+        AdminOutcome::NothingToDo
+    );
+    world.clock.set(at(T0 + 3600));
+    let removed = flows
+        .delete_unactivated(NonZeroU32::new(100).expect("limit"))
+        .await
+        .expect("upkeep");
+    assert_eq!(removed.accounts, 0, "{removed:?}");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Removing the second factors deletes the TOTP secret and the recovery codes, ends the sessions
+/// and mails the notice; with none, nothing to do (no version bump, no mail).
+pub(super) async fn removing_second_factors_ends_sessions(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 6, "proven", "active").await;
+    let store = mfa(&world);
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let held = hold(&accounts, auth, AccountId::new(6)).await;
+        let mfa = held.advance::<Mfa>();
+        store
+            .replace_recovery_codes_in(mfa.auth(), RecoveryCodeCount::new::<2>())
+            .await
+            .map(|_| ())
+    })
+    .await
+    .expect("recovery codes");
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        administer(&world, &flows, 6, AdminChange::RemoveSecondFactor).await,
+        (AdminOutcome::Done, true)
+    );
+    assert_eq!(
+        store
+            .status(AccountId::new(6))
+            .await
+            .expect("status")
+            .recovery_codes_remaining,
+        0
+    );
+    assert_eq!(find_account(&world, 6).await.session_version().value(), 2);
+    assert_eq!(notices(&world, "second_factor_removed").await, 1);
+    assert_eq!(
+        administer(&world, &flows, 6, AdminChange::RemoveSecondFactor).await,
+        (AdminOutcome::NothingToDo, false)
+    );
+    assert_eq!(find_account(&world, 6).await.session_version().value(), 2);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A rename claims the name as a registration does: another account's name (live or deleted) or
+/// a registration's hold is taken; the old name is free afterwards; the same name is nothing to
+/// do; an account awaiting activation is not renamed.
+pub(super) async fn a_rename_claims_the_name(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 7, "proven", "active").await;
+    seed(&world.db, 8, "proven", "active").await;
+    // A deleted account keeps its name: nobody takes it.
+    seed(&world.db, 11, "proven", "active").await;
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET deleted_at = updated_at, email = NULL, \
+             email_standing = NULL, email_proven_at = NULL, status = 'disabled' WHERE id = 11"
+        ))
+        .await
+        .expect("deleted");
+    super::registration::registered(&world, "alice").await;
+    assert_eq!(
+        super::registration::answer(&world, "bobby", "user8@example.com").await,
+        super::registration::Answer::CheckYourMail,
+        "bobby is held: the address is taken"
+    );
+    let name = |text: &str| UsernamePolicy::ASCII_4_TO_16.parse(text).expect("name");
+    let (flows, _worker) = world.flows();
+    for (taken, why) in [
+        ("user8", "another account"),
+        ("user11", "a deleted account"),
+        ("bobby", "a hold"),
+        ("alice", "a registration"),
+    ] {
+        assert_eq!(
+            administer(&world, &flows, 7, AdminChange::Rename(&name(taken)))
+                .await
+                .0,
+            AdminOutcome::UsernameTaken,
+            "{why}"
+        );
+    }
+    assert_eq!(
+        administer(&world, &flows, 7, AdminChange::Rename(&name("user7")))
+            .await
+            .0,
+        AdminOutcome::NothingToDo
+    );
+    assert_eq!(
+        administer(&world, &flows, 7, AdminChange::Rename(&name("carol")))
+            .await
+            .0,
+        AdminOutcome::Done
+    );
+    assert_eq!(find_account(&world, 7).await.username(), "carol");
+    assert_eq!(
+        administer(&world, &flows, 8, AdminChange::Rename(&name("user7")))
+            .await
+            .0,
+        AdminOutcome::Done,
+        "the old name is free"
+    );
+    let alice = super::registration::find(&world, "alice")
+        .await
+        .expect("alice")
+        .id()
+        .get();
+    assert_eq!(
+        administer(&world, &flows, alice, AdminChange::Rename(&name("dave")))
+            .await
+            .0,
+        AdminOutcome::AwaitsActivation
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The product decides every change under the lock, and is told who acts: a session's account,
+/// or `None` from the command line. A refusal writes only its audit, naming the actor.
+pub(super) async fn the_product_decides_and_the_actor_is_audited(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 9, "proven", "active").await;
+    seed(&world.db, 10, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (token, _) = sign_in(&world, &sessions, 9).await;
+    let live = sessions.live(&token).await.expect("live").expect("live");
+    let proof = SessionProof::new(&live).expect("a full session");
+    let (flows, _worker) = world.flows();
+    world.hooks.0.refuse_admin.store(true, Ordering::SeqCst);
+    assert_eq!(
+        administer_as(
+            &world,
+            &flows,
+            &Actor::Session(&proof),
+            10,
+            AdminChange::EndSessions
+        )
+        .await,
+        (AdminOutcome::Refused, false)
+    );
+    assert_eq!(find_account(&world, 10).await.session_version().value(), 1);
+    world.hooks.0.refuse_admin.store(false, Ordering::SeqCst);
+    assert_eq!(
+        administer_as(
+            &world,
+            &flows,
+            &Actor::Session(&proof),
+            10,
+            AdminChange::EndSessions
+        )
+        .await
+        .0,
+        AdminOutcome::Done
+    );
+    assert_eq!(
+        administer(&world, &flows, 10, AdminChange::EndSessions)
+            .await
+            .0,
+        AdminOutcome::Done
+    );
+    assert_eq!(
+        *world.hooks.0.admin_asked.lock().expect("asked"),
+        [
+            (Some(AccountId::new(9)), AdminAction::EndSessions),
+            (Some(AccountId::new(9)), AdminAction::EndSessions),
+            (None, AdminAction::EndSessions),
+        ]
+    );
+    let audits = world.audits().await;
+    let admin: Vec<_> = audits
+        .iter()
+        .filter(|(event, _, _)| {
+            matches!(
+                event,
+                AccountEvent::Administered(_) | AccountEvent::AdministrationRefused(_)
+            )
+        })
+        .map(|(event, actor, _)| (*event, actor.get()))
+        .collect();
+    assert_eq!(
+        admin,
+        [
+            (
+                AccountEvent::AdministrationRefused(AdminAction::EndSessions),
+                9
+            ),
+            (AccountEvent::Administered(AdminAction::EndSessions), 9),
+            (AccountEvent::Administered(AdminAction::EndSessions), 10),
+        ],
+        "the actor, or the account itself from the command line"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A temporary password the verifier hashed, as a product passes one.
+pub(super) async fn temporary_password(world: &World) -> NewPasswordHash {
+    world
+        .credentials
+        .hash_new_password("temporary one")
+        .await
+        .expect("hash")
+        .expect("within the limit")
+}
+
+/// A temporary password over the verifier's limit is refused before any hash: no account gets a
+/// password its sign-in would refuse unhashed.
+pub(super) async fn an_over_long_temporary_password_is_refused(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    assert!(
+        world
+            .credentials
+            .hash_new_password(&"x".repeat(DEFAULT_MAX_PASSWORD_BYTES.get::<usize>() + 1))
+            .await
+            .expect("no hash")
+            .is_none()
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

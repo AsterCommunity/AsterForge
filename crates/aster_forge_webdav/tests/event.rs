@@ -220,10 +220,9 @@ fn absent_and_failing_observers_do_not_change_authoritative_completion() {
 /// Parses a request head for `target` as a transport does; a head's target only comes from
 /// parsing. The test then sets the parsed fields it controls.
 fn parsed_head(method: DavMethod, target: &str) -> DavRequestHead {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("/webdav{target}").parse().expect("request URI");
     let request_target =
         DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");

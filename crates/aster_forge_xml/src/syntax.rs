@@ -353,17 +353,14 @@ pub(crate) fn map_quick_xml_error_at(
     error: quick_xml::Error,
     error_position: u64,
     input: &[u8],
-    reject_doctype: bool,
 ) -> XmlError {
-    if reject_doctype
-        && matches!(
-            error,
-            quick_xml::Error::Syntax(quick_xml::errors::SyntaxError::InvalidBangMarkup)
-        )
-        && usize::try_from(error_position.saturating_add(byte_order_mark_length(input)))
-            .ok()
-            .and_then(|position| input.get(position..))
-            .is_some_and(|input| input.starts_with(b"<!ENTITY"))
+    if matches!(
+        error,
+        quick_xml::Error::Syntax(quick_xml::errors::SyntaxError::InvalidBangMarkup)
+    ) && usize::try_from(error_position.saturating_add(byte_order_mark_length(input)))
+        .ok()
+        .and_then(|position| input.get(position..))
+        .is_some_and(|input| input.starts_with(b"<!ENTITY"))
     {
         XmlSafetyError::ExternalEntity.into()
     } else {

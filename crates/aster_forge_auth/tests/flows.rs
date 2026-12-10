@@ -36,16 +36,17 @@ use std::sync::{Arc, Mutex};
 
 use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{Account, AccountStore};
+use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, DeletedAccount};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountEvent, AccountFlows, AccountHooks, DeferredMailWorker, DeliveryDeadline, FlowAudit,
-    FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn,
-    RequestRefused,
+    AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, AuditedAccount,
+    DeferredMailWorker, DeliveryDeadline, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow,
+    MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused, SecondFactors,
 };
+use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
 use aster_forge_auth::stage::Account as AccountStage;
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, CooldownStore,
@@ -130,6 +131,21 @@ struct Record {
     fail_removal: Mutex<HashSet<AccountId>>,
     /// Accounts whose credentials the product removed, as `remove_credentials_in` was asked.
     credentials_removed: Mutex<Vec<AccountId>>,
+    /// Accounts the product ran its step 1 of a deletion for, as `account_deleted_in` was asked.
+    deleted: Mutex<Vec<AccountId>>,
+    /// `account_deleted_in` records the purge task in `product_purge_tasks`.
+    purge_table: std::sync::atomic::AtomicBool,
+    /// `account_deleted_in` fails after recording the purge task.
+    fail_deletion: std::sync::atomic::AtomicBool,
+    /// The account each administrative audit named while live, with its status, for the
+    /// deletion's audit.
+    audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
+    /// `may_administer_in` refuses every change.
+    refuse_admin: std::sync::atomic::AtomicBool,
+    /// `may_administer_in` refuses renames.
+    refuse_rename: std::sync::atomic::AtomicBool,
+    /// What `may_administer_in` was asked: the actor and the action.
+    admin_asked: Mutex<Vec<(Option<AccountId>, AdminAction)>>,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
@@ -226,12 +242,15 @@ impl AccountHooks for Hooks {
                 "expires_at": link.expires_at().timestamp(),
                 "repeat": link.is_repeat(),
             }),
-            FlowMail::AddressTaken(_) | FlowMail::PasswordChanged(_) => serde_json::json!({}),
+            FlowMail::AddressTaken(_)
+            | FlowMail::PasswordChanged(_)
+            | FlowMail::SecondFactorRemoved(_) => serde_json::json!({}),
         };
         let template_code = match mail {
             FlowMail::Link(link) => template(link.flow()),
             FlowMail::AddressTaken(_) => template(MailFlow::AddressTaken),
             FlowMail::PasswordChanged(_) => PASSWORD_CHANGED,
+            FlowMail::SecondFactorRemoved(_) => SECOND_FACTOR_REMOVED,
         };
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {
@@ -263,12 +282,22 @@ impl AccountHooks for Hooks {
             self.0.failing_audits.store(failing - 1, Ordering::SeqCst);
             return Err(HookFailed { retryable: false });
         }
+        if let (AccountEvent::Administered(action), AuditedAccount::Live(account)) =
+            (audit.event(), audit.account())
+        {
+            self.0
+                .audited_live
+                .lock()
+                .expect("audited")
+                .push((action, account.status()));
+        }
         if self.0.audit_off.load(Ordering::SeqCst) {
             return Ok(None);
         }
         Ok(Some(AuditLogCreate {
             idempotency_key: audit.idempotency_key().clone(),
-            user_id: audit.account().id().get(),
+            // The administrator for an administrative change, else the account.
+            user_id: audit.actor().unwrap_or(audit.account().id()).get(),
             action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),
             entity_id: Some(audit.account().id().get()),
@@ -277,6 +306,55 @@ impl AccountHooks for Hooks {
             ip_address: None,
             user_agent: Some((*context).to_owned()),
         }))
+    }
+
+    /// Refuses while `refuse_admin` is set.
+    fn may_delete_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &Account,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, AdminAction::Delete));
+        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
+    }
+
+    /// Refuses while `refuse_admin` is set.
+    fn may_release_name_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &DeletedAccount,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, AdminAction::ReleaseName));
+        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
+    }
+
+    /// Records what it was asked; refuses everything while `refuse_admin` is set.
+    fn may_administer_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &Account,
+        change: &AdminChange<'_>,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, change.action()));
+        let refused = self.0.refuse_admin.load(Ordering::SeqCst)
+            || (matches!(change, AdminChange::Rename(_))
+                && self.0.refuse_rename.load(Ordering::SeqCst));
+        std::future::ready(Ok(!refused))
     }
 
     /// Records the account: the test product has no credentials of its own.
@@ -291,6 +369,27 @@ impl AccountHooks for Hooks {
             .expect("removed")
             .push(account.id());
         std::future::ready(Ok(()))
+    }
+
+    async fn account_deleted_in(
+        &self,
+        txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        account: &Account,
+    ) -> Result<(), HookFailed> {
+        self.0.deleted.lock().expect("deleted").push(account.id());
+        if self.0.purge_table.load(Ordering::SeqCst) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "INSERT INTO product_purge_tasks (account_id) VALUES ({})",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+        }
+        if self.0.fail_deletion.load(Ordering::SeqCst) {
+            return Err(HookFailed { retryable: false });
+        }
+        Ok(())
     }
 
     /// Removes nothing of its own (the test product has no rows); a kept account first writes to
@@ -332,6 +431,8 @@ impl AccountHooks for Hooks {
 /// The template of `flow`'s mail.
 /// The template of the "password changed" notice a reset queues.
 const PASSWORD_CHANGED: MailTemplateCode = MailTemplateCode::new("password_changed");
+/// The template of the notice that an administrator removed the second factors.
+const SECOND_FACTOR_REMOVED: MailTemplateCode = MailTemplateCode::new("second_factor_removed");
 
 const fn template(flow: MailFlow) -> MailTemplateCode {
     match flow {
@@ -347,7 +448,7 @@ const FLOWS: [MailFlow; 3] = [
     MailFlow::AddressTaken,
 ];
 
-const EVENTS: [AccountEvent; 9] = [
+const EVENTS: [AccountEvent; 10] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -357,7 +458,20 @@ const EVENTS: [AccountEvent; 9] = [
     AccountEvent::PasswordReset,
     AccountEvent::CredentialsRemoved,
     AccountEvent::ResetRefused,
+    AccountEvent::PasswordChanged,
 ];
+
+/// Every event, the administrative ones of each action included.
+fn every_event() -> impl Iterator<Item = AccountEvent> {
+    EVENTS
+        .into_iter()
+        .chain(AdminAction::ALL.into_iter().flat_map(|action| {
+            [
+                AccountEvent::Administered(action),
+                AccountEvent::AdministrationRefused(action),
+            ]
+        }))
+}
 
 // --- Accounts, stores, policy -------------------------------------------------------------------
 
@@ -467,6 +581,7 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
         ForgeMigrations::new()
             .extend(aster_forge_auth::accounts::migrations())
             .extend(aster_forge_auth::verification::migrations())
+            .extend(aster_forge_auth::mfa::migrations())
             .extend(aster_forge_mail::migrations())
             .extend(aster_forge_audit::migrations()),
         &lock(),
@@ -484,6 +599,9 @@ fn flow_stores(ready: &ForgeReady) -> FlowStores {
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
         aster_forge_utils::id::RuntimeId::generate(),
+        SecondFactors::Mfa(
+            MfaStore::connect(ready, MfaSecretKeys::new(master())).expect("mfa store"),
+        ),
     )
     .expect("stores")
 }
@@ -527,7 +645,9 @@ impl World {
             .query_all_raw(Statement::from_string(
                 self.db.get_database_backend(),
                 "SELECT template_code, to_address, payload_json, status \
-                 FROM aster_forge_mail_outbox WHERE template_code <> 'password_changed' ORDER BY id",
+                 FROM aster_forge_mail_outbox \
+                 WHERE template_code NOT IN ('password_changed', 'second_factor_removed') \
+                 ORDER BY id",
             ))
             .await
             .expect("outbox rows")
@@ -567,8 +687,7 @@ impl World {
             .map(|row| {
                 let action_name = row.try_get_by_index::<String>(0).expect("action");
                 (
-                    EVENTS
-                        .into_iter()
+                    every_event()
                         .find(|event| event.as_str() == action_name)
                         .expect("an account event"),
                     AccountId::new(row.try_get_by_index::<i64>(1).expect("user")),
@@ -716,6 +835,37 @@ async fn contract(backend: Backend) {
     reset::links_issued_before_a_reset_die_with_it(backend).await;
     reset::password_sign_in_off_refuses_the_reset(backend).await;
     reset::a_reset_proves_an_account_awaiting_activation(backend).await;
+    Box::pin(admin::a_required_password_change_signs_out_everywhere(
+        backend,
+    ))
+    .await;
+    Box::pin(admin::a_temporary_password_ends_the_reset_links(backend)).await;
+    Box::pin(admin::disabling_ends_the_reset_links(backend)).await;
+    Box::pin(admin::activation_by_an_administrator_ends_the_window(
+        backend,
+    ))
+    .await;
+    Box::pin(admin::removing_second_factors_ends_sessions(backend)).await;
+    Box::pin(admin::a_rename_claims_the_name(backend)).await;
+    Box::pin(admin::the_product_decides_and_the_actor_is_audited(backend)).await;
+    Box::pin(admin::an_over_long_temporary_password_is_refused(backend)).await;
+    Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
+    Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
+    Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
+    Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
+    Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
+    Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
+    Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
+    Box::pin(deletion::ids_are_never_reused(backend)).await;
+    Box::pin(password::a_change_keeps_this_session_and_ends_the_rest(
+        backend,
+    ))
+    .await;
+    Box::pin(password::a_restricted_session_goes_on_unrestricted(backend)).await;
+    Box::pin(password::a_refused_change_writes_nothing(backend)).await;
+    Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
+    Box::pin(password_others::a_change_ends_every_other_way_in(backend)).await;
+    Box::pin(password_others::a_stale_session_spends_no_backoff(backend)).await;
     reset::a_reset_past_the_window_is_refused(backend).await;
     Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
     Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
@@ -769,6 +919,10 @@ async fn postgres_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
     reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
+    Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
+        Backend::Postgres,
+    ))
+    .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
@@ -801,6 +955,10 @@ async fn mysql_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
     reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
+    Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
+        Backend::MySql,
+    ))
+    .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
     Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
@@ -811,10 +969,22 @@ async fn mysql_flows() {
 
 #[path = "flows/activation.rs"]
 mod activation;
+#[path = "flows/admin.rs"]
+mod admin;
+#[path = "flows/admin_batch.rs"]
+mod admin_batch;
+#[path = "flows/deletion.rs"]
+mod deletion;
+#[path = "flows/deletion_tables.rs"]
+mod deletion_tables;
 #[path = "flows/holds.rs"]
 mod holds;
 #[path = "flows/losses.rs"]
 mod losses;
+#[path = "flows/password.rs"]
+mod password;
+#[path = "flows/password_others.rs"]
+mod password_others;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
