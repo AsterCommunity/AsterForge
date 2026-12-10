@@ -574,7 +574,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
                 );
                 CredentialRejectionReason::UnusableStoredHash
             }
-            (Some(_), StoredHashCheck::Stored(verification)) if !verification.is_valid => {
+            (Some(_), StoredHashCheck::Stored(verification)) if !verification.is_valid() => {
                 CredentialRejectionReason::WrongPassword
             }
             (Some(account), StoredHashCheck::Stored(verification)) => {
@@ -582,7 +582,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
                 return Ok(CredentialOutcome::Accepted(VerifiedCredential {
                     account,
                     identifier,
-                    needs_rehash: verification.needs_rehash,
+                    needs_rehash: verification.needs_rehash(),
                 }));
             }
         };

@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerification, hash_password_with_policy,
-    verify_password_with_policy,
+    PasswordHashPolicy, PasswordHashVerification, hash_password, verify_password,
 };
 use tokio::sync::Semaphore;
 
@@ -128,7 +127,7 @@ impl PasswordHashRuntime {
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            hash_password_with_policy(&password, &policy)
+            hash_password(&password, &policy)
         })
         .await
         .map_err(|_| PasswordWorkError::Worker)?
@@ -208,10 +207,8 @@ impl PasswordHashRuntime {
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let dummy =
-                |check| verify_password_with_policy(&password, &dummy_hash, &policy).map(|_| check);
-            match stored_hash.map(|stored| verify_password_with_policy(&password, &stored, &policy))
-            {
+            let dummy = |check| verify_password(&password, &dummy_hash, &policy).map(|_| check);
+            match stored_hash.map(|stored| verify_password(&password, &stored, &policy)) {
                 Some(Ok(verification)) => Ok(StoredHashCheck::Stored(verification)),
                 Some(Err(_)) => dummy(StoredHashCheck::UnusableStored),
                 None => dummy(StoredHashCheck::Dummy),
@@ -240,7 +237,7 @@ impl PasswordHashRuntime {
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            verify_password_with_policy(&password, &stored_hash, &policy)
+            verify_password(&password, &stored_hash, &policy)
         })
         .await
         .map_err(|_| PasswordWorkError::Worker)?

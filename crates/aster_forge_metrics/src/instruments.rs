@@ -139,8 +139,6 @@ pub enum MetricConfigProblem {
         /// The feature to enable.
         feature: &'static str,
     },
-    /// Settings the enabled exporter needs are missing.
-    Missing,
 }
 
 impl std::fmt::Display for MetricConfigProblem {
@@ -167,7 +165,6 @@ impl std::fmt::Display for MetricConfigProblem {
             Self::FeatureNotCompiled { feature } => {
                 write!(formatter, "requires the {feature} feature")
             }
-            Self::Missing => formatter.write_str("is missing"),
         }
     }
 }

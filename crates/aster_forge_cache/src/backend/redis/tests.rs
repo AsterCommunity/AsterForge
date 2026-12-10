@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 
 mod circuit;
+mod deferred_gcra;
 mod fallback;
 mod gcra;
 mod groups;
@@ -414,6 +415,7 @@ impl RedisClient for Arc<FakeRedisClient> {
     }
 
     async fn info(&self, section: &'static str) -> redis::RedisResult<String> {
+        self.maybe_fail()?;
         let scripted = self
             .info_replies
             .lock()

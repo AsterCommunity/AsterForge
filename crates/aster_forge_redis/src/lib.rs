@@ -101,7 +101,8 @@ pub enum RedisClientError {
     /// TLS backend; the source names the feature to enable. Nothing connected.
     #[error("the Redis endpoint requires TLS, which this build lacks")]
     Tls(#[source] TlsNotCompiled),
-    /// The initial connection failed or timed out.
+    /// The first connection failed or timed out (a caller's first command reports it, see
+    /// [`connection_manager`]), or redis-rs refused the manager's configuration.
     #[error("the Redis connection could not be established")]
     Connect(#[source] RedisDriverError),
 }
@@ -172,12 +173,20 @@ pub struct RedisConnectionPolicy {
     pub reconnect_retries: usize,
 }
 
-/// Connects a [`ConnectionManager`] for `client` under `policy`.
+/// Builds a [`ConnectionManager`] for `client` under `policy`, without connecting: the manager
+/// connects on its first command and, after a connection failure, reconnects on the next one by
+/// itself. A Redis that is down when the process starts is therefore picked up when it comes
+/// back, with no new manager. A caller that must know at startup whether Redis answers sends a
+/// command (`aster_forge_cache` sends `PING`); that command's error is the first connection's,
+/// a [`RedisDriverError`] that [`RedisDriverError::is_unavailable`] classifies.
+///
+/// Call it inside a Tokio runtime: the manager spawns its reconnect task there.
 ///
 /// # Errors
 ///
-/// [`RedisClientError::Connect`] when the first connection fails or times out.
-pub async fn connection_manager(
+/// [`RedisClientError::Connect`] when redis-rs refuses the manager's configuration. The
+/// configuration this function builds is always accepted, so in practice it does not fail.
+pub fn connection_manager(
     client: redis::Client,
     policy: RedisConnectionPolicy,
 ) -> Result<ConnectionManager, RedisClientError> {
@@ -187,8 +196,7 @@ pub async fn connection_manager(
         .set_min_delay(policy.reconnect_min_delay)
         .set_max_delay(policy.reconnect_max_delay)
         .set_number_of_retries(policy.reconnect_retries);
-    ConnectionManager::new_with_config(client, config)
-        .await
+    ConnectionManager::new_lazy_with_config(client, config)
         .map_err(|error| RedisClientError::Connect(error.into()))
 }
 

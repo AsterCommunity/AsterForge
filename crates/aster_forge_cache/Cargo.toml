@@ -17,13 +17,14 @@ layer = "L1"
 same-layer-deps = ["aster_forge_config", "aster_forge_runtime"]
 
 # CI test sets (RFC 0002). The Redis backend contracts (increment, GCRA, groups, fallback and round
-# trip in `cache`; edge semantics in `redis_container`; group key lifetimes in `redis_groups`) run
-# against a Redis container.
+# trip in `cache`; edge semantics in `redis_container`; group key lifetimes in `redis_groups`; a
+# Redis that comes up after startup in `redis_startup_fallback`) run against a Redis container.
 [[package.metadata.aster-forge.test]]
 name = "redis"
-features = ["redis"]
+# `runtime-component` for the health classification of a Redis that drops at runtime.
+features = ["redis", "runtime-component"]
 # `lib` for construction with Redis compiled in: an unreachable Redis is the only fallback (#388).
-tests = ["lib", "cache", "redis_container", "redis_groups"]
+tests = ["lib", "cache", "redis_container", "redis_groups", "redis_startup_fallback"]
 services = ["redis"]
 checks = ["test"]
 
@@ -48,11 +49,10 @@ checks = ["test", "clippy"]
 
 [package.metadata.docs.rs]
 # The Redis backend, with `redis-rustls` (default) as its TLS backend.
-features = ["bloom", "redis", "runtime-component"]
+features = ["redis", "runtime-component"]
 
 [features]
 default = ["memory", "redis-rustls"]
-bloom = ["dep:bloomfilter", "dep:parking_lot"]
 memory = []
 # The Redis backend. Its TLS backend is `redis-rustls` (default) or the product's choice on
 # aster_forge_redis.
@@ -72,10 +72,8 @@ aster_forge_utils.workspace = true
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_redis = { workspace = true, optional = true }
 async-trait.workspace = true
-bloomfilter = { workspace = true, optional = true }
 chrono.workspace = true
 moka.workspace = true
-parking_lot = { workspace = true, optional = true }
 # Generations and entry versions that never repeat (cache groups).
 rand.workspace = true
 redis = { workspace = true, optional = true }
@@ -97,7 +95,7 @@ testcontainers.workspace = true
 name = "cache"
 path = "benches/cache.rs"
 harness = false
-required-features = ["bloom", "memory"]
+required-features = ["memory"]
 
 [[test]]
 name = "cache"
@@ -112,6 +110,11 @@ required-features = ["redis"]
 [[test]]
 name = "redis_groups"
 path = "tests/redis_groups.rs"
+required-features = ["redis"]
+
+[[test]]
+name = "redis_startup_fallback"
+path = "tests/redis_startup_fallback.rs"
 required-features = ["redis"]
 
 [lints]
