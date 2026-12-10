@@ -1,4 +1,11 @@
 //! Property-based document tree tests backed by proptest generators.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::collections::BTreeMap;
 
 use aster_forge_xml::{

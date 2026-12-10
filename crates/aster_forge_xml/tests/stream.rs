@@ -1,4 +1,10 @@
 //! Streaming reader contract tests: events, namespaces, capture, and limits.
+
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::fmt::Write as _;
 use std::io::{BufReader, Cursor};
 

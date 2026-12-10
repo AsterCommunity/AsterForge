@@ -332,7 +332,12 @@ pub(crate) fn duplicate_attribute() -> XmlError {
 pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
     match error {
         quick_xml::Error::Encoding(_) => XmlSafetyError::InvalidEncoding.into(),
-        error => XmlSyntaxError::parser(error).into(),
+        error @ (quick_xml::Error::Io(_)
+        | quick_xml::Error::Syntax(_)
+        | quick_xml::Error::IllFormed(_)
+        | quick_xml::Error::InvalidAttr(_)
+        | quick_xml::Error::Escape(_)
+        | quick_xml::Error::Namespace(_)) => XmlSyntaxError::parser(error).into(),
     }
 }
 

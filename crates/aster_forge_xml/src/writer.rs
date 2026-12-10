@@ -224,17 +224,21 @@ impl<W: Write> XmlStreamWriter<W> {
     ///
     /// Returns an error when no element is open, the output bound is exceeded, or the sink fails.
     pub fn end_element(&mut self) -> Result<(), XmlError> {
-        if self.depth == 0 {
+        // The slots below `depth` hold the open elements (see `start_element`).
+        let Some(index) = self.depth.checked_sub(1) else {
             return Err(XmlDataProblem::NoOpenElement.into());
-        }
-        let index = self.depth - 1;
-        let name = self.open_names[index].as_str();
+        };
+        let (Some(name), Some(&binding_start)) =
+            (self.open_names.get(index), self.binding_starts.get(index))
+        else {
+            return Err(XmlDataProblem::NoOpenElement.into());
+        };
+        let name = name.as_str();
         let result = self.writer.write_event(Event::End(BytesEnd::new(name)));
         if let Err(error) = result {
             return self.map_io_error(error);
         }
         self.depth = index;
-        let binding_start = self.binding_starts[index];
         self.bindings.close(binding_start);
         if self.depth == 0 {
             self.root_complete = true;
@@ -437,6 +441,12 @@ impl<W: Write> XmlStreamWriter<W> {
             }
             let mut expanded_names = Vec::with_capacity(attribute_count);
             for attribute in start.attributes().with_checks(false) {
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the tag was just built from validated names and values; an \
+                              `AttrError` is only a position in that tag, nothing the caller \
+                              can act on beyond `InvalidAttribute`"
+                )]
                 let attribute = attribute.map_err(|_| XmlDataProblem::InvalidAttribute)?;
                 let name = attribute.key.into_inner();
                 expanded_names.push(if let Some(prefix) = namespace_declaration_prefix(name) {
@@ -477,13 +487,20 @@ impl<W: Write> XmlStreamWriter<W> {
                 self.root_complete = true;
             }
         } else {
-            if self.open_names.len() == self.depth {
-                self.open_names.push(String::new());
-                self.binding_starts.push(0);
+            // The slot at `depth` exists or is the next one: only this branch adds slots, one at
+            // a time, before the depth grows by one. Slots above `depth` keep their buffers for
+            // reuse.
+            if let Some(slot) = self.open_names.get_mut(self.depth) {
+                slot.clear();
+                slot.push_str(name);
+            } else {
+                self.open_names.push(name.to_owned());
             }
-            self.open_names[self.depth].clear();
-            self.open_names[self.depth].push_str(name);
-            self.binding_starts[self.depth] = binding_start;
+            if let Some(slot) = self.binding_starts.get_mut(self.depth) {
+                *slot = binding_start;
+            } else {
+                self.binding_starts.push(binding_start);
+            }
             self.depth = next_depth;
         }
         Ok(())

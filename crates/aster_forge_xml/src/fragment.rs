@@ -118,7 +118,12 @@ impl XmlFragment {
             match reader.read_event()? {
                 XmlStreamEvent::Start(_) | XmlStreamEvent::Empty(_) => break,
                 XmlStreamEvent::Eof => return Err(XmlSafetyError::Malformed.into()),
-                _ => {}
+                XmlStreamEvent::End(_)
+                | XmlStreamEvent::Text(_)
+                | XmlStreamEvent::CData(_)
+                | XmlStreamEvent::Comment(_)
+                | XmlStreamEvent::ProcessingInstruction(_)
+                | XmlStreamEvent::Declaration => {}
             }
         }
         let fragment = reader.capture_current(policy.max_input_bytes)?;

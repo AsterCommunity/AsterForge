@@ -69,11 +69,13 @@ impl<'a> DocumentBuilder<'a> {
         reader.config_mut().check_end_names = true;
         let mark = byte_order_mark_length(self.source);
         loop {
-            let event_start = reader.buffer_position() + mark;
+            // Positions lie within the source, whose length fits a `u64`, so neither addition
+            // saturates.
+            let event_start = reader.buffer_position().saturating_add(mark);
             let event = reader.read_event().map_err(|error| {
                 map_quick_xml_error_at(error, reader.error_position(), self.source)
             })?;
-            let event_end = reader.buffer_position() + mark;
+            let event_end = reader.buffer_position().saturating_add(mark);
             if !matches!(event, Event::Eof) {
                 self.count_event()?;
             }
@@ -160,7 +162,12 @@ impl<'a> DocumentBuilder<'a> {
 
     fn end_element(&mut self, source_end: u64) -> Result<(), XmlError> {
         let id = self.open.pop().ok_or(XmlSafetyError::Malformed)?;
-        let NodeKind::Element(element) = &mut self.nodes[id.index()].kind else {
+        let NodeKind::Element(element) = &mut self
+            .nodes
+            .get_mut(id.index())
+            .ok_or(XmlSafetyError::Malformed)?
+            .kind
+        else {
             return Err(XmlSafetyError::Malformed.into());
         };
         element.source.end = source_end;
@@ -187,12 +194,20 @@ impl<'a> DocumentBuilder<'a> {
         let start_name = start.name();
         let qualified_name = start_name.as_ref();
         let (prefix, _) = qualified_name_parts(qualified_name).ok_or_else(invalid_name)?;
-        let (parent_scope, mut language) = match self.open.last() {
-            Some(id) => match &self.nodes[id.index()].kind {
-                NodeKind::Element(element) => (element.namespace_scope, element.language),
-                _ => (None, None),
-            },
-            None => (None, None),
+        let parent = self
+            .open
+            .last()
+            .and_then(|id| self.nodes.get(id.index()))
+            .map(|node| &node.kind);
+        let (parent_scope, mut language) = match parent {
+            Some(NodeKind::Element(element)) => (element.namespace_scope, element.language),
+            Some(
+                NodeKind::Text(_)
+                | NodeKind::CData(_)
+                | NodeKind::Comment(_)
+                | NodeKind::ProcessingInstruction { .. },
+            )
+            | None => (None, None),
         };
         let mut active_bindings = self.arena_view().bindings(parent_scope).count();
         let binding_start = arena_len(self.namespace_bindings.len(), "namespace bindings")?;
@@ -221,7 +236,9 @@ impl<'a> DocumentBuilder<'a> {
                 } else {
                     self.source_value(namespace_prefix)?
                 };
-                active_bindings += 1;
+                active_bindings = active_bindings
+                    .checked_add(1)
+                    .ok_or(XmlSafetyError::TooManyNamespaces)?;
                 if active_bindings > self.options.safety.max_namespace_bindings {
                     return Err(XmlSafetyError::TooManyNamespaces.into());
                 }
@@ -314,7 +331,7 @@ impl<'a> DocumentBuilder<'a> {
     ) -> Result<(), XmlError> {
         let view = self.arena_view();
         let mut expanded_names = Vec::new();
-        for attribute in &self.attributes[first_attribute..] {
+        for attribute in self.attributes.iter().skip(first_attribute) {
             let (prefix, local_name) = split_qualified_name(view.value(attribute.qualified_name));
             if let Some(prefix) = prefix {
                 let id = view
@@ -348,8 +365,14 @@ impl<'a> DocumentBuilder<'a> {
             .map(|binding| binding.name)
             .find(|id| view.namespace_name(*id) == Some(name));
         known.unwrap_or_else(|| {
+            // A `Vec`'s length is at most `isize::MAX`, so the addition never saturates.
+            let id = NamespaceId(
+                self.namespace_names
+                    .len()
+                    .saturating_add(NamespaceId::FIRST_DECLARED),
+            );
             self.namespace_names.push(name.into());
-            NamespaceId(self.namespace_names.len() - 1 + NamespaceId::FIRST_DECLARED)
+            id
         })
     }
 
@@ -458,16 +481,28 @@ impl<'a> DocumentBuilder<'a> {
             kind,
         });
         if let Some(parent) = parent {
-            if let Some(previous) = self.nodes[parent.index()].last_child {
-                self.nodes[previous.index()].next_sibling = Some(id);
-            } else {
-                self.nodes[parent.index()].first_child = Some(id);
+            let parent = self
+                .nodes
+                .get_mut(parent.index())
+                .ok_or(XmlSafetyError::Malformed)?;
+            let previous = parent.last_child.replace(id);
+            if previous.is_none() {
+                parent.first_child = Some(id);
             }
-            self.nodes[parent.index()].last_child = Some(id);
+            if let Some(previous) =
+                previous.and_then(|previous| self.nodes.get_mut(previous.index()))
+            {
+                previous.next_sibling = Some(id);
+            }
         }
         Ok(id)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversions' `UtilsError` only restates that the value exceeds the arena's \
+                  index range, which `InputTooLarge` names"
+    )]
     fn source_value(&self, value: &str) -> Result<ValueRef, XmlError> {
         let source_start = self.source.as_ptr() as usize;
         let value_start = value.as_ptr() as usize;
@@ -487,6 +522,11 @@ impl<'a> DocumentBuilder<'a> {
             Cow::Borrowed(value) => self.source_value(value),
             Cow::Owned(value) => {
                 let index = arena_len(self.owned_values.len(), "owned XML values")?;
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "the conversion's `UtilsError` only restates that the value exceeds \
+                              the arena's index range, which `InputTooLarge` names"
+                )]
                 let length = usize_to_u32(value.len(), "owned XML value length")
                     .map_err(|_| XmlSafetyError::InputTooLarge)?;
                 self.owned_values.push(value.into_boxed_str());
@@ -506,6 +546,11 @@ impl<'a> DocumentBuilder<'a> {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the conversion's `UtilsError` only restates that the arena is full, which \
+              `TooMany` names with the same label"
+)]
 fn arena_len(length: usize, label: &'static str) -> Result<u32, XmlError> {
     usize_to_u32(length, label)
         .map_err(|_| XmlSyntaxError::new(XmlSyntaxProblem::TooMany { what: label }).into())
