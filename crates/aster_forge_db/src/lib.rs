@@ -37,7 +37,6 @@ mod metrics;
 pub mod pagination;
 mod pause_point;
 pub mod retry;
-#[doc(hidden)]
 pub mod schema;
 pub mod search_query;
 pub mod sort;
@@ -54,10 +53,6 @@ pub use driver::{DriverCode, DriverError, DriverStage, SqlState};
 pub use metrics::{
     DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
     SharedDbMetricsRecorder,
-};
-pub use schema::{
-    ForgeReady, ForgeStore, NotUtf8, PacketTooSmall, SchemaCheckError, SchemaGap, SchemaOutdated,
-    SchemaPreflight, SchemaPreflightError, StoreNotReady, TableSpec, Utf8Gap, Verified,
 };
 pub use sql::ExecuteSql;
 
@@ -383,15 +378,6 @@ pub enum DbError {
     /// is a lost connection or another failure that proves nothing about the outcome.
     #[error("the database commit outcome is unknown")]
     CommitOutcomeUnknown(#[source] DriverError),
-    /// Every attempt of [`retry::with_retry`] with an attempt timeout timed out. The last attempt
-    /// may still run, and any of them may have taken effect.
-    #[error("database operation {operation} timed out after {} ms", .attempt_timeout.as_millis())]
-    Timeout {
-        /// The operation the caller named.
-        operation: &'static str,
-        /// The timeout of each attempt.
-        attempt_timeout: std::time::Duration,
-    },
     /// The transaction passed the deadline of its
     /// [`RetryConfig::within`](crate::retry::RetryConfig::within): its statement in flight was
     /// cancelled on the server and it rolled back, or, with `commit_in_flight`, its `COMMIT` was
@@ -517,13 +503,12 @@ impl DbError {
         }
     }
 
-    /// The `error_kind` log field: the [`DatabaseErrorKind`] as a string, `"timeout"` for
-    /// [`Self::Timeout`], and `"unclassified"` for any other error.
+    /// The `error_kind` log field: the [`DatabaseErrorKind`] as a string, `"past_deadline"` for
+    /// [`Self::PastDeadline`], and `"unclassified"` for any other error.
     #[must_use]
     pub(crate) fn error_kind(&self) -> &'static str {
         match (self, self.database_error_kind()) {
             (_, Some(kind)) => kind.as_str(),
-            (Self::Timeout { .. }, None) => "timeout",
             (Self::PastDeadline { .. }, None) => "past_deadline",
             (_, None) => "unclassified",
         }
@@ -542,15 +527,15 @@ impl DbError {
         )
     }
 
-    /// Whether the failure is transient and nothing ran: [`retry::with_retry`] retries exactly
-    /// these.
+    /// Whether the failure is transient and nothing ran: connection setup retries exactly these,
+    /// and a transaction runner's product predicate can select them.
     ///
     /// Only a failure to obtain a connection ([`DriverStage::Connect`]: no statement ran) and a
     /// transient locking conflict (deadlock, serialization failure, lock timeout, from the driver
     /// or [`Self::Inferred`]) qualify. Unclassified driver errors are not retried: without a
     /// driver classification there is no evidence the operation failed in a retry-safe way. Nor
     /// is [`DatabaseErrorKind::ConnectionLost`] (the statement may have run; callers whose
-    /// writes are idempotent opt in to retrying it), an unknown commit outcome or a timeout.
+    /// writes are idempotent opt in to retrying it), an unknown commit outcome or a passed deadline.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         match self {

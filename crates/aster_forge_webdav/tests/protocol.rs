@@ -20,6 +20,10 @@ use aster_forge_webdav::{
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Uri};
 
+fn origin(text: &str) -> DavRequestOrigin {
+    text.parse().expect("origin")
+}
+
 fn headers(name: &'static str, value: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
@@ -46,10 +50,9 @@ impl DavTarget for PathTarget {
 
 /// A request head for `path`, parsed as a transport does.
 fn request_target(path: &str) -> DavRequestHead {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: Uri = format!("/webdav{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
     DavRequestHead::parse_known_method(DavMethod::Put, &target, &HeaderMap::new())
@@ -272,7 +275,7 @@ fn method_parser_recognizes_webdav_extensions() {
     );
     assert_eq!(
         DavMethod::Patch.operation(),
-        aster_forge_webdav::ports::event::DavOperation::Patch
+        aster_forge_webdav::observe::DavOperation::Patch
     );
 }
 
@@ -327,8 +330,7 @@ fn destination_is_same_origin_and_mount_scoped() {
     let relative = destination_relative_path(
         &headers("Destination", "/webdav/folder/file%20name.txt"),
         "/webdav",
-        "https",
-        "dav.example",
+        &origin("https://dav.example"),
     )
     .expect("relative destination under mount should parse");
     assert_eq!(relative.relative, "/folder/file name.txt");
@@ -339,8 +341,7 @@ fn destination_is_same_origin_and_mount_scoped() {
             "HTTPS://DAV.EXAMPLE/webdav/folder/file%20name.txt",
         ),
         "/webdav",
-        "https",
-        "dav.example",
+        &origin("https://dav.example"),
     )
     .expect("matching absolute destination should parse");
     assert_eq!(absolute.path.as_str(), "/folder/file name.txt");
@@ -348,22 +349,19 @@ fn destination_is_same_origin_and_mount_scoped() {
     destination_relative_path(
         &headers("Destination", "https://dav.example:443/webdav/file.txt"),
         "/webdav",
-        "https",
-        "dav.example",
+        &origin("https://dav.example"),
     )
     .expect("the default HTTPS port should not change the origin");
     destination_relative_path(
         &headers("Destination", "https://user@dav.example/webdav/file.txt"),
         "/webdav",
-        "https",
-        "dav.example",
+        &origin("https://dav.example"),
     )
     .expect_err("userinfo in an HTTP URI must be rejected");
     destination_relative_path(
         &headers("Destination", "http://dav.example/webdav/file.txt"),
         "/webdav",
-        "http",
-        "dav.example:80",
+        &origin("http://dav.example:80"),
     )
     .expect("an omitted HTTP port should match explicit port 80");
 
@@ -371,16 +369,15 @@ fn destination_is_same_origin_and_mount_scoped() {
         "https://dav.example:444/webdav/file.txt",
         "https://dav.example/webdav/file.txt",
     ] {
-        let request_host = if destination.contains(":444") {
-            "dav.example"
+        let server = if destination.contains(":444") {
+            "https://dav.example"
         } else {
-            "dav.example:444"
+            "https://dav.example:444"
         };
         destination_relative_path(
             &headers("Destination", destination),
             "/webdav",
-            "https",
-            request_host,
+            &origin(server),
         )
         .expect_err("a non-default port must remain part of the origin");
     }
@@ -388,8 +385,7 @@ fn destination_is_same_origin_and_mount_scoped() {
     let cross_origin = destination_relative_path(
         &headers("Destination", "https://other.example/webdav/file.txt"),
         "/webdav",
-        "https",
-        "dav.example",
+        &origin("https://dav.example"),
     )
     .expect_err("cross-origin destination should fail");
     assert_eq!(
@@ -400,8 +396,7 @@ fn destination_is_same_origin_and_mount_scoped() {
     let outside = destination_relative_path(
         &headers("Destination", "/webdavish/file.txt"),
         "/webdav",
-        "https",
-        "dav.example",
+        &origin("https://dav.example"),
     )
     .expect_err("outside mount destination should fail");
     assert_eq!(
@@ -412,15 +407,20 @@ fn destination_is_same_origin_and_mount_scoped() {
 
 #[test]
 fn destination_reports_stable_missing_and_malformed_errors() {
-    let missing = destination_relative_path(&HeaderMap::new(), "/webdav", "https", "dav.example")
-        .expect_err("missing destination should fail");
+    let missing = destination_relative_path(
+        &HeaderMap::new(),
+        "/webdav",
+        &"https://dav.example"
+            .parse::<DavRequestOrigin>()
+            .expect("origin"),
+    )
+    .expect_err("missing destination should fail");
     assert_eq!(missing.message(), "Missing Destination header");
 
     let malformed = destination_relative_path(
         &headers("Destination", "not-an-absolute-path"),
         "/webdav",
-        "https",
-        "dav.example",
+        &origin("https://dav.example"),
     )
     .expect_err("relative reference should fail");
     assert_eq!(malformed.message(), "Invalid Destination header");
@@ -631,18 +631,16 @@ fn request_head_parses_method_specific_contract() {
     request_headers.insert("Depth", HeaderValue::from_static("0"));
     request_headers.insert("Overwrite", HeaderValue::from_static("F"));
 
-    let origin = DavRequestOrigin {
-        scheme: "https".to_string(),
-        host: "dav.example".to_string(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin)
         .expect("COPY request target should parse");
     let request = DavRequestHead::parse_known_method(method, &target, &request_headers)
         .expect("COPY request head should parse");
 
     assert_eq!(request.target().as_str(), "/source.txt");
-    assert_eq!(request.origin.scheme, "https");
-    assert_eq!(request.origin.host, "dav.example");
+    assert_eq!(request.origin.to_string(), "https://dav.example");
     assert_eq!(request.depth, Some(Depth::Zero));
     assert_eq!(request.overwrite, DavOverwrite::Forbidden);
     assert_eq!(
@@ -656,10 +654,9 @@ fn request_head_parses_method_specific_contract() {
 #[test]
 fn a_request_head_keeps_no_credentials() {
     let uri: Uri = "/webdav/a.txt".parse().expect("valid request URI");
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
     let mut request_headers = headers("Authorization", "Basic c2VjcmV0");
     request_headers.insert("Cookie", HeaderValue::from_static("session=secret"));
@@ -675,10 +672,9 @@ fn a_request_head_keeps_no_credentials() {
 #[test]
 fn request_head_exercises_every_method_specific_depth_parser() {
     let uri: Uri = "/webdav/source".parse().expect("valid request URI");
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
 
     for (method, depth, expected) in [
@@ -713,10 +709,9 @@ fn request_head_rejects_targets_outside_the_mount() {
     let error = DavRequestHead::parse_target(
         &uri,
         "/webdav",
-        &DavRequestOrigin {
-            scheme: "https".to_string(),
-            host: "dav.example".to_string(),
-        },
+        &"https://dav.example"
+            .parse::<DavRequestOrigin>()
+            .expect("origin"),
     )
     .expect_err("lookalike mount prefix must be rejected");
     assert_eq!(
@@ -731,10 +726,9 @@ fn request_head_accepts_a_root_mount() {
     let target = DavRequestHead::parse_target(
         &uri,
         "/",
-        &DavRequestOrigin {
-            scheme: "https".to_string(),
-            host: "dav.example".to_string(),
-        },
+        &"https://dav.example"
+            .parse::<DavRequestOrigin>()
+            .expect("origin"),
     )
     .expect("root-mounted WebDAV should accept descendant paths");
     let request = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
@@ -745,10 +739,9 @@ fn request_head_accepts_a_root_mount() {
 #[test]
 fn request_target_mount_boundary_is_reused_for_destination_validation() {
     let uri: Uri = "/webdav/source.txt".parse().expect("valid request URI");
-    let origin = DavRequestOrigin {
-        scheme: "https".to_string(),
-        host: "dav.example".to_string(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin)
         .expect("request target should parse");
     let request_headers = headers("Destination", "/other/destination.txt");

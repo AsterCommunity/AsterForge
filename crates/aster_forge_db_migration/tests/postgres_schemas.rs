@@ -7,7 +7,7 @@
 //! database migrates into `public` as before. Needs `database-container-tests`.
 
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db::schema::{ReverseDns, TableSpec};
+use aster_forge_db::schema::TableSpec;
 use aster_forge_db_migration::testing::capture_schema;
 use aster_forge_db_migration::{
     CreateForgeTable, FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
@@ -15,6 +15,7 @@ use aster_forge_db_migration::{
 };
 use aster_forge_test::database::TestDatabase;
 use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,

@@ -170,7 +170,7 @@ async fn a_real_sqlite_unique_violation_shows_only_its_code() {
 #[test]
 fn schema_and_stamp_errors_print_no_driver_text() {
     let database = || DbError::from(DbErr::Custom(SECRET.to_owned()));
-    let schema = crate::SchemaCheckError::Catalog(database());
+    let schema = crate::schema::SchemaCheckError::Catalog(database());
     let stamp = crate::lock::StampError::Database(database());
     for text in [
         format!("{schema:?}"),

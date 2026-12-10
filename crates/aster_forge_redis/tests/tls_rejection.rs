@@ -29,10 +29,7 @@ async fn first_connection_error(url: String) -> aster_forge_redis::RedisDriverEr
         aster_forge_redis::client(&CredentialedUrl::Url(url), "redis.endpoint").expect("client");
     // The manager connects on its first command, whose error is the connection's.
     let mut manager = aster_forge_redis::connection_manager(client, POLICY).expect("lazy manager");
-    match aster_forge_redis::redis::cmd("PING")
-        .query_async::<String>(&mut manager)
-        .await
-    {
+    match redis::cmd("PING").query_async::<String>(&mut manager).await {
         Ok(_) => panic!("the connection must fail"),
         Err(error) => error.into(),
     }

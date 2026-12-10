@@ -19,29 +19,32 @@ impl AccountStore {
         &self,
         held: &mut H,
     ) -> Result<SessionVersion> {
-        let (account, current) = {
-            let account = held.held_mut();
-            (account.id(), account.session_version())
-        };
-        let exhausted = || AccountStoreError::SessionVersionExhausted { account };
-        let next = current.next().map_err(|_| exhausted())?;
-        let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
-        crate::accounts::rows::set_session_version(
-            &held.transaction(),
-            account,
-            stored,
-            held.read_at(),
-        )
-        .await?;
-        // Every live session ends with the version: revoked in the same transaction.
-        super::rows::revoke_live(
-            &held.transaction(),
-            account,
-            held.read_at(),
-            super::rows::LiveOf::Every,
-        )
-        .await?;
-        held.held_mut().session_version = next;
-        Ok(next)
+        advance(held, super::rows::LiveOf::Every).await
     }
+}
+
+/// Moves the held account's session version on and revokes `which` of its live sessions with it,
+/// in the same transaction. Returns the new version, which the held account has too.
+pub(super) async fn advance<H: HoldsAccount>(
+    held: &mut H,
+    which: super::rows::LiveOf<'_>,
+) -> Result<SessionVersion> {
+    let (account, current) = {
+        let account = held.held_mut();
+        (account.id(), account.session_version())
+    };
+    let exhausted = || AccountStoreError::SessionVersionExhausted { account };
+    let next = current.next().map_err(|_| exhausted())?;
+    let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
+    crate::accounts::rows::set_session_version(
+        &held.transaction(),
+        account,
+        stored,
+        held.read_at(),
+    )
+    .await?;
+    // The live sessions end with the version: revoked in the same transaction.
+    super::rows::revoke_live(&held.transaction(), account, held.read_at(), which).await?;
+    held.held_mut().session_version = next;
+    Ok(next)
 }

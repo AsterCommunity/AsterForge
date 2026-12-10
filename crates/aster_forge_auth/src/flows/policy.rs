@@ -1,11 +1,11 @@
 //! How long links live and how often they are mailed: [`FlowPolicy`].
 
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use crate::shared::setting::DeliveryDeadline;
-use crate::verification::{Allowance, Lifetime, VerificationPurpose};
+use crate::verification::{Allowance, CodePolicy, Lifetime, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
@@ -18,6 +18,51 @@ pub const ACTIVATION: VerificationPurpose =
 pub const ADDRESS_TAKEN_NOTICE: VerificationPurpose = VerificationPurpose::new(ReverseDns::new(
     "com.astercosm.forge.auth.address-taken-notice",
 ));
+
+/// The purpose of email-change links and their allowance (the account's, and the new
+/// address's).
+pub const EMAIL_CHANGE: VerificationPurpose =
+    VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-change"));
+
+/// The purpose of the codes mailed as a second factor, and their allowance (the account's, and
+/// the address's).
+pub const EMAIL_CODE: VerificationPurpose =
+    VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-code"));
+
+/// The email codes of the second factor: the code (digits, attempts, lifetime) and how often one
+/// is mailed, per account and per address alike (the design's "one a minute"). Built from
+/// configuration, so a bad one refuses the start-up.
+#[derive(Clone, Debug)]
+pub struct EmailCodePolicy {
+    #[cfg_attr(
+        not(feature = "mfa"),
+        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
+    )]
+    code: CodePolicy,
+    #[cfg_attr(
+        not(feature = "mfa"),
+        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
+    )]
+    allowance: Allowance,
+}
+
+impl EmailCodePolicy {
+    /// Codes of `code`, mailed within `allowance` for the account and for its address each.
+    #[must_use]
+    pub const fn new(code: CodePolicy, allowance: Allowance) -> Self {
+        Self { code, allowance }
+    }
+
+    #[cfg(feature = "mfa")]
+    pub(super) const fn code(&self) -> CodePolicy {
+        self.code
+    }
+
+    #[cfg(feature = "mfa")]
+    pub(super) const fn allowance(&self) -> &Allowance {
+        &self.allowance
+    }
+}
 
 /// One flow's mail: the links' lifetime, and the allowance of a new link and of the live link
 /// mailed again (the design's "4 new links an hour, 4 repeats a day", both after "one a minute").
@@ -74,6 +119,12 @@ pub struct FlowPolicy {
     password_sign_in: PasswordSignIn,
     password_reset: MailPolicy,
     activation: MailPolicy,
+    email_change: MailPolicy,
+    #[cfg_attr(
+        not(feature = "mfa"),
+        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
+    )]
+    email_codes: EmailCodePolicy,
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
 }
@@ -82,14 +133,19 @@ pub struct FlowPolicy {
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
 
 impl FlowPolicy {
-    /// A policy of these parts. `address_taken_notices` is how often the owner of an address is
-    /// told someone tried to register with it (the design's "one an hour, three a day").
+    /// A policy of these parts. `email_change`'s allowances count for the account and for the
+    /// new address each; the address's slot is taken whether it gets the link (free) or its owner
+    /// the notice (another account's), so both write alike. `address_taken_notices` is how often
+    /// the owner of an address is told someone tried to register with it (the design's "one an
+    /// hour, three a day").
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,
         password_sign_in: PasswordSignIn,
         password_reset: MailPolicy,
         activation: MailPolicy,
+        email_change: MailPolicy,
+        email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
     ) -> Self {
         Self {
@@ -97,6 +153,8 @@ impl FlowPolicy {
             password_sign_in,
             password_reset,
             activation,
+            email_change,
+            email_codes,
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
         }
@@ -135,6 +193,8 @@ impl FlowPolicy {
             MailFlow::PasswordReset | MailFlow::Activation | MailFlow::AddressTaken => {
                 matches!(self.password_sign_in, PasswordSignIn::Enabled)
             }
+            // A signed-in account's own address: whatever signs it in.
+            MailFlow::EmailChange => true,
         }
     }
 
@@ -147,8 +207,18 @@ impl FlowPolicy {
         match flow {
             MailFlow::PasswordReset => Some(&self.password_reset),
             MailFlow::Activation => Some(&self.activation),
+            MailFlow::EmailChange => Some(&self.email_change),
             MailFlow::AddressTaken => None,
         }
+    }
+
+    #[cfg(feature = "mfa")]
+    pub(super) const fn email_codes(&self) -> &EmailCodePolicy {
+        &self.email_codes
+    }
+
+    pub(super) const fn email_change(&self) -> &MailPolicy {
+        &self.email_change
     }
 
     pub(super) const fn address_taken_notices(&self) -> &Allowance {
@@ -159,6 +229,7 @@ impl FlowPolicy {
 static PASSWORD_RESET_PURPOSE: VerificationPurpose = PASSWORD_RESET;
 static ACTIVATION_PURPOSE: VerificationPurpose = ACTIVATION;
 static ADDRESS_TAKEN_NOTICE_PURPOSE: VerificationPurpose = ADDRESS_TAKEN_NOTICE;
+static EMAIL_CHANGE_PURPOSE: VerificationPurpose = EMAIL_CHANGE;
 
 /// The purpose of `flow`'s links and allowance.
 pub(super) fn purpose(flow: MailFlow) -> &'static VerificationPurpose {
@@ -166,5 +237,6 @@ pub(super) fn purpose(flow: MailFlow) -> &'static VerificationPurpose {
         MailFlow::PasswordReset => &PASSWORD_RESET_PURPOSE,
         MailFlow::Activation => &ACTIVATION_PURPOSE,
         MailFlow::AddressTaken => &ADDRESS_TAKEN_NOTICE_PURPOSE,
+        MailFlow::EmailChange => &EMAIL_CHANGE_PURPOSE,
     }
 }

@@ -52,8 +52,7 @@ mod driver_error;
 
 use aster_forge_tls::TlsNotCompiled;
 pub use driver_error::RedisDriverError;
-pub use redis;
-pub use redis::aio::ConnectionManager;
+use redis::aio::ConnectionManager;
 
 /// Whether this build has a Redis TLS backend.
 const TLS_COMPILED: bool = cfg!(any(feature = "rustls-aws-lc-rs", feature = "native-tls"));

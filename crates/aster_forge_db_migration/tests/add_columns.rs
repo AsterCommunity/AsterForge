@@ -4,7 +4,8 @@
 //! pre-add columns still inserts and reads afterwards (rolling deploys). `PostgreSQL` and `MySQL`
 //! need `database-container-tests`.
 
-use aster_forge_db::schema::{ReverseDns, TableSpec};
+use aster_forge_db::schema::TableSpec;
+
 use aster_forge_db_migration::testing::{
     EntityTable, assert_expand_only, assert_forge_identifiers, assert_schema_equals_entities,
 };
@@ -16,6 +17,7 @@ use aster_forge_db_migration::{
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
     ActiveModelTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Set,

@@ -79,6 +79,45 @@ pub enum MfaStoreError {
     /// classification.
     #[error("the MFA database operation failed")]
     Database(#[from] DbError),
+    /// Checking an email code failed otherwise than in the database or the clock (which are
+    /// [`Self::Database`] and [`Self::Clock`]): a store refused the account's subject or its row.
+    #[error("the email code could not be checked")]
+    EmailCode(#[source] EmailCodeError),
+}
+
+/// Why checking an email code failed, for [`MfaStoreError::EmailCode`].
+#[derive(Debug, thiserror::Error)]
+pub enum EmailCodeError {
+    /// The `EmailCodes` given to the step was computed for another account or another pending
+    /// sign-in: a product bug. Nothing was checked; roll back.
+    #[error("the email codes answer belongs to another sign-in")]
+    AnotherSignIn,
+    /// The token store refused the account's subject.
+    #[error("the token store refused the email code's subject")]
+    Tokens(#[source] crate::verification::VerificationStoreError),
+    /// Proving the address failed.
+    #[error("the address could not be marked proven")]
+    Accounts(#[source] crate::accounts::AccountStoreError),
+}
+
+impl From<crate::verification::VerificationStoreError> for MfaStoreError {
+    fn from(error: crate::verification::VerificationStoreError) -> Self {
+        use crate::verification::VerificationStoreError as E;
+        match error {
+            E::Database(error) => Self::Database(error),
+            E::Clock => Self::Clock,
+            other => Self::EmailCode(EmailCodeError::Tokens(other)),
+        }
+    }
+}
+
+impl From<crate::accounts::AccountStoreError> for MfaStoreError {
+    fn from(error: crate::accounts::AccountStoreError) -> Self {
+        match error {
+            crate::accounts::AccountStoreError::Database(error) => Self::Database(error),
+            other => Self::EmailCode(EmailCodeError::Accounts(other)),
+        }
+    }
 }
 
 pub(crate) type Result<T> = std::result::Result<T, MfaStoreError>;

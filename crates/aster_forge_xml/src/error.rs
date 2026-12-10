@@ -11,7 +11,11 @@ pub enum XmlSafetyError {
     InputTooLarge,
     /// Generated XML exceeds the configured byte limit.
     OutputTooLarge,
-    /// The input declares a DTD or custom entity while declarations are prohibited.
+    /// The input has a document type declaration, which is always refused: it is where external
+    /// entities ([XML 1.0 §4.2.2](https://www.w3.org/TR/xml/#sec-external-ent)) and entity
+    /// expansion live. Nothing this crate parses needs one, and for `WebDAV`
+    /// [RFC 4918 §20.6](https://www.rfc-editor.org/rfc/rfc4918#section-20.6) has a server that
+    /// does not handle external entities answer `DAV:no-external-entities`.
     ExternalEntity,
     /// The element nesting depth exceeds the configured limit.
     TooDeep,
@@ -318,16 +322,10 @@ pub enum XmlDataProblem {
     UnboundAttributePrefix,
     /// A namespace declaration breaks a binding rule of Namespaces in XML 1.0.
     InvalidNamespaceBinding(XmlNamespaceBindingProblem),
-    /// Two bindings of one prefix conflict.
-    ConflictingNamespaceBinding,
-    /// Two default namespace bindings conflict.
-    ConflictingDefaultNamespace,
     /// A name is not an XML name.
     InvalidName,
     /// A value contains a character XML 1.0 forbids.
     ForbiddenCharacter,
-    /// A status code is not a valid HTTP status.
-    InvalidStatusCode,
     /// The stream reader's start buffer is incomplete.
     IncompleteStartBuffer,
     /// The operation needs the most recently read event to be a start tag. Capturing also accepts
@@ -356,11 +354,8 @@ impl fmt::Display for XmlDataProblem {
             Self::InvalidNamespaceBinding(problem) => {
                 return write!(f, "invalid namespace binding: {problem}");
             }
-            Self::ConflictingNamespaceBinding => "conflicting XML namespace binding",
-            Self::ConflictingDefaultNamespace => "conflicting XML default namespace binding",
             Self::InvalidName => "invalid XML name",
             Self::ForbiddenCharacter => "value contains a character forbidden by XML 1.0",
-            Self::InvalidStatusCode => "invalid HTTP status code",
             Self::IncompleteStartBuffer => "stream start buffer is incomplete",
             Self::NotAtStart => "operation requires the most recently read event to be Start",
         };
