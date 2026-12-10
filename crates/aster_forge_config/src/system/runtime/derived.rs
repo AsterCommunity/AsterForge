@@ -2,8 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::{ConfigReadError, Loaded, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig};
-use crate::system::SystemConfigEntry;
+use super::{ConfigReadError, Loaded, SyncConfigSnapshot, SyncRuntimeConfig};
 
 /// A value built from one [`SyncRuntimeConfig`] by one function, and built again only after that
 /// configuration changed: an authentication policy or a parsed CORS policy that request handlers
@@ -56,7 +55,7 @@ use crate::system::SystemConfigEntry;
 /// [`remove`](SyncRuntimeConfig::remove) that changed a value has returned, every later `get`
 /// returns a value built from the new configuration, or the last good value if the new one is
 /// refused. Only a change those calls report counts: a row whose bookkeeping alone moved
-/// ([`RuntimeConfigRecord::same_config_as`]) and a change held until a restart do not.
+/// (`updated_at`, `updated_by`) and a change held until a restart do not.
 ///
 /// # One build per change
 ///
@@ -75,9 +74,9 @@ use crate::system::SystemConfigEntry;
 /// is logged at INFO, naming the refused key. The first build that succeeds again logs once at INFO. A build stops at its first refused
 /// value, so a second one is reported after the first is fixed. Each `DerivedConfig` reports for
 /// itself: a key two of them read warns in each.
-pub struct DerivedConfig<D, T = SystemConfigEntry> {
-    config: Arc<SyncRuntimeConfig<T>>,
-    build: fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>,
+pub struct DerivedConfig<D> {
+    config: Arc<SyncRuntimeConfig>,
+    build: fn(&SyncConfigSnapshot) -> Result<D, ConfigReadError>,
     /// Held only to copy the value out or to store a new one.
     built: RwLock<Built<D>>,
     /// Held while `build` runs.
@@ -99,10 +98,7 @@ struct Refused {
     stored: Option<String>,
 }
 
-impl<D, T> DerivedConfig<D, T>
-where
-    T: RuntimeConfigRecord,
-{
+impl<D> DerivedConfig<D> {
     /// Derives a value with `build` from the cache `loaded` holds, built now from the rows a
     /// starting instance loaded.
     ///
@@ -123,8 +119,8 @@ where
     /// Returns the [`ConfigReadError`] of the first loaded value that does not parse: the
     /// startup refusal. Nothing is logged.
     pub fn new(
-        loaded: &Loaded<T>,
-        build: fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>,
+        loaded: &Loaded,
+        build: fn(&SyncConfigSnapshot) -> Result<D, ConfigReadError>,
     ) -> Result<Self, ConfigReadError> {
         let config = loaded.config().clone();
         let (revision, snapshot) = config.versioned_snapshot();
@@ -234,7 +230,7 @@ impl Report {
     }
 }
 
-impl<D, T> std::fmt::Debug for DerivedConfig<D, T> {
+impl<D> std::fmt::Debug for DerivedConfig<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The value may hold secrets.
         formatter

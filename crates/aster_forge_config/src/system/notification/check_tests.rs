@@ -323,7 +323,7 @@ async fn an_undone_change_is_found_when_only_the_undo_was_lost() {
     subscriber.table.commit(entry("cors", "*"));
     subscriber.table.commit(entry("added", "1"));
     subscriber.notify("cors").await;
-    assert_eq!(subscriber.table.cache.get("cors").as_deref(), Some("*"));
+    assert_eq!(subscriber.table.cache.snapshot().get("cors"), Some("*"));
 
     subscriber.table.commit(entry("cors", "https://a.example"));
     subscriber.table.delete("added");
@@ -333,10 +333,10 @@ async fn an_undone_change_is_found_when_only_the_undo_was_lost() {
         [vec!["cors"], vec!["added", "cors"]]
     );
     assert_eq!(
-        subscriber.table.cache.get("cors").as_deref(),
+        subscriber.table.cache.snapshot().get("cors"),
         Some("https://a.example")
     );
-    assert_eq!(subscriber.table.cache.get("added"), None);
+    assert_eq!(subscriber.table.cache.snapshot().get("added"), None);
     subscriber.stop().await;
 }
 
@@ -348,7 +348,7 @@ async fn another_instances_undo_of_a_local_write_is_found() {
     one_interval().await;
     assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
     assert_eq!(
-        subscriber.table.cache.get("cors").as_deref(),
+        subscriber.table.cache.snapshot().get("cors"),
         Some("https://a.example")
     );
     subscriber.stop().await;

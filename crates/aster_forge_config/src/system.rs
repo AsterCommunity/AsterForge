@@ -54,8 +54,8 @@ pub use registry::{
     ConfigValueLookup, CustomValue, RegistryId, StorageValue,
 };
 pub use runtime::{
-    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
-    Loaded, RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
+    AsyncConfigStore, ConfigReadError, DerivedConfig, Loaded, RuntimeConfigChange,
+    SyncConfigSnapshot, SyncRuntimeConfig,
 };
 pub use setting::{ConfigKey, MultilineText, SealedSecret, SettingValue, StringList};
 #[cfg(feature = "store")]

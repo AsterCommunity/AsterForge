@@ -107,7 +107,7 @@ fn a_change_during_the_build_is_built_again() {
         started.recv().expect("the first build runs");
         // The build holds no lock of the configuration: this would deadlock otherwise.
         values.apply(config("origins", "new", false));
-        assert_eq!(values.get("origins").as_deref(), Some("new"));
+        assert_eq!(values.snapshot().get("origins"), Some("new"));
         resume.send(()).expect("the build waits");
         assert_eq!(
             first.join().expect("first read").as_deref(),

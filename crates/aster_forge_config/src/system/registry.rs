@@ -34,20 +34,57 @@ fn request_storage(definition: &ConfigDefinition, value: &ConfigValue) -> Result
         .map_err(|error| error.for_key(definition.key))
 }
 
-/// Lookup used by dependency validators and by [`ConfigKey::read`](crate::system::ConfigKey::read).
+/// The stored values a typed read ([`ConfigKey::read`](crate::system::ConfigKey::read)) and a
+/// cross-field check ([`ConfigDependencyValidator`]) read from: [`SyncRuntimeConfig`],
+/// [`SyncConfigSnapshot`], and as test data `HashMap<String, String>`, `BTreeMap<String, String>`
+/// or a closure `Fn(&str) -> Option<String>`.
+///
+/// Sealed: a setting has one read, [`ConfigKey::read`](crate::system::ConfigKey::read), which
+/// parses the stored string into the setting's type. The storage string is not readable outside
+/// this crate, and no other type can be a lookup:
+///
+/// ```compile_fail,E0061
+/// use aster_forge_config::system::{ConfigValueLookup, SyncRuntimeConfig};
+///
+/// fn raw(lookup: &impl ConfigValueLookup) -> Option<String> {
+///     lookup.stored_value("signup_open")
+/// }
+/// ```
+///
+/// ```compile_fail,E0046
+/// struct ProductLookup;
+///
+/// impl aster_forge_config::system::ConfigValueLookup for ProductLookup {}
+/// ```
+///
+/// [`SyncRuntimeConfig`]: crate::system::SyncRuntimeConfig
+/// [`SyncConfigSnapshot`]: crate::system::SyncConfigSnapshot
 pub trait ConfigValueLookup {
-    /// Returns the current storage string for `key`.
-    fn get_config_value(&self, key: &str) -> Option<String>;
+    /// The storage string for `key`. Only this crate can call it or implement it: it takes a
+    /// [`Seal`], which only this crate can make.
+    #[doc(hidden)]
+    fn stored_value(&self, key: &str, seal: Seal) -> Option<String>;
+}
+
+/// What [`ConfigValueLookup::stored_value`] takes, so that only this crate calls it or
+/// implements it: public in this private module, so it can appear in the public method, but it
+/// cannot be named or made outside this crate.
+#[derive(Clone, Copy, Debug)]
+pub struct Seal(());
+
+/// The storage string for `key` in `lookup`.
+pub(crate) fn stored(lookup: &(impl ConfigValueLookup + ?Sized), key: &str) -> Option<String> {
+    lookup.stored_value(key, Seal(()))
 }
 
 impl<S: BuildHasher> ConfigValueLookup for HashMap<String, String, S> {
-    fn get_config_value(&self, key: &str) -> Option<String> {
+    fn stored_value(&self, key: &str, _: Seal) -> Option<String> {
         self.get(key).cloned()
     }
 }
 
 impl ConfigValueLookup for BTreeMap<String, String> {
-    fn get_config_value(&self, key: &str) -> Option<String> {
+    fn stored_value(&self, key: &str, _: Seal) -> Option<String> {
         self.get(key).cloned()
     }
 }
@@ -56,7 +93,7 @@ impl<F> ConfigValueLookup for F
 where
     F: Fn(&str) -> Option<String>,
 {
-    fn get_config_value(&self, key: &str) -> Option<String> {
+    fn stored_value(&self, key: &str, _: Seal) -> Option<String> {
         self(key)
     }
 }

@@ -270,8 +270,7 @@ if let Some(collision) = environment.collisions().next() {
 - `config_value_audit_string()`：审计详情用脱敏和 lossy 字符串 helper。
 - `SystemConfigEntry`：一条系统配置记录，`SystemConfigStore` 读写的、runtime 快照缓存的、管理 API 展示（`present()`）的都是它；测试 fixture 直接构造。
 - `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
-- `AsyncRuntimeConfig` / `AsyncConfigSnapshot`：基于 `tokio::sync::RwLock` 的 async 配置快照和 reload diff。
-- `SyncRuntimeConfig` / `SyncConfigSnapshot`：基于标准库 `RwLock` 的同步热读配置快照。
+- `SyncRuntimeConfig` / `SyncConfigSnapshot`：基于标准库 `RwLock` 的同步热读配置缓存，唯一的 runtime cache（#613）。
 - `ConfigKey::read` / `ConfigReadError`：按类型读取运行时配置（#478、#512），见[类型化的运行时设置](#类型化的运行时设置)。
 - `ConfigChangeNotifier`：reload 通知抽象。
 - `ConfigReloadMessage`：跨进程 reload 信号载荷。
@@ -564,7 +563,7 @@ fn map_store_error(error: aster_forge_config::system::SystemConfigStoreError) ->
 | `ensure_system_value_if_missing` | 同名，返回 `Seeded` |
 | `present_system_config(model, ..)` / `PresentedSystemConfig::from_model` | `entry.present(..)` |
 | `DbError::SystemConfig(SystemConfigError)`、`DbError::system_config_error()` | `SystemConfigStoreError` 的变体 |
-| `SyncRuntimeConfig<system_config::Model>` | `SyncRuntimeConfig<SystemConfigEntry>`（默认类型参数，可写 `SyncRuntimeConfig`） |
+| `SyncRuntimeConfig<system_config::Model>` | `SyncRuntimeConfig`（固定存 `SystemConfigEntry`，没有类型参数，#613） |
 
 ## API 值和展示脱敏
 
@@ -745,16 +744,11 @@ Forge 只保证输入必须是 JSON string array。数组项是否允许为空�
 
 ## Runtime Config
 
-Forge 提供两条 runtime cache 路径：
+Forge 只有一个 runtime cache：`SyncRuntimeConfig`（#613），使用标准库 `RwLock`，适合 request handler、middleware、policy builder、task registry 这类需要同步热读配置的路径。原来的 `AsyncRuntimeConfig` / `AsyncConfigSnapshot` 没有任何调用方，已删除；缓存也不再对行类型泛型（`RuntimeConfigRecord` 已删除），固定存 `SystemConfigEntry`。
 
-- `AsyncRuntimeConfig` 使用 `tokio::sync::RwLock`，适合新接入的 async-first 服务。
-- `SyncRuntimeConfig` 使用标准库 `RwLock`，适合 request handler、middleware、policy builder、task registry 这类需要同步热读配置的路径。
+`SyncRuntimeConfig` 只有一个构造入口 `SyncRuntimeConfig::load_at_startup(rows)`，它返回 `Loaded`（`DerivedConfig::new` 要的证明），`into_config()` 取出缓存；没有 `new()` / `Default`，所以不存在跳过启动加载的空缓存。测试用 `SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()` 得到一个空缓存。
 
-已有产品如果已经有大量同步读取配置的 helper，应优先接入 `SyncRuntimeConfig`，不要为了使用公共 runtime cache 把读路径强行改成 async。
-
-`AsyncRuntimeConfig` 会用独立的异步更新锁串行化 `reload`、`apply` 和 `remove`。`reload` 在这条更新序列中完成权威存储读取和快照发布，因此较旧的慢加载不能覆盖后来的更新；快照读取仍然只访问 `RwLock`，不会等待数据库 I/O。加载失败或取消只会释放更新锁，不会发布不完整快照，后续更新可以继续执行。
-
-两条路径都保持同一套 `requires_restart` 语义：如果 key 已经存在，之后收到 `requires_restart=true` 的更新会被忽略（整条记录保留，含标志位本身），直到进程重启后加载新值。这套语义由入站行的标志决定，对所有写入路径一致生效——单行 `apply`、全量 `SyncRuntimeConfig::replace` 和 `AsyncRuntimeConfig::reload`（包括 pub/sub 通知触发的权威 reconcile）；被保留的 key 不会出现在 reload diff 里，监听器不会收到"restart-only 值已变化"的假信号。删除不在这套保护内：`remove` 和全量重载中消失的 key 都立即生效。
+它保持一套 `requires_restart` 语义：如果 key 已经存在，之后收到 `requires_restart=true` 的更新会被忽略（整条记录保留，含标志位本身），直到进程重启后加载新值。这套语义由入站行的标志决定，对所有写入路径一致生效——单行 `apply`、全量 `SyncRuntimeConfig::replace`（包括 pub/sub 通知触发的权威 reconcile）；被保留的 key 不会出现在 reload diff 里，监听器不会收到"restart-only 值已变化"的假信号。删除不在这套保护内：`remove` 和全量重载中消失的 key 都立即生效。
 
 产品如果保留本地 runtime，也应该保持同样语义，避免配置在不同服务中表现不一致。
 
@@ -822,9 +816,11 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 - 构建函数里 panic 会传到执行它的那次调用，什么都不存；下一次 `get()` 重新构建。非法值要返回 `ConfigReadError`，不要 panic。
 - 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。
 
-`replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
+`replace` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
-`ConfigKey::read` 接收 `ConfigValueLookup`，所以产品可以传 `SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。快照只提供 `get(key)`（存储的字符串）和 `get_model(key)`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 已删除，按类型读用 `ConfigKey::read`。
+一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey::read` 接收 `ConfigValueLookup`：`SyncRuntimeConfig`、`SyncConfigSnapshot`，测试数据可以用 `HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包。跨字段校验（`ConfigDependencyValidator`）拿到的也是 `&dyn ConfigValueLookup`，读兄弟设置同样用 `ConfigKey::read`。
+
+`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（两个 `compile_fail` doctest 证明）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig`；“上一个有效值”用 `DerivedConfig`，不要自己写。
 
 产品侧仍然保留：
 

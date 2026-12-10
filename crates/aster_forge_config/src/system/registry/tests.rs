@@ -56,7 +56,7 @@ fn default_value() -> Trimmed {
 }
 
 fn require_enabled(lookup: &dyn ConfigValueLookup, key: &str, _value: &str) -> crate::Result<()> {
-    match lookup.get_config_value("enabled").as_deref() {
+    match super::stored(lookup, "enabled").as_deref() {
         Some("true") => Ok(()),
         _ => Err(ConfigCoreError::rejected_value(key, RequiresEnabled)),
     }
@@ -293,8 +293,8 @@ fn registry_dependency_validation_uses_lookup() {
 fn function_lookup_can_back_runtime_readers() {
     let lookup = |key: &str| (key == "enabled").then_some("true".to_string());
 
-    assert_eq!(lookup.get_config_value("enabled"), Some("true".to_string()));
-    assert_eq!(lookup.get_config_value("missing"), None);
+    assert_eq!(super::stored(&lookup, "enabled"), Some("true".to_string()));
+    assert_eq!(super::stored(&lookup, "missing"), None);
 }
 
 #[test]

@@ -285,7 +285,7 @@ impl<T: SettingValue> ConfigKey<T> {
     where
         L: ConfigValueLookup + ?Sized,
     {
-        match lookup.get_config_value(self.key) {
+        match super::registry::stored(lookup, self.key) {
             None => Ok(self.default_value()),
             Some(stored) => stored
                 .parse()

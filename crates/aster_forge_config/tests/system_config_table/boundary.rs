@@ -116,7 +116,7 @@ enum Failure {
 struct WriteFixture<'a> {
     db: &'a DatabaseConnection,
     store: &'a SystemConfigStore,
-    runtime: SyncRuntimeConfig<SystemConfigEntry>,
+    runtime: std::sync::Arc<SyncRuntimeConfig>,
 }
 
 impl<'a> WriteFixture<'a> {
@@ -129,8 +129,8 @@ impl<'a> WriteFixture<'a> {
                 .await
                 .expect("seed");
         }
-        let runtime = SyncRuntimeConfig::new();
-        runtime.replace(store.list_all().await.expect("list"));
+        let runtime =
+            SyncRuntimeConfig::load_at_startup(store.list_all().await.expect("list")).into_config();
         Self { db, store, runtime }
     }
 
@@ -313,7 +313,12 @@ pub(super) async fn validation_failures_change_nothing(
             .assert_unchanged(&rows, &snapshot, &mut subscription)
             .await;
     }
-    let mut disabled = fixture.runtime.get_model("enabled").expect("enabled");
+    let mut disabled = fixture
+        .store
+        .find("enabled")
+        .await
+        .expect("find")
+        .expect("enabled");
     "false".clone_into(&mut disabled.value);
     fixture.runtime.apply(disabled);
     let snapshot = fixture.runtime.snapshot();
@@ -459,14 +464,12 @@ struct ObservingNotifier<'a> {
 #[async_trait::async_trait]
 impl ConfigChangeNotifier for ObservingNotifier<'_> {
     async fn publish_reload(&self, message: ConfigReloadMessage) -> aster_forge_config::Result<()> {
-        for key in &message.keys {
-            let committed = self.fixture.store.find(key).await.expect("find");
-            assert_eq!(
-                self.fixture.runtime.get_model(key),
-                committed,
-                "publish must follow the commit and the snapshot update"
-            );
-        }
+        assert!(!message.keys.is_empty(), "a save names its key");
+        assert_eq!(
+            self.fixture.runtime.snapshot(),
+            SyncConfigSnapshot::from_configs(self.fixture.store.list_all().await.expect("list")),
+            "publish must follow the commit and the snapshot update"
+        );
         assert_eq!(self.fixture.audit_values().await, [ConfigValue::REDACTED]);
         self.inner.publish_reload(message).await
     }
@@ -517,7 +520,11 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
         fixture.store.find("ttl").await.expect("find").as_ref(),
         Some(&saved)
     );
-    assert_eq!(fixture.runtime.get_model("ttl"), Some(saved));
+    assert_eq!(
+        fixture.runtime.snapshot(),
+        SyncConfigSnapshot::from_configs(fixture.store.list_all().await.expect("list")),
+        "the cache holds the saved row"
+    );
     assert_eq!(fixture.audit_values().await, [ConfigValue::REDACTED]);
     assert_eq!(
         subscription
@@ -547,7 +554,11 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
         fixture.store.find("restart_ttl").await.expect("find"),
         Some(saved)
     );
-    assert_eq!(fixture.runtime.get("restart_ttl").as_deref(), Some("5"));
+    assert_eq!(
+        RESTART_TTL_SETTING.read(&*fixture.runtime).expect("read"),
+        Bounded::secs::<5>(),
+        "held until restart"
+    );
     assert_eq!(
         subscription
             .recv()
@@ -584,5 +595,8 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
             .value,
         "30"
     );
-    assert_eq!(fixture.runtime.get("ttl").as_deref(), Some("30"));
+    assert_eq!(
+        TTL_SETTING.read(&*fixture.runtime).expect("read"),
+        Bounded::secs::<30>()
+    );
 }

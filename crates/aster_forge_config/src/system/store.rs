@@ -319,8 +319,7 @@ impl ForgeStore for SystemConfigStore {
     }
 }
 
-/// [`SystemConfigStore::list_all`], for [`crate::system::AsyncRuntimeConfig::reload`] and the config-sync
-/// subscription's periodic check. Use a store connected to the writer: a lagging replica hides a
+/// [`SystemConfigStore::list_all`], for the config-sync subscription's periodic check. Use a store connected to the writer: a lagging replica hides a
 /// committed change.
 #[async_trait::async_trait]
 impl crate::system::AsyncConfigStore for SystemConfigStore {

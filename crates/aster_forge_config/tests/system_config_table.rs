@@ -42,9 +42,9 @@ use aster_forge_config::{
         ConfigKey, ConfigNotification, ConfigNotificationSource, ConfigReloadMessage,
         ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
         ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport,
-        Seeded, StorageValue, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest,
-        SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
-        migrations,
+        Seeded, StorageValue, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
+        SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
+        SystemConfigStoreError, SystemConfigUpsert, migrations,
     },
 };
 use aster_forge_db::DbError;
@@ -91,7 +91,8 @@ fn require_enabled(
     key: &str,
     _: &str,
 ) -> aster_forge_config::Result<()> {
-    if lookup.get_config_value("enabled").as_deref() != Some("true") {
+    const ENABLED: ConfigKey<bool> = ConfigKey::new("enabled", || false);
+    if !matches!(ENABLED.read(lookup), Ok(true)) {
         return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
     }
     Ok(())

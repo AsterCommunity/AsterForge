@@ -1781,6 +1781,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_config`: one read path, one cache (breaking, #613)** — the public API audit of
+  2026-12-09.
+  - A setting has one read, `ConfigKey::read`. `ConfigValueLookup` is sealed: its method takes a
+    crate-private argument, so a product can neither read a raw string through it nor implement it.
+    `SyncRuntimeConfig::{get, get_model}` and `SyncConfigSnapshot::{get, get_model, values}` are no
+    longer public. Products drop their `impl ConfigValueLookup for RuntimeConfig` and pass the
+    `SyncRuntimeConfig` (or a snapshot) to `ConfigKey::read` and to the registry; a cross-field
+    validator reads its sibling settings with `ConfigKey::read(lookup)`; "keep the last valid value"
+    is a `DerivedConfig`.
+  - `SyncRuntimeConfig` is the only runtime cache and holds `SystemConfigEntry`: removed
+    `AsyncRuntimeConfig`, `AsyncConfigSnapshot`, `RuntimeConfigRecord` and the type parameter of
+    `SyncRuntimeConfig`, `SyncConfigSnapshot`, `Loaded`, `RuntimeConfigChange` and `DerivedConfig`
+    (write `SyncRuntimeConfig`, not `SyncRuntimeConfig<SystemConfigEntry>`). `AsyncConfigStore`
+    stays, for `ConfigCheck`.
+  - `SyncRuntimeConfig::new` and `Default` are removed: the cache is made only by
+    `load_at_startup`. A test's empty cache is
+    `SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()`.
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,

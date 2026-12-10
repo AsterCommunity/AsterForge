@@ -73,10 +73,14 @@ impl SettingValue for Ttl {
 #[error("requires enabled=true")]
 struct RequiresEnabled;
 
+/// Read by the validator only to record that it ran.
+const DEPENDENCY_CALLED: ConfigKey<String> = ConfigKey::new("dependency_called", String::new);
+const ENABLED: ConfigKey<bool> = ConfigKey::new("enabled", || false);
+
 fn validate_dependency(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Result<()> {
-    lookup.get_config_value("dependency_called");
+    let _ = DEPENDENCY_CALLED.read(lookup);
     assert!(matches!(value, "1" | "5" | "60"));
-    if lookup.get_config_value("enabled").as_deref() != Some("true") {
+    if !matches!(ENABLED.read(lookup), Ok(true)) {
         return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
     }
     Ok(())

@@ -4,8 +4,8 @@
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 
-use super::super::{AsyncRuntimeConfig, SyncRuntimeConfig};
-use super::{StaticStore, config};
+use super::super::SyncRuntimeConfig;
+use super::config;
 
 /// The periodic check compares every minute: a change held until restart is logged when it is
 /// loaded, not at every comparison.
@@ -23,27 +23,20 @@ fn comparing_with_stored_rows_logs_nothing() {
 
 /// A reload logs how many keys changed and how many wait for a restart at DEBUG, the key names
 /// at TRACE, and never a value; nothing at INFO.
-#[tokio::test]
-async fn a_reload_logs_its_decision_without_values() {
-    let runtime_config = AsyncRuntimeConfig::new();
-    runtime_config
-        .reload(&StaticStore(vec![
-            config("restart_only", "first-value", true),
-            config("hot", "first-value", false),
-        ]))
-        .await
-        .unwrap();
+#[test]
+fn a_reload_logs_its_decision_without_values() {
+    let runtime_config = SyncRuntimeConfig::new();
+    runtime_config.replace(vec![
+        config("restart_only", "first-value", true),
+        config("hot", "first-value", false),
+    ]);
     let logs = CapturedLogs::new();
-    logs.capture_future(async {
-        runtime_config
-            .reload(&StaticStore(vec![
-                config("restart_only", "second-value", true),
-                config("hot", "second-value", false),
-            ]))
-            .await
-            .unwrap();
-    })
-    .await;
+    logs.capture(|| {
+        runtime_config.replace(vec![
+            config("restart_only", "second-value", true),
+            config("hot", "second-value", false),
+        ])
+    });
     let events = logs.events();
     let replaced = events
         .iter()
