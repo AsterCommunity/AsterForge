@@ -174,7 +174,7 @@ impl Walk {
     async fn next_item(&mut self) -> Option<DavMultiStatusItem> {
         loop {
             if let Some(entry) = self.page.next() {
-                return Some(self.item(entry));
+                return Some(self.item(&entry));
             }
             if let Some(listing) = &mut self.listing {
                 let page = read_next_directory_page(
@@ -206,7 +206,7 @@ impl Walk {
         }
     }
 
-    fn item(&mut self, entry: Entry) -> DavMultiStatusItem {
+    fn item(&mut self, entry: &Entry) -> DavMultiStatusItem {
         let parent = &self
             .listing
             .as_ref()
