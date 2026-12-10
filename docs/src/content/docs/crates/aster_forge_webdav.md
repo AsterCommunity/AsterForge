@@ -479,7 +479,7 @@ let response = match request_head.method {
 | 新锁：`DAV:lockinfo`，`Depth` 0 或 infinity，缺省 infinity | §9.10.3、§14.11 | 否则 400；外部实体 403 |
 | `If` header | §10.4 | 为假 412 |
 | 未映射 URL 上的新锁会新建资源 | §7.3、§7.4：父集合的锁 | 不满足 423 `lock-token-submitted` |
-| 端口 `lock` / `refresh` / `unlock` | §9.10.6、§9.11.1 | 200/201 + `Lock-Token`；刷新 200 无 `Lock-Token`；423 `no-conflicting-lock`；刷新 412 / UNLOCK 409 `lock-token-matches-request-uri`；父集合缺失 409；锁数量上限 507（§11.5）；UNLOCK 204 |
+| 端口 `lock` / `refresh` / `unlock` | §9.10.3、§9.10.6、§9.11.1 | 200/201 + `Lock-Token`；刷新 200 无 `Lock-Token`；资源本身或祖先上的冲突锁 423 `no-conflicting-lock`；depth infinity 的锁被成员上的锁挡住时 207（成员 423、Request-URI 424，§9.10.3 优先于 §7.4 的 423）；刷新 412 / UNLOCK 409 `lock-token-matches-request-uri`（无标签 `If` 已为假时也带这个条件）；父集合缺失 409；锁数量上限 507（§11.5，Forge 的选择）；UNLOCK 204 |
 
 所有 LOCK 和 UNLOCK 响应都带 `Cache-Control: no-store`（§9.10、§9.11：响应不得缓存）。
 

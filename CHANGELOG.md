@@ -1806,9 +1806,18 @@ cutover: stop old instances before the new one migrates. (#139)
     `unlock_success_response`, `lock_limit_response`, `lock_xml_error_response`; and from
     `wire::headers`, `parse_lock_depth`, `parse_lock_timeout` and `parse_lock_token_header`. A
     product that refused lock management before calling Forge answers with its own 403.
-  - `DavRequestHead` keeps the request's headers (`headers()`), which the method runners read, and
-    no longer parses a LOCK's `Depth` (`depth` is `None` for a LOCK): a refresh must ignore it, and
-    only the body says whether a LOCK is one.
+  - `DavRequestHead` keeps privately the few headers the method runners read later (`Depth`,
+    `Timeout`, `Lock-Token`, and a write's representation and conditional headers), never
+    `Authorization` or `Cookie`, so logging a head prints no credentials. It no longer parses a
+    LOCK's `Depth` (`depth` is `None` for a LOCK): a refresh must ignore it, and only the body says
+    whether a LOCK is one.
+  - A depth-infinity LOCK refused by a lock on a member answers 207 with 423 for the member and 424
+    for the Request-URI (RFC 4918 §9.10.3); a lock on the Request-URI or above stays a 423. A
+    refresh whose token names no covering active lock answers 412 with
+    `lock-token-matches-request-uri` also for an untagged `If` (§9.10.6). `Timeout: second-60` is
+    accepted: the literal is case-insensitive.
+  - `DavLockError::Forbidden` is the one 403: `From<DavBackendError>` turns a `Forbidden` kind into
+    it, and `Backend` never carries one.
   - `DavLockAcquireRequest<'a, T>` is built only by Forge (`testing::lock_acquire_request` for a
     product's port tests): its fields are private (`target()`, `owner()`, `timeout()`, `scope()`,
     `depth()`, `creator()`, `credentials()`), it holds the target, not a `DavRequestResource`, and
