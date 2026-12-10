@@ -1,7 +1,6 @@
 //! Commit failures are reported as unknown unless the backend proves the transaction did not
 //! commit (#575 for an integrity constraint checked at `COMMIT`).
 
-use super::super::test_support::fail_commit;
 use super::super::{
     TransactionOutcome, commit, commit_error, commit_outcome_known_rolled_back, driver_error,
     run_transaction, with_transaction,
@@ -9,6 +8,7 @@ use super::super::{
 use super::rollback_failure::FAILING_COMMIT;
 use super::sqlite_db;
 use crate::ExecuteSql as _;
+use crate::testing::commit_failure::fail_commit;
 use crate::{DatabaseErrorKind, DbError, DriverError, DriverStage};
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait};
 
@@ -77,7 +77,7 @@ fn each_backend_proves_a_rollback_only_where_it_guarantees_one() {
                 sea_orm::DbErr::Custom("commit".to_owned()),
             ),
         );
-        assert!(unclassified.commit_outcome_is_unknown());
+        assert_eq!(unclassified.kind(), crate::DbErrorKind::OutcomeUnknown);
         assert_eq!(unclassified.database_error_kind(), None);
     }
 }
@@ -153,7 +153,7 @@ async fn with_transaction_reports_a_deferred_key_failure_as_a_rollback() {
     .await
     .expect_err("the deferred constraint must fail the commit");
 
-    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
     assert!(matches!(error, DbError::Driver(_)), "{error:?}");
     assert_eq!(
         error.database_error_kind(),
@@ -188,7 +188,7 @@ async fn manual_commit_reports_a_deferred_key_failure_as_a_rollback() {
     let error = commit(txn)
         .await
         .expect_err("the deferred constraint must fail the commit");
-    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
     assert_eq!(
         error.database_error_kind(),
         Some(DatabaseErrorKind::ForeignKeyConstraint)
@@ -203,7 +203,7 @@ async fn commit_failure_injection_refuses_sqlite() {
         .await
         .expect_err("injection is PostgreSQL only");
     assert!(error.to_string().contains("not supported"), "{error}");
-    assert!(!error.commit_outcome_is_unknown());
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack);
 }
 
 async fn parents(db: &DatabaseConnection) -> Vec<i64> {
@@ -248,18 +248,18 @@ async fn boundary_outcome_matches_each_way_a_transaction_ends() {
             .map_err(DbError::from)
     })
     .await;
-    assert!(result.is_err_and(|error| !error.commit_outcome_is_unknown()));
+    assert!(result.is_err_and(|error| error.kind() == crate::DbErrorKind::RolledBack));
     assert_eq!(outcome, TransactionOutcome::RolledBack);
 
     // An unclassified commit failure (connection lost) is unknown too.
     let (result, outcome) =
         run_transaction(&FAILING_COMMIT, 0, async |_txn| Ok::<_, DbError>(())).await;
-    assert!(result.is_err_and(|error| error.commit_outcome_is_unknown()));
+    assert!(result.is_err_and(|error| error.kind() == crate::DbErrorKind::OutcomeUnknown));
     assert_eq!(outcome, TransactionOutcome::CommitOutcomeUnknown);
 
     // Begin failure never started a transaction.
     db.close_by_ref().await.expect("pool should close");
     let (result, outcome) = run_transaction(&db, 0, async |_txn| Ok::<_, DbError>(())).await;
-    assert!(result.is_err_and(|error| !error.commit_outcome_is_unknown()));
+    assert!(result.is_err_and(|error| error.kind() == crate::DbErrorKind::Unavailable));
     assert_eq!(outcome, TransactionOutcome::RolledBack);
 }

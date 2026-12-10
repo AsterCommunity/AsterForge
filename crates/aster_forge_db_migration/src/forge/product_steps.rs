@@ -1,6 +1,6 @@
 //! How many of the product's pending migrations one migration run applies: all of them (the
 //! production path, [`super::run_product_migrations`]), or those up to a named migration (the
-//! test-support stepper, `test_support::run_product_migrations_until`). Both run inside the same
+//! test-support stepper, `testing::run_product_migrations_until`). Both run inside the same
 //! lock callback, so the stepper takes the production path and only stops the product step early.
 
 #[cfg(any(test, feature = "test-support"))]

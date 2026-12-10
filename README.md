@@ -139,7 +139,6 @@ use std::sync::Arc;
 
 use aster_forge_audit::AuditLogStore;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::Database;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::time::{SystemClock, TimeSource};
@@ -148,14 +147,14 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 // clock the `ForgeReady` carries, and the product keeps a clone for its own reads.
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
-let db = Database::connect(&config.database).open().await?;
+let writer = config.database.opener().open().await?;
 
 let forge = ForgeMigrations::new()
     .extend(aster_forge_runtime::migrations())
     .extend(aster_forge_audit::migrations());
 
 let ready = run_product_migrations::<Migrator>(
-    db.writer(),
+    writer.writer(),
     forge,
     &MigrationLockOptions::new("my_product:database_migrations"),
     clock.clone(),
@@ -163,6 +162,7 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 
 let audit = AuditLogStore::connect(&ready, ())?;
+let db = writer.attach_reader().await?; // the handles the service reads and writes through
 ```
 
 A store whose domain was not extended fails at `connect` with an error naming the migrations to add. The second argument is the store's configuration: `()` for a store without one, the `RuntimeId` for the mail outbox.

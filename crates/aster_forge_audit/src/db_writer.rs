@@ -281,7 +281,7 @@ impl Counters {
 /// instead of opening another. After five minutes the writer closes it and connects again, which
 /// ends a connection whose peer vanished; each further close in a row waits twice as long, up to
 /// an hour, because a server that is alive but stuck may keep the closed session until it recovers. `SQLite`, and
-/// handles built by [`DbHandles::single`](aster_forge_db::DbHandles::single), use the store's connection.
+/// handles built by `DbHandles::single` (tests), use the store's connection.
 ///
 /// A product reconciles unconfirmed records by writing them again through
 /// [`AuditLogStore::create_many`] (in chunks, keeping the chunks written before a failure), which

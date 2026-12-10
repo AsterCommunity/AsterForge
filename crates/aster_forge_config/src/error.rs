@@ -72,7 +72,7 @@ pub enum ConfigCoreError {
         key: String,
     },
     /// A setting stored sealed ([`SealedSecret`](crate::system::SealedSecret)) reached the
-    /// request path (`value_to_storage_for_key`, `value_to_normalized_storage`), which never
+    /// request path (`value_to_storage_for_key`), which never
     /// writes one: the product checks the plaintext, seals it and passes the envelope to
     /// [`ConfigRegistry::normalize_value`](crate::system::ConfigRegistry::normalize_value). The
     /// key is a field, not part of `Display`: it comes from the request.
@@ -82,7 +82,7 @@ pub enum ConfigCoreError {
         key: String,
     },
     /// A key the registry declares was given as a custom key
-    /// ([`ConfigRegistry::custom_value`](crate::system::ConfigRegistry::custom_value)): a registered
+    /// ([`ConfigRegistry::storage_value`](crate::system::ConfigRegistry::storage_value)): a registered
     /// setting is written only through its write check. The key is a field, not part of
     /// `Display`: it comes from the request.
     #[error("a registered config key cannot be written as a custom key")]
@@ -319,12 +319,6 @@ pub enum ConfigValueProblem {
 /// Why a registry definition is inconsistent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigDefinitionProblem {
-    /// The key is empty or only whitespace.
-    #[error("the key is empty")]
-    EmptyKey,
-    /// Two definitions share the key.
-    #[error("the key is declared twice")]
-    DuplicateKey,
     /// The category is not among the allowed ones.
     #[error("category {category:?} is not allowed")]
     UnknownCategory {

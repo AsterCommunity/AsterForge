@@ -1,15 +1,11 @@
-use async_trait::async_trait;
-
 use aster_forge_utils::setting::{
     Bounded, Bounds, CountBounds, FiniteF32, NonNegative, Positive, SettingError, SettingProblem,
     Switch,
 };
 
-use super::{
-    AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry,
-};
+use super::{RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry};
 use crate::{
-    ConfigCoreError, Result,
+    ConfigCoreError,
     system::{CheckedValue, ConfigKey, ConfigSource, ConfigValueType, ConfigVisibility},
 };
 
@@ -31,117 +27,27 @@ pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemCo
     }
 }
 
-pub(super) struct StaticStore(pub(super) Vec<SystemConfigEntry>);
-
-#[async_trait]
-impl AsyncConfigStore for StaticStore {
-    async fn load_all(&self) -> Result<Vec<SystemConfigEntry>> {
-        Ok(self.0.clone())
-    }
-}
-
-#[tokio::test]
-async fn reload_replaces_snapshot_and_reports_changes() {
-    const ENABLED: ConfigKey<Switch> = ConfigKey::new("enabled", || Switch::from(false));
-    let runtime_config = AsyncRuntimeConfig::new();
-
-    let changes = runtime_config
-        .reload(&StaticStore(vec![config("enabled", "yes", false)]))
-        .await
-        .unwrap();
-
-    assert_eq!(changes.len(), 1);
-    assert_eq!(
-        ENABLED
-            .read(&runtime_config.snapshot().await)
-            .map(bool::from)
-            .ok(),
-        Some(true)
-    );
-
-    let changes = runtime_config
-        .reload(&StaticStore(vec![config("limit", "10", false)]))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        changes,
-        vec![
-            RuntimeConfigChange::Removed("enabled".to_string()),
-            RuntimeConfigChange::Upserted(config("limit", "10", false)),
-        ]
-    );
-    assert_eq!(runtime_config.snapshot().await.get("limit"), Some("10"));
-}
-
-#[tokio::test]
-async fn apply_ignores_hot_update_for_restart_required_existing_value() {
-    let runtime_config = AsyncRuntimeConfig::new();
-    runtime_config
-        .apply(config("static_key", "old", false))
-        .await;
-
-    let change = runtime_config
-        .apply(config("static_key", "new", true))
-        .await;
-
-    assert_eq!(change, None);
-    assert_eq!(
-        runtime_config.get("static_key").await.as_deref(),
-        Some("old")
-    );
-}
-
-#[tokio::test]
-async fn reload_preserves_restart_required_existing_values() {
-    let runtime_config = AsyncRuntimeConfig::new();
-    // First load inserts restart-only keys normally: nothing to preserve yet.
-    runtime_config
-        .reload(&StaticStore(vec![
-            config("static_key", "old", true),
-            config("hot_key", "v1", false),
-        ]))
-        .await
-        .unwrap();
-
-    let changes = runtime_config
-        .reload(&StaticStore(vec![
-            // Restart-only and already present: kept until restart.
-            config("static_key", "new", true),
-            // Hot key updates as usual.
-            config("hot_key", "v2", false),
-            // Restart-only but new: inserted on first sight.
-            config("fresh_static", "fresh", true),
-        ]))
-        .await
-        .unwrap();
-
-    assert_eq!(
-        changes,
-        vec![
-            RuntimeConfigChange::Upserted(config("fresh_static", "fresh", true)),
-            RuntimeConfigChange::Upserted(config("hot_key", "v2", false)),
-        ]
-    );
-    assert_eq!(
-        runtime_config.get("static_key").await.as_deref(),
-        Some("old")
-    );
-    assert_eq!(runtime_config.get("hot_key").await.as_deref(), Some("v2"));
-    assert_eq!(
-        runtime_config.get("fresh_static").await.as_deref(),
-        Some("fresh")
-    );
-}
-
+/// A replace reports the keys it changed, and the cache is a lookup for typed reads.
 #[test]
 fn sync_runtime_config_supports_hot_reads_and_diffs() {
-    let runtime_config = SyncRuntimeConfig::new();
+    const ENABLED: ConfigKey<Switch, WriteRegistry> =
+        ConfigKey::new("enabled", || Switch::from(false));
+    let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
 
     let changes = runtime_config.replace(vec![config("enabled", "yes", false)]);
 
     assert_eq!(changes.len(), 1);
-    assert_eq!(runtime_config.get("enabled").as_deref(), Some("yes"));
+    assert_eq!(
+        ENABLED.read(&runtime_config).map(bool::from).ok(),
+        Some(true)
+    );
+    assert_eq!(
+        ENABLED
+            .read(&runtime_config.snapshot())
+            .map(bool::from)
+            .ok(),
+        Some(true)
+    );
 
     let changes = runtime_config.replace(vec![config("limit", "10", false)]);
 
@@ -157,18 +63,18 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
 
 #[test]
 fn sync_runtime_config_ignores_restart_required_hot_update() {
-    let runtime_config = SyncRuntimeConfig::new();
+    let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
     runtime_config.apply(config("static_key", "old", false));
 
     let change = runtime_config.apply(config("static_key", "new", true));
 
     assert_eq!(change, None);
-    assert_eq!(runtime_config.get("static_key").as_deref(), Some("old"));
+    assert_eq!(runtime_config.snapshot().get("static_key"), Some("old"));
 }
 
 #[test]
 fn sync_replace_preserves_restart_required_existing_values() {
-    let runtime_config = SyncRuntimeConfig::new();
+    let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
     // First load inserts restart-only keys normally: nothing to preserve yet.
     runtime_config.replace(vec![
         config("static_key", "old", true),
@@ -195,12 +101,12 @@ fn sync_replace_preserves_restart_required_existing_values() {
             RuntimeConfigChange::Upserted(config("hot_key", "v2", false)),
         ]
     );
-    assert_eq!(runtime_config.get("static_key").as_deref(), Some("old"));
-    assert_eq!(runtime_config.get("hot_key").as_deref(), Some("v2"));
-    assert_eq!(runtime_config.get("fresh_static").as_deref(), Some("fresh"));
+    assert_eq!(runtime_config.snapshot().get("static_key"), Some("old"));
+    assert_eq!(runtime_config.snapshot().get("hot_key"), Some("v2"));
+    assert_eq!(runtime_config.snapshot().get("fresh_static"), Some("fresh"));
     // The whole record is preserved, including its flags.
     assert_eq!(
-        runtime_config.get_model("flagged_key"),
+        runtime_config.snapshot().values.get("flagged_key").cloned(),
         Some(config("flagged_key", "old", false))
     );
 }
@@ -214,23 +120,28 @@ impl Bounds for Supersampling {
 }
 impl CountBounds for Supersampling {}
 
-const POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("positive", Bounded::new::<1>);
-const MISSING: ConfigKey<Bounded<Positive>> = ConfigKey::new("missing", Bounded::new::<1>);
-const ZERO: ConfigKey<Bounded<NonNegative>> = ConfigKey::new("zero", Bounded::new::<9>);
-const ZERO_POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("zero", Bounded::new::<1>);
-const SWITCH: ConfigKey<Switch> = ConfigKey::new("switch", || Switch::from(false));
-const SWITCH_STRICT: ConfigKey<bool> = ConfigKey::new("switch", || false);
-const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
-const FINITE: ConfigKey<FiniteF32> = ConfigKey::new("finite", || FiniteF32::try_from(1.0).unwrap());
-const POSITIVE_TEXT: ConfigKey<String> = ConfigKey::new("positive", String::new);
-const BOUNDED: ConfigKey<Bounded<Supersampling>> = ConfigKey::new("bounded", Bounded::new::<2>);
-const TOO_LARGE: ConfigKey<Bounded<Supersampling>> = ConfigKey::new("too_large", Bounded::new::<2>);
+const POSITIVE: ConfigKey<Bounded<Positive>, WriteRegistry> =
+    ConfigKey::new("positive", Bounded::new::<1>);
+const MISSING: ConfigKey<Bounded<Positive>, WriteRegistry> =
+    ConfigKey::new("missing", Bounded::new::<1>);
+const ZERO: ConfigKey<Bounded<NonNegative>, WriteRegistry> =
+    ConfigKey::new("zero", Bounded::new::<9>);
+const ZERO_POSITIVE: ConfigKey<Bounded<Positive>, WriteRegistry> =
+    ConfigKey::new("zero", Bounded::new::<1>);
+const SWITCH_STRICT: ConfigKey<bool, WriteRegistry> = ConfigKey::new("switch", || false);
+const FINITE: ConfigKey<FiniteF32, WriteRegistry> =
+    ConfigKey::new("finite", || FiniteF32::try_from(1.0).unwrap());
+const POSITIVE_TEXT: ConfigKey<String, WriteRegistry> = ConfigKey::new("positive", String::new);
+const BOUNDED: ConfigKey<Bounded<Supersampling>, WriteRegistry> =
+    ConfigKey::new("bounded", Bounded::new::<2>);
+const TOO_LARGE: ConfigKey<Bounded<Supersampling>, WriteRegistry> =
+    ConfigKey::new("too_large", Bounded::new::<2>);
 
 /// A stored value is parsed into its type; a missing key is the default; an invalid value is an
 /// error naming the key, with the type's rule as its source and never the stored text.
 #[test]
 fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
-    let lookup = std::collections::HashMap::from([
+    let lookup = WRITE_REGISTRY.lookup(std::collections::HashMap::from([
         ("positive".to_owned(), " 5 ".to_owned()),
         ("zero".to_owned(), "0".to_owned()),
         ("switch".to_owned(), "on".to_owned()),
@@ -238,7 +149,7 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
         ("finite".to_owned(), "2.5".to_owned()),
         ("bounded".to_owned(), "secret-text".to_owned()),
         ("too_large".to_owned(), "9".to_owned()),
-    ]);
+    ]));
     assert_eq!(POSITIVE.read(&lookup).map(u64::from).ok(), Some(5));
     assert_eq!(MISSING.read(&lookup).map(u64::from).ok(), Some(1));
     assert_eq!(ZERO.read(&lookup).map(u64::from).ok(), Some(0));
@@ -274,26 +185,20 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
     assert!(SWITCH_STRICT.read(&lookup).is_err(), "bool is strict");
 }
 
-const INTERVAL: ConfigKey<Bounded<Positive>> = ConfigKey::new("interval", Bounded::new::<1>);
-const SUPERSAMPLING: ConfigKey<Bounded<Supersampling>> =
-    ConfigKey::new("supersampling", Bounded::new::<2>);
-const SCALE: ConfigKey<FiniteF32> = ConfigKey::new("scale", || FiniteF32::try_from(1.0).unwrap());
-
 crate::define_config_registry! {
-    static WRITE_REGISTRY = [
-        SWITCH.definition(),
-        STRICT.definition(),
-        INTERVAL.definition(),
-        SUPERSAMPLING.definition(),
-        SCALE.definition(),
-    ];
+    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry>;
+    const SWITCH: Switch = ("switch", || Switch::from(false));
+    const STRICT: bool = ("strict", || false);
+    const INTERVAL: Bounded<Positive> = ("interval", Bounded::new::<1>);
+    const SUPERSAMPLING: Bounded<Supersampling> = ("supersampling", Bounded::new::<2>);
+    const SCALE: FiniteF32 = ("scale", || FiniteF32::try_from(1.0).unwrap());
 }
 
 /// The write path parses the value and stores it in its type's form; a refusal names the key and
 /// the rule, never the value.
 #[test]
 fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
-    let lookup = std::collections::HashMap::<String, String>::new();
+    let lookup = WRITE_REGISTRY.lookup(std::collections::HashMap::<String, String>::new());
     let normalize = |key: &str, value: &str| {
         WRITE_REGISTRY
             .normalize_value(&lookup, key, value)

@@ -1,4 +1,4 @@
-//! `ByteExactColumns` and `test_support::assert_byte_exact_keys`: on `MySQL` every listed column
+//! `ByteExactColumns` and `testing::assert_byte_exact_keys`: on `MySQL` every listed column
 //! becomes `utf8mb4_0900_bin` with every other attribute and index kept, case-, accent- and
 //! trailing-space-only variants become distinct, a rerun and a resumed run complete the work, and
 //! columns it cannot alter (a foreign key, a `FULLTEXT` partner left out, not `utf8mb4`, not a

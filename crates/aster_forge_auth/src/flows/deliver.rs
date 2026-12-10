@@ -286,7 +286,7 @@ impl<H: AccountHooks> Inner<H> {
         // at `COMMIT`, or the deadline cutting it): wake the outbox's consumer so it sends it now,
         // not at its next poll. The outbox stays the truth.
         if matches!(&delivered, Ok(Outcome::Mailed { .. }))
-            || matches!(&delivered, Err(FlowError::Database(error)) if error.commit_outcome_is_unknown())
+            || matches!(&delivered, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             self.mail_wakeup.notify();
         }

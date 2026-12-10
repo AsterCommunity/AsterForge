@@ -7,7 +7,7 @@
 //! exactly once during dependency-aware shutdown. The adapter lives here, not in
 //! `aster_forge_db`, so the database layer stays below the runtime (RFC 0001).
 
-use aster_forge_db::{DbHandles, ping_database};
+use aster_forge_db::{DbError, DbHandles};
 use sea_orm::DatabaseConnection;
 use std::time::Duration;
 
@@ -116,7 +116,8 @@ pub fn database_health_options() -> HealthCheckOptions {
 
 /// Runs the standard database ping health check.
 pub async fn check_database_component(db: &DatabaseConnection) -> HealthComponentReport {
-    match ping_database(db).await {
+    aster_forge_logging::trace!("pinging database health check");
+    match db.ping().await.map_err(DbError::from) {
         Ok(()) => {
             aster_forge_logging::trace!("database health check succeeded");
             HealthComponentReport::healthy(DATABASE_HEALTH_CHECK, "database ping succeeded")

@@ -189,7 +189,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// A store's, the password work's or a hook's error, and `DbError::PastDeadline` past the
     /// deadline. Nothing was written, unless the error says the commit's outcome is unknown
-    /// (`DbError::commit_outcome_is_unknown`): then the reset may have committed.
+    /// (`DbErrorKind::OutcomeUnknown`): then the reset may have committed.
     pub async fn confirm_password_reset(
         &self,
         secret: &str,
@@ -216,7 +216,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         .await;
         // The notice committed, or may have: wake the outbox consumer.
         if matches!(&steps, Ok(Steps::Done(_)))
-            || matches!(&steps, Err(Abort::Failed(FlowError::Database(error))) if error.commit_outcome_is_unknown())
+            || matches!(&steps, Err(Abort::Failed(FlowError::Database(error))) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             inner.mail_wakeup.notify();
         }

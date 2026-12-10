@@ -67,5 +67,37 @@ impl fmt::Display for RuntimeId {
 #[error("a runtime id must be `runtime-` followed by 32 lowercase hex digits")]
 pub struct RuntimeIdError;
 
+/// Serialized as the id string.
+#[cfg(feature = "serde")]
+impl serde::Serialize for RuntimeId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// Deserialization validates like [`RuntimeId::parse`], on the borrowed string.
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for RuntimeId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(RuntimeIdVisitor)
+    }
+}
+
+#[cfg(feature = "serde")]
+struct RuntimeIdVisitor;
+
+#[cfg(feature = "serde")]
+impl serde::de::Visitor<'_> for RuntimeIdVisitor {
+    type Value = RuntimeId;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a runtime id")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<RuntimeId, E> {
+        RuntimeId::parse(value).map_err(E::custom)
+    }
+}
+
 #[cfg(test)]
 mod tests;

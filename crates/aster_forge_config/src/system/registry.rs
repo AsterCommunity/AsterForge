@@ -5,8 +5,9 @@
 //! settings pages, and code-generated documentation without every subsystem
 //! inventing its own copy of the same definition list.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
+use std::marker::PhantomData;
 
 mod storage_value;
 
@@ -34,55 +35,130 @@ fn request_storage(definition: &ConfigDefinition, value: &ConfigValue) -> Result
         .map_err(|error| error.for_key(definition.key))
 }
 
-/// Lookup used by dependency validators and by [`ConfigKey::read`](crate::system::ConfigKey::read).
-pub trait ConfigValueLookup {
-    /// Returns the current storage string for `key`.
-    fn get_config_value(&self, key: &str) -> Option<String>;
+/// The stored values of one registry `R` that a typed read
+/// ([`ConfigKey::read`](crate::system::ConfigKey::read)) and a cross-field check
+/// ([`ConfigDependencyValidator`]) read from: [`SyncRuntimeConfig<R>`], [`SyncConfigSnapshot<R>`],
+/// and, as test data, a `HashMap<String, String>`, a `BTreeMap<String, String>` or a closure
+/// `Fn(&str) -> Option<String>` given to [`ConfigRegistry::lookup`] of that registry.
+///
+/// Sealed: a setting has one read, [`ConfigKey::read`](crate::system::ConfigKey::read), which
+/// parses the stored string into the setting's type. The storage string is not readable outside
+/// this crate, and no other type can be a lookup.
+///
+/// `R` is the registry's marker type, which
+/// [`define_config_registry!`](crate::define_config_registry) declares (#613): a key reads only
+/// the values of the registry that declared it, so a key of another registry, declared over the
+/// same stored key with another type, does not compile against this registry's cache (see
+/// [`ConfigKey`](crate::system::ConfigKey)).
+///
+/// Calling or implementing its method takes a `Seal`, a type no code outside this crate can
+/// name (and none can make):
+///
+/// ```compile_fail,E0603
+/// use aster_forge_config::system::registry::Seal;
+/// ```
+///
+/// [`SyncRuntimeConfig<R>`]: crate::system::SyncRuntimeConfig
+/// [`SyncConfigSnapshot<R>`]: crate::system::SyncConfigSnapshot
+pub trait ConfigValueLookup<R> {
+    /// The storage string for `key`. Only this crate can call it or implement it: it takes a
+    /// `Seal`, which only this crate can name or make.
+    #[doc(hidden)]
+    fn stored_value(&self, key: &str, seal: Seal) -> Option<String>;
 }
 
-impl<S: BuildHasher> ConfigValueLookup for HashMap<String, String, S> {
-    fn get_config_value(&self, key: &str) -> Option<String> {
+/// What [`ConfigValueLookup::stored_value`] takes, so that only this crate calls it or
+/// implements it: public in this private module, so it can appear in the public method, but it
+/// cannot be named or made outside this crate.
+#[derive(Clone, Copy, Debug)]
+pub struct Seal(());
+
+/// The storage string for `key` in `lookup`.
+pub(crate) fn stored<R>(
+    lookup: &(impl ConfigValueLookup<R> + ?Sized),
+    key: &str,
+) -> Option<String> {
+    lookup.stored_value(key, Seal(()))
+}
+
+/// Stored values given as test data, read as the values of one registry: what
+/// [`ConfigRegistry::lookup`] returns, over a `HashMap<String, String>`, a
+/// `BTreeMap<String, String>` or a closure `Fn(&str) -> Option<String>`.
+pub struct RegistryLookup<R, L> {
+    values: L,
+    registry: PhantomData<fn() -> R>,
+}
+
+impl<R, L> std::fmt::Debug for RegistryLookup<R, L> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RegistryLookup")
+            .finish_non_exhaustive()
+    }
+}
+
+/// Raw stored values, by key: what a [`RegistryLookup`] reads. Public in this private module, so
+/// it can bound [`ConfigRegistry::lookup`], but no code outside this crate can name it or
+/// implement it.
+pub trait RawValues {
+    fn raw_value(&self, key: &str) -> Option<String>;
+}
+
+impl<S: BuildHasher> RawValues for HashMap<String, String, S> {
+    fn raw_value(&self, key: &str) -> Option<String> {
         self.get(key).cloned()
     }
 }
 
-impl ConfigValueLookup for BTreeMap<String, String> {
-    fn get_config_value(&self, key: &str) -> Option<String> {
+impl RawValues for BTreeMap<String, String> {
+    fn raw_value(&self, key: &str) -> Option<String> {
         self.get(key).cloned()
     }
 }
 
-impl<F> ConfigValueLookup for F
+impl<F> RawValues for F
 where
     F: Fn(&str) -> Option<String>,
 {
-    fn get_config_value(&self, key: &str) -> Option<String> {
+    fn raw_value(&self, key: &str) -> Option<String> {
         self(key)
     }
 }
 
-/// Product-owned cross-field validator.
-pub type ConfigDependencyValidator =
-    fn(lookup: &dyn ConfigValueLookup, key: &str, normalized_value: &str) -> Result<()>;
+impl<R, L: RawValues> ConfigValueLookup<R> for RegistryLookup<R, L> {
+    fn stored_value(&self, key: &str, _: Seal) -> Option<String> {
+        self.values.raw_value(key)
+    }
+}
 
-/// The registry entry of one setting, built from its [`ConfigKey`](crate::system::ConfigKey) with
-/// [`ConfigKey::definition`](crate::system::ConfigKey::definition): its key, value type, default and write
-/// check come from the key's type, so they cannot disagree with how the setting is read. The rest
-/// is metadata, set with the builder methods; by default a setting is private, system-owned,
-/// takes effect without a restart and is not sensitive.
+/// Product-owned cross-field validator of a setting of the registry `R`: it reads the other
+/// settings of that registry with [`ConfigKey::read`](crate::system::ConfigKey::read).
+pub type ConfigDependencyValidator<R> =
+    fn(lookup: &dyn ConfigValueLookup<R>, key: &str, normalized_value: &str) -> Result<()>;
+
+/// The registry entry of one setting, which
+/// [`define_config_registry!`](crate::define_config_registry) builds from the setting's
+/// declaration: its key, value type, default and write check come from the key's type, so they
+/// cannot disagree with how the setting is read. The rest is metadata, set with the
+/// declaration's builder methods ([`ConfigDeclaration`]); by default a setting is private,
+/// system-owned, takes effect without a restart and is not sensitive.
 ///
 /// ```
-/// # use aster_forge_config::system::{ConfigKey, ConfigVisibility};
+/// # use aster_forge_config::system::ConfigVisibility;
 /// # use aster_forge_utils::setting::Switch;
-/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
-/// let definition = SIGNUP_OPEN
-///     .definition()
-///     .i18n("signup_open_label", "signup_open_desc")
-///     .in_category("auth")
-///     .described("Whether visitors can sign up")
-///     .visible_to(ConfigVisibility::Public);
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY: ConfigRegistry<Product>;
+///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
+///         .i18n("signup_open_label", "signup_open_desc")
+///         .in_category("auth")
+///         .described("Whether visitors can sign up")
+///         .visible_to(ConfigVisibility::Public);
+/// }
+/// # fn main() {
+/// let definition = REGISTRY.get("signup_open").expect("declared");
 /// assert_eq!(definition.key(), "signup_open");
 /// assert_eq!(definition.default_storage(), "false");
+/// # }
 /// ```
 #[derive(Clone, Copy)]
 pub struct ConfigDefinition {
@@ -91,7 +167,6 @@ pub struct ConfigDefinition {
     setting: &'static dyn StoredSetting,
     label_i18n_key: &'static str,
     description_i18n_key: &'static str,
-    dependency_validator: Option<ConfigDependencyValidator>,
     requires_restart: bool,
     is_sensitive: bool,
     is_sealed: bool,
@@ -115,7 +190,6 @@ impl ConfigDefinition {
             setting,
             label_i18n_key: "",
             description_i18n_key: "",
-            dependency_validator: None,
             requires_restart: false,
             is_sensitive: sealed,
             is_sealed: sealed,
@@ -123,61 +197,6 @@ impl ConfigDefinition {
             category: "",
             description: "",
         }
-    }
-
-    /// The frontend i18n keys of the label and the description; [`Self::described`] is the
-    /// backend's own description text.
-    #[must_use]
-    pub const fn i18n(
-        mut self,
-        label_i18n_key: &'static str,
-        description_i18n_key: &'static str,
-    ) -> Self {
-        self.label_i18n_key = label_i18n_key;
-        self.description_i18n_key = description_i18n_key;
-        self
-    }
-
-    /// The product-defined category.
-    #[must_use]
-    pub const fn in_category(mut self, category: &'static str) -> Self {
-        self.category = category;
-        self
-    }
-
-    /// The backend-facing description stored with the row.
-    #[must_use]
-    pub const fn described(mut self, description: &'static str) -> Self {
-        self.description = description;
-        self
-    }
-
-    /// A change takes effect only after a restart.
-    #[must_use]
-    pub const fn restart_required(mut self) -> Self {
-        self.requires_restart = true;
-        self
-    }
-
-    /// The value is redacted in presentation and audit output.
-    #[must_use]
-    pub const fn sensitive(mut self) -> Self {
-        self.is_sensitive = true;
-        self
-    }
-
-    /// Who may read the value (private by default).
-    #[must_use]
-    pub const fn visible_to(mut self, visibility: ConfigVisibility) -> Self {
-        self.visibility = visibility;
-        self
-    }
-
-    /// A cross-field check, run on the normalized value with the other stored values.
-    #[must_use]
-    pub const fn validated_with(mut self, validate: ConfigDependencyValidator) -> Self {
-        self.dependency_validator = Some(validate);
-        self
     }
 
     /// The stored key.
@@ -249,6 +268,104 @@ impl ConfigDefinition {
     }
 }
 
+/// A setting's declaration in [`define_config_registry!`](crate::define_config_registry): its
+/// [`ConfigDefinition`] and its cross-field check, which reads the other settings of the registry
+/// `R`. Made from the declared key; the macro's builder calls (`.in_category("site")`, ...) are
+/// these methods.
+pub struct ConfigDeclaration<R> {
+    definition: ConfigDefinition,
+    validator: Option<ConfigDependencyValidator<R>>,
+}
+
+impl<R> Clone for ConfigDeclaration<R> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R> Copy for ConfigDeclaration<R> {}
+
+impl<R> std::fmt::Debug for ConfigDeclaration<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConfigDeclaration")
+            .field("definition", &self.definition)
+            .field("validated", &self.validator.is_some())
+            .finish()
+    }
+}
+
+impl<R> ConfigDeclaration<R> {
+    /// The declaration of a setting with its default metadata and no cross-field check.
+    pub(crate) const fn of(definition: ConfigDefinition) -> Self {
+        Self {
+            definition,
+            validator: None,
+        }
+    }
+
+    /// The setting's definition.
+    #[must_use]
+    pub const fn definition(&self) -> &ConfigDefinition {
+        &self.definition
+    }
+
+    /// The frontend i18n keys of the label and the description; [`Self::described`] is the
+    /// backend's own description text.
+    #[must_use]
+    pub const fn i18n(
+        mut self,
+        label_i18n_key: &'static str,
+        description_i18n_key: &'static str,
+    ) -> Self {
+        self.definition.label_i18n_key = label_i18n_key;
+        self.definition.description_i18n_key = description_i18n_key;
+        self
+    }
+
+    /// The product-defined category.
+    #[must_use]
+    pub const fn in_category(mut self, category: &'static str) -> Self {
+        self.definition.category = category;
+        self
+    }
+
+    /// The backend-facing description stored with the row.
+    #[must_use]
+    pub const fn described(mut self, description: &'static str) -> Self {
+        self.definition.description = description;
+        self
+    }
+
+    /// A change takes effect only after a restart.
+    #[must_use]
+    pub const fn restart_required(mut self) -> Self {
+        self.definition.requires_restart = true;
+        self
+    }
+
+    /// The value is redacted in presentation and audit output.
+    #[must_use]
+    pub const fn sensitive(mut self) -> Self {
+        self.definition.is_sensitive = true;
+        self
+    }
+
+    /// Who may read the value (private by default).
+    #[must_use]
+    pub const fn visible_to(mut self, visibility: ConfigVisibility) -> Self {
+        self.definition.visibility = visibility;
+        self
+    }
+
+    /// A cross-field check, run on the normalized value with the other stored values.
+    #[must_use]
+    pub const fn validated_with(mut self, validate: ConfigDependencyValidator<R>) -> Self {
+        self.validator = Some(validate);
+        self
+    }
+}
+
 impl std::fmt::Debug for ConfigDefinition {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -287,10 +404,12 @@ pub struct ConfigSeedRecord {
     pub description: String,
 }
 
-/// Which registry made a [`CheckedValue`] (#522): the [`TypeId`](core::any::TypeId) of a
-/// private marker type that each [`define_config_registry!`](crate::define_config_registry)
-/// invocation declares inside its registry's initializer. No code outside that initializer can
-/// name the marker, so no other registry can carry the id, even one built over the same
+/// Which registry made a [`CheckedValue`] (#522): the [`TypeId`](core::any::TypeId) of the
+/// marker type `R` of a [`ConfigRegistry<R>`], which each
+/// [`define_config_registry!`](crate::define_config_registry) invocation declares. Only the
+/// declaration can make a marker (its field is private to the module the macro generates), and a
+/// registry is built
+/// only with a marker value, so no other registry can carry the id, even one built over the same
 /// definitions; and there is no way to make one from text or to read one out. Compared by value,
 /// never by address.
 ///
@@ -301,45 +420,84 @@ pub struct ConfigSeedRecord {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RegistryId(core::any::TypeId);
 
-/// Static registry of product configuration definitions. Built only by
-/// [`define_config_registry!`](crate::define_config_registry), which checks the keys at compile
+/// Static registry of product configuration definitions, of the registry marker type `R`. Built
+/// only by [`define_config_registry!`](crate::define_config_registry), which declares `R` and the
+/// registry's keys ([`ConfigKey<T, R>`](crate::system::ConfigKey)), checks the keys at compile
 /// time and gives the registry its [`RegistryId`].
-#[derive(Debug)]
-pub struct ConfigRegistry {
+///
+/// No code but the registry's declaration can build a registry of its marker, so none can build
+/// one with another registry's id, not even in the module that declares it:
+///
+/// ```compile_fail,E0423
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product>;
+/// }
+/// static FORGED: aster_forge_config::system::ConfigRegistry<Product> =
+///     aster_forge_config::system::ConfigRegistry::__from_macro(&Product(()), &[]);
+/// # fn main() {}
+/// ```
+pub struct ConfigRegistry<R: 'static> {
     id: RegistryId,
-    definitions: &'static [ConfigDefinition],
+    declarations: &'static [ConfigDeclaration<R>],
 }
 
-impl ConfigRegistry {
+impl<R: 'static> std::fmt::Debug for ConfigRegistry<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ConfigRegistry")
+            .field("id", &self.id)
+            .field("declarations", &self.declarations)
+            .finish()
+    }
+}
+
+impl<R: 'static> ConfigRegistry<R> {
     /// The registry [`define_config_registry!`](crate::define_config_registry) builds, its id
-    /// the `TypeId` of `Marker`, a type private to the macro's expansion. Public only because
-    /// exported macros expand in the caller's crate; call the macro. A registry built here by
-    /// hand gets the id of a type its caller can name, never that of a macro-built registry.
+    /// the `TypeId` of its marker `R`. Public only because exported macros expand in the caller's
+    /// crate; call the macro. It takes a marker value, which only the macro's output can make, so
+    /// no other code builds a registry with another registry's id.
     #[doc(hidden)]
     #[must_use]
-    pub const fn __from_macro<Marker: 'static>(definitions: &'static [ConfigDefinition]) -> Self {
+    pub const fn __from_macro(_marker: &R, declarations: &'static [ConfigDeclaration<R>]) -> Self {
         Self {
-            id: RegistryId(core::any::TypeId::of::<Marker>()),
-            definitions,
+            id: RegistryId(core::any::TypeId::of::<R>()),
+            declarations,
         }
     }
+}
 
+impl<R: 'static> ConfigRegistry<R> {
     /// This registry's id, which every [`CheckedValue`] it makes carries.
     #[must_use]
     pub const fn id(&self) -> RegistryId {
         self.id
     }
 
-    /// Returns all registered definitions.
+    /// `values`, read as the stored values of this registry: test data for
+    /// [`ConfigKey::read`](crate::system::ConfigKey::read) and for this registry's checks, a
+    /// `HashMap<String, String>`, a `BTreeMap<String, String>` or a closure
+    /// `Fn(&str) -> Option<String>`.
     #[must_use]
-    pub const fn definitions(&self) -> &'static [ConfigDefinition] {
-        self.definitions
+    pub fn lookup<L: RawValues>(&self, values: L) -> RegistryLookup<R, L> {
+        RegistryLookup {
+            values,
+            registry: PhantomData,
+        }
+    }
+
+    /// Every registered definition, in declaration order.
+    #[must_use = "an iterator does nothing unless consumed"]
+    pub fn definitions(&self) -> impl ExactSizeIterator<Item = &'static ConfigDefinition> {
+        self.declarations
+            .iter()
+            .map(|declaration| &declaration.definition)
     }
 
     /// Returns the definition for `key`.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&'static ConfigDefinition> {
-        self.position(key).map(|(_, definition)| definition)
+        self.position(key)
+            .map(|(_, declaration)| &declaration.definition)
     }
 
     /// Returns whether `key` is registered.
@@ -354,42 +512,17 @@ impl ConfigRegistry {
     ///
     /// Returns [`ConfigCoreError`] when the requested configuration key is not registered.
     pub fn require(&self, key: &str) -> Result<&'static ConfigDefinition> {
-        self.position(key)
-            .map(|(_, definition)| definition)
-            .ok_or_else(|| ConfigCoreError::UnknownKey {
-                key: key.to_owned(),
-            })
+        self.get(key).ok_or_else(|| ConfigCoreError::UnknownKey {
+            key: key.to_owned(),
+        })
     }
 
-    /// The index and the definition of `key`.
-    fn position(&self, key: &str) -> Option<(usize, &'static ConfigDefinition)> {
-        self.definitions
+    /// The index and the declaration of `key`.
+    fn position(&self, key: &str) -> Option<(usize, &'static ConfigDeclaration<R>)> {
+        self.declarations
             .iter()
             .enumerate()
-            .find(|(_, definition)| definition.key == key)
-    }
-
-    /// Validates that keys are non-empty and unique.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`] when registry keys are empty or duplicated.
-    pub fn validate_unique_keys(&self) -> Result<()> {
-        let mut seen = BTreeSet::new();
-        for definition in self.definitions {
-            let problem = if definition.key.trim().is_empty() {
-                ConfigDefinitionProblem::EmptyKey
-            } else if seen.insert(definition.key) {
-                continue;
-            } else {
-                ConfigDefinitionProblem::DuplicateKey
-            };
-            return Err(ConfigCoreError::InvalidDefinition {
-                key: definition.key,
-                problem,
-            });
-        }
-        Ok(())
+            .find(|(_, declaration)| declaration.definition.key == key)
     }
 
     /// Validates that all categories belong to `allowed_categories`.
@@ -398,7 +531,7 @@ impl ConfigRegistry {
     ///
     /// Returns [`ConfigCoreError`] when a definition category violates registry constraints.
     pub fn validate_categories(&self, allowed_categories: &[&str]) -> Result<()> {
-        for definition in self.definitions {
+        for definition in self.definitions() {
             if !allowed_categories.contains(&definition.category) {
                 return Err(ConfigCoreError::InvalidDefinition {
                     key: definition.key,
@@ -411,21 +544,13 @@ impl ConfigRegistry {
         Ok(())
     }
 
-    /// Validates only the structural storage shape for a known key.
-    ///
-    /// This does not parse the value as the setting's type or run the dependency validator. A
-    /// structurally valid value can still violate the setting's rules. Use [`Self::normalize_value`] or
-    /// [`Self::value_to_storage_for_key`] for the full validation pipeline before persistence.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`] when the key is unknown or the storage shape is invalid.
-    pub fn validate_value_structure(&self, key: &str, value: &str) -> Result<()> {
-        let definition = self.require(key)?;
-        validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))
-    }
-
     /// Validates and normalizes a logical value for a known key.
+    ///
+    /// Which entry to use (#613): a write of a stored string whose key may be a custom one (an
+    /// admin save, an import, a CLI) is [`Self::storage_value`], which calls this for a registered
+    /// key; a request's [`ConfigValue`] is [`Self::value_to_storage_for_key`]. Call this directly
+    /// when the key is known to be registered and the [`CheckedValue`] itself is needed: the
+    /// envelope of a setting stored sealed, which the request path refuses.
     ///
     /// Runs, in order: key lookup, input structure validation, parsing as the setting's type and
     /// storing its `Display`, output structure validation, and the optional dependency
@@ -453,15 +578,16 @@ impl ConfigRegistry {
     /// dependency validator rejects it. Later stages do not run after a failure.
     pub fn normalize_value(
         &self,
-        lookup: &dyn ConfigValueLookup,
+        lookup: &dyn ConfigValueLookup<R>,
         key: &str,
         value: &str,
     ) -> Result<CheckedValue> {
-        let (index, definition) =
+        let (index, declaration) =
             self.position(key)
                 .ok_or_else(|| ConfigCoreError::UnknownKey {
                     key: key.to_owned(),
                 })?;
+        let definition = &declaration.definition;
         validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))?;
         // A boolean is stored as exactly `true` or `false`, which every boolean setting type
         // (`bool`, `Switch`) reads as it is; the structure check accepts surrounding whitespace.
@@ -480,7 +606,7 @@ impl ConfigRegistry {
         validate_storage_value(definition.value_type, &normalized)
             .map_err(|error| error.for_key(key))?;
 
-        if let Some(validate) = definition.dependency_validator {
+        if let Some(validate) = declaration.validator {
             validate(lookup, key, &normalized)?;
         }
 
@@ -492,33 +618,12 @@ impl ConfigRegistry {
         ))
     }
 
-    /// Converts an API-facing value into normalized storage for a known key.
-    ///
-    /// Converts according to the registered type, then runs [`Self::normalize_value`]. A setting
-    /// stored sealed is refused ([`ConfigCoreError::SealedSetting`]): the product seals it and
-    /// calls [`Self::normalize_value`]. Persistence, audit, snapshot updates, and notification
-    /// remain caller-owned.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`] when the key is unknown or sealed, conversion or structure
-    /// validation fails, or the setting's type or the dependency validator rejects the value.
-    pub fn value_to_normalized_storage(
-        &self,
-        lookup: &dyn ConfigValueLookup,
-        key: &str,
-        value: &ConfigValue,
-    ) -> Result<CheckedValue> {
-        let storage = request_storage(self.require(key)?, value)?;
-        self.normalize_value(lookup, key, &storage)
-    }
-
     /// Converts an API-facing value into what the store writes, for either a registered key or a
     /// custom key: the one entry for a write whose key comes from a request.
     ///
     /// Registered keys use their declared [`ConfigValueType`] and run through the full registry
     /// normalization pipeline ([`StorageValue::Registered`]). Custom keys are scalar strings
-    /// ([`StorageValue::Custom`], as [`Self::custom_value`] makes), leaving their validation,
+    /// ([`StorageValue::Custom`], as `custom_value` makes), leaving their validation,
     /// visibility, permissions, and persistence policy to the product crate.
     /// For registered keys the order is type conversion, input structure validation, parsing as
     /// the setting's type, output structure validation, then dependency validation. A setting
@@ -535,7 +640,7 @@ impl ConfigRegistry {
     /// rather than returning an unknown-key error.
     pub fn value_to_storage_for_key(
         &self,
-        lookup: &dyn ConfigValueLookup,
+        lookup: &dyn ConfigValueLookup<R>,
         key: &str,
         value: &ConfigValue,
     ) -> Result<StorageValue> {
@@ -551,14 +656,38 @@ impl ConfigRegistry {
         self.custom_value(key, &storage).map(StorageValue::Custom)
     }
 
-    /// The value of a custom key, already in storage form (an import of stored rows): a scalar
-    /// string the store may write. A key this registry declares is refused: a registered setting
-    /// is written only through its check ([`Self::normalize_value`]).
+    /// What the store writes for `key` with `value` in storage form, for either a registered key
+    /// or a custom key: the write entry for a stored string (an admin save of the stored form, an
+    /// import, a CLI). A registered setting goes through [`Self::normalize_value`] (a sealed one
+    /// takes its envelope), any other key through `custom_value`. A request's
+    /// [`ConfigValue`] goes through [`Self::value_to_storage_for_key`] instead.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::normalize_value`] for a registered key; a custom key is never refused here.
+    pub fn storage_value(
+        &self,
+        lookup: &dyn ConfigValueLookup<R>,
+        key: &str,
+        value: &str,
+    ) -> Result<StorageValue> {
+        if self.contains_key(key) {
+            self.normalize_value(lookup, key, value)
+                .map(StorageValue::Registered)
+        } else {
+            self.custom_value(key, value).map(StorageValue::Custom)
+        }
+    }
+
+    /// The value of a custom key, already in storage form: a scalar string the store may write.
+    /// A key this registry declares is refused: a registered setting is written only through its
+    /// check ([`Self::normalize_value`]). Products write custom keys through
+    /// [`Self::storage_value`] (#613).
     ///
     /// # Errors
     ///
     /// Returns [`ConfigCoreError::RegisteredKeyAsCustom`] for a registered key.
-    pub fn custom_value(&self, key: &str, value: &str) -> Result<CustomValue> {
+    pub(crate) fn custom_value(&self, key: &str, value: &str) -> Result<CustomValue> {
         if self.contains_key(key) {
             return Err(ConfigCoreError::RegisteredKeyAsCustom {
                 key: key.to_owned(),
@@ -598,17 +727,19 @@ impl ConfigRegistry {
     /// Returns [`ConfigCoreError`] when a default fails structure validation, normalization,
     /// or dependency validation.
     pub fn default_seed_records(&self) -> Result<Vec<ConfigSeedRecord>> {
-        self.validate_unique_keys()?;
+        let mut seeded = BTreeMap::<String, String>::new();
+        let mut rows = Vec::with_capacity(self.declarations.len());
 
-        let mut lookup = BTreeMap::<String, String>::new();
-        let mut rows = Vec::with_capacity(self.definitions.len());
-
-        for definition in self.definitions {
+        for definition in self.definitions() {
             let raw = definition.default_storage();
             let normalized = self
-                .normalize_value(&lookup, definition.key, &raw)?
+                .normalize_value(
+                    &self.lookup(|key: &str| seeded.get(key).cloned()),
+                    definition.key,
+                    &raw,
+                )?
                 .into_stored();
-            lookup.insert(definition.key.to_string(), normalized.clone());
+            seeded.insert(definition.key.to_string(), normalized.clone());
             rows.push(ConfigSeedRecord {
                 key: definition.key.to_string(),
                 value: normalized,
@@ -623,6 +754,58 @@ impl ConfigRegistry {
         }
 
         Ok(rows)
+    }
+}
+
+/// What a [`SystemConfigStore`](crate::system::SystemConfigStore) needs of its registry,
+/// whatever its marker type: the store is not generic over the registry (products name it in
+/// their state), so [`SystemConfigStoreConfig`](crate::system::SystemConfigStoreConfig) keeps
+/// its `&'static ConfigRegistry<R>` as this view. A shared reference to a static, no allocation.
+#[cfg(feature = "store")]
+pub(crate) trait StoreRegistry: Sync + std::fmt::Debug {
+    fn id(&self) -> RegistryId;
+    fn get(&self, key: &str) -> Option<&'static ConfigDefinition>;
+    fn definition_at(&self, index: usize) -> Option<&'static ConfigDefinition>;
+    fn has_dependency_validator(&self, key: &str) -> bool;
+    /// `value` of the registered `key`, checked against `rows`, the stored rows its dependency
+    /// validator reads (none when it has no validator).
+    fn check(&self, rows: Vec<SystemConfigEntry>, key: &str, value: &str) -> Result<CheckedValue>;
+    fn default_seed_records(&self) -> Result<Vec<ConfigSeedRecord>>;
+}
+
+#[cfg(feature = "store")]
+impl<R: 'static> StoreRegistry for ConfigRegistry<R> {
+    fn id(&self) -> RegistryId {
+        self.id
+    }
+
+    fn get(&self, key: &str) -> Option<&'static ConfigDefinition> {
+        Self::get(self, key)
+    }
+
+    fn definition_at(&self, index: usize) -> Option<&'static ConfigDefinition> {
+        self.declarations
+            .get(index)
+            .map(|declaration| &declaration.definition)
+    }
+
+    /// Whether the setting `key` has a dependency validator, which reads other stored values: a
+    /// store checks it against its rows, and any other setting against none.
+    fn has_dependency_validator(&self, key: &str) -> bool {
+        self.position(key)
+            .is_some_and(|(_, declaration)| declaration.validator.is_some())
+    }
+
+    fn check(&self, rows: Vec<SystemConfigEntry>, key: &str, value: &str) -> Result<CheckedValue> {
+        self.normalize_value(
+            &crate::system::SyncConfigSnapshot::<R>::from_configs(rows),
+            key,
+            value,
+        )
+    }
+
+    fn default_seed_records(&self) -> Result<Vec<ConfigSeedRecord>> {
+        Self::default_seed_records(self)
     }
 }
 

@@ -41,3 +41,28 @@ fn anything_else_is_refused() {
         "a runtime id must be `runtime-` followed by 32 lowercase hex digits"
     );
 }
+
+#[cfg(feature = "serde")]
+mod serde {
+    use super::super::RuntimeId;
+
+    #[test]
+    fn round_trips_as_a_string() {
+        let value = RuntimeId::generate();
+        let json = serde_json::to_string(&value).unwrap();
+        assert_eq!(json, format!("\"{value}\""));
+        assert_eq!(serde_json::from_str::<RuntimeId>(&json).unwrap(), value);
+    }
+
+    #[test]
+    fn deserialization_validates_without_echoing_the_input() {
+        for json in ["\"secretmarker\"", "\"runtime-secretmarker\"", "\"\""] {
+            let error = serde_json::from_str::<RuntimeId>(json).expect_err(json);
+            assert!(
+                !error.to_string().contains("secretmarker"),
+                "{json}: {error}"
+            );
+        }
+        assert!(serde_json::from_str::<RuntimeId>("42").is_err());
+    }
+}

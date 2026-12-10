@@ -12,7 +12,7 @@ mod publisher;
 use publisher::Publisher;
 
 use crate::{
-    EventConnectionObservation, EventReconnectPolicy, EventSubscriptionSource,
+    EventConnectionObserver, EventReconnectPolicy, EventSubscriptionSource,
     EventSubscriptionUpdate, supervise_event_subscription,
 };
 
@@ -40,21 +40,6 @@ pub enum RedisEventBusError {
     /// An active subscription ended unexpectedly.
     #[error("event subscription stream ended")]
     StreamEnded,
-}
-
-/// Receives subscriber lifecycle observations.
-pub trait EventConnectionObserver: Send + Sync {
-    /// Records one connection transition.
-    fn observe_event_connection(&self, observation: EventConnectionObservation);
-}
-
-impl<F> EventConnectionObserver for F
-where
-    F: Fn(EventConnectionObservation) + Send + Sync,
-{
-    fn observe_event_connection(&self, observation: EventConnectionObservation) {
-        self(observation);
-    }
 }
 
 /// Redis-backed transient event publisher and reconnecting subscriber.
