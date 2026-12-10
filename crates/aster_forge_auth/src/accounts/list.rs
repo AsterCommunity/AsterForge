@@ -23,8 +23,6 @@ pub const SEARCH_TERM_MAX_BYTES: usize = 254;
 pub enum StandingKind {
     /// Registered and not activated yet.
     AwaitingActivation,
-    /// Prepared and not claimed yet.
-    AwaitingClaim,
     /// Nobody vouched for the address.
     Unchecked,
     /// Accepted without a mail.
@@ -39,7 +37,6 @@ impl StandingKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AwaitingActivation => "awaiting_activation",
-            Self::AwaitingClaim => "awaiting_claim",
             Self::Unchecked => "unchecked",
             Self::Assumed => "assumed",
             Self::Proven => "proven",

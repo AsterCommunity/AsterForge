@@ -27,7 +27,7 @@
 //! | awaiting activation, within its window | mailed | mailed |
 //! | awaiting activation, its window passed (awaiting removal) | nothing | nothing |
 //! | unchecked, assumed, proven | mailed | nothing |
-//! | awaiting a claim, or disabled | nothing | nothing |
+//! | disabled | nothing | nothing |
 //! | no profile, not admitted, allowance used up | nothing | nothing |
 //! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | refused at once |
 //!
@@ -84,7 +84,7 @@
 //! |---|---|---|
 //! | proven | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
 //! | awaiting activation inside its window, unchecked, assumed | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
-//! | awaiting activation past its window, awaiting a claim, disabled, another address, password sign-in off | [`PasswordReset::LinkNotValid`] | nothing |
+//! | awaiting activation past its window, disabled, another address, password sign-in off | [`PasswordReset::LinkNotValid`] | nothing |
 //! | no profile, not admitted (under the lock) | [`PasswordReset::LinkNotValid`] | the refusal's audit |
 //! | dead, malformed or spent link | [`PasswordReset::LinkNotValid`] | nothing, no hash |
 //!
@@ -98,7 +98,7 @@
 //! | Change | Writes | Ends | Mail |
 //! |---|---|---|---|
 //! | [`AdminChange::RequirePasswordChange`] | a password change due | every session; new ones restricted to the change | none |
-//! | [`AdminChange::TemporaryPassword`] | the hash, a change due; awaiting a claim → assumed | every session, the reset links, with [`OtherWaysIn::Remove`] the product's credentials | "password changed" |
+//! | [`AdminChange::TemporaryPassword`] | the hash, a change due | every session, the reset links, with [`OtherWaysIn::Remove`] the product's credentials | "password changed" |
 //! | [`AdminChange::Status`] | the status | every session; disabling, the reset links | none |
 //! | [`AdminChange::EndSessions`] | nothing | every session | none |
 //! | [`AdminChange::Activate`] | awaiting activation → assumed, the window ended | nothing | none |
@@ -131,7 +131,7 @@
 //! // with a shared lock until this transaction ends, which the removal of an account past its
 //! // window waits for.
 //! let retry = RetryConfig::deadlock().within(delivery_deadline);
-//! let mail = with_transaction_retry(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
+//! let mail = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
 //!     match accounts.create(txn, new_account).await? {
 //!         Created::Held(created) => {
 //!             insert_profile(&created.auth().transaction(), created.account().id()).await?;

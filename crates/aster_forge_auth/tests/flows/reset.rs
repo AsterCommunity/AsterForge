@@ -315,7 +315,7 @@ pub(super) async fn links_issued_before_a_reset_die_with_it(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A live link the account no longer takes. Disabled, awaiting a claim, or at another address:
+/// A live link the account no longer takes. Disabled, or at another address:
 /// refused before the lock, with nothing written and no hash (a password over the limit is
 /// answered "link not valid", not "too long"). No profile, or not admitted by the product:
 /// refused under the lock, with only the refusal audited. Either way the link stays live, and
@@ -330,10 +330,6 @@ pub(super) async fn a_refused_reset_writes_only_its_audit(backend: Backend) {
     let audits = world.audits().await.len();
     for (change, undo) in [
         ("status = 'disabled'", "status = 'active'"),
-        (
-            "email_standing = 'awaiting_claim'",
-            "email_standing = 'assumed'",
-        ),
         ("email = 'moved@example.com'", "email = 'user3@example.com'"),
     ] {
         let set = |columns: &str| format!("UPDATE {ACCOUNTS_TABLE} SET {columns} WHERE id = 3");
@@ -469,7 +465,7 @@ pub(super) async fn a_reset_past_the_window_is_refused(backend: Backend) {
     let holding = if matches!(backend, Backend::Sqlite) {
         None
     } else {
-        let holding = aster_forge_db::transaction::begin(&world.db)
+        let holding = aster_forge_db::transaction::begin_write(&world.db)
             .await
             .expect("begin");
         holding
@@ -525,7 +521,7 @@ async fn confirm_while_held(
     );
     let switch = confirming.clone();
     let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
@@ -629,7 +625,7 @@ pub(super) async fn two_confirmations_of_one_link_reset_once(backend: Backend) {
         sessions.push(Session::of(&confirm_db).await.unwrap().expect("not SQLite"));
         tasks.push((confirming, confirm_db));
     }
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding

@@ -16,8 +16,8 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction::{
-    Attempt, InTransaction, TransactionEffects, TransactionOutcome, with_effects,
-    with_effects_retry, with_transaction, with_transaction_retry,
+    Attempt, InTransaction, TransactionEffects, TransactionOutcome, with_transaction,
+    with_transaction_effects, with_transaction_effects_retrying, with_transaction_retrying,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm::{ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, Statement};
@@ -195,20 +195,21 @@ async fn auth_writes_and_commit_effects_share_one_transaction() {
             notes: Vec::new(),
             finished: &finished,
         };
-        let result = with_effects(&AuthConnection::new(&db), effects, async |auth, effects| {
-            auth.transaction()
-                .execute_sql("INSERT INTO notes (id, note) VALUES (7, 'token')")
-                .await
-                .map_err(DbError::from)?;
-            effects.notes.push("invalidate");
-            let token = hold(&accounts, auth, ALICE).await.advance::<Token>();
-            assert_eq!(token.auth().account(), ALICE);
-            if refuse {
-                return Err(ProductError::Refused);
-            }
-            Ok(())
-        })
-        .await;
+        let result =
+            with_transaction_effects(&AuthConnection::new(&db), effects, async |auth, effects| {
+                auth.transaction()
+                    .execute_sql("INSERT INTO notes (id, note) VALUES (7, 'token')")
+                    .await
+                    .map_err(DbError::from)?;
+                effects.notes.push("invalidate");
+                let token = hold(&accounts, auth, ALICE).await.advance::<Token>();
+                assert_eq!(token.auth().account(), ALICE);
+                if refuse {
+                    return Err(ProductError::Refused);
+                }
+                Ok(())
+            })
+            .await;
         assert_eq!(result.is_err(), refuse);
         assert_eq!(notes(&db).await.len(), usize::from(!refuse));
     }
@@ -252,7 +253,7 @@ async fn every_retry_attempt_opens_a_new_witness() {
     let hooks = &ProductHooks;
     let accounts = &accounts;
     let mut attempts = 0;
-    with_effects_retry(
+    with_transaction_effects_retrying(
         &AuthConnection::new(&db),
         &config,
         || Recorded {
@@ -305,7 +306,7 @@ async fn auth_transactions_are_send() {
             insert(&auth.transaction(), 7, &label).await
         })
         .await?;
-        with_effects(&source, Counted(0), async |auth, effects| {
+        with_transaction_effects(&source, Counted(0), async |auth, effects| {
             effects.0 += 1;
             insert(&auth.transaction(), 8, &label).await
         })
@@ -328,7 +329,7 @@ async fn retried_auth_transactions_borrow_their_hooks_and_are_send() {
         let source = AuthConnection::new(db);
         let config = RetryConfig::deadlock();
         let label = &String::from("step");
-        with_transaction_retry(
+        with_transaction_retrying(
             &source,
             &config,
             |Attempt { txn: auth, .. }| {
@@ -337,7 +338,7 @@ async fn retried_auth_transactions_borrow_their_hooks_and_are_send() {
             |_| false,
         )
         .await?;
-        with_effects_retry(
+        with_transaction_effects_retrying(
             &source,
             &config,
             || Counted(0),

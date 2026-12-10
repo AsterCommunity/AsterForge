@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use aster_forge_db::retry::RetryConfig;
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_db::{DatabaseErrorKind, DbError, ExecuteSql as _};
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
@@ -55,7 +55,7 @@ async fn cut_account(db: &DatabaseConnection, account: i64, wait: &'static str, 
     let started = Instant::now();
     let lock = format!("UPDATE accounts SET id = id WHERE id = {account}");
     let lock = lock.as_str();
-    let result = with_transaction_retry(
+    let result = with_transaction_retrying(
         db,
         &RetryConfig::deadlock().within(DEADLINE),
         |Attempt { txn, .. }| {
@@ -162,7 +162,7 @@ async fn the_cut_attempt_never_commits(url: &str) {
         .await
         .expect("hold the profile");
     for (id, swallow) in [(10, false), (11, true)] {
-        let result = with_transaction_retry(
+        let result = with_transaction_retrying(
             &db,
             &RetryConfig::deadlock().within(DEADLINE),
             |Attempt { txn, .. }| {

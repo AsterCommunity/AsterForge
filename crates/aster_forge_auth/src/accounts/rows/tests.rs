@@ -361,7 +361,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
         NormalizedEmail::parse("alice@example.com").expect("address"),
         NormalizedEmail::parse("bob@example.com").expect("address"),
     );
-    let txn = aster_forge_db::transaction::begin(&db)
+    let txn = aster_forge_db::transaction::begin_write(&db)
         .await
         .expect("begin");
     let Insert::Inserted(first, _) = insert(

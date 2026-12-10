@@ -560,7 +560,7 @@ async fn a_claim_waits_for_a_write_of_the_same_row(backend: Backend, holder_sql:
     );
 
     let holder_db = second_connection(&database).await;
-    let holder = transaction::begin(&holder_db).await.expect("begin");
+    let holder = transaction::begin_write(&holder_db).await.expect("begin");
     holder
         .execute_sql(&holder_sql.replace("{id}", &row.id.to_string()))
         .await

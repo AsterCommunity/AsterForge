@@ -273,7 +273,7 @@ cutover: stop old instances before the new one migrates. (#139)
   RemovesCredentials, LinkNotValid}`, for the reset page before its form) and
   `AccountFlows::confirm_password_reset(link, new_password, ctx)`, the one way a reset link sets a
   password (`PasswordReset::{Reset(ResetDone), PasswordTooLong, LinkNotValid}`). A dead link, or
-  one the account no longer takes (disabled, awaiting a claim, another address, past its
+  one the account no longer takes (disabled, another address, past its
   registration window, password sign-in off), is refused before any hash; the new password is
   hashed once outside the lock with the verifier's runtime; under the account's lock, within the
   `DeliveryDeadline`, the account is checked again, `PasswordSignIn` read from the policy now (a
@@ -372,8 +372,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `RequirePasswordChange` signs the account out everywhere; new sessions are restricted to the
     change and bearer sessions refused;
   - `TemporaryPassword(&NewPasswordHash, OtherWaysIn::{Keep, Remove})` sets it with a change due,
-    ends the sessions and the outstanding reset links, mails the "password changed" notice, turns
-    an account awaiting a claim assumed, and with `Remove` runs `remove_credentials_in`; a
+    ends the sessions and the outstanding reset links, mails the "password changed" notice, and
+    with `Remove` runs `remove_credentials_in`; a
     disabled account is refused. The hash comes from the new public
     `CredentialVerifier::hash_new_password`, within the sign-in's password limit: the one way to
     set an account's password (the reset uses it too);
@@ -484,7 +484,7 @@ cutover: stop old instances before the new one migrates. (#139)
     itself. The
     guarantee covers TOTP and recovery codes; an instance's email-code requirement stays the
     product's until Forge has email codes.
-  - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
+  - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`,
     `Unchecked`, `Assumed`, `Proven { at }`), `NewStanding` (only `AwaitingActivation` and
     `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`,
     `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
@@ -1973,6 +1973,14 @@ cutover: stop old instances before the new one migrates. (#139)
   `cleanup_task_temp_dir_for_task` (were `.._in_root`) return nothing: they never failed (a
   failure is logged at WARN). `prepare_task_temp_dir` (was `prepare_task_temp_dir_in_root`) fails
   only when creating the directory fails.
+- **No awaiting-claim standing until prepared accounts exist (#230)** — `EmailStanding` and
+  `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
+  aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a
+  `CorruptRow`, as any value the store doesn't write; a temporary password no longer changes the
+  standing; a reset is mailed to an active account awaiting activation within its window,
+  unchecked, assumed or proven (the `flows` module's table).
+  **Breaking for the unreleased API:** match arms on `AwaitingClaim` go.
+
 - **`aster_forge_webdav`: a PROPPATCH on a protected property answers 403 with
   `DAV:cannot-modify-protected-property` (breaking, #661)** — RFC 4918 §9.2.1 and §16, applied to
   the quota properties by RFC 4331 §3/§4. The reason travels typed from the plan to the
@@ -2027,6 +2035,20 @@ cutover: stop old instances before the new one migrates. (#139)
   | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
   | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
+- **Transaction entry points named for what they do (breaking, #611)** — every write boundary is
+  a `with_transaction*` (the read-only `with_read_snapshot` is the one other boundary), `_effects`
+  adds work outside the database, `_retrying` reruns the transaction after a known rollback, and
+  `begin_write` says it takes the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
+  Pure renames in `aster_forge_db::transaction`, no aliases:
+
+  | Before | After |
+  | --- | --- |
+  | `with_effects` | `with_transaction_effects` |
+  | `with_transaction_retry` | `with_transaction_retrying` |
+  | `with_effects_retry` | `with_transaction_effects_retrying` |
+  | `begin` | `begin_write` |
+
+  `with_transaction`, `with_read_snapshot`, `commit` and `rollback` keep their names.
 - **Public API audit, part 4: startup and runtime database errors, and the reader typestate (breaking, #611)** —
   - `DbError` is runtime-only: `Driver`, `CommitOutcomeUnknown`, `PastDeadline`, `Inferred`.
     Opening a database fails with the new `DbOpenError`:
@@ -2115,8 +2137,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - Clippy refuses the rest of the lock family in Forge: sea-orm `QuerySelect::{lock,
     lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared,
     lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`
-    (Forge-local `clippy.toml` entries, guarded by `lock::lock_family_canary`, until the
-    aster-automation contract carries them with `since: 0.1.0-beta.1` for products too).
+    (aster-automation contract v0.1.6, `since: 0.1.0-beta.1`, so products get them with
+    beta.1 too; the managed block in `clippy.toml`, guarded by `lock::lock_family_canary`).
   - Forge's own sites use the new forms: the account store's `lock_unheld` (which now reads the
     whole row) and email/username checks, the username-hold upkeep, the verification cooldowns,
     and the audit and mail stores' idempotency reads. The audit store's `already_present` and

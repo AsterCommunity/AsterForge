@@ -33,22 +33,16 @@ impl AccountStore {
         Ok(())
     }
 
-    /// Sets a temporary password on the target, with a password change due: an account awaiting
-    /// a claim becomes assumed (an administrator can waive the proof of the address, not supply it).
+    /// Sets a temporary password on the target, with a password change due.
     pub(crate) async fn set_temporary_password_in<S>(
         &self,
         held: &mut AdminHeld<'_, S>,
         hash: &PasswordHash,
     ) -> Result<()> {
-        let claimed = matches!(held.held().standing(), EmailStanding::AwaitingClaim);
-        write(held, &RowWrite::TemporaryPassword { hash, claimed }).await?;
+        write(held, &RowWrite::TemporaryPassword { hash }).await?;
         let account = held.held_mut();
         account.has_password = true;
         account.must_change_password = true;
-        // An administrator can waive the proof of the address, not supply it (design §1.3).
-        if claimed {
-            account.standing = EmailStanding::Assumed;
-        }
         Ok(())
     }
 

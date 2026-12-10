@@ -432,7 +432,7 @@ async fn locked_table(db: &DatabaseConnection, url: &str) {
     } else {
         ("LOCK TABLES aster_forge_audit_logs WRITE", "UNLOCK TABLES")
     };
-    let holder = aster_forge_db::transaction::begin(db).await.unwrap();
+    let holder = aster_forge_db::transaction::begin_write(db).await.unwrap();
     holder.execute_unprepared_sql(lock, None).await.unwrap();
     let before = sessions(db).await;
     for id in 2..=5 {
@@ -496,7 +496,7 @@ async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
     } else {
         ("LOCK TABLES aster_forge_audit_logs WRITE", "UNLOCK TABLES")
     };
-    let holder = aster_forge_db::transaction::begin(db).await.unwrap();
+    let holder = aster_forge_db::transaction::begin_write(db).await.unwrap();
     holder.execute_unprepared_sql(lock, None).await.unwrap();
     assert_eq!(
         writer.record(request(6)).await.unwrap(),

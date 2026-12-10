@@ -2,8 +2,8 @@
 //! whatever decides the callback's argument (#477, #483).
 
 use super::super::{
-    Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
-    with_transaction, with_transaction_retry,
+    Attempt, TransactionEffects, TransactionOutcome, with_transaction, with_transaction_effects,
+    with_transaction_effects_retrying, with_transaction_retrying,
 };
 use super::sqlite_db;
 use crate::retry::RetryConfig;
@@ -39,15 +39,16 @@ async fn boundaries_that_borrow_the_callers_state_are_send() {
         let (store, owner) = (&Store("SELECT 1".to_owned()), &String::from("owner"));
         let config = RetryConfig::deadlock();
         let plain = with_transaction(&db, async |txn| select(txn, store).await).await?;
-        let effects = with_effects(&db, Nothing, async |txn, _| select(txn, store).await).await?;
-        let retried = with_transaction_retry(
+        let effects =
+            with_transaction_effects(&db, Nothing, async |txn, _| select(txn, store).await).await?;
+        let retried = with_transaction_retrying(
             &db,
             &config,
             |Attempt { txn, .. }| Box::pin(async move { select(txn, store).await }),
             |_: &DbError| false,
         )
         .await?;
-        let retried_effects = with_effects_retry(
+        let retried_effects = with_transaction_effects_retrying(
             &db,
             &config,
             || Borrowing(owner),

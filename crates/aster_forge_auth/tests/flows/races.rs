@@ -27,7 +27,7 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
         world.mail_wakeup.clone(),
     );
     let session = Session::of(&worker_db).await.unwrap().expect("not SQLite");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
@@ -81,7 +81,7 @@ pub(super) async fn a_profile_wait_is_cancelled_at_the_deadline(backend: Backend
     let mut connections = independent_connections(&database, 2).await;
     let probe = connections.pop().expect("probe");
     let holder = connections.pop().expect("holder");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
@@ -102,7 +102,7 @@ pub(super) async fn a_profile_wait_is_cancelled_at_the_deadline(backend: Backend
         "cut at the deadline by the cancel, not by the grace period: {:?}",
         started.elapsed()
     );
-    let probing = aster_forge_db::transaction::begin(&probe)
+    let probing = aster_forge_db::transaction::begin_write(&probe)
         .await
         .expect("begin");
     probing

@@ -1,13 +1,11 @@
-//! The canary of the Forge-local lock-family entries in `clippy.toml` (#622).
+//! The canary of the lock-family entries in `clippy.toml` (#622), in the aster-automation managed
+//! block since contract v0.1.6.
 //!
-//! Those entries carry `allow-invalid`, so one that stops resolving (a typo, or a sea-orm or
-//! sea-query release that moves the item) would be dropped without a word. Each path is called
-//! here once, under its own `#[expect]`: an entry that no longer resolves leaves its expectation
-//! unfulfilled, and clippy `--all-targets -D warnings` fails. Nothing runs against a database.
-//!
-//! `sea_orm::QuerySelect::lock_exclusive` is not here: it is in the managed block, without
-//! `allow-invalid`, so clippy itself reports that entry if its path stops resolving. Don't add
-//! it.
+//! An entry whose path stops resolving (a sea-orm or sea-query release that moves the item) is
+//! only a configuration warning, which `-D warnings` does not turn into an error. Each path is
+//! called here once, under its own `#[expect]`: an entry that no longer resolves leaves its
+//! expectation unfulfilled, and clippy `--all-targets -D warnings` fails. Nothing runs against a
+//! database.
 
 use sea_orm::sea_query::{Alias, LockBehavior, LockType, PostgresQueryBuilder, Query};
 use sea_orm::{EntityTrait as _, QuerySelect as _, QueryTrait as _};

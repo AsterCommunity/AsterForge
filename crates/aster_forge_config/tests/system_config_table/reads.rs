@@ -43,7 +43,7 @@ pub(super) async fn reads_in_a_transaction_see_its_writes(backend: Backend) {
     assert_eq!(store.find("custom.kept").await.expect("find"), found);
 
     // Inside a write transaction (`BEGIN IMMEDIATE`, holding `SQLite`'s one connection).
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     write_and_read_back(&store, &txn, &committed).await;
     if matches!(backend, Backend::Sqlite) {
         assert!(
