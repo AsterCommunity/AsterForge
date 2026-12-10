@@ -482,7 +482,7 @@ use aster_forge_db::transaction;
   `with_transaction_effects_retrying`）：PostgreSQL 和 MySQL 上任何写事务都可能被选为死锁牺牲者，它们在确知回滚后重跑整个事务。
 - `with_transaction` / `with_transaction_effects` 只用于不能跑两次的工作（提交前就向数据库外发了东西，或第一次就消耗了输入）
   和只读工作；死锁直接作为错误返回。
-- 多条查询必须一致的只读响应用 `with_read_snapshot`；事务要跨越一个回调时才用 `begin` + `commit` / `rollback`。
+- 多条查询必须一致的只读响应用 `with_read_snapshot`；事务要跨越一个回调时才用 `begin_write` + `commit` / `rollback`。
 
 `with_transaction` 允许回调返回产品错误类型 `E`，并只把 Forge 自己创建的事务边界错误映射成 `E`。下面的例子只示意错误映射；
 普通写入照上面的规则用 retry 形式：
@@ -507,7 +507,7 @@ let user = transaction::with_transaction(
 .await?;
 ```
 
-SQLite 上 `begin`、`with_transaction`、`with_transaction_retrying`、`with_transaction_effects` 都以 `BEGIN IMMEDIATE` 开启
+SQLite 上 `begin_write`、`with_transaction`、`with_transaction_retrying`、`with_transaction_effects` 都以 `BEGIN IMMEDIATE` 开启
 事务：写事务在 BEGIN 时就拿到数据库写锁，一直持有到事务结束。
 
 - 不会出现「先读、后写」时写锁升级失败。deferred 事务先读再写，若期间另一个连接（同一文件上的另一个写池或另一个
@@ -520,7 +520,7 @@ SQLite 上 `begin`、`with_transaction`、`with_transaction_retrying`、`with_tr
   一个数据库文件时。
 - PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
 
-在连接上开始事务是取消安全的：`begin`、`with_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
+在连接上开始事务是取消安全的：`begin_write`、`with_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
 savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调返回；要取消就取消整个外层边界，不要只取消内层 begin。
 两个 retry 形式只在连接上运行，因为能重跑的只有整个外层事务。
 里面要开事务的泛型函数写 `C: ConnectionTrait + BeginTransaction`（`DatabaseConnection`、`DatabaseTransaction`、migration 的

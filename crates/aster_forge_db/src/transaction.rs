@@ -7,12 +7,17 @@
 //! [`DbError::CommitOutcomeUnknown`]. They differ in what runs around the callback:
 //!
 //! **The default for writes is [`with_transaction_retrying`] with
-//! [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock)** (or [`with_transaction_effects_retrying`]
-//! when the transaction has work outside the database): on `PostgreSQL` and `MySQL` any write
-//! transaction may be chosen as a deadlock victim, and these run it again after the rollback.
-//! Plain [`with_transaction`] / [`with_transaction_effects`] are for work that is not safe to run again (it
-//! sends something outside the database before it commits, or its input is consumed by the first
-//! attempt) and for work that only reads; a deadlock there is returned as the error.
+//! [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock)** (or
+//! [`with_transaction_effects_retrying`] when the transaction has work outside the database): on
+//! `PostgreSQL` and `MySQL` any write transaction may be chosen as a deadlock victim, and these
+//! run it again after the rollback. Plain [`with_transaction`] / [`with_transaction_effects`] are
+//! for work that is not safe to run again (it sends something outside the database before it
+//! commits, or its input is consumed by the first attempt) and for work that only reads; a
+//! deadlock there is returned as the error.
+//!
+//! The names say what each does: every boundary is a `with_transaction*`, `_effects` adds work
+//! outside the database, `_retrying` reruns it after a known rollback, and [`begin_write`] says it
+//! takes the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
 //!
 //! | Entry point | Use it when | Runs the callback | Guarantees |
 //! | --- | --- | --- | --- |
@@ -334,7 +339,7 @@ impl Drop for TransactionObservation {
 /// the escape hatch for a transaction that outlives one callback. Prefer a boundary
 /// ([`with_transaction`] and its siblings), which ends the transaction on every path.
 ///
-/// This centralizes `begin` error mapping, and on `SQLite` it starts the transaction with
+/// This centralizes the begin error mapping, and on `SQLite` it starts the transaction with
 /// `BEGIN IMMEDIATE`: the transaction takes the database's writer lock at BEGIN, before its first
 /// statement. A deferred transaction would read first and upgrade to a write later, and that
 /// upgrade fails with `SQLITE_BUSY_SNAPSHOT` (no busy wait) when another connection committed in
