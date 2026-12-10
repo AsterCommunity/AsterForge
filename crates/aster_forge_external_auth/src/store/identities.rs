@@ -272,6 +272,10 @@ impl ExternalIdentityStore {
         txn: &AuthTxn<'_, Identity>,
         identity: IdentityId,
     ) -> Result<bool> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one identity by id and account"
+        )]
         let removed = identity::Entity::delete_many()
             .filter(identity::Column::Id.eq(identity.get()))
             .filter(identity::Column::AccountId.eq(txn.account().get()))
@@ -296,6 +300,10 @@ impl ExternalIdentityStore {
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
     pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Identity>) -> Result<u64> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: several rows: an account's identities"
+        )]
         let removed = identity::Entity::delete_many()
             .filter(identity::Column::AccountId.eq(txn.account().get()))
             .exec(&txn.transaction())
@@ -315,6 +323,10 @@ impl ExternalIdentityStore {
         txn: &AuthTxn<'_, Identity, H>,
         provider: ProviderId,
     ) -> Result<u64> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: several rows: a provider's identities"
+        )]
         let removed = identity::Entity::delete_many()
             .filter(identity::Column::ProviderId.eq(provider.get()))
             .exec(&txn.transaction())

@@ -699,6 +699,10 @@ async fn the_state_version_wraps_at_its_maximum() {
         .await
         .expect("mail outbox row should insert")
         .created();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: sets one outbox row's state version outside the store"
+    )]
     Entity::update_many()
         .col_expr(Column::StateVersion, Expr::value(i64::MAX))
         .filter(Column::Id.eq(row.id))

@@ -69,13 +69,14 @@ cutover: stop old instances before the new one migrates. (#139)
   and writes one full primary key at a time in that order with the recheck condition (with
   `skip_locked`, each row is first locked with `FOR UPDATE SKIP LOCKED` and a held row is left).
   A statement by the full key takes a record lock only, so it never waits in a cycle with another
-  key-ordered writer, and on `MySQL` it never scans past the rows it writes. A new guard,
-  `scripts/ci/check-bulk-writes.py`, refuses sea-orm's bulk writes (`Entity::delete_many()`,
-  `update_many()`, `Delete::many`, `Update::many`, sea-query's `Query::delete`/`update`) in every
-  crate's non-test `src/` outside its `EXEMPT` table (one row by its full key under a held lock,
-  or migration time, each with a reason) and its `PENDING` table (today's 56 scopes:
-  `aster_forge_auth` in #543's second PR, the other crates in its third). Both tables only
-  shrink, checked against the PR's base. Raw SQL and macro bodies stay review items.
+  key-ordered writer, and on `MySQL` it never scans past the rows it writes. Clippy refuses
+  sea-orm's bulk writes everywhere in Forge (Forge-local `disallowed-methods` in `clippy.toml`:
+  `EntityTrait::delete_many`/`update_many`, `Delete::many`, `Update::many`, sea-query's
+  `Query::delete`/`update`, through any alias, glob or macro). A one-row write by the full key under
+  a held lock, or a migration-time write, carries `#[expect(clippy::disallowed_methods, reason)]`;
+  so do the sites still to convert (`reason = "pending #543 PR2|PR3: …"`: `aster_forge_auth` in
+  #543's second PR, the other crates in its third), each removal deleting its `expect`. Raw SQL
+  stays a review item.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
   (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
   envelope (plaintext where a sealed value belongs) where no key is at hand, as the config

@@ -38,8 +38,8 @@
 //!
 //! A write to several rows goes through [`KeyOrdered`], which writes them one full primary key at
 //! a time, in key order, so it never waits in a cycle with another writer that does the same.
-//! `scripts/ci/check-bulk-writes.py` refuses sea-orm's bulk writes elsewhere in every crate's
-//! `src/` outside its EXEMPT and PENDING tables.
+//! Clippy refuses sea-orm's bulk writes elsewhere in Forge (Forge-local `disallowed-methods` in
+//! `clippy.toml`); an exempt or still-pending site carries an `#[expect]` with its reason.
 //!
 //! # Witnesses
 //!
@@ -94,6 +94,9 @@ use sea_orm::{
 
 use crate::transaction::InTransaction;
 
+// The canary of the Forge-local bulk-write entries in clippy.toml (#543).
+#[cfg(test)]
+mod bulk_write_canary;
 mod insert;
 mod key_ordered;
 
@@ -365,6 +368,10 @@ pub async fn touch_one_for_update<E: EntityTrait>(
     let lock = RowLock::new::<E>(LockMode::Touch);
     let span = lock.span();
     async move {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SQLite only: a no-op update of one row by a unique key, which takes the writer lock"
+        )]
         let touched = E::update_many()
             .col_expr(touch, Expr::col(touch))
             .filter(filter.clone())
