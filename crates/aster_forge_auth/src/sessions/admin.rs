@@ -1,7 +1,12 @@
 //! [`AccountStore::lock_for_admin`]: the target of an administrative change and the account acting
 //! on it, locked in ascending id order, the actor's session judged under its lock.
 
-use crate::accounts::{AccountStore, AdminHeld, Held, Result};
+use aster_forge_db::transaction::InTransaction;
+use chrono::{DateTime, Utc};
+
+use crate::accounts::{Account, AccountStore, AdminHeld, Held, Result};
+#[cfg(feature = "flows")]
+use crate::accounts::{DeletedAdminHeld, DeletedHeld};
 use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AuthTxn};
 
@@ -17,6 +22,31 @@ pub enum Actor<'a> {
     Session(&'a SessionProof),
     /// The command line on the server: access to the server's database is the authorization.
     Offline,
+}
+
+/// The actor judged and the target locked, by [`AccountStore::lock_with_actor`].
+enum Judged<T> {
+    SignInAgain,
+    /// `target` is `None` when it is not there; `locked_at` is `None` when neither account was.
+    Locked {
+        target: Option<T>,
+        actor: Option<AccountId>,
+        locked_at: Option<DateTime<Utc>>,
+    },
+}
+
+/// What [`AccountStore::lock_deleted_for_admin`](crate::accounts::AccountStore::lock_deleted_for_admin)
+/// found.
+#[cfg(feature = "flows")]
+#[derive(Debug)]
+#[must_use]
+pub enum DeletedAdminLock<'t> {
+    /// Both accounts, locked: the deleted target and the actor.
+    Held(DeletedAdminHeld<'t>),
+    /// The actor's session has ended, or the actor may no longer sign in. Nothing was written.
+    SignInAgain,
+    /// No deleted account has the target id. Nothing was written.
+    NotDeleted,
 }
 
 /// What [`AccountStore::lock_for_admin`](crate::accounts::AccountStore::lock_for_admin) found.
@@ -58,65 +88,147 @@ impl AccountStore {
         recency: Recency,
     ) -> Result<AdminLock<'t>> {
         let txn = auth.transaction();
+        let judged = self
+            .lock_with_actor(
+                &txn,
+                by,
+                target,
+                recency,
+                |account| Some(account),
+                async |id| crate::accounts::rows::lock(&txn, &self.clock, id).await,
+            )
+            .await?;
+        Ok(match judged {
+            Judged::SignInAgain => AdminLock::SignInAgain,
+            Judged::Locked {
+                target: Some(account),
+                actor,
+                locked_at: Some(locked_at),
+            } => AdminLock::Held(AdminHeld::new(
+                Held::new(auth.account_locked(target), account, locked_at),
+                actor,
+            )),
+            Judged::Locked { .. } => AdminLock::NotFound,
+        })
+    }
+
+    /// Locks a deleted account for an administrator, and the account acting on it, in ascending
+    /// id order, judging the actor exactly as [`Self::lock_for_admin`] does: for the release of
+    /// its name (`AccountFlows::release_deleted_name_in`). A live or unknown target is
+    /// [`DeletedAdminLock::NotDeleted`]; a live one stays locked until the transaction ends (in
+    /// the same order, so no cycle): end it promptly.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock_deleted`].
+    #[cfg(feature = "flows")]
+    pub async fn lock_deleted_for_admin<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        by: &Actor<'_>,
+        target: AccountId,
+        recency: Recency,
+    ) -> Result<DeletedAdminLock<'t>> {
+        let txn = auth.transaction();
+        let judged = self
+            .lock_with_actor(
+                &txn,
+                by,
+                target,
+                recency,
+                |_| None,
+                async |id| crate::accounts::rows::lock_deleted(&txn, &self.clock, id).await,
+            )
+            .await?;
+        Ok(match judged {
+            Judged::SignInAgain => DeletedAdminLock::SignInAgain,
+            Judged::Locked {
+                target: Some(account),
+                actor,
+                locked_at: Some(locked_at),
+            } => DeletedAdminLock::Held(DeletedAdminHeld::new(
+                DeletedHeld::new(auth.account_locked(target), account, locked_at),
+                actor,
+            )),
+            Judged::Locked { .. } => DeletedAdminLock::NotDeleted,
+        })
+    }
+
+    /// Locks `target` (with `lock_target`) and the actor of `by` in ascending id order (once when
+    /// they are the same: `as_actor` reads the target as its actor, a deleted one being none), and
+    /// judges the actor's session under its lock on the clock read after both.
+    async fn lock_with_actor<T>(
+        &self,
+        txn: &impl InTransaction,
+        by: &Actor<'_>,
+        target: AccountId,
+        recency: Recency,
+        as_actor: impl Fn(&T) -> Option<&Account>,
+        lock_target: impl AsyncFnOnce(AccountId) -> Result<Option<(T, DateTime<Utc>)>>,
+    ) -> Result<Judged<T>> {
         let session = match by {
             Actor::Session(proof) => Some(proof.proven()),
             Actor::Offline => None,
         };
-        let (first, second) = match session.map(|session| session.account) {
-            Some(actor) if actor < target => (actor, Some(target)),
-            Some(actor) if actor > target => (target, Some(actor)),
-            _ => (target, None),
-        };
-        let first_row = crate::accounts::rows::lock(&txn, &self.clock, first).await?;
-        let second_row = match second {
-            Some(id) => crate::accounts::rows::lock(&txn, &self.clock, id).await?,
-            None => None,
-        };
-        let row_of = |id: AccountId| {
-            if id == first {
-                first_row.as_ref()
-            } else {
-                second_row.as_ref()
+        let lock_actor = async |id| crate::accounts::rows::lock(txn, &self.clock, id).await;
+        let (target_row, actor_row) = match session.map(|session| session.account) {
+            None => (lock_target(target).await?, None),
+            Some(actor) if actor == target => (lock_target(target).await?, None),
+            Some(actor) if actor < target => {
+                let actor_row = lock_actor(actor).await?;
+                (lock_target(target).await?, actor_row)
+            }
+            Some(actor) => {
+                let target_row = lock_target(target).await?;
+                (target_row, lock_actor(actor).await?)
             }
         };
         // The clock after both locks: the later of the two readings.
-        let Some(locked_at) = [first_row.as_ref(), second_row.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(|(_, read)| *read)
-            .max()
-        else {
-            // Neither account is live: an actor's ended session answers first.
+        let readings = [
+            target_row.as_ref().map(|(_, read)| *read),
+            actor_row.as_ref().map(|(_, read)| *read),
+        ];
+        let Some(locked_at) = readings.into_iter().flatten().max() else {
+            // Neither account is there: an actor's ended session answers first.
             return Ok(match session {
-                Some(_) => AdminLock::SignInAgain,
-                None => AdminLock::NotFound,
+                Some(_) => Judged::SignInAgain,
+                None => Judged::Locked {
+                    target: None,
+                    actor: None,
+                    locked_at: None,
+                },
             });
         };
         let actor = match session {
             None => None,
             Some(session) => {
-                let Some((actor, _)) = row_of(session.account) else {
-                    return Ok(AdminLock::SignInAgain);
+                let actor = match &actor_row {
+                    Some((actor, _)) => Some(actor),
+                    None if session.account == target => {
+                        target_row.as_ref().and_then(|(row, _)| as_actor(row))
+                    }
+                    None => None,
+                };
+                let Some(actor) = actor else {
+                    return Ok(Judged::SignInAgain);
                 };
                 if actor.session_version() != session.session_version {
-                    return Ok(AdminLock::SignInAgain);
+                    return Ok(Judged::SignInAgain);
                 }
                 // The actor's session row, after both account locks.
-                let Some(row) = live_row(&txn, actor, locked_at, session).await? else {
-                    return Ok(AdminLock::SignInAgain);
+                let Some(row) = live_row(txn, actor, locked_at, session).await? else {
+                    return Ok(Judged::SignInAgain);
                 };
                 if recency == Recency::Recent && !is_recent(row.signed_in_at, locked_at) {
-                    return Ok(AdminLock::SignInAgain);
+                    return Ok(Judged::SignInAgain);
                 }
                 Some(actor.id())
             }
         };
-        let Some((account, _)) = row_of(target) else {
-            return Ok(AdminLock::NotFound);
-        };
-        Ok(AdminLock::Held(AdminHeld::new(
-            Held::new(auth.account_locked(target), account.clone(), locked_at),
+        Ok(Judged::Locked {
+            target: target_row.map(|(row, _)| row),
             actor,
-        )))
+            locked_at: Some(locked_at),
+        })
     }
 }

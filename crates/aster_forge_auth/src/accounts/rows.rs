@@ -181,7 +181,7 @@ pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId)
 /// whatever its state and judged afterwards, so a deletion that commits while the lock waits is
 /// seen on every backend (`PostgreSQL` would skip a row whose old version fails a filter, without
 /// waiting for it).
-pub(super) async fn lock_deleted(
+pub(crate) async fn lock_deleted(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
@@ -300,7 +300,10 @@ async fn taken_key(txn: &impl InTransaction, new: NewAccount<'_>) -> Result<Opti
 }
 
 /// Whether a row matches `condition`, read with a shared lock where the backend has row locks.
-async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Result<bool> {
+pub(in crate::accounts) async fn exists_shared(
+    txn: &impl InTransaction,
+    condition: SimpleExpr,
+) -> Result<bool> {
     let mut select = Entity::find().filter(condition);
     if supports_row_locks(txn.get_database_backend()) {
         select = select.lock(LockType::Share);
@@ -540,6 +543,8 @@ impl TryFrom<Model> for DeletedAccount {
     }
 }
 
+#[cfg(feature = "flows")]
+pub(in crate::accounts) mod flow_writes;
 mod list;
 
 #[cfg(feature = "migrations")]

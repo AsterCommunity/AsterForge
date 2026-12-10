@@ -149,7 +149,6 @@ proptest! {
             max_text_bytes: max_input_bytes,
             max_events: 16_384,
             max_namespace_bindings: 128,
-            reject_doctype: true,
         };
         let _ = validate_xml_input(&input, policy);
         let options = ParseOptions::new().safety_policy(policy);

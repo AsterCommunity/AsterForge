@@ -3,8 +3,9 @@
 Product-neutral `WebDAV` protocol engine contracts for Aster services.
 
 This crate owns `WebDAV` paths, request parsing, protocol preconditions, backend ports,
-response models, and observable operation events. Product repositories own authentication,
-authorization, workspace scope, persistence, storage policy, quota, and audit semantics.
+response models, and the values that describe a finished operation. Product repositories own
+authentication, authorization, workspace scope, persistence, storage policy, quota, and audit
+semantics.
 
 Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-neutral shared runtime foundation for Aster services.
 

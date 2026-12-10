@@ -12,10 +12,11 @@
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{KeyOrdered, StampError};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem, storable};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{

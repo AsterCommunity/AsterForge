@@ -5,13 +5,15 @@ use std::future::Future;
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_mail::{MailOutboxCreate, MailSupersede};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
-use crate::AuthTxn;
-use crate::accounts::Account;
+use super::admin::{AdminAction, AdminChange};
+use crate::accounts::{Account, DeletedAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
 use crate::verification::LinkSecret;
+use crate::{AccountId, AccountPublicId, AuthTxn};
 
 /// The flow a deferred request runs.
 /// Exhaustive on purpose: a product's `flow_mail` and `flow_audit` match every flow and event, so
@@ -26,6 +28,9 @@ pub enum MailFlow {
     /// A notice to the owner of an address someone tried to register with ("sign in, or reset
     /// the password"): no link.
     AddressTaken,
+    /// The link that confirms an email change, to the new address
+    /// ([`AccountFlows::request_email_change`](super::AccountFlows::request_email_change)).
+    EmailChange,
 }
 
 impl MailFlow {
@@ -36,6 +41,7 @@ impl MailFlow {
             Self::PasswordReset => "password_reset",
             Self::Activation => "activation",
             Self::AddressTaken => "address_taken",
+            Self::EmailChange => "email_change",
         }
     }
 }
@@ -44,21 +50,52 @@ impl MailFlow {
 /// as [`MailFlow`] is.
 #[derive(Debug)]
 pub enum FlowMail<'a> {
-    /// A link to the account's address: a password reset or an activation.
+    /// A link: a password reset or an activation to the account's address, an email change's to
+    /// the new address ([`LinkMail::to`]).
     Link(LinkMail<'a>),
     /// A notice to the owner of an address someone tried to register with: no link.
     AddressTaken(NoticeMail<'a>),
-    /// A notice that the account's password was reset ("if this wasn't you, …"): no link.
+    /// A notice that the account's password was reset, or set by an administrator ("if this
+    /// wasn't you, …"): no link.
     PasswordChanged(NoticeMail<'a>),
+    /// A notice that an administrator removed the account's second factors: no link.
+    SecondFactorRemoved(NoticeMail<'a>),
+    /// A notice to the owner of another address: someone tried to change an account's address
+    /// to theirs ([`AddressNotice::to`]). No link; it names no account.
+    AddressInUse(AddressNotice<'a>),
+    /// A notice to the account's former address that its address changed
+    /// ([`AddressNotice::to`]): by its owner's confirmation, or by an administrator. No link.
+    EmailChanged(AddressNotice<'a>),
+    /// A sign-in's email code, to the account's address
+    /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
+    EmailCode(CodeMail<'a>),
 }
 
 impl FlowMail<'_> {
-    /// The account, as read under its lock; the mail goes to [`Account::email`].
+    /// The account, as read under its lock.
     #[must_use]
     pub const fn account(&self) -> &Account {
         match self {
             Self::Link(mail) => mail.account,
-            Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.account,
+            Self::AddressTaken(notice)
+            | Self::PasswordChanged(notice)
+            | Self::SecondFactorRemoved(notice) => notice.account,
+            Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.account,
+            Self::EmailCode(mail) => mail.account,
+        }
+    }
+
+    /// Whom the mail goes to: the account's address, or the one a link or notice names. Forge
+    /// sets [`MailOutboxCreate::to_address`] to it whatever the hook wrote.
+    #[must_use]
+    pub fn recipient(&self) -> &str {
+        match self {
+            Self::Link(mail) => mail.to,
+            Self::AddressTaken(notice)
+            | Self::PasswordChanged(notice)
+            | Self::SecondFactorRemoved(notice) => notice.account.email(),
+            Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.to,
+            Self::EmailCode(mail) => mail.account.email(),
         }
     }
 
@@ -68,7 +105,11 @@ impl FlowMail<'_> {
     pub const fn idempotency_key(&self) -> &IdempotencyKey {
         match self {
             Self::Link(mail) => mail.key,
-            Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.key,
+            Self::AddressTaken(notice)
+            | Self::PasswordChanged(notice)
+            | Self::SecondFactorRemoved(notice) => notice.key,
+            Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.key,
+            Self::EmailCode(mail) => mail.key,
         }
     }
 
@@ -79,8 +120,12 @@ impl FlowMail<'_> {
     #[must_use]
     pub const fn supersede(&self) -> MailSupersede {
         match self {
-            Self::Link(_) | Self::AddressTaken(_) => MailSupersede::Unsent,
-            Self::PasswordChanged(_) => MailSupersede::Never,
+            Self::Link(_) | Self::AddressTaken(_) | Self::AddressInUse(_) | Self::EmailCode(_) => {
+                MailSupersede::Unsent
+            }
+            Self::PasswordChanged(_) | Self::SecondFactorRemoved(_) | Self::EmailChanged(_) => {
+                MailSupersede::Never
+            }
         }
     }
 }
@@ -97,6 +142,68 @@ impl NoticeMail<'_> {
     #[must_use]
     pub const fn account(&self) -> &Account {
         self.account
+    }
+}
+
+/// A notice to an address other than the account's current one, for [`FlowMail::AddressInUse`]
+/// and [`FlowMail::EmailChanged`].
+#[derive(Debug)]
+pub struct AddressNotice<'a> {
+    pub(super) account: &'a Account,
+    pub(super) to: &'a str,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl AddressNotice<'_> {
+    /// The account, as read under its lock. An [`FlowMail::AddressInUse`] notice must not name
+    /// it: it goes to someone else's address.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+
+    /// The address the notice goes to.
+    #[must_use]
+    pub const fn to(&self) -> &str {
+        self.to
+    }
+}
+
+/// A sign-in's email code, for [`FlowMail::EmailCode`]. `Debug` hides the code.
+pub struct CodeMail<'a> {
+    pub(super) account: &'a Account,
+    pub(super) code: &'a str,
+    pub(super) expires_at: DateTime<Utc>,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl CodeMail<'_> {
+    /// The account, as read under its lock; the code goes to its address.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+
+    /// The code's digits.
+    #[must_use]
+    pub const fn code(&self) -> &str {
+        self.code
+    }
+
+    /// When the code stops working, for the mail to name.
+    #[must_use]
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+}
+
+impl std::fmt::Debug for CodeMail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CodeMail")
+            .field("account", &self.account.id())
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
     }
 }
 
@@ -128,6 +235,33 @@ pub enum AccountEvent {
     /// profile, the product does not admit it, or password sign-in is off). The link is not
     /// checked again before the refusal: it may have been spent or expired meanwhile.
     ResetRefused,
+    /// The account changed its own password in one of its sessions
+    /// ([`AccountFlows::change_password`](super::AccountFlows::change_password)): every other
+    /// session and the reset links ended. The owner acted: [`FlowAudit::actor`] is `None`, as for
+    /// every event the owner causes, and the audit's account is who.
+    PasswordChanged,
+    /// An email change was asked for
+    /// ([`AccountFlows::request_email_change`](super::AccountFlows::request_email_change)): the
+    /// link went to the new address, or the notice to its owner, or nothing (that address's
+    /// allowance used up). One event for all three, as the answer is.
+    EmailChangeRequested,
+    /// A pending email change was cancelled by its account.
+    EmailChangeCancelled,
+    /// The account's address changed by its owner's confirmation: the new address is proven.
+    EmailChanged,
+    /// A sign-in's email code was mailed
+    /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
+    EmailCodeSent,
+    /// An email change's link was refused under the lock (the account has another address or
+    /// change pending now, or the new address was taken meanwhile).
+    EmailChangeRefused,
+    /// An administrator changed the account ([`AccountFlows::administer_in`](super::AccountFlows::administer_in));
+    /// [`FlowAudit::actor`] is who.
+    Administered(AdminAction),
+    /// An administrative change was refused: the product's
+    /// [`AccountHooks::may_administer_in`] declined it, or the account takes no such change
+    /// (a temporary password for a disabled account). Nothing else was written.
+    AdministrationRefused(AdminAction),
 }
 
 impl AccountEvent {
@@ -144,6 +278,14 @@ impl AccountEvent {
             Self::PasswordReset => "password_reset",
             Self::CredentialsRemoved => "credentials_removed",
             Self::ResetRefused => "reset_refused",
+            Self::PasswordChanged => "password_changed",
+            Self::EmailChangeRequested => "email_change_requested",
+            Self::EmailChangeCancelled => "email_change_cancelled",
+            Self::EmailChanged => "email_changed",
+            Self::EmailChangeRefused => "email_change_refused",
+            Self::EmailCodeSent => "email_code_sent",
+            Self::Administered(action) => action.as_str(),
+            Self::AdministrationRefused(action) => action.refused_as_str(),
         }
     }
 
@@ -153,6 +295,7 @@ impl AccountEvent {
             MailFlow::PasswordReset => Self::ResetMailed,
             MailFlow::Activation => Self::ActivationMailed,
             MailFlow::AddressTaken => Self::AddressTakenNoticed,
+            MailFlow::EmailChange => Self::EmailChangeRequested,
         }
     }
 }
@@ -161,6 +304,7 @@ impl AccountEvent {
 pub struct LinkMail<'a> {
     pub(super) flow: MailFlow,
     pub(super) account: &'a Account,
+    pub(super) to: &'a str,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) repeat: bool,
@@ -174,10 +318,16 @@ impl LinkMail<'_> {
         self.flow
     }
 
-    /// The account, as read under its lock; mail it to [`Account::email`].
+    /// The account, as read under its lock.
     #[must_use]
     pub const fn account(&self) -> &Account {
         self.account
+    }
+
+    /// The address the link goes to: the account's, or an email change's new one.
+    #[must_use]
+    pub const fn to(&self) -> &str {
+        self.to
     }
 
     /// The secret for the link's URL.
@@ -204,7 +354,8 @@ impl LinkMail<'_> {
 #[derive(Debug)]
 pub struct FlowAudit<'a> {
     pub(super) event: AccountEvent,
-    pub(super) account: &'a Account,
+    pub(super) account: AuditedAccount<'a>,
+    pub(super) actor: Option<AccountId>,
     pub(super) repeat: bool,
     pub(super) key: &'a IdempotencyKey,
 }
@@ -216,10 +367,19 @@ impl FlowAudit<'_> {
         self.event
     }
 
-    /// The account, as read under its lock.
+    /// The account, as read under its lock: live for every event but the release of a deleted
+    /// account's name. A deletion's audit names the account as it was before it.
     #[must_use]
-    pub const fn account(&self) -> &Account {
+    pub const fn account(&self) -> AuditedAccount<'_> {
         self.account
+    }
+
+    /// The administrator who made the change, for [`AccountEvent::Administered`] and
+    /// [`AccountEvent::AdministrationRefused`]; `None` for the server's command line
+    /// (`Actor::Offline`) and for every other event, which the account's owner (or nobody) caused.
+    #[must_use]
+    pub const fn actor(&self) -> Option<AccountId> {
+        self.actor
     }
 
     /// For a mailed link ([`AccountEvent::ResetMailed`], [`AccountEvent::ActivationMailed`]):
@@ -235,6 +395,35 @@ impl FlowAudit<'_> {
     #[must_use]
     pub const fn idempotency_key(&self) -> &IdempotencyKey {
         self.key
+    }
+}
+
+/// The account an audit names ([`FlowAudit::account`]).
+#[derive(Clone, Copy, Debug)]
+pub enum AuditedAccount<'a> {
+    /// A live account (a deletion's audit: the account as it was before it).
+    Live(&'a Account),
+    /// A deleted account (the release of its name).
+    Deleted(&'a DeletedAccount),
+}
+
+impl AuditedAccount<'_> {
+    /// The internal id.
+    #[must_use]
+    pub const fn id(&self) -> AccountId {
+        match self {
+            Self::Live(account) => account.id(),
+            Self::Deleted(account) => account.id(),
+        }
+    }
+
+    /// The public id.
+    #[must_use]
+    pub const fn public_id(&self) -> AccountPublicId {
+        match self {
+            Self::Live(account) => account.public_id(),
+            Self::Deleted(account) => account.public_id(),
+        }
     }
 }
 
@@ -378,6 +567,103 @@ pub trait AccountHooks: Send + Sync + 'static {
         txn: &AuthTxn<'_, IdentityStage>,
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// An administrator deletes `account`
+    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), at the last
+    /// stage of the lock order, after Forge's rows of it and the product's credentials
+    /// ([`Self::remove_credentials_in`]) are gone and before its row is marked deleted: revoke
+    /// public access (Drive's shares, Yggdrasil's public texture URLs) and insert the product's
+    /// purge task, in this transaction, so the task and the deletion commit together, or neither
+    /// does. The product's own locks (a namespace guard, say) are taken here, after the
+    /// account's. **No content work here**: the purge task removes the content later, in batches, each
+    /// under `AccountStore::lock_deleted`, and deletes the profile row last (design §2.9). An error
+    /// rolls the whole deletion back. The lock-order rule of [`Self::remove_credentials_in`]
+    /// applies.
+    fn account_deleted_in(
+        &self,
+        txn: &AuthTxn<'_, IdentityStage>,
+        account: &Account,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Whether `account` may change its address to `address` (an email change asked for, or
+    /// confirmed): the product's address policy (blocked domains, an allowed-domains list), read
+    /// under the account's lock. `false` refuses it, with nothing written but the audit.
+    fn admits_new_address_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+        address: &NormalizedEmail,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// A password reset completed for `account`
+    /// ([`AccountFlows::confirm_password_reset`](super::AccountFlows::confirm_password_reset)),
+    /// at the last stage of the lock order, after Forge cleared what it keeps (every other link
+    /// and code, the pending address) and, for an unproven account, after
+    /// [`Self::remove_credentials_in`] (`credentials_removed`): clear the product's own pending
+    /// changes started before the reset (its own email-change rows, say), so nothing an intruder
+    /// started survives the owner's reset. Every reset calls it. The lock-order rule of
+    /// [`Self::remove_credentials_in`] applies.
+    fn account_recovered_in(
+        &self,
+        txn: &AuthTxn<'_, IdentityStage>,
+        account: &Account,
+        credentials_removed: bool,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Whether email codes are a second factor of `account` (feature `mfa`): the product's
+    /// per-account setting, read under the account's lock at the `Flow` stage of a sign-in
+    /// ([`AccountFlows::email_codes_in`](super::AccountFlows::email_codes_in),
+    /// [`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)). Forge asks
+    /// only for an account whose address is assumed or proven: a code never goes to an address
+    /// nobody vouched for. `true` makes a code needed for a sign-in without TOTP, and lets one pass
+    /// it beside TOTP; return `false` for an account with TOTP to keep email codes from standing
+    /// in for it.
+    #[cfg(feature = "mfa")]
+    fn email_code_factor_in(
+        &self,
+        txn: &AuthTxn<'_, crate::stage::Flow>,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Whether `actor` may delete `target`
+    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), as
+    /// [`Self::may_administer_in`] decides a change: the product's rule (the last administrator,
+    /// an administrator), read under the administrator's lock. `false` refuses it: audited, and
+    /// nothing else written.
+    fn may_delete_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        target: &Account,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Whether `actor` may release the name of the deleted account `target`
+    /// ([`AccountFlows::release_deleted_name_in`](super::AccountFlows::release_deleted_name_in)),
+    /// read under the administrator's lock. `false` refuses it: audited, and nothing else
+    /// written.
+    fn may_release_name_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        target: &DeletedAccount,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Whether `actor` may make `change` to `target` (design §2.4): the product's rule, read
+    /// under the administrator's lock, with the transaction at the `Account` stage. Read the
+    /// actor's and the target's profile rows (roles) by id, locking them in ascending id order,
+    /// and take the product's own guards here: the last active administrator (an administrator
+    /// sentinel lock, then a locking count), team or quota rules. `actor` is `None` for the
+    /// server's command line, which access to the database authorizes. Asked once for each
+    /// change of a batch, before any write, so `target` is the account as locked, not as the
+    /// batch's earlier changes leave it. One `false` refuses the whole batch: each refused change
+    /// is audited ([`AccountEvent::AdministrationRefused`]) and nothing else is written.
+    fn may_administer_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        target: &Account,
+        change: &AdminChange<'_>,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Whether running the whole transaction again may cure `error` (a deadlock in the product's
     /// statements, say). Three retries at most.

@@ -1,7 +1,8 @@
 //! [`AccountStore`].
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
 #[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
@@ -30,8 +31,8 @@ use crate::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
 /// `ForgeMigrationSet::requires`.
-pub const ACCOUNTS_DOMAIN: aster_forge_db::schema::ReverseDns =
-    aster_forge_db::schema::ReverseDns::new("com.astercosm.forge.auth.accounts");
+pub const ACCOUNTS_DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+    aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.auth.accounts");
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
 /// [module documentation](super).
@@ -236,10 +237,10 @@ impl AccountStore {
     }
 
     /// Marks the held account's address as proven, at the time of its lock: the activation of an
-    /// account awaiting it (the account flows). The account may sign in from then on, its status
-    /// allowing.
+    /// account awaiting it (the account flows), or an accepted email code to an assumed address.
+    /// The account may sign in from then on, its status allowing.
     #[cfg(feature = "flows")]
-    pub(crate) async fn prove_address_in(&self, held: &mut Held<'_>) -> Result<()> {
+    pub(crate) async fn prove_address_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
         let (id, at) = (held.account().id(), held.locked_at());
         rows::set_proven(&held.auth().transaction(), id, at).await?;
         let account = held.account_mut();
@@ -266,6 +267,29 @@ impl AccountStore {
         account.standing = EmailStanding::Proven { at };
         account.registration_expires_at = None;
         account.access_review_due = true;
+        Ok(())
+    }
+
+    /// Sets the password the held account chose for itself (the account flows' password change),
+    /// with no change due: the hash only, in its transaction. The session version and the links
+    /// are the flow's.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn change_own_password_in<S>(
+        &self,
+        held: &mut Held<'_, S>,
+        hash: &PasswordHash,
+    ) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::flow_writes::write(
+            &held.auth().transaction(),
+            id,
+            &rows::flow_writes::RowWrite::OwnPassword(hash),
+            at,
+        )
+        .await?;
+        let account = held.account_mut();
+        account.has_password = true;
+        account.must_change_password = false;
         Ok(())
     }
 

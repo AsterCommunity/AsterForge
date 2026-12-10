@@ -1,7 +1,7 @@
 //! Migration smoke tests.
 
 use aster_forge_test::temp::SqliteTestDatabase;
-use sea_orm::Database;
+use sea_orm::{ConnectionTrait as _, Database};
 use sea_orm_migration::prelude::MigratorTrait;
 use sea_orm_migration::prelude::SchemaManager;
 
@@ -14,24 +14,32 @@ const FORGE_TABLES: [&str; 5] = [
 ];
 
 /// The Forge entries come from the extended migration sets, under their domain prefixes, and
-/// the product list never repeats one. On an empty database every Forge entry is pending.
+/// the product list never repeats one.
 #[tokio::test]
 async fn forge_tables_come_from_their_own_migration_sets() {
     let database = SqliteTestDatabase::new("foundation-forge-sets");
     let db = Database::connect(database.url())
         .await
         .expect("connect sqlite migration test database");
-    let forge = match aster_forge_db_migration::verify_forge_migrations_applied(
-        &db,
-        &{{crate_name}}_migration::forge_migrations(),
-    )
-    .await
-    {
-        Err(aster_forge_db_migration::ForgeMigrationsError::Pending(pending)) => {
-            pending.not_applied
-        }
-        other => panic!("every Forge entry is pending on an empty database: {other:?}"),
-    };
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    {{crate_name}}_migration::run(&db, clock)
+        .await
+        .expect("apply and verify migrations");
+    let forge: Vec<String> = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            sea_orm::DatabaseBackend::Sqlite,
+            format!(
+                "SELECT version FROM {}",
+                aster_forge_db_migration::FORGE_MIGRATION_TABLE
+            ),
+        ))
+        .await
+        .expect("read the Forge history")
+        .into_iter()
+        .map(|row| row.try_get_by_index(0).expect("version"))
+        .collect();
     let product: Vec<String> = {{crate_name}}_migration::Migrator::migrations()
         .iter()
         .map(|migration| migration.name().to_string())

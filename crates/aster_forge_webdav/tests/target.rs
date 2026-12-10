@@ -376,10 +376,9 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
         headers.insert("If", HeaderValue::from_str(value).expect("If value"));
         parse_if_header(&headers).expect("If grammar")
     });
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
@@ -599,10 +598,9 @@ fn request_with_headers(
     target: &str,
     headers: &[(&str, &str)],
 ) -> DavRequestHead {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     let mut map = HeaderMap::new();
@@ -774,10 +772,9 @@ fn a_listing_resolves_its_collection_once_however_many_members_it_has() {
 #[test]
 fn one_resolution_before_the_head_serves_the_request() {
     let files = Namespace::new(&[], &["/doc.txt", "/other.txt"]);
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}/doc.txt").parse().expect("request URI");
     let request_target =
         DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");

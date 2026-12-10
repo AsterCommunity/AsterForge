@@ -3,7 +3,8 @@
 //! here; the store and the startup contract are tested through the public API in
 //! `tests/mfa.rs`.
 
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
+use aster_forge_db::schema::{ForgeStore, TableSpec};
+
 use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
@@ -11,6 +12,7 @@ use aster_forge_db_migration::{
     ForgeForeignKey, ForgeMigrations, ForgeTableName, MigrationLockOptions, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::prelude::*;
 
 use super::{m20261203_000001_totp_factors, m20261203_000002_recovery_codes, migrations, names};

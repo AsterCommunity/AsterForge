@@ -123,6 +123,8 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         PasswordSignIn::Enabled,
         links(),
         links(),
+        links(),
+        email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     ));
     let running = start(worker);
@@ -163,6 +165,8 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         PasswordSignIn::Enabled,
         links(),
         links(),
+        links(),
+        email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     ));
     let running = start(worker);
