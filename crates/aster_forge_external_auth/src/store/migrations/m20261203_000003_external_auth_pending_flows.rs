@@ -67,21 +67,6 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .string_len(2048)
                 .not_null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::OFFER_ACCOUNT_ID))
-                .big_integer()
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::OFFER_BASIS))
-                .string_len(16)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::OFFER_EMAIL))
-                .string_len(255)
-                .null(),
-        )
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::EXPIRES_AT).not_null())
         .col(timestamp(backend, names::CONSUMED_AT).null())

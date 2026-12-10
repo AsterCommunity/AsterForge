@@ -202,15 +202,15 @@ pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRe
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{
-    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, CodeMail, FlowAudit, FlowMail,
-    LinkMail, MailFlow, NoticeMail,
+    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, CodeMail, ExternalStepMail,
+    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, EMAIL_CHANGE, EMAIL_CODE,
     EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
-pub use provider::{ProviderAccount, ProviderCreated, ProviderEvidence};
+pub use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
 pub use reset::{PasswordReset, ResetDone, ResetPreview};

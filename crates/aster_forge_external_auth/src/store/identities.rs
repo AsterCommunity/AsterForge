@@ -6,7 +6,6 @@ use std::num::NonZeroU32;
 use aster_forge_auth::stage::Identity;
 use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -15,7 +14,7 @@ use sea_orm::{
 };
 
 use super::identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
-use super::{DOMAIN, Result, database, identity, pending_flow};
+use super::{DOMAIN, Result, database, identity};
 
 pub(crate) mod link;
 
@@ -294,28 +293,14 @@ impl ExternalIdentityStore {
         Ok(unlinked)
     }
 
-    /// Deletes every identity of the account the transaction holds, and every pending sign-in's
-    /// offer to link to it (the offered account and the address it shows), for the product's
-    /// account deletion, in its transaction. Returns how many identities it deleted.
-    ///
-    /// The offers are deleted one row at a time by key, skipping a row another sign-in holds
-    /// (`SKIP LOCKED`): pending flows come before identities in the lock order, so this never
-    /// waits for one. A skipped offer expires within its flow's lifetime and links nobody: a link
-    /// writes an identity only under the `Identity` stage of a live account's lock, which a
-    /// deleted account never gives, and account ids are never reused.
+    /// Deletes every identity of the account the transaction holds, for the product's account
+    /// deletion, in its transaction. Returns how many it deleted. (Pending sign-ins name no
+    /// account: nothing of them is the account's.)
     ///
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
     pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Identity>) -> Result<u64> {
-        KeyOrdered::rows(
-            pending_flow::Entity::find()
-                .filter(pending_flow::Column::OfferAccountId.eq(txn.account().get())),
-        )
-        .skip_locked()
-        .delete(&txn.transaction())
-        .await
-        .map_err(database)?;
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: several rows: an account's identities"

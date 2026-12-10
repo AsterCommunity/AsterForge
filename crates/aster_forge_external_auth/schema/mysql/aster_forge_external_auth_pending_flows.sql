@@ -14,9 +14,6 @@ item `display_name` varchar(255) DEFAULT NULL
 item `expires_at` datetime(6) NOT NULL
 item `flow_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `identity_namespace` varchar(512) NOT NULL
-item `offer_account_id` bigint DEFAULT NULL
-item `offer_basis` varchar(16) DEFAULT NULL
-item `offer_email` varchar(255) DEFAULT NULL
 item `preferred_username` varchar(255) DEFAULT NULL
 item `provider_email` varchar(255) DEFAULT NULL
 item `provider_id` bigint NOT NULL

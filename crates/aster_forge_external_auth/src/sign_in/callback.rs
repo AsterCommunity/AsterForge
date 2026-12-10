@@ -24,6 +24,18 @@ const PENDING_FLOW_SECS: u32 = 900;
 pub struct PendingLink(String);
 
 impl PendingLink {
+    /// The pending sign-in's public id as the browser brought it back (in the URL of the mail
+    /// step, its mailed link or the link page); `None` when it isn't one. It authorizes nothing:
+    /// every step checks the browser's cookie too.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        (value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+        .then(|| Self(value.to_owned()))
+    }
+
     /// The token, for the redirect to the mail step or the link page.
     #[must_use]
     pub fn as_str(&self) -> &str {

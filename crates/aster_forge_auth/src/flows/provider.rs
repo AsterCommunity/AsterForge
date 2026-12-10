@@ -7,11 +7,16 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
 use super::AccountFlows;
+use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks};
+use super::hooks::{
+    AccountEvent, AccountHooks, AuditedAccount, ExternalStepMail, FlowAudit, FlowMail, MethodNotice,
+};
 use crate::AuthTxn;
 use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, NewStanding};
 use crate::stage::{NoAccount, Open};
+use crate::verification::LinkSecret;
+use chrono::{DateTime, Utc};
 
 /// How much a provider vouches for the address of an account it creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +132,93 @@ impl<H: AccountHooks> AccountFlows<H> {
                 held.auth(),
                 AccountEvent::ProvenThroughProvider,
                 &account,
+                context,
+            )
+            .await
+    }
+}
+
+/// The external mail step's link to mail, for [`AccountFlows::mail_external_step_in`].
+#[derive(Clone, Copy, Debug)]
+pub struct ExternalStep<'a> {
+    /// The address it goes to and confirms.
+    pub to: &'a NormalizedEmail,
+    /// The link's secret.
+    pub link: &'a LinkSecret,
+    /// When it stops working.
+    pub expires_at: DateTime<Utc>,
+    /// The provider's name, as the product labels it.
+    pub provider: &'a str,
+    /// The external account (its login, or its id).
+    pub external_account: &'a str,
+    /// The pending sign-in's public id, for the link's URL.
+    pub pending: &'a str,
+}
+
+impl<H: AccountHooks> AccountFlows<H> {
+    /// Mails the external mail step's link (`step`) in the external flows' transaction, which
+    /// holds no account: the product composes it ([`FlowMail::ExternalMailStep`]), Forge writes
+    /// it to the outbox under its own key, replacing an unsent one. No audit: nobody is signed
+    /// in. **Only `ExternalFlows::request_email_verification` should call it**, as for
+    /// [`Self::create_from_provider_in`]. After the commit, wake the outbox's consumer.
+    ///
+    /// # Errors
+    ///
+    /// The hook's or the outbox's error; return it so the transaction rolls back.
+    pub async fn mail_external_step_in<S, W>(
+        &self,
+        txn: &AuthTxn<'_, S, W>,
+        step: ExternalStep<'_>,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let key = fresh_key("external_mail_step")?;
+        let mail = FlowMail::ExternalMailStep(ExternalStepMail {
+            to: step.to.as_str(),
+            link: step.link,
+            expires_at: step.expires_at,
+            provider: step.provider,
+            external_account: step.external_account,
+            pending: step.pending,
+            key: &key,
+        });
+        self.inner.queue_mail_in(txn, &mail, context).await
+    }
+
+    /// The held account just got an external provider's identity, on the link page: its notice
+    /// ([`FlowMail::SignInMethodAdded`], a new way to sign in) and its audit
+    /// ([`AccountEvent::IdentityLinked`]). **Only `ExternalFlows::complete_link` should call
+    /// it.** After the commit, wake the outbox's consumer.
+    ///
+    /// # Errors
+    ///
+    /// The hook's or the outbox's error; return it so the transaction rolls back.
+    pub async fn identity_linked_in<S>(
+        &self,
+        held: &Held<'_, S>,
+        provider: &str,
+        external_account: &str,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let inner = &self.inner;
+        let account = held.account();
+        let key = fresh_key(AccountEvent::IdentityLinked.as_str())?;
+        let notice = FlowMail::SignInMethodAdded(MethodNotice {
+            account,
+            provider,
+            external_account,
+            key: &key,
+        });
+        inner.queue_mail_in(held.auth(), &notice, context).await?;
+        inner
+            .audit_in(
+                held.auth(),
+                &FlowAudit {
+                    event: AccountEvent::IdentityLinked,
+                    account: AuditedAccount::Live(account),
+                    actor: None,
+                    repeat: false,
+                    key: &key,
+                },
                 context,
             )
             .await

@@ -308,6 +308,24 @@ cutover: stop old instances before the new one migrates. (#139)
   `account_created_in` hook, `AccountEvent::{CreatedThroughProvider, ProvenThroughProvider}`.
   **Breaking for the unreleased API:** the new required hook; products drop
   `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`.
+- **External mail step and link page (#230, #148)** — `ExternalFlows::request_email_verification`
+  mails a link confirming an address the provider doesn't vouch for (reading no account; per
+  identity and per address one a minute and three a day; the pending flow kept alive 15 minutes
+  per ask, at most 60 minutes after the callback); `confirm_email_verification`, in the browser
+  that started the sign-in, creates a proven account without a password when the address is free
+  and registration open, and otherwise asks the owner to sign in and link (a mailbox never links).
+  `describe_link`, `complete_link` (a recent session, the sign-in admission, the provider re-read
+  under its lock, a "new sign-in method" notice and audit, `AlreadyLinked` on a repeat) and
+  `decline_link`. A linked identity's email snapshot follows the provider (`NULL` when it reports
+  none). `ExternalStores::delete_expired_flows`, `PendingLink::parse`. In `aster_forge_auth`:
+  `AccountFlows::mail_external_step_in` / `identity_linked_in`, `FlowMail::{ExternalMailStep,
+  SignInMethodAdded}`, `AccountEvent::IdentityLinked`.
+  **Breaking for the unreleased API:** `FlowMail::account` returns `Option<&Account>`;
+  `ExternalStores::connect` takes the token and cooldown stores and the mail wakeup;
+  `ProviderPolicy` gains `display_name`; the pending-flow offer columns (`offer_account_id`,
+  `offer_basis`, `offer_email`) are dropped from the unreleased migration entry, and
+  `ExternalIdentityStore::delete_account_in` no longer touches pending flows. Products drop
+  `link_with_password`.
 - **Email codes as a second factor (#230, #153)** — `AccountFlows::email_codes_in` decides,
   under the account's lock, whether email codes are a second factor of a sign-in's account: a
   new session or a continued sign-in (not a confirmation in place), an assumed or proven address,

@@ -686,7 +686,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **`account_deleted_in` 只做两件事**：关掉公开访问（Drive 的分享、Ygg 的公开材质 URL），插入产品的清理任务行。**不做内容工作**。产品自己的锁（例如 Drive 的命名空间守卫）在这里拿，排在账号锁之后。它在删除的事务里，所以任务行和 `deleted_at` 一起提交，或者都不提交；它出错整个删除回滚。
 - **第二步，产品的清理任务**：持久化的任务分批删内容，每批 `lock_deleted` 锁住已删除的账号（`DeletedHeld` 是唯一的证明，存活账号拿不到），最后删产品自己的 profile 行。Forge 的账号行永远留着，指向它的键（审计、作者）不会悬空。
 - **释放保留的名字**：`AccountFlows::release_deleted_name_in(held, ctx) -> NameRelease::{Released, AlreadyReleased, Refused}`，`held` 来自 `lock_deleted_for_admin(auth, &Actor, id, Recency)`（操作者和已删除的目标按 id 升序加锁，操作者的会话和 `lock_for_admin` 一样在锁下判断，存活或不存在的目标是 `NotDeleted`）。产品由 `may_release_name_in(txn, actor, &DeletedAccount)` 判断；释放把名字改成 `~<id>`（任何用户名策略都解析不了），记 `Administered(ReleaseName)` 审计（`AuditedAccount::Deleted`）；已经释放过的回答 `AlreadyReleased`，什么都不写。
-- **完整性**：测试读出所有 crate 的 schema 快照里的每一张表，每张都必须显式归类，没归类的新表直接失败：账号自己的数据（列出列和去向：会话、pending sign-in、TOTP、恢复码、链接和验证码（`subject`）、账号的发送名额（`subject_digest`）由第一步删除；外部身份和待定链接提议（`offer_account_id`、`offer_email`）由产品的 `remove_credentials_in` 经 `ExternalIdentityStore::delete_account_in` 删除；账号行本身标记保留；发件箱按地址记录投递、里面的链接已随 token 失效，保留）；把账号当作操作者引用的（审计日志的 `user_id`、`entity_id`，配置的 `updated_by`：历史，保留）；不含账号数据的（首个账号标记、用户名保留、外部登录流程、运行时租约、定时任务）。归类里的列改名或删掉也会失败。
+- **完整性**：测试读出所有 crate 的 schema 快照里的每一张表，每张都必须显式归类，没归类的新表直接失败：账号自己的数据（列出列和去向：会话、pending sign-in、TOTP、恢复码、链接和验证码（`subject`）、账号的发送名额（`subject_digest`）由第一步删除；外部身份由产品的 `remove_credentials_in` 经 `ExternalIdentityStore::delete_account_in` 删除；账号行本身标记保留；发件箱按地址记录投递、里面的链接已随 token 失效，保留）；把账号当作操作者引用的（审计日志的 `user_id`、`entity_id`，配置的 `updated_by`：历史，保留）；不含账号数据的（首个账号标记、用户名保留、外部登录流程和待定流程、运行时租约、定时任务）。归类里的列改名或删掉也会失败。
 - **不会自己删除或转交账号**：Forge 没有任何定时任务删除存活、停用或已删除的账号行，只有从未激活、过了注册窗口的账号会被 `delete_unactivated` 删除（见上）。id 和公开 id 不复用；已删除账号的地址可以注册新账号，得到的是新 id，旧账号保持已删除；保留的用户名只有管理员经 `release_deleted_name_in` 才释放。
 
 
@@ -805,6 +805,15 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
 | O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个得到"登录再关联"，不会出错；用户名最多试 5 个 | `two_first_callbacks_create_one_account`（PostgreSQL、MySQL） |
 | O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged` |
+| O55 | 邮件步骤的链接被别处打开（邮件扫描器、另一个浏览器） | 防 | 链接绑定待定流程，确认还要发起浏览器的 cookie；别处回答"在开始的窗口里粘贴"，什么都不写 | `the_confirmation_is_refused` |
+| O56 | 邮件步骤淹没一个邮箱 | 防 | 按身份和按地址各每分钟 1 封、每天 3 封；身份用完回答 429，地址用完回答一样但不铸链接、不寄信 | `the_ask_is_refused_and_limited` |
+| O57 | 邮件步骤暴露地址是否已注册 | 防 | 请求不读账号，回答只取决于身份和流程；只有打开了寄到这个邮箱的链接的人才得知"登录再关联" | `the_ask_is_refused_and_limited`、`an_address_with_an_account_signs_in_to_link` |
+| O58 | 邮箱确认把身份关联到已有账号（邮箱即关联） | 防 | 确认只建新账号；地址已有账号时回答登录再关联，链接不消费，什么都不关联 | `an_address_with_an_account_signs_in_to_link` |
+| O59 | 关联页把身份关联到别人的或旧的会话的账号 | 防 | 需要 10 分钟内登录过的会话、发起浏览器里存活的待定流程、能登录的账号（与经 provider 登录同一准入）；给账号地址寄"新的登录方式"通知并记审计 | `a_recent_session_links`、`the_link_is_refused` |
+| O60 | 关联或确认期间 provider 被关闭或修改（G1） | 防 | 两步都在 `Provider` 阶段锁并重读 provider；确认的建账号事务里关闭、注册关闭、不在域名列表里都回滚 | `the_link_is_refused`、`the_confirmation_is_refused` |
+| O61 | 邮箱快照被当成关联依据，或显示过时的地址 | 防 | 快照只显示，每次登录跟着 provider 刷新（没有报告就是 `NULL`），从不比较、从不按它找账号 | `the_snapshot_follows_and_never_links` |
+| O62 | 关联请求重复（丢了响应）写两次、寄两封 | 防 | 流程已消费且身份已关联到这个账号时回答 `AlreadyLinked`，什么都不写（G2） | `a_recent_session_links` |
+| O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用 | `an_extension_stops_at_the_cap` |
 
 ### 4. 数据库只读泄漏（A5）
 

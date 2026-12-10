@@ -320,8 +320,8 @@ use keys::{identity_keys_are_exact, key_lengths_are_limited};
 
 mod pages;
 use pages::{
-    a_held_offer_is_skipped, an_oversized_page_is_clamped, database_errors_hide_driver_text,
-    deletes_replace_the_cascades, pages_are_stable,
+    an_oversized_page_is_clamped, database_errors_hide_driver_text, deletes_replace_the_cascades,
+    pages_are_stable,
 };
 
 async fn contract(backend: Backend) {
@@ -342,9 +342,6 @@ async fn contract(backend: Backend) {
     pages_are_stable(backend).await;
     an_oversized_page_is_clamped(backend).await;
     deletes_replace_the_cascades(backend).await;
-    if backend != Backend::Sqlite {
-        a_held_offer_is_skipped(backend).await;
-    }
     database_errors_hide_driver_text(backend).await;
 }
 

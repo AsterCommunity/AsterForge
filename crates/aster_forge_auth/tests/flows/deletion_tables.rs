@@ -94,9 +94,9 @@ pub(super) const TABLES: [(&str, Class); 17] = [
     ),
     (
         "aster_forge_external_auth_pending_flows",
-        Class::AccountOwned(
-            &["offer_account_id", "offer_email"],
-            Fate::DeletedByProductHook("ExternalIdentityStore::delete_account_in"),
+        Class::NoAccountData(
+            "a sign-in's claims before its identity is linked: no account key (expires within \
+             an hour)",
         ),
     ),
     (

@@ -51,7 +51,7 @@ impl<'a> BrowserProofs<'a> {
         Self(values)
     }
 
-    fn bindings(self) -> impl Iterator<Item = BrowserBinding> + 'a {
+    pub(super) fn bindings(self) -> impl Iterator<Item = BrowserBinding> + 'a {
         self.0
             .iter()
             .take(MAX_BROWSER_PROOFS)

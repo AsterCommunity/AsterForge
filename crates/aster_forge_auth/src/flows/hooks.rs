@@ -69,20 +69,29 @@ pub enum FlowMail<'a> {
     /// A sign-in's email code, to the account's address
     /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
     EmailCode(CodeMail<'a>),
+    /// The link that confirms an address for a sign-in through an external provider, to that
+    /// address (`aster_forge_external_auth`'s mail step): no account yet. It names the provider
+    /// and the external account.
+    ExternalMailStep(ExternalStepMail<'a>),
+    /// A notice that an external provider's identity was linked to the account: a new way to sign
+    /// in ("if this wasn't you, …"). No link.
+    SignInMethodAdded(MethodNotice<'a>),
 }
 
 impl FlowMail<'_> {
-    /// The account, as read under its lock.
+    /// The account, as read under its lock; `None` for the external mail step, which has none.
     #[must_use]
-    pub const fn account(&self) -> &Account {
-        match self {
+    pub const fn account(&self) -> Option<&Account> {
+        Some(match self {
             Self::Link(mail) => mail.account,
             Self::AddressTaken(notice)
             | Self::PasswordChanged(notice)
             | Self::SecondFactorRemoved(notice) => notice.account,
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.account,
             Self::EmailCode(mail) => mail.account,
-        }
+            Self::SignInMethodAdded(notice) => notice.account,
+            Self::ExternalMailStep(_) => return None,
+        })
     }
 
     /// Whom the mail goes to: the account's address, or the one a link or notice names. Forge
@@ -96,6 +105,8 @@ impl FlowMail<'_> {
             | Self::SecondFactorRemoved(notice) => notice.account.email(),
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.to,
             Self::EmailCode(mail) => mail.account.email(),
+            Self::SignInMethodAdded(notice) => notice.account.email(),
+            Self::ExternalMailStep(mail) => mail.to,
         }
     }
 
@@ -110,6 +121,8 @@ impl FlowMail<'_> {
             | Self::SecondFactorRemoved(notice) => notice.key,
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.key,
             Self::EmailCode(mail) => mail.key,
+            Self::SignInMethodAdded(notice) => notice.key,
+            Self::ExternalMailStep(mail) => mail.key,
         }
     }
 
@@ -120,12 +133,15 @@ impl FlowMail<'_> {
     #[must_use]
     pub const fn supersede(&self) -> MailSupersede {
         match self {
-            Self::Link(_) | Self::AddressTaken(_) | Self::AddressInUse(_) | Self::EmailCode(_) => {
-                MailSupersede::Unsent
-            }
-            Self::PasswordChanged(_) | Self::SecondFactorRemoved(_) | Self::EmailChanged(_) => {
-                MailSupersede::Never
-            }
+            Self::Link(_)
+            | Self::AddressTaken(_)
+            | Self::AddressInUse(_)
+            | Self::EmailCode(_)
+            | Self::ExternalMailStep(_) => MailSupersede::Unsent,
+            Self::PasswordChanged(_)
+            | Self::SecondFactorRemoved(_)
+            | Self::EmailChanged(_)
+            | Self::SignInMethodAdded(_) => MailSupersede::Never,
         }
     }
 }
@@ -166,6 +182,96 @@ impl AddressNotice<'_> {
     #[must_use]
     pub const fn to(&self) -> &str {
         self.to
+    }
+}
+
+/// The external mail step's link, for [`FlowMail::ExternalMailStep`]. `Debug` hides the link and
+/// the address.
+pub struct ExternalStepMail<'a> {
+    pub(super) to: &'a str,
+    pub(super) link: &'a LinkSecret,
+    pub(super) expires_at: DateTime<Utc>,
+    pub(super) provider: &'a str,
+    pub(super) external_account: &'a str,
+    pub(super) pending: &'a str,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl ExternalStepMail<'_> {
+    /// The pending sign-in's public id, for the link's URL beside [`Self::link`]: the page it
+    /// opens continues that sign-in, in the browser that started it.
+    #[must_use]
+    pub const fn pending(&self) -> &str {
+        self.pending
+    }
+
+    /// The address the link goes to, and confirms.
+    #[must_use]
+    pub const fn to(&self) -> &str {
+        self.to
+    }
+
+    /// The secret for the link's URL.
+    #[must_use]
+    pub const fn link(&self) -> &LinkSecret {
+        self.link
+    }
+
+    /// When the link stops working, for the mail to name.
+    #[must_use]
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+
+    /// The provider's name, as the product labels it.
+    #[must_use]
+    pub const fn provider(&self) -> &str {
+        self.provider
+    }
+
+    /// The external account (its login, or its id).
+    #[must_use]
+    pub const fn external_account(&self) -> &str {
+        self.external_account
+    }
+}
+
+impl std::fmt::Debug for ExternalStepMail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExternalStepMail")
+            .field("provider", &self.provider)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A notice of a new way to sign in, for [`FlowMail::SignInMethodAdded`].
+#[derive(Debug)]
+pub struct MethodNotice<'a> {
+    pub(super) account: &'a Account,
+    pub(super) provider: &'a str,
+    pub(super) external_account: &'a str,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl MethodNotice<'_> {
+    /// The account, as read under its lock: its address gets the notice.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+
+    /// The provider's name, as the product labels it.
+    #[must_use]
+    pub const fn provider(&self) -> &str {
+        self.provider
+    }
+
+    /// The external account (its login, or its id).
+    #[must_use]
+    pub const fn external_account(&self) -> &str {
+        self.external_account
     }
 }
 
@@ -255,6 +361,9 @@ pub enum AccountEvent {
     /// A sign-in through a provider authoritative for the account's address, reporting it in this
     /// sign-in's claims, proved it.
     ProvenThroughProvider,
+    /// An external provider's identity was linked to the account, on the link page after a recent
+    /// sign-in (`aster_forge_external_auth`'s flows): a new way to sign in, noticed by mail.
+    IdentityLinked,
     /// A sign-in's email code was mailed
     /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
     EmailCodeSent,
@@ -292,6 +401,7 @@ impl AccountEvent {
             Self::EmailCodeSent => "email_code_sent",
             Self::CreatedThroughProvider => "created_through_provider",
             Self::ProvenThroughProvider => "proven_through_provider",
+            Self::IdentityLinked => "identity_linked",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }
