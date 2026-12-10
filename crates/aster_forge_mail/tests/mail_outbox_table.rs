@@ -138,7 +138,6 @@ use aster_forge_mail::{
     MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender,
     MailTemplateCode, RenderedMail, StoredMailPayload, legacy, migrations,
 };
-use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
@@ -368,7 +367,7 @@ impl DispatchPass for MailOutboxStore {
             on_failed,
             error: std::marker::PhantomData::<fn() -> E>,
         };
-        MailOutboxConsumer::new(self.clone(), config.clone(), handler, TaskWakeup::default())
+        MailOutboxConsumer::new(self.clone(), config.clone(), handler)
             .dispatch_pass()
             .await
             .map_err(E::from)
@@ -572,6 +571,7 @@ async fn contract(backend: Backend) {
     consumer::an_unstarted_claim_is_released(backend).await;
     consumer::a_release_after_a_takeover_writes_nothing(backend).await;
     consumer::a_mail_costs_a_claim_and_a_mark(backend).await;
+    consumer::the_component_stops_claiming_then_drains_before_its_followers(backend).await;
     consumer::a_send_started_too_late_is_released_unsent(backend).await;
     consumer::a_failed_claim_releases_the_batch_claimed_so_far(backend).await;
     #[cfg(feature = "database-container-tests")]

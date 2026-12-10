@@ -1,78 +1,112 @@
-//! Runtime component integration for mail outbox draining.
+//! The mail outbox runtime component (#605): [`MailOutboxConsumer::component`].
 //!
-//! Aster products own the concrete outbox store, template rendering, sender
-//! configuration, audit hooks, and product error mapping. Forge owns the
-//! repeated runtime lifecycle contract: after background workers stop, drain the
-//! mail outbox before database handles close. Keeping the component names and
-//! dependency edge here gives all products the same shutdown graph.
+//! Products own the handler (rendering, the sender, the sent and failed audits). Forge owns the
+//! lifecycle: it runs the consumer, stops its claiming at shutdown, joins the running deliveries,
+//! and then sends what is due with one drain, before the components that follow mail (the audit
+//! shutdown record, the database close) shut down.
 
-use std::future::Future;
+use aster_forge_runtime::{
+    Registration, RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry,
+};
+use aster_forge_tasks::{BackgroundTaskComponent, TaskConsumerConfig, TaskRuntimeStatus};
 
-use aster_forge_runtime::{PhaseError, RuntimeComponentKind};
+use crate::{MAIL_OUTBOX_COMPONENT, MailOutboxConsumer, MailOutboxHandler};
 
-use crate::MAIL_OUTBOX_COMPONENT;
-/// Stable shutdown phase name for mail outbox draining.
+/// Stable shutdown phase name of the mail outbox drain, after the consumer stopped.
 pub const MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE: &str = "mail_outbox_drain";
 
-/// Creates the mail outbox runtime component used by product entrypoints.
+/// The mail outbox as one runtime component, [`MAIL_OUTBOX_COMPONENT`]: made by
+/// [`MailOutboxConsumer::component`].
 ///
-/// The `resources` value is product-defined. It usually contains a database
-/// handle, runtime config snapshot, and mail sender. The `drain` callback keeps
-/// product-specific rendering, repository, and audit outside Forge while still
-/// using the shared component lifecycle; it returns its own error with `?`.
-pub fn mail_outbox_component<T, F, Fut>(
-    resources: T,
-    drain: F,
-) -> aster_forge_runtime::ShutdownResourceComponent<T>
-where
-    T: Send + 'static,
-    F: FnOnce(T) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    aster_forge_runtime::ShutdownResourceComponent::new(
-        MAIL_OUTBOX_COMPONENT,
-        RuntimeComponentKind::Mail,
-        MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE,
-        &[aster_forge_tasks::BACKGROUND_TASKS_COMPONENT],
-        resources,
-        drain,
-    )
+/// Its shutdown, after every component in `after` (the background task groups, which may still
+/// enqueue mail):
+///
+/// 1. the consumer's runner, which stopped claiming when the service stopped, finishes or
+///    cancels its running deliveries within `config`'s budget and is joined (phase
+///    `background_tasks`, as in any [`BackgroundTaskComponent`]). A delivery still running when
+///    the budget ends is cancelled; its row stays claimed until its takeover window passes, and
+///    the next process (or this one's drain, once due) takes it over under a new fence;
+/// 2. [`MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE`] sends what is due, pass after pass
+///    (the consumer's own drain); a failed drain fails the phase, and the rows stay due for
+///    the next process.
+///
+/// Name [`MAIL_OUTBOX_COMPONENT`] among the dependencies of whatever must follow the mail: the
+/// audit component (so the sent and failed audits come before its shutdown record) and the
+/// database.
+#[must_use = "a component does nothing until it is registered"]
+pub struct MailOutboxComponent<H> {
+    consumer: MailOutboxConsumer<H>,
+    runner: BackgroundTaskComponent,
+    status: TaskRuntimeStatus,
+    after: &'static [&'static str],
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{MAIL_OUTBOX_COMPONENT, MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE, mail_outbox_component};
+impl<H: MailOutboxHandler + 'static> MailOutboxConsumer<H> {
+    /// This consumer as the runtime component [`MAIL_OUTBOX_COMPONENT`]: Forge runs it with
+    /// `config`'s shutdown budget, stops its claiming at shutdown, and drains it, after every
+    /// component in `after` (`&[]` for none). See [`MailOutboxComponent`].
+    ///
+    /// Notify [`Self::wakeup`] after a transaction that enqueued mail commits.
+    pub fn component(
+        &self,
+        config: TaskConsumerConfig,
+        after: &'static [&'static str],
+    ) -> MailOutboxComponent<H> {
+        let runner = BackgroundTaskComponent::new(MAIL_OUTBOX_COMPONENT).consumer(
+            crate::outbox::store::consumer::OutboxRunner(self.clone()),
+            config,
+        );
+        // The group has exactly this one consumer, so exactly one status.
+        let status = runner.consumer_statuses().swap_remove(0);
+        MailOutboxComponent {
+            consumer: self.clone(),
+            runner,
+            status,
+            after,
+        }
+    }
+}
 
-    #[test]
-    fn mail_outbox_component_registers_standard_shutdown_dependency() {
-        let registry = {
-            let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
-            registry.register_bundle(
-                |registry: &mut aster_forge_runtime::RuntimeComponentRegistry| {
-                    registry.register_bundle(mail_outbox_component((), |()| async { Ok(()) }));
-                },
-            );
-            registry
-        };
+impl<H> MailOutboxComponent<H> {
+    /// The status of the consumer's runner, for the product's role health; every clone reads
+    /// the same runner.
+    #[must_use]
+    pub fn status(&self) -> TaskRuntimeStatus {
+        self.status.clone()
+    }
+}
 
-        let descriptor = registry
-            .descriptor(MAIL_OUTBOX_COMPONENT)
-            .expect("mail outbox component should be registered");
-        assert_eq!(
-            descriptor.kind,
-            aster_forge_runtime::RuntimeComponentKind::Mail
+/// Registers the drain after the runner's phase, on the same component.
+fn register_drain<H: MailOutboxHandler + 'static>(
+    registry: &mut RuntimeComponentRegistry,
+    consumer: MailOutboxConsumer<H>,
+    after: &'static [&'static str],
+) {
+    registry
+        .component(MAIL_OUTBOX_COMPONENT)
+        .kind(RuntimeComponentKind::Mail)
+        .depends_on_all(after)
+        .shutdown_once(
+            MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE,
+            None,
+            consumer,
+            |consumer| async move {
+                consumer.drain().await?;
+                Ok(())
+            },
         );
-        assert_eq!(
-            descriptor.dependencies,
-            vec![aster_forge_tasks::BACKGROUND_TASKS_COMPONENT]
-        );
-        assert_eq!(
-            descriptor
-                .shutdown
-                .first()
-                .expect("mail outbox shutdown should be registered")
-                .phase_name,
-            MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE
-        );
+}
+
+/// The consumer's runner stops claiming on the registry's shutdown token, the runtime's.
+impl<H: MailOutboxHandler + 'static> RuntimeComponentBundle for MailOutboxComponent<H> {
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: Registration) {
+        let Self {
+            consumer,
+            runner,
+            after,
+            ..
+        } = self;
+        registry.register_bundle(runner);
+        register_drain(registry, consumer, after);
     }
 }

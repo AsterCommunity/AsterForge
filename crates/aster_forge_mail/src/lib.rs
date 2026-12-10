@@ -63,7 +63,7 @@ pub mod testing;
 pub const MAIL_OUTBOX_COMPONENT: &str = "mail_outbox";
 
 #[cfg(feature = "runtime-component")]
-pub use component::{MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE, mail_outbox_component};
+pub use component::{MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE, MailOutboxComponent};
 pub use config::{
     DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MAIL_FROM_NAME_MAX_LEN,
     MAIL_TEMPLATE_MAX_BODY_LEN, MAIL_TEMPLATE_MAX_SUBJECT_LEN, MailConfigError, MailConfigField,
@@ -71,16 +71,20 @@ pub use config::{
     MailTemplateSubject, SmtpHost, SmtpPort, SmtpPortBounds,
 };
 pub use message::{MailMessage, MailRecipient};
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub use outbox::MailOutboxDelivery;
 #[cfg(feature = "migrations")]
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
-    DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
-    DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, DOMAIN, MailOutboxClaimed, MailOutboxConsumer,
-    MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxHandler,
+    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
     MailOutboxStore, MailOutboxStoreError,
+};
+// The dispatcher: it runs only as its component, so it exists with `runtime-component` (#605).
+#[cfg(feature = "runtime-component")]
+pub use outbox::store::{
+    DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
+    DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, MailOutboxClaimed, MailOutboxConsumer, MailOutboxHandler,
 };
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,

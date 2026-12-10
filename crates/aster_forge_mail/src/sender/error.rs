@@ -86,7 +86,7 @@ impl MailDeliveryError {
 
     /// The failure's kind as a static `snake_case` string, for the `error_kind` log field: the
     /// variant, and for an SMTP failure its [`SmtpFailureKind`].
-    #[cfg(any(feature = "store", test))]
+    #[cfg(any(feature = "runtime-component", test))]
     pub(crate) const fn error_kind(&self) -> &'static str {
         match self {
             Self::NotConfigured(_) => "not_configured",

@@ -16,10 +16,12 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use super::claims::{claim_deadline, next_state_version};
 use super::consumer::tests::DispatchPass as _;
+use super::entity::Model;
 use super::{
     ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
-    MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, Model,
+    MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError,
 };
 use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
@@ -483,7 +485,7 @@ async fn a_processing_row_is_listed_again_at_its_claim_deadline() {
 fn a_claim_deadline_is_stored_precision_and_capped() {
     let now = instant();
     assert_eq!(
-        super::claim_deadline(now, std::time::Duration::from_nanos(1_500)),
+        claim_deadline(now, std::time::Duration::from_nanos(1_500)),
         now + ChronoDuration::microseconds(1),
         "truncated to microseconds"
     );
@@ -491,12 +493,12 @@ fn a_claim_deadline_is_stored_precision_and_capped() {
         + ChronoDuration::microseconds(499_999);
     assert_eq!(latest, LATEST_STORABLE);
     assert_eq!(
-        super::claim_deadline(now, std::time::Duration::MAX),
+        claim_deadline(now, std::time::Duration::MAX),
         latest,
         "a window chrono cannot represent"
     );
     assert_eq!(
-        super::claim_deadline(now, std::time::Duration::from_hours(400 * 365 * 24 * 25)),
+        claim_deadline(now, std::time::Duration::from_hours(400 * 365 * 24 * 25)),
         latest,
         "a deadline past year 9999"
     );
@@ -504,7 +506,7 @@ fn a_claim_deadline_is_stored_precision_and_capped() {
     // reading, never inside the leap second.
     let held = Utc.with_ymd_and_hms(2016, 12, 31, 23, 59, 59).unwrap()
         + ChronoDuration::microseconds(999_999);
-    let deadline = super::claim_deadline(held, std::time::Duration::from_micros(1));
+    let deadline = claim_deadline(held, std::time::Duration::from_micros(1));
     assert_eq!(
         deadline,
         Utc.with_ymd_and_hms(2017, 1, 1, 0, 0, 0).unwrap(),
@@ -690,8 +692,8 @@ async fn each_mark_writes_its_state_and_ends_the_claim() {
 /// The version wraps at `i64::MAX`: a fence needs only to differ from the versions before it.
 #[tokio::test]
 async fn the_state_version_wraps_at_its_maximum() {
-    assert_eq!(super::next_state_version(i64::MAX), i64::MIN);
-    assert_eq!(super::next_state_version(-1), 0);
+    assert_eq!(next_state_version(i64::MAX), i64::MIN);
+    assert_eq!(next_state_version(-1), 0);
 
     let store = sqlite_store().await;
     let now = instant();

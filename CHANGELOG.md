@@ -1870,6 +1870,22 @@ cutover: stop old instances before the new one migrates. (#139)
   shutdown entry only once a start entry was produced and recorded (accepted or kept for a
   retry): neither a startup that aborted before it nor a declined start entry (`None`) leaves a
   shutdown entry without a start.
+- **The mail outbox is its own runtime component (breaking, #605)** — products wired the
+  dispatcher in five steps: a `TaskWakeup` of their own, `MailOutboxConsumer::new(store, config,
+  handler, wakeup)`, a runner in a background-task group, and `mail_outbox_component(resources,
+  drain)` with a closure calling `consumer.drain()`. Now it is three: implement
+  `MailOutboxHandler`, register `consumer.component(config, after)` (feature `runtime-component`,
+  which now implies `store`), and notify `consumer.wakeup()` after an enqueue commits.
+  `MailOutboxConsumer::new(store, config, handler)` owns its wakeup (`wakeup()` returns the same
+  `TaskWakeup` type the account flows take). The component, `MAIL_OUTBOX_COMPONENT`, runs the
+  runner, stops its claiming when the service stops, and at shutdown, after every component in
+  `after`, joins the runner and drains (`MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE`); `status()` is the
+  runner's status. Removed: `mail_outbox_component`; `MailOutboxConsumer::drain` is
+  crate-private, and so is its `TaskConsumer` implementation: `component` is the only way to run
+  the dispatcher (a `BackgroundTaskComponent` group would run it without the drain). Tests step
+  it through `task_consumer()` (feature `test-support`). The dispatcher (`MailOutboxConsumer`, `MailOutboxHandler`,
+  `MailOutboxDelivery`, the store's claims and marks) now exists with `runtime-component`; `store`
+  alone is the enqueue and read side.
 - **`aster_forge_webdav`: LOCK and UNLOCK run in Forge; the ports have one error type and one future
   style (breaking, #618)** — a product implemented the lock port and then wrote the whole LOCK
   sequence again in its handler (parse, `If`, the parent's locks of a lock that creates a resource,

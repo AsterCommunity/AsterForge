@@ -16,9 +16,10 @@ use utoipa::ToSchema;
 
 use crate::MailSendTimeout;
 
-#[cfg(feature = "store")]
+// The dispatcher exists with `runtime-component`: without its runner nothing could run it.
+#[cfg(feature = "runtime-component")]
 mod delivery;
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 mod dispatch;
 #[cfg(feature = "migrations")]
 pub(super) mod migrations;
@@ -27,11 +28,11 @@ mod retry;
 pub(super) mod store;
 mod template_code;
 
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub use delivery::MailOutboxDelivery;
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub(crate) use dispatch::{dispatch_mail_outbox, drain_mail_outbox, log_summary, process_claim};
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub(crate) use retry::MailOutboxDeliveryFailureDecision;
 pub use retry::{DEFAULT_ERROR_MAX_LEN, MailOutboxRetryPolicy, retry_delay_secs, truncate_error};
 pub use template_code::MailTemplateCode;
@@ -201,7 +202,7 @@ impl DispatchStats {
 /// The claim step returns it. The delivery and the [`MailOutboxDispatchContext`] are built from
 /// `row`, never from the listed snapshot, and every sent, retry and failed mark of this claim
 /// (each `mark_sent` retry included) receives `fence`.
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MailOutboxClaim<R, F> {
     /// The row as the claim left it.
@@ -216,7 +217,7 @@ pub(crate) struct MailOutboxClaim<R, F> {
 }
 
 /// What a fenced sent, retry or failed mark did.
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub(crate) enum MailOutboxMark {
@@ -228,7 +229,7 @@ pub(crate) enum MailOutboxMark {
     ClaimLost,
 }
 
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 impl MailOutboxMark {
     /// The mark as a static `snake_case` string, for the `outcome` log field.
     #[must_use]
@@ -384,6 +385,6 @@ impl MailOutboxDispatchConfig {
     }
 }
 
-// The dispatcher's tests drive the engine, which exists with `store`.
-#[cfg(all(test, feature = "store"))]
+// The dispatcher's tests drive the engine, which exists with `runtime-component`.
+#[cfg(all(test, feature = "runtime-component"))]
 mod tests;

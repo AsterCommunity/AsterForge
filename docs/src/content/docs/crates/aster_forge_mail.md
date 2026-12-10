@@ -135,13 +135,13 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
 - `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：产品测试检查 outbox 的读取 `MailOutboxStore::find` / `find_latest`（见下）和测试 sender 用的 `SmtpFailure::refused`。
 
-如果产品要接入 `mail_outbox_component(...)`，开启：
+如果产品要用 `MailOutboxConsumer::component(..)` 把 outbox 接进 runtime，开启：
 
 ```toml
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["runtime-component"] }
 ```
 
-`runtime-component` 会启用 `aster_forge_runtime` 和 `aster_forge_tasks/runtime-component`，因为 mail outbox drain 的标准 shutdown 顺序依赖 `background_tasks`。
+`runtime-component`（隐含 `store`）是 dispatcher 本身：`MailOutboxConsumer`、`MailOutboxHandler`、`MailOutboxDelivery`、`MailOutboxComponent` 和 store 的 claim / 标记一侧都只在这个 feature 下存在（#605：dispatcher 只能作为组件运行，没有组件就没有能运行它的路径）。它会启用 `aster_forge_runtime` 和 `aster_forge_tasks/runtime-component`。只入队、只读的进程开 `store` 就够了。
 
 ## Mail outbox 表
 
@@ -205,7 +205,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - `find(id)`：这一行的当前状态（`status`、`attempt_count`、`last_error`，sent/failed 之后 `payload_json` 是 `StoredMailPayload::CLEARED_JSON`），没有这一行是 `None`。
   - `find_latest(&[MailTemplateCode])`：这些 code 里最近入队的一行（id 最大），不按状态过滤；没有匹配或传空切片是 `None`。测试从它取刚入队的验证链接或邀请；自己检查 `status` / `payload_json`，这样已经发出（payload 已清空）的邮件不会被误当成更早的 pending 行。
   - 产品自己的 `deliver` 无法渲染的行（产品不发送的合法 code、无法解码的 payload）照常用 `create_in` 入队：`create_in` 接受任何合法的 `MailTemplateCode` 和任意 payload 文本，不需要另一个插入入口。
-- **发送：`MailOutboxConsumer`（#452、#100）**。它是一个 `aster_forge_tasks::TaskConsumer`，产品用 `BackgroundTaskComponent::consumer` 运行它，和后台任务的消费者一样：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler, wakeup)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）；`wakeup` 是产品的 `TaskWakeup`，产品在入队的事务提交之后 `notify()`。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
+- **发送：`MailOutboxConsumer`（#452、#100）**。它只作为自己的 runtime 组件运行（`consumer.component(config, after)`，见下文 Runtime Component）：它的 `TaskConsumer` 实现是 crate 私有的，不能放进产品自己的 `BackgroundTaskComponent` 组（那样没有 drain，组件名也不是 `MAIL_OUTBOX_COMPONENT`）；测试用 `task_consumer()`（feature `test-support`）单步 claim / execute：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）。consumer 自己持有唤醒句柄 `consumer.wakeup()`（`TaskWakeup`），产品克隆它，在入队的事务提交之后 `notify()`；账号流程也必须拿这一个句柄：另造的 `TaskWakeup::default()` 能编译，但唤醒不了任何东西，邮件要等下一次轮询。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
   - 每封邮件约两次往返：claim 是一条带 fence 的 `UPDATE`，结果标记再一条；一批列出共用一次 `SELECT`。
   - claim 了但还没开始的行（runner 停止或没有空位时）立即释放：一个立即到期的 retry 标记，`attempt_count` 不变。已经开始的发送不会在关机时取消，它在发送超时内结束。
   - `drain()` 在关机时一轮接一轮地发送到期的行，直到某一轮什么都没 claim 或跑满 `drain_max_rounds` 轮（每轮列出最多 `batch_size` 行，逐行 claim、发送）。产品测试要逐轮推进时用 `dispatch_pass()`（feature `test-support`，只放进 dev-dependencies）；生产只用 consumer 的 runner。claim 一批时中途某条 claim 失败，这批已经 claim 到的行立即释放（立即到期，`attempt_count` 和 `last_error` 不变），不会白等整个窗口。
@@ -250,20 +250,22 @@ impl aster_forge_mail::MailOutboxHandler for ProductMail {
     }
 }
 
+// 1. handler（上面）；2. consumer，它自己持有 wakeup；
 let consumer = MailOutboxConsumer::new(
     stores.mail_outbox.clone(),
     MAIL_OUTBOX_DISPATCH_CONFIG,
     ProductMail { state: state.clone() },
-    state.mail_outbox_wakeup.clone(),
 );
-// 运行：和后台任务消费者一样；入队的事务提交后 state.mail_outbox_wakeup.notify()。
-// 在 #605 给它独立 component 之前：放进产品的 BACKGROUND_TASKS_COMPONENT 组，mail_outbox_component 的
-// drain 依赖的正是这个名字。
-let background_tasks = aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
-    .consumer(consumer.clone(), consumer_config);
-// 关机：runner 停止之后。
-consumer.drain().await?;
+// 入队的事务提交后通知它（账号流程 #602 也拿这个句柄）：
+let mail_wakeup = consumer.wakeup().clone();
+// 3. 注册组件：Forge 运行 runner，服务停止时停止 claim，关机时在 `after` 里的组件之后 drain。
+AsterRuntime::builder()
+    // ..
+    .component(consumer.component(consumer_config, &[BACKGROUND_TASKS_COMPONENT]))
+    // ..
 ```
+
+没有第四步：runner、它的取消 token、状态和关机 drain 都在组件里（#605）。`drain()` 是 crate 私有的，只由组件的关机阶段调用。
 
 错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称）× `MailOutboxFieldProblem`：空值、超长；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）、`IdempotencyConflict`、`Clock(TimestampProblem)`（dispatch 时钟读数无法存储，读它的那一步什么都没写）、`AfterInsert(StampError)`（入队的行已写入，之后写时间失败：读数无法存储或 `UPDATE` 失败，产品回滚事务）和 `Database(DbError)`（`DbError` 连同重试分类作为 source，驱动文本不进 `Display`、`Debug` 和链，与 `AuditLogStoreError` 同形）。`MailOutboxConsumer` 的 `drain()`、`dispatch_pass()` 和 runner 的 claim/执行都以它报错；产品 `deliver` 的错误只在 DEBUG 级转义记录，不存储。
 
@@ -425,35 +427,22 @@ dispatcher 不会 clone 完整 row；它只会在 deliver 前捕获 `id`、attem
 
 `MAIL_OUTBOX_COMPONENT` 是稳定组件名，默认 API 可用，方便 database、audit 等 crate 声明依赖而不启用 mail runtime 组件。
 
-`MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE` 和 `mail_outbox_component(...)` 需要 Cargo feature：`runtime-component`。
+`MailOutboxConsumer::component(config, after)`、`MailOutboxComponent` 和 `MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE` 需要 Cargo feature：`runtime-component`。
 
-如果产品已经使用 `aster_forge_runtime::AsterRuntime` component 模式，mail outbox 的 shutdown graph 不应该在产品侧重复写。Forge 提供标准组件：
+`consumer.component(config, after)` 返回一个组件 `MAIL_OUTBOX_COMPONENT`（`mail_outbox`），交给 `.component(..)`：
 
-- `MAIL_OUTBOX_COMPONENT`：`mail_outbox`
-- `MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE`：`mail_outbox_drain`
-- `mail_outbox_component(resources, drain)`
+- 运行 consumer 的 runner（`config` 是它的关机预算，和 `BackgroundTaskComponent::consumer` 一样校验）；
+- 服务停止时 runner 停止 claim（拿的是 registry 的 shutdown token）；
+- 关机时，在 `after` 里的组件之后：先让正在投递的邮件在预算内结束并 join runner（phase `background_tasks`；超出预算的投递被取消，这一行保持 claim 状态，接管窗口过后由下一个进程用新的 fence 接管），再 `MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE`（`mail_outbox_drain`）把到期的邮件逐轮发完；drain 失败让这个 phase 失败，行留给下一个进程。
+- `component.status()` 是 runner 的状态，给产品的角色健康检查用。
 
-标准依赖关系是：
+`after` 写可能还在入队邮件的组件：通常是 `BACKGROUND_TASKS_COMPONENT`，消费任务的角色再加上自己的任务消费组。标准顺序：
 
 ```text
-background_tasks -> mail_outbox -> database
+background_tasks -> mail_outbox -> audit -> database
 ```
 
-也就是先停止后台 worker，再 drain 已 claim / 可 claim 的邮件 outbox，最后关闭数据库连接。产品仍然提供资源和 drain callback：
-
-```rust
-pub fn mail_outbox_component(
-    resources: MailOutboxRuntimeResources,
-) -> aster_forge_runtime::ShutdownResourceComponent<MailOutboxRuntimeResources> {
-    aster_forge_mail::mail_outbox_component(resources, |resources| async move {
-        // `resources.consumer` 是运行中的那个 `MailOutboxConsumer` 的克隆；runner 已先停止。
-        resources.consumer.drain().await?;
-        Ok(())
-    })
-}
-```
-
-产品侧不要再手写 `"mail_outbox"`、`"mail_outbox_drain"` 和 `background_tasks` 依赖。需要声明数据库 shutdown 依赖时，使用 `aster_forge_mail::MAIL_OUTBOX_COMPONENT`。
+audit 组件的 `after` 和数据库组件的依赖写 `MAIL_OUTBOX_COMPONENT`，这样邮件的发送 / 失败审计先于审计关机记录，数据库最后关闭。不运行 outbox 的角色（只读 API 进程）不注册这个组件，也不把它写进别的组件的依赖。旧的 `mail_outbox_component(resources, drain)` 已删除（#605）：drain 永远就是这个 consumer 的 drain，不再由产品传入。
 
 ### mark_sent 重试
 

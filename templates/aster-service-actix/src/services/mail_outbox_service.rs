@@ -12,24 +12,24 @@ const MAIL_OUTBOX_DISPATCH_CONFIG: aster_forge_mail::MailOutboxDispatchConfig =
         aster_forge_mail::MailOutboxRetryPolicy::new(6, aster_forge_mail::DEFAULT_ERROR_MAX_LEN),
     );
 
-/// The product side of the mail outbox dispatcher ([`aster_forge_mail::MailOutboxConsumer`]):
-/// the sender, the rendering of one claimed row, and the sent and failed audits.
-pub struct MailOutboxHandler {
+/// The product side of the mail outbox dispatcher (#605): the sender, the delivery of one claimed
+/// row, and the sent and failed audits. Forge runs the consumer, its claims and its shutdown.
+pub struct ProductMail {
     mail_sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
 }
 
-impl aster_forge_mail::MailOutboxHandler for MailOutboxHandler {
+impl aster_forge_mail::MailOutboxHandler for ProductMail {
     type Error = crate::errors::AppError;
 
     fn sender(&self) -> std::sync::Arc<dyn aster_forge_mail::MailSender> {
-        self.mail_sender.clone()
+        std::sync::Arc::clone(&self.mail_sender)
     }
 
-    async fn deliver(
+    fn deliver(
         &self,
         delivery: aster_forge_mail::MailOutboxDelivery<aster_forge_mail::MailOutboxEntry>,
-    ) -> Result<()> {
-        deliver_one(delivery).await
+    ) -> impl std::future::Future<Output = Result<()>> + Send {
+        deliver_one(delivery)
     }
 
     // The subject and the recipient are message content and personal data: log the row id and
@@ -64,17 +64,16 @@ impl aster_forge_mail::MailOutboxHandler for MailOutboxHandler {
     }
 }
 
-/// The mail outbox dispatcher over `store`. Run it with `aster_forge_tasks::run_task_consumer`
-/// to send while the service runs; the runtime component below drains it at shutdown.
-pub fn mail_outbox_consumer(
+/// The mail outbox dispatcher over the state's store. Notify its `wakeup()` after a transaction
+/// that enqueued mail commits.
+pub fn consumer(
     store: aster_forge_mail::MailOutboxStore,
     mail_sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
-) -> aster_forge_mail::MailOutboxConsumer<MailOutboxHandler> {
+) -> aster_forge_mail::MailOutboxConsumer<ProductMail> {
     aster_forge_mail::MailOutboxConsumer::new(
         store,
         MAIL_OUTBOX_DISPATCH_CONFIG,
-        MailOutboxHandler { mail_sender },
-        aster_forge_tasks::TaskWakeup::default(),
+        ProductMail { mail_sender },
     )
 }
 
@@ -112,18 +111,14 @@ async fn deliver_one(
 pub mod runtime {
     //! Mail outbox runtime component integration.
 
-    /// Creates the mail outbox runtime component used by the product entrypoint.
+    /// The mail outbox as its runtime component: Forge runs the consumer, stops its claiming
+    /// when the service stops, and drains what is due after the background tasks stopped.
     pub fn mail_runtime_component(
         state: &crate::runtime::AppState,
-    ) -> aster_forge_runtime::ShutdownResourceComponent<
-        aster_forge_mail::MailOutboxConsumer<super::MailOutboxHandler>,
-    > {
-        aster_forge_mail::mail_outbox_component(
-            super::mail_outbox_consumer(state.mail_outbox.clone(), state.mail_sender.clone()),
-            |consumer| async move {
-                consumer.drain().await?;
-                Ok(())
-            },
+    ) -> aster_forge_mail::MailOutboxComponent<super::ProductMail> {
+        state.mail_outbox.component(
+            aster_forge_tasks::TaskConsumerConfig::default(),
+            &[aster_forge_tasks::BACKGROUND_TASKS_COMPONENT],
         )
     }
 }
