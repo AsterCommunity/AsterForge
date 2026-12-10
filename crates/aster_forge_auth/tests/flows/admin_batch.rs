@@ -66,7 +66,7 @@ pub(super) async fn a_batch_is_applied_in_order(backend: Backend) {
     );
     let account = find_account(&world, alice).await;
     assert_eq!(account.username(), "alicia");
-    assert_eq!(account.standing(), EmailStanding::Unchecked);
+    assert_eq!(account.standing(), EmailStanding::Assumed);
     assert_eq!(
         account.session_version().value(),
         1,

@@ -19,14 +19,14 @@ pub(in crate::accounts) enum RowWrite<'a> {
     /// A password change is due.
     RequirePasswordChange,
     /// A temporary password: its hash and a password change due; an account awaiting a claim
-    /// becomes unchecked (`claimed`).
+    /// becomes assumed (`claimed`).
     TemporaryPassword {
         hash: &'a PasswordHash,
         claimed: bool,
     },
     /// Active or disabled.
     Status(AccountStatus),
-    /// An account awaiting activation becomes unchecked, and leaves its registration window.
+    /// An account awaiting activation becomes assumed, and leaves its registration window.
     Activate,
     /// Another username.
     Rename(&'a str),
@@ -53,7 +53,7 @@ pub(in crate::accounts) async fn write(
                     if *claimed {
                         update.col_expr(
                             Column::EmailStanding,
-                            Expr::value(StandingKind::Unchecked.as_str()),
+                            Expr::value(StandingKind::Assumed.as_str()),
                         )
                     } else {
                         update
@@ -65,7 +65,7 @@ pub(in crate::accounts) async fn write(
                 RowWrite::Activate => update
                     .col_expr(
                         Column::EmailStanding,
-                        Expr::value(StandingKind::Unchecked.as_str()),
+                        Expr::value(StandingKind::Assumed.as_str()),
                     )
                     .col_expr(
                         Column::RegistrationExpiresAt,

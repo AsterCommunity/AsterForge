@@ -29,7 +29,7 @@ pub enum AdminChange<'a> {
     /// within the password limit a sign-in checks, so the account can't be locked by an over-long
     /// one): set, a password change due, signed out everywhere, every
     /// outstanding reset link ended, and the "password changed" notice mailed. An account awaiting
-    /// a claim becomes unchecked. [`OtherWaysIn::Remove`] also removes what gives access without
+    /// a claim becomes assumed. [`OtherWaysIn::Remove`] also removes what gives access without
     /// a sign-in. A disabled account is refused.
     TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
     /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
@@ -37,7 +37,7 @@ pub enum AdminChange<'a> {
     Status(AccountStatus),
     /// "Sign out everywhere": the session version moves.
     EndSessions,
-    /// An account awaiting activation becomes unchecked (an administrator does not prove the
+    /// An account awaiting activation becomes assumed (an administrator waives the proof of the
     /// address) and leaves its registration window. Any other: nothing to do.
     Activate,
     /// The account's second factors are removed (its TOTP secret, an enrolment, its recovery

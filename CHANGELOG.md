@@ -310,13 +310,14 @@ cutover: stop old instances before the new one migrates. (#139)
     change and bearer sessions refused;
   - `TemporaryPassword(&NewPasswordHash, OtherWaysIn::{Keep, Remove})` sets it with a change due,
     ends the sessions and the outstanding reset links, mails the "password changed" notice, turns
-    an account awaiting a claim unchecked, and with `Remove` runs `remove_credentials_in`; a
+    an account awaiting a claim assumed, and with `Remove` runs `remove_credentials_in`; a
     disabled account is refused. The hash comes from the new public
     `CredentialVerifier::hash_new_password`, within the sign-in's password limit: the one way to
     set an account's password (the reset uses it too);
   - `Status` ends the sessions, disabling also the reset links;
   - `EndSessions`;
-  - `Activate` (awaiting activation → unchecked, out of its window);
+  - `Activate` (awaiting activation → assumed, out of its window: an administrator can waive
+    the proof of the address, not supply it);
   - `RemoveSecondFactor` (through the new `SecondFactors` slot: `Mfa(MfaStore)` or
     `None(NoSecondFactors)`), which ends the sessions and mails a notice
     (`FlowMail::SecondFactorRemoved`);
