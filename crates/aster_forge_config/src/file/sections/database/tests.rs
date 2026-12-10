@@ -1,6 +1,7 @@
 //! The database section's validation through the config contract.
 
-use aster_forge_db::{DatabaseConfigInput, DatabaseUrl};
+use aster_forge_db::DatabaseConfigInput;
+use aster_forge_utils::url::CredentialedUrl;
 
 use crate::{ConfigCoreError, ValidatableConfig};
 
@@ -22,7 +23,7 @@ fn message(input: &DatabaseConfigInput) -> String {
     }
 }
 
-fn with_url(url: DatabaseUrl) -> DatabaseConfigInput {
+fn with_url(url: CredentialedUrl) -> DatabaseConfigInput {
     DatabaseConfigInput {
         url: Some(url),
         ..DatabaseConfigInput::default()
@@ -33,13 +34,16 @@ fn with_url(url: DatabaseUrl) -> DatabaseConfigInput {
 /// do not combine with the base URL, and a zero pool.
 #[test]
 fn the_database_rules_are_invalid_values() {
-    assert!(message(&with_url(DatabaseUrl::from(" "))).contains("the database URL is empty"));
     assert!(
-        message(&with_url(DatabaseUrl::credentials(
-            "not a url",
-            Some("user".to_owned()),
-            Some("secret-password".to_owned()),
-        )))
+        message(&with_url(CredentialedUrl::from(" ")))
+            .contains("the database URL (`database.url`) is empty")
+    );
+    assert!(
+        message(&with_url(CredentialedUrl::Credentials {
+            base_url: "not a url".into(),
+            username: Some("user".to_owned()),
+            password: Some("secret-password".to_owned())
+        }))
         .contains("the database base URL cannot take the credentials")
     );
     let zero_pool = DatabaseConfigInput {
@@ -54,18 +58,19 @@ fn the_database_rules_are_invalid_values() {
 #[test]
 fn valid_and_absent_sections_pass() {
     ValidatableConfig::validate(&DatabaseConfigInput::default()).expect("no URL yet");
-    ValidatableConfig::validate(&with_url(DatabaseUrl::from("sqlite::memory:"))).expect("valid");
+    ValidatableConfig::validate(&with_url(CredentialedUrl::from("sqlite::memory:")))
+        .expect("valid");
     ValidatableConfig::validate(&None::<DatabaseConfigInput>).expect("absent");
 }
 
 /// Neither the section error nor its source carries the credentials.
 #[test]
 fn credentials_stay_out_of_the_message() {
-    let input = with_url(DatabaseUrl::credentials(
-        "not a url",
-        Some("private-user".to_owned()),
-        Some("private-password".to_owned()),
-    ));
+    let input = with_url(CredentialedUrl::Credentials {
+        base_url: "not a url".into(),
+        username: Some("private-user".to_owned()),
+        password: Some("private-password".to_owned()),
+    });
     let error = ValidatableConfig::validate(&input).unwrap_err();
     assert_eq!(error.to_string(), "invalid database configuration");
     for text in [message(&input), format!("{error:?}")] {

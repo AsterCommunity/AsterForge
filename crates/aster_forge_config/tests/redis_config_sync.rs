@@ -7,8 +7,8 @@ use std::time::Duration;
 use aster_forge_config::{
     ConfigCoreError,
     system::{
-        AsyncConfigStore, ConfigCheck, ConfigSyncBackend, ConfigSyncConfig, ConfigSyncEndpoint,
-        SyncRuntimeConfig, SystemConfigEntry, build_config_sync_runtime,
+        AsyncConfigStore, ConfigCheck, ConfigSyncBackend, ConfigSyncConfig, SyncRuntimeConfig,
+        SystemConfigEntry, build_config_sync_runtime,
     },
 };
 use aster_forge_events::{EventConnectionObservation, EventConnectionState};
@@ -16,6 +16,7 @@ use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContaine
 use aster_forge_test::suite::TestContainerSuite;
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::url::CredentialedUrl;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -65,11 +66,11 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
     let redis = AuthenticatedRedisTestContainer::start("config-retry-test").await;
     let config = ConfigSyncConfig {
         backend: ConfigSyncBackend::Redis,
-        endpoint: ConfigSyncEndpoint::credentials(
-            redis.base_url(),
-            None,
-            Some("config-retry-test".to_string()),
-        ),
+        endpoint: CredentialedUrl::Credentials {
+            base_url: redis.base_url().into(),
+            username: None,
+            password: Some("config-retry-test".to_string()),
+        },
     };
     let namespace = unique_namespace("com.asterforge.config.retry");
     let publisher = build_config_sync_runtime(&config, namespace.clone(), RuntimeId::generate())
@@ -209,11 +210,11 @@ async fn raw_reserved_password_delivers_config_reload() {
     let redis = AuthenticatedRedisTestContainer::start(password).await;
     let config = ConfigSyncConfig {
         backend: ConfigSyncBackend::Redis,
-        endpoint: ConfigSyncEndpoint::credentials(
-            redis.base_url(),
-            None,
-            Some(password.to_string()),
-        ),
+        endpoint: CredentialedUrl::Credentials {
+            base_url: redis.base_url().into(),
+            username: None,
+            password: Some(password.to_string()),
+        },
     };
     let namespace = unique_namespace("com.asterforge.config.auth");
     let publisher = build_config_sync_runtime(&config, namespace.clone(), RuntimeId::generate())
@@ -413,8 +414,9 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     // A hint in the old format on the new channel. A real old instance publishes on its own old
     // channel, which new instances do not subscribe to; this pins that the old format is skipped
     // should it arrive.
-    let old_instance = aster_forge_events::RedisEventBus::from_url(
-        redis.url(),
+    let old_instance = aster_forge_events::RedisEventBus::open(
+        &CredentialedUrl::from(redis.url()),
+        "config_sync.endpoint",
         namespace.join("config_reload").expect("the reload topic"),
     )
     .expect("raw publisher");
