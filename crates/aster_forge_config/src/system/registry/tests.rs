@@ -431,16 +431,16 @@ fn registry_builds_normalized_default_seed_records() {
     );
 }
 
+crate::define_config_registry! {
+    static SEALED: ConfigRegistry<Sealed>;
+    const SIGNING_KEY: crate::system::SealedSecret =
+        ("signing_key", crate::system::SealedSecret::default);
+}
+
 /// A setting stored sealed takes only an envelope through the check, is sensitive, and the
 /// request path refuses it whatever the value: plaintext never reaches the store as checked.
 #[test]
 fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
-    use crate::system::SealedSecret;
-
-    crate::define_config_registry! {
-        static SEALED: ConfigRegistry<Sealed>;
-        const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
-    }
     const ENVELOPE: &str = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw";
     let lookup = SEALED.lookup(HashMap::<String, String>::new());
     let definition = SEALED.require("signing_key").unwrap();

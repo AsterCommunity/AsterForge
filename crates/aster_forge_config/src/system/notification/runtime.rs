@@ -144,6 +144,7 @@ impl ConfigSyncRuntime {
     ///         .run(shutdown)
     ///         .await
     /// }
+    /// # fn main() {}
     /// ```
     ///
     /// A subscription without a check does not compile:

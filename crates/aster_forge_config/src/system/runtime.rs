@@ -118,6 +118,7 @@ impl<R> ConfigValueLookup<R> for SyncConfigSnapshot<R> {
 /// }
 ///
 /// # fn rows() -> Vec<aster_forge_config::system::SystemConfigEntry> { Vec::new() }
+/// # fn main() -> Result<(), ConfigReadError> {
 /// let loaded = SyncRuntimeConfig::<Product>::load_at_startup(rows());
 /// let signup_open = DerivedConfig::new(&loaded, |values| {
 ///     Ok::<_, ConfigReadError>(SIGNUP_OPEN.read(values)?.get())
@@ -125,7 +126,8 @@ impl<R> ConfigValueLookup<R> for SyncConfigSnapshot<R> {
 /// let values = loaded.into_config();
 /// # assert!(!*signup_open.get());
 /// # drop(values);
-/// # Ok::<(), ConfigReadError>(())
+/// # Ok(())
+/// # }
 /// ```
 ///
 /// It is made only by [`SyncRuntimeConfig::load_at_startup`]:

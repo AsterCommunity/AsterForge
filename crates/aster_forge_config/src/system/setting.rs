@@ -35,10 +35,12 @@
 //! fn trash_days(values: &SyncConfigSnapshot<Product>) -> Result<u32, ConfigReadError> {
 //!     Ok(TRASH_RETENTION_DAYS.read(values)?.get())
 //! }
+//! # fn main() {
 //! # assert_eq!(trash_days(&SyncConfigSnapshot::default()).unwrap(), 7);
 //! # let lookup = REGISTRY.lookup(std::collections::HashMap::<String, String>::new());
 //! # assert_eq!(REGISTRY.normalize_value(&lookup, "trash_retention_days", " 30 ").unwrap().as_str(), "30");
 //! # assert!(REGISTRY.normalize_value(&lookup, "trash_retention_days", "-3").is_err());
+//! # }
 //! ```
 
 use std::error::Error;
@@ -143,11 +145,13 @@ impl SettingValue for EmailPolicyList {
 ///     static REGISTRY: ConfigRegistry<Product>;
 ///     const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
 /// }
+/// # fn main() {
 /// let lookup = REGISTRY.lookup(std::collections::HashMap::<String, String>::new());
 /// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw").is_ok());
 /// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "-----BEGIN PRIVATE KEY-----").is_err());
 /// assert!(REGISTRY.get("signing_key").is_some_and(|definition| definition.is_sensitive()));
 /// assert!(SealedSecret::SEALED);
+/// # }
 /// ```
 ///
 /// `Debug` hides the envelope.
@@ -265,13 +269,40 @@ impl SettingValue for StringList {
 ///     static SHADOW_REGISTRY: ConfigRegistry<Shadow>;
 ///     const SHADOW: String = ("smtp_security", String::new);
 /// }
-/// let _ = SECURITY;
-/// let cache = SyncRuntimeConfig::<Product>::load_at_startup(Vec::new()).into_config();
-/// let _ = SHADOW.read(&*cache);
+/// fn main() {
+///     let _ = SECURITY;
+///     let cache = SyncRuntimeConfig::<Product>::load_at_startup(Vec::new()).into_config();
+///     let _ = SHADOW.read(&*cache);
+/// }
 /// ```
 ///
-/// Nor can code outside the module that declares a registry make a key of it: the declaration
-/// takes a value of the marker, whose field is private.
+/// Nor can any code but the registry's declaration make a key of it, wherever it sits: the
+/// declaration takes a value of the marker, whose field is private to the module the macro
+/// generates. Not in the module that declares the registry:
+///
+/// ```compile_fail,E0423
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product>;
+/// }
+/// const SHADOW: aster_forge_config::system::ConfigKey<String, Product> =
+///     aster_forge_config::system::ConfigKey::__declare(&Product(()), "x", String::new);
+/// # fn main() {}
+/// ```
+///
+/// Not in a module inside it:
+///
+/// ```compile_fail,E0423
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product>;
+/// }
+/// mod inner {
+///     pub const SHADOW: aster_forge_config::system::ConfigKey<String, super::Product> =
+///         aster_forge_config::system::ConfigKey::__declare(&super::Product(()), "x", String::new);
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Nor in a sibling module:
 ///
 /// ```compile_fail,E0423
 /// mod product {
@@ -279,8 +310,15 @@ impl SettingValue for StringList {
 ///         pub static REGISTRY: ConfigRegistry<Product>;
 ///     }
 /// }
-/// const SHADOW: aster_forge_config::system::ConfigKey<String, product::Product> =
-///     aster_forge_config::system::ConfigKey::__declare(&product::Product(()), "x", String::new);
+/// mod sibling {
+///     pub const SHADOW: aster_forge_config::system::ConfigKey<String, super::product::Product> =
+///         aster_forge_config::system::ConfigKey::__declare(
+///             &super::product::Product(()),
+///             "x",
+///             String::new,
+///         );
+/// }
+/// # fn main() {}
 /// ```
 pub struct ConfigKey<T, R> {
     key: &'static str,
@@ -301,8 +339,7 @@ impl<T: SettingValue, R> ConfigKey<T, R> {
 
     /// The key [`define_config_registry!`](crate::define_config_registry) declares; only the macro
     /// calls it (an exported macro expands in the product's crate, so this cannot be
-    /// crate-private). It takes a marker value, which only the module that declares the marker
-    /// can make.
+    /// crate-private). It takes a marker value, which only the macro's output can make.
     #[doc(hidden)]
     #[must_use]
     pub const fn __declare(_marker: &R, key: &'static str, default: fn() -> T) -> Self {

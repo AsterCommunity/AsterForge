@@ -315,13 +315,13 @@ aster_forge_config::define_config_registry! {
 }
 ```
 
-每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`。`pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` 同时声明 registry 和它的标记类型 `Product`（零大小，字段只有声明它的模块能构造），宏再为每个设置声明 `pub const SITE_NAME: ConfigKey<String, Product>` 和它在 registry 里的定义。
+每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`。`pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` 同时声明 registry 和它的标记类型 `Product`，宏再为每个设置声明 `pub const SITE_NAME: ConfigKey<String, Product>` 和它在 registry 里的定义。标记类型、key 和 registry 都生成在宏自己的一个隐藏子模块里（经 `use super::*` 看到声明模块的条目），再重新导出；标记类型的私有字段只在那个子模块里可见。所以 registry 要声明在模块层（产品本来就是这样）：声明在函数体里的话，子模块看不到函数体里的条目，编译不过。
 
-**key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。`ConfigKey::new` 是 crate 私有；宏用的 `ConfigKey::__declare` 和 `ConfigRegistry::__from_macro` 是 `#[doc(hidden)]`，而且都要一个标记类型的值，声明模块之外造不出来（各有一个 `compile_fail,E0423` doctest），所以别的模块既造不出这个 registry 的 key，也造不出带它 id 的 registry。
+**key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。`ConfigKey::new` 是 crate 私有；宏用的 `ConfigKey::__declare` 和 `ConfigRegistry::__from_macro` 是 `#[doc(hidden)]`，而且都要一个标记类型的值，只有宏生成的子模块造得出来：声明 registry 的模块自己、它的子模块、兄弟模块都造不出（`compile_fail,E0423` doctest 各一个），所以除了 registry 的声明，任何代码都造不出这个 registry 的 key，也造不出带它 id 的 registry。
 
-剩下的缺口（如实写明）：
-- 在声明 registry 的模块（及其子模块）里，标记类型的值能构造，所以那里还能用 `__declare` 造 key；这是声明模块自己的代码。
-- 故意为影子 registry 另建一个 store、从同一张表加载一份 `SyncRuntimeConfig<Shadow>`，能读出原始值：存储的行不带类型。编译器保证的是“一个 key 读不了别的 registry 的缓存”，不是“表只有一种读法”。
+要写出标记类型的只有两处，这是绑定本身决定的：跨字段校验（`fn(&dyn ConfigValueLookup<Product>, ..)`）和接收 key 的辅助函数（`fn f<T>(key: &ConfigKey<T, Product>)`）。store（`SystemConfigStore`）、同步 runtime（`ConfigSyncRuntime`、`ConfigCheck`）和 `DerivedConfig<D>` 都不带它；缓存和快照各用一个别名。
+
+剩下的缺口（如实写明）：故意为影子 registry 另建一个 store、从同一张表加载一份 `SyncRuntimeConfig<Shadow>`，能读出原始值：存储的行不带类型。编译器保证的是“一个 key 读不了别的 registry 的缓存”，不是“表只有一种读法”。
 
 - key、值类型（`T::VALUE_TYPE`）、默认值（`T` 的 `Display`）和写入检查（解析成 `T`，存它的 `Display`）都来自 `ConfigKey`，`ConfigDefinition` 的字段是私有的，产品改不了它们。其余元数据用 builder 方法设置：`i18n(label, description)`（前端 i18n key）、`in_category`、`described`、`restart_required`、`sensitive`、`visible_to`、`validated_with`。没设置的默认是 private、系统所有、不需要重启、不敏感。
 - 有自己规则的设置（origin 列表、枚举选择、长度上限）是产品自己的类型：实现 `FromStr`（错误的 `Display` 不能包含输入）、`Display`（存储形式，`FromStr` 要能读回）和 `SettingValue`（`VALUE_TYPE`）。原来挂在定义上的 `normalize_fn` 和 `ConfigNormalizer` 已删除（#512）：同一个设置不能再有两份规则。
@@ -367,7 +367,7 @@ aster_forge_config::define_config_registry! {
 
 产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
-registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复的、空的或只有空白的 key，并给 registry 一个 `RegistryId`：标记类型的 `TypeId`。构造 registry 要一个标记类型的值，只有声明它的模块能造，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），只剩上面的声明写法。`default_seed_records()` 入口仍做一次运行时校验。
+registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复的、空的或只有空白的 key，并给 registry 一个 `RegistryId`：标记类型的 `TypeId`。构造 registry 要一个标记类型的值，只有 registry 的声明能造，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），只剩上面的声明写法。`default_seed_records()` 入口仍做一次运行时校验。
 
 需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
 
@@ -850,13 +850,11 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 
 ## Reload 通知
 
-`ConfigChangeNotifier` 只发布 reload 信号，不携带配置值：
+reload 通知只带信号，不携带配置值。产品在写入提交之后通过 `ConfigSyncRuntime` 发布，消息的 namespace 和发出它的实例由 runtime 填：
 
 ```rust
-const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
-
-let message = ConfigReloadMessage::new(PRODUCT_NAMESPACE, runtime_id, ["site_name"]);
-notifier.publish_reload(message).await?;
+// The write committed: tell the other instances which keys to reload.
+config_sync.publish_reload(["site_name"]).await?;
 ```
 
 消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。

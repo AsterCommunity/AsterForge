@@ -4,6 +4,8 @@ use std::error::Error;
 use aster_forge_utils::setting::{
     Bounded, Bounds, CountBounds, FiniteF32, SettingError, SettingProblem, Switch,
 };
+use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
+use aster_forge_validation::email::policy::EmailPolicyList;
 
 use super::{ConfigKey, MultilineText, SettingValue, StringList};
 use crate::{
@@ -326,18 +328,19 @@ fn config_key_debug_shows_only_the_key() {
     assert!(!debug.contains("example.com"), "{debug}");
 }
 
+crate::define_config_registry! {
+    static FORGE_TEXT: ConfigRegistry<ForgeText>;
+    const GRAVATAR: aster_forge_utils::avatar::GravatarBaseUrl =
+        ("gravatar_base_url", aster_forge_utils::avatar::GravatarBaseUrl::default);
+    const SITE: aster_forge_utils::url::PublicSiteOrigins =
+        ("public_site_url", aster_forge_utils::url::PublicSiteOrigins::default);
+}
+
 /// Forge's own text settings keep the stored forms their normalizers wrote: what is stored parses
 /// back unchanged.
 #[test]
 fn forge_text_settings_check_and_store_their_canonical_form() {
-    use aster_forge_utils::avatar::{DEFAULT_GRAVATAR_BASE_URL, GravatarBaseUrl};
-    use aster_forge_utils::url::PublicSiteOrigins;
-
-    crate::define_config_registry! {
-        static FORGE_TEXT: ConfigRegistry<ForgeText>;
-        const GRAVATAR: GravatarBaseUrl = ("gravatar_base_url", GravatarBaseUrl::default);
-        const SITE: PublicSiteOrigins = ("public_site_url", PublicSiteOrigins::default);
-    }
+    use aster_forge_utils::avatar::DEFAULT_GRAVATAR_BASE_URL;
 
     assert_eq!(
         GRAVATAR.declaration().definition().value_type(),
@@ -389,26 +392,25 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
     );
 }
 
+crate::define_config_registry! {
+    static VALIDATION_TEXT: ConfigRegistry<ValidationText>;
+    const TITLE_TEXT: DisplayText<Title> = ("branding_title", DisplayText::default);
+    const FAVICON: PublicAssetUrl<Title> = ("branding_favicon_url", PublicAssetUrl::default);
+    const ALLOW: EmailPolicyList = ("auth_local_email_allowlist", EmailPolicyList::default);
+}
+
+/// The validation text settings' bound: 8 bytes.
+enum Title {}
+impl TextBounds for Title {
+    const MAX_BYTES: usize = 8;
+    const NAME: &'static str = "branding_title";
+}
+
 /// The validation crate's text settings through a registry: the trimmed or canonical form is
 /// stored, reads back, and a refusal is the typed `ValidationError`.
 #[test]
 fn validation_text_settings_check_and_store_their_canonical_form() {
     use aster_forge_validation::ValidationError;
-    use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
-    use aster_forge_validation::email::policy::EmailPolicyList;
-
-    enum Title {}
-    impl TextBounds for Title {
-        const MAX_BYTES: usize = 8;
-        const NAME: &'static str = "branding_title";
-    }
-
-    crate::define_config_registry! {
-        static VALIDATION_TEXT: ConfigRegistry<ValidationText>;
-        const TITLE_TEXT: DisplayText<Title> = ("branding_title", DisplayText::default);
-        const FAVICON: PublicAssetUrl<Title> = ("branding_favicon_url", PublicAssetUrl::default);
-        const ALLOW: EmailPolicyList = ("auth_local_email_allowlist", EmailPolicyList::default);
-    }
 
     assert_eq!(
         ALLOW.declaration().definition().value_type(),
@@ -549,6 +551,11 @@ impl SettingValue for PreviewEngine {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::StringEnum;
 }
 
+crate::define_config_registry! {
+    static ENGINE_REGISTRY: ConfigRegistry<EngineRegistry>;
+    const ENGINE: PreviewEngine = ("texture_preview_engine", || PreviewEngine::Skin3d);
+}
+
 /// A `str_enum!` type is a setting with one `SettingValue` line: it round-trips, a saved value
 /// is checked, and an unknown one is refused with the type's error, which lists the values.
 #[test]
@@ -556,11 +563,6 @@ fn a_str_enum_type_is_a_setting() {
     use aster_forge_macros::StrEnumError;
 
     use crate::testing::assert_setting_round_trips;
-
-    crate::define_config_registry! {
-        static ENGINE_REGISTRY: ConfigRegistry<EngineRegistry>;
-        const ENGINE: PreviewEngine = ("texture_preview_engine", || PreviewEngine::Skin3d);
-    }
 
     let values: Vec<&str> = PreviewEngine::ALL
         .iter()

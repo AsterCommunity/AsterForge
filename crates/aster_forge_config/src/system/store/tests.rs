@@ -560,6 +560,16 @@ async fn a_value_another_registry_made_is_refused() {
     );
 }
 
+crate::define_config_registry! {
+    static FIRST: ConfigRegistry<First>;
+    const FIRST_PRIMARY: String = (PRIMARY_KEY, String::new);
+}
+
+crate::define_config_registry! {
+    static SECOND: ConfigRegistry<Second>;
+    const SECOND_PRIMARY: String = (PRIMARY_KEY, String::new);
+}
+
 /// Two registries declaring the same key: each has its own id, and a store takes the values of
 /// its own registry only.
 #[tokio::test]
@@ -573,14 +583,6 @@ async fn two_registries_of_one_key_are_two_registries() {
                 "value",
             )
             .expect("the check takes the value")
-    }
-    crate::define_config_registry! {
-        static FIRST: ConfigRegistry<First>;
-        const FIRST_PRIMARY: String = (PRIMARY_KEY, String::new);
-    }
-    crate::define_config_registry! {
-        static SECOND: ConfigRegistry<Second>;
-        const SECOND_PRIMARY: String = (PRIMARY_KEY, String::new);
     }
     assert_ne!(FIRST.id(), SECOND.id());
     assert_eq!(FIRST.id(), FIRST.id(), "an id is stable");

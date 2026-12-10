@@ -146,14 +146,14 @@ fn value_types_match_the_settings() {
     assert_eq!(MailTemplateBody::VALUE_TYPE, ConfigValueType::Multiline);
 }
 
+aster_forge_config::define_config_registry! {
+    static REGISTRY: ConfigRegistry<Registry>;
+    const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
+}
+
 #[test]
 fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
     use aster_forge_config::ConfigCoreError;
-
-    aster_forge_config::define_config_registry! {
-        static REGISTRY: ConfigRegistry<Registry>;
-        const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
-    }
 
     let lookup = REGISTRY.lookup(std::collections::HashMap::<String, String>::new());
     let saved = REGISTRY
@@ -180,24 +180,21 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
     assert_eq!(HOST.read(&stored).unwrap().as_str(), "smtp.example.com");
 }
 
+aster_forge_config::define_config_registry! {
+    static MAIL_SETTINGS: ConfigRegistry<MailSettings>;
+    const SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
+    const PORT: crate::SmtpPort = ("mail_smtp_port", || crate::DEFAULT_MAIL_SMTP_PORT);
+    const SECURITY: aster_forge_utils::setting::Switch = ("mail_security", || aster_forge_utils::setting::Switch::from(crate::DEFAULT_MAIL_SECURITY));
+    const FROM: MailFromAddress = ("mail_from_address", MailFromAddress::default);
+    const NAME: MailFromName = ("mail_from_name", MailFromName::default);
+    const SUBJECT: MailTemplateSubject = ("mail_subject", || "Reset your password".parse().unwrap());
+    const BODY: MailTemplateBody = ("mail_body", || "<p>Hi</p>".parse().unwrap());
+}
+
 /// Every mail setting type stores what it reads, the port and the encryption switch included.
 #[test]
 fn mail_setting_types_store_what_they_read() {
     use aster_forge_config::testing::assert_setting_round_trips;
-    use aster_forge_utils::setting::Switch;
-
-    use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, SmtpPort};
-
-    aster_forge_config::define_config_registry! {
-        static MAIL_SETTINGS: ConfigRegistry<MailSettings>;
-        const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
-        const PORT: SmtpPort = ("mail_smtp_port", || DEFAULT_MAIL_SMTP_PORT);
-        const SECURITY: Switch = ("mail_security", || Switch::from(DEFAULT_MAIL_SECURITY));
-        const FROM: MailFromAddress = ("mail_from_address", MailFromAddress::default);
-        const NAME: MailFromName = ("mail_from_name", MailFromName::default);
-        const SUBJECT: MailTemplateSubject = ("mail_subject", || "Reset your password".parse().unwrap());
-        const BODY: MailTemplateBody = ("mail_body", || "<p>Hi</p>".parse().unwrap());
-    }
 
     // The registry's write check stores what the type's round trip stores.
     assert_eq!(
@@ -211,7 +208,7 @@ fn mail_setting_types_store_what_they_read() {
             .as_str(),
         "465"
     );
-    assert_setting_round_trips(&HOST, &["", " SMTP.Example.COM "]);
+    assert_setting_round_trips(&SMTP_HOST, &["", " SMTP.Example.COM "]);
     assert_setting_round_trips(&PORT, &["587", " 465 ", "65535"]);
     assert_setting_round_trips(&SECURITY, &["true", " off "]);
     assert_setting_round_trips(&FROM, &["", " Ops@Example.COM "]);

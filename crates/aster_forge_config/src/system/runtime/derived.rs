@@ -47,8 +47,10 @@ use super::{ConfigReadError, Loaded, SyncConfigSnapshot, SyncRuntimeConfig};
 /// fn signup_open(values: &Values) -> Result<bool, ConfigReadError> {
 ///     Ok(SIGNUP_OPEN.read(values)?.get())
 /// }
+/// # fn main() {
 /// # let config = RuntimeConfig::load_at_startup(Vec::new()).unwrap();
 /// # assert!(!*config.signup_open.get());
+/// # }
 /// ```
 ///
 /// # Freshness
@@ -79,7 +81,7 @@ use super::{ConfigReadError, Loaded, SyncConfigSnapshot, SyncRuntimeConfig};
 /// itself: a key two of them read warns in each.
 pub struct DerivedConfig<D> {
     /// The cache and the build function, typed by the cache's registry `R`.
-    source: Arc<dyn Source<D>>,
+    source: Box<dyn Source<D>>,
     /// Held only to copy the value out or to store a new one.
     built: RwLock<Built<D>>,
     /// Held while `build` runs.
@@ -105,7 +107,8 @@ struct Refused {
 /// `R` of the cache (#613). A trait object, crate-internal, so that `DerivedConfig<D>` has no
 /// registry parameter: products name derived values far more often than their cache (one
 /// alias), and the build function's type names `R`, so neither a function pointer nor a
-/// `&'static` registry can stand in for it. One allocation per derived value, at startup.
+/// `&'static` registry can stand in for it. One allocation per derived value, at startup; a box,
+/// as nothing else holds it.
 trait Source<D>: Send + Sync {
     /// The cache's revision.
     fn revision(&self) -> u64;
@@ -181,7 +184,7 @@ impl<D: 'static> DerivedConfig<D> {
         } = source.build();
         let value = Arc::new(result?);
         Ok(Self {
-            source: Arc::new(source),
+            source: Box::new(source),
             built: RwLock::new(Built {
                 revision,
                 value,

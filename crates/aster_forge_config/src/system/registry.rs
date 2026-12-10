@@ -154,9 +154,11 @@ pub type ConfigDependencyValidator<R> =
 ///         .described("Whether visitors can sign up")
 ///         .visible_to(ConfigVisibility::Public);
 /// }
+/// # fn main() {
 /// let definition = REGISTRY.get("signup_open").expect("declared");
 /// assert_eq!(definition.key(), "signup_open");
 /// assert_eq!(definition.default_storage(), "false");
+/// # }
 /// ```
 #[derive(Clone, Copy)]
 pub struct ConfigDefinition {
@@ -405,7 +407,8 @@ pub struct ConfigSeedRecord {
 /// Which registry made a [`CheckedValue`] (#522): the [`TypeId`](core::any::TypeId) of the
 /// marker type `R` of a [`ConfigRegistry<R>`], which each
 /// [`define_config_registry!`](crate::define_config_registry) invocation declares. Only the
-/// module that declares a marker can make one (its field is private), and a registry is built
+/// declaration can make a marker (its field is private to the module the macro generates), and a
+/// registry is built
 /// only with a marker value, so no other registry can carry the id, even one built over the same
 /// definitions; and there is no way to make one from text or to read one out. Compared by value,
 /// never by address.
@@ -422,17 +425,16 @@ pub struct RegistryId(core::any::TypeId);
 /// registry's keys ([`ConfigKey<T, R>`](crate::system::ConfigKey)), checks the keys at compile
 /// time and gives the registry its [`RegistryId`].
 ///
-/// No code outside the module that declares a marker can build a registry of it, so none can
-/// build one with another registry's id:
+/// No code but the registry's declaration can build a registry of its marker, so none can build
+/// one with another registry's id, not even in the module that declares it:
 ///
 /// ```compile_fail,E0423
-/// mod product {
-///     aster_forge_config::define_config_registry! {
-///         pub static REGISTRY: ConfigRegistry<Product>;
-///     }
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product>;
 /// }
-/// static FORGED: aster_forge_config::system::ConfigRegistry<product::Product> =
-///     aster_forge_config::system::ConfigRegistry::__from_macro(&product::Product(()), &[]);
+/// static FORGED: aster_forge_config::system::ConfigRegistry<Product> =
+///     aster_forge_config::system::ConfigRegistry::__from_macro(&Product(()), &[]);
+/// # fn main() {}
 /// ```
 pub struct ConfigRegistry<R: 'static> {
     id: RegistryId,
@@ -452,8 +454,8 @@ impl<R: 'static> std::fmt::Debug for ConfigRegistry<R> {
 impl<R: 'static> ConfigRegistry<R> {
     /// The registry [`define_config_registry!`](crate::define_config_registry) builds, its id
     /// the `TypeId` of its marker `R`. Public only because exported macros expand in the caller's
-    /// crate; call the macro. It takes a marker value, which only the module that declares the
-    /// marker can make, so no other code builds a registry with another registry's id.
+    /// crate; call the macro. It takes a marker value, which only the macro's output can make, so
+    /// no other code builds a registry with another registry's id.
     #[doc(hidden)]
     #[must_use]
     pub const fn __from_macro(_marker: &R, declarations: &'static [ConfigDeclaration<R>]) -> Self {
@@ -484,6 +486,7 @@ impl<R: 'static> ConfigRegistry<R> {
     }
 
     /// Every registered definition, in declaration order.
+    #[must_use = "an iterator does nothing unless consumed"]
     pub fn definitions(&self) -> impl ExactSizeIterator<Item = &'static ConfigDefinition> {
         self.declarations
             .iter()

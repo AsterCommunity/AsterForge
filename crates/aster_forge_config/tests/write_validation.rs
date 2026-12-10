@@ -7,7 +7,7 @@ use std::str::FromStr;
 use aster_forge_config::{
     ConfigCoreError, Result,
     system::{
-        ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue, StorageValue, StringList,
+        ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue, StorageValue,
         validate_storage_value,
     },
 };
@@ -287,14 +287,15 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
     );
 }
 
+aster_forge_config::define_config_registry! {
+    static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator>;
+    const UNVALIDATED_TTL: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()));
+}
+
 /// Without a dependency validator, the setting's own write check still runs: no definition can
 /// store a value its type refuses.
 #[test]
 fn a_definition_without_a_dependency_validator_still_checks_its_type() {
-    aster_forge_config::define_config_registry! {
-        static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator>;
-        const UNVALIDATED_TTL: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()));
-    }
     let lookup = WITHOUT_VALIDATOR.lookup(recording_lookup(false));
     assert_eq!(
         WITHOUT_VALIDATOR
@@ -312,11 +313,6 @@ fn a_definition_without_a_dependency_validator_still_checks_its_type() {
 
 #[test]
 fn array_and_boolean_structure_boundaries_match_registered_types() {
-    aster_forge_config::define_config_registry! {
-        static REGISTRY: ConfigRegistry<Registry>;
-        const ARRAY: StringList = ("array", StringList::default);
-        const BOOLEAN: Switch = ("boolean", || Switch::from(false));
-    }
     for value in ["[]", r#"["", "https://example.com"]"#] {
         validate_storage_value(ConfigValueType::StringArray, value).unwrap();
     }
@@ -337,22 +333,24 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
     }
 }
 
+aster_forge_config::define_config_registry! {
+    static BOOLEANS: ConfigRegistry<Booleans>;
+    const SWITCH: Switch = ("boolean", || Switch::from(false));
+    const STRICT: bool = ("strict", || false);
+}
+
+// The same keys read with the other boolean type, as a product that changed a setting's type
+// would: each type takes the stored form.
+aster_forge_config::define_config_registry! {
+    static RETYPED: ConfigRegistry<Retyped>;
+    const SWITCH_AS_BOOL: bool = ("boolean", || false);
+    const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
+}
+
 /// A boolean saved with surrounding whitespace is stored as `true` or `false`, so the strict
 /// reader takes what the write path accepted: a saved value never refuses the next start.
 #[test]
 fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
-    aster_forge_config::define_config_registry! {
-        static REGISTRY: ConfigRegistry<Registry>;
-        const SWITCH: Switch = ("boolean", || Switch::from(false));
-        const STRICT: bool = ("strict", || false);
-    }
-    // The same keys read with the other boolean type, as a product that changed a setting's type
-    // would: each type takes the stored form.
-    aster_forge_config::define_config_registry! {
-        static RETYPED: ConfigRegistry<Retyped>;
-        const SWITCH_AS_BOOL: bool = ("boolean", || false);
-        const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
-    }
     let nothing = |_: &str| -> Option<String> { None };
     for (key, input, stored, on) in [
         ("boolean", " true", "true", true),
@@ -361,8 +359,8 @@ fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
         ("strict", " true ", "true", true),
     ] {
         // Each type's write check stores the same form.
-        let saved = REGISTRY
-            .normalize_value(&REGISTRY.lookup(nothing), key, input)
+        let saved = BOOLEANS
+            .normalize_value(&BOOLEANS.lookup(nothing), key, input)
             .unwrap()
             .as_str()
             .to_owned();
@@ -378,15 +376,15 @@ fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
         );
         // And each type reads it back.
         let rows = std::collections::HashMap::from([(key.to_owned(), saved)]);
-        let (in_registry, in_retyped) = (REGISTRY.lookup(rows.clone()), RETYPED.lookup(rows));
+        let (in_booleans, in_retyped) = (BOOLEANS.lookup(rows.clone()), RETYPED.lookup(rows));
         let (as_bool, as_switch) = if key == "boolean" {
             (
                 SWITCH_AS_BOOL.read(&in_retyped).ok(),
-                SWITCH.read(&in_registry).map(bool::from).ok(),
+                SWITCH.read(&in_booleans).map(bool::from).ok(),
             )
         } else {
             (
-                STRICT.read(&in_registry).ok(),
+                STRICT.read(&in_booleans).ok(),
                 STRICT_AS_SWITCH.read(&in_retyped).map(bool::from).ok(),
             )
         };

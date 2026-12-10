@@ -1870,14 +1870,16 @@ cutover: stop old instances before the new one migrates. (#139)
     (`tests/storage/azure_cors.rs`, `obs_cors.rs`) read the setting's `ConfigKey`.
   - A setting is declared only in `define_config_registry!`, and is bound to its registry:
     `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
-    type `Product`, and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
+    type `Product` (in a hidden module the macro generates, so declare a registry at module
+    level, not in a function body), and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
     declares `pub const SITE_NAME: ConfigKey<String, Product>`. A key reads only
     `ConfigValueLookup<Product>`: `SyncRuntimeConfig<Product>`, `SyncConfigSnapshot<Product>` and
     `CONFIG_REGISTRY.lookup(test_data)` (the `HashMap` / `BTreeMap` / closure lookups are gone),
     so a key that another registry declares over the same stored key, with another type, does not
     read this cache. `ConfigKey::new` is no longer public; the macro's `ConfigKey::__declare` and
-    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a marker value that only the declaring
-    module can make. Validators are `ConfigDependencyValidator<R>`; the definition's builder
+    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a marker value that only the
+    registry's declaration can make. Validators and key-taking helpers name the marker; the store,
+    the sync runtime and `DerivedConfig<D>` do not. Validators are `ConfigDependencyValidator<R>`; the definition's builder
     methods (`in_category`, `validated_with`, ...) are on `ConfigDeclaration<R>`, and
     `ConfigDefinition` holds the metadata; `ConfigRegistry::definitions()` is an iterator. The list
     form (`static R = [A.definition(), ..];`) and the slice form (`static R = SLICE;`) are

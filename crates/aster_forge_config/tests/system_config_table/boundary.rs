@@ -392,6 +392,11 @@ pub(super) async fn failures_stay_inside_the_transaction(
         .await;
 }
 
+aster_forge_config::define_config_registry! {
+    static TAKEOVER: ConfigRegistry<Takeover>;
+    const LABEL: String = ("custom.label", || "default label".to_owned());
+}
+
 /// The audit redacts by the saved row's sensitivity: an overwrite of a sensitive custom row with
 /// `sensitivity: None` (the row stays sensitive), and a write to a sensitive custom row that a
 /// registry key declaring it not sensitive took over, are both redacted; a plain custom row is
@@ -400,10 +405,6 @@ pub(super) async fn audit_redaction_follows_the_saved_row(
     db: &DatabaseConnection,
     store: &SystemConfigStore,
 ) {
-    aster_forge_config::define_config_registry! {
-        static TAKEOVER: ConfigRegistry<Takeover>;
-        const LABEL: String = ("custom.label", || "default label".to_owned());
-    }
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
     store

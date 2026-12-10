@@ -192,8 +192,8 @@ pub use error::{
 /// registry (#613).
 ///
 /// `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
-/// type `Product`, a zero-sized type whose field is private to the declaring module. Each setting
-/// is then a constant: its name, its type, then its stored key and its default, then its
+/// type `Product`, a zero-sized type whose field is private to a module the macro generates. Each
+/// setting is then a constant: its name, its type, then its stored key and its default, then its
 /// definition's builder methods ([`ConfigDeclaration`](system::ConfigDeclaration)). The macro
 /// declares `pub const SITE_NAME: ConfigKey<String, Product>` and the registry's definition of
 /// it.
@@ -222,15 +222,21 @@ pub use error::{
 /// }
 /// type RuntimeConfig = SyncRuntimeConfig<Product>;
 ///
+/// # fn main() {
 /// let cache: std::sync::Arc<RuntimeConfig> =
 ///     RuntimeConfig::load_at_startup(Vec::new()).into_config();
 /// assert!(CONFIG_REGISTRY.contains_key("site_name"));
 /// assert_eq!(SITE_NAME.read(&*cache).unwrap(), "");
+/// # }
 /// ```
 ///
+/// Declare a registry at module level, as a product does: the macro puts the marker, the keys
+/// and the registry in a module of their own, which reaches the declaring module's items through
+/// `use super::*` and so cannot see the items of a function body around it.
+///
 /// The registry's [`RegistryId`](system::RegistryId) is the marker's `TypeId`: no two registries
-/// share one, and since a registry is built only with a marker value, no code outside the
-/// declaring module can build one with another registry's id. The store writes only the
+/// share one, and since a registry is built only with a marker value, no code but the registry's
+/// declaration can build one with another registry's id. The store writes only the
 /// [`CheckedValue`](system::CheckedValue)s of its own registry (#522).
 ///
 /// A key declared anywhere else does not compile:
@@ -248,6 +254,7 @@ pub use error::{
 ///     const SETTING: String = ("duplicate", String::new);
 ///     const OTHER: bool = ("duplicate", || false);
 /// }
+/// # fn main() {}
 /// ```
 ///
 /// ```compile_fail,E0080
@@ -255,6 +262,7 @@ pub use error::{
 ///     static REGISTRY: ConfigRegistry<Product>;
 ///     const SETTING: String = (" \u{3000}", String::new);
 /// }
+/// # fn main() {}
 /// ```
 #[macro_export]
 macro_rules! define_config_registry {
@@ -266,24 +274,49 @@ macro_rules! define_config_registry {
                 $(.$method:ident($($argument:expr),* $(,)?))*;
         )*
     ) => {
-        #[doc = concat!(
-            "The marker type of [`", stringify!($name), "`]: the `R` of its keys ",
-            "(`ConfigKey<T, R>`), its cache (`SyncRuntimeConfig<R>`) and its snapshots. ",
-            "Only this module can make one."
+        // The marker, its keys and its registry live in a module of their own, the only place the
+        // marker's private field is visible: no other code, in this module or any other, can make
+        // a marker value, so none can mint a key or a registry of it. Re-exported below.
+        #[doc(hidden)]
+        #[expect(
+            non_snake_case,
+            reason = "named after the registry's static, so two registries in one module never clash"
         )]
-        $vis struct $marker(());
+        mod $name {
+            use super::*;
+            // The declarations below name the declaring scope's items through this glob; this
+            // keeps it in use when they name none (`$name` is this module, seen from there).
+            const _: Option<$name::$marker> = None;
+
+            #[doc = concat!(
+                "The marker type of [`", stringify!($name), "`]: the `R` of its keys ",
+                "(`ConfigKey<T, R>`), its cache (`SyncRuntimeConfig<R>`) and its snapshots. ",
+                "Only the registry's declaration can make one."
+            )]
+            pub struct $marker(());
+            $(
+                $(#[$key_attribute])*
+                pub const $key: $crate::system::ConfigKey<$setting, $marker> =
+                    $crate::system::ConfigKey::__declare(&$marker(()), $stored, $default);
+            )*
+            $(#[$attribute])*
+            pub static $name: $crate::system::ConfigRegistry<$marker> = {
+                const DECLARATIONS: &[$crate::system::ConfigDeclaration<$marker>] =
+                    &[$($key.declaration()$(.$method($($argument),*))*),*];
+                const _: () = $crate::__assert_unique_config_definition_keys(DECLARATIONS);
+                $crate::system::ConfigRegistry::__from_macro(&$marker(()), DECLARATIONS)
+            };
+        }
+        // The marker and the registry, at the registry's visibility (a glob, in use as soon as either
+        // is); each key at its own. A key the product reads only through its registry is in use,
+        // as the registry declaration uses it.
+        $vis use $name::*;
         $(
-            $(#[$key_attribute])*
-            $key_vis const $key: $crate::system::ConfigKey<$setting, $marker> =
-                $crate::system::ConfigKey::__declare(&$marker(()), $stored, $default);
+            $key_vis use $name::$key;
+            const _: () = {
+                let _ = &$key;
+            };
         )*
-        $(#[$attribute])*
-        $vis static $name: $crate::system::ConfigRegistry<$marker> = {
-            const DECLARATIONS: &[$crate::system::ConfigDeclaration<$marker>] =
-                &[$($key.declaration()$(.$method($($argument),*))*),*];
-            const _: () = $crate::__assert_unique_config_definition_keys(DECLARATIONS);
-            $crate::system::ConfigRegistry::__from_macro(&$marker(()), DECLARATIONS)
-        };
     };
 }
 
