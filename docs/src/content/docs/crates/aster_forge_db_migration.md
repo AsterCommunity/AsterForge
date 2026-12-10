@@ -111,7 +111,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 - 其他 DDL 的条目直接实现 `MigrationTrait`。
 - 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
 - 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。数据库 TLS 后端由产品在 `aster_forge_db_migration`（或 `aster_forge_db`）上选：`rustls-aws-lc-rs`（默认）或 `native-tls`，原样转发给 `aster_forge_db`，见 [aster_forge_db 的数据库 TLS 后端](/crates/aster_forge_db/#数据库-tls-后端)。
-- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（条目的构造器运行时才生成的名称不超过 63 字节：列名，以及 PostgreSQL 按列生成的 `<表>_<列>_seq`、`<表>_<列>_key` 和建表语句里内联声明的索引、外键；表名、前缀和条目的索引名已在编译期检查。建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
+- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`testing::assert_forge_identifiers(&ENTRY)`（条目的构造器运行时才生成的名称不超过 63 字节：列名，以及 PostgreSQL 按列生成的 `<表>_<列>_seq`、`<表>_<列>_key` 和建表语句里内联声明的索引、外键；表名、前缀和条目的索引名已在编译期检查。建表和加列两种条目都适用）、`testing::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `testing::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `testing::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态
 
@@ -119,12 +119,12 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 - **名称有唯一来源**：领域 crate 的名称常量在它的 `migrations` 模块里（crate 私有）。条目引用这些常量，名称漂移会直接编译失败；store 一侧不导出任何建表 builder，也不知道 migration 条目名。
 - **entity 是当前状态**：entity、store 和查询描述当前 schema。entity 的列类型、长度和默认值与最新条目一致。
 - **一次 schema 变更 = entity 变更 + 新条目，同一个 PR**。以下测试保证迁移出的 schema 与 entity 一致，发布快照保证已发布的条目不再改变：
-  - 领域 crate 的单元测试调用 `test_support::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，再在同一后端的另一个空库上按 entity 建出期望的表，两边都用 `capture_schema` 取数据库**自己**对这张表的描述后逐行比较：PostgreSQL 用服务端的反解析函数（`format_type`、`pg_get_expr`、`pg_get_constraintdef`、`pg_get_indexdef`、`pg_get_triggerdef`，加上自增列拥有的序列参数），MySQL 用 `SHOW CREATE TABLE`（加触发器），SQLite 用 `sqlite_master` 里保存的 `CREATE` 文本（分词后比较，字符串字面量逐字节保留）。只去掉噪声：顺序、拼写（大小写、引号、空白、注释、`IF NOT EXISTS`、SQLite 默认的裸 `NULL` 约束）、MySQL 的 `AUTO_INCREMENT=N` 计数器。精度、排序规则、部分索引和表达式索引、生成列、默认值、触发器、表选项因此都按数据库实际存储的样子比较，不再靠手写的目录读取器逐项建模（旧读取器看不到 MySQL 的排序规则）。
+  - 领域 crate 的单元测试调用 `testing::assert_schema_equals_entities`：在 SQLite、PostgreSQL、MySQL 上用迁移集合迁移空库，再在同一后端的另一个空库上按 entity 建出期望的表，两边都用 `capture_schema` 取数据库**自己**对这张表的描述后逐行比较：PostgreSQL 用服务端的反解析函数（`format_type`、`pg_get_expr`、`pg_get_constraintdef`、`pg_get_indexdef`、`pg_get_triggerdef`，加上自增列拥有的序列参数），MySQL 用 `SHOW CREATE TABLE`（加触发器），SQLite 用 `sqlite_master` 里保存的 `CREATE` 文本（分词后比较，字符串字面量逐字节保留）。只去掉噪声：顺序、拼写（大小写、引号、空白、注释、`IF NOT EXISTS`、SQLite 默认的裸 `NULL` 约束）、MySQL 的 `AUTO_INCREMENT=N` 计数器。精度、排序规则、部分索引和表达式索引、生成列、默认值、触发器、表选项因此都按数据库实际存储的样子比较，不再靠手写的目录读取器逐项建模（旧读取器看不到 MySQL 的排序规则）。
   - entity 表达不了的部分用 `EntityTable` 显式声明，作用在期望侧的建表语句上（从不改抓取到的文本）：`.index` / `.unique_index`（具名索引；entity 的唯一列必须声明成单列 `unique_index`，期望侧去掉列约束、改建该索引）；`.binary_key(col)`（与 `ddl::binary_key` 同名，MySQL 上加 `utf8mb4_0900_bin`，PostgreSQL 上加 `COLLATE "C"`）；MySQL 上 entity 的 `DateTimeUtc` 自动按 `datetime(6)` 期望（迁移侧的普通 `timestamp` 会失败）。没声明的差异一律报错；迁移库里没被声明的 `aster_forge_*` 表也报错。
   - **产品也用同一个检查**（#403）：`assert_schema_equals_entities(&migrated, &expected, forge, tables)` 的 `forge` 是一组 Forge 领域集合。产品传入它交给 `run_product_migrations` 的同一组集合，`tables` 只放产品自己的 `EntityTable`。Forge 的 entity 仍然私有：检查先在 `expected` 上用 `run_product_migrations` 跑这些集合，再逐表比较迁移库里的 Forge 表，所以产品迁移改动了 Forge 表也会报错。领域 crate 检查自己的表时传它的集合所依赖的其他领域集合（没有就传 `ForgeMigrations::new()`），用 entity 声明自己的表。同一张表不能既由 `EntityTable` 又由集合声明。SQLite 的 `expected` 用单连接的池打开。
   - 检查自己有回归套件：`tests/schema_cases.rs` 和 `tests/fixtures/schema_cases/`（`cases.toml` 列出每个用例及其来源，`<后端>/<id>/` 下有 `expected.sql`、必须抓取相等的 `equal-<n>.sql`、必须抓取不同的 `wrong-<n>.sql`）。SQLite 部分始终运行，PostgreSQL、MySQL 部分在 RFC 0002 的 `containers` 测试集中运行。检查的任何漏洞都先作为一个失败的用例加入，修复让它变绿。
   - 同一测试经公开 store 每表写一行（微秒时间戳、最大长度、只差大小写的 id），读回逐字段比较。
-  - **发布快照**：拥有 Forge 表的 crate 提交 `schema/<后端>/<表>.sql`（三个后端各一份），由 `test_support::assert_schema_snapshot(&current, &released, 依赖的其他 crate 的集合（通常为空）, 该 crate 的全部集合, schema 目录)` 检查。快照先列出集合里的条目（按顺序），再记录这些条目跑完后表的 `SchemaCapture`。发版 PR 的工作流（`scripts/ci/stamp-schema-snapshots.py`）把本次发布的 crate 的条目都标上 `(released)`，并记下“已发布 schema”。此后：已发布条目改了它建出的 schema 就失败（旁边再加新条目也一样）；已发布条目不能改名、删除、调换顺序；条目全部发布后，schema 变更只能靠新条目（`AddForgeColumns`、`CreateForgeTable`）。首次发布前没有任何标记，条目可以照常修改：用 `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` 重新生成，它永远不会改写已发布的 schema。快照文件不要手改，也不要手动加标记。
+  - **发布快照**：拥有 Forge 表的 crate 提交 `schema/<后端>/<表>.sql`（三个后端各一份），由 `testing::assert_schema_snapshot(&current, &released, 依赖的其他 crate 的集合（通常为空）, 该 crate 的全部集合, schema 目录)` 检查。快照先列出集合里的条目（按顺序），再记录这些条目跑完后表的 `SchemaCapture`。发版 PR 的工作流（`scripts/ci/stamp-schema-snapshots.py`）把本次发布的 crate 的条目都标上 `(released)`，并记下“已发布 schema”。此后：已发布条目改了它建出的 schema 就失败（旁边再加新条目也一样）；已发布条目不能改名、删除、调换顺序；条目全部发布后，schema 变更只能靠新条目（`AddForgeColumns`、`CreateForgeTable`）。首次发布前没有任何标记，条目可以照常修改：用 `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` 重新生成，它永远不会改写已发布的 schema。快照文件不要手改，也不要手动加标记。
   - 每张表都有一个不需要数据库的单元测试：entity 的表名、列集合与名称常量完全一致（在领域 crate 的 `migrations` 模块）。
 - **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 store：领域 crate 的 `store` feature（例如只查审计日志的读服务依赖 `aster_forge_audit` 的 `store`）；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查 `aster_forge_db` 本身和每个只开 `store` 的领域 crate 都能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（领域 crate 的树里也没有 TLS 后端）。
 
@@ -134,7 +134,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 2. Forge 先于产品运行，所以产品 migration 可以依赖 Forge 表已经存在，但只能通过 Forge 的 facade（store）和导入 helper（`legacy::LegacyImport`）使用它们：不对它们做 DDL、不直接写入，也不建指向它们的外键；唯一的例外是领域公开的键（RFC 0001 2026-12-08 修订），用 `ON DELETE RESTRICT`。
 3. 产品保留原有的锁 namespace（以及 PostgreSQL advisory key）。它是部署契约，换成 `run_product_migrations` 时原样传入 `MigrationLockOptions`。
 4. 扩展过的领域一旦运行就保持扩展。去掉后历史里会出现本次构建不认识的条目，启动时按“unknown”拒绝。
-5. 产品的升级测试（迁移到某个数据迁移之前，写入旧形状的行，再跑完剩下的迁移并断言结果）用 `test_support::run_product_migrations_until::<Migrator>(&db, forge, &options, ProductMigrationStop::Before(name) | Through(name), clock)`（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）。它就是 `run_product_migrations` 本身，不是第二条路径：同一个锁、Forge 条目先全部运行、锁内的历史校验和之后的 schema 校验，只是产品 migrator 停在指定 migration 之前（`Before`）或之后（`Through`）。按名字而不是按步数停，后来插入的 migration 不会悄悄改变测试的位置。名字不存在时在访问数据库之前返回 `MigrateUntilError::UnknownProductMigration`；这个 migration 已经运行过时返回 `AlreadyApplied`（Forge 条目已运行，产品 migration 一个都没运行）。之后用 `run_product_migrations` 跑完剩下的。没有回滚 API：产品自己 `down` 的测试不经过它。
+5. 产品的升级测试（迁移到某个数据迁移之前，写入旧形状的行，再跑完剩下的迁移并断言结果）用 `testing::run_product_migrations_until::<Migrator>(&db, forge, &options, ProductMigrationStop::Before(name) | Through(name), clock)`（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）。它就是 `run_product_migrations` 本身，不是第二条路径：同一个锁、Forge 条目先全部运行、锁内的历史校验和之后的 schema 校验，只是产品 migrator 停在指定 migration 之前（`Before`）或之后（`Through`）。按名字而不是按步数停，后来插入的 migration 不会悄悄改变测试的位置。名字不存在时在访问数据库之前返回 `MigrateUntilError::UnknownProductMigration`；这个 migration 已经运行过时返回 `AlreadyApplied`（Forge 条目已运行，产品 migration 一个都没运行）。之后用 `run_product_migrations` 跑完剩下的。没有回滚 API：产品自己 `down` 的测试不经过它。
 
 ```rust
 use aster_forge_db_migration::testing::{ProductMigrationStop, run_product_migrations_until};
@@ -263,7 +263,7 @@ let product = inspect_product_history::<Migrator, _>(db, &lock_options())
 
 - 每条都建出表的最终形状和全部索引，**每一步**都幂等：表用 `IF NOT EXISTS`，索引按名称检查。MySQL 没有事务性 DDL，中途失败后整条从头重跑。`down` 删除表，只给本地开发用。
 - 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
-- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；名称按长度选定，不依赖截断。表名（连同 `<表>_pkey`）、前缀和条目的索引名在编译期检查（`ForgeTableName`、`ForgeIndex`）；构造器运行时才生成的列名和 PostgreSQL 按列派生的名称（`<表>_<列>_seq` 等）由单元测试检查（`test_support::assert_forge_identifiers`）。
+- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；名称按长度选定，不依赖截断。表名（连同 `<表>_pkey`）、前缀和条目的索引名在编译期检查（`ForgeTableName`、`ForgeIndex`）；构造器运行时才生成的列名和 PostgreSQL 按列派生的名称（`<表>_<列>_seq` 等）由单元测试检查（`testing::assert_forge_identifiers`）。
 - 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
 - schema 检查是启动预检：`run_product_migrations`（或只读写的组件用 `SchemaPreflight`）校验每个已 extend 领域的表和列，一次报全缺口，返回 `ForgeReady`；每个领域 store 都是 `ForgeStore`，再用 `S::connect(&ready, ())` / `S::connect(&ready, config)` 构造（如 `RuntimeLeaseDbStore::connect(&ready, ())`），领域没有被校验时在构造这一步失败。表或列缺失因此在启动时暴露，store 的方法里不检查 schema，也没有首次操作时才返回的 `SchemaOutdated` 这类错误。
 
@@ -337,7 +337,7 @@ feature `name-key` 加上 `NameKeyColumns`（名称键的预检和回填，见�
   `cargo tree -e features -i aster_forge_db`
   ```
 
-- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbError::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 `MigrationLockError::UnsupportedBackend { backend }`。
+- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbConfigProblem::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 `MigrationLockError::UnsupportedBackend { backend }`。
 - 领域 crate 依赖这个 crate 时 `default-features = false`，不开后端；它们的测试在 dev-dependencies 里像产品一样选后端。
 
 **已知上游限制**：sea-orm-migration 2.0.4 依赖 sea-orm 时没有写 `default-features = false`，所以任何带这个 crate 的构建都会带上 sea-orm 的默认 feature（`with-json`、`with-uuid`、`with-time`、`with-rust_decimal`、`stream`、`sqlite-use-returning-for-3_35`）和 `schema-sync`（sea-schema）。实测多 14 个 crate、每个二进制大 0.18 到 0.39 MB；行为上的影响只有 SQLite 的 `RETURNING`，而 `aster_forge_db` 的 `sqlite` feature 已经显式开启它，有没有 migration 都一样。Forge 不用 `[patch]` 绕过：`[patch]` 只对 Forge 自己的 workspace 生效，测试会和产品构建不一致。
@@ -452,7 +452,7 @@ prepared.apply(manager).await?;
 - **MariaDB** 不支持（没有 `utf8mb4_0900_bin`，Forge 只支持 MySQL，见 #174）。
 - **PostgreSQL** 不改：它的默认排序规则是确定性的，等值比较本来就按字节；产品列的排序（`ORDER BY`）跟随数据库的 locale，这由产品决定（比如文件列表按用户语言排序）。
 
-`test_support::assert_byte_exact_keys(db, allowed)`（feature `test-support`）是对应的检查：在 MySQL 上列出产品表里所有唯一索引和主键中还不是 `utf8mb4_0900_bin` 的字符串列（`char`、`varchar`、`text` 系列；`enum`、`set` 不算），`allowed` 里显式列出的 `(表, 列)` 除外；`allowed` 里已经不是这种列的条目也报错，所以清单只会变短。Forge 自己的表（`aster_forge_*`）和 SeaORM 的 `seaql_migrations` 不在检查范围。在 SQLite 和 PostgreSQL 上什么都不做。产品在 MySQL 的 schema 测试里调用它，新加的键列就不会意外地按默认排序规则比较。
+`testing::assert_byte_exact_keys(db, allowed)`（feature `test-support`）是对应的检查：在 MySQL 上列出产品表里所有唯一索引和主键中还不是 `utf8mb4_0900_bin` 的字符串列（`char`、`varchar`、`text` 系列；`enum`、`set` 不算），`allowed` 里显式列出的 `(表, 列)` 除外；`allowed` 里已经不是这种列的条目也报错，所以清单只会变短。Forge 自己的表（`aster_forge_*`）和 SeaORM 的 `seaql_migrations` 不在检查范围。在 SQLite 和 PostgreSQL 上什么都不做。产品在 MySQL 的 schema 测试里调用它，新加的键列就不会意外地按默认排序规则比较。
 
 ## 名称键回填（`NameKeyColumns`）
 
@@ -520,16 +520,18 @@ let config = aster_forge_db_migration::SqliteFtsConfig {
     delete_trigger: "trg_documents_search_fts_ad",
     update_trigger: "trg_documents_search_fts_au",
 };
-let statements = aster_forge_db_migration::sqlite_fts_up_statements(&config)?;
-aster_forge_db_migration::execute_sqlite_statements(
-    manager,
-    statements,
-    "create document search acceleration",
-)
-.await?;
+aster_forge_db_migration::create_sqlite_fts(manager, &[config]).await?;
+// down: aster_forge_db_migration::drop_sqlite_fts(manager, &[config]).await?;
 ```
 
-`sqlite_fts_up_statements` 以源表的 `id` 列作为 FTS `rowid`（以其他列为键的版本没有产品在用，#611 删掉了，真有需要时再加）。
+`create_sqlite_fts` 只接受 SQLite 连接（别的后端在探测之前按类型拒绝，返回 `DbErr::Migration`），先用一条查询（`sqlite_compileoption_used('ENABLE_FTS5')` 和 `sqlite_version()`）确认这个
+SQLite 有 FTS5 和它的 `trigram` 分词器（3.34.0 起），缺了就在执行任何语句之前返回 `DbErr::Migration`，写明缺什么、
+怎么办（#611）；然后建虚表、从源表回填、加同步 trigger，以源表的 `id` 列作为 FTS `rowid`（以其他列为键的版本没有产品在用，
+#611 删掉了，真有需要时再加）。`drop_sqlite_fts` 反过来删 trigger 和虚表。语句失败时返回驱动的原始 `DbErr`，带着分类，
+不改写成字符串，也不附加提示文本（原来的 `execute_sqlite_statements(manager, statements, context)` 和两个生成语句的函数
+不再公开）。探测读的是编译选项，所以有两个限制：FTS5 以可加载扩展或静态注册的方式提供、而不是编译时
+`SQLITE_ENABLE_FTS5` 的 SQLite 会被拒绝；用 `SQLITE_OMIT_COMPILEOPTION_DIAGS` 编译的 SQLite 在探测时返回驱动原样的
+“no such function” 错误。Forge 打包的 SQLite（`libsqlite3-sys` 的 `bundled`）带 `SQLITE_ENABLE_FTS5`。
 
 生成 raw SQL 的 builder 会拒绝空字段列表，以及不是 plain identifier 的名称（`is_plain_identifier`：ASCII 字母、数字和下划线，不以数字开头，1 到 63 字节），避免把不受约束的字符串直接拼入 migration SQL。
 
@@ -574,4 +576,4 @@ uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-link
 
 extension 名称作为单个双引号 PostgreSQL identifier 输出；索引名称按目标数据库转义内嵌引号，包含公开 PostgreSQL index builders。PostgreSQL helper 允许合法带引号、连字符或非 ASCII 的名称，不把名称当作 SQL 片段。`rename_mysql_index_if_exists` 的表名和新旧索引名则只接受 plain identifier，其他名称会被拒绝。
 
-名称检查和拒绝报告各只有一份实现（#514）：`is_plain_identifier` 是 `ByteExactColumns`、`NameKeyColumns`、索引和搜索 helper 共用的名称规则，领域 crate 自己的导入有额外规则（比如只收小写）时写成 `is_plain_identifier(name) && 额外规则`，不另写一份检查。`RefusalReport` 是拒绝写进 `DbErr::Migration` 的报告：错误的摘要，然后每个被拒绝的项一行，最多 `REFUSAL_REPORT_LINES` 行，再写还有多少；项里的换行等控制字符会被转义，存储的值伪造不了一行。产品继续拥有 migration 清单和名称来源；`execute_sqlite_statements` 明确执行调用方提供的 SQL，不是参数化查询入口。
+名称检查和拒绝报告各只有一份实现（#514）：`is_plain_identifier` 是 `ByteExactColumns`、`NameKeyColumns`、索引和搜索 helper 共用的名称规则，领域 crate 自己的导入有额外规则（比如只收小写）时写成 `is_plain_identifier(name) && 额外规则`，不另写一份检查。`RefusalReport` 是拒绝写进 `DbErr::Migration` 的报告：错误的摘要，然后每个被拒绝的项一行，最多 `REFUSAL_REPORT_LINES` 行，再写还有多少；项里的换行等控制字符会被转义，存储的值伪造不了一行。产品继续拥有 migration 清单和名称来源；`create_sqlite_fts` / `drop_sqlite_fts` 只执行自己从 `SqliteFtsConfig` 生成、名称已校验的 SQL，不执行调用方的 SQL。

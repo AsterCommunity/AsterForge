@@ -248,32 +248,35 @@ pub(crate) fn unsynced_directory_notice(file: &Path, kind: std::io::ErrorKind) -
     )
 }
 
-/// Test pause points of [`rewrite`], so tests can order concurrent starts deterministically.
-/// Production passes no-ops.
-#[derive(Default)]
-pub(crate) struct Pauses<'a> {
-    /// After the lock-free read found something to write, before the lock.
-    pub(crate) before_lock: Option<Box<dyn FnOnce() + 'a>>,
-    /// After the temporary file is written and synced, before it is renamed or linked into place.
-    pub(crate) before_publish: Option<Box<dyn FnOnce() + 'a>>,
-    /// After the file is in place, before the directory sync, while the lock is held.
-    pub(crate) after_rename: Option<Box<dyn FnOnce() + 'a>>,
-    /// After the directory sync, before the lock is released.
-    pub(crate) after_sync: Option<Box<dyn FnOnce() + 'a>>,
+/// The points of [`rewrite`] where its caller may act, each a no-op by default: production
+/// passes [`NoHooks`]. Tests order concurrent starts through them and inject a directory sync
+/// failure, without a test-only field or branch in the write path (#613).
+pub(crate) trait RewriteHooks {
     /// On the read path, when the shared lock was found held by a writer, before waiting for it.
-    pub(crate) shared_lock_contended: Option<Box<dyn FnOnce() + 'a>>,
-    /// Makes every directory sync fail, to test both failure policies.
-    #[cfg(test)]
-    pub(crate) fail_directory_sync: bool,
-}
+    fn shared_lock_contended(&mut self) {}
 
-impl Pauses<'_> {
-    fn run(pause: &mut Option<Box<dyn FnOnce() + '_>>) {
-        if let Some(pause) = pause.take() {
-            pause();
-        }
+    /// After the lock-free read found something to write, before the lock.
+    fn before_lock(&mut self) {}
+
+    /// After the temporary file is written and synced, before it is renamed or linked into place.
+    fn before_publish(&mut self) {}
+
+    /// After the file is in place, before the directory sync, while the lock is held.
+    fn after_rename(&mut self) {}
+
+    /// After the directory sync, before the lock is released.
+    fn after_sync(&mut self) {}
+
+    /// Syncs `directory`, making a rename in it durable.
+    fn sync_directory(&self, directory: &Path) -> std::io::Result<()> {
+        sync_directory(directory)
     }
 }
+
+/// The hooks of a production [`rewrite`]: none.
+pub(crate) struct NoHooks;
+
+impl RewriteHooks for NoHooks {}
 
 /// Applies `change` to the configuration at `path` when it is needed, under the rules of the
 /// module documentation. With `backup`, the previous content is first written to
@@ -284,7 +287,7 @@ pub(crate) fn rewrite<R: Rewrite>(
     path: &Path,
     change: &R,
     backup: Option<&dyn aster_forge_utils::time::TimeSource>,
-    pauses: &mut Pauses<'_>,
+    hooks: &mut dyn RewriteHooks,
 ) -> Result<Rewritten<R::Applied>, R::Error> {
     // Fast path without the exclusive lock: when nothing is to be written, a read-only mount, a
     // symlinked file or an unwritable directory is fine. Renames are atomic, so this read sees a
@@ -314,7 +317,7 @@ pub(crate) fn rewrite<R: Rewrite>(
         match lock.try_lock_shared() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
-                Pauses::run(&mut pauses.shared_lock_contended);
+                hooks.shared_lock_contended();
                 lock.lock_shared()
                     .map_err(|source| io_error("lock", &lock_path, source))?;
             }
@@ -324,14 +327,14 @@ pub(crate) fn rewrite<R: Rewrite>(
         }
         let existing = read_config(path)?;
         if !change.needed(parse_existing(path, existing.as_ref())?.as_ref(), path)? {
-            let unsynced = sync_before_use(path, pauses);
+            let unsynced = sync_before_use(path, hooks);
             return Ok(Rewritten::unchanged(existing, unsynced));
         }
         // The file changed under us (another start removed what was written): write it again.
     }
 
-    Pauses::run(&mut pauses.before_lock);
-    create_directory(parent_dir(path), pauses)?;
+    hooks.before_lock();
+    create_directory(parent_dir(path), hooks)?;
     let lock_path = lock_path(path)?;
     let lock = match open_private(&lock_path, false) {
         Ok(lock) => lock,
@@ -354,7 +357,7 @@ pub(crate) fn rewrite<R: Rewrite>(
         let existing = read_config(path)?;
         let document = parse_existing(path, existing.as_ref())?;
         if !change.needed(document.as_ref(), path)? {
-            let unsynced = sync_before_use(path, pauses);
+            let unsynced = sync_before_use(path, hooks);
             return Ok(Rewritten::unchanged(existing, unsynced));
         }
         check_writable(path)?;
@@ -370,7 +373,7 @@ pub(crate) fn rewrite<R: Rewrite>(
         } else {
             Publish::CreateNew
         };
-        match persist(path, &content, publish, pauses)? {
+        match persist(path, &content, publish, hooks)? {
             Published::InPlace => {}
             Published::PathTaken => continue,
         }
@@ -470,9 +473,9 @@ pub(crate) fn lock_path(path: &Path) -> Result<PathBuf, ConfigFileError> {
 /// left the rename undurable. Unlike the writer's own sync, a failure here (for example on a
 /// read-only mount, where no rename can be pending) is returned for the caller to note, and the
 /// configuration is still used. Nothing is logged: this runs before logging is set up.
-fn sync_before_use(path: &Path, pauses: &Pauses<'_>) -> Option<std::io::ErrorKind> {
+fn sync_before_use(path: &Path, hooks: &dyn RewriteHooks) -> Option<std::io::ErrorKind> {
     std::fs::canonicalize(path)
-        .and_then(|resolved| sync_directory(parent_dir(&resolved), pauses))
+        .and_then(|resolved| hooks.sync_directory(parent_dir(&resolved)))
         .err()
         .map(|error| error.kind())
 }
@@ -678,7 +681,7 @@ fn persist(
     path: &Path,
     content: &str,
     publish: Publish,
-    pauses: &mut Pauses<'_>,
+    hooks: &mut dyn RewriteHooks,
 ) -> Result<Published, ConfigFileError> {
     // A random name: unique across processes and calls, whatever the clock reads.
     let temporary = sidecar(
@@ -701,7 +704,7 @@ fn persist(
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    Pauses::run(&mut pauses.before_publish);
+    hooks.before_publish();
     let published = match publish {
         Publish::Replace => std::fs::rename(&temporary, path)
             .map(|()| Published::InPlace)
@@ -733,20 +736,22 @@ fn persist(
             return Err(error);
         }
     }
-    Pauses::run(&mut pauses.after_rename);
+    hooks.after_rename();
     let directory = parent_dir(path);
-    sync_directory(directory, pauses).map_err(|source| ConfigFileError::DirectorySync {
-        directory: directory.to_path_buf(),
-        source,
-    })?;
-    Pauses::run(&mut pauses.after_sync);
+    hooks
+        .sync_directory(directory)
+        .map_err(|source| ConfigFileError::DirectorySync {
+            directory: directory.to_path_buf(),
+            source,
+        })?;
+    hooks.after_sync();
     Ok(Published::InPlace)
 }
 
 /// Creates `directory` and its missing ancestors, then syncs each new one's parent, so a crash
 /// cannot lose the directory together with the configuration written into it. Concurrent starts
 /// may both create it.
-fn create_directory(directory: &Path, pauses: &Pauses<'_>) -> Result<(), ConfigFileError> {
+fn create_directory(directory: &Path, hooks: &dyn RewriteHooks) -> Result<(), ConfigFileError> {
     let missing: Vec<&Path> = directory
         .ancestors()
         .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
@@ -758,7 +763,8 @@ fn create_directory(directory: &Path, pauses: &Pauses<'_>) -> Result<(), ConfigF
         .map_err(|source| io_error("create directory", directory, source))?;
     for created in missing {
         let parent = parent_dir(created);
-        sync_directory(parent, pauses)
+        hooks
+            .sync_directory(parent)
             .map_err(|source| io_error("sync directory", parent, source))?;
     }
     Ok(())
@@ -766,19 +772,13 @@ fn create_directory(directory: &Path, pauses: &Pauses<'_>) -> Result<(), ConfigF
 
 /// Syncs a directory, making a rename in it durable. A no-op on Windows.
 #[cfg_attr(
-    all(not(unix), not(test)),
+    not(unix),
     expect(
         clippy::unnecessary_wraps,
         reason = "one signature for every platform; only the Unix sync can fail"
     )
 )]
-fn sync_directory(directory: &Path, pauses: &Pauses<'_>) -> std::io::Result<()> {
-    #[cfg(test)]
-    if pauses.fail_directory_sync {
-        return Err(std::io::Error::other("injected directory sync failure"));
-    }
-    #[cfg(not(test))]
-    let _ = pauses;
+fn sync_directory(directory: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         File::open(directory)?.sync_all()

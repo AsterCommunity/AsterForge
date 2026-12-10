@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// A linked identity of an account that may not sign in: awaiting a claim, disabled, or deleted
+/// A linked identity of an account that may not sign in: awaiting activation, disabled, or deleted
 /// (O54). `AccountUnavailable`, nothing written.
 pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -13,18 +13,18 @@ pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backe
     world
         .db
         .execute_sql(&format!(
-            "UPDATE aster_forge_auth_accounts SET email_standing = 'awaiting_claim', \
-             email_proven_at = NULL WHERE id = {}",
+            "UPDATE aster_forge_auth_accounts SET email_standing = 'awaiting_activation', \
+             email_proven_at = NULL, registration_expires_at = created_at WHERE id = {}",
             carol.id().get()
         ))
         .await
-        .expect("awaiting a claim");
+        .expect("awaiting activation");
     assert!(
         matches!(
             finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
             ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
         ),
-        "awaiting a claim"
+        "awaiting activation"
     );
     world
         .db
@@ -108,29 +108,17 @@ pub(super) async fn the_creation_judges_again(backend: Backend) {
 }
 
 /// The address taken between the judgement and the creation: the creation finds it taken and
-/// judges it again with its owner, read under a shared lock (m1): an owner awaiting a claim is
-/// the administrator's, an address now outside the domain list is refused.
+/// judges the address again as the judgement does (m1): its owner is asked to sign in and link,
+/// and an address now outside the domain list is refused.
 pub(super) async fn a_taken_address_is_judged_again(backend: Backend) {
     use aster_forge_db::testing::interleave::Scenario;
     let (database, db) = backend.open().await;
     let world = Arc::new(world_on(db).await);
-    let cases: [(&str, &str, i64, bool, ExternalRejection); 2] = [
-        (
-            "t1",
-            "hal@mail.example",
-            3,
-            false,
-            ExternalRejection::AskYourAdministrator,
-        ),
-        (
-            "t2",
-            "ivy@mail.example",
-            4,
-            true,
-            ExternalRejection::DomainNotAllowed,
-        ),
+    let cases: [(&str, &str, i64, bool); 2] = [
+        ("t1", "hal@mail.example", 3, false),
+        ("t2", "ivy@mail.example", 4, true),
     ];
-    for (subject, address, owner, close_domains, expected) in cases {
+    for (subject, address, owner, close_domains) in cases {
         let flow = callback(&world, PROVIDER).await;
         let scenario = Scenario::new();
         let judged = scenario.arm("external_auth.create.judged").expect("arm");
@@ -140,16 +128,10 @@ pub(super) async fn a_taken_address_is_judged_again(backend: Backend) {
             async move { world.flows.finish_callback(flow, &claims, &"create").await }
         });
         let paused = judged.reached().await.expect("judged a creation");
-        let standing = if close_domains {
-            "assumed"
-        } else {
-            "awaiting_claim"
-        };
         world
             .db
             .execute_sql(&format!(
-                "UPDATE aster_forge_auth_accounts SET email = '{address}', \
-                 email_standing = '{standing}' WHERE id = {owner}"
+                "UPDATE aster_forge_auth_accounts SET email = '{address}' WHERE id = {owner}"
             ))
             .await
             .expect("the address taken");
@@ -160,10 +142,15 @@ pub(super) async fn a_taken_address_is_judged_again(backend: Backend) {
         }
         paused.release();
         let answer = create.join().await.expect("create").expect("an answer");
-        assert!(
-            matches!(answer, ExternalSignIn::Rejected(rejection) if rejection == expected),
-            "{subject}: {answer:?}"
-        );
+        let expected = if close_domains {
+            matches!(
+                answer,
+                ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
+            )
+        } else {
+            matches!(answer, ExternalSignIn::SignInToLink { .. })
+        };
+        assert!(expected, "{subject}: {answer:?}");
         assert_eq!(links_of(&world, subject).await, 0);
         set_policy(&world, |policy| policy.allowed_domains = None);
     }

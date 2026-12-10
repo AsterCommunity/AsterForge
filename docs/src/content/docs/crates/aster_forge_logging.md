@@ -147,13 +147,13 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 ## 初始化
 
 ```rust
-// 日志初始化之前的启动工作（aster_forge_config 的生成密钥、config.toml 迁移）把给运维的说明放进 notes
-let mut notes = aster_forge_logging::StartupNotes::new();
+// 产品的加载器把配置和日志初始化之前的启动工作（aster_forge_config 的 config.toml 迁移、生成密钥）返回的说明一起交回
+let LoadedConfig { config, notes } = load_config()?;
 let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(notes)?;
 // 持有 `_logging` 直到进程退出：drop 时冲刷并停止写入线程，冲刷 `log` 目标
 ```
 
-`init` 必须传入 `StartupNotes`：日志装好之前运行的启动工作（例如 `aster_forge_config` 的 `ensure_generated_secrets`、`migrate_config`）无处记日志，就把给运维的说明（只有 key 和路径，从不含值）按级别（`info`、`warn`）放进这个收集器。subscriber 装好后（`RUST_LOG` 那条之后），`init` 按各自级别逐条输出，消息是 "noted before logging started"，正文在 `note` 字段。参数是必填的，所以调用方忘不掉这些说明。事件的 target 是 `aster_forge_logging::startup_notes`。没能到达日志的说明在收集器 drop 时打印到 stderr，每行 `<level>: <text>`，不会丢：`init` 失败、某个命令根本不启动日志，以及被过滤掉的说明（例如 `level = "warn"` 时的 INFO 说明），因为这些说明本来就不是可有可无的。写 stderr 失败时忽略，drop 不会 panic。产品自己的启动说明也可以放进去（`notes.info(..)`、`notes.warn(..)`）；自己输出说明的产品（例如 CLI 的 JSON 输出）和测试用 `take()` 按顺序取走，取走的说明不再输出也不再打印。`std::process::exit` 和 `panic = "abort"` 不运行 drop，会丢掉收集器里还剩的说明：走这些路径之前先把收集器交给 `init` 或取走。
+`init` 必须传入 `StartupNotes`：日志装好之前运行的启动工作（`aster_forge_config` 的 `migrate_config`、`ensure_generated_secrets`）无处记日志，就把给运维的说明（只有 key 和路径，从不含值）按级别（`info`、`warn`）放进收集器交回（#613）：`migrate_config` 返回它，`ensure_generated_secrets` 收下它、在报告里交回（`into_parts()` 同时交出文件内容和它），产品的加载器把它和配置一起返回，`main` 交给 `init`。产品造不出空的收集器：没有 `new()` / `Default`；`StartupNotes` 是 `must_use`，丢掉返回值会警告。只有不做任何配置文件工作的程序（示例、工具）用 `StartupNotes::without_config_file()`，它出现在加载器旁边就是错误。`__from_config_loader()` 是给 `aster_forge_config` 的加载函数用的隐藏构造函数，产品不调用。subscriber 装好后（`RUST_LOG` 那条之后），`init` 按各自级别逐条输出，消息是 "noted before logging started"，正文在 `note` 字段。参数是必填的，所以调用方忘不掉这些说明。事件的 target 是 `aster_forge_logging::startup_notes`。没能到达日志的说明在收集器 drop 时打印到 stderr，每行 `<level>: <text>`，不会丢：`init` 失败、某个命令根本不启动日志，以及被过滤掉的说明（例如 `level = "warn"` 时的 INFO 说明），因为这些说明本来就不是可有可无的。写 stderr 失败时忽略，drop 不会 panic。产品自己的启动说明也可以放进去（`notes.info(..)`、`notes.warn(..)`）；自己输出说明的产品（例如 CLI 的 JSON 输出）和测试用 `take()` 按顺序取走，取走的说明不再输出也不再打印。`std::process::exit` 和 `panic = "abort"` 不运行 drop，会丢掉收集器里还剩的说明：走这些路径之前先把收集器交给 `init` 或取走。
 
 `init` 校验配置段、解析过滤、打开每个输出，然后先装 `tracing-log` 桥（只用 `log` 的库，比如 reqwest、rustls，通过它进入同一条总线；`LogTarget::Installed` 时不装，见下文），再装全局 subscriber。以下情况都返回 `LoggingInitError`，服务不应继续启动（Q-L1）：
 
@@ -193,7 +193,7 @@ assert!(!logs.text().contains("secret-value"));
 ```
 
 - 捕获只作用于 `capture` 的闭包或 `capture_future` 的 future，不装全局 subscriber，测试可以并行。
-- 捕获不受 callsite 由哪个线程先注册影响（#375）：`tracing-core` 缓存每个 callsite 的 interest，只登记了一个 dispatcher 时，callsite 首次注册只问注册线程自己的 default，且不持锁，不捕获的线程答出的 "never" 可能在捕获的 dispatcher 重建缓存之后才写入，把 callsite 对捕获藏起来。开了 `test-support` 时，本 crate 的宏在 callsite 之前（第一次捕获之前也一样）登记两个常驻、什么都不捕获的 dispatcher，此后每次注册都在读锁下询问所有 dispatcher，新捕获在写锁下重建缓存，过期答案无法覆盖。直接用 `tracing` 宏的 callsite 若恰好与这两个 dispatcher 的登记并发注册，仍可能漏掉。
+- 捕获不受 callsite 由哪个线程先注册影响（#375）：`tracing-core` 缓存每个 callsite 的 interest，只登记了一个 dispatcher 时，callsite 首次注册只问注册线程自己的 default，且不持锁，不捕获的线程答出的 "never" 可能在捕获的 dispatcher 重建缓存之后才写入，把 callsite 对捕获藏起来。宏展开在所有构建里都一样，callsite 上没有任何测试钩子（#490）。`CapturedLogs::new` 第一次被调用时登记两个常驻、什么都不捕获的 dispatcher，此后每次注册都在读锁下询问所有 dispatcher；每次 `capture` / `capture_future` 开始前都会重建 interest 缓存，用当前的捕获重新询问每个 callsite，所以捕获之前缓存下来的 "never"（不管来自哪个线程、是宏还是直接的 `tracing` callsite）不会把 callsite 藏起来。剩下的唯一窗口：一次在进程第一次捕获之前就开始、写入又落在某次 capture 调用的重建之后的注册，可能只对那一次调用藏起它的 callsite（需要某个线程在几微秒的临界区里被抢占，跨过捕获的创建和重建）。和原来 callsite 上的钩子相比，直接用 `tracing` 的 callsite 窗口更窄（原来是整个捕获的生命周期），本 crate 宏的 callsite 略宽（原来是关死的）；不加 callsite 钩子要彻底关死，只能靠在 `main` 之前运行的代码。
 - 捕获所有级别，所以能证明某个值在 TRACE 也不出现。
 - `events()` 给结构化的级别、target、消息、字段和外层 span；`text()` 每个事件一行。
 - 测试不需要依赖 `tracing` 或 `tracing-subscriber`。原来的 `aster_forge_test::logs::CapturedLogs`（feature `logs`）已删除（#295 L2），换成这里的 `CapturedLogs::new()`。

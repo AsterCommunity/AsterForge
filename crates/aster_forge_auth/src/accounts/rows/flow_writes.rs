@@ -24,12 +24,8 @@ use crate::credentials::PasswordHash;
 pub(in crate::accounts) enum RowWrite<'a> {
     /// A password change is due.
     RequirePasswordChange,
-    /// A temporary password: its hash and a password change due; an account awaiting a claim
-    /// becomes assumed (`claimed`).
-    TemporaryPassword {
-        hash: &'a PasswordHash,
-        claimed: bool,
-    },
+    /// A temporary password: its hash and a password change due.
+    TemporaryPassword { hash: &'a PasswordHash },
     /// Active or disabled.
     Status(AccountStatus),
     /// An account awaiting activation becomes assumed, and leaves its registration window.
@@ -63,19 +59,9 @@ pub(in crate::accounts) async fn write(
                 RowWrite::RequirePasswordChange => {
                     update.col_expr(Column::MustChangePassword, Expr::value(true))
                 }
-                RowWrite::TemporaryPassword { hash, claimed } => {
-                    let update = update
-                        .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
-                        .col_expr(Column::MustChangePassword, Expr::value(true));
-                    if *claimed {
-                        update.col_expr(
-                            Column::EmailStanding,
-                            Expr::value(StandingKind::Assumed.as_str()),
-                        )
-                    } else {
-                        update
-                    }
-                }
+                RowWrite::TemporaryPassword { hash } => update
+                    .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
+                    .col_expr(Column::MustChangePassword, Expr::value(true)),
                 RowWrite::Status(status) => {
                     update.col_expr(Column::Status, Expr::value(status.as_str()))
                 }

@@ -3,7 +3,7 @@
 //! again.
 
 use aster_forge_db::transaction::{begin, with_read_snapshot};
-use aster_forge_db::{Database, DatabaseConfig, ExecuteSql as _};
+use aster_forge_db::{DatabaseConfig, ExecuteSql as _};
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
@@ -115,13 +115,14 @@ async fn a_dropped_begin_rolls_back(url: &str, options: &str) {
     let (credentials, location) = url.rsplit_once('@').expect("credentials");
     let (server, database) = location.split_once('/').expect("database");
     let (proxy, address) = Proxy::start(server.to_owned()).await;
-    let handles = Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: format!("{credentials}@{address}/{database}{options}")
             .as_str()
             .into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .expect("connect");

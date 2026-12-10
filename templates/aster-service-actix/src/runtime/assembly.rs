@@ -46,10 +46,10 @@ pub async fn prepare_state(
         cache_metrics,
     )
     .await?;
-    let config_sync = aster_forge_config::system::build_config_sync_runtime_with_runtime_id(
+    let config_sync = aster_forge_config::system::build_config_sync_runtime(
         &config.config_sync,
         crate::PRODUCT_NAMESPACE,
-        instance.to_string(),
+        instance.clone(),
     )?;
     // The SMTP sender reads the runtime mail settings before each send; the in-memory sender is
     // test support only (`aster_forge_mail::testing`, #615).

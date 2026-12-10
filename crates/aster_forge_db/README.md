@@ -72,7 +72,7 @@ assert_eq!(snapshot.get(user), Some("g1")); // the stale overwrite, reproduced
 Points pause only tasks spawned by the scenario that armed them. The test's
 waits (`reached`, `join`) are bounded by a timeout whose error names the point
 or task; a paused task waits for the test. `join` reports cancellation and
-panics. The scenario composes with `transaction::test_support::fail_commit`
+panics. The scenario composes with `testing::commit_failure::fail_commit`
 (PostgreSQL only, #575).
 
 ## Documentation

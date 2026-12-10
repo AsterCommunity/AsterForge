@@ -273,7 +273,7 @@ cutover: stop old instances before the new one migrates. (#139)
   RemovesCredentials, LinkNotValid}`, for the reset page before its form) and
   `AccountFlows::confirm_password_reset(link, new_password, ctx)`, the one way a reset link sets a
   password (`PasswordReset::{Reset(ResetDone), PasswordTooLong, LinkNotValid}`). A dead link, or
-  one the account no longer takes (disabled, awaiting a claim, another address, past its
+  one the account no longer takes (disabled, another address, past its
   registration window, password sign-in off), is refused before any hash; the new password is
   hashed once outside the lock with the verifier's runtime; under the account's lock, within the
   `DeliveryDeadline`, the account is checked again, `PasswordSignIn` read from the policy now (a
@@ -312,9 +312,8 @@ cutover: stop old instances before the new one migrates. (#139)
   authoritative domains only in tokens it issued to its own members whose domain it verified (`ExternalAuthProfile::tenant()`, `domain_owner_verified()`: no foreign `idp`, `acct` absent or 0, `xms_edov` true; products enable the `xms_edov` optional claim), nOAuth and B2B guests.
   **Breaking for the unreleased API:** the new required hook; products drop
   `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`;
-  `ExternalAuthProfile` gains a crate-private `tenant` (build one with `ExternalAuthProfile::new`);
-  `ProviderCreated::EmailTaken { auth, owner }`; `ExternalAuthFieldProblem::{NotSingleTenant,
-  NotConfiguredTenant}`.
+  `ExternalAuthProfile` gains crate-private `tenant` and `domain_owner_verified` (build one with
+  `ExternalAuthProfile::new`); `ExternalAuthFieldProblem::{NotSingleTenant, NotConfiguredTenant}`.
 - **External mail step and link page (#230, #148)** — `ExternalFlows::request_email_verification`
   mails a link confirming an address the provider doesn't vouch for (reading no account; per
   identity and per address one a minute and three a day; the pending flow kept alive 15 minutes
@@ -412,8 +411,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `RequirePasswordChange` signs the account out everywhere; new sessions are restricted to the
     change and bearer sessions refused;
   - `TemporaryPassword(&NewPasswordHash, OtherWaysIn::{Keep, Remove})` sets it with a change due,
-    ends the sessions and the outstanding reset links, mails the "password changed" notice, turns
-    an account awaiting a claim assumed, and with `Remove` runs `remove_credentials_in`; a
+    ends the sessions and the outstanding reset links, mails the "password changed" notice, and
+    with `Remove` runs `remove_credentials_in`; a
     disabled account is refused. The hash comes from the new public
     `CredentialVerifier::hash_new_password`, within the sign-in's password limit: the one way to
     set an account's password (the reset uses it too);
@@ -524,7 +523,7 @@ cutover: stop old instances before the new one migrates. (#139)
     itself. The
     guarantee covers TOTP and recovery codes; an instance's email-code requirement stays the
     product's until Forge has email codes.
-  - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
+  - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`,
     `Unchecked`, `Assumed`, `Proven { at }`), `NewStanding` (only `AwaitingActivation` and
     `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`,
     `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
@@ -1832,7 +1831,7 @@ cutover: stop old instances before the new one migrates. (#139)
   attempt, each finished with that attempt's outcome; an unknown commit
   outcome is never replayed.
 - **Commit failure injection** — The `test-support` feature exposes
-  `transaction::test_support::fail_commit`, which makes a real SQLite or
+  `testing::commit_failure::fail_commit`, which makes a real SQLite or
   PostgreSQL COMMIT fail through a deferred foreign key so products can test
   their effects and error handling for an unknown commit outcome without
   changing repository signatures.
@@ -1994,6 +1993,33 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **No awaiting-claim standing until prepared accounts exist (#230)** — `EmailStanding` and
+  `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
+  aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a
+  `CorruptRow`, as any value the store doesn't write; a temporary password no longer changes the
+  standing; a reset is mailed to any active account the rows allow.
+  **Breaking for the unreleased API:** match arms on `AwaitingClaim` go.
+
+- **`aster_forge_webdav`: a PROPPATCH on a protected property answers 403 with
+  `DAV:cannot-modify-protected-property` (breaking, #661)** — RFC 4918 §9.2.1 and §16, applied to
+  the quota properties by RFC 4331 §3/§4. The reason travels typed from the plan to the
+  `propstat`; a 403 is never read back as "protected".
+  - New `DavProppatchOutcome { Protected, Status(StatusCode) }`. `plan_atomic_proppatch` returns
+    `DavProppatchAtomicPlan::outcomes` (was `statuses: Vec<StatusCode>`): a protected property is
+    `Protected`, the others `Status(424)`, or all `Status(200)`.
+  - `build_proppatch_item` takes `(DavProppatchOutcome, DavXmlElement)` (was `(u16, ..)`). Only
+    `Protected` writes `<D:error><D:cannot-modify-protected-property/></D:error>`, after the
+    `propstat`'s status (§14.22: `propstat (prop, status, error?, responsedescription?)`). A
+    product's own 403 (`Status(StatusCode::FORBIDDEN)`) stays bare, in a separate `propstat`.
+  - `DavPropStat` gains `error: Option<DavErrorCondition>`, written by the Multi-Status writer and
+    by DeltaV's nested responses. New `DavErrorCondition::CannotModifyProtectedProperty`.
+
+  | Before | After |
+  | --- | --- |
+  | `plan.statuses` | `plan.outcomes` |
+  | `build_proppatch_item(href, [(status.as_u16(), element)])` | `build_proppatch_item(href, [(outcome, element)])`; a product's own refusal is `DavProppatchOutcome::Status(status)` |
+  | `DavPropStat { status, properties }` | `DavPropStat { status, properties, error: None }` |
+
 - **`aster_forge_webdav`, `aster_forge_xml`: both WebDAV transports take the origin the same way,
   and XML refuses every DTD with no switch (breaking, #619)** — the Actix transport took the
   request's origin from `connection_info()`, which trusts `Forwarded` and `X-Forwarded-*`, while the
@@ -2028,6 +2054,69 @@ cutover: stop old instances before the new one migrates. (#139)
   | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
   | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
+- **Public API audit, part 4: startup and runtime database errors, and the reader typestate (breaking, #611)** —
+  - `DbError` is runtime-only: `Driver`, `CommitOutcomeUnknown`, `PastDeadline`, `Inferred`.
+    Opening a database fails with the new `DbOpenError`:
+    - `Config(DbConfigProblem)`: every configuration refusal. `UnsupportedUrlScheme`,
+      `BackendNotCompiled` and `Tls` (now `TlsNotCompiled`) moved into `DbConfigProblem`.
+    - `Connect(DriverError)`.
+    - `Server(ServerProblem)`: `TooOld`, `Unsupported`, `VersionUnreadable` (were `DbError::Server*`).
+
+    `DatabaseConfig::validate`, `DatabaseConfigInput::validate` and `resolve` return `DbConfigProblem`.
+  - Classification:
+    - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`:
+      `Unavailable` only when no connection was obtained, so the statement never reached the
+      server; a failed statement is `RolledBack` only on evidence: the server answered it with an
+      error of its own (a statement timeout included), it affected no row, or sea-orm refused it
+      for the backend before sending it; `OutcomeUnknown` otherwise (I/O, TLS or protocol
+      failures, a lost session, a disconnect inside a transaction included), since an autocommit
+      write may have applied) and
+      `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
+      as on `ForgeMigrationsError::kind()`. A URL option the driver refuses (sqlx's
+      `Error::Configuration`: an unknown `SQLite` option, an invalid `sslmode`) is
+      `DbOpenError::Connect` with `kind()` `Misconfigured`, and the connect retry no longer
+      repeats it.
+    - `DbError::commit_outcome_is_unknown()` is removed; use `kind() == DbErrorKind::OutcomeUnknown`.
+  - `DatabaseOpen::open` returns a `DbWriter` (the writer only, for the migrations).
+    `DbWriter::attach_reader(self)` returns the `DbHandles`, so the reader attaches exactly once
+    by type. `DbError::ReaderAlreadyAttached` is removed, and `DbHandles` has no `attach_reader`.
+    `DbWriter::close` closes the pool when startup stops before the reader.
+  - `DbHandles::single(db)` is behind the `test-support` feature: it skipped every check of
+    `open()`, so production handles come only from `DbWriter::attach_reader`. Enable
+    `aster_forge_db/test-support` in `[dev-dependencies]` for tests that wrap a connection.
+  - `lock::ensure_locked(txn, placeholder)` takes the placeholder as a whole `Model` and locks by
+    its primary key. The `ActiveModel` and the key-column array are gone, so a key column can no
+    longer be unset.
+    - It returns `DbError`. On `MySQL`, a placeholder that takes another unique key is
+      `DbError::Inferred { kind: UniqueConstraint }`, as `PostgreSQL` and `SQLite` report it,
+      instead of `DbErr::RecordNotFound`.
+- **Public API audit, part 3: helpers, test tools and the transaction docs (breaking, #611)** —
+  - Test tools are all under `aster_forge_db::testing`: `clock::LockAwareClock` (was
+    `aster_forge_db::clock::LockAwareClock`) and `commit_failure::fail_commit` (was
+    `transaction::test_support::fail_commit`), which now takes `&impl InTransaction`, so it can no
+    longer end an arbitrary pool session.
+  - Removed near-duplicates: `sort::order_by_id` (use `order_by_column`), `ping_database` (use
+    `db.ping().await.map_err(DbError::from)`), `DatabaseConfig::new` and
+    `DatabaseConfig::with_credentials` (build a `DatabaseConfig` with
+    `DatabaseConfigInput::resolve` or a literal, its `url` with `DatabaseUrl::credentials` or
+    `.into()`), and the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
+    `utc_date_time_column`).
+  - `SQLite` FTS5 search is `create_sqlite_fts(manager, &configs)` / `drop_sqlite_fts`, replacing
+    `sqlite_fts_up_statements` / `sqlite_fts_down_statements` + `execute_sqlite_statements(manager,
+    statements, context)` (now crate-private). `create_sqlite_fts` first checks with one query that
+    the `SQLite` has FTS5 and its `trigram` tokenizer (3.34.0) and refuses with a
+    `DbErr::Migration` naming what is missing; a failed statement is the driver's `DbErr`,
+    unchanged, instead of a `DbErr::Custom` string with the caller's context.
+  - The `Database` unit struct is removed: `DatabaseConfig::opener()` returns the `DatabaseOpen`
+    builder, so open with `config.opener().metrics(..).open().await`, not `Database::connect(&config)`,
+    which shared its name with `sea_orm::Database::connect` (and `connect` already means
+    `ForgeStore::connect`).
+  - The transaction boundaries no longer require `E: Display` of the product's error.
+  - The `transaction` module documents which boundary to use: writes default to
+    `with_transaction_retry(RetryConfig::deadlock(), ..)` (any `PostgreSQL`/`MySQL` write may be a
+    deadlock victim); plain `with_transaction` is for work that must not run twice or only reads.
+    A table of the six entry points says what each guarantees, and each boundary's
+    documentation starts with when to use it.
 - **One `ForgeStore::connect` (breaking, #611)** — `connect(&ready, config)` is the one way to
   build a store; `connect_with` is gone, and a store without configuration (`Config = ()`) passes
   `()`: `AuditLogStore::connect(&ready, ())`. Migration, for `ForgeStore` calls only (not sqlx's
@@ -2094,7 +2183,139 @@ cutover: stop old instances before the new one migrates. (#139)
   | `DavBackendErrorKind::InsufficientStorage` for any other failure | `DavBackendErrorKind::Internal` (500) |
   | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
   | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |
+- **No test hook at the logging macros' callsites (`aster_forge_logging`, #490)** — every
+  `info!`/`span!`/`enabled!` expansion called `__private::prepare_callsite()`, which with
+  `test-support` compiled in registered the capture's peer dispatchers. The call and the
+  function are gone: the expansion is the same in every build. `CapturedLogs::new` registers the
+  peers, and every `capture` / `capture_future` call rebuilds the interest cache first, so a
+  callsite first hit before the capture, on any thread, macro or direct `tracing`, is still
+  captured (#375 stays fixed, with one documented residual window: narrower than before for
+  direct `tracing` callsites, slightly wider for the macros'; the rebuild per capture call did
+  not change the middleware test binary's run time, 0.51–0.53 s on both). The test-only
+  `Level::from_tracing` and `RotatedName::stem` /
+  `extension` accessors are gone too. No API change.
 
+- **`aster_forge_config`: one read path, one cache (breaking, #613)** — the public API audit of
+  2026-12-09.
+  - A setting has one read, `ConfigKey::read`. `ConfigValueLookup` is sealed: its method takes a
+    crate-private argument, so a product can neither read a raw string through it nor implement it.
+    `SyncRuntimeConfig::{get, get_model}` and `SyncConfigSnapshot::{get, get_model, values}` are no
+    longer public. Products drop their `impl ConfigValueLookup for RuntimeConfig` and pass the
+    `SyncRuntimeConfig` (or a snapshot) to `ConfigKey::read` and to the registry; a cross-field
+    validator reads its sibling settings with `ConfigKey::read(lookup)`; "keep the last valid value"
+    is a `DerivedConfig`. `SyncRuntimeConfig::snapshot` is `test-support` only (a production build
+    cannot enable the feature); Drive's tests that read through `get_model`
+    (`tests/storage/azure_cors.rs`, `obs_cors.rs`) read the setting's `ConfigKey`.
+  - A setting is declared only in `define_config_registry!`, and is bound to its registry:
+    `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
+    type `Product` (in a hidden module the macro generates, so declare a registry at module
+    level, not in a function body), and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
+    declares `pub const SITE_NAME: ConfigKey<String, Product>`. A key reads only
+    `ConfigValueLookup<Product>`: `SyncRuntimeConfig<Product>`, `SyncConfigSnapshot<Product>` and
+    `CONFIG_REGISTRY.lookup(test_data)` (the `HashMap` / `BTreeMap` / closure lookups are gone),
+    so a key that another registry declares over the same stored key, with another type, does not
+    read this cache. `ConfigKey::new` is no longer public; the macro's `ConfigKey::__declare` and
+    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a marker value that only the
+    registry's declaration can make. Validators and key-taking helpers name the marker; the store,
+    the sync runtime and `DerivedConfig<D>` do not. Validators are `ConfigDependencyValidator<R>`; the definition's builder
+    methods (`in_category`, `validated_with`, ...) are on `ConfigDeclaration<R>`, and
+    `ConfigDefinition` holds the metadata; `ConfigRegistry::definitions()` is an iterator. The list
+    form (`static R = [A.definition(), ..];`) and the slice form (`static R = SLICE;`) are
+    removed. `ConfigCheck::cache` takes `&*arc` of the cache. **Migration:** declare the registry
+    as `ConfigRegistry<Product>`, alias the cache and the snapshot (`type RuntimeConfig =
+    SyncRuntimeConfig<Product>;`), move each `const KEY: ConfigKey<T> = ConfigKey::new(key,
+    default);` into the macro as `const KEY: T = (key, default)` with its builder calls, and wrap
+    test data in `CONFIG_REGISTRY.lookup(..)`. AsterDrive's `CONFIG_REGISTRY = ALL_CONFIGS` (its
+    `ConfigKey` adoption, AF #523, is still to come) is written in this form when it adopts.
+    `DerivedConfig<D>` and `SystemConfigStore` are unchanged.
+  - `SyncRuntimeConfig` is the only runtime cache and holds `SystemConfigEntry`: removed
+    `AsyncRuntimeConfig`, `AsyncConfigSnapshot`, `RuntimeConfigRecord` and the row-type parameter
+    of `SyncRuntimeConfig`, `SyncConfigSnapshot`, `Loaded`, `RuntimeConfigChange` and
+    `DerivedConfig` (the cache's parameter is now its registry's marker, above, not
+    `SystemConfigEntry`). `AsyncConfigStore` stays, for `ConfigCheck`.
+  - `SyncRuntimeConfig::new` and `Default` are removed: the cache is made only by
+    `load_at_startup`. A test's empty cache is
+    `SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()`.
+  - One reload path, `ConfigSyncRuntime::reload_subscription` with its check and reconcile
+    (#455): `ConfigReloadWorkerConfig`, `handle_config_reload_notification` and
+    `ConfigSyncRuntime::worker_config` are no longer public, and
+    `decode_config_reload_transport_payload` is removed (use `ConfigReloadMessage::decode`).
+  - `ConfigSyncRuntime` has two constructors, `new(namespace, runtime_id, notifier)` and
+    `disabled(namespace, runtime_id)`, and `build_config_sync_runtime(config, namespace,
+    runtime_id)` takes the process's runtime id: the runtime id is an
+    `aster_forge_utils::id::RuntimeId` everywhere, `ConfigReloadMessage.origin_runtime_id`
+    included (decoding validates it). Removed: `ConfigSyncRuntime::{disabled_for_test,
+    with_notifier_for_test, disabled_with_runtime_id}` and
+    `build_config_sync_runtime_with_runtime_id`. Tests pass `RuntimeId::generate()`.
+  - A reload message has no `source`: `ConfigNotificationSource` is removed (no receiver read
+    it), `publish_reload(keys)` takes only the keys, and a subscription yields the
+    `ConfigReloadMessage` (`ConfigChangeEvent`, an enum of one variant, is removed). Drive's
+    `Other("storage_topology")` / `Other("user_policy_group")` and every `Api` / `Cli` argument go.
+  - A notification is read only by `reload_subscription`: `ConfigNotification::recv` and
+    `ConfigSyncRuntime::notifier()` are no longer public. A test reads what a write published with
+    `InMemoryConfigNotifier::published()` (feature `test-support`), a `PublishedReloads` with
+    `next().await` and `try_next()`. Drive's CLI tests (`subscribe()` + `recv()` +
+    `reload_message()`) and its `SubscriptionProbe` move to `published()`; a test double that
+    records published keys (`RecordingNotifier`) still implements `ConfigChangeNotifier`.
+  - `[config_sync].backend` is `ConfigSyncBackend { Disabled, Redis }`: exactly `"disabled"` (the
+    default) or `"redis"`. Any other value, including `""` and `"none"`, which were read as
+    disabled, refuses startup with `config_sync.backend must be "disabled" or "redis"` (the value
+    is never quoted). `CONFIG_SYNC_BACKEND_DISABLED`, `CONFIG_SYNC_BACKEND_REDIS` and
+    `ConfigSyncConfig::default_backend` are removed.
+  - Observations: `ConfigReloadObservation.source` and `.status` are the enums
+    `ConfigReloadSource { Notification, PeriodicCheck }` and `ConfigReloadStatus { Ok, Error }`
+    (their `as_label()` gives the old `pubsub` / `periodic_check` and `ok` / `error`). The
+    connection observer is `aster_forge_events::EventConnectionObserver` with
+    `EventConnectionObservation` (`backoff` is a `Duration`); `ConfigSyncConnectionObservation`
+    and `ConfigSyncConnectionObserver` are removed.
+  - Write entries (#613). `ConfigRegistry::storage_value(lookup, key, &str)` is the write entry
+    for a stored string, registered key or custom: the helper both products wrote
+    (`contains_key ? normalize_value : custom_value`, AsterDrive and AsterYggdrasil
+    `src/config/system_config.rs`), moved into Forge; delete it there.
+    `SystemConfigUpsert.value` is an owned `StorageValue` (`SystemConfigUpsert` has no lifetime),
+    so a test helper can return an upsert. `rewrite_value_in`'s closure returns the rewritten
+    storage string (`Option<String>`), which the store checks with its registry in the
+    transaction: a refusal is `SystemConfigStoreError::RefusedValue` instead of a value the
+    closure could only drop with `.ok()`. `ensure_system_value_if_missing(key, value)` takes the
+    key and the storage string and checks it in its own transaction, reading the stored rows only
+    when the setting has a dependency validator, so a product no longer reads the whole table for
+    one seed. `ConfigRegistry::custom_value` is no longer public: `storage_value` makes a custom
+    key's value. Removed: `ConfigRegistry::validate_value_structure` (only a structure check; use
+    `validate_storage_value(value_type, value)`), `ConfigRegistry::value_to_normalized_storage`
+    (use `value_to_storage_for_key`), `SystemConfigStoreError::RewriteKeyMismatch`.
+  - A registry key that is empty or only whitespace (as `str::trim` sees it) no longer compiles:
+    `define_config_registry!`'s check used `is_empty` while the runtime check used
+    `trim().is_empty()`, so `" "` compiled and refused startup. The runtime check is gone with
+    `ConfigRegistry::validate_unique_keys`, and `ConfigDefinitionProblem::{EmptyKey,
+    DuplicateKey}` with it.
+  - One way to present a value and one audit string: `SystemConfigEntry::present` and
+    `config_value_audit_string`. `present_config_value`, `ConfigValue::from_storage_lossy` and
+    `ConfigValue::to_audit_string` are no longer public (AsterYggdrasil's one
+    `to_audit_string()` in `services/ops/config/system.rs` becomes `config_value_audit_string`).
+  - `GeneratedSecret::generate` is a `fn() -> String` and `SectionTransform::transform` (the
+    `TransformFn` type) a `fn(&mut dyn TableLike) -> Result<(), TransformRefusal>`: a declaration
+    is a constant whose function captures nothing. Pass the function or a non-capturing closure
+    without `&` (AsterYggdrasil `src/config/loader.rs`).
+  - No test code in the production paths (#613): the `config.toml` write path takes its test
+    hooks through a crate-private trait whose production implementation does nothing (the
+    `#[cfg(test)]` directory-sync failure field and branch are gone), and the reload
+    subscription's reconnect policy is a constructor argument instead of a `#[cfg(test)]`
+    setter. No public API change.
+  - Startup notes flow from the loader to `Logging::init`, with no way to start empty next to a
+    loader (#613; both products' adoption made the notes reach only stderr by creating their own
+    collector in the loader and an empty one at `init`). `migrate_config` returns the
+    `StartupNotes`; `migrate_config_read_only` returns `ReadOnlyConfig { content, notes }`;
+    `ensure_generated_secrets` takes the notes by value (run it after `migrate_config`) and its
+    `GeneratedSecretsReport` hands them back with the content, `into_parts() -> (String,
+    StartupNotes)`, the one way to take the report apart (`content()` and `into_notes()` are
+    gone), so a loader that loads the content holds the notes. No function takes `&mut
+    StartupNotes` any more. `StartupNotes` is `must_use`, and `StartupNotes::new()` / `Default`
+    are removed: a product's loader returns the notes with its config, and `main` passes them to
+    `Logging::init`. A program that does no configuration file work (an example, a tool) uses
+    `StartupNotes::without_config_file()`. The stderr-on-drop backstop is unchanged.
+    `GeneratedSecretsReport` is no longer `Clone`.
+  - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
+    `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.
@@ -2674,13 +2895,24 @@ cutover: stop old instances before the new one migrates. (#139)
   `TransactionOutcome::RolledBack` on `PostgreSQL` (the server rolls back a failed `COMMIT`) and
   `SQLite` (the transaction stays open and its drop queues the `ROLLBACK` ahead of any later
   statement), instead of `CommitOutcomeUnknown`. `MySQL` has no deferred constraints and keeps
-  "unknown" for any such failure. `transaction::test_support::fail_commit` no longer uses a
+  "unknown" for any such failure. `testing::commit_failure::fail_commit` no longer uses a
   deferred key, which is now a known rollback: it adds a deferred constraint trigger that ends the
   session (`pg_terminate_backend(pg_backend_pid())`) during `COMMIT`, a real unknown outcome
   (`kind()` `ConnectionLost`), and it refuses `SQLite` as well as `MySQL`. Tests of an unknown
   outcome move to PostgreSQL containers; at the Forge adoption that is
   AsterDrive `src/services/commit_effects/tests.rs` (`UnknownCommitOutcome` on SQLite lib tests)
   and AsterYggdrasil `src/services/texture/asset/lifecycle_tests.rs:821`.
+- **MySQL test leftovers are dropped off the test's path (#484)** — `MysqlTestContainer::start`
+  no longer drops the databases and users of exited processes one by one before returning (in
+  AsterYggdrasil one MySQL test once waited 712 s for 224 of them). One query reads which still
+  exist; the absent ones are forgotten, and the rest go to the server as one-shot events
+  (`aster_forge_test_reclaim` schema, 256 `DROP … IF EXISTS` each, continuing past a failure)
+  that run while the test goes on; a later `start` forgets them once they are gone. MySQL now
+  reclaims the current nextest run's exited processes too, as PostgreSQL does, instead of leaving
+  them all to the next run: measured on 200 schemas of 20 tables, creating them while an event
+  drops 200 others took 26.7 s against 32.1 s with no drops. The container setup turns the event
+  scheduler on (part of the endpoint identity). If the server takes no event, `start` drops them
+  itself as before and reports it on stderr.
 - **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
   were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
   `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC
@@ -2974,7 +3206,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
   → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
   `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
-  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
+  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are
+  (#611 later moves the last two under `testing`).
   The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
   crate root they were already re-exported at (`aster_forge_db::connection::Database` →
   `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →

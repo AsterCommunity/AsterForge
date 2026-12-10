@@ -4,19 +4,16 @@ use super::*;
 
 #[tokio::test]
 async fn disabled_config_sync_publish_is_noop() {
-    let runtime = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
+    let runtime = ConfigSyncRuntime::disabled(TEST_NAMESPACE, rid("runtime-a"));
 
-    runtime
-        .publish_reload(["feature"], ConfigNotificationSource::Api)
-        .await
-        .unwrap();
+    runtime.publish_reload(["feature"]).await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
 async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
     let table = Arc::new(crate::system::notification::check_tests::Table::default());
     let worker_table = table.clone();
-    let runtime = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
+    let runtime = ConfigSyncRuntime::disabled(TEST_NAMESPACE, rid("runtime-a"));
     let shutdown = CancellationToken::new();
     let worker_shutdown = shutdown.clone();
     let reconciles = Arc::new(AtomicUsize::new(0));
@@ -66,10 +63,11 @@ async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
 fn redis_config_sync_backend_requires_feature() {
     let result = build_config_sync_runtime(
         &ConfigSyncConfig {
-            backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+            backend: ConfigSyncBackend::Redis,
             endpoint: "redis://127.0.0.1:6379/0".into(),
         },
         TEST_NAMESPACE,
+        rid("runtime-a"),
     );
     let Err(error) = result else {
         panic!("redis config sync without redis-pubsub feature should fail");
@@ -86,37 +84,31 @@ fn redis_config_sync_backend_requires_feature() {
 async fn config_sync_runtime_publishes_namespaced_reload_messages() {
     let notifier = Arc::new(InMemoryConfigNotifier::default());
     let mut subscription = notifier.subscribe().await.unwrap();
-    let runtime = ConfigSyncRuntime::with_notifier_for_test(
+    let runtime = ConfigSyncRuntime::new(
         TEST_NAMESPACE,
-        "runtime-a",
+        rid("runtime-a"),
         notifier as SharedConfigChangeNotifier,
     );
 
-    runtime
-        .publish_reload(["b", "a", "a"], ConfigNotificationSource::Api)
-        .await
-        .unwrap();
+    runtime.publish_reload(["b", "a", "a"]).await.unwrap();
 
-    let message = subscription.recv().await.unwrap().reload_message().clone();
+    let message = subscription.recv().await.unwrap();
     assert_eq!(message.namespace, TEST_NAMESPACE);
-    assert_eq!(message.origin_runtime_id, "runtime-a");
+    assert_eq!(message.origin_runtime_id, rid("runtime-a"));
     assert_eq!(message.keys, vec!["a".to_string(), "b".to_string()]);
-    assert_eq!(message.source, ConfigNotificationSource::Api);
 }
 
 #[tokio::test]
 async fn reload_handler_filters_namespace_and_origin() {
-    let config = ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "runtime-a");
+    let config = ConfigReloadWorkerConfig {
+        namespace: TEST_NAMESPACE,
+        runtime_id: rid("runtime-a"),
+    };
     let reloads = Arc::new(AtomicUsize::new(0));
 
     let decision = handle_config_reload_notification(
         &config,
-        ConfigReloadMessage::new(
-            OTHER_NAMESPACE,
-            "runtime-b",
-            ["feature"],
-            ConfigNotificationSource::Api,
-        ),
+        ConfigReloadMessage::new(OTHER_NAMESPACE, rid("runtime-b"), ["feature"]),
         |_| async {
             reloads.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -128,12 +120,7 @@ async fn reload_handler_filters_namespace_and_origin() {
 
     let decision = handle_config_reload_notification(
         &config,
-        ConfigReloadMessage::new(
-            TEST_NAMESPACE,
-            "runtime-a",
-            ["feature"],
-            ConfigNotificationSource::Api,
-        ),
+        ConfigReloadMessage::new(TEST_NAMESPACE, rid("runtime-a"), ["feature"]),
         |_| async {
             reloads.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -145,12 +132,7 @@ async fn reload_handler_filters_namespace_and_origin() {
 
     let decision = handle_config_reload_notification(
         &config,
-        ConfigReloadMessage::new(
-            TEST_NAMESPACE,
-            "runtime-b",
-            ["feature"],
-            ConfigNotificationSource::Api,
-        ),
+        ConfigReloadMessage::new(TEST_NAMESPACE, rid("runtime-b"), ["feature"]),
         |_| async {
             reloads.fetch_add(1, Ordering::SeqCst);
             Ok(())

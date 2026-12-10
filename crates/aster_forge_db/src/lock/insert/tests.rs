@@ -290,24 +290,33 @@ async fn a_stamp_after_the_row_is_deleted_is_row_gone() {
 async fn ensure_inserts_the_placeholder_or_keeps_the_row() {
     let db = sqlite(SCHEMA).await;
     let clock = clock(&ManualClock::new(at(T0)));
+    let placeholder = || keyed::Model {
+        key: "n".to_owned(),
+        alias: "alias-n".to_owned(),
+        created_at: DateTime::UNIX_EPOCH,
+        expires_at: DateTime::UNIX_EPOCH,
+    };
     let now = crate::transaction::with_transaction(&db, async |txn| {
-        let ensured = ensure_locked(txn, counted_row("n", 0), [counted::Column::Name]).await?;
+        let ensured = ensure_locked(txn, placeholder()).await?;
         let first = clock.now(&ensured);
         #[expect(
             clippy::disallowed_methods,
             reason = "test fixture: changes the one row the transaction already holds"
         )]
-        counted::Entity::update_many()
-            .col_expr(counted::Column::Hits, sea_orm::sea_query::Expr::value(5))
+        keyed::Entity::update_many()
+            .col_expr(
+                keyed::Column::ExpiresAt,
+                sea_orm::sea_query::Expr::value(at(T0)),
+            )
             .exec(txn)
             .await?;
-        let again = ensure_locked(txn, counted_row("n", 0), [counted::Column::Name]).await?;
+        let again = ensure_locked(txn, placeholder()).await?;
         Ok::<_, crate::DbError>((first, clock.now(&again)))
     })
     .await
     .expect("transaction");
     assert_eq!(now, (Ok(at(T0)), Ok(at(T0))));
-    let rows = counted::Entity::find().all(&db).await.expect("rows");
+    let rows = keyed::Entity::find().all(&db).await.expect("rows");
     assert_eq!(rows.len(), 1);
-    assert_eq!((rows[0].name.as_str(), rows[0].hits), ("n", 5));
+    assert_eq!((rows[0].key.as_str(), rows[0].expires_at), ("n", at(T0)));
 }

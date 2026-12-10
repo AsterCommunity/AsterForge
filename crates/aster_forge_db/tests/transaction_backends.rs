@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
-use aster_forge_db::transaction::test_support::fail_commit;
+use aster_forge_db::testing::commit_failure::fail_commit;
 use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
 };
@@ -23,8 +23,11 @@ use tokio::sync::{Barrier, Notify};
 use tokio::task::LocalSet;
 
 /// Opens the writer only, as these tests need a bare connection.
-async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
-    aster_forge_db::Database::connect(config)
+async fn connect(
+    config: &DatabaseConfig,
+) -> Result<sea_orm::DatabaseConnection, aster_forge_db::DbOpenError> {
+    config
+        .opener()
         .open()
         .await
         .map(|handles| handles.writer().clone())
@@ -126,7 +129,11 @@ async fn assert_snapshot_rejects_writes(db: &DatabaseConnection) {
     })
     .await
     .expect_err("a read-only snapshot must reject writes");
-    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(
+        error.kind(),
+        aster_forge_db::DbErrorKind::RolledBack,
+        "{error:?}"
+    );
     assert_eq!(count(db).await.expect("count"), 3);
 }
 
@@ -355,7 +362,11 @@ async fn assert_injected_commit_failure_is_unknown(db: &DatabaseConnection) {
         )
         .await
         .expect_err("the injected commit failure must surface");
-        assert!(error.commit_outcome_is_unknown(), "{error:?}");
+        assert_eq!(
+            error.kind(),
+            aster_forge_db::DbErrorKind::OutcomeUnknown,
+            "{error:?}"
+        );
         assert_eq!(
             *outcome.lock().expect("outcome lock"),
             Some(TransactionOutcome::CommitOutcomeUnknown)
@@ -390,7 +401,11 @@ async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConne
     )
     .await
     .expect_err("an aborted transaction did not commit");
-    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(
+        error.kind(),
+        aster_forge_db::DbErrorKind::RolledBack,
+        "{error:?}"
+    );
     assert_eq!(
         *outcome.lock().expect("outcome lock"),
         Some(TransactionOutcome::RolledBack)
@@ -431,7 +446,7 @@ async fn assert_commit_failure_injection_is_unsupported(db: &DatabaseConnection)
         .await
         .expect_err("injection must refuse on MySQL");
     assert!(error.to_string().contains("not supported"), "{error}");
-    assert!(!error.commit_outcome_is_unknown());
+    assert_eq!(error.kind(), aster_forge_db::DbErrorKind::RolledBack);
 }
 
 /// Effects that record their outcome and signal when they ran.
@@ -530,7 +545,7 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
         "{error:?}"
     );
     assert!(
-        !error.commit_outcome_is_unknown(),
+        (error.kind() == aster_forge_db::DbErrorKind::RolledBack),
         "a serialization failure proves the rollback: {error:?}"
     );
     assert_eq!(second_outcome, Some(TransactionOutcome::RolledBack));

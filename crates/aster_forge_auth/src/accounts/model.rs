@@ -34,8 +34,6 @@ impl AccountStatus {
 pub enum EmailStanding {
     /// Registered and not activated yet: cannot sign in.
     AwaitingActivation,
-    /// Prepared by an administrator for someone who has not claimed it yet: cannot sign in.
-    AwaitingClaim,
     /// May sign in; nobody ever vouched for the address.
     Unchecked,
     /// May sign in; the instance's rules accepted the address without a mail to it.
@@ -58,7 +56,7 @@ impl EmailStanding {
     #[must_use]
     pub const fn may_sign_in(self) -> bool {
         match self {
-            Self::AwaitingActivation | Self::AwaitingClaim => false,
+            Self::AwaitingActivation => false,
             Self::Unchecked | Self::Assumed | Self::Proven { .. } => true,
         }
     }
@@ -68,7 +66,6 @@ impl EmailStanding {
     pub const fn kind(self) -> StandingKind {
         match self {
             Self::AwaitingActivation => StandingKind::AwaitingActivation,
-            Self::AwaitingClaim => StandingKind::AwaitingClaim,
             Self::Unchecked => StandingKind::Unchecked,
             Self::Assumed => StandingKind::Assumed,
             Self::Proven { .. } => StandingKind::Proven,

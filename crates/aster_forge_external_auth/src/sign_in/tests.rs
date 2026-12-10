@@ -626,7 +626,7 @@ async fn a_vouched_address_creates_the_account(backend: Backend) {
 
 /// No address, an unverified one, a Microsoft or QQ "verified" one, or creation after mail: the
 /// mail step, which keeps only an address the provider vouches for. An address an account has:
-/// sign in to link (awaiting a claim: ask the administrator). Outside the domain list or
+/// sign in to link. Outside the domain list or
 /// registration closed: refused. Nothing is created or linked in any of these.
 async fn a_new_identity_is_judged(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -685,19 +685,6 @@ async fn a_new_identity_is_judged(backend: Backend) {
         ExternalSignIn::SignInToLink { .. }
     ));
     assert_eq!(links_of(&world, "n5").await, 0, "O46: nothing is linked");
-    let user6 = account_by(&world, "user6@example.com").await;
-    world
-        .db
-        .execute_sql(&format!(
-            "UPDATE aster_forge_auth_accounts SET email_standing = 'awaiting_claim' WHERE id = {}",
-            user6.id().get()
-        ))
-        .await
-        .expect("awaiting a claim");
-    assert!(matches!(
-        finish(&world, &profile("n6", Some("user6@example.com"), true)).await,
-        ExternalSignIn::Rejected(ExternalRejection::AskYourAdministrator)
-    ));
     set_policy(&world, |policy| {
         policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
     });
@@ -714,7 +701,7 @@ async fn a_new_identity_is_judged(backend: Backend) {
         ExternalSignIn::Rejected(ExternalRejection::RegistrationClosed)
     ));
     assert!(world.product.0.created.lock().expect("created").is_empty());
-    for subject in ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"] {
+    for subject in ["n1", "n2", "n3", "n4", "n5", "n7", "n8"] {
         assert_eq!(
             links_of(&world, subject).await,
             0,

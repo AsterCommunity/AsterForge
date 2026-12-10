@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use aster_forge_config::system::{SystemConfigStore, SystemConfigStoreConfig};
-use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::schema::ForgeStore as _;
+use aster_forge_db::testing::clock::LockAwareClock;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction;
 use aster_forge_utils::time::{ManualClock, TimeSource};
@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 use super::common::{Backend, migrate_config, second_connection};
-use super::{COORDINATION_TIMEOUT, SEED_CONFIG, seed_checked, seed_value, upsert};
+use super::{COORDINATION_TIMEOUT, SEED_CONFIG, seed_value, upsert};
 use aster_forge_test::database::TestDatabase;
 
 /// 2027-01-15T08:00:00Z.
@@ -123,7 +123,7 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
     let ensuring_store = store.clone();
     let mut ensuring = tokio::spawn(async move {
         ensuring_store
-            .ensure_system_value_if_missing(&seed_checked("site_name", "waited"))
+            .ensure_system_value_if_missing("site_name", "waited")
             .await
     });
     wait_for_lock_waiter(

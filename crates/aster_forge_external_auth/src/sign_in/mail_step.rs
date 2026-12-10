@@ -4,7 +4,6 @@
 
 use std::time::Duration;
 
-use aster_forge_auth::accounts::EmailStanding;
 use aster_forge_auth::flows::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
 use aster_forge_auth::sign_in::FirstFactor;
 use aster_forge_auth::stage::{Cooldown, Flow, Identity, NoAccount, Open, Provider, Token};
@@ -66,8 +65,6 @@ pub enum MailStepRejection {
     DomainNotAllowed,
     /// The instance takes no new accounts.
     RegistrationClosed,
-    /// The address belongs to an account an administrator prepared (claimed in K9).
-    AskYourAdministrator,
     /// The identity was linked meanwhile: "sign in with the provider again".
     SignInWithProviderAgain,
     /// No free username came of the provider's claims: "try again".
@@ -338,9 +335,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     /// lock, with the address proven by its mailbox: no account has it and registration is open
     /// (whatever the provider's account creation): the account is created (proven, no password),
     /// the identity linked, the link and the flow spent; an account has it: its owner signs in to
-    /// link (the link stays unused; a mailbox never links); awaiting a claim: "ask your
-    /// administrator"; registration closed: refused; the identity linked meanwhile: "sign in with
-    /// the provider again".
+    /// link (the link stays unused; a mailbox never links); registration closed: refused; the
+    /// identity linked meanwhile: "sign in with the provider again".
     ///
     /// # Errors
     ///
@@ -370,17 +366,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 MailStepRejection::SignInWithProviderAgain,
             ));
         }
-        let owner = self
+        if self
             .stores
             .accounts
             .find_by_email_in(&self.stores.db, &address)
-            .await?;
-        if let Some(owner) = owner {
-            if matches!(owner.standing(), EmailStanding::AwaitingClaim) {
-                return Ok(MailStepConfirmation::Rejected(
-                    MailStepRejection::AskYourAdministrator,
-                ));
-            }
+            .await?
+            .is_some()
+        {
             return Ok(MailStepConfirmation::SignInToLink {
                 return_path: flow.return_path,
             });
@@ -492,13 +484,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             {
                 ProviderCreated::Held(held) => break held,
                 ProviderCreated::UsernameTaken(back) => auth = back,
-                ProviderCreated::EmailTaken { owner, .. } => {
-                    // Taken since the look-up (the owner read under a shared lock), judged as the
-                    // look-up judges it: one awaiting a claim is the administrator's, any other
-                    // owner signs in to link.
-                    if matches!(owner.standing(), EmailStanding::AwaitingClaim) {
-                        return Err(Abort::Refused(MailStepRejection::AskYourAdministrator));
-                    }
+                ProviderCreated::EmailTaken(_) => {
+                    // Taken since the look-up: its owner signs in to link.
                     return Ok(MailStepConfirmation::SignInToLink {
                         return_path: flow.return_path.clone(),
                     });

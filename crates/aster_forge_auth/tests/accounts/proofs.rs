@@ -186,7 +186,7 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
 }
 
 /// At sign-in an account that may not sign in is absent (47, 2026-12-09): with its right password,
-/// one awaiting activation, one awaiting a claim and a disabled one get what an unknown name gets,
+/// one awaiting activation and a disabled one get what an unknown name gets,
 /// attempt for attempt, the backoff starting on the same attempt; the right password never resets
 /// it. One that may sign in is accepted.
 pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend: Backend) {
@@ -194,7 +194,6 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
     let _alice = alice(&db, &store).await;
     for (username, standing) in [
         ("aaron", NewStanding::AwaitingActivation),
-        ("claire", NewStanding::Assumed),
         ("dennis", NewStanding::Assumed),
     ] {
         let _made = create_with(
@@ -207,11 +206,6 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
         .await
         .account();
     }
-    execute(
-        &db,
-        &format!("UPDATE {TABLE} SET email_standing = 'awaiting_claim' WHERE username = 'claire'"),
-    )
-    .await;
     execute(
         &db,
         &format!("UPDATE {TABLE} SET status = 'disabled' WHERE username = 'dennis'"),
@@ -266,7 +260,7 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
         ],
         "an unknown name backs off on the fourth attempt"
     );
-    for name in ["aaron", "claire", "dennis"] {
+    for name in ["aaron", "dennis"] {
         assert_eq!(
             outcomes(name).await,
             unknown,

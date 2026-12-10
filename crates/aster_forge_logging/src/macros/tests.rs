@@ -181,3 +181,66 @@ fn the_message_literal_stays_the_event_body() {
     assert_eq!(event.fields, [("attempt", "2".to_owned())]);
     assert_eq!(event.spans[0].fields, [("attempt", "1".to_owned())]);
 }
+
+/// The source of every module a macro expansion reaches: the macros, `__private`, and what they
+/// name. [`no_test_support_reaches_a_callsite`] scans each, and fails when an expansion reaches a
+/// module missing here.
+const REACHED: [(&str, &str); 4] = [
+    ("macros", include_str!("../macros.rs")),
+    ("__private", include_str!("../__private.rs")),
+    ("span", include_str!("../span.rs")),
+    ("fields", include_str!("../fields.rs")),
+];
+
+/// The module an expansion reaches through `$crate::item` or `crate::item`: a module by its
+/// name, one of the macros by `macros`, a re-exported type by its module. An item not known here
+/// fails the test, so a new reach is listed in [`REACHED`] before it is trusted.
+fn module_of(item: &str, macros: &str) -> &'static str {
+    match item {
+        "__private" => "__private",
+        "span" | "Span" => "span",
+        "fields" => "fields",
+        _ if macros.contains(&format!("macro_rules! {item} ")) => "macros",
+        _ => panic!("a macro expansion reaches `{item}`: add its module to REACHED"),
+    }
+}
+
+/// The code of `source`, without comments (doc links name items the code does not reach) and
+/// without the module's own `#[cfg(test)] mod tests;`.
+fn code(source: &str) -> String {
+    source
+        .replace("#[cfg(test)]\nmod tests;", "")
+        .lines()
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The macros expand to the same code in every build: no `cfg` and no test-support call in the
+/// macro definitions or in any module their expansions reach, so a production callsite carries
+/// no test hook (#490).
+#[test]
+fn no_test_support_reaches_a_callsite() {
+    let macros = REACHED[0].1;
+    let listed: Vec<&str> = REACHED.iter().map(|(module, _)| *module).collect();
+    for (module, source) in REACHED {
+        let code = code(source);
+        // Every module this one names through `$crate::` or `crate::` is scanned too.
+        for (index, _) in code.match_indices("crate::") {
+            let item: String = code[index + "crate::".len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !item.is_empty() {
+                let reached = module_of(&item, macros);
+                assert!(
+                    listed.contains(&reached),
+                    "{module} reaches unlisted {reached}"
+                );
+            }
+        }
+        for needle in ["cfg(", "test_support", "test-support"] {
+            assert!(!code.contains(needle), "{module}.rs contains `{needle}`");
+        }
+    }
+}

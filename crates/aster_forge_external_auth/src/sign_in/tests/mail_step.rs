@@ -116,8 +116,8 @@ async fn a_confirmed_mail_creates_the_account(backend: Backend) {
     database.cleanup().await;
 }
 
-/// An address with an account: its owner signs in to link, and the mailbox links nothing; one
-/// awaiting a claim: "ask your administrator"; once the flow is declined, nothing.
+/// An address with an account: its owner signs in to link, and the mailbox links nothing; once
+/// the flow is declined, nothing.
 async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
@@ -140,18 +140,6 @@ async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
             ExternalSignIn::VerificationRequired { .. }
         ),
         "nothing linked"
-    );
-    world
-        .db
-        .execute_sql(
-            "UPDATE aster_forge_auth_accounts SET email_standing = 'awaiting_claim', \
-             email_proven_at = NULL WHERE email = 'user3@example.com'",
-        )
-        .await
-        .expect("awaiting a claim");
-    assert_eq!(
-        confirm(&world, &secret, &link).await.rejection(),
-        Some(MailStepRejection::AskYourAdministrator)
     );
     world
         .flows

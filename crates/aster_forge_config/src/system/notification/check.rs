@@ -9,15 +9,13 @@ use tokio::time::Instant as CheckInstant;
 
 use crate::{
     Result,
-    system::{AsyncConfigStore, SyncRuntimeConfig},
+    system::{AsyncConfigStore, runtime::CheckedCache},
 };
 
-use super::message::{
-    ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
-};
+use super::message::{ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig};
 use super::supervisor::{
-    ConfigReloadObserver, ConfigReloadReconnectPolicy, PERIODIC_CHECK, observe_config_reload,
-    report_reload_failure, report_reload_success,
+    ConfigReloadObserver, ConfigReloadReconnectPolicy, ConfigReloadSource, ConfigReloadStatus,
+    PERIODIC_CHECK, observe_config_reload, report_reload_failure, report_reload_success,
 };
 
 /// The longest wait between two periodic checks of a config-sync subscription ([`ConfigCheck`]).
@@ -31,8 +29,9 @@ pub const CONFIG_CHECK_INTERVAL: Duration = Duration::from_mins(3);
 /// What the periodic check of a config-sync subscription compares: the stored rows and the cache
 /// this process reads its configuration from.
 ///
-/// A key counts as changed when [`SyncRuntimeConfig::replace`] with the stored rows would report
-/// it. So a change that waits for a restart does not count, and neither does a row where only
+/// A key counts as changed when
+/// [`SyncRuntimeConfig::replace`](crate::system::SyncRuntimeConfig::replace) with the stored rows
+/// would report it. So a change that waits for a restart does not count, and neither does a row where only
 /// `updated_at` or `updated_by` moved.
 #[derive(Clone, Copy)]
 pub struct ConfigCheck<'a> {
@@ -40,8 +39,10 @@ pub struct ConfigCheck<'a> {
     /// committed change.
     pub store: &'a dyn AsyncConfigStore,
     /// The cache the callbacks load into, with every stored row as it is. A cache that leaves rows
-    /// out or changes them differs at every check, and is reloaded each time.
-    pub cache: &'a SyncRuntimeConfig,
+    /// out or changes them differs at every check, and is reloaded each time. Any registry's
+    /// [`SyncRuntimeConfig`](crate::system::SyncRuntimeConfig): the check compares rows and reads
+    /// no setting.
+    pub cache: &'a dyn CheckedCache,
 }
 
 /// When the next check runs. It keeps no rows: each check compares the table with the cache as it
@@ -133,16 +134,15 @@ where
     let started = Instant::now();
     let result = reload(ConfigReloadMessage::new(
         config.namespace.clone(),
-        config.runtime_id.as_str(),
+        config.runtime_id.clone(),
         keys,
-        ConfigNotificationSource::Other(PERIODIC_CHECK.to_string()),
     ))
     .await;
     observe_config_reload(
         observer,
-        PERIODIC_CHECK,
+        ConfigReloadSource::PeriodicCheck,
         ConfigReloadDecision::Reloaded,
-        if result.is_ok() { "ok" } else { "error" },
+        ConfigReloadStatus::of(&result),
         changed_keys,
         started,
     );

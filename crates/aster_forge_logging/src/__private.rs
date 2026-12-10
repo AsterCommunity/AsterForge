@@ -11,15 +11,6 @@ pub use tracing::{Level, enabled, event, span};
 
 pub use crate::span::{tracing_span, wrap_span};
 
-/// Runs before every callsite the macros expand to. With test support compiled in, it registers
-/// the capture's peer dispatchers before the callsite's first registration (see
-/// `test_support::register_peer_dispatchers`); otherwise it is empty.
-#[inline]
-pub fn prepare_callsite() {
-    #[cfg(any(test, feature = "test-support"))]
-    crate::test_support::register_peer_dispatchers();
-}
-
 /// Whether `name` may name a field: it is not in [`DENIED`](crate::fields::DENIED). `name` is
 /// what `stringify!` gives, which keeps a raw identifier's `r#`; `r#token` is the identifier
 /// `token`, so the prefix is dropped before comparing.

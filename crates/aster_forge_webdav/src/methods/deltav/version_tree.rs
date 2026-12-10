@@ -167,7 +167,11 @@ fn version_multistatus_item(
         version.href,
         groups
             .into_iter()
-            .map(|(status, properties)| DavPropStat { status, properties })
+            .map(|(status, properties)| DavPropStat {
+                status,
+                properties,
+                error: None,
+            })
             .collect(),
     )
 }

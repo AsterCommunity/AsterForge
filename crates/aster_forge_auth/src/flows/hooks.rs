@@ -322,8 +322,8 @@ pub enum AccountEvent {
     /// [`Self::PasswordReset`].
     CredentialsRemoved,
     /// A reset link found live before the lock was refused under it (the account is disabled,
-    /// awaiting a claim, has another address now, is past its registration window, has no
-    /// profile, the product does not admit it, or password sign-in is off). The link is not
+    /// has another address now, is past its registration window, has no profile, the product
+    /// does not admit it, or password sign-in is off). The link is not
     /// checked again before the refusal: it may have been spent or expired meanwhile.
     ResetRefused,
     /// The account changed its own password in one of its sessions
