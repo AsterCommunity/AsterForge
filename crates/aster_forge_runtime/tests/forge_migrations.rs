@@ -13,13 +13,13 @@
 
 use aster_forge_db::ExecuteSql as _;
 
-use aster_forge_db::SchemaGap;
-use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec};
+use aster_forge_db::schema::SchemaGap;
+use aster_forge_db::schema::{ForgeReady, SchemaCheckError, TableSpec};
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
     ForgeMigrationsAssemblyError, ForgeMigrationsError, MigrationLockOptions,
-    inspect_forge_history, run_product_migrations, verify_forge_migrations_applied,
+    inspect_forge_history, run_product_migrations,
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
@@ -28,6 +28,7 @@ use aster_forge_runtime::{
 };
 use aster_forge_test::database::TestDatabase;
 use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::async_trait::async_trait;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
@@ -155,15 +156,6 @@ fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-runtime-forge-migrations-test")
 }
 
-/// The recorded names of every entry of `forge`, in run order (all of them are pending on an
-/// empty database).
-async fn forge_names(db: &DatabaseConnection, forge: &ForgeMigrations) -> Vec<String> {
-    match verify_forge_migrations_applied(db, forge).await {
-        Err(ForgeMigrationsError::Pending(pending)) => pending.not_applied,
-        other => panic!("an empty history has every entry pending: {other:?}"),
-    }
-}
-
 async fn reset(db: &DatabaseConnection) {
     for table in [
         "product_items",
@@ -242,25 +234,23 @@ async fn fresh_database(db: &DatabaseConnection) {
         inspect_forge_history(db, &forge()).await.expect("inspect"),
         ForgeHistory::Empty
     );
-    let names = forge_names(db, &forge()).await;
+    let ready = migrate(db, forge()).await;
+    let expected = history(db, FORGE_MIGRATION_TABLE).await;
     assert!(
-        names
+        expected
             .iter()
             .all(|name| name.starts_with("com.astercosm.forge.")),
-        "{names:?}"
+        "{expected:?}"
     );
     assert!(
-        names.contains(&"com.astercosm.forge.runtime/m20261204_000001_runtime_leases".to_owned())
+        expected
+            .contains(&"com.astercosm.forge.runtime/m20261204_000001_runtime_leases".to_owned())
     );
-    let ready = migrate(db, forge()).await;
-    let mut expected = names.clone();
-    expected.sort();
-    assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
     assert_eq!(
         history(db, "seaql_migrations").await,
         vec!["m20261202_000001_product_table".to_owned()]
     );
-    assert_eq!(tables(&ready).len(), names.len(), "one table per set");
+    assert_eq!(tables(&ready).len(), expected.len(), "one table per set");
     assert!(tables(&ready).contains(&"aster_forge_runtime_leases"));
     assert_eq!(
         inspect_forge_history(db, &forge()).await.expect("inspect"),
@@ -291,13 +281,13 @@ async fn extend_order_does_not_matter(db: &DatabaseConnection) {
             .extend(extra_set())
             .extend(aster_forge_runtime::migrations())
     };
-    let names = forge_names(db, &runtime_first()).await;
-    assert_eq!(names.len(), 2, "{names:?}");
-    assert_eq!(forge_names(db, &extra_first()).await, names);
+    let first = tables(&migrate(db, runtime_first()).await);
+    let expected = history(db, FORGE_MIGRATION_TABLE).await;
+    assert_eq!(expected.len(), 2, "{expected:?}");
+    reset(db).await;
     let ready = migrate(db, extra_first()).await;
-    let mut expected = names;
-    expected.sort();
     assert_eq!(history(db, FORGE_MIGRATION_TABLE).await, expected);
+    assert_eq!(tables(&ready), first);
     assert_eq!(tables(&migrate(db, runtime_first()).await), tables(&ready));
 }
 
@@ -433,7 +423,7 @@ async fn assert_refused_unchanged(db: &DatabaseConnection, recorded: &[&str]) {
         "no Forge entry was recorded"
     );
     assert!(matches!(
-        verify_forge_migrations_applied(db, &forge()).await,
+        inspect_forge_history(db, &forge()).await,
         Err(ForgeMigrationsError::UnknownHistory(_))
     ));
 }
@@ -679,10 +669,13 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
     assert!(located("app.seaql_migrations").await);
     assert!(!located("public.aster_forge_runtime_leases").await);
     assert!(!located("public.aster_forge_migrations").await);
-    let error = verify_forge_migrations_applied(&public, &forge())
-        .await
-        .expect_err("nothing is applied in public");
-    assert!(matches!(error, ForgeMigrationsError::Pending(_)), "{error}");
+    assert_eq!(
+        inspect_forge_history(&public, &forge())
+            .await
+            .expect("inspect public"),
+        ForgeHistory::Empty,
+        "nothing is applied in public"
+    );
     app.close().await.expect("close");
     public.close().await.expect("close");
     database.cleanup().await;

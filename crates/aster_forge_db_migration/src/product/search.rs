@@ -27,8 +27,6 @@ pub struct SqliteFtsConfig<'a> {
 ///
 /// The emitted SQL is frozen: shipped product migrations replay it on fresh databases, so it
 /// never changes (its update trigger fires on the indexed columns only; ids are not updated).
-/// Tables keyed by another integer column, or whose key can change, use
-/// [`sqlite_fts_up_statements_with_rowid`].
 ///
 /// # Errors
 ///
@@ -81,88 +79,6 @@ pub fn sqlite_fts_up_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<Stri
             config.source_table,
             config.virtual_table,
             update_assignments,
-        ),
-    ])
-}
-
-/// Builds the `SQLite` FTS5 table, backfill, and synchronization trigger statements, keyed by
-/// `rowid_column`.
-///
-/// `rowid_column` is the integer key of `source_table` that becomes the FTS `rowid` in the
-/// backfill and all three triggers, for example `user_id` on a table keyed by it. Query with the
-/// same column through `aster_forge_db::search_query::sqlite_fts_match_condition`. The down
-/// statements do not depend on it.
-///
-/// # Errors
-///
-/// Returns an error when the configuration or `rowid_column` contains an invalid identifier, or
-/// when there are no indexed columns.
-pub fn sqlite_fts_up_statements_with_rowid(
-    config: &SqliteFtsConfig<'_>,
-    rowid_column: &str,
-) -> Result<Vec<String>, DbErr> {
-    validate_sqlite_fts_config(config)?;
-    validate_identifier(rowid_column)?;
-    let column_list = config.columns.join(", ");
-    let new_values = config
-        .columns
-        .iter()
-        .map(|column| format!("new.{column}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    // The update trigger fires on any row update whose key or indexed text changed, including a
-    // key changed through the `rowid` alias (`UPDATE t SET rowid = …`, which `UPDATE OF key`
-    // misses), and re-keys the row: delete it under the old key, insert it under the new one.
-    let changed = std::iter::once(rowid_column)
-        .chain(
-            config
-                .columns
-                .iter()
-                .copied()
-                .filter(|column| *column != rowid_column),
-        )
-        .map(|column| format!("old.{column} IS NOT new.{column}"))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-
-    Ok(vec![
-        format!(
-            "CREATE VIRTUAL TABLE IF NOT EXISTS {} USING fts5({}, tokenize='trigram')",
-            config.virtual_table, column_list
-        ),
-        format!("DELETE FROM {}", config.virtual_table),
-        format!(
-            "INSERT INTO {}(rowid, {}) SELECT {}, {} FROM {}",
-            config.virtual_table, column_list, rowid_column, column_list, config.source_table
-        ),
-        format!(
-            "CREATE TRIGGER IF NOT EXISTS {} AFTER INSERT ON {} BEGIN \
-             INSERT INTO {}(rowid, {}) VALUES (new.{}, {}); END",
-            config.insert_trigger,
-            config.source_table,
-            config.virtual_table,
-            column_list,
-            rowid_column,
-            new_values,
-        ),
-        format!(
-            "CREATE TRIGGER IF NOT EXISTS {} AFTER DELETE ON {} BEGIN \
-             DELETE FROM {} WHERE rowid = old.{}; END",
-            config.delete_trigger, config.source_table, config.virtual_table, rowid_column
-        ),
-        format!(
-            "CREATE TRIGGER IF NOT EXISTS {} AFTER UPDATE ON {} WHEN {} BEGIN \
-             DELETE FROM {} WHERE rowid = old.{}; \
-             INSERT INTO {}(rowid, {}) VALUES (new.{}, {}); END",
-            config.update_trigger,
-            config.source_table,
-            changed,
-            config.virtual_table,
-            rowid_column,
-            config.virtual_table,
-            column_list,
-            rowid_column,
-            new_values,
         ),
     ])
 }

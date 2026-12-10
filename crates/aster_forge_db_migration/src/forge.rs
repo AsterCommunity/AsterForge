@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ForgeReady, ReverseDns, TableSpec, verify};
+use aster_forge_db::schema::{ForgeReady, TableSpec, verify};
 use aster_forge_db::{DriverError, DriverStage};
 use aster_forge_logging::Instrument as _;
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 use sea_orm_migration::MigratorTraitSelf;
 use sea_orm_migration::async_trait::async_trait;
@@ -683,15 +684,15 @@ where
             }
             reached.store(STEP_FINISH, Ordering::Relaxed);
             // Still under the lock: the history check sees exactly the state these runs produced.
-            if let Err(error) = verify_applied(&executor, &plan).await {
-                return Ok(Err(match error {
-                    // After this run, an entry missing from the history is a failed run, not
-                    // migrations still to run.
-                    ForgeMigrationsError::Pending(pending) => {
-                        ForgeMigrationsError::UnrecordedAfterRun(pending)
-                    }
-                    other => other,
-                }));
+            // After this run, an entry missing from the history is a failed run.
+            match not_applied(&executor, &plan).await {
+                Err(error) => return Ok(Err(error)),
+                Ok(not_applied) if !not_applied.is_empty() => {
+                    return Ok(Err(ForgeMigrationsError::UnrecordedAfterRun(
+                        ForgeMigrationsPending { not_applied },
+                    )));
+                }
+                Ok(_) => {}
             }
             aster_forge_logging::debug!("forge migration history verified");
             Ok(Ok(plan.tables))
@@ -725,37 +726,15 @@ fn reborrow<'a>(executor: &'a DatabaseExecutor<'_>) -> DatabaseExecutor<'a> {
     }
 }
 
-/// Checks that every entry of `forge` has run. Read-only, like [`inspect_forge_history`].
-///
-/// # Errors
-///
-/// [`ForgeMigrationsError::Pending`] lists the entries not applied; otherwise as for
-/// [`inspect_forge_history`].
-pub async fn verify_forge_migrations_applied<C>(
-    db: &C,
-    forge: &ForgeMigrations,
-) -> Result<(), ForgeMigrationsError>
+/// The entries of `plan` the history does not record yet, in run order.
+async fn not_applied<C>(db: &C, plan: &ForgePlan) -> Result<Vec<String>, ForgeMigrationsError>
 where
     C: ConnectionTrait,
 {
-    verify_applied(db, &forge.plan()?).await
-}
-
-async fn verify_applied<C>(db: &C, plan: &ForgePlan) -> Result<(), ForgeMigrationsError>
-where
-    C: ConnectionTrait,
-{
-    let not_applied = match classify(db, plan).await? {
+    Ok(match classify(db, plan).await? {
         ForgeHistory::Empty => plan.names().map(str::to_owned).collect(),
         ForgeHistory::Current { pending } => pending,
-    };
-    if not_applied.is_empty() {
-        Ok(())
-    } else {
-        Err(ForgeMigrationsError::Pending(ForgeMigrationsPending {
-            not_applied,
-        }))
-    }
+    })
 }
 
 /// A Forge entry that creates one table and its named indexes, idempotently at each step, from

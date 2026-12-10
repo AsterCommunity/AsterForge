@@ -5,14 +5,14 @@ use std::io::{self, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use aster_forge_xml::{XmlDataProblem, XmlError, XmlSafetyError, XmlStreamWriter};
+use aster_forge_xml::{XmlError, XmlSafetyError, XmlStreamWriter};
 use bytes::{Bytes, BytesMut};
 use futures::Stream;
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 
 use crate::wire::xml::response::error_condition_parts;
-use crate::wire::xml::{NamespaceScope, response_write_options, write_property};
+use crate::wire::xml::{DavComposeError, NamespaceScope, response_write_options, write_property};
 use crate::{
     methods::traversal::DavCancellationToken,
     ports::backend::DavBackendError,
@@ -209,7 +209,7 @@ impl<W: Write> DavMultiStatusWriter<W> {
             .map_err(|kind| self.error(kind))?;
 
         if let Err(error) = write_response_item(&mut self.writer, &mut self.scope, item) {
-            return Err(map_writer_error(&error, self.progress()));
+            return Err(map_compose_error(&error, self.progress()));
         }
         self.emitted_items = next_items;
         Ok(())
@@ -503,7 +503,7 @@ fn write_response_item<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     scope: &mut NamespaceScope,
     item: DavMultiStatusItem,
-) -> Result<(), XmlError> {
+) -> Result<(), DavComposeError> {
     writer.start("D:response")?;
     write_text_element(writer, "D:href", &item.href)?;
     for propstat in &item.propstats {
@@ -515,14 +515,14 @@ fn write_response_item<W: Write>(
     if let Some(error) = item.error {
         write_error(writer, &error)?;
     }
-    writer.end_element()
+    Ok(writer.end_element()?)
 }
 
 fn write_propstat<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     scope: &mut NamespaceScope,
     propstat: &DavPropStat,
-) -> Result<(), XmlError> {
+) -> Result<(), DavComposeError> {
     writer.start("D:propstat")?;
     writer.start("D:prop")?;
     for property in &propstat.properties {
@@ -530,15 +530,14 @@ fn write_propstat<W: Write>(
     }
     writer.end_element()?;
     write_status(writer, propstat.status)?;
-    writer.end_element()
+    Ok(writer.end_element()?)
 }
 
 fn write_status<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     status: u16,
-) -> Result<(), XmlError> {
-    let status = StatusCode::from_u16(status)
-        .map_err(|_| XmlError::InvalidData(XmlDataProblem::InvalidStatusCode))?;
+) -> Result<(), DavComposeError> {
+    let status = StatusCode::from_u16(status).map_err(|_| DavComposeError::InvalidStatusCode)?;
     let line = format!(
         "HTTP/1.1 {} {}",
         status.as_u16(),
@@ -550,7 +549,7 @@ fn write_status<W: Write>(
 fn write_error<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     error: &DavErrorCondition,
-) -> Result<(), XmlError> {
+) -> Result<(), DavComposeError> {
     let (name, href) = error_condition_parts(error);
     writer.start("D:error")?;
     if let Some(href) = href {
@@ -560,17 +559,17 @@ fn write_error<W: Write>(
     } else {
         writer.empty(&format!("D:{name}"))?;
     }
-    writer.end_element()
+    Ok(writer.end_element()?)
 }
 
 fn write_text_element<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     name: &str,
     text: &str,
-) -> Result<(), XmlError> {
+) -> Result<(), DavComposeError> {
     writer.start(name)?;
     writer.text(text)?;
-    writer.end_element()
+    Ok(writer.end_element()?)
 }
 
 fn writer_progress<W: Write>(
@@ -582,6 +581,17 @@ fn writer_progress<W: Write>(
         response_started: emitted_bytes != 0,
         emitted_items,
         emitted_bytes,
+    }
+}
+
+/// A composed item the writer refused: the XML writer's own error, or a `WebDAV` rule of the model.
+fn map_compose_error(
+    error: &DavComposeError,
+    progress: DavMultiStatusProgress,
+) -> DavMultiStatusError {
+    match error.xml() {
+        Some(error) => map_writer_error(error, progress),
+        None => DavMultiStatusError::new(DavMultiStatusErrorKind::Xml, progress),
     }
 }
 
@@ -678,7 +688,7 @@ mod tests {
         writer.start("root").expect("root");
         assert!(matches!(
             write_status(&mut writer, 99),
-            Err(XmlError::InvalidData(XmlDataProblem::InvalidStatusCode))
+            Err(DavComposeError::InvalidStatusCode)
         ));
     }
 }

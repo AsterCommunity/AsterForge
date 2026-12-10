@@ -1,6 +1,6 @@
 //! How long links live and how often they are mailed: [`FlowPolicy`].
 
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;

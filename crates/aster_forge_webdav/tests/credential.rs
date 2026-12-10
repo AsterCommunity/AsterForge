@@ -312,10 +312,9 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
         headers.insert("If", HeaderValue::from_str(value).expect("If value"));
         parse_if_header(&headers).expect("If grammar")
     });
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("/webdav{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
     let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
@@ -333,10 +332,9 @@ fn lock_status(
     headers: &[(&str, &str)],
     who: DavPrincipal,
 ) -> http::StatusCode {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("/webdav{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
     let mut map = HeaderMap::new();

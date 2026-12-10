@@ -30,11 +30,12 @@ use aster_forge_cache::{
     CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns};
+use aster_forge_db::schema::{ForgeReady, ForgeStore};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 use database_support::{Backend, NoProduct, lock};

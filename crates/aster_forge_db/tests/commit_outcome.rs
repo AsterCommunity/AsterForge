@@ -182,8 +182,8 @@ async fn retry_never_replays_an_unknown_commit(db: &DatabaseConnection) {
         db,
         &RetryConfig {
             max_retries: 3,
-            base_delay_ms: 0,
-            max_delay_ms: 0,
+            base_delay: std::time::Duration::from_millis(0),
+            max_delay: std::time::Duration::from_millis(0),
             deadline: None,
         },
         || Recorder::new(&sink),

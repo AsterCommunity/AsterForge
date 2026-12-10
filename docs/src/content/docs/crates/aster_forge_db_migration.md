@@ -196,7 +196,6 @@ let ready = run_product_migrations::<Migrator>(
 - `History(DriverError)`：读取历史失败。
 - `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（MySQL 的 `GET_LOCK` 等满 `mysql_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。
 - `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::with_postgres_transaction(false)` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
-- `Pending(ForgeMigrationsPending { not_applied })`：校验历史时发现未应用的条目。
 - `Schema(SchemaCheckError)`：表结构校验发现缺口（例如迁移后被手工删掉的列），或读不了 catalog。
 - `UnknownUpgradeFloor(UpgradeFloor)` / `BelowUpgradeFloor(UpgradeFloor)`：见产品规则 6。
 - `ProductHistory(DriverError)` / `UnanchoredProductHistory(UnanchoredProductHistory)` / `UnknownProductHistory(UnknownProductMigrations)` / `ProductHistoryGap(ProductHistoryGap)`：见产品规则 8。
@@ -206,11 +205,11 @@ let ready = run_product_migrations::<Migrator>(
 
 | 分类 | 变体 | 含义 | 产品怎么处理 |
 | --- | --- | --- | --- |
-| `RefusedHistory` | `UnknownHistory`、`Pending`（只来自只读的 `verify_forge_migrations_applied`）、`BelowUpgradeFloor`、`UnanchoredProductHistory`、`UnknownProductHistory`、`ProductHistoryGap` | 数据库的历史不是这次调用能迁移或使用的；什么都没改 | 把 `Display` 给运维（它写明下一步做什么），校验类错误 |
+| `RefusedHistory` | `UnknownHistory`、`BelowUpgradeFloor`、`UnanchoredProductHistory`、`UnknownProductHistory`、`ProductHistoryGap` | 数据库的历史不是这次调用能迁移或使用的；什么都没改 | 把 `Display` 给运维（它写明下一步做什么），校验类错误 |
 | `Misconfigured` | `Assembly`、`UnknownUpgradeFloor`、`SqliteWriterPool` | 产品自己的声明或设置错了；在碰数据库之前拒绝 | 产品 bug：`operator_detail()` 只进运维通道 |
 | `Failed` | `History`、`UnrecordedAfterRun`、`Lock`、`ForgeEntries`、`ProductMigrations`、`Schema`、`ProductHistory`、`SqliteForeignKeys`、`SqliteForeignKeyState`、`ForeignKeyViolations` | 数据库或迁移失败；已应用了什么见各变体说明 | `operator_detail()` 只进运维通道，产品错误只带 `Display` |
 
-`run_product_migrations` 最后在锁内复核 Forge 历史：运行之后还有条目没记录，说明某个条目没有记录自己，这是 `UnrecordedAfterRun`（`Failed`，本次运行已提交，和“什么都没改”的 `Pending` 不同）。`Pending` 只由只读的 `verify_forge_migrations_applied` 返回。
+`run_product_migrations` 最后在锁内复核 Forge 历史：运行之后还有条目没记录，说明某个条目没有记录自己，这是 `UnrecordedAfterRun`（`Failed`，本次运行已提交）。
 
 ```rust
 use aster_forge_db_migration::ForgeMigrationsErrorKind;
@@ -230,7 +229,7 @@ let product = inspect_product_history::<Migrator, _>(db, &lock_options())
 
 `as_str()` 给出稳定的小写名（`refused_history`、`misconfigured`、`failed`），用于日志字段。
 
-只想校验（只读副本、诊断命令）时调用 `verify_forge_migrations_applied(&db, &forge)`。
+只想查看（只读副本、诊断命令）时调用 `inspect_forge_history(&db, &forge)`：`Empty` 或 `Current { pending }`，`pending` 为空就是都已应用（#611 删掉了只包这一个判断的 `verify_forge_migrations_applied` 和它的 `Pending` 变体）。不跑迁移的进程在启动时由 `SchemaPreflight` 校验自己要用的表。
 
 `down`、`fresh`、`refresh`、`reset` 没有加锁版本，只用于本地开发。`fresh` 会删掉所有表（包括 Forge 的），之后要再跑一次 `run_product_migrations`。运维命令确实需要时，在 `with_migration_lock` 的 callback 里调用，并在调用点用 `#[expect(clippy::disallowed_methods, reason = "...")]` 说明原因。
 
@@ -530,7 +529,7 @@ aster_forge_db_migration::execute_sqlite_statements(
 .await?;
 ```
 
-`sqlite_fts_up_statements` 以源表的 `id` 列作为 FTS `rowid`。以其他整数列为键的表（例如 `user_profiles.user_id`）改用 `sqlite_fts_up_statements_with_rowid(&config, "user_id")`，该列用于回填和三个同步 trigger，并与其他 identifier 一样校验；查询时把同一列传给 `aster_forge_db::search_query::sqlite_fts_match_condition`。down 语句与 rowid 列无关。
+`sqlite_fts_up_statements` 以源表的 `id` 列作为 FTS `rowid`（以其他列为键的版本没有产品在用，#611 删掉了，真有需要时再加）。
 
 生成 raw SQL 的 builder 会拒绝空字段列表，以及不是 plain identifier 的名称（`is_plain_identifier`：ASCII 字母、数字和下划线，不以数字开头，1 到 63 字节），避免把不受约束的字符串直接拼入 migration SQL。
 
