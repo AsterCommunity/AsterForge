@@ -4,7 +4,10 @@ use super::*;
 
 /// A source in backoff delays neither the same identifier from another source nor another
 /// identifier from the same source.
-pub async fn sources_and_identifiers_are_isolated(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn sources_and_identifiers_are_isolated(
+    cache: Arc<dyn CacheBackend>,
+    namespace: &ReverseDns,
+) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let attacker = key("alice", "203.0.113.9");
@@ -26,7 +29,10 @@ pub async fn sources_and_identifiers_are_isolated(cache: Arc<dyn CacheBackend>, 
 
 /// Addresses in one IPv6 /64 share a bucket, another /64 does not, and an IPv4-mapped IPv6 address
 /// shares the IPv4 address's bucket.
-pub async fn ipv6_prefix_and_mapped_ipv4_buckets(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn ipv6_prefix_and_mapped_ipv4_buckets(
+    cache: Arc<dyn CacheBackend>,
+    namespace: &ReverseDns,
+) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
 
@@ -64,7 +70,7 @@ pub async fn ipv6_prefix_and_mapped_ipv4_buckets(cache: Arc<dyn CacheBackend>, n
 
 /// Case and whitespace variants of one username are one identifier (#157): failures under
 /// different spellings count in one bucket, and a success under any spelling clears it.
-pub async fn case_variants_share_one_bucket(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn case_variants_share_one_bucket(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     guard.record_failure(&key("Alice", "198.51.100.7")).await;
@@ -88,7 +94,10 @@ pub async fn case_variants_share_one_bucket(cache: Arc<dyn CacheBackend>, namesp
 /// `failures` concurrent failures (released together) are all counted: each observes a distinct
 /// count, so exactly one starts the longest backoff; the deadline left is one of the racers'
 /// (the last written), and the next failure escalates from the exact total.
-pub async fn concurrent_failures_are_all_counted(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn concurrent_failures_are_all_counted(
+    cache: Arc<dyn CacheBackend>,
+    namespace: &ReverseDns,
+) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let policy = LoginBackoffPolicy::default();
@@ -149,7 +158,7 @@ pub async fn concurrent_failures_are_all_counted(cache: Arc<dyn CacheBackend>, n
 /// backoff and the next failure counts from at most one.
 pub async fn concurrent_success_and_failure_stay_consistent(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);

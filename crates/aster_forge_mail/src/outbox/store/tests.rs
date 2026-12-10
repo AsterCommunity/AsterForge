@@ -513,6 +513,51 @@ fn a_claim_deadline_is_stored_precision_and_capped() {
     assert!(deadline.timestamp_subsec_nanos() < 1_000_000_000);
 }
 
+/// Releasing an unstarted claim applies once: the row is due again at the release, its claim
+/// cleared and its version moved on, and a second release with the same fence is a lost claim
+/// that writes nothing.
+#[tokio::test]
+async fn an_unstarted_claim_is_released_once() {
+    let store = sqlite_store().await;
+    let now = instant();
+    let row = enqueue(store.at(now), create_request())
+        .await
+        .expect("mail outbox row should insert")
+        .created();
+    let (_, fence) = claim(&store, listed(&store, now).await, now).await;
+
+    let later = now + ChronoDuration::seconds(5);
+    assert_eq!(
+        store
+            .at(later)
+            .release_unstarted(fence)
+            .await
+            .expect("release should query"),
+        MailOutboxMark::Applied
+    );
+    let released = stored(&store, row.id).await;
+    assert_eq!(
+        (
+            released.status,
+            released.attempt_count,
+            released.next_attempt_at,
+            released.processing_started_at,
+            released.claim_stale_at,
+            released.state_version,
+        ),
+        (MailOutboxStatus::Retry, 0, later, None, None, 2)
+    );
+    assert_eq!(
+        store
+            .at(later)
+            .release_unstarted(fence)
+            .await
+            .expect("second release should query"),
+        MailOutboxMark::ClaimLost
+    );
+    assert_eq!(stored(&store, row.id).await, released, "nothing written");
+}
+
 /// After a takeover, every mark of the first claim writes nothing and reports the lost claim;
 /// the takeover's own marks apply. A stale `mark_failed` must not clear the payload the takeover
 /// is delivering.
@@ -550,6 +595,14 @@ async fn a_taken_over_claim_cannot_mark_the_row() {
             .mark_failed(first, 1, later, "stale")
             .await
             .expect("mark failed should query"),
+        MailOutboxMark::ClaimLost
+    );
+    assert_eq!(
+        store
+            .at(later)
+            .release_unstarted(first)
+            .await
+            .expect("release should query"),
         MailOutboxMark::ClaimLost
     );
     assert_eq!(

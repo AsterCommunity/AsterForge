@@ -288,23 +288,41 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
     let verifying = scenario.spawn("verify", {
         let (db, store) = (db.clone(), store.clone());
         async move {
+            let first = one_factor(&db, &store, ALICE).await;
             with_transaction(&AuthConnection::new(&db), async |auth| {
-                let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
-                let auth = held.auth();
+                let SignInLock::Pending(pending) = store
+                    .accounts
+                    .lock_first_factor(auth, &first)
+                    .await
+                    .expect("lock")
+                else {
+                    panic!("the account may sign in");
+                };
+                let pending = pending.advance::<aster_forge_auth::stage::Flow>();
+                let txn = pending.auth().transaction();
                 let replace = async {
                     let paused = matched.reached().await.expect("the code matched");
-                    auth.transaction()
-                        .execute_sql(&format!(
-                            "UPDATE {TOTP_TABLE} SET secret_envelope = 'replaced' \
+                    txn.execute_sql(&format!(
+                        "UPDATE {TOTP_TABLE} SET secret_envelope = 'replaced' \
                              WHERE account_id = {ALICE}"
-                        ))
-                        .await
-                        .expect("replace the secret");
+                    ))
+                    .await
+                    .expect("replace the secret");
                     paused.release();
                 };
-                let (outcome, ()) =
-                    tokio::join!(store.verify_totp_in(auth, &budget, &code), replace);
-                outcome
+                let (decision, ()) = tokio::join!(
+                    store.second_factor_in(
+                        pending.advance::<Mfa>(),
+                        SecondFactorInput::Totp(&code),
+                        &budget
+                    ),
+                    replace
+                );
+                decision.map(|decision| match decision {
+                    SignInDecision::Completed(_) => SecondFactorOutcome::Accepted,
+                    SignInDecision::Rejected => SecondFactorOutcome::Rejected,
+                    other => panic!("{}", other.as_str()),
+                })
             })
             .await
         }

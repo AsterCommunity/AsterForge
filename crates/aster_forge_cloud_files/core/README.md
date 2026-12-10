@@ -21,15 +21,15 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_cloud_files_core = "=0.1.0-beta.1"
+aster_forge_cloud_files_core = "=0.1.0-alpha.4"
 ```
 
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_cloud_files_core)
-- [Rust API reference](https://docs.rs/aster_forge_cloud_files_core/0.1.0-beta.1)
+- [Rust API reference](https://docs.rs/aster_forge_cloud_files_core/0.1.0-alpha.4)
 
-This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is an alpha release, outside the Forge beta; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 
