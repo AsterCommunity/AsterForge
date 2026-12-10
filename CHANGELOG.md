@@ -1781,6 +1781,26 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
+  - `lock::LockingSelect::for_update_on` is gone from the public trait (now crate-private): a
+    lock outside `aster_forge_db` runs through `one_for_update` / `all_for_update`, in a
+    transaction (`&impl InTransaction`), and returns the `Locked` witness.
+  - One path per item: `aster_forge_db::schema` is a public module (no longer `doc(hidden)`) and
+    the crate root no longer re-exports its types; use `aster_forge_db::schema::{ForgeReady,
+    ForgeStore, TableSpec, Verified, SchemaPreflight, StoreNotReady, …}`.
+  - No cross-crate re-exports: `aster_forge_db::schema::ReverseDns` (use
+    `aster_forge_utils::reverse_dns::ReverseDns`), `aster_forge_db::sort::SortOrder` (use
+    `aster_forge_api::SortOrder`), `aster_forge_db_migration::ForgeReady` (use
+    `aster_forge_db::schema::ForgeReady`), `aster_forge_redis::redis` and
+    `aster_forge_redis::ConnectionManager` (use the `redis` crate) are removed.
+  - `retry::with_retry`, its `attempt_timeout` and `DbError::Timeout` are removed: Forge retries
+    whole transactions only. `RetryConfig` is the transaction runners' budget, with
+    `base_delay` / `max_delay` as `Duration` (were `base_delay_ms` / `max_delay_ms`);
+    `RetryConfig::connection()` and its `Default` are crate-private.
+  - Removed for having no caller: `transaction::begin_read_snapshot` (use `with_read_snapshot`),
+    `aster_forge_db_migration::verify_forge_migrations_applied` with the
+    `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
+    `sqlite_fts_up_statements_with_rowid`.
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,

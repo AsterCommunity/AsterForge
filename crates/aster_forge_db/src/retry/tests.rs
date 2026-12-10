@@ -3,10 +3,7 @@ use super::*;
 use crate::ExecuteSql as _;
 use crate::{DatabaseErrorKind, DbError};
 use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn zero_delay_config(max_retries: u32) -> RetryConfig {
     RetryConfig {
@@ -97,7 +94,7 @@ async fn errors_without_retry_evidence_stop_immediately() {
 #[tokio::test]
 async fn a_connection_lost_during_a_statement_is_not_retried() {
     let lost = || {
-        DbError::from(DbErr::Query(RuntimeErr::SqlxError(Arc::new(
+        DbError::from(DbErr::Query(RuntimeErr::SqlxError(std::sync::Arc::new(
             sea_orm::sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into()),
         ))))
     };
@@ -223,7 +220,7 @@ fn calculate_delay_handles_zero_and_initial_above_max_boundaries() {
     };
     let initial_above_max = RetryConfig {
         max_retries: 1,
-        base_delay: std::time::Duration::from_millis(1_000),
+        base_delay: std::time::Duration::from_secs(1),
         max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };

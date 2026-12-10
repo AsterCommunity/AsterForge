@@ -205,7 +205,7 @@ fn transaction_delay_doubles_caps_and_handles_boundaries() {
 
     let initial_above_max = crate::retry::RetryConfig {
         max_retries: 1,
-        base_delay: std::time::Duration::from_millis(1_000),
+        base_delay: std::time::Duration::from_secs(1),
         max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };

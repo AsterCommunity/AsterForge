@@ -56,7 +56,7 @@ pub use effects::{TransactionEffects, with_effects};
 pub(crate) use in_transaction::lend;
 pub use in_transaction::{InTransaction, TransactionRef};
 pub use retry::{Attempt, AttemptFuture, with_effects_retry, with_transaction_retry};
-#[cfg(test)]
+#[cfg(all(test, feature = "sqlite"))]
 use snapshot::begin_read_snapshot;
 pub use snapshot::with_read_snapshot;
 pub use source::{Fresh, TransactionSource};
