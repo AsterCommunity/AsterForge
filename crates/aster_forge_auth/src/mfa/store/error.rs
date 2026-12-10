@@ -88,6 +88,10 @@ pub enum MfaStoreError {
 /// Why checking an email code failed, for [`MfaStoreError::EmailCode`].
 #[derive(Debug, thiserror::Error)]
 pub enum EmailCodeError {
+    /// The `EmailCodes` given to the step was computed for another account or another pending
+    /// sign-in: a product bug. Nothing was checked; roll back.
+    #[error("the email codes answer belongs to another sign-in")]
+    AnotherSignIn,
     /// The token store refused the account's subject.
     #[error("the token store refused the email code's subject")]
     Tokens(#[source] crate::verification::VerificationStoreError),

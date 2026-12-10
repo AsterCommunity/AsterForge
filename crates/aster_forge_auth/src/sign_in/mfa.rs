@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use super::email_codes::Offered;
 use super::purpose::Plan;
 use super::{EmailCodes, NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
 use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
@@ -102,7 +103,11 @@ impl MfaStore {
         budget: &SecondFactorBudget,
         email_codes: &EmailCodes<'_>,
     ) -> Result<SignInDecision<'t, P>> {
-        let mailed = email_codes.offered() && PendingSignIn::<'t, Mfa, P>::takes_email_codes();
+        // Bound to this sign-in, offered or not: another's answer is a product bug, not "none".
+        let email_codes = email_codes
+            .for_sign_in(pending.account().id(), pending.id())
+            .map_err(crate::mfa::MfaStoreError::EmailCode)?;
+        let mailed = email_codes.is_some() && PendingSignIn::<'t, Mfa, P>::takes_email_codes();
         let checked = match pending.plan(input) {
             Plan::Accept => SecondFactorOutcome::Accepted,
             Plan::Totp(code) => {
@@ -162,52 +167,52 @@ impl MfaStore {
 
 /// Checks an email code for the sign-in's account: one attempt of `budget` first, then the live
 /// code of [`EMAIL_CODE`](crate::flows::EMAIL_CODE) (a wrong one spends one of its attempts: the
-/// caller commits). Accepted only when it went to the account's current address, which it then
-/// proves if it was assumed. Without email codes offered for this account, rejected after the
-/// attempt.
+/// caller commits). Accepted only when it was mailed for this pending sign-in, to the account's
+/// current address, which it then proves if it was assumed. Without email codes offered, or for
+/// a new session (no code was mailed for a sign-in that has no pending row yet), rejected after
+/// the attempt.
 async fn check_email_code<P: SignInPurpose>(
     pending: &mut PendingSignIn<'_, Mfa, P>,
     budget: &SecondFactorBudget,
-    email_codes: &EmailCodes<'_>,
+    email_codes: Option<&Offered<'_>>,
     code: &str,
 ) -> Result<SecondFactorOutcome> {
+    use crate::accounts::EmailStanding;
+    use crate::verification::{CodeVerdict, VerificationSubject};
+
     let account = pending.held.account().id();
     if let Some(limited) = crate::mfa::admit(budget, account).await? {
         return Ok(limited);
     }
-    {
-        use crate::accounts::EmailStanding;
-        use crate::verification::{CodeVerdict, VerificationSubject};
-
-        let Some(offered) = email_codes.for_account(account) else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let subject = VerificationSubject::account_of(pending.held.auth())?;
-        let verdict = offered
-            .tokens
-            .consume_account_code_in(
-                pending.held.auth(),
-                &crate::flows::EMAIL_CODE,
-                &subject,
-                code,
-            )
-            .await?;
-        let CodeVerdict::Accepted(record) = verdict else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let current = pending.held.account().email();
-        if record
-            .target()
-            .map(crate::verification::VerificationTarget::value)
-            != Some(current)
-        {
-            return Ok(SecondFactorOutcome::Rejected);
-        }
-        if matches!(pending.held.account().standing(), EmailStanding::Assumed) {
-            offered.accounts.prove_address_in(&mut pending.held).await?;
-        }
-        Ok(SecondFactorOutcome::Accepted)
+    let (Some(offered), Some(row)) = (
+        email_codes,
+        super::purpose::Complete::pending_row(&pending.purpose),
+    ) else {
+        return Ok(SecondFactorOutcome::Rejected);
+    };
+    let subject = VerificationSubject::account_of(pending.held.auth())?;
+    let verdict = offered
+        .tokens
+        .consume_account_code_in(
+            pending.held.auth(),
+            &crate::flows::EMAIL_CODE,
+            &subject,
+            code,
+        )
+        .await?;
+    let CodeVerdict::Accepted(record) = verdict else {
+        return Ok(SecondFactorOutcome::Rejected);
+    };
+    let mailed_for_this = record.target().is_some_and(|target| {
+        target.value() == pending.held.account().email() && target.binding() == Some(row)
+    });
+    if !mailed_for_this {
+        return Ok(SecondFactorOutcome::Rejected);
     }
+    if matches!(pending.held.account().standing(), EmailStanding::Assumed) {
+        offered.accounts.prove_address_in(&mut pending.held).await?;
+    }
+    Ok(SecondFactorOutcome::Accepted)
 }
 
 /// Whether the account has an active TOTP, read under the factor row's lock.

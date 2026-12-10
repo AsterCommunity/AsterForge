@@ -39,6 +39,10 @@ pub enum EmailCodeSend {
     /// or the product's `email_code_factor_in` says no): nothing was written. Offer only the
     /// account's other factors.
     NotOffered,
+    /// This sign-in's email-code attempts are used up, across every code mailed for it: no code
+    /// is mailed, and only a new sign-in (the first factor again) gets one. The allowance slot of
+    /// the request is taken.
+    SignInAgain,
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
@@ -66,25 +70,29 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         pending: &PendingSignIn<'_, Flow, P>,
     ) -> Result<EmailCodes<'_>, FlowError<H::Error>> {
+        let (account, sign_in) = (pending.account().id(), pending.id());
         if !PendingSignIn::<'_, Flow, P>::takes_email_codes()
             || !self.has_email_codes_in(pending).await?
         {
-            return Ok(EmailCodes::not_offered());
+            return Ok(EmailCodes::not_offered(account, sign_in));
         }
         let inner = &self.inner;
         Ok(EmailCodes::offer(
+            account,
+            sign_in,
             &inner.tokens,
             &inner.accounts,
-            pending.account().id(),
         ))
     }
 
     /// Mails a code for the continued sign-in `pending` to its account's address, in the
-    /// product's transaction: when email codes are a second factor of the account
+    /// product's transaction. Only a continued sign-in takes one: the client brings its pending
+    /// sign-in's token (the `__Host-` cookie), so a new first factor alone never mails a code: when email codes are a second factor of the account
     /// ([`Self::email_codes_in`]), within the allowance of the account and of its address
     /// ([`EmailCodePolicy`](super::EmailCodePolicy), one decision for both: either used up writes
-    /// nothing), a new code of [`EMAIL_CODE`] whose target is the address (the one it can prove),
-    /// replacing any earlier one; its mail ([`FlowMail::EmailCode`], superseding an unsent one)
+    /// nothing), a new code of [`EMAIL_CODE`] whose target is the address (the one it can prove)
+    /// and this pending sign-in, replacing any earlier one and keeping the attempts the one it
+    /// replaces had left for this sign-in ([`EmailCodeSend::SignInAgain`] when none are); its mail ([`FlowMail::EmailCode`], superseding an unsent one)
     /// and its audit ([`AccountEvent::EmailCodeSent`]). Mailing a code does not complete the
     /// sign-in: the code is then given to the second-factor step.
     ///
@@ -100,6 +108,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(EmailCodeSend::NotOffered);
         }
         let inner = &self.inner;
+        let pending_row = pending.pending_id().to_owned();
         let held = pending.into_held();
         let account = held.account().clone();
         let address = address_of(&account)?;
@@ -123,17 +132,16 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(EmailCodeSend::Limited { retry_after });
         }
         let token = cooling.advance::<Token>();
-        let target = VerificationTarget::new(address.as_str())?;
-        let issued = inner
+        // Bound to this pending sign-in: it passes only this sign-in's step, and a code mailed
+        // again for it keeps the attempts the one it replaces had left.
+        let target = VerificationTarget::new(address.as_str())?.with_binding(pending_row)?;
+        let Some(issued) = inner
             .tokens
-            .issue_code_in(
-                token.auth(),
-                &EMAIL_CODE,
-                &subject,
-                Some(&target),
-                codes.code(),
-            )
-            .await?;
+            .reissue_code_in(token.auth(), &EMAIL_CODE, &subject, &target, codes.code())
+            .await?
+        else {
+            return Ok(EmailCodeSend::SignInAgain);
+        };
         let key = fresh_key(AccountEvent::EmailCodeSent.as_str())?;
         let mail = FlowMail::EmailCode(CodeMail {
             account: &account,

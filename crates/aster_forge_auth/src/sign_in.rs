@@ -109,11 +109,35 @@ pub use mfa::SignInDecision;
 pub struct PendingSignIn<'t, S = stage::Account, P = NewSession> {
     held: Held<'t, S>,
     purpose: P,
+    /// Which sign-in this is, in this process: what an `EmailCodes` is bound to.
+    id: SignInId,
+}
+
+/// One pending sign-in among those of this process, so a value computed for it (its
+/// `EmailCodes`) is refused for any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SignInId(u64);
+
+impl SignInId {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 impl<'t, S, P> PendingSignIn<'t, S, P> {
-    const fn new(held: Held<'t, S>, purpose: P) -> Self {
-        Self { held, purpose }
+    fn new(held: Held<'t, S>, purpose: P) -> Self {
+        Self {
+            held,
+            purpose,
+            id: SignInId::next(),
+        }
+    }
+
+    /// Which sign-in this is.
+    #[cfg(feature = "mfa")]
+    pub(crate) const fn id(&self) -> SignInId {
+        self.id
     }
 
     /// The account, as read under the lock.
@@ -137,6 +161,7 @@ impl<'t, S, P> PendingSignIn<'t, S, P> {
         PendingSignIn {
             held: self.held.advance(),
             purpose: self.purpose,
+            id: self.id,
         }
     }
 }
@@ -301,6 +326,12 @@ mod purpose {
         #[cfg(feature = "mfa")]
         type Needed: std::fmt::Debug;
 
+        /// The pending row's id of a continued sign-in, which its email codes are bound to;
+        /// `None` for the others (a new session has no row yet, so no code was mailed for it).
+        fn pending_row(&self) -> Option<&str> {
+            None
+        }
+
         /// What the step is to do with `input`, on `account` as read under its lock.
         fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a>;
 
@@ -416,6 +447,10 @@ impl purpose::Complete for Continued {
     type Done<'t> = SignedIn<'t>;
     #[cfg(feature = "mfa")]
     type Needed = ();
+
+    fn pending_row(&self) -> Option<&str> {
+        Some(&self.pending)
+    }
 
     fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         Plan::Pending(input)

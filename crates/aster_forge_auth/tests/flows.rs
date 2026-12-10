@@ -682,6 +682,10 @@ async fn email_contract(backend: Backend) {
     Box::pin(email_codes::codes_go_only_to_vouched_addresses(backend)).await;
     Box::pin(email_codes::the_allowances_and_attempts_hold(backend)).await;
     Box::pin(email_codes::a_code_to_a_former_address_is_refused(backend)).await;
+    Box::pin(email_codes::email_codes_answers_belong_to_their_sign_in(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

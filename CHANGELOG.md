@@ -305,7 +305,10 @@ cutover: stop old instances before the new one migrates. (#139)
   account's current address (shared `SecondFactorBudget` first, the code's own attempts, a wrong
   one committed), proving an assumed address. `AccountFlows::send_email_code_in` mails one for a
   continued sign-in within the account's and the address's allowance (`EmailCodePolicy`,
-  `FlowMail::EmailCode`, superseding an unsent one).
+  `FlowMail::EmailCode`, superseding an unsent one); the code is bound to that pending sign-in,
+  and mailing it again keeps the attempts the sign-in spent (`EmailCodeSend::SignInAgain` once
+  they run out). An `EmailCodes` answer is bound to its account and sign-in: another's is
+  `EmailCodeError::AnotherSignIn`.
   **Breaking for the unreleased API:** `MfaStore::second_factor_in`'s new argument,
   `FlowPolicy::new`'s `EmailCodePolicy`, the new hook, and feature `mfa` now implies `flows`.
 - **Changing an account's address (#230, #153)** — `AccountFlows::request_email_change`,

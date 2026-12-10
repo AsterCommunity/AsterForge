@@ -261,8 +261,9 @@ pub(super) async fn codes_go_only_to_vouched_addresses(backend: Backend) {
 }
 
 /// One code a minute per account and per address (one decision for both: a used-up allowance
-/// writes nothing); a newer code replaces the older one; a code's attempts run out; the budget
-/// is taken before any code is read.
+/// writes nothing); a newer code replaces the older one and keeps the attempts the sign-in spent,
+/// so once they run out only a new sign-in gets a code; the budget is taken before any code is
+/// read.
 pub(super) async fn the_allowances_and_attempts_hold(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -324,19 +325,29 @@ pub(super) async fn the_allowances_and_attempts_hold(backend: Backend) {
         "rejected",
         "three attempts, all spent"
     );
-    let one = one_attempt_budget(&world).await;
     world.clock.set(at(T0 + 122));
-    assert!(matches!(
+    assert_eq!(
         send(&world, &flows, &sessions, &token).await,
+        Some(EmailCodeSend::SignInAgain),
+        "a code mailed again keeps the attempts the sign-in spent"
+    );
+    assert_eq!(notices(&world, "email_code").await, 2, "nothing mailed");
+    // A new sign-in, the first factor again, gets a code with the policy's attempts (after the
+    // minute the refused request's allowance slot took).
+    world.clock.set(at(T0 + 183));
+    let one = one_attempt_budget(&world).await;
+    let again = start(&world, &flows, 64).await.1.expect("pending");
+    assert!(matches!(
+        send(&world, &flows, &sessions, &again).await,
         Some(EmailCodeSend::Sent { .. })
     ));
     let third = last_code(&world, "user64@example.com").await;
     assert_eq!(
-        verify(&world, &flows, &sessions, &token, &wrong(&third), &one).await,
+        verify(&world, &flows, &sessions, &again, &wrong(&third), &one).await,
         "rejected"
     );
     assert_eq!(
-        verify(&world, &flows, &sessions, &token, &third, &one).await,
+        verify(&world, &flows, &sessions, &again, &third, &one).await,
         "limited",
         "the budget before the code"
     );
@@ -417,4 +428,113 @@ async fn one_attempt_budget(world: &World) -> SecondFactorBudget {
         aster_forge_db::schema::ReverseDns::new("com.example.test.one-attempt"),
         GcraFallback::Local,
     )
+}
+
+/// A code passes only the pending sign-in it was mailed for: a new session given it is rejected.
+/// An `EmailCodes` answer passes only the sign-in it was computed for: another account's, or an
+/// earlier sign-in's of the same account, is refused as a product bug, not taken as "none".
+pub(super) async fn email_codes_answers_belong_to_their_sign_in(backend: Backend) {
+    use aster_forge_auth::mfa::{EmailCodeError, MfaStoreError};
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 66, "proven", "active").await;
+    seed(&world.db, 67, "proven", "active").await;
+    use_email_codes(&world, 66);
+    let sessions = sessions(&world).await;
+    let (flows, _worker) = world.flows();
+    let token = start(&world, &flows, 66).await.1.expect("pending");
+    assert!(matches!(
+        send(&world, &flows, &sessions, &token).await,
+        Some(EmailCodeSend::Sent { .. })
+    ));
+    let code = last_code(&world, "user66@example.com").await;
+    assert_eq!(
+        start_with(&world, &flows, 66, SecondFactorInput::EmailCode(&code))
+            .await
+            .0,
+        "rejected",
+        "mailed for another sign-in"
+    );
+    // Answers computed in earlier transactions: account 67's (not offered), and an earlier
+    // sign-in of 66 (offered).
+    let theirs = answer(&world, &flows, 67).await;
+    assert!(!theirs.offered());
+    let earlier = answer(&world, &flows, 66).await;
+    assert!(earlier.offered());
+    for (kept, whose) in [
+        (&theirs, "another account's"),
+        (&earlier, "an earlier sign-in's"),
+    ] {
+        let refused = step_with(&world, 66, kept).await;
+        assert!(
+            matches!(
+                refused,
+                Err(FlowError::Mfa(MfaStoreError::EmailCode(
+                    EmailCodeError::AnotherSignIn
+                )))
+            ),
+            "{whose} answer: {refused:?}"
+        );
+    }
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The `EmailCodes` answer of a new sign-in of `id`, kept past its transaction.
+async fn answer<'f>(
+    world: &World,
+    flows: &'f AccountFlows<Hooks>,
+    id: i64,
+) -> aster_forge_auth::sign_in::EmailCodes<'f> {
+    let factor = FirstFactor::passkey(
+        &find_account(world, id).await,
+        PasskeyVerification::PresenceOnly,
+    );
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let SignInLock::Pending(pending) = accounts
+            .lock_first_factor(auth, &factor)
+            .await
+            .map_err(FlowError::Accounts)?
+        else {
+            panic!("the account may sign in");
+        };
+        flows.email_codes_in(&pending.advance::<Flow>()).await
+    })
+    .await
+    .expect("answer")
+}
+
+/// A new sign-in of `id` without a code, given `kept` instead of its own answer.
+async fn step_with(
+    world: &World,
+    id: i64,
+    kept: &aster_forge_auth::sign_in::EmailCodes<'_>,
+) -> Result<&'static str, FlowError<HookFailed>> {
+    let factor = FirstFactor::passkey(
+        &find_account(world, id).await,
+        PasskeyVerification::PresenceOnly,
+    );
+    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let SignInLock::Pending(pending) = accounts
+            .lock_first_factor(auth, &factor)
+            .await
+            .map_err(FlowError::Accounts)?
+        else {
+            panic!("the account may sign in");
+        };
+        let decision = store
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                SecondFactorInput::None,
+                &budget,
+                kept,
+            )
+            .await
+            .map_err(FlowError::Mfa)?;
+        Ok(decision.as_str())
+    })
+    .await
 }
