@@ -488,7 +488,10 @@ fn if_evaluator_uses_or_between_lists_and_and_inside_each_list() {
         states: HashMap::from([(
             "/current.txt".to_string(),
             DavIfResourceState {
-                etag: Some("etag-1".to_string()),
+                etag: Some(
+                    aster_forge_webdav::ports::backend::DavEntityTag::new("etag-1")
+                        .expect("entity tag"),
+                ),
                 lock_tokens: vec!["urn:uuid:one".to_string()],
             },
         )]),

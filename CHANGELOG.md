@@ -15,8 +15,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
-  unique byte-wise `idempotency_key` and the `request_digest` (#232), and the operators' column
-  `claimed_by` (#239).
+  unique byte-wise `idempotency_key` and the `request_digest` (#232), the operators' column
+  `claimed_by` (#239), and the nullable `supersede_key` with its index on
+  (`supersede_key`, `status`) (#149).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`, including the unique byte-wise `idempotency_key` and the
@@ -62,6 +63,36 @@ Products adopting it add one import migration per legacy table (see
 cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
+
+- **A mail can supersede the unsent mails of its purpose to its recipient (#149)** —
+  `MailOutboxCreate` has a new required field `supersede: MailSupersede { Never, Unsent }`. With
+  `Unsent`, `create_in` marks the unsent rows (pending or retry) with the same template code and
+  recipient as the new status `MailOutboxStatus::Superseded`, in the enqueue's transaction: their
+  payload is cleared, their state version moves (a claim listed before is fenced out), they are
+  never claimed and `count_active` doesn't count them. The recipient is compared normalized
+  (`aster_forge_validation::email::NormalizedEmail`, so case and Unicode spellings agree):
+  Forge stores the SHA-256 of the template code and the normalized address
+  (`com.astercosm.forge.mail/outbox-supersede/v1`, pinned by a test) in `supersede_key`; the
+  product never writes it. A mail a dispatcher already claimed is not recalled, a mail enqueued
+  with `Never` is never superseded, and a retry of a create (`AlreadyPresent`) supersedes nothing.
+  "Only the newest survives" is exact when the caller serializes its enqueues for a recipient, as
+  the account flows do under the account lock (on MySQL, that lock must also come before the
+  transaction's first plain read). A recipient that doesn't normalize is refused for
+  `Unsent` with `InvalidEntry { field: RecipientAddress, problem:
+  MailOutboxFieldProblem::NotAnEmailAddress }`. A supersede is logged at DEBUG with the new row's
+  id and the count, never the address. Migration: add `supersede: MailSupersede::Never` to every
+  `MailOutboxCreate`, or `Unsent` for a link or code mailed again (verification, password reset,
+  email change, external-auth verification); match `Superseded` where statuses are matched
+  exhaustively.
+  `aster_forge_auth`'s account flows set `Unsent` on every mail they queue, whatever the
+  product's `flow_mail` hook composes, as they set its key and recipient: a second reset or
+  activation link replaces the unsent first one.
+- **`MailOutboxDispatchContext::idempotency_key` (#158)** — `on_sent` and `on_failed` receive the
+  key the row was created with, the same on every attempt. It is the correlation between the
+  request that enqueued a mail and the mail's own audit entries: derive the key from the
+  request-side audit entry (for example `password-reset:<audit entry id>`) and record it on the
+  "mail sent" and "delivery failed" entries. The outbox stores no IP, user agent or actor; a mail
+  that supersedes another has its own key; an imported legacy row has `legacy:<id>`.
 
 - **`lock::KeyOrdered`: writes to several rows in primary-key order (#543)** —
   `KeyOrdered::rows(select)[.skip_locked()][.recheck(condition)]` then `.delete(txn)` or
@@ -1855,6 +1886,120 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
     `sqlite_fts_up_statements_with_rowid`.
+- **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
+  its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
+  four port shapes had two ways to say one thing, and one of them bypassed a check.
+  - `plan_capabilities::<Provider>(declaration)` is the one entry: it checks the declaration
+    against `Provider::Profile` (compliance classes, RFC packages, partial updates and their
+    range write), then the protocol rules. The unchecked `plan_capabilities(declaration)` was
+    public and was the path a product used for PROPFIND children, so a declaration could
+    advertise past the compile-time profile. `DavCapabilityProvider` keeps only `type Profile`:
+    `capabilities(target, context)`, `DavCapabilityTarget`, `DavCapabilityContext`,
+    `plan_capabilities_with_provider`, `DavCapabilityEvaluationError`,
+    `transport::actix::capability_snapshot` and `capability_evaluation_error_response` are
+    gone. Fail fast: new `validate_capabilities::<Provider>(declarations)` plans every
+    declaration a product can produce; call it at startup and on every configuration reload. A
+    refused declaration a request meets anyway answers 500 through
+    `capability_plan_error_response`, which logs the first refusal of a run at ERROR with the rule
+    it broke.
+  - `DavMetaData` is the one metadata model. `DavLivePropertyValueSnapshot` returns
+    `metadata() -> Option<&Self::Metadata>` and `display_name()`, and
+    `DavLivePropertyMetadata` is gone. `etag()` returns a `DavEntityTag`: the bare opaque value
+    of a strong tag ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3)
+    `etagc`, visible ASCII except `"`), so a quoted, weak or `obs-text` tag is refused where the
+    backend makes it. Forge renders it the same way for the `ETag` header, `DAV:getetag`
+    ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the same)
+    and the `If-Match`, `If-None-Match` and `If` comparisons; `DavConditionalResource::etag` and
+    `DavIfResourceState::etag` carry the same type.
+    `len` is `content_length`; `modified()` and `created()` return `Option<SystemTime>` (reading
+    fetched metadata does not fail; `created` defaults to `None`); `content_language()` is new;
+    `is_empty` and `is_file` are gone. `DavDownloadPlanError::Backend` is gone with the fallible
+    read.
+  - `DavLock` drops `timeout` and stores `path: DavPath` instead of `Box<DavPath>`.
+    `DAV:timeout` is "the number of seconds remaining before a lock expires"
+    ([RFC 4918 §14.29](https://www.rfc-editor.org/rfc/rfc4918#section-14.29)): Forge computes it
+    from `timeout_at` and the lock port's `now()`, saturating at zero, rounded up so a live lock
+    never reads `Second-0`, and at most 2^32-1
+    ([§10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)). LOCK reads the clock before
+    the lock commits, so nothing fails once it has. There is one way to render an `activelock`:
+    `DavLivePropertyValueSnapshot::active_locks` returns `DavActiveLocks::new(&locks, now,
+    prefix)` over `DavLock` values, and `DavLockXml` (now crate-private),
+    `lock_discovery_element`, `dav_lock_discovery_element` and `dav_lock_response_element` are no
+    longer public.
+  - `DavDirectoryEnumerator: DavResolve` pages a resolved `Self::Target`. `type Collection` and
+    `collection_at(&DavPath)` were a second resolution entry; the recursive executor resolves
+    each collection it lists once through `DavResolve::resolve`.
+
+  | Before | After |
+  | --- | --- |
+  | `plan_capabilities(declaration)` / `plan_capabilities_with_provider(&p, &target, &context)` | `plan_capabilities::<P>(declaration)` |
+  | `impl DavCapabilityProvider for P { type Profile = ..; async fn capabilities(..) }` | `impl DavCapabilityProvider for P { type Profile = ..; }`; the declaration is the product's own method |
+  | `fn metadata(&self) -> DavLivePropertyMetadata<'_>` with a quoted etag | `type Metadata = M; fn metadata(&self) -> Option<&M>` + `fn display_name(&self)` |
+  | `fn len / modified -> Result / created -> Result / is_empty / is_file` | `fn content_length / modified -> Option / created -> Option` |
+  | `DavLock { path: Box::new(p), timeout: Some(d), timeout_at, .. }` | `DavLock { path: p, timeout_at, .. }` |
+  | `fn active_locks(&self) -> &[DavLockXml]` built by the product | `fn active_locks(&self) -> DavActiveLocks<'_>`: `DavActiveLocks::new(&locks, now, prefix)` |
+  | `fn etag(&self) -> Option<String>` (bare, quoted or weak) | `fn etag(&self) -> Option<DavEntityTag>` (`DavEntityTag::new(bare)?`) |
+  | runtime-only refusal of a declaration | `validate_capabilities::<P>(every declaration)` at startup and on reload |
+  | `type Collection = C; fn collection_at(&path)` | `DavDirectoryEnumerator: DavResolve`; pages take `&Self::Target` |
+
+- **`aster_forge_webdav`: partial updates run in Forge through one range write; `X-Update-Range`
+  moves to PATCH as sabre/dav defines it (breaking, #618)** — the random-write port had no caller
+  in Forge: a declared partial update was planned and handed to the product, and
+  `X-Update-Range` was a PUT header that no specification defines.
+  - A `Content-Range` PUT ([RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5),
+    grammar [§14.4](https://www.rfc-editor.org/rfc/rfc9110#section-14.4)) now runs in
+    `methods::put::put`: when the product declares `DavPartialPutCapability::ContentRangeBytes`,
+    the content replaces the named range of the existing representation and the answer is 204;
+    otherwise 400, as §14.5 asks; a missing target is 409. A body that does not fill its range
+    exactly is 400 and changes nothing.
+  - New `methods::patch::patch(filesystem, lock_system, &request, principal, &snapshot, body,
+    prefix) -> DavResponse` runs the sabre/dav partial update: PATCH
+    ([RFC 5789](https://www.rfc-editor.org/rfc/rfc5789)) with `Content-Type:
+    application/x-sabredav-partialupdate` and `X-Update-Range`. **Not an RFC**: its only
+    specification is the sabre/dav documentation, "HTTP PATCH support"
+    (<https://sabre.io/dav/http-patch/>), which Forge follows: `bytes=S-E`, `bytes=S-`, `bytes=-N`,
+    `append`; 400, 411, 415 (with the snapshot's `Accept-Patch`; a `Content-Type` with
+    parameters is another type, as sabre/dav compares it), 416; 404 for a missing target
+    ([RFC 5789 §2.2](https://www.rfc-editor.org/rfc/rfc5789#section-2.2), "Resource not found");
+    gaps read as zero bytes; 204.
+    `DavPrivateUpdateRangeCapability::XUpdateRange` now declares it: it requires PATCH among the
+    methods (`DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` replaces `…WithoutPut`), adds
+    the media type to `Accept-Patch` and `sabredav-partialupdate` to `DAV`. A PUT with
+    `X-Update-Range` is 400 instead of a planned private update. New constant
+    `methods::patch::SABREDAV_PARTIAL_UPDATE`.
+  - Both run in the order of RFC 9110 §13.2.1 (405, the request's own 400/411/415/416, 409, 428
+    for a required strong `If-Match`, 423, 412) and bind a conditional update to the evaluated
+    representation with `DavWriteMode::ReplaceUnchanged`, checked where it commits.
+  - `DavRandomWriteSystem` is folded into `DavWriteSystem`: `type RangeHandle:
+    DavRandomWriteHandle` and `open_range_write(target, mode, options)`. A backend without
+    partial updates writes `type RangeHandle = DavNoRangeWrite;`. `DavRandomWriteHandle` gains
+    `current_length()` and `const IMPLEMENTED` (false only for `DavNoRangeWrite`), and
+    `write_at` beyond the end leaves a gap of zero bytes.
+  - Fail fast: `DavPartialPutSupport` and `DavPrivateUpdateRangeSupport` name the write port
+    that runs the update (`type Writes: DavWriteSystem`), and a snapshot that declares a partial
+    update whose port has `RangeHandle = DavNoRangeWrite` refuses to build
+    (`DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`, naming `open_range_write`), a
+    static check instead of a 405 or 500 on every request.
+  - PATCH has one entry, `methods::patch::patch`, and product-declared RFC 5789 formats are
+    gone until their port: `plan_patch_request`, `DavPatchPlan`, `DavPatchPlanError`,
+    `patch_plan_error_response`, `DavPatchCapability`, `DavPatchFormat`, `DavPatchBodyPolicy`,
+    `DavWriteCapabilities::patch`, `DavPatchSupport`, `DavWithPatch`,
+    `DavCapabilityProfile::PATCH` and the plan errors `PatchFormatsWithoutMethod`,
+    `InvalidPatchMediaType`, `DuplicatePatchMediaType` and `PatchExceedsProfile`. No port applies
+    a product's patch document yet, and Forge leaves no PATCH for a product to run itself. The
+    `DavPatchSystem` port adds the declaration back with a real format (AsterForge #631,
+    0.1.0-beta.2).
+  - `DavPutWritePlan::PrivateUpdateRange` and the 501 for declared partial updates are gone.
+
+  | Before | After |
+  | --- | --- |
+  | `impl DavRandomWriteSystem for Fs { type Handle = H; fn open_random_write(&path, options) }` | in `impl DavWriteSystem for Fs`: `type RangeHandle = H; fn open_range_write(&target, mode, options)` |
+  | `impl DavWriteSystem for Fs { type Handle = H; .. }` without partial updates | add `type RangeHandle = DavNoRangeWrite;` |
+  | `PUT` + `X-Update-Range`, product-interpreted | `PATCH` + `Content-Type: application/x-sabredav-partialupdate` + `X-Update-Range`, run by `methods::patch::patch` |
+  | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPut` | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` |
+  | `impl DavPartialPutSupport for P {}` / `impl DavPrivateUpdateRangeSupport for P {}` | `impl DavPartialPutSupport for P { type Writes = Fs; }` (same for the other) |
+  | `DavPatchCapability::Formats(..)`, `plan_patch_request(..)` + product PATCH, `DavWithPatch` | none in beta.1; `DavPatchSystem` (#631) |
+
 - **`aster_forge_webdav`: PUT and MKCOL run in Forge; one resolution serves the whole request; a
   refused COPY or MOVE step names its side from its lock (breaking, #618)** — a product resolved
   the request's path for its capability snapshot and again for the request resource, and ran the
