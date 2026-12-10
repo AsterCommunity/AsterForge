@@ -1980,7 +1980,8 @@ cutover: stop old instances before the new one migrates. (#139)
     reported through `DavMutationStepError::from_backend` becomes the new
     `DavMutationStepError::QuotaExceeded { role }`, and then `DavMutationFailure::quota_exceeded`,
     which carries the same precondition in its 207 entry or its direct 507. New
-    `DavErrorCondition::QuotaNotExceeded`. There is no kind for physical storage that is full
+    `DavErrorCondition::QuotaNotExceeded`. `DavMutationFailure::lock_path` is removed: the
+    response composers read the failure's precondition themselves, and nothing else called it. There is no kind for physical storage that is full
     (`DAV:sufficient-disk-space`), because no backend can tell it apart from other failures. Forge's
     own walk limit (more members than `maximum_directory_entries`) is a
     `DavDirectoryReadError::PageLimitExceeded` instead of a backend error kind.

@@ -327,15 +327,6 @@ impl DavMutationFailure {
         self.status
     }
 
-    /// Returns the lock root whose token was not submitted, when applicable.
-    #[must_use]
-    pub fn lock_path(&self) -> Option<&DavPath> {
-        match &self.condition {
-            Some(FailureCondition::LockTokenSubmitted(lock_path)) => Some(lock_path),
-            Some(FailureCondition::QuotaNotExceeded) | None => None,
-        }
-    }
-
     /// The `DAV:error` precondition of this failure, with hrefs under `prefix`.
     pub(crate) fn error_condition(&self, prefix: &str) -> Option<DavErrorCondition> {
         self.condition.as_ref().map(|condition| match condition {
