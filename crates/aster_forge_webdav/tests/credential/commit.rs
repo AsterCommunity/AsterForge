@@ -18,22 +18,30 @@ struct Backend<'l> {
 impl DavResolve for Backend<'_> {
     type Target = PathTarget;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
-        Box::pin(async move { Ok(on(path)) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(on(path)))
     }
 }
 
 impl DavFileSystem for Backend<'_> {
-    fn metadata<'a>(&'a self, _target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
-        Box::pin(async { Err(FsError::NotFound) })
+    type Metadata = NoMeta;
+
+    fn metadata(
+        &self,
+        _target: &PathTarget,
+    ) -> impl Future<Output = Result<NoMeta, DavBackendError>> + Send {
+        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::NotFound)))
     }
 
-    fn create_dir<'a>(
-        &'a self,
-        path: &'a DavPath,
+    fn create_dir(
+        &self,
+        path: &DavPath,
         credentials: DavMutationCredentials,
-    ) -> LsFuture<'a, Result<(), DavWriteError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready('port: {
             let parent = path.parent().expect("MKCOL target has a parent");
             let parent = parent.segments().collect::<Vec<_>>();
             for lock in self.locks {
@@ -42,7 +50,7 @@ impl DavFileSystem for Backend<'_> {
                 if let Some(blocking) =
                     credentials.blocking_lock(&parent, DavTreeDepth::Zero, &facts, NOW)
                 {
-                    return Err(blocking.refusal(&lock.path).into());
+                    break 'port Err(blocking.refusal(&lock.path).into());
                 }
             }
             Ok(())

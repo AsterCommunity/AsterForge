@@ -542,7 +542,8 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::{RecordedTaskHooks, ScheduledPeriodicTask, run_scheduled_periodic_task};
+    use crate::RecordedTaskHooks;
+    use crate::scheduled::schedule::{ScheduledPeriodicTask, run_scheduled_periodic_task};
     use tokio_util::sync::CancellationToken;
 
     let store = sqlite_store().await;
@@ -630,7 +631,8 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
 /// is the reading plus the interval, while `last_finished_at` is when the body finished.
 #[tokio::test]
 async fn a_slow_outcome_hook_does_not_make_the_completion_stale() {
-    use crate::{RecordedTaskHooks, ScheduledPeriodicTask, run_scheduled_periodic_task};
+    use crate::RecordedTaskHooks;
+    use crate::scheduled::schedule::{ScheduledPeriodicTask, run_scheduled_periodic_task};
     use tokio_util::sync::CancellationToken;
 
     let store = sqlite_store().await;

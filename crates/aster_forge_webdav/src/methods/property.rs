@@ -143,10 +143,6 @@ pub trait DavLivePropertyValueSnapshot: Send {
 }
 
 /// Batch product port used by the canonical live-property entrypoint.
-#[expect(
-    async_fn_in_trait,
-    reason = "The provider is generic and intentionally preserves native async futures."
-)]
 pub trait DavLivePropertyProvider: Send + Sync {
     /// Product snapshot type carrying the batched values for one resource.
     type Values: DavLivePropertyValueSnapshot;
@@ -156,11 +152,11 @@ pub trait DavLivePropertyProvider: Send + Sync {
     /// # Errors
     ///
     /// Returns [`DavBackendError`] when the product lookup fails.
-    async fn live_property_values(
-        &self,
-        path: &DavPath,
+    fn live_property_values<'a>(
+        &'a self,
+        path: &'a DavPath,
         requirements: DavLivePropertyRequirements,
-    ) -> Result<Self::Values, DavBackendError>;
+    ) -> impl Future<Output = Result<Self::Values, DavBackendError>> + Send + 'a;
 }
 
 /// Per-resource property composition bounds, independent of serialized response limits.

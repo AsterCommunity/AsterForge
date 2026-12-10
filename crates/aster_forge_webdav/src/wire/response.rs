@@ -12,7 +12,7 @@ use crate::{
     },
     methods::conditional::DavConditionalPlanError,
     ports::backend::{DavBackendError, DavBackendErrorKind, DavContentStream},
-    wire::headers::{DavProtocolError, DavProtocolErrorKind},
+    wire::headers::{DavIfEvaluationError, DavProtocolError, DavProtocolErrorKind},
     wire::request::DavMethod,
     wire::xml::response::{DavErrorCondition, dav_error_element},
     wire::xml::{DavXmlElement, DavXmlError},
@@ -332,6 +332,17 @@ pub fn protocol_error_response(error: &DavProtocolError) -> DavResponse {
     match error.kind() {
         DavProtocolErrorKind::BadRequest => text_document_response(error.status(), error.message()),
         DavProtocolErrorKind::PreconditionFailed => no_store_empty_response(error.status()),
+    }
+}
+
+/// Maps a failed `If` header evaluation to its response: 412 for a header that evaluated to false
+/// ([RFC 4918 §10.4.1](https://www.rfc-editor.org/rfc/rfc4918#section-10.4.1)), 400 for a malformed
+/// one, and the backend's status when the state it names could not be read.
+#[must_use]
+pub fn if_evaluation_error_response(error: &DavIfEvaluationError) -> DavResponse {
+    match error {
+        DavIfEvaluationError::Protocol(error) => protocol_error_response(error),
+        DavIfEvaluationError::Backend(error) => backend_error_response(error),
     }
 }
 

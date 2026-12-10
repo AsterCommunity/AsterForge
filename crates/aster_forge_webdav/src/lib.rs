@@ -12,6 +12,7 @@
 //! - [`ports`]: the backends, credentials, and event sink a product supplies.
 //! - [`path`]: the canonical `WebDAV` path, which every group uses.
 //! - `transport`: the optional Actix and Axum adapters (features `actix` and `axum`).
+//! - `testing`: constructors for a product's tests of its own ports (feature `test-support`).
 //!
 //! Each public item has one path, in its module; the crate root re-exports nothing.
 #![cfg_attr(
@@ -32,6 +33,8 @@ pub mod discovery;
 pub mod methods;
 pub mod path;
 pub mod ports;
+#[cfg(feature = "test-support")]
+pub mod testing;
 #[cfg(any(feature = "actix", feature = "axum"))]
 pub mod transport;
 pub mod wire;

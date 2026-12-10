@@ -56,7 +56,7 @@ impl DavMetaData for Version<'_> {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 
@@ -73,7 +73,7 @@ impl DavMetaData for Version<'_> {
         (self.etag == "v2").then_some("image/png")
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 }
