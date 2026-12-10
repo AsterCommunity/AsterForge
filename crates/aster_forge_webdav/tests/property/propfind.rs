@@ -128,7 +128,7 @@ fn disabled_standard_extension_name_can_still_resolve_as_a_dead_property() {
         DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Propfind]),
     );
     declaration.compliance.class1 = true;
-    let snapshot = plan_capabilities(declaration).expect("class 1 snapshot");
+    let snapshot = plan_capabilities::<Unlimited>(declaration).expect("class 1 snapshot");
     let request = DavPropfindRequest::Prop(vec![dav_property("quota-used-bytes")]);
     assert_eq!(
         live_property_requirements(&snapshot, &request),

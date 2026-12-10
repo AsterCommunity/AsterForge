@@ -32,6 +32,16 @@ use aster_forge_webdav::{
 };
 use http::StatusCode;
 
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 static LIVE_SEARCH_GRAMMARS: [DavSearchGrammar; 2] = [
     DavSearchGrammar::BASICSEARCH,
     DavSearchGrammar::new(
@@ -80,7 +90,7 @@ fn live_snapshot() -> DavCapabilitySnapshot {
     declaration.search = DavSearchCapabilities {
         grammars: &LIVE_SEARCH_GRAMMARS,
     };
-    plan_capabilities(declaration).expect("live-property capability snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("live-property capability snapshot")
 }
 
 #[derive(Debug, Clone)]
@@ -200,7 +210,7 @@ fn snapshot_for(
             grammars: &[DavSearchGrammar::BASICSEARCH],
         };
     }
-    plan_capabilities(declaration).expect("property snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("property snapshot")
 }
 
 fn property_names(

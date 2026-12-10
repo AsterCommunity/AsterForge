@@ -38,6 +38,16 @@ use http::header::{
 };
 use http::{HeaderMap, HeaderValue, Uri};
 
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 fn representation_time() -> std::time::SystemTime {
     UNIX_EPOCH + Duration::from_secs(784_111_777)
 }
@@ -384,7 +394,7 @@ fn plan_open<R: DavRepresentation>(
 }
 
 fn full_capability_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
-    plan_capabilities(DavCapabilityDeclaration {
+    plan_capabilities::<Unlimited>(DavCapabilityDeclaration {
         resource: DavResourceState::File,
         versioning: aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
             state: aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn,

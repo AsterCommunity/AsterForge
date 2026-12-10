@@ -8,9 +8,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
 use crate::wire::headers::DavProtocolError;
 use crate::{
-    discovery::capability::{
-        DavCapabilityContext, DavCapabilityProvider, DavCapabilitySnapshot, DavCapabilityTarget,
-    },
+    discovery::capability::DavCapabilitySnapshot,
     methods::conditional::{DavConditionalPlan, DavConditionalResource},
     wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
@@ -83,19 +81,6 @@ pub fn request_target<'a>(
         host: connection.host().to_string(),
     };
     DavRequestHead::parse_target(&uri, mount_path, &origin)
-}
-
-/// Resolves and validates the product capability declaration.
-///
-/// # Errors
-///
-/// Returns a typed failure when provider lookup or capability validation fails.
-pub async fn capability_snapshot<Provider: DavCapabilityProvider>(
-    provider: &Provider,
-    target: &DavCapabilityTarget,
-    context: &DavCapabilityContext,
-) -> Result<DavCapabilitySnapshot, crate::discovery::capability::DavCapabilityEvaluationError> {
-    crate::discovery::capability::plan_capabilities_with_provider(provider, target, context).await
 }
 
 /// Applies the resource-aware dispatch gate to an Actix request method.
@@ -176,14 +161,12 @@ pub fn plan_http_conditionals(
     crate::methods::conditional::plan_http_conditionals(method, &headers, resource)
 }
 
-/// Maps capability evaluation failures to Actix at the handler boundary.
+/// Maps a refused capability declaration to Actix at the handler boundary.
 #[must_use]
 pub fn capability_error_response(
-    error: &crate::discovery::capability::DavCapabilityEvaluationError,
+    error: &crate::discovery::capability::DavCapabilityPlanError,
 ) -> HttpResponse {
-    into_response(crate::wire::response::capability_evaluation_error_response(
-        error,
-    ))
+    into_response(crate::wire::response::capability_plan_error_response(error))
 }
 
 /// Maps a rejected method gate to the canonical 405 Actix response.

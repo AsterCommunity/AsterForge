@@ -39,6 +39,16 @@ use aster_forge_xml::BorrowedDocument;
 use futures::executor::block_on;
 use http::StatusCode;
 
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 fn body_text(response: &DavResponse) -> String {
     let DavResponseBody::Bytes(body) = &response.body else {
         panic!("response should contain bytes");
@@ -71,7 +81,7 @@ fn versioning_snapshot(
         state,
         ..DavVersioningCapabilities::default()
     };
-    plan_capabilities(declaration).expect("versioning snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("versioning snapshot")
 }
 
 fn report_snapshot(state: DavVersioningState) -> DavCapabilitySnapshot {

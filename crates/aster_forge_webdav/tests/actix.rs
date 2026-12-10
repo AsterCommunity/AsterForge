@@ -9,9 +9,9 @@ use actix_web::http::{Method, StatusCode};
 use actix_web::{FromRequest, web};
 use aster_forge_webdav::{
     discovery::capability::{
-        DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
-        DavCompatibilityCapabilities, DavComplianceClasses, DavLockingCapability, DavNonDavProfile,
-        DavResourceState, DavSearchCapabilities, DavWriteCapabilities, plan_capabilities,
+        DavCapabilityDeclaration, DavCapabilityProvider, DavCompatibilityCapabilities,
+        DavComplianceClasses, DavLockingCapability, DavNonDavProfile, DavResourceState,
+        DavSearchCapabilities, DavWriteCapabilities, plan_capabilities,
     },
     discovery::extension::{DavExtensionPackage, DavExtensionSet},
     methods::conditional::{DavConditionalOutcome, DavConditionalResource},
@@ -19,7 +19,6 @@ use aster_forge_webdav::{
         DavVersionProperty, DavVersionReportItem, DavVersionTreeRequest, version_tree_response,
     },
     methods::traversal::DavCancellationToken,
-    path::DavPath,
     ports::backend::{DavBackendError, DavBackendErrorKind},
     wire::headers::Depth,
     wire::multistatus::{
@@ -33,6 +32,16 @@ use aster_forge_webdav::{
 };
 use bytes::Bytes;
 use futures::StreamExt;
+
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
 
 async fn payload_from_bytes(bytes: Bytes) -> web::Payload {
     let (request, mut payload) = actix_web::test::TestRequest::default()
@@ -344,7 +353,7 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
 }
 
 fn actix_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
-    plan_capabilities(DavCapabilityDeclaration {
+    plan_capabilities::<Unlimited>(DavCapabilityDeclaration {
         resource: DavResourceState::File,
         versioning: aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default(),
         methods: DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Get]),
@@ -378,7 +387,7 @@ fn body_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySn
         state: aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn,
         ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
     };
-    plan_capabilities(declaration).expect("body capability snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("body capability snapshot")
 }
 
 #[test]
@@ -417,61 +426,22 @@ fn actix_dispatch_gate_uses_snapshot_allow_for_known_and_unknown_methods() {
     }
 }
 
-struct InvalidCapabilityProvider;
+struct NonDavProvider;
 
-impl DavCapabilityProvider for InvalidCapabilityProvider {
+impl DavCapabilityProvider for NonDavProvider {
     type Profile = DavNonDavProfile;
-
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
-        std::future::ready(Ok(DavCapabilityDeclaration::new(
-            DavResourceState::File,
-            DavMethodSet::from_methods(&[DavMethod::Get]),
-        )))
-    }
 }
 
-struct ForbiddenCapabilityProvider;
-
-impl DavCapabilityProvider for ForbiddenCapabilityProvider {
-    type Profile = DavNonDavProfile;
-
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
-        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Forbidden)))
-    }
-}
-
-#[actix_web::test]
-async fn actix_capability_adapter_distinguishes_invalid_declarations_and_backend_failures() {
-    let target = DavCapabilityTarget::new(DavPath::new("/file.txt").expect("path"), false);
-    let context = DavCapabilityContext::default();
-
-    let invalid = aster_forge_webdav::transport::actix::capability_snapshot(
-        &InvalidCapabilityProvider,
-        &target,
-        &context,
-    )
-    .await
-    .expect_err("invalid declaration should return a typed error");
+/// A declaration the planner refuses is the product's bug: 500.
+#[test]
+fn actix_capability_adapter_answers_a_refused_declaration_with_500() {
+    let invalid = plan_capabilities::<NonDavProvider>(DavCapabilityDeclaration::new(
+        DavResourceState::File,
+        DavMethodSet::from_methods(&[DavMethod::Get]),
+    ))
+    .expect_err("GET without OPTIONS is refused");
     let invalid = aster_forge_webdav::transport::actix::capability_error_response(&invalid);
     assert_eq!(invalid.status(), StatusCode::INTERNAL_SERVER_ERROR);
-
-    let forbidden = aster_forge_webdav::transport::actix::capability_snapshot(
-        &ForbiddenCapabilityProvider,
-        &target,
-        &context,
-    )
-    .await
-    .expect_err("provider failure should return a typed error");
-    let forbidden = aster_forge_webdav::transport::actix::capability_error_response(&forbidden);
-    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 }
 
 #[test]

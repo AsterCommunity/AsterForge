@@ -19,6 +19,10 @@ use futures::executor::block_on;
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 #[path = "support/memory.rs"]
 #[expect(
     dead_code,
@@ -194,7 +198,7 @@ fn rfc4918_9_3_1_the_backends_refusal_keeps_the_mkcol_statuses() {
 /// so the body policy is empty and the transport answers any body with 415 before MKCOL runs.
 #[test]
 fn rfc4918_9_3_a_mkcol_body_is_415() {
-    let snapshot = plan_capabilities(DavCapabilityDeclaration::new(
+    let snapshot = plan_capabilities::<Unlimited>(DavCapabilityDeclaration::new(
         DavResourceState::Unmapped,
         DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Mkcol]),
     ))

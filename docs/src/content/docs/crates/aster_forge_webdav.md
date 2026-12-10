@@ -78,22 +78,19 @@ Class 3 表示新版基础语义，只要求 Class 1，**不蕴含 Class 2 锁**
 `DavClass3Profile` 得到 `DAV: 1, 3`；同时实现独立锁能力并选用
 `DavClass2And3Profile` 才得到 `DAV: 1, 2, 3`。
 
-provider 根据 `DavCapabilityTarget` 和 `DavCapabilityContext` 投影当前请求的资源、principal、
-权限和运行时开关：
+产品自己根据请求的资源、principal、权限和运行时开关得出 `DavCapabilityDeclaration`，再交给唯一的入口 `plan_capabilities::<Provider>`。它先按 provider 的静态 profile 检查（compliance class、RFC package、部分更新及其范围写），再按各能力的协议规则校验，所以没有任何声明能绕过 profile：
 
 ```rust
-let snapshot = aster_forge_webdav::discovery::capability::plan_capabilities_with_provider(
-    &provider,
-    &target,
-    &context,
-)
-.await?;
+let declaration = provider.declaration(&target).await?; // 产品自己的方法
+let snapshot = aster_forge_webdav::discovery::capability::plan_capabilities::<DriveProvider>(
+    declaration,
+)?;
 
 let options = aster_forge_webdav::wire::response::options_response(&snapshot);
 let rejected = aster_forge_webdav::wire::response::method_not_allowed_response(&snapshot);
 ```
 
-Rust 没有运行时 trait 反射，Forge 通过显式的 `DavCapabilityProvider` 聚合产品 impl；Forge 不扫描 handler，也不从字符串推测能力。provider 可以把资源类型、mount root、principal、权限、锁配置和扩展状态合并成 `DavCapabilityDeclaration`。`plan_capabilities` 校验声明并生成不可变的 `DavCapabilitySnapshot`。
+Rust 没有运行时 trait 反射，Forge 通过显式的 `DavCapabilityProvider` 聚合产品 impl：它只有 `type Profile`，support trait 由 provider 类型实现，profile 里列了产品没实现的 package 就编译不过。Forge 不扫描 handler，也不从字符串推测能力。PROPFIND 的子资源用同一个入口规划。被拒绝的声明是产品 bug，`capability_plan_error_response` 回 500。
 
 同一个 snapshot 是 `Allow`、`DAV`、`DASL`、`Accept-Patch`、OPTIONS、405、dispatch、body
 policy、REPORT gate、live-property catalog 和 RFC 8144 preference 的唯一事实源。`Allow` 只广告
@@ -537,7 +534,7 @@ Forge 负责：
 - Forge 没有读写 dead property 的 port。PROPPATCH 在产品自己的事务内写入，并用同一份 credentials 复核锁。产品在目录分页时已经拿到资源 id，应按 id 每页批量查询一次，不要再逐个解析路径。
 - Actix transport 与 transport-neutral `http` 类型的显式转换。Actix 仍使用 `http 0.2` 而 Forge 公共模型使用 `http 1.x`，URI/header 跨版本转换保持显式边界。
 - Actix adapter 在 handler 边界完成 header conversion、协议/后端错误响应和 HTTP ETag/`If` guard
-  映射；`capability_snapshot`、method gate、lock guard、conditional planner 和 parent-collection
+  映射；method gate、lock guard、conditional planner 和 parent-collection
   guard 本身只返回紧凑的 typed error，不把 `HttpResponse` 放进 `Result` 的错误分支。这样不会为
   常规控制流错误引入 `Box<HttpResponse>` 堆分配，也不会扩大 async Future 的错误变体。
 - OPTIONS、405、body-policy failure 和 download response 的 product-neutral response shell。

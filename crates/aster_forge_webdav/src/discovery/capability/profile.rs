@@ -4,13 +4,13 @@
 use std::marker::PhantomData;
 
 use crate::discovery::extension::{DavExtensionPackage, DavExtensionSet};
-use crate::ports::backend::{DavBackendError, DavRandomWriteHandle, DavWriteSystem};
+use crate::ports::backend::{DavRandomWriteHandle, DavWriteSystem};
 
-use super::error::{DavCapabilityEvaluationError, DavCapabilityPlanError};
-use super::snapshot::{DavCapabilitySnapshot, plan_capabilities};
+use super::error::DavCapabilityPlanError;
+use super::snapshot::{DavCapabilitySnapshot, plan_declaration};
 use super::{
-    DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityTarget, DavLockingCapability,
-    DavPartialPutCapability, DavPrivateUpdateRangeCapability,
+    DavCapabilityDeclaration, DavLockingCapability, DavPartialPutCapability,
+    DavPrivateUpdateRangeCapability,
 };
 
 /// Product implementation provides RFC 4918 class 1.
@@ -335,22 +335,13 @@ where
 ///
 /// ```compile_fail
 /// use aster_forge_webdav::dav_capability_profile;
-/// use aster_forge_webdav::ports::backend::DavBackendError;
 /// use aster_forge_webdav::discovery::capability::{
-///     DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
-///     DavClass1Profile, DavClass1Support, DavQuotaExtension,
+///     DavCapabilityProvider, DavClass1Profile, DavClass1Support, DavQuotaExtension,
 /// };
 /// struct MissingQuotaImplementation;
 /// impl DavClass1Support for MissingQuotaImplementation {}
 /// impl DavCapabilityProvider for MissingQuotaImplementation {
 ///     type Profile = dav_capability_profile!(DavClass1Profile; DavQuotaExtension);
-///     async fn capabilities(
-///         &self,
-///         _target: &DavCapabilityTarget,
-///         _context: &DavCapabilityContext,
-///     ) -> Result<DavCapabilityDeclaration, DavBackendError> {
-///         loop {}
-///     }
 /// }
 /// ```
 ///
@@ -358,23 +349,15 @@ where
 ///
 /// ```compile_fail
 /// use aster_forge_webdav::dav_capability_profile;
-/// use aster_forge_webdav::ports::backend::DavBackendError;
 /// use aster_forge_webdav::discovery::capability::{
-///     DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
-///     DavClass1Support, DavNonDavProfile, DavQuotaExtension, DavQuotaSupport,
+///     DavCapabilityProvider, DavClass1Support, DavNonDavProfile, DavQuotaExtension,
+///     DavQuotaSupport,
 /// };
 /// struct InvalidBase;
 /// impl DavClass1Support for InvalidBase {}
 /// impl DavQuotaSupport for InvalidBase {}
 /// impl DavCapabilityProvider for InvalidBase {
 ///     type Profile = dav_capability_profile!(DavNonDavProfile; DavQuotaExtension);
-///     async fn capabilities(
-///         &self,
-///         _target: &DavCapabilityTarget,
-///         _context: &DavCapabilityContext,
-///     ) -> Result<DavCapabilityDeclaration, DavBackendError> {
-///         loop {}
-///     }
 /// }
 /// ```
 #[macro_export]
@@ -465,61 +448,56 @@ write_profile!(
     UpdateRangeWrites
 );
 
-/// Product-side source of resource-aware capability facts.
+/// A product's static capability profile: the compile-time maximum its declarations may
+/// advertise.
 ///
-/// The associated profile is the compile-time advertising maximum; runtime declarations that
-/// exceed it are rejected before planning.
+/// The support traits ([`DavClass2Support`], [`DavQuotaSupport`], …) are implemented by the
+/// provider type, so a profile that names an RFC package the product does not implement does not
+/// compile. [`plan_capabilities`] checks every declaration against it.
 pub trait DavCapabilityProvider: Send + Sync {
     /// Static maximum capability profile this provider may advertise.
     type Profile: DavCapabilityProfile<Self>;
-
-    /// Projects the product's capability declaration for one target and request context.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DavBackendError`] when the provider cannot resolve facts for the target.
-    fn capabilities<'a>(
-        &'a self,
-        target: &'a DavCapabilityTarget,
-        context: &'a DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> + Send + 'a;
 }
 
-/// Resolves product facts and enforces the static profile maximum before planning.
+/// Plans a capability snapshot from a product's runtime declaration: the one entry, so no
+/// declaration bypasses the provider's static profile.
+///
+/// The declaration is checked against `Provider::Profile` first (compliance classes, RFC
+/// packages, partial updates and their range write), then against the protocol rules of each
+/// capability.
 ///
 /// # Errors
 ///
-/// Returns an error when provider lookup fails or its declaration exceeds the static profile.
-pub async fn plan_capabilities_with_provider<Provider: DavCapabilityProvider>(
-    provider: &Provider,
-    target: &DavCapabilityTarget,
-    context: &DavCapabilityContext,
-) -> Result<DavCapabilitySnapshot, DavCapabilityEvaluationError> {
-    let declaration = provider.capabilities(target, context).await?;
+/// [`DavCapabilityPlanError`] when the declaration exceeds the profile or breaks a capability rule.
+/// A product's declarations are static facts, so this is a product bug: fail at startup where
+/// the product can plan its declarations, and answer 500 otherwise.
+pub fn plan_capabilities<Provider: DavCapabilityProvider + ?Sized>(
+    declaration: DavCapabilityDeclaration,
+) -> Result<DavCapabilitySnapshot, DavCapabilityPlanError> {
     if declaration.compliance.class1 && !Provider::Profile::CLASS1 {
-        return Err(DavCapabilityPlanError::Class1ExceedsProfile.into());
+        return Err(DavCapabilityPlanError::Class1ExceedsProfile);
     }
     if declaration.locking == DavLockingCapability::Class2 && !Provider::Profile::CLASS2 {
-        return Err(DavCapabilityPlanError::Class2ExceedsProfile.into());
+        return Err(DavCapabilityPlanError::Class2ExceedsProfile);
     }
     if declaration.compliance.class3 && !Provider::Profile::CLASS3 {
-        return Err(DavCapabilityPlanError::Class3ExceedsProfile.into());
+        return Err(DavCapabilityPlanError::Class3ExceedsProfile);
     }
     for package in declaration.extensions.iter() {
         if !Provider::Profile::EXTENSIONS.contains(package) {
-            return Err(DavCapabilityPlanError::ExtensionExceedsProfile { package }.into());
+            return Err(DavCapabilityPlanError::ExtensionExceedsProfile { package });
         }
     }
     if declaration.writes.partial_put != DavPartialPutCapability::Disabled
         && !Provider::Profile::PARTIAL_PUT
     {
-        return Err(DavCapabilityPlanError::PartialPutExceedsProfile.into());
+        return Err(DavCapabilityPlanError::PartialPutExceedsProfile);
     }
 
     if declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled
         && !Provider::Profile::PRIVATE_UPDATE_RANGE
     {
-        return Err(DavCapabilityPlanError::PrivateUpdateRangeExceedsProfile.into());
+        return Err(DavCapabilityPlanError::PrivateUpdateRangeExceedsProfile);
     }
     // Fail fast: a partial update the backend cannot write is refused when it is declared, not
     // answered with an error by every request that uses it.
@@ -527,7 +505,7 @@ pub async fn plan_capabilities_with_provider<Provider: DavCapabilityProvider>(
         || declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled)
         && !Provider::Profile::RANGE_WRITES
     {
-        return Err(DavCapabilityPlanError::PartialUpdateWithoutRangeWrite.into());
+        return Err(DavCapabilityPlanError::PartialUpdateWithoutRangeWrite);
     }
-    plan_capabilities(declaration).map_err(Into::into)
+    plan_declaration(declaration)
 }

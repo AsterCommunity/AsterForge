@@ -1,7 +1,6 @@
 //! Resource-aware `WebDAV` capability declarations and validated discovery snapshots.
 
 use crate::discovery::extension::DavExtensionSet;
-use crate::path::DavPath;
 use crate::wire::request::DavMethodSet;
 
 mod error;
@@ -9,7 +8,7 @@ mod profile;
 mod snapshot;
 mod validate;
 
-pub use error::{DavCapabilityEvaluationError, DavCapabilityPlanError, DavMethodGateError};
+pub use error::{DavCapabilityPlanError, DavMethodGateError};
 pub use profile::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,
     DavAddMemberExtension, DavAddMemberSupport, DavBaselineExtension, DavBaselineSupport,
@@ -27,9 +26,9 @@ pub use profile::{
     DavVersionControlledCollectionExtension, DavVersionControlledCollectionSupport,
     DavVersionHistoryExtension, DavVersionHistorySupport, DavWithExtension, DavWithPartialPut,
     DavWithPrivateUpdateRange, DavWorkingResourceExtension, DavWorkingResourceSupport,
-    DavWorkspaceExtension, DavWorkspaceSupport, plan_capabilities_with_provider,
+    DavWorkspaceExtension, DavWorkspaceSupport, plan_capabilities,
 };
-pub use snapshot::{DavCapabilitySnapshot, plan_capabilities};
+pub use snapshot::DavCapabilitySnapshot;
 
 /// Resource state visible to the capability planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,33 +94,6 @@ pub struct DavVersioningCapabilities {
     pub auto_checkout_lock: bool,
     /// Whether this server permits DELETE of immutable version resources.
     pub allow_version_delete: bool,
-}
-
-/// Request target supplied to a capability provider.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DavCapabilityTarget {
-    /// Mount-relative canonical path of the request target.
-    pub path: DavPath,
-    /// Whether the target is the mount root rather than a resource below it.
-    pub is_mount_root: bool,
-}
-
-impl DavCapabilityTarget {
-    /// Creates a target from its canonical path and mount-root flag.
-    #[must_use]
-    pub fn new(path: DavPath, is_mount_root: bool) -> Self {
-        Self {
-            path,
-            is_mount_root,
-        }
-    }
-}
-
-/// Request context that can affect a product's capability projection.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DavCapabilityContext {
-    /// Authenticated principal name, when the product has resolved one.
-    pub principal: Option<String>,
 }
 
 /// Locking compliance advertised for a resource.

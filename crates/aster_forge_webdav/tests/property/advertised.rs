@@ -16,7 +16,7 @@ fn versioning_snapshot(
         state,
         ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
     };
-    plan_capabilities(declaration).expect("versioning snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("versioning snapshot")
 }
 
 /// The typed children of one `supported-*` set: `<supported-x><wrapper><name/></wrapper>`.
@@ -171,7 +171,7 @@ fn rfc4918_15_10_supportedlock_follows_the_locking_capability() {
     );
     class2.compliance.class1 = true;
     class2.locking = DavLockingCapability::Class2;
-    let class2 = plan_capabilities(class2).expect("class 2 snapshot");
+    let class2 = plan_capabilities::<Unlimited>(class2).expect("class 2 snapshot");
     let mut scopes = advertised_names(&class2, "supportedlock");
     scopes.dedup();
     assert_eq!(scopes, ["exclusive", "shared"]);

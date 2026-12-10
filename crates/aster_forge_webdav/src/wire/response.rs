@@ -7,9 +7,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::wire::multistatus::DavMultiStatusStream;
 use crate::{
-    discovery::capability::{
-        DavCapabilityEvaluationError, DavCapabilitySnapshot, DavMethodGateError,
-    },
+    discovery::capability::{DavCapabilityPlanError, DavCapabilitySnapshot, DavMethodGateError},
     methods::conditional::DavConditionalPlanError,
     ports::backend::{DavBackendError, DavBackendErrorKind, DavContentStream},
     wire::headers::{DavIfEvaluationError, DavProtocolError, DavProtocolErrorKind},
@@ -357,15 +355,12 @@ pub fn conditional_plan_error_response(error: &DavConditionalPlanError) -> DavRe
     }
 }
 
-/// Maps provider lookup or invalid product capability declarations to a response.
+/// Answers a declaration that [`plan_capabilities`](crate::discovery::capability::plan_capabilities)
+/// refused: 500, since a product's declarations are static facts and a refused one is its bug
+/// (the plan error says which rule; log it).
 #[must_use]
-pub fn capability_evaluation_error_response(error: &DavCapabilityEvaluationError) -> DavResponse {
-    match error {
-        DavCapabilityEvaluationError::Backend(error) => backend_error_response(error),
-        DavCapabilityEvaluationError::Plan(_) => {
-            no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)
-        }
-    }
+pub fn capability_plan_error_response(_error: &DavCapabilityPlanError) -> DavResponse {
+    no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Maps a classified product backend failure to the `WebDAV` status contract.

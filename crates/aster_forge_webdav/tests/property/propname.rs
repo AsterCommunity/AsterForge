@@ -198,7 +198,7 @@ fn extension_values() -> Values {
 }
 
 fn snapshot_without_class1() -> DavCapabilitySnapshot {
-    plan_capabilities(DavCapabilityDeclaration::new(
+    plan_capabilities::<Unlimited>(DavCapabilityDeclaration::new(
         DavResourceState::Collection,
         DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Propfind]),
     ))

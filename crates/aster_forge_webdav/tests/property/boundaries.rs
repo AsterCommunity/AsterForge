@@ -69,7 +69,7 @@ fn standard_live_properties_are_protected_but_unknown_dead_properties_are_not() 
     );
     acl.compliance.class1 = true;
     acl.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::AccessControl]);
-    let acl = plan_capabilities(acl).expect("ACL snapshot");
+    let acl = plan_capabilities::<Unlimited>(acl).expect("ACL snapshot");
     for product_selectable in ["group-member-set", "owner", "group"] {
         assert!(
             !is_protected_live_property(&acl, &dav_property(product_selectable)),

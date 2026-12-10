@@ -1,10 +1,18 @@
 //! The PUT planner: content handling, preconditions, and capability snapshots.
 
+use std::future::Future;
+use std::time::SystemTime;
+
+use bytes::Bytes;
+
 use crate::{
     discovery::capability::{
-        DavCapabilityDeclaration, DavCapabilitySnapshot, DavPartialPutCapability,
-        DavPrivateUpdateRangeCapability, DavResourceState, DavVersioningCapabilities,
-        DavVersioningState, DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
+        DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilitySnapshot, DavClass1Profile,
+        DavClass1Support, DavPartialPutCapability, DavPartialPutSupport,
+        DavPrivateUpdateRangeCapability, DavPrivateUpdateRangeSupport, DavResourceState,
+        DavVersionControlExtension, DavVersionControlSupport, DavVersioningCapabilities,
+        DavVersioningState, DavWithExtension, DavWithPartialPut, DavWithPrivateUpdateRange,
+        DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
     },
     discovery::extension::{DavExtensionPackage, DavExtensionSet},
     methods::put::{
@@ -12,6 +20,12 @@ use crate::{
         put_plan_error_response, put_success_response, write_condition,
     },
     path::DavPath,
+    ports::backend::{
+        DavBackendError, DavFileSystem, DavMetaData, DavRandomWriteHandle, DavResolve,
+        DavResolveError, DavTarget, DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions,
+        DavWriteSystem,
+    },
+    ports::credential::DavMutationCredentials,
     wire::headers::DavProtocolErrorKind,
     wire::request::{DavMethod, DavMethodSet},
 };
@@ -21,13 +35,169 @@ use http::header::{
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
 
+/// The provider these planner tests plan through: class 1, version control and both partial
+/// updates, whose range write is [`NoBackend`]'s.
+struct Planner;
+
+impl DavClass1Support for Planner {}
+impl DavVersionControlSupport for Planner {}
+
+impl DavPartialPutSupport for Planner {
+    type Writes = NoBackend;
+}
+
+impl DavPrivateUpdateRangeSupport for Planner {
+    type Writes = NoBackend;
+}
+
+impl DavCapabilityProvider for Planner {
+    type Profile = DavWithPrivateUpdateRange<
+        DavWithPartialPut<DavWithExtension<DavClass1Profile, DavVersionControlExtension>>,
+    >;
+}
+
+/// A write port with a range write that the planner tests never reach: planning only reads its
+/// `RangeHandle` type.
+enum NoBackend {}
+
+impl DavTarget for NoBackend {
+    fn path(&self) -> &DavPath {
+        match *self {}
+    }
+}
+
+impl DavMetaData for NoBackend {
+    fn len(&self) -> u64 {
+        match *self {}
+    }
+
+    fn modified(&self) -> Result<SystemTime, DavBackendError> {
+        match *self {}
+    }
+
+    fn is_dir(&self) -> bool {
+        match *self {}
+    }
+
+    fn etag(&self) -> Option<String> {
+        match *self {}
+    }
+
+    fn created(&self) -> Result<SystemTime, DavBackendError> {
+        match *self {}
+    }
+}
+
+#[expect(
+    unreachable_code,
+    reason = "an uninhabited type: the future wraps a value that cannot exist"
+)]
+impl DavResolve for NoBackend {
+    type Target = Self;
+
+    fn resolve<'a>(
+        &'a self,
+        _path: &'a DavPath,
+    ) -> impl Future<Output = Result<Self, DavResolveError>> + Send + 'a {
+        std::future::ready(match *self {})
+    }
+}
+
+#[expect(
+    unreachable_code,
+    reason = "an uninhabited type: the future wraps a value that cannot exist"
+)]
+impl DavFileSystem for NoBackend {
+    type Metadata = Self;
+
+    fn metadata<'a>(
+        &'a self,
+        _target: &'a Self,
+    ) -> impl Future<Output = Result<Self, DavBackendError>> + Send + 'a {
+        std::future::ready(match *self {})
+    }
+
+    fn create_dir<'a>(
+        &'a self,
+        _target: &'a Self,
+        _credentials: DavMutationCredentials,
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send + 'a {
+        std::future::ready(match *self {})
+    }
+}
+
+#[expect(
+    unreachable_code,
+    reason = "an uninhabited type: the future wraps a value that cannot exist"
+)]
+impl DavWriteHandle for NoBackend {
+    fn write_bytes(
+        &mut self,
+        _buf: Bytes,
+    ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_ {
+        std::future::ready(match *self {})
+    }
+
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(match self {})
+    }
+
+    fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send {
+        std::future::ready(match self {})
+    }
+}
+
+#[expect(
+    unreachable_code,
+    reason = "an uninhabited type: the future wraps a value that cannot exist"
+)]
+impl DavRandomWriteHandle for NoBackend {
+    fn current_length(&self) -> u64 {
+        match *self {}
+    }
+
+    fn write_at(
+        &mut self,
+        _offset: u64,
+        _buf: Bytes,
+    ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_ {
+        std::future::ready(match *self {})
+    }
+
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(match self {})
+    }
+
+    fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send {
+        std::future::ready(match self {})
+    }
+}
+
+#[expect(
+    unreachable_code,
+    reason = "an uninhabited type: the future wraps a value that cannot exist"
+)]
+impl DavWriteSystem for NoBackend {
+    type Handle = Self;
+    type RangeHandle = Self;
+
+    fn open_write<'a>(
+        &'a self,
+        _target: &'a Self,
+        _mode: DavWriteMode<'a, Self>,
+        _options: DavWriteOptions,
+    ) -> impl Future<Output = Result<Self, DavWriteError>> + Send + 'a {
+        std::future::ready(match *self {})
+    }
+}
+
 fn put_snapshot(writes: DavWriteCapabilities) -> DavCapabilitySnapshot {
     let mut declaration = DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put]),
     );
     declaration.writes = writes;
-    plan_capabilities(declaration).expect("valid PUT capability snapshot")
+    plan_capabilities::<Planner>(declaration).expect("valid PUT capability snapshot")
 }
 
 #[test]
@@ -42,7 +212,7 @@ fn put_planner_applies_core_versioning_preconditions_before_storage_write() {
     };
     declaration.compliance.class1 = true;
     declaration.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::VersionControl]);
-    let snapshot = plan_capabilities(declaration).expect("immutable version snapshot");
+    let snapshot = plan_capabilities::<Planner>(declaration).expect("immutable version snapshot");
     let error = plan_put_request(&snapshot, &HeaderMap::new(), existing(Some("v1")))
         .expect_err("immutable version PUT must be rejected");
     assert!(matches!(
@@ -105,7 +275,7 @@ fn ordinary_put_selects_replace_create_modes_and_expected_length_precedence() {
 
 #[test]
 fn put_requires_the_method_and_rejects_undeclared_partial_write_headers() {
-    let disabled = plan_capabilities(DavCapabilityDeclaration::new(
+    let disabled = plan_capabilities::<Planner>(DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(&[DavMethod::Options]),
     ))
@@ -407,7 +577,7 @@ fn x_update_range_on_a_put_is_400() {
             } else {
                 &[DavMethod::Options, DavMethod::Put, DavMethod::Patch]
             };
-        let snapshot = plan_capabilities({
+        let snapshot = plan_capabilities::<Planner>({
             let mut declaration = DavCapabilityDeclaration::new(
                 DavResourceState::File,
                 DavMethodSet::from_methods(methods),
