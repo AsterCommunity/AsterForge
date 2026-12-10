@@ -121,6 +121,10 @@ impl RuntimeLeaseConfig {
     /// granularity, and a nearly-TTL interval would leave microseconds. Both
     /// derived values are floored at one second unless that would reach half
     /// the TTL, so a short TTL still renews well before its local deadline.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "a `Duration` divided by a nonzero constant cannot panic"
+    )]
     fn effective_renew_interval(&self) -> Duration {
         let ttl = self.effective_ttl();
         let floor = Duration::from_secs(1).min(duration_half(ttl));
@@ -151,6 +155,10 @@ impl RuntimeLeaseConfig {
     /// just below the gap would otherwise leave it almost no time. A renewal
     /// sent late (because the previous one returned late) only has the time
     /// left until the old deadline.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "a `Duration` divided by a nonzero constant cannot panic"
+    )]
     fn effective_safety_margin(&self) -> Duration {
         let ttl = self.effective_ttl();
         let margin = self

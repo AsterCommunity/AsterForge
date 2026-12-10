@@ -193,10 +193,12 @@ impl RuntimeLeaseDbStore {
             {
                 Ok(row.map(|_| fence.clone()))
             }
-            current => Err(RuntimeLeaseFenceError::Superseded {
-                held: fence.generation,
-                current: current.into_option().map(|row| row.generation),
-            }),
+            current @ (LockedOne::Found(_) | LockedOne::Absent) => {
+                Err(RuntimeLeaseFenceError::Superseded {
+                    held: fence.generation,
+                    current: current.into_option().map(|row| row.generation),
+                })
+            }
         }
     }
 

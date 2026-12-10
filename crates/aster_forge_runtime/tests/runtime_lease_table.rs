@@ -20,6 +20,12 @@
 //!   lock. `SQLite` serializes writers, so its side of these is the interleavings.
 //! - **Adoption**: the legacy `runtime_leases` table discarded or imported by `legacy::import()`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 mod common;
 

@@ -1,5 +1,7 @@
 //! What the writer logs about its batch lane (#294).
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;

@@ -24,7 +24,10 @@ impl<E: std::error::Error + 'static> std::error::Error for WriteFailure<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.cause {
             WriteFailureCause::Persistence(error) => Some(error.as_ref()),
-            _ => None,
+            WriteFailureCause::Panicked
+            | WriteFailureCause::TimedOut
+            | WriteFailureCause::Cancelled
+            | WriteFailureCause::NotAttempted => None,
         }
     }
 }
@@ -46,7 +49,7 @@ impl<T: std::fmt::Debug, E: std::error::Error + 'static> std::error::Error for R
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::DirectFailed(error) => Some(error),
-            _ => None,
+            Self::NotRunning(_) | Self::Full(_) | Self::DirectPending => None,
         }
     }
 }
@@ -64,7 +67,7 @@ impl<E: std::error::Error + 'static> std::error::Error for BufferFlushError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Write(error) => Some(error),
-            _ => None,
+            Self::NotStarted | Self::Stopped | Self::Deadline => None,
         }
     }
 }

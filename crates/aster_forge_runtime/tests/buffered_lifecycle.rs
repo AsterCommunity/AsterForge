@@ -1,5 +1,10 @@
 //! Public-contract tests for ownership, durability, cancellation, and bounded admission.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

@@ -3,6 +3,12 @@
 //! `tests/runtime_lease_table.rs`; the driver-dependent races there (row locks, lock waits) run on
 //! `PostgreSQL` and `MySQL` only, with `database-container-tests`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 use std::time::Duration;
 
