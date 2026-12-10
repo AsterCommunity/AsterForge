@@ -245,12 +245,12 @@ impl<'a> WriteFixture<'a> {
         &self,
         rows: &[SystemConfigEntry],
         snapshot: &aster_forge_config::system::SyncConfigSnapshot,
-        subscription: &mut ConfigNotification,
+        subscription: &mut PublishedReloads,
     ) {
         assert_eq!(self.store.list_all().await.expect("list"), rows);
         assert_eq!(&self.runtime.snapshot(), snapshot);
         assert_eq!(self.audit_values().await, Vec::<String>::new());
-        assert!(subscription.recv().now_or_never().is_none());
+        assert!(subscription.try_next().is_none());
     }
 }
 
@@ -301,7 +301,7 @@ pub(super) async fn validation_failures_change_nothing(
 ) {
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
-    let mut subscription = notifier.subscribe().await.expect("subscribe");
+    let mut subscription = notifier.published();
     let rows = fixture.store.list_all().await.expect("list");
     let snapshot = fixture.runtime.snapshot();
     for value in [
@@ -349,7 +349,7 @@ pub(super) async fn failures_stay_inside_the_transaction(
 ) {
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
-    let mut subscription = notifier.subscribe().await.expect("subscribe");
+    let mut subscription = notifier.published();
     let rows = fixture.store.list_all().await.expect("list");
     let snapshot = fixture.runtime.snapshot();
     let mut failures = vec![Failure::Prepare, Failure::Audit];
@@ -507,7 +507,7 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
 ) {
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
-    let mut subscription = notifier.subscribe().await.expect("subscribe");
+    let mut subscription = notifier.published();
     let observing = ObservingNotifier {
         fixture: &fixture,
         inner: &notifier,
@@ -533,18 +533,14 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
     );
     assert_eq!(fixture.audit_values().await, [ConfigValue::REDACTED]);
     assert_eq!(
-        subscription
-            .recv()
-            .now_or_never()
-            .expect("published")
-            .expect("event"),
+        subscription.try_next().expect("published"),
         ConfigReloadMessage::new(
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
             writer(),
             ["ttl"]
         )
     );
-    assert!(subscription.recv().now_or_never().is_none());
+    assert!(subscription.try_next().is_none());
 
     let saved = fixture
         .save(
@@ -565,11 +561,7 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
         "held until restart"
     );
     assert_eq!(
-        subscription
-            .recv()
-            .now_or_never()
-            .expect("published")
-            .expect("event"),
+        subscription.try_next().expect("published"),
         ConfigReloadMessage::new(
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
             writer(),

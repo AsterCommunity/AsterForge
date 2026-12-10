@@ -564,9 +564,9 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
     .unwrap();
 
     assert_eq!(report.written(), NONE);
-    assert!(report.content().contains("master_key = \"kept\""));
-    let notes: Vec<_> = report
-        .into_notes()
+    let (content, mut notes) = report.into_parts();
+    assert!(content.contains("master_key = \"kept\""));
+    let notes: Vec<_> = notes
         .take()
         .into_iter()
         .map(|(level, text)| (level, text.replace(&path.display().to_string(), "<file>")))

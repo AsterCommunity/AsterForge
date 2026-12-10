@@ -23,7 +23,7 @@ fn nothing_missing_needs_no_lock_and_no_write_access() {
     )
     .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
-    assert_eq!(report.content(), "[auth]\nmfa_secret_key = \"present\"\n");
+    assert_eq!(report.content, "[auth]\nmfa_secret_key = \"present\"\n");
     assert!(!dir.join("complete.toml.lock").exists());
 
     #[cfg(unix)]

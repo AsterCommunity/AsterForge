@@ -6,7 +6,11 @@ use crate::{ConfigNotificationError, Result};
 
 use super::message::ConfigReloadMessage;
 
-/// Subscription returned by config notifiers.
+/// Subscription returned by config notifiers. Only this crate reads it
+/// ([`ConfigSyncRuntime::reload_subscription`](crate::system::ConfigSyncRuntime::reload_subscription),
+/// with its check and reconcile, #455): a product cannot run a reload loop of its own (#613).
+/// Tests read what was published with `InMemoryConfigNotifier::published` (feature
+/// `test-support`).
 pub struct ConfigNotification {
     receiver: ConfigNotificationReceiver,
 }
@@ -36,7 +40,7 @@ impl ConfigNotification {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the notifier subscription cannot receive the next event.
-    pub async fn recv(&mut self) -> Result<ConfigReloadMessage> {
+    pub(crate) async fn recv(&mut self) -> Result<ConfigReloadMessage> {
         match &mut self.receiver {
             ConfigNotificationReceiver::InMemory(receiver) => receiver
                 .recv()
@@ -87,6 +91,50 @@ impl InMemoryConfigNotifier {
     pub fn new(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(capacity.max(1));
         Self { sender }
+    }
+}
+
+/// What was published through an [`InMemoryConfigNotifier`] since [`InMemoryConfigNotifier::published`]
+/// was called, for tests (feature `test-support`).
+#[cfg(any(test, feature = "test-support"))]
+pub struct PublishedReloads {
+    receiver: broadcast::Receiver<ConfigReloadMessage>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl InMemoryConfigNotifier {
+    /// The messages published from now on, in order: what a test checks a write published,
+    /// without a subscription of its own (#613).
+    #[must_use]
+    pub fn published(&self) -> PublishedReloads {
+        PublishedReloads {
+            receiver: self.sender.subscribe(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PublishedReloads {
+    /// The next published message, waiting for it; `None` once the notifier is gone.
+    pub async fn next(&mut self) -> Option<ConfigReloadMessage> {
+        loop {
+            match self.receiver.recv().await {
+                Ok(message) => return Some(message),
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
+
+    /// The next message already published, without waiting.
+    pub fn try_next(&mut self) -> Option<ConfigReloadMessage> {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(message) => return Some(message),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => return None,
+            }
+        }
     }
 }
 

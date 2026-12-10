@@ -703,7 +703,6 @@ dependencies = [
  "aster_forge_validation",
  "async-trait",
  "chrono",
- "futures",
  "redis",
  "rustix",
  "sea-orm",

@@ -13,6 +13,8 @@ pub use config::{
     build_config_sync_runtime,
 };
 pub use message::{ConfigReloadDecision, ConfigReloadMessage};
+#[cfg(feature = "test-support")]
+pub use notifier::PublishedReloads;
 #[cfg(feature = "redis-pubsub")]
 pub use notifier::RedisConfigChangeNotifier;
 pub use notifier::{

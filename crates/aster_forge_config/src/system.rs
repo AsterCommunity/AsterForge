@@ -36,6 +36,8 @@ mod value;
 
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
+#[cfg(feature = "test-support")]
+pub use notification::PublishedReloads;
 #[cfg(feature = "redis-pubsub")]
 pub use notification::RedisConfigChangeNotifier;
 pub use notification::{

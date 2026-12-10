@@ -17,7 +17,7 @@ fn an_empty_template_creates_a_file_with_only_the_generated_secrets() {
     .unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     let on_disk = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(on_disk, report.content());
+    assert_eq!(on_disk, report.content);
     assert_eq!(on_disk, "[auth]\nmfa_secret_key = \"generated-value\"\n");
     assert_private(&path);
 }
@@ -87,7 +87,7 @@ fn nested_tables_are_created_and_dotted_names_reported() {
     )
     .unwrap();
     assert_eq!(report.written(), ["storage.credentials.master_key"]);
-    assert!(report.content().contains("[storage.credentials]"));
+    assert!(report.content.contains("[storage.credentials]"));
 }
 
 /// The notes are the only channel (it runs before logging exists): one per created file and
@@ -210,8 +210,7 @@ fn concurrent_starts_agree_on_one_key_and_never_corrupt_the_file() {
     let on_disk = std::fs::read_to_string(&*path).unwrap();
     for report in &reports {
         assert_eq!(
-            report.content(),
-            on_disk,
+            report.content, on_disk,
             "every start loads the persisted key"
         );
     }

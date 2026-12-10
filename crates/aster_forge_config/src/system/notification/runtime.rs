@@ -63,8 +63,7 @@ impl ConfigSyncRuntime {
     }
 
     /// Returns the configured notifier, if cross-process sync is enabled.
-    #[must_use]
-    pub fn notifier(&self) -> Option<&SharedConfigChangeNotifier> {
+    pub(crate) fn notifier(&self) -> Option<&SharedConfigChangeNotifier> {
         self.notifier.as_ref()
     }
 

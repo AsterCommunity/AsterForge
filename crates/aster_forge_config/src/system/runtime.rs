@@ -182,7 +182,11 @@ impl SyncRuntimeConfig {
         changes
     }
 
-    /// Returns a cloned snapshot for lock-free derived-state processing.
+    /// A copy of every cached row, for tests that compare the cache with the stored rows
+    /// (feature `test-support`). It is not a read: a setting is read with
+    /// [`ConfigKey::read`](crate::system::ConfigKey::read), and a derived value's build gets its
+    /// snapshot from [`DerivedConfig`] (#613).
+    #[cfg(any(test, feature = "test-support"))]
     pub fn snapshot(&self) -> SyncConfigSnapshot {
         self.read_snapshot().clone()
     }

@@ -41,27 +41,20 @@ fn request_storage(definition: &ConfigDefinition, value: &ConfigValue) -> Result
 ///
 /// Sealed: a setting has one read, [`ConfigKey::read`](crate::system::ConfigKey::read), which
 /// parses the stored string into the setting's type. The storage string is not readable outside
-/// this crate, and no other type can be a lookup:
+/// this crate, and no other type can be a lookup.
 ///
-/// ```compile_fail,E0061
-/// use aster_forge_config::system::{ConfigValueLookup, SyncRuntimeConfig};
+/// Calling or implementing its method takes a `Seal`, a type no code outside this crate can
+/// name (and none can make):
 ///
-/// fn raw(lookup: &impl ConfigValueLookup) -> Option<String> {
-///     lookup.stored_value("signup_open")
-/// }
-/// ```
-///
-/// ```compile_fail,E0046
-/// struct ProductLookup;
-///
-/// impl aster_forge_config::system::ConfigValueLookup for ProductLookup {}
+/// ```compile_fail,E0603
+/// use aster_forge_config::system::registry::Seal;
 /// ```
 ///
 /// [`SyncRuntimeConfig`]: crate::system::SyncRuntimeConfig
 /// [`SyncConfigSnapshot`]: crate::system::SyncConfigSnapshot
 pub trait ConfigValueLookup {
     /// The storage string for `key`. Only this crate can call it or implement it: it takes a
-    /// [`Seal`], which only this crate can make.
+    /// `Seal`, which only this crate can name or make.
     #[doc(hidden)]
     fn stored_value(&self, key: &str, seal: Seal) -> Option<String>;
 }
@@ -427,6 +420,12 @@ impl ConfigRegistry {
 
     /// Validates and normalizes a logical value for a known key.
     ///
+    /// Which entry to use (#613): a write of a stored string whose key may be a custom one (an
+    /// admin save, an import, a CLI) is [`Self::storage_value`], which calls this for a registered
+    /// key; a request's [`ConfigValue`] is [`Self::value_to_storage_for_key`]. Call this directly
+    /// when the key is known to be registered and the [`CheckedValue`] itself is needed: the
+    /// envelope of a setting stored sealed, which the request path refuses.
+    ///
     /// Runs, in order: key lookup, input structure validation, parsing as the setting's type and
     /// storing its `Display`, output structure validation, and the optional dependency
     /// validator. The dependency validator receives the normalized value and the caller-supplied
@@ -497,7 +496,7 @@ impl ConfigRegistry {
     ///
     /// Registered keys use their declared [`ConfigValueType`] and run through the full registry
     /// normalization pipeline ([`StorageValue::Registered`]). Custom keys are scalar strings
-    /// ([`StorageValue::Custom`], as [`Self::custom_value`] makes), leaving their validation,
+    /// ([`StorageValue::Custom`], as `custom_value` makes), leaving their validation,
     /// visibility, permissions, and persistence policy to the product crate.
     /// For registered keys the order is type conversion, input structure validation, parsing as
     /// the setting's type, output structure validation, then dependency validation. A setting
@@ -533,7 +532,7 @@ impl ConfigRegistry {
     /// What the store writes for `key` with `value` in storage form, for either a registered key
     /// or a custom key: the write entry for a stored string (an admin save of the stored form, an
     /// import, a CLI). A registered setting goes through [`Self::normalize_value`] (a sealed one
-    /// takes its envelope), any other key through [`Self::custom_value`]. A request's
+    /// takes its envelope), any other key through `custom_value`. A request's
     /// [`ConfigValue`] goes through [`Self::value_to_storage_for_key`] instead.
     ///
     /// # Errors
@@ -561,14 +560,15 @@ impl ConfigRegistry {
             .is_some_and(|definition| definition.dependency_validator.is_some())
     }
 
-    /// The value of a custom key, already in storage form (an import of stored rows): a scalar
-    /// string the store may write. A key this registry declares is refused: a registered setting
-    /// is written only through its check ([`Self::normalize_value`]).
+    /// The value of a custom key, already in storage form: a scalar string the store may write.
+    /// A key this registry declares is refused: a registered setting is written only through its
+    /// check ([`Self::normalize_value`]). Products write custom keys through
+    /// [`Self::storage_value`] (#613).
     ///
     /// # Errors
     ///
     /// Returns [`ConfigCoreError::RegisteredKeyAsCustom`] for a registered key.
-    pub fn custom_value(&self, key: &str, value: &str) -> Result<CustomValue> {
+    pub(crate) fn custom_value(&self, key: &str, value: &str) -> Result<CustomValue> {
         if self.contains_key(key) {
             return Err(ConfigCoreError::RegisteredKeyAsCustom {
                 key: key.to_owned(),

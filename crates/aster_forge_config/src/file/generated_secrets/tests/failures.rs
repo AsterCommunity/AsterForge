@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// `report.content()` is the file, never the environment: with a value in the
+/// `report.content` is the file, never the environment: with a value in the
 /// file and an override set, the content holds the file's value, so the
 /// product must still apply its environment overrides after loading it.
 #[test]
@@ -20,10 +20,7 @@ fn the_report_holds_the_file_value_not_the_override() {
     )
     .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
-    assert_eq!(
-        report.content(),
-        "[auth]\nmfa_secret_key = \"file-value\"\n"
-    );
+    assert_eq!(report.content, "[auth]\nmfa_secret_key = \"file-value\"\n");
 }
 
 /// Review regression (Major): when a write-back cannot sync the directory,
@@ -75,7 +72,7 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     )
     .unwrap();
     assert_eq!(restart.written(), [] as [&str; 0]);
-    assert!(restart.content().contains("generated-value"));
+    assert!(restart.content.contains("generated-value"));
 }
 
 /// A start that only reads keys another start wrote keeps going when its own
@@ -112,7 +109,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
         })
         .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
-    assert!(report.content().contains("written"));
+    assert!(report.content.contains("written"));
     let notes = notes.take();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, Level::Warn);

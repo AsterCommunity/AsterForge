@@ -136,7 +136,7 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
         let read = reader.join().unwrap();
         assert_eq!(written.written(), ["auth.mfa_secret_key"]);
         assert_eq!(read.written(), [] as [&str; 0]);
-        assert_eq!(read.content(), written.content());
+        assert_eq!(read.content, written.content);
     });
 }
 
@@ -231,7 +231,7 @@ fn a_file_completed_and_made_read_only_while_waiting_for_the_lock_is_used() {
     .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
-        report.content(),
+        report.content,
         "[auth]\nmfa_secret_key = \"from-operator\"\n"
     );
     #[expect(

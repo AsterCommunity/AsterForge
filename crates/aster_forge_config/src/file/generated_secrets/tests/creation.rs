@@ -35,7 +35,7 @@ fn a_missing_file_is_created_from_the_template_with_its_directories() {
         on_disk,
         format!("{TEMPLATE}mfa_secret_key = \"generated-value\"\n")
     );
-    assert_eq!(report.content(), on_disk);
+    assert_eq!(report.content, on_disk);
     assert_private(&path);
     assert_eq!(
         file_names(path.parent().unwrap()),
@@ -99,10 +99,10 @@ fn an_existing_file_takes_nothing_from_the_template() {
         )
         .unwrap();
         assert!(!report.created());
-        let document = report.content().parse::<DocumentMut>().unwrap();
+        let document = report.content.parse::<DocumentMut>().unwrap();
         assert!(document["auth"].get("issuer").is_none());
-        assert!(report.content().starts_with(existing));
-        assert!(!report.content().contains("port"));
+        assert!(report.content.starts_with(existing));
+        assert!(!report.content.contains("port"));
     }
 }
 
@@ -140,7 +140,7 @@ fn concurrent_first_starts_use_one_file_and_one_secret() {
     let on_disk = std::fs::read_to_string(&*path).unwrap();
     assert!(on_disk.starts_with(TEMPLATE));
     for report in &reports {
-        assert_eq!(report.content(), on_disk);
+        assert_eq!(report.content, on_disk);
         assert_eq!(report.created(), !report.written().is_empty());
     }
     assert_eq!(
@@ -217,7 +217,7 @@ fn an_empty_secret_in_the_template_is_generated_in_place() {
     )
     .unwrap();
     assert_eq!(
-        report.content(),
+        report.content,
         "[auth]\n# the MFA key\nmfa_secret_key = \"generated\"\nother = 1\n"
     );
 }
@@ -344,7 +344,7 @@ fn a_file_created_outside_the_lock_while_publishing_is_kept() {
         .unwrap();
         assert!(!report.created(), "{name}");
         let on_disk = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(report.content(), on_disk);
+        assert_eq!(report.content, on_disk);
         assert!(on_disk.starts_with(operator), "{name}: {on_disk}");
         assert!(!on_disk.contains("Product configuration"), "{name}");
         assert_eq!(!report.written().is_empty(), generated, "{name}");

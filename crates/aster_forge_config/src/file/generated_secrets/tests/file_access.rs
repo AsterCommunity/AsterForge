@@ -189,7 +189,7 @@ fn a_refused_change_is_one_warning_and_the_start_goes_on() {
     };
     let mut notes = StartupNotes::without_config_file();
     let report = ensure_noting(path, &[secret], "", no_env, &mut notes).unwrap();
-    assert_eq!(report.content(), "a.k='secret'\n");
+    assert_eq!(report.content, "a.k='secret'\n");
     let notes = notes.take();
     assert_one_warning(&notes, "0644");
     assert!(

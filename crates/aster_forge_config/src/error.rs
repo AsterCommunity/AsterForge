@@ -82,7 +82,7 @@ pub enum ConfigCoreError {
         key: String,
     },
     /// A key the registry declares was given as a custom key
-    /// ([`ConfigRegistry::custom_value`](crate::system::ConfigRegistry::custom_value)): a registered
+    /// ([`ConfigRegistry::storage_value`](crate::system::ConfigRegistry::storage_value)): a registered
     /// setting is written only through its write check. The key is a field, not part of
     /// `Display`: it comes from the request.
     #[error("a registered config key cannot be written as a custom key")]
