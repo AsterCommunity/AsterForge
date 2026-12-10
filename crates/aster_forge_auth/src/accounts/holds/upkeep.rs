@@ -157,10 +157,6 @@ pub(in crate::accounts) async fn delete_placeholders(
 
 /// Locks the candidates no one holds, in key order, and deletes those still as selected, in one
 /// transaction.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "pending #543 PR2: auth store, moved by #585: an expired hold by its username after its SKIP LOCKED lock"
-)]
 async fn delete_batch(
     db: &DatabaseConnection,
     mut candidates: Vec<(String, DateTime<Utc>)>,
@@ -185,11 +181,16 @@ async fn delete_batch(
             if held_until != *selected {
                 continue;
             }
-            removed += Entity::delete_many()
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "pending #543 PR2: auth store, moved by #585: an expired hold by its username after its SKIP LOCKED lock"
+            )]
+            let deleted = Entity::delete_many()
                 .filter(Column::Username.eq(username.as_str()))
                 .exec(txn)
                 .await?
                 .rows_affected;
+            removed += deleted;
         }
         Ok(removed)
     })

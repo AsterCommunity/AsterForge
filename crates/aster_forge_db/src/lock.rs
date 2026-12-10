@@ -94,6 +94,9 @@ use sea_orm::{
 
 use crate::transaction::InTransaction;
 
+// The canary of the Forge-local bulk-write entries in clippy.toml (#543).
+#[cfg(test)]
+mod bulk_write_canary;
 mod insert;
 mod key_ordered;
 
