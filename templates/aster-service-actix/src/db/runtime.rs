@@ -61,9 +61,9 @@ pub async fn prepare_database_handles(
             .map_err(|error| crate::errors::AppError::Config(error.to_string()))?;
         open = open.metrics(std::sync::Arc::new(db_metrics));
     }
-    let mut db_handles = open.open().await?;
+    let writer = open.open().await?;
 
-    let ready = match {{crate_name}}_migration::run(db_handles.writer(), clock).await {
+    let ready = match {{crate_name}}_migration::run(writer.writer(), clock).await {
         Ok(ready) => ready,
         Err(error) => {
             // The operator needs the migration's own message to act; it goes to stderr only.
@@ -83,7 +83,7 @@ pub async fn prepare_database_handles(
         )
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
-    db_handles.attach_reader().await?;
+    let db_handles = writer.attach_reader().await?;
     Ok(PreparedDatabase {
         handles: db_handles,
         audit,

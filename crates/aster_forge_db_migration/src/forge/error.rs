@@ -33,6 +33,7 @@ pub struct UnknownForgeMigrations {
 /// kind: its `driver()` returns the raw error for an operator console, never for a log or a
 /// client.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ForgeMigrationsError {
     /// Assembling the migration sets failed; nothing touched the database.
     #[error("assembling the Forge migration sets failed")]
