@@ -36,8 +36,6 @@ pub struct XmlSafetyPolicy {
     pub max_events: usize,
     /// Maximum namespace declarations simultaneously in scope.
     pub max_namespace_bindings: usize,
-    /// Whether a document type declaration is rejected outright.
-    pub reject_doctype: bool,
 }
 
 impl XmlSafetyPolicy {
@@ -52,7 +50,6 @@ impl XmlSafetyPolicy {
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
             max_events: DEFAULT_MAX_EVENTS,
             max_namespace_bindings: 128,
-            reject_doctype: true,
         }
     }
 
@@ -145,14 +142,6 @@ impl ParseOptions {
     #[must_use]
     pub fn max_events(mut self, value: usize) -> Self {
         self.safety.max_events = value;
-        self
-    }
-
-    /// Controls whether document type declarations are accepted; they stay rejected by
-    /// default.
-    #[must_use]
-    pub fn allow_dtd(mut self, allow: bool) -> Self {
-        self.safety.reject_doctype = !allow;
         self
     }
 
@@ -285,7 +274,7 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
     loop {
         let event = reader.read_event().map_err(|error| {
             let position = reader.error_position();
-            map_quick_xml_error_at(error, position, bytes, options.safety.reject_doctype)
+            map_quick_xml_error_at(error, position, bytes)
         })?;
         if !matches!(event, Event::Eof) {
             state.count_event(options.safety)?;
@@ -332,14 +321,9 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
                 state.count_text(&decode_reference(&reference)?, options.safety)?;
             }
             Event::Decl(_) => check_declaration_is_first(state.events == 1)?,
-            Event::DocType(_) => {
-                if options.safety.reject_doctype {
-                    return Err(XmlSafetyError::ExternalEntity.into());
-                }
-                if state.root_name.is_some() || !state.frames.is_empty() || state.root_complete {
-                    return Err(XmlSafetyError::Malformed.into());
-                }
-            }
+            // Every document type declaration is refused: it is where external entities and
+            // entity expansion live ([`XmlSafetyError::ExternalEntity`]).
+            Event::DocType(_) => return Err(XmlSafetyError::ExternalEntity.into()),
             Event::Comment(_) | Event::PI(_) => {}
             Event::Eof => {
                 if !state.frames.is_empty() || !state.root_complete {

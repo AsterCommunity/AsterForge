@@ -71,12 +71,7 @@ impl<'a> DocumentBuilder<'a> {
         loop {
             let event_start = reader.buffer_position() + mark;
             let event = reader.read_event().map_err(|error| {
-                map_quick_xml_error_at(
-                    error,
-                    reader.error_position(),
-                    self.source,
-                    self.options.safety.reject_doctype,
-                )
+                map_quick_xml_error_at(error, reader.error_position(), self.source)
             })?;
             let event_end = reader.buffer_position() + mark;
             if !matches!(event, Event::Eof) {
@@ -123,14 +118,8 @@ impl<'a> DocumentBuilder<'a> {
                     self.push_text(Cow::Owned(decode_reference(&reference)?.into_owned()))?;
                 }
                 Event::Decl(_) => check_declaration_is_first(self.event_count == 1)?,
-                Event::DocType(_) => {
-                    if self.options.safety.reject_doctype {
-                        return Err(XmlSafetyError::ExternalEntity.into());
-                    }
-                    if self.root.is_some() || !self.open.is_empty() || self.root_complete {
-                        return Err(XmlSafetyError::Malformed.into());
-                    }
-                }
+                // Every document type declaration is refused ([`XmlSafetyError::ExternalEntity`]).
+                Event::DocType(_) => return Err(XmlSafetyError::ExternalEntity.into()),
                 Event::Eof => {
                     if !self.open.is_empty() || !self.root_complete {
                         return Err(XmlSafetyError::Malformed.into());
