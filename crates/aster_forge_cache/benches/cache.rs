@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, CacheGroup, MemoryCache};
-use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
 fn bench_memory_get(c: &mut Criterion) {
     let runtime = tokio::runtime::Runtime::new().expect("Tokio runtime");
