@@ -15,7 +15,7 @@ use aster_forge_middleware::cors::{
 };
 use aster_forge_middleware::csrf::actix as csrf;
 use aster_forge_middleware::csrf::{
-    CsrfTokenNames, RequestSourceMode, RequestSourcePolicy, is_unsafe_method,
+    CsrfTokenNames, OwnOrigin, RequestSourceMode, RequestSourcePolicy, is_unsafe_method,
 };
 use aster_forge_middleware::rate_limit::actix::{
     RateLimit, build_ip_rate_limit_config_with_rejection_response,

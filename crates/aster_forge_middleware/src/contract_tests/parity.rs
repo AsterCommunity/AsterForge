@@ -163,6 +163,9 @@ fn client_ip_resolves_alike() {
     }
 }
 
+/// A request's headers, as name and value.
+type Headers = &'static [(&'static str, &'static str)];
+
 /// The source headers of a request, the policy's mode, and the refusal expected (`None`: passes).
 type SourceCase = (
     &'static [(&'static str, &'static str)],
@@ -254,7 +257,7 @@ fn csrf_request_host_decides_alike() {
         public_site_origins: vec!["https://panel.example.com".to_owned()],
         mode: RequestSourceMode::Required,
     };
-    let cases: [(&[(&str, &str)], Option<CsrfErrorKind>); 8] = [
+    let cases: [(Headers, Option<CsrfErrorKind>); 8] = [
         (
             &[
                 ("host", "forge.local:8080"),
