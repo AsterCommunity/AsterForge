@@ -26,7 +26,7 @@
 //!     pub static REGISTRY: ConfigRegistry<Product> = [STORAGE];
 //! }
 //! define_config_group! {
-//!     pub const STORAGE: ConfigGroup<Product>;
+//!     pub group STORAGE: ConfigGroup<Product>;
 //!     pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
 //!         ("trash_retention_days", Bounded::new::<7>)
 //!             .i18n("trash_retention_label", "trash_retention_desc")
@@ -152,7 +152,7 @@ impl SettingValue for EmailPolicyList {
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
 /// }
 /// # fn main() {
@@ -275,14 +275,14 @@ impl SettingValue for StringList {
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SECURITY: bool = ("smtp_security", || true);
 /// }
 /// aster_forge_config::define_config_registry! {
 ///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [SHADOW_SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SHADOW_SETTINGS: ConfigGroup<Shadow>;
+///     group SHADOW_SETTINGS: ConfigGroup<Shadow>;
 ///     const SHADOW: String = ("smtp_security", String::new);
 /// }
 /// fn main() {
@@ -300,14 +300,14 @@ impl SettingValue for StringList {
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SECURITY: bool = ("smtp_security", || true);
 /// }
 /// aster_forge_config::define_config_registry! {
 ///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [SHADOW_SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SHADOW_SETTINGS: ConfigGroup<Shadow>;
+///     group SHADOW_SETTINGS: ConfigGroup<Shadow>;
 ///     const SHADOW: String = ("smtp_security", String::new);
 /// }
 /// fn main() {
@@ -322,13 +322,13 @@ impl SettingValue for StringList {
 /// registry's grant to that token ([`ConfigGroupMember`](crate::system::ConfigGroupMember)). Not
 /// in the module that declares the group:
 ///
-/// ```compile_fail,E0423
+/// ```compile_fail,E0603
 /// use aster_forge_config::system::ConfigKey;
 /// aster_forge_config::define_config_registry! {
 ///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     pub const SETTINGS: ConfigGroup<Product>;
+///     pub group SETTINGS: ConfigGroup<Product>;
 ///     pub const SITE_NAME: String = ("site_name", String::new);
 /// }
 /// const SHADOW: ConfigKey<String, Product> =
@@ -344,7 +344,7 @@ impl SettingValue for StringList {
 ///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     pub const SETTINGS: ConfigGroup<Product>;
+///     pub group SETTINGS: ConfigGroup<Product>;
 ///     pub const SITE_NAME: String = ("site_name", String::new);
 /// }
 /// const fn shadow(token: &SETTINGS::GroupToken) -> ConfigKey<String, Product> {
@@ -355,13 +355,13 @@ impl SettingValue for StringList {
 ///
 /// Not in a module inside it:
 ///
-/// ```compile_fail,E0423
+/// ```compile_fail,E0603
 /// use aster_forge_config::system::ConfigKey;
 /// aster_forge_config::define_config_registry! {
 ///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     pub const SETTINGS: ConfigGroup<Product>;
+///     pub group SETTINGS: ConfigGroup<Product>;
 ///     pub const SITE_NAME: String = ("site_name", String::new);
 /// }
 /// mod inner {
@@ -380,7 +380,7 @@ impl SettingValue for StringList {
 ///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     pub const SETTINGS: ConfigGroup<Product>;
+///     pub group SETTINGS: ConfigGroup<Product>;
 ///     pub const SITE_NAME: String = ("site_name", String::new);
 /// }
 /// mod inner {
@@ -394,14 +394,14 @@ impl SettingValue for StringList {
 ///
 /// Nor in another crate (a doctest is one), or a sibling module:
 ///
-/// ```compile_fail,E0423
+/// ```compile_fail,E0603
 /// use aster_forge_config::system::ConfigKey;
 /// mod product {
 ///     aster_forge_config::define_config_registry! {
 ///         pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 ///     }
 ///     aster_forge_config::define_config_group! {
-///         pub const SETTINGS: ConfigGroup<Product>;
+///         pub group SETTINGS: ConfigGroup<Product>;
 ///         pub const SITE_NAME: String = ("site_name", String::new);
 ///     }
 /// }
@@ -422,7 +422,7 @@ impl SettingValue for StringList {
 ///         pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 ///     }
 ///     aster_forge_config::define_config_group! {
-///         pub const SETTINGS: ConfigGroup<Product>;
+///         pub group SETTINGS: ConfigGroup<Product>;
 ///         pub const SITE_NAME: String = ("site_name", String::new);
 ///     }
 /// }

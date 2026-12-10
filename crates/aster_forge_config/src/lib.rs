@@ -222,7 +222,7 @@ pub use error::{
 ///
 ///         aster_forge_config::define_config_group! {
 ///             /// The site's settings.
-///             pub const SITE: ConfigGroup<Product>;
+///             pub group SITE: ConfigGroup<Product>;
 ///
 ///             /// The site's name.
 ///             pub const SITE_NAME: String = ("site_name", String::new)
@@ -239,7 +239,7 @@ pub use error::{
 ///
 ///         aster_forge_config::define_config_group! {
 ///             /// The sign-in settings.
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///
 ///             pub const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
 ///         }
@@ -282,7 +282,7 @@ pub use error::{
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SETTING: String = ("duplicate", String::new);
 ///     const OTHER: bool = ("duplicate", || false);
 /// }
@@ -294,11 +294,11 @@ pub use error::{
 ///     static REGISTRY: ConfigRegistry<Product> = [SITE, AUTH];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SITE: ConfigGroup<Product>;
+///     group SITE: ConfigGroup<Product>;
 ///     const SETTING: String = ("duplicate", String::new);
 /// }
 /// aster_forge_config::define_config_group! {
-///     const AUTH: ConfigGroup<Product>;
+///     group AUTH: ConfigGroup<Product>;
 ///     const OTHER: bool = ("duplicate", || false);
 /// }
 /// # fn main() {}
@@ -311,11 +311,11 @@ pub use error::{
 ///     static REGISTRY: ConfigRegistry<Product> = [SITE, AUTH];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SITE: ConfigGroup<Product>;
+///     group SITE: ConfigGroup<Product>;
 ///     const SETTING: String = ("setting", String::new);
 /// }
 /// aster_forge_config::define_config_group! {
-///     const AUTH: ConfigGroup<Product>;
+///     group AUTH: ConfigGroup<Product>;
 ///     const OTHER: bool = ("other", || false);
 /// }
 /// # fn main() {}
@@ -328,7 +328,7 @@ pub use error::{
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SETTING: String = ("setting", String::new);
 ///     const OTHER: bool = ("other", || false);
 /// }
@@ -342,7 +342,7 @@ pub use error::{
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SETTING: String = (" \u{3000}", String::new);
 /// }
 /// # fn main() {}
@@ -355,7 +355,7 @@ pub use error::{
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SETTING: String = (" \u{3000}a", String::new);
 /// }
 /// # fn main() {}
@@ -415,16 +415,17 @@ macro_rules! define_config_registry {
 /// [`ConfigGroup`](system::ConfigGroup) of [`ConfigKey`](system::ConfigKey)s, which the registry's
 /// [`define_config_registry!`] lists. The only way to make a key.
 ///
-/// `pub const AUTH: ConfigGroup<Product>;` names the group and the marker type of its registry
-/// (imported from the registry's module, or a `crate::` path). Each setting is then a constant:
+/// `pub group AUTH: ConfigGroup<Product>;` names the group, the path the registry lists, and the
+/// marker type of its registry (imported from the registry's module, or a `crate::` path). The
+/// group is a module, not a value: the registry reads its declarations through its token. Each setting is then a constant:
 /// its name, its type, then its stored key and its default, then its definition's builder methods
 /// ([`ConfigDeclaration`](system::ConfigDeclaration)). The macro declares
 /// `pub const SIGNUP_OPEN: ConfigKey<Switch, Product>` and the group's definition of it.
 ///
 /// A group mints keys only with the grant of the registry that lists it
 /// ([`ConfigGroupMember`](system::ConfigGroupMember)), and only its own declaration can use that
-/// grant: the macro makes a token whose field is private to a module the macro generates (`AUTH`,
-/// next to the constant, whose `AUTH::GroupToken` the registry names). So no code but the group's
+/// grant: the macro makes a token whose field is private to a module the macro generates (inside
+/// the group's module `AUTH`, whose `AUTH::GroupToken` the registry names). So no code but the group's
 /// declaration (not the module that declares it, its children, its siblings or another crate)
 /// mints a key of the registry, and a group the registry does not list does not compile. See
 /// [`ConfigGroupMember`](system::ConfigGroupMember) and [`ConfigKey`](system::ConfigKey) for the
@@ -444,7 +445,7 @@ macro_rules! define_config_registry {
 ///
 ///         aster_forge_config::define_config_group! {
 ///             /// The sign-in settings.
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///
 ///             /// Whether visitors can sign up.
 ///             pub const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
@@ -458,8 +459,8 @@ macro_rules! define_config_registry {
 /// # }
 /// ```
 ///
-/// Declare a group at module level, as a registry is: the macro puts the token in a module named
-/// after the group, public at the group's visibility so the registry can name it, and the keys and
+/// Declare a group at module level, as a registry is: the macro puts the token in the group's
+/// module, public at the group's visibility so the registry can name it, and the keys and
 /// the group's declarations in a module inside it, visible only to the declaring module, which
 /// reaches the declaring module's items through `use super::super::*` (so a `super::` or `self::`
 /// path in a key's type or default starts two modules lower; import the item instead). Each key is
@@ -477,7 +478,7 @@ macro_rules! define_config_registry {
 ///     pub mod auth {
 ///         use super::Product;
 ///         aster_forge_config::define_config_group! {
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///             const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
 ///         }
 ///     }
@@ -497,7 +498,7 @@ macro_rules! define_config_registry {
 ///     pub mod auth {
 ///         use super::Product;
 ///         aster_forge_config::define_config_group! {
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///             pub const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
 ///         }
 ///     }
@@ -518,7 +519,7 @@ macro_rules! define_config_registry {
 ///     pub mod auth {
 ///         use super::Product;
 ///         aster_forge_config::define_config_group! {
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///             const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
 ///         }
 ///     }
@@ -538,7 +539,7 @@ macro_rules! define_config_registry {
 ///     pub mod auth {
 ///         use super::Product;
 ///         aster_forge_config::define_config_group! {
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///             const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
 ///         }
 ///         pub fn pepper_rotation_key() -> &'static str {
@@ -557,25 +558,26 @@ macro_rules! define_config_registry {
 #[macro_export]
 macro_rules! define_config_group {
     (
-        $(#[$attribute:meta])* $vis:vis const $name:ident: ConfigGroup<$marker:ty>;
+        $(#[$attribute:meta])* $vis:vis group $name:ident: ConfigGroup<$marker:ty>;
         $(
             $(#[$key_attribute:meta])*
             $key_vis:vis const $key:ident: $setting:ty = ($stored:expr, $default:expr $(,)?)
                 $(.$method:ident($($argument:expr),* $(,)?))*;
         )*
     ) => {
-        // The token lives in a module named after the group, at the group's visibility, so the
-        // registry can name it (`GROUP::GroupToken`). The keys and the group's declarations live
+        // The group is a module, at the group's visibility, that holds its token, so the registry
+        // lists it by path and names the token (`GROUP::GroupToken`); there is no group value. The keys and the group's declarations live
         // in a child module, `keys`, visible only to the declaring module: the token's private
         // field is visible there (and in no other code), so only this declaration makes a token
         // and mints keys with the grant, and the registry takes the group's declarations from the
         // same token it grants (`ConfigGroupDeclarations`). Each key is re-exported below at its
         // own visibility.
+        $(#[$attribute])*
         #[doc(hidden)]
         #[expect(
             non_snake_case,
-            reason = "named after the group's constant, so the registry finds the token by the \
-                      group's path, and two groups in one module never clash"
+            reason = "the group's name, in the case of the constants it groups; two groups in one \
+                      module never clash"
         )]
         $vis mod $name {
             #[doc = concat!(
@@ -609,13 +611,6 @@ macro_rules! define_config_group {
                 }
             }
         }
-        $(#[$attribute])*
-        $vis const $name: $crate::system::ConfigGroup<$marker> =
-            <$name::GroupToken as $crate::system::ConfigGroupDeclarations<$marker>>::GROUP;
-        // The registry reads the group through its token, so the constant is in use either way.
-        const _: () = {
-            let _ = &$name;
-        };
         // Each key at its own visibility. A key the product reads only through its registry is in
         // use, as the group's declaration uses it.
         $(

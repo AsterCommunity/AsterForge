@@ -189,7 +189,7 @@ crate::define_config_registry! {
     static WRITE_REGISTRY: ConfigRegistry<WriteRegistry> = [WRITE_SETTINGS];
 }
 crate::define_config_group! {
-    const WRITE_SETTINGS: ConfigGroup<WriteRegistry>;
+    group WRITE_SETTINGS: ConfigGroup<WriteRegistry>;
     const SWITCH: Switch = ("switch", || Switch::from(false));
     const STRICT: bool = ("strict", || false);
     const INTERVAL: Bounded<Positive> = ("interval", Bounded::new::<1>);

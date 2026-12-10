@@ -396,7 +396,7 @@ aster_forge_config::define_config_registry! {
     static TAKEOVER: ConfigRegistry<Takeover> = [TAKEOVER_SETTINGS];
 }
 aster_forge_config::define_config_group! {
-    const TAKEOVER_SETTINGS: ConfigGroup<Takeover>;
+    group TAKEOVER_SETTINGS: ConfigGroup<Takeover>;
     const LABEL: String = ("custom.label", || "default label".to_owned());
 }
 

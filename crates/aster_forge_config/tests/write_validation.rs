@@ -90,7 +90,7 @@ aster_forge_config::define_config_registry! {
     static REGISTRY: ConfigRegistry<Registry> = [SETTINGS];
 }
 aster_forge_config::define_config_group! {
-    const SETTINGS: ConfigGroup<Registry>;
+    group SETTINGS: ConfigGroup<Registry>;
     const TTL_SETTING: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()))
         .validated_with(validate_dependency);
     /// Read by the validator only to record that it ran.
@@ -294,7 +294,7 @@ aster_forge_config::define_config_registry! {
     static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator> = [WITHOUT_VALIDATOR_SETTINGS];
 }
 aster_forge_config::define_config_group! {
-    const WITHOUT_VALIDATOR_SETTINGS: ConfigGroup<WithoutValidator>;
+    group WITHOUT_VALIDATOR_SETTINGS: ConfigGroup<WithoutValidator>;
     const UNVALIDATED_TTL: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()));
 }
 
@@ -343,7 +343,7 @@ aster_forge_config::define_config_registry! {
     static BOOLEANS: ConfigRegistry<Booleans> = [BOOLEANS_SETTINGS];
 }
 aster_forge_config::define_config_group! {
-    const BOOLEANS_SETTINGS: ConfigGroup<Booleans>;
+    group BOOLEANS_SETTINGS: ConfigGroup<Booleans>;
     const SWITCH: Switch = ("boolean", || Switch::from(false));
     const STRICT: bool = ("strict", || false);
 }
@@ -354,7 +354,7 @@ aster_forge_config::define_config_registry! {
     static RETYPED: ConfigRegistry<Retyped> = [RETYPED_SETTINGS];
 }
 aster_forge_config::define_config_group! {
-    const RETYPED_SETTINGS: ConfigGroup<Retyped>;
+    group RETYPED_SETTINGS: ConfigGroup<Retyped>;
     const SWITCH_AS_BOOL: bool = ("boolean", || false);
     const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
 }

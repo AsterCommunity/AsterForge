@@ -5,13 +5,11 @@ use std::marker::PhantomData;
 
 use super::ConfigDeclaration;
 
-/// The settings one [`define_config_group!`](crate::define_config_group) declares for the
+/// The declarations one [`define_config_group!`](crate::define_config_group) makes for the
 /// registry of the marker `R`: a domain module's share of the registry, which the registry's
-/// [`define_config_registry!`](crate::define_config_registry) lists.
-///
-/// A group holds only declarations of keys of `R`, which only a granted group can mint
-/// ([`ConfigGroupMember`]), and only the registry's declaration lists groups, so a group needs no
-/// seal of its own: one built by other code from existing keys reaches no registry.
+/// [`define_config_registry!`](crate::define_config_registry) reads through the group's token
+/// ([`ConfigGroupDeclarations`]). The group itself is a module the registry lists by path; no
+/// group value is exported.
 pub struct ConfigGroup<R: 'static> {
     declarations: &'static [ConfigDeclaration<R>],
 }
@@ -53,8 +51,8 @@ impl<R: 'static> std::fmt::Debug for ConfigGroup<R> {
 /// [`define_config_group!`](crate::define_config_group) implements it for its token, and the
 /// registry takes a listed group's declarations from it, through the same token it grants
 /// ([`ConfigGroupMember`]). So a listed path names one group, both for the grant and for the keys
-/// the registry checks: a module that re-exports one group's token next to another group's
-/// constant contributes the granted group's keys, and a shadow key among them is a duplicate:
+/// the registry checks: a module that re-exports a group's token contributes that group's keys,
+/// and a shadow key among them is a duplicate:
 ///
 /// ```compile_fail,E0080
 /// aster_forge_config::define_config_registry! {
@@ -63,35 +61,28 @@ impl<R: 'static> std::fmt::Debug for ConfigGroup<R> {
 /// pub mod site {
 ///     use super::Product;
 ///     aster_forge_config::define_config_group! {
-///         pub const SITE: ConfigGroup<Product>;
+///         pub group SITE: ConfigGroup<Product>;
 ///         pub const SIGNUP_OPEN: bool = ("signup_open", || false);
 ///     }
 /// }
 /// pub mod hidden {
 ///     use super::Product;
 ///     aster_forge_config::define_config_group! {
-///         pub const H: ConfigGroup<Product>;
+///         pub group H: ConfigGroup<Product>;
 ///         pub const SHADOW: String = ("signup_open", String::new);
 ///     }
 /// }
-/// pub mod empty {
-///     use super::Product;
-///     aster_forge_config::define_config_group! {
-///         pub const E: ConfigGroup<Product>;
-///     }
-/// }
 /// pub mod mix {
-///     #[expect(non_snake_case, reason = "a module and a constant under one path")]
+///     #[expect(non_snake_case, reason = "listed as a group")]
 ///     pub mod G {
 ///         pub use crate::hidden::H::GroupToken;
 ///     }
-///     pub const G: aster_forge_config::system::ConfigGroup<crate::Product> = crate::empty::E;
 /// }
 /// # fn main() {}
 /// ```
 ///
 /// (with a key of its own, the same module compiles, and the registry holds the granted group's
-/// key, not the constant's:)
+/// key:)
 ///
 /// ```
 /// aster_forge_config::define_config_registry! {
@@ -100,29 +91,22 @@ impl<R: 'static> std::fmt::Debug for ConfigGroup<R> {
 /// pub mod site {
 ///     use super::Product;
 ///     aster_forge_config::define_config_group! {
-///         pub const SITE: ConfigGroup<Product>;
+///         pub group SITE: ConfigGroup<Product>;
 ///         pub const SIGNUP_OPEN: bool = ("signup_open", || false);
 ///     }
 /// }
 /// pub mod hidden {
 ///     use super::Product;
 ///     aster_forge_config::define_config_group! {
-///         pub const H: ConfigGroup<Product>;
+///         pub group H: ConfigGroup<Product>;
 ///         pub const OTHER: String = ("other", String::new);
 ///     }
 /// }
-/// pub mod empty {
-///     use super::Product;
-///     aster_forge_config::define_config_group! {
-///         pub const E: ConfigGroup<Product>;
-///     }
-/// }
 /// pub mod mix {
-///     #[expect(non_snake_case, reason = "a module and a constant under one path")]
+///     #[expect(non_snake_case, reason = "listed as a group")]
 ///     pub mod G {
 ///         pub use crate::hidden::H::GroupToken;
 ///     }
-///     pub const G: aster_forge_config::system::ConfigGroup<crate::Product> = crate::empty::E;
 /// }
 /// fn main() {
 ///     assert!(REGISTRY.contains_key("other"));
@@ -144,6 +128,12 @@ pub trait ConfigGroupDeclarations<R: 'static> {
 /// makes the token the same way, so no code but the group's declaration holds one. A key of `R`
 /// therefore needs both declarations: the registry's grant and the group's token.
 ///
+/// The registry grants the token at each path it lists, so list only groups that
+/// `define_config_group!` declared. A token written by hand (a public unit struct with a
+/// `ConfigGroupDeclarations` impl) and listed by the registry is the registry owner's own code and
+/// lies outside the seal, as calling the `#[doc(hidden)]` `__` functions does: whoever can make
+/// that token can mint keys with it.
+///
 /// A group its registry does not list mints nothing:
 ///
 /// ```compile_fail,E0277
@@ -154,7 +144,7 @@ pub trait ConfigGroupDeclarations<R: 'static> {
 ///     pub mod auth {
 ///         use super::Product;
 ///         aster_forge_config::define_config_group! {
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///             pub const SIGNUP_OPEN: bool = ("signup_open", || false);
 ///         }
 ///     }
@@ -174,7 +164,7 @@ pub trait ConfigGroupDeclarations<R: 'static> {
 ///     pub mod auth {
 ///         use super::Product;
 ///         aster_forge_config::define_config_group! {
-///             pub const AUTH: ConfigGroup<Product>;
+///             pub group AUTH: ConfigGroup<Product>;
 ///             pub const SIGNUP_OPEN: bool = ("signup_open", || false);
 ///         }
 ///     }
@@ -219,7 +209,7 @@ pub trait ConfigGroupDeclarations<R: 'static> {
 ///     pub static REGISTRY: ConfigRegistry<Product> = [AUTH];
 /// }
 /// aster_forge_config::define_config_group! {
-///     pub const AUTH: ConfigGroup<Product>;
+///     pub group AUTH: ConfigGroup<Product>;
 ///     pub const SIGNUP_OPEN: bool = ("signup_open", || false);
 /// }
 /// struct Shadow;
@@ -237,7 +227,7 @@ pub trait ConfigGroupDeclarations<R: 'static> {
 ///     pub static REGISTRY: ConfigRegistry<Product> = [AUTH];
 /// }
 /// aster_forge_config::define_config_group! {
-///     pub const AUTH: ConfigGroup<Product>;
+///     pub group AUTH: ConfigGroup<Product>;
 ///     pub const SIGNUP_OPEN: bool = ("signup_open", || false);
 /// }
 /// const COPIED: GroupGrant<Product, AUTH::GroupToken> =
@@ -245,8 +235,9 @@ pub trait ConfigGroupDeclarations<R: 'static> {
 /// # fn main() {}
 /// ```
 ///
-/// And a grant that never makes its value (a `panic!`, a `loop {}`) mints nothing either: a key
-/// reads the grant when it is built, so building one fails to compile:
+/// And a grant that never makes its value mints nothing either: a key reads the grant when it is
+/// built, so a `panic!` fails to compile (and a `loop {}` is refused by the deny-by-default
+/// `long_running_const_eval` lint):
 ///
 /// ```compile_fail,E0080
 /// use aster_forge_config::system::{ConfigGroupMember, ConfigKey, GroupGrant};

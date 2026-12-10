@@ -100,7 +100,7 @@ const DEFAULT_PASSWORD_RESET_SUBJECT: MailTemplateSubject =
     MailTemplateSubject::from_static("Reset your password");
 
 aster_forge_config::define_config_group! {
-    pub const MAIL: ConfigGroup<Product>;
+    pub group MAIL: ConfigGroup<Product>;
     pub const MAIL_SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     pub const MAIL_SECURITY: Switch = ("mail_security", || Switch::from(true));
     pub const PASSWORD_RESET_SUBJECT: MailTemplateSubject =

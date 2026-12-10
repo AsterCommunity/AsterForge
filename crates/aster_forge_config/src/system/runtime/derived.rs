@@ -25,7 +25,7 @@ use super::{ConfigReadError, Loaded, SyncConfigSnapshot, SyncRuntimeConfig};
 ///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const SETTINGS: ConfigGroup<Product>;
+///     group SETTINGS: ConfigGroup<Product>;
 ///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
 /// }
 /// type Values = SyncConfigSnapshot<Product>;

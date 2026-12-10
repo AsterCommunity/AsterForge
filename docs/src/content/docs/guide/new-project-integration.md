@@ -351,7 +351,7 @@ aster_forge_config::define_config_registry! {
     pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [SITE];
 }
 aster_forge_config::define_config_group! {
-    pub const SITE: ConfigGroup<Product>;
+    pub group SITE: ConfigGroup<Product>;
     pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", || const { DisplayText::from_static("Aster") })
         .in_category("site.branding")
         .visible_to(ConfigVisibility::Public);

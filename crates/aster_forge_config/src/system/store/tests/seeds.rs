@@ -187,7 +187,7 @@ crate::define_config_registry! {
     static VALIDATED_REGISTRY: ConfigRegistry<ValidatedRegistry> = [VALIDATED_SETTINGS];
 }
 crate::define_config_group! {
-    const VALIDATED_SETTINGS: ConfigGroup<ValidatedRegistry>;
+    group VALIDATED_SETTINGS: ConfigGroup<ValidatedRegistry>;
     const PLAIN: String = ("plain", String::new);
     const CHECKED: bool = ("checked", || false).validated_with(requires_plain_on);
 }

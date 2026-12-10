@@ -27,7 +27,7 @@ crate::define_config_registry! {
     static REGISTRY: ConfigRegistry<Registry> = [SETTINGS];
 }
 crate::define_config_group! {
-    const SETTINGS: ConfigGroup<Registry>;
+    group SETTINGS: ConfigGroup<Registry>;
     const RETENTION: Bounded<RetentionDays> = ("retention_days", Bounded::new::<7>);
     const SIGNUP: Switch = ("signup_open", || Switch::from(false));
     const STRICT: bool = ("strict", || true);
@@ -335,7 +335,7 @@ crate::define_config_registry! {
     static FORGE_TEXT: ConfigRegistry<ForgeText> = [FORGE_TEXT_SETTINGS];
 }
 crate::define_config_group! {
-    const FORGE_TEXT_SETTINGS: ConfigGroup<ForgeText>;
+    group FORGE_TEXT_SETTINGS: ConfigGroup<ForgeText>;
     const GRAVATAR: aster_forge_utils::avatar::GravatarBaseUrl =
         ("gravatar_base_url", aster_forge_utils::avatar::GravatarBaseUrl::default);
     const SITE: aster_forge_utils::url::PublicSiteOrigins =
@@ -402,7 +402,7 @@ crate::define_config_registry! {
     static VALIDATION_TEXT: ConfigRegistry<ValidationText> = [VALIDATION_TEXT_SETTINGS];
 }
 crate::define_config_group! {
-    const VALIDATION_TEXT_SETTINGS: ConfigGroup<ValidationText>;
+    group VALIDATION_TEXT_SETTINGS: ConfigGroup<ValidationText>;
     const TITLE_TEXT: DisplayText<Title> = ("branding_title", DisplayText::default);
     const FAVICON: PublicAssetUrl<Title> = ("branding_favicon_url", PublicAssetUrl::default);
     const ALLOW: EmailPolicyList = ("auth_local_email_allowlist", EmailPolicyList::default);
@@ -564,7 +564,7 @@ crate::define_config_registry! {
     static ENGINE_REGISTRY: ConfigRegistry<EngineRegistry> = [ENGINE_SETTINGS];
 }
 crate::define_config_group! {
-    const ENGINE_SETTINGS: ConfigGroup<EngineRegistry>;
+    group ENGINE_SETTINGS: ConfigGroup<EngineRegistry>;
     const ENGINE: PreviewEngine = ("texture_preview_engine", || PreviewEngine::Skin3d);
 }
 

@@ -481,7 +481,7 @@ crate::define_config_registry! {
     static SEALED: ConfigRegistry<Sealed> = [SEALED_SETTINGS];
 }
 crate::define_config_group! {
-    const SEALED_SETTINGS: ConfigGroup<Sealed>;
+    group SEALED_SETTINGS: ConfigGroup<Sealed>;
     const SIGNING_KEY: crate::system::SealedSecret =
         ("signing_key", crate::system::SealedSecret::default);
 }

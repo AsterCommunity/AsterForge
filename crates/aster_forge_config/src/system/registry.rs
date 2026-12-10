@@ -152,7 +152,7 @@ pub type ConfigDependencyValidator<R> =
 ///     static REGISTRY: ConfigRegistry<Product> = [AUTH];
 /// }
 /// aster_forge_config::define_config_group! {
-///     const AUTH: ConfigGroup<Product>;
+///     group AUTH: ConfigGroup<Product>;
 ///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
 ///         .i18n("signup_open_label", "signup_open_desc")
 ///         .in_category("auth")

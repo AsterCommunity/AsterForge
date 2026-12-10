@@ -2016,7 +2016,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `define_config_registry!` declares the marker and lists the groups,
   `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, auth::AUTH, mail::MAIL];`,
   and each domain module declares its keys with `define_config_group!` (`use super::Product;`,
-  then `pub const AUTH: ConfigGroup<Product>;` and the keys, written as before). The registry holds
+  then `pub group AUTH: ConfigGroup<Product>;` and the keys, written as before; the group is a
+  module the registry lists by path, not a value). The registry holds
   every group's definitions in the listed order and refuses, at compile time, a duplicate key
   within a group or across groups and a blank key. Keys can no longer be written inside
   `define_config_registry!`: a small registry lists one group declared beside it. The seal of
@@ -2025,12 +2026,14 @@ cutover: stop old instances before the new one migrates. (#139)
   the registry's declaration grants, and only the groups it lists) and only with its own token,
   private to the module the group macro generates. A group its registry doesn't list, a
   self-made or copied grant, a grant that never yields a value, and a token made outside the
-  group's declaration all fail to compile (`compile_fail` doctests E0277, E0423, E0308, E0080,
-  each with a compiling twin). The registry takes each group's declarations from the token it grants
+  group's declaration all fail to compile (`compile_fail` doctests E0277, E0423, E0603, E0308, E0080,
+  each with a compiling twin). The registry grants the token at each path it lists, so it lists
+  only `define_config_group!` groups: a hand-written token it lists is the registry owner's own
+  code, outside the seal like a `__` function. The registry takes each group's declarations from the token it grants
   (`ConfigGroupDeclarations<R>`), so a listed path names one group for both, and a key declared
   private is reachable only where it is declared. New public items: `ConfigGroup<R>`,
   `ConfigGroupMember<R>`, `ConfigGroupDeclarations<R>`, `GroupGrant<R, G>`. **Migration:** turn the registry's body into one or more groups
-  (`define_config_group! { pub const NAME: ConfigGroup<Product>; <keys> }`) and list them
+  (`define_config_group! { pub group NAME: ConfigGroup<Product>; <keys> }`) and list them
   (`= [NAME, ..]`); a path in a key's type or default that starts with `super::` or `self::`
   is imported first, because the group's keys are declared two modules down.
 

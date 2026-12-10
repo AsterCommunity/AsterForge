@@ -123,7 +123,8 @@ impl<B: TextBounds> FromStr for DisplayText<B> {
 }
 
 /// A public frontend asset URL (a favicon, a wordmark): trimmed, at most `B::MAX_BYTES` bytes,
-/// without whitespace, and either a root-relative path or an absolute `http(s)` URL
+/// without whitespace, and either a path starting with `/` (root-relative, or protocol-relative
+/// `//host/...`, which loads from that host like an absolute URL) or an absolute `http(s)` URL
 /// ([`is_public_asset_url`]). Empty is a value of its own, which a product may read as "use the
 /// default".
 ///
@@ -153,7 +154,8 @@ pub struct PublicAssetUrl<B: TextBounds>(Cow<'static, str>, PhantomData<fn() -> 
 impl<B: TextBounds> PublicAssetUrl<B> {
     /// `url` as it is stored: a constant, without copying it. Takes exactly the URLs [`FromStr`]
     /// stores unchanged: empty, or at most `B::MAX_BYTES` bytes without whitespace and either a
-    /// root-relative path or an absolute `http(s)` URL ([`is_public_asset_url`]). In a `const`
+    /// path starting with `/` (root-relative or protocol-relative) or an absolute `http(s)` URL
+    /// ([`is_public_asset_url`]). In a `const`
     /// item (or a `const { }` block) a URL that breaks the rule does not compile:
     ///
     /// ```compile_fail,E0080
@@ -307,8 +309,8 @@ macro_rules! bounded_text {
 bounded_text!(DisplayText);
 bounded_text!(PublicAssetUrl);
 
-/// Whether a value is a root-relative path or an absolute `http(s)` URL, the shape
-/// [`PublicAssetUrl`] accepts.
+/// Whether a value starts with `/` (a root-relative path, or a protocol-relative `//host/...`
+/// URL) or is an absolute `http(s)` URL, the shape [`PublicAssetUrl`] accepts.
 #[must_use]
 pub const fn is_public_asset_url(value: &str) -> bool {
     starts_with(value, "/") || starts_with(value, "https://") || starts_with(value, "http://")

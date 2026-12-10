@@ -50,7 +50,7 @@ feature：
 
 - `TextBounds`：一个文本设置的上限和名字，标记类型给出 `MAX_BYTES`（trim 后的字节数）和 `NAME`（错误的 `field`），和 `Bounded` 的 `Bounds` 一样。
 - `DisplayText<B: TextBounds>`：展示文本设置（标题、描述）：trim 后检查最大长度和控制字符。空字符串是合法值（`is_empty()`），产品可以把它读成“用默认值”。
-- `PublicAssetUrl<B: TextBounds>`：公开资源 URL 设置（favicon、wordmark）：trim、检查最大长度、拒绝空白字符，并要求值是 leading-slash path 或 `http(s)` 绝对 URL；空字符串合法。
+- `PublicAssetUrl<B: TextBounds>`：公开资源 URL 设置（favicon、wordmark）：trim、检查最大长度、拒绝空白字符，并要求值是以 `/` 开头的路径（含 `//host/...` 这样的协议相对 URL，它和绝对 URL 一样从那台主机加载）或 `http(s)` 绝对 URL；空字符串合法。
 - `is_public_asset_url(value)`：公开资源 URL predicate。
 
 两个类型都实现 `FromStr`（错误是 `ValidationError`，`field` 是 `B::NAME`，不含取值）和 `Display`（存储形式，就是原来的 normalizer 存的 trim 后文本）。产品把设置声明成 `aster_forge_config::system::ConfigKey<DisplayText<BrandingTitle>>` 等（#512，`SettingValue` 实现在 `aster_forge_config`）。内置默认值用 `DisplayText::from_static("Aster")` / `PublicAssetUrl::from_static("/favicon.svg")` 写成常量，借用 `&'static str` 不复制：只接受 `FromStr` 原样存下的文本（已 trim、不超长、无控制字符；URL 无空白且是根相对路径或 http(s)），放在 `const` 项（或 `const { }` 块）里时不合规则编译不过。`text` 模块是给别的 crate 用的 const 文本检查（`is_trimmed`、`is_blank`；crate 内另有 `has_whitespace`、`has_control`），和 `str::trim`、`char::is_whitespace`、`char::is_control` 的规则一致（逐个 Unicode 标量值测试过）；`is_public_asset_url` 也是 `const fn`。原来的 `normalize_bounded_display_text`、`normalize_public_asset_url` 和宽松读取 `display_text_or_default`、`public_asset_url_or_default`、`strip_control_chars` 已删除：存储的值解析不了时按 #478 的规则拒绝启动，而不是悄悄换成默认值（#501）。
@@ -150,7 +150,7 @@ aster_forge_config::define_config_registry! {
     pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [AUTH];
 }
 aster_forge_config::define_config_group! {
-    pub const AUTH: ConfigGroup<Product>;
+    pub group AUTH: ConfigGroup<Product>;
     pub const AUTH_LOCAL_EMAIL_ALLOWLIST: EmailPolicyList =
         ("auth_local_email_allowlist", EmailPolicyList::default);
 }
