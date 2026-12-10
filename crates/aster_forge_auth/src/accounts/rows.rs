@@ -394,7 +394,7 @@ pub(super) async fn set_proven(
 }
 
 /// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
-/// password change due, the address proven (an account awaiting activation leaves its window),
+/// password change due, no pending address, the address proven (an account awaiting activation leaves its window),
 /// and the access review due. The session version is the caller's (`bump_session_version`).
 #[cfg(feature = "flows")]
 pub(super) async fn set_reset_password(
@@ -409,6 +409,7 @@ pub(super) async fn set_reset_password(
             update
                 .col_expr(Column::PasswordHash, Expr::value(hash.clone()))
                 .col_expr(Column::MustChangePassword, Expr::value(false))
+                .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None))
                 .col_expr(
                     Column::EmailStanding,
                     Expr::value(super::list::StandingKind::Proven.as_str()),

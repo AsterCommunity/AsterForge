@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
 use aster_forge_db::DbError;
-use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
@@ -257,9 +256,9 @@ impl<H: AccountHooks> Inner<H> {
         let progress = Progress::new();
         // Past it, the runner cancels the statement in flight on the server, so the account's
         // row and the connection are free at once, not when a hook's wait ends.
-        let deadline = Duration::from_secs(policy.delivery_deadline().as_secs());
+        let deadline = policy.delivery_deadline();
         let connection = AuthConnection::new(self.db());
-        let retry = RetryConfig::deadlock().within(deadline);
+        let retry = policy.delivery_retry();
         let delivery = with_transaction_retry(
             &connection,
             &retry,

@@ -71,16 +71,18 @@
 //!   password. A dead link, or one the account no longer takes, is refused without a hash; under
 //!   the account's lock it is checked again, password sign-in included (read from the policy
 //!   now: a link mailed before it was switched off stops working at once, and works again once
-//!   it is back on, while live). An unproven account loses what gives access without a sign-in
-//!   ([`AccountHooks::remove_credentials_in`]); second factors stay. The address is proven (an
-//!   account awaiting activation inside its window leaves it: the removal then leaves it alone),
-//!   the session version moves, and the access review is due: the account's next sessions are
-//!   restricted to `Restriction::ReviewAccess`, bearer sessions refused, until the product
-//!   finishes the review (`AccountStore::finish_access_review_in`).
+//!   it is back on, while live). Then the address is proven (an account awaiting activation
+//!   inside its window leaves it: the removal then leaves it alone), the session version moves,
+//!   and the access review is due: the account's next sessions are restricted to
+//!   `Restriction::ReviewAccess`, bearer sessions refused, until the product finishes the review
+//!   (`AccountStore::finish_access_review_in`). The link is consumed, and every other link and
+//!   code of the account deleted: nothing issued before the reset (an email change awaiting
+//!   confirmation, say) works after it. Last, an unproven account loses what gives access
+//!   without a sign-in ([`AccountHooks::remove_credentials_in`]); second factors stay.
 //!
 //! | State of the account at the confirmation | Answer | Written |
 //! |---|---|---|
-//! | proven | [`PasswordReset::Reset`] | password, version, review due, link spent, allowance cleared, notice, audit |
+//! | proven | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
 //! | awaiting activation inside its window, unchecked, assumed | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
 //! | awaiting activation past its window, awaiting a claim, disabled, another address, password sign-in off | [`PasswordReset::LinkNotValid`] | nothing |
 //! | no profile, not admitted (under the lock) | [`PasswordReset::LinkNotValid`] | the refusal's audit |

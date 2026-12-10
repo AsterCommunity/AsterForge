@@ -1,14 +1,24 @@
 //! The password reset by a mailed link (§3.3): the preview, the confirmation under the account's
 //! lock, what an unproven account loses, and what refuses it.
 
-use aster_forge_auth::credentials::{CredentialAttempt, CredentialOutcome};
+use aster_forge_auth::credentials::{
+    CredentialAttempt, CredentialOutcome, DEFAULT_MAX_PASSWORD_BYTES,
+};
 use aster_forge_auth::flows::{PasswordReset, ResetPreview};
+use aster_forge_auth::verification::{
+    VerificationPurpose, VerificationTarget, VerificationTokenStore,
+};
 use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::registration::{find, registered};
 use super::*;
 
 const NEW_PASSWORD: &str = "a brand new password";
+/// Over the verifier's password limit: a refusal that comes before the hash answers "link not
+/// valid" for it, one after it "too long".
+fn too_long() -> String {
+    "x".repeat(DEFAULT_MAX_PASSWORD_BYTES.get::<usize>() + 1)
+}
 
 pub(super) async fn confirm_reset(
     flows: &AccountFlows<Hooks>,
@@ -182,13 +192,16 @@ pub(super) async fn an_unproven_reset_removes_credentials(backend: Backend) {
     let before = written(&world, 2).await;
     for refused in ["not a link", &"A".repeat(43)] {
         assert_eq!(preview(&flows, refused).await, ResetPreview::LinkNotValid);
-        assert!(matches!(
-            confirm_reset(&flows, refused, NEW_PASSWORD).await,
-            PasswordReset::LinkNotValid
-        ));
+        assert!(
+            matches!(
+                confirm_reset(&flows, refused, &too_long()).await,
+                PasswordReset::LinkNotValid
+            ),
+            "refused before the hash"
+        );
     }
     assert!(matches!(
-        confirm_reset(&flows, &link, &"x".repeat(1025)).await,
+        confirm_reset(&flows, &link, &too_long()).await,
         PasswordReset::PasswordTooLong
     ));
     assert_eq!(written(&world, 2).await, before, "nothing written");
@@ -221,9 +234,68 @@ pub(super) async fn an_unproven_reset_removes_credentials(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A live link the account no longer takes: a disabled account is refused before the lock, with
-/// nothing written; one the product does not admit under the lock, with only the refusal
-/// audited. Either way the link stays live, and works once the account takes it again.
+/// The registrant's kept link (review-623 M1): an email change to an address the registrant
+/// owns, requested before the owner resets and kept unused, is dead after the reset, so it can't
+/// move the address and take the account back with a reset of its own. Every other link and code
+/// of the account goes with the reset, a proven account's too.
+pub(super) async fn links_issued_before_a_reset_die_with_it(backend: Backend) {
+    const EMAIL_CHANGE: VerificationPurpose = VerificationPurpose::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product.email-change"),
+    );
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let tokens = VerificationTokenStore::connect_with(&world.ready, TokenKeys::derive(&master()))
+        .expect("tokens");
+    for (id, standing) in [(8, "unchecked"), (9, "proven")] {
+        seed(&world.db, id, standing, "active").await;
+        let accounts = world.accounts.clone();
+        let kept = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+            let held = hold(&accounts, auth, AccountId::new(id)).await;
+            let subject = VerificationSubject::account_of(held.auth())?;
+            let target = VerificationTarget::new("attacker@example.com")?;
+            let plan = tokens
+                .plan_link_in(held.auth(), &EMAIL_CHANGE, &subject, Some(&target))
+                .await?;
+            let token = held.advance::<aster_forge_auth::stage::Token>();
+            tokens
+                .mail_link_in(token.auth(), plan, Lifetime::new(TokenTtl::secs::<3600>()))
+                .await
+        })
+        .await
+        .expect("the registrant's email change");
+        let secret = kept.secret().clone();
+        assert!(
+            tokens
+                .find_link(&EMAIL_CHANGE, &secret)
+                .await
+                .expect("find")
+                .is_some(),
+            "{standing}: kept, live"
+        );
+        let link = reset_link(&world, &format!("user{id}@example.com")).await;
+        let (flows, _worker) = world.flows();
+        assert!(matches!(
+            confirm_reset(&flows, &link, NEW_PASSWORD).await,
+            PasswordReset::Reset(_)
+        ));
+        assert!(
+            tokens
+                .find_link(&EMAIL_CHANGE, &secret)
+                .await
+                .expect("find")
+                .is_none(),
+            "{standing}: the kept link died with the reset"
+        );
+    }
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A live link the account no longer takes. Disabled, awaiting a claim, or at another address:
+/// refused before the lock, with nothing written and no hash (a password over the limit is
+/// answered "link not valid", not "too long"). No profile, or not admitted by the product:
+/// refused under the lock, with only the refusal audited. Either way the link stays live, and
+/// works once the account takes it again.
 pub(super) async fn a_refused_reset_writes_only_its_audit(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -232,53 +304,57 @@ pub(super) async fn a_refused_reset_writes_only_its_audit(backend: Backend) {
     let (flows, _worker) = world.flows();
     let before = written(&world, 3).await;
     let audits = world.audits().await.len();
-    world
-        .db
-        .execute_sql(&format!(
-            "UPDATE {ACCOUNTS_TABLE} SET status = 'disabled' WHERE id = 3"
-        ))
-        .await
-        .expect("disable");
-    assert_eq!(preview(&flows, &link).await, ResetPreview::LinkNotValid);
-    assert!(matches!(
-        confirm_reset(&flows, &link, NEW_PASSWORD).await,
-        PasswordReset::LinkNotValid
-    ));
-    assert_eq!(
-        world.audits().await.len(),
-        audits,
-        "refused before the lock"
-    );
-    world
-        .db
-        .execute_sql(&format!(
-            "UPDATE {ACCOUNTS_TABLE} SET status = 'active' WHERE id = 3"
-        ))
-        .await
-        .expect("enable");
-    world
-        .hooks
-        .0
-        .not_admitted
-        .lock()
-        .expect("admission")
-        .insert(AccountId::new(3));
-    assert!(matches!(
-        confirm_reset(&flows, &link, NEW_PASSWORD).await,
-        PasswordReset::LinkNotValid
-    ));
+    for (change, undo) in [
+        ("status = 'disabled'", "status = 'active'"),
+        (
+            "email_standing = 'awaiting_claim'",
+            "email_standing = 'assumed'",
+        ),
+        ("email = 'moved@example.com'", "email = 'user3@example.com'"),
+    ] {
+        let set = |columns: &str| format!("UPDATE {ACCOUNTS_TABLE} SET {columns} WHERE id = 3");
+        world.db.execute_sql(&set(change)).await.expect("change");
+        assert_eq!(
+            preview(&flows, &link).await,
+            ResetPreview::LinkNotValid,
+            "{change}"
+        );
+        assert!(
+            matches!(
+                confirm_reset(&flows, &link, &too_long()).await,
+                PasswordReset::LinkNotValid
+            ),
+            "{change}: refused before the hash"
+        );
+        world.db.execute_sql(&set(undo)).await.expect("undo");
+        assert_eq!(
+            world.audits().await.len(),
+            audits,
+            "{change}: before the lock"
+        );
+        assert_eq!(
+            written(&world, 3).await,
+            before,
+            "{change}: nothing written"
+        );
+    }
+    for refusal in [&world.hooks.0.not_admitted, &world.hooks.0.no_profile] {
+        refusal.lock().expect("refusal").insert(AccountId::new(3));
+        assert!(matches!(
+            confirm_reset(&flows, &link, NEW_PASSWORD).await,
+            PasswordReset::LinkNotValid
+        ));
+        refusal.lock().expect("refusal").clear();
+    }
     assert_eq!(written(&world, 3).await, before, "nothing but the audit");
     assert_eq!(
         events_of(&world.audits().await, 3),
-        [AccountEvent::ResetMailed, AccountEvent::ResetRefused]
+        [
+            AccountEvent::ResetMailed,
+            AccountEvent::ResetRefused,
+            AccountEvent::ResetRefused
+        ]
     );
-    world
-        .hooks
-        .0
-        .not_admitted
-        .lock()
-        .expect("admission")
-        .clear();
     assert!(matches!(
         confirm_reset(&flows, &link, NEW_PASSWORD).await,
         PasswordReset::Reset(_)
@@ -300,10 +376,13 @@ pub(super) async fn password_sign_in_off_refuses_the_reset(backend: Backend) {
     let audits = world.audits().await.len();
     flows.set_policy(policy(PasswordSignIn::Disabled));
     assert_eq!(preview(&flows, &link).await, ResetPreview::LinkNotValid);
-    assert!(matches!(
-        confirm_reset(&flows, &link, NEW_PASSWORD).await,
-        PasswordReset::LinkNotValid
-    ));
+    assert!(
+        matches!(
+            confirm_reset(&flows, &link, &too_long()).await,
+            PasswordReset::LinkNotValid
+        ),
+        "refused before the hash"
+    );
     assert_eq!(written(&world, 4).await, before, "nothing written");
     assert_eq!(world.audits().await.len(), audits);
     flows.set_policy(policy(PasswordSignIn::Enabled));
@@ -379,7 +458,7 @@ pub(super) async fn a_reset_past_the_window_is_refused(backend: Backend) {
     };
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        confirm_reset(&flows, &link, NEW_PASSWORD),
+        confirm_reset(&flows, &link, &too_long()),
     )
     .await
     .expect("a reset after the window does not wait for the account's lock");

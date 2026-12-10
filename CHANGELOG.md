@@ -251,8 +251,10 @@ cutover: stop old instances before the new one migrates. (#139)
   the product's profile and admission asked. Then the password is set, a due password change
   cleared, the address proven (an account awaiting activation inside its window leaves it, so the
   removal leaves it alone), the access review made due, the session version bumped, the reset
-  allowance cleared and the link consumed; an unproven account loses what gives access without a
-  sign-in through the new required hook `AccountHooks::remove_credentials_in` (at the `Identity`
+  allowance cleared and the link consumed, and every other link and code of the account deleted
+  with the pending address (nothing issued before the reset works after it); an unproven account
+  loses what gives access without a sign-in through the new required hook
+  `AccountHooks::remove_credentials_in` (at the `Identity`
   stage; second factors stay); the "password changed" notice (`FlowMail::PasswordChanged`) and the
   audit (`AccountEvent::{PasswordReset, CredentialsRemoved, ResetRefused}`) are written with it.
   `ResetDone::first_factor` signs the user in as a password would. The account table gains

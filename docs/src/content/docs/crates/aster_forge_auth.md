@@ -655,7 +655,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 ### 密码重置确认（`flows`）
 
 - **打开页面**：`preview_password_reset(link)` 只读，做和确认一样的检查（链接、账号状态、地址、窗口、密码登录开关），回答 `ResetPreview::KeepsCredentials`（地址已证明）、`RemovesCredentials`（地址未证明：重置会移除 passkey、关联登录、应用密码，第二因子保留，页面在设新密码之前就说明）或 `LinkNotValid`。产品的 `lock_profile_in`、`admits_in` 只在确认时问。
-- **确认**：`confirm_password_reset(link, new_password, ctx)` 是重置链接设密码的唯一入口。无效、过期、已用的链接，以及账号已不接受的链接（停用、待认领、地址已变、注册窗口已过、密码登录关闭），在哈希之前就回答 `LinkNotValid`；新密码超过验证器的长度上限回答 `PasswordTooLong`，也不哈希。新密码用验证器的哈希运行时在锁外哈希一次（产品先检查自己的密码规则）。然后在一个受投递时限限制的事务里锁账号，再检查一次：密码登录开关从当前策略读，所以策略关掉之后之前寄出的链接立刻失效、什么都不写（`set_policy` 不删任何东西），重新打开后仍有效的链接又能用；窗口已过的待激活账号锁前锁后都拒绝；产品的 `lock_profile_in`、`admits_in` 不通过时只记一条 `ResetRefused` 审计。通过后：设密码、清掉 `must_change_password`、地址标记为已证明（窗口内的待激活账号由此离开窗口，清理不再删除它）、访问复查到期、会话版本加一（所有会话结束）；清空重置额度、消费链接（期间被别人用掉则整体回滚，回答 `LinkNotValid`）；地址未证明的账号在锁序最后一段经 `remove_credentials_in` 移除凭据；最后写"密码已修改"通知和审计（`PasswordReset`，移除了凭据时另加 `CredentialsRemoved`），提交后唤醒发件箱 consumer。回答 `PasswordReset::Reset(ResetDone)`：`first_factor()` 是一个和密码登录一样的第一因子（继续走第二因子，重置不删第二因子），`credentials_removed()` 说明是否移除了凭据。
+- **确认**：`confirm_password_reset(link, new_password, ctx)` 是重置链接设密码的唯一入口。无效、过期、已用的链接，以及账号已不接受的链接（停用、待认领、地址已变、注册窗口已过、密码登录关闭），在哈希之前就回答 `LinkNotValid`；新密码超过验证器的长度上限回答 `PasswordTooLong`，也不哈希。新密码用验证器的哈希运行时在锁外哈希一次（产品先检查自己的密码规则）。然后在一个受投递时限限制的事务里锁账号，再检查一次：密码登录开关从当前策略读，所以策略关掉之后之前寄出的链接立刻失效、什么都不写（`set_policy` 不删任何东西），重新打开后仍有效的链接又能用；窗口已过的待激活账号锁前锁后都拒绝；产品的 `lock_profile_in`、`admits_in` 不通过时只记一条 `ResetRefused` 审计。通过后：设密码、清掉 `must_change_password`、地址标记为已证明（窗口内的待激活账号由此离开窗口，清理不再删除它）、访问复查到期、会话版本加一（所有会话结束）；清掉待确认的新地址；清空重置额度、消费链接（期间被别人用掉则整体回滚，回答 `LinkNotValid`），并删掉这个账号的其他所有链接和验证码（待确认的改邮箱、激活，任何用途）：重置之前签发的东西在重置之后一律失效；地址未证明的账号在锁序最后一段经 `remove_credentials_in` 移除凭据；最后写"密码已修改"通知和审计（`PasswordReset`，移除了凭据时另加 `CredentialsRemoved`），提交后唤醒发件箱 consumer。回答 `PasswordReset::Reset(ResetDone)`：`first_factor()` 是一个和密码登录一样的第一因子（继续走第二因子，重置不删第二因子），`credentials_removed()` 说明是否移除了凭据。
 - **访问复查**：重置后账号的新会话限制为 `ReviewAccess`（如果同时要改密码，`MustChangePassword` 优先），bearer 会话（启动器）被拒绝；复查页面用 `AccessReviewProof` 加锁，结束时调用 `AccountStore::finish_access_review_in`。
 
 ## 威胁模型
@@ -713,10 +713,10 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O15 | 会话撤销后仍然可用 | 防 | `Sessions::live` 每次请求都读 session 行 | sessions 测试 |
 | O16 | 注册路径上用户名是否存在 | **不防** | 答案必须交给注册者本人（§1）；登录路径由 O1–O3 保护 | — |
 | O17 | 数据库容量、连接耗尽这类 DoS | **不防（交给产品限流和部署）** | auth 只保证不会因此泄漏账号信息（O2 的等待语义） | — |
-| O18 | 重置确认：回答与耗时 | 防 | 失效链接、账号已不接受的链接在哈希之前拒绝；有效链接只在锁外哈希一次；所有拒绝都回答 `LinkNotValid`。差别只有链接持有者（邮箱主人）看得到 | `flows/reset.rs`，flows 测试 reset 段 |
+| O18 | 重置确认：回答与耗时 | 防 | 失效链接、账号已不接受的链接在哈希之前拒绝（测试用超过长度上限的新密码，回答仍是 `LinkNotValid` 而不是 `PasswordTooLong`）；有效链接只在锁外哈希一次；所有拒绝都回答 `LinkNotValid`。差别只有链接持有者（邮箱主人）看得到 | `a_refused_reset_writes_only_its_audit`、`an_unproven_reset_removes_credentials`、`password_sign_in_off_refuses_the_reset`、`a_reset_past_the_window_is_refused` |
 | O19 | 重置确认：注册窗口已过的待激活账号 | 防 | 锁前用未加锁的时钟预检、锁下按锁的时间再判，都拒绝，不等账号锁（同 O9） | `a_reset_past_the_window_is_refused` |
 | O20 | 关闭密码登录之后的旧重置链接 | 防 | 锁前、锁下都从当前策略读开关：关闭时锁前就拒绝，什么都不写；在等锁期间才关闭的，锁下拒绝，只记一条 `ResetRefused` 审计。重新打开后仍有效的链接恢复可用 | `password_sign_in_off_refuses_the_reset`、`password_sign_in_off_meanwhile_refuses` |
-| O21 | 别人注册了你的地址：你重置后对方还能进来（判别对象：账号访问权，不是邮箱） | 防 | 地址未证明的账号重置时由 `remove_credentials_in` 移除不用登录就能进来的东西，会话版本加一；访问复查到期前 bearer 会话被拒绝。第二因子保留（只有管理员能移除） | `an_unproven_reset_removes_credentials`、bearer 测试 |
+| O21 | 别人注册了你的地址：你重置后对方还能进来（判别对象：账号访问权，不是邮箱） | 防 | 每次重置（不论地址是否已证明）在同一事务的 Token 阶段删掉这个账号的其他所有链接和验证码，并清掉待确认的新地址：注册者事先留着的改邮箱链接失效，拿不回账号；会话版本加一；地址未证明的账号再由 `remove_credentials_in` 移除不用登录就能进来的东西（产品在其中清掉自己表里待确认的改动）；访问复查到期前 bearer 会话被拒绝。第二因子保留（只有管理员能移除） | `links_issued_before_a_reset_die_with_it`、`an_unproven_reset_removes_credentials`、bearer 测试 |
 | O22 | 同一条重置链接用两次 | 防 | 链接在写入之后消费，被别人先用掉则整体回滚 | `two_confirmations_of_one_link_reset_once` |
 
 ### 4. 数据库只读泄漏（A5）

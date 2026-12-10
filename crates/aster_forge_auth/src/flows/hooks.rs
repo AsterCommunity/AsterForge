@@ -111,9 +111,10 @@ pub enum AccountEvent {
     /// product's [`AccountHooks::remove_credentials_in`] ran. Written with
     /// [`Self::PasswordReset`].
     CredentialsRemoved,
-    /// A live reset link was refused (the account is disabled, awaiting a claim, has another
-    /// address now, is past its registration window, the product does not admit it, or password
-    /// sign-in is off).
+    /// A reset link found live before the lock was refused under it (the account is disabled,
+    /// awaiting a claim, has another address now, is past its registration window, has no
+    /// profile, the product does not admit it, or password sign-in is off). The link is not
+    /// checked again before the refusal: it may have been spent or expired meanwhile.
     ResetRefused,
 }
 
@@ -350,9 +351,16 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// (`Identity`): sessions of the product's own kinds (Drive: WOPI sessions, upload links;
     /// Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords, and the account's external
     /// identities (`aster_forge_external_auth`'s `delete_account_in`, which takes this stage).
-    /// Not its second factors, which stay. Forge ends its own sessions with the session version.
-    /// Async, with the transaction, because only the product knows its rows; it runs within the
-    /// policy's [`DeliveryDeadline`](super::DeliveryDeadline), and an error rolls the reset back.
+    /// Not its second factors, which stay. Also any change of the account the product keeps
+    /// pending in its own tables. Forge has already ended its own sessions (the session version),
+    /// cleared the pending address and deleted every link and code of the account, on every
+    /// reset. Async, with the transaction, because only the product knows its rows; it runs
+    /// within the policy's [`DeliveryDeadline`](super::DeliveryDeadline), and an error rolls the
+    /// reset back.
+    ///
+    /// Lock order: touch only rows the product's other paths lock after the account (and its
+    /// profile), never one they lock first (a namespace or a team row that an upload path locks
+    /// before the profile, say): delete such a row by its own key, or leave it to a task.
     fn remove_credentials_in(
         &self,
         txn: &AuthTxn<'_, IdentityStage>,

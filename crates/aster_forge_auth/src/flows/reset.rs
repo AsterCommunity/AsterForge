@@ -2,7 +2,6 @@
 //! [`AccountFlows::confirm_password_reset`].
 
 use aster_forge_db::DbError;
-use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 
 use super::deliver::{eligible, fresh_key};
@@ -166,14 +165,18 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///    [`DeliveryDeadline`](super::DeliveryDeadline): the account is checked again (password
     ///    sign-in read from the policy now, so a link mailed before it was switched off stops
     ///    working), the product's profile and admission are asked (a refusal is audited,
-    ///    [`AccountEvent::ResetRefused`], with nothing else written). Then:
-    ///    - an unproven account loses what gives access without a sign-in
-    ///      ([`AccountHooks::remove_credentials_in`]; its second factors stay);
-    ///    - the password is set, a due password change cleared, the address proven (an account
-    ///      awaiting activation inside its window becomes proven and leaves its window), the
-    ///      access review made due, and the session version bumped (every session ends);
+    ///    [`AccountEvent::ResetRefused`], with nothing else written). Then, in this order:
+    ///    - the password is set, a due password change and a pending address cleared, the
+    ///      address proven (an account awaiting activation inside its window becomes proven and
+    ///      leaves its window), the access review made due, and the session version bumped
+    ///      (every session ends);
     ///    - the reset allowance is cleared and the link consumed (one used meanwhile rolls
     ///      everything back);
+    ///    - every other link and code of the account is deleted (an email change awaiting
+    ///      confirmation, any purpose): nothing issued before the reset works after it;
+    ///    - an unproven account loses what gives access without a sign-in
+    ///      ([`AccountHooks::remove_credentials_in`], at the end of the lock order; its second
+    ///      factors stay);
     ///    - the "password changed" notice is queued ([`FlowMail::PasswordChanged`]) and the
     ///      reset audited ([`AccountEvent::PasswordReset`], and
     ///      [`AccountEvent::CredentialsRemoved`] when they were removed).
@@ -198,9 +201,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let Some(hash) = inner.credentials.hash_new_password(new_password).await? else {
             return Ok(PasswordReset::PasswordTooLong);
         };
-        let retry = RetryConfig::deadlock().within(std::time::Duration::from_secs(
-            inner.policy().delivery_deadline().as_secs(),
-        ));
+        let retry = inner.policy().delivery_retry();
         let steps = with_transaction_retry(
             &AuthConnection::new(inner.db()),
             &retry,
@@ -330,6 +331,13 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Err(Abort::LinkGone);
         }
+        // The owner reclaims the account: nothing issued before the reset works after it. Every
+        // other link and code of the account goes (an email change awaiting confirmation, an
+        // activation, any purpose), so a link the registrant kept can't take the account back.
+        self.tokens
+            .delete_account_in(token.auth())
+            .await
+            .map_err(FlowError::from)?;
         let identity = token.advance::<Identity>();
         self.finish_reset_in(identity.auth(), &account, credentials_removed, context)
             .await?;

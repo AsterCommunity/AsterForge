@@ -705,6 +705,7 @@ async fn contract(backend: Backend) {
     reset::a_reset_sets_the_password(backend).await;
     reset::an_unproven_reset_removes_credentials(backend).await;
     reset::a_refused_reset_writes_only_its_audit(backend).await;
+    reset::links_issued_before_a_reset_die_with_it(backend).await;
     reset::password_sign_in_off_refuses_the_reset(backend).await;
     reset::a_reset_proves_an_account_awaiting_activation(backend).await;
     reset::a_reset_past_the_window_is_refused(backend).await;
