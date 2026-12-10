@@ -93,7 +93,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 
 核心类型：
 
-- `Database`（入口）和它返回的 builder `DatabaseOpen`
+- `DatabaseConfig::opener()` 返回的 builder `DatabaseOpen`
 - `DatabaseConfig`、`DatabaseConfigInput`、`DatabaseUrl`
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
@@ -476,7 +476,16 @@ aster_forge_db::transaction::commit(txn).await?;
 use aster_forge_db::transaction;
 ```
 
-`with_transaction` 更适合 service/repository 组合调用。它允许回调返回产品错误类型 `E`，并只把 Forge 自己创建的事务边界错误映射成 `E`：
+怎么选（#611 D6，`transaction` 模块文档里有六个入口的完整对照表）：
+
+- **写事务默认用 `with_transaction_retry(db, &RetryConfig::deadlock(), ..)`**（事务外还有工作时用
+  `with_effects_retry`）：PostgreSQL 和 MySQL 上任何写事务都可能被选为死锁牺牲者，它们在确知回滚后重跑整个事务。
+- `with_transaction` / `with_effects` 只用于不能跑两次的工作（提交前就向数据库外发了东西，或第一次就消耗了输入）
+  和只读工作；死锁直接作为错误返回。
+- 多条查询必须一致的只读响应用 `with_read_snapshot`；事务要跨越一个回调时才用 `begin` + `commit` / `rollback`。
+
+`with_transaction` 允许回调返回产品错误类型 `E`，并只把 Forge 自己创建的事务边界错误映射成 `E`。下面的例子只示意错误映射；
+普通写入照上面的规则用 retry 形式：
 
 ```rust
 impl From<aster_forge_db::DbError> for AsterError {
@@ -521,11 +530,11 @@ savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调
 
 - begin、commit、rollback 失败是 Forge DB 边界错误，来源类型是 `DbError`。
 - `with_transaction` 的回调错误是产品或子系统错误，会原样返回，不会包装成 `DbError`。
-- `with_transaction` 的错误类型需要满足 `E: From<DbError> + std::fmt::Display`，这样 commit/begin 失败可以进入产品错误边界；诊断只记录阶段与分类，回调原始错误不进入日志。
+- `with_transaction` 的错误类型需要满足 `E: From<DbError>`，这样 commit/begin 失败可以进入产品错误边界；诊断只记录阶段与分类，回调原始错误不进入日志。
 - 回调失败后 rollback 如果也失败，函数仍然返回原始回调错误，同时记录 rollback 失败日志；不要用 rollback 失败覆盖业务失败。
-- `with_transaction` 不会自动重跑回调。产品需要重试时，应在完整事务边界外重新 begin，
-  并只对 `database_error_kind(...)` 识别出的可重试错误重跑；已经执行外部对象存储、邮件、
-  HTTP 或消息副作用的步骤必须放在事务重试边界之外。
+- `with_transaction` 不会自动重跑回调。需要重试时用 `with_transaction_retry` / `with_effects_retry`（写事务的默认），
+  它们只对 `should_retry` 选中、且确知已回滚的错误重跑；已经执行外部对象存储、邮件、
+  HTTP 或消息副作用的步骤必须放在事务重试边界之外（或交给 `with_effects_retry` 的 effects）。
 
 需要把完整事务边界纳入有限重试时，使用 `with_transaction_retry`。它重新执行的是完整的
 `begin -> callback -> commit`，回调失败后会先 rollback；产品通过 `should_retry` 明确选择
@@ -974,7 +983,7 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
 
 ### 读时钟：`Clock`
 
-模块：`clock`（`Clock`、`WaitBound`；`test-support` 下另有 `LockAwareClock`）
+模块：`clock`（`Clock`、`WaitBound`；测试用的 `LockAwareClock` 在 `testing::clock`，feature `test-support`）
 
 `Clock` 是 Forge 和产品读墙钟的唯一方式（#286、#404）。先加锁、再检查时间（过期、冷却、claim 截止时间、会话）时，
 时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，插入会记下过时的时间而少活一段，消费会拿过时的 `now`

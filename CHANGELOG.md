@@ -2016,16 +2016,16 @@ cutover: stop old instances before the new one migrates. (#139)
     `DatabaseConfigInput::resolve` or a literal, its `url` with `DatabaseUrl::credentials` or
     `.into()`), and the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
     `utc_date_time_column`).
-  - The `Database` unit struct is removed: open with `config.opener().metrics(..).open().await`,
-    not `Database::connect(&config)`, which shared its name with `sea_orm::Database::connect`.
   - `SQLite` FTS5 search is `create_sqlite_fts(manager, &configs)` / `drop_sqlite_fts`, replacing
     `sqlite_fts_up_statements` / `sqlite_fts_down_statements` + `execute_sqlite_statements(manager,
     statements, context)` (now crate-private). `create_sqlite_fts` first checks with one query that
     the `SQLite` has FTS5 and its `trigram` tokenizer (3.34.0) and refuses with a
     `DbErr::Migration` naming what is missing; a failed statement is the driver's `DbErr`,
     unchanged, instead of a `DbErr::Custom` string with the caller's context.
-  - `DatabaseConfig::opener()` (not `connect`, which `ForgeStore::connect` already means) returns
-    the `DatabaseOpen` builder: `config.opener().metrics(..).open().await`.
+  - The `Database` unit struct is removed: `DatabaseConfig::opener()` returns the `DatabaseOpen`
+    builder, so open with `config.opener().metrics(..).open().await`, not `Database::connect(&config)`,
+    which shared its name with `sea_orm::Database::connect` (and `connect` already means
+    `ForgeStore::connect`).
   - The transaction boundaries no longer require `E: Display` of the product's error.
   - The `transaction` module documents which boundary to use: writes default to
     `with_transaction_retry(RetryConfig::deadlock(), ..)` (any `PostgreSQL`/`MySQL` write may be a
@@ -2940,7 +2940,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
   → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
   `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
-  gone. `pause_point!`, `testing::commit_failure` and `clock::LockAwareClock` stay where they are.
+  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are
+  (#611 later moves the last two under `testing`).
   The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
   crate root they were already re-exported at (`aster_forge_db::connection::Database` →
   `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →

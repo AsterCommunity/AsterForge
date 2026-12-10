@@ -1,4 +1,4 @@
-//! `(..).opener().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
+//! `DatabaseConfig::opener().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
 //! `aster_forge_db`'s own recorder trait, with no metrics backend involved.
 use aster_forge_db::{
     DatabaseConfig, DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, ExecuteSql as _,
@@ -133,7 +133,7 @@ async fn a_disabled_recorder_gets_no_query_callback() {
 async fn the_attached_reader_records_through_the_writers_recorder() {
     let database = SqliteTestDatabase::new("query-metrics-attach");
     let capture = Arc::new(Capture::default());
-    let db = (config(database.url(), 2))
+    let db = config(database.url(), 2)
         .opener()
         .metrics(capture.clone())
         .open()
@@ -181,7 +181,7 @@ async fn the_attached_reader_records_through_the_writers_recorder() {
 async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
     let database = SqliteTestDatabase::new("query-metrics-fresh");
     assert!(!database.path().exists());
-    let db = (config(database.url(), 3)).opener().open().await.unwrap();
+    let db = config(database.url(), 3).opener().open().await.unwrap();
     // The product's migration creates the schema on the writer first.
     db.writer()
         .execute_sql("CREATE TABLE settings (key text primary key)")
