@@ -37,7 +37,7 @@ pub mod stage {
     #[derive(Debug)]
     pub struct Token;
     /// The product's external auth provider row, locked and re-read just before the identity rows
-    /// it governs (`aster_forge_external_auth`'s flows): a sign-in and a change to the provider
+    /// it governs (the external sign-in, `crate::external`): a sign-in and a change to the provider
     /// can't miss each other.
     #[derive(Debug)]
     pub struct Provider;

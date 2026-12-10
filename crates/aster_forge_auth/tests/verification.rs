@@ -422,6 +422,9 @@ async fn mysql_verification() {
     concurrent_resends_share_one_link(Backend::MySql).await;
 }
 
+// The schema snapshots of every auth table are checked in `src/external/store/migrations/tests.rs`
+// (it needs every set compiled: `external`, `mfa`, `migrations`).
+
 #[path = "verification/cleanup.rs"]
 mod cleanup;
 #[path = "verification/concurrency.rs"]

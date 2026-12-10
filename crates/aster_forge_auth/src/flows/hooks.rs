@@ -70,8 +70,8 @@ pub enum FlowMail<'a> {
     /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
     EmailCode(CodeMail<'a>),
     /// The link that confirms an address for a sign-in through an external provider, to that
-    /// address (`aster_forge_external_auth`'s mail step): no account yet. It names the provider
-    /// and the external account.
+    /// address (the external sign-in's mail step, `crate::external`): no account yet. It names
+    /// the provider and the external account.
     ExternalMailStep(ExternalStepMail<'a>),
     /// A notice that an external provider's identity was linked to the account: a new way to sign
     /// in ("if this wasn't you, …"). No link.
@@ -340,14 +340,15 @@ pub enum AccountEvent {
     EmailChangeCancelled,
     /// The account's address changed by its owner's confirmation: the new address is proven.
     EmailChanged,
-    /// An external provider created the account (`aster_forge_external_auth`'s flows), without a
-    /// password: proven when the provider is authoritative for the address, else assumed.
+    /// An external provider created the account (the external sign-in, `crate::external`),
+    /// without a password: proven when the provider is authoritative for the address, else
+    /// assumed.
     CreatedThroughProvider,
     /// A sign-in through a provider authoritative for the account's address, reporting it in this
     /// sign-in's claims, proved it.
     ProvenThroughProvider,
     /// An external provider's identity was linked to the account, on the link page after a recent
-    /// sign-in (`aster_forge_external_auth`'s flows): a new way to sign in, noticed by mail.
+    /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail.
     IdentityLinked,
     /// A sign-in's email code was mailed
     /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
@@ -654,8 +655,8 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// unproven account completes, in its transaction at the last stage of the lock order
     /// (`Identity`): sessions of the product's own kinds (Drive: WOPI sessions, upload links;
     /// Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords, and the account's external
-    /// identities (`aster_forge_external_auth`'s `delete_account_in`, which takes this stage).
-    /// Not its second factors, which stay. Also any change of the account the product keeps
+    /// identities (`external::store::ExternalIdentityStore::delete_account_in`, which takes this
+    /// stage). Not its second factors, which stay. Also any change of the account the product keeps
     /// pending in its own tables. Forge has already ended its own sessions (the session version),
     /// cleared the pending address and deleted every link and code of the account, on every
     /// reset. Async, with the transaction, because only the product knows its rows; it runs
@@ -728,9 +729,9 @@ pub trait AccountHooks: Send + Sync + 'static {
         account: &Account,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
-    /// An external provider created `account` (`aster_forge_external_auth`'s flows), held: write
-    /// the product's profile row for it (its role, say), in the creating transaction, with the
-    /// provider's `display_name` if it reported one. Called before the identity is linked.
+    /// An external provider created `account` (the external sign-in, `crate::external`), held:
+    /// write the product's profile row for it (its role, say), in the creating transaction, with
+    /// the provider's `display_name` if it reported one. Called before the identity is linked.
     fn account_created_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,

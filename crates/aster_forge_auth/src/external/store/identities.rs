@@ -139,18 +139,27 @@ pub struct IdentityPage {
 /// the kernel refuses every step of a flow whose provider the product no longer resolves.
 ///
 /// It is a `ForgeStore` of the external auth domain: built only from a `ForgeReady` whose verified
-/// set contains its table (`aster_forge_auth::external::store::migrations()` extended). Every `*_in` call
-/// must get an [`AuthTxn`] from a transaction on that same database: the writes go to the
-/// transaction's database while the reads use the verified one.
+/// set contains its table (`aster_forge_auth::external::store::migrations()` extended). Every
+/// `*_in` call must get an [`AuthTxn`] from a transaction on that same database: the writes go to
+/// the transaction's database while the reads use the verified one.
 ///
 /// Its writes take the `Identity` stage of the lock order, the last one, so nothing locks after
-/// them; earlier stages don't compile:
+/// them; earlier stages don't compile (each `compile_fail` has a twin that compiles, so only the
+/// stage or the holder fails):
 ///
 /// ```compile_fail,E0308
-/// # use crate::{AuthTxn, stage::Flow};
+/// # use aster_forge_auth::{AuthTxn, stage::Flow};
 /// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
 /// # async fn wrong_stage(store: &ExternalIdentityStore, flow: AuthTxn<'_, Flow>) {
 /// let _ = store.unlink_in(&flow, IdentityId::new(1)).await;
+/// # }
+/// ```
+///
+/// ```
+/// # use aster_forge_auth::{AuthTxn, stage::Identity};
+/// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
+/// # async fn right_stage(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity>) {
+/// let _ = store.unlink_in(&identity, IdentityId::new(1)).await;
 /// # }
 /// ```
 ///
@@ -158,9 +167,17 @@ pub struct IdentityPage {
 /// product locked:
 ///
 /// ```compile_fail,E0308
-/// # use crate::{AuthTxn, stage::{Identity, NoAccount}};
+/// # use aster_forge_auth::{AuthTxn, stage::{Identity, NoAccount}};
 /// # use aster_forge_auth::external::store::ExternalIdentityStore;
 /// # async fn anonymous(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity, NoAccount>) {
+/// let _ = store.delete_account_in(&identity).await;
+/// # }
+/// ```
+///
+/// ```
+/// # use aster_forge_auth::{AuthTxn, stage::Identity};
+/// # use aster_forge_auth::external::store::ExternalIdentityStore;
+/// # async fn held(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity>) {
 /// let _ = store.delete_account_in(&identity).await;
 /// # }
 /// ```

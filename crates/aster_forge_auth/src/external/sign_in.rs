@@ -1,4 +1,4 @@
-//! The external sign-in kernel (feature `flows`): [`ExternalFlows`].
+//! The external sign-in kernel (feature `external`): [`ExternalFlows`].
 //!
 //! A sign-in through a provider is three steps, two of them Forge's:
 //!
@@ -67,7 +67,10 @@ pub struct ExternalStores {
 
 impl ExternalStores {
     /// The stores of `ready`, which verified the external auth tables
-    /// ([`super::store::migrations`]).
+    /// ([`super::store::migrations`]). `ready` must be the one the account flows' stores
+    /// ([`crate::flows::FlowStores::connect`]) came from: the kernel's transactions run on the
+    /// account flows' database and its unlocked reads on these stores', so both must be the same
+    /// database.
     ///
     /// # Errors
     ///
