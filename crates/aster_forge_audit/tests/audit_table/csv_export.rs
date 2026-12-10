@@ -734,8 +734,7 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
         .require::<AuditLogStore>()
         .run()
         .await
-        .expect("preflight"),
-    )
+        .expect("preflight"), ())
     .expect("second store");
     let concurrent = create(&second, &writer, request("snapshot"))
         .await

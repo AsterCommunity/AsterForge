@@ -106,7 +106,7 @@ pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
         .run()
         .await
         .expect("preflight");
-    let store = AuditLogStore::connect(&ready).expect("store");
+    let store = AuditLogStore::connect(&ready, ()).expect("store");
     let new = |name: &str| AuditLogCreate {
         idempotency_key: key(name),
         ..request("export")
@@ -387,8 +387,7 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
             .require::<AuditLogStore>()
             .run()
             .await
-            .expect("preflight"),
-        )
+            .expect("preflight"), ())
         .expect("store");
         connections.push((connection, store));
     }

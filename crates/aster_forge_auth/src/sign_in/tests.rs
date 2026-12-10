@@ -45,7 +45,7 @@ async fn either_second_factor_table_refuses() {
             aster_forge_db::schema::verify(&db, Vec::new(), Clock::new(Arc::new(SystemClock)))
                 .await
                 .expect("nothing to verify");
-        let connected = NoSecondFactors::connect(&ready, ()).await;
+        let connected = NoSecondFactors::connect(&ready).await;
         match present {
             None => assert!(connected.is_ok(), "{connected:?}"),
             Some(index) => assert!(

@@ -273,31 +273,7 @@ impl<S> Verified<S> {
 /// }
 ///
 /// fn build(db: &sea_orm::DatabaseConnection) {
-///     let _ = Store::connect(db);
-/// }
-/// ```
-///
-/// A store with a configuration cannot skip it through the short form:
-///
-/// ```compile_fail,E0271
-/// use aster_forge_db::schema::{ForgeReady, ForgeStore, TableSpec, Verified};
-/// use aster_forge_utils::reverse_dns::ReverseDns;
-///
-/// struct Keyed(u8);
-/// impl ForgeStore for Keyed {
-///     const DOMAIN: ReverseDns = ReverseDns::new("com.example.keyed");
-///     type Config = u8;
-///     fn tables() -> Vec<TableSpec> {
-///         Vec::new()
-///     }
-///     fn assemble(proof: Verified<Self>, key: u8) -> Self {
-///         drop(proof);
-///         Self(key)
-///     }
-/// }
-///
-/// fn build(ready: &ForgeReady) {
-///     let _ = Keyed::connect(ready);
+///     let _ = Store::connect(db, ());
 /// }
 /// ```
 pub trait ForgeStore: Sized {
