@@ -340,7 +340,7 @@ mod tests {
         .expect("profile");
         assert_eq!(profile.identity_namespace, source.issuer);
         assert_eq!(
-            profile.claim_id.map(|id| (id.kind, id.id)),
+            profile.claim_id().map(|id| (id.kind, id.id.clone())),
             Some((crate::flow::IdKind::GithubId, "42".to_owned()))
         );
         let by_login = ExternalAuthProviderConfig {

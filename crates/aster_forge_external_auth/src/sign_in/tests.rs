@@ -224,13 +224,23 @@ impl AccountHooks for Product {
 
     async fn account_created_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
         display_name: Option<&str>,
         _context: &&'static str,
     ) -> Result<(), Failed> {
         let pause = self.0.pause.lock().expect("pause").take();
         if let Some((reached, release)) = pause {
+            // A plain read, as a product's profile defaults would do: on `MySQL` it fixes the
+            // transaction's snapshot before the pause.
+            let db = txn.transaction();
+            let _snapshot = db
+                .query_one_raw(Statement::from_string(
+                    db.get_database_backend(),
+                    "SELECT COUNT(*) FROM aster_forge_external_auth_prepared_sign_ins".to_owned(),
+                ))
+                .await
+                .map_err(|_| Failed)?;
             reached.notify_one();
             release.notified().await;
         }
@@ -444,25 +454,28 @@ async fn world_with_token_clock(db: DatabaseConnection, token_clock: Arc<dyn Tim
     let product = Product::default();
     *product.0.policy.lock().expect("policy") = Some(open_policy());
     let passwords = verifier.clone();
+    let external = ExternalStores::connect(
+        &db,
+        &ready,
+        accounts.clone(),
+        tokens,
+        cooldowns,
+        TaskWakeup::default(),
+    )
+    .expect("external stores");
+    let hooks = Arc::new(product.clone());
     let (account_flows, _worker) = AccountFlows::new(
         stores,
         verifier,
         product.clone(),
         flow_policy(),
         TaskWakeup::default(),
+        super::ClaimSteps::new(&external, Arc::clone(&hooks)),
     );
     let flows = ExternalFlows::new(
-        ExternalStores::connect(
-            &db,
-            &ready,
-            accounts.clone(),
-            tokens,
-            cooldowns,
-            TaskWakeup::default(),
-        )
-        .expect("external stores"),
+        external,
         account_flows,
-        Arc::new(product.clone()),
+        hooks,
         UsernamePolicy::ASCII_4_TO_16,
     );
     let _set = product.0.identities.set(flows.stores.identities.clone());
@@ -795,6 +808,22 @@ async fn postgres_sign_in() {
     .await;
     Box::pin(race::a_preparation_changed_after_the_judgement_claims_nothing(Backend::Postgres))
         .await;
+    Box::pin(race::an_address_changed_after_the_judgement_claims_nothing(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(race::a_preparation_after_the_judgement_creates_nothing(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(race::a_link_after_the_snapshot_refuses_the_preparation(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(race::a_preparation_after_the_snapshot_creates_nothing(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -803,4 +832,20 @@ async fn mysql_sign_in() {
     contract(Backend::MySql).await;
     Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
     Box::pin(race::a_preparation_changed_after_the_judgement_claims_nothing(Backend::MySql)).await;
+    Box::pin(race::an_address_changed_after_the_judgement_claims_nothing(
+        Backend::MySql,
+    ))
+    .await;
+    Box::pin(race::a_preparation_after_the_judgement_creates_nothing(
+        Backend::MySql,
+    ))
+    .await;
+    Box::pin(race::a_link_after_the_snapshot_refuses_the_preparation(
+        Backend::MySql,
+    ))
+    .await;
+    Box::pin(race::a_preparation_after_the_snapshot_creates_nothing(
+        Backend::MySql,
+    ))
+    .await;
 }

@@ -10,6 +10,7 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
+use super::steps::AdminSteps;
 use super::{AccountFlows, Inner};
 use crate::credentials::NewPasswordHash;
 use crate::sessions::{IssuedSession, PasswordChangeProof, Recency, SessionLock, Sessions};
@@ -83,7 +84,7 @@ impl std::fmt::Debug for PasswordChangeRequest<'_> {
     }
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// A signed-in user changes their own password (47, 2026-12-10), the one entry; a session
     /// restricted to a password change (after an administrator's "require a change" or a
     /// temporary password) uses it too, and goes on unrestricted. Before any lock:

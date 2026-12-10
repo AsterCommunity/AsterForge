@@ -1,7 +1,7 @@
 //! Administrative batches (47, 2026-12-10): all or nothing, in the canonical order, and two
 //! renames to one name at once.
 
-use aster_forge_auth::accounts::{AccountStatus, AccountStore, EmailStanding};
+use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_auth::flows::{AdminOutcome, FlowError, OtherWaysIn};
 use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
 use aster_forge_validation::identity::username::UsernamePolicy;
@@ -26,9 +26,7 @@ async fn run(
         else {
             panic!("live");
         };
-        let done = flows
-            .administer_in(held, changes, &NoSteps, &"admin")
-            .await?;
+        let done = flows.administer_in(held, changes, &"admin").await?;
         Ok((done.outcome(), done.done().to_vec()))
     })
     .await
@@ -254,6 +252,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
             world.mail_wakeup.clone(),
+            NoSteps,
         );
         (accounts, flows)
     };
@@ -277,7 +276,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
                     panic!("live");
                 };
                 let done = flows
-                    .administer_in(locked, &[AdminChange::Rename(&name)], &NoSteps, &"admin")
+                    .administer_in(locked, &[AdminChange::Rename(&name)], &"admin")
                     .await?;
                 held.notify_one();
                 release.notified().await;
@@ -303,7 +302,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
                 panic!("live");
             };
             let done = flows
-                .administer_in(locked, &[AdminChange::Rename(&name)], &NoSteps, &"admin")
+                .administer_in(locked, &[AdminChange::Rename(&name)], &"admin")
                 .await?;
             Ok::<_, FlowError<HookFailed>>(done.outcome())
         })
@@ -328,13 +327,16 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
 /// external flows' steps can't be claimed: rolled back ([`FlowError::ClaimUnworkable`]), the
 /// account as it was. A recovery's batch (enable, activate, a temporary password) applies.
 pub(super) async fn a_reset_of_the_sign_in_needs_its_steps(backend: Backend) {
-    use aster_forge_auth::flows::ClaimKind;
+    use aster_forge_auth::flows::ClaimMethod;
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 1, "proven", "active").await;
     seed(&world.db, 2, "proven", "disabled").await;
     let (flows, _worker) = world.flows();
-    let reset = AdminChange::ResetSignIn(ClaimKind::ExternalId);
+    let reset = AdminChange::ResetSignIn(ClaimMethod::ExternalId {
+        provider: 1,
+        id: "someone",
+    });
     assert!(matches!(
         run(&world, &flows, 1, &[reset, AdminChange::EndSessions]).await,
         Err(FlowError::ConflictingChanges)

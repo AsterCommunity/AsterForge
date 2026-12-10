@@ -2,7 +2,7 @@
 //! and what removes a preparation.
 
 use aster_forge_auth::flows::{
-    AdminChange, AdminOutcome, ClaimKind, FlowError, NameAfterDeletion, OtherWaysIn,
+    AdminChange, AdminOutcome, ClaimMethod, FlowError, NameAfterDeletion, OtherWaysIn,
     PreparedCreated,
 };
 use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
@@ -10,7 +10,7 @@ use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
 use super::mail_step::mails;
 use super::*;
 use crate::flow::{ExternalId, IdKind};
-use crate::sign_in::{ClaimMethod, ExternalFlowError, SignedInHow, Unworkable};
+use crate::sign_in::{ExternalFlowError, SignedInHow, Unworkable};
 
 /// The issuer of the test provider's claim ids.
 const ISSUER: &str = "https://idp.example";
@@ -27,27 +27,33 @@ pub(super) fn claiming(subject: &str, email: Option<&str>, verified: bool) -> Ex
     }
 }
 
-pub(super) fn by_id(id: &str) -> ClaimMethod {
+pub(super) const fn by_id(id: &str) -> ClaimMethod<'_> {
     ClaimMethod::ExternalId {
-        provider: PROVIDER,
-        id: id.to_owned(),
+        provider: PROVIDER.get(),
+        id,
     }
 }
+
+const BY_AUTHORITY: ClaimMethod<'static> = ClaimMethod::AuthoritativeEmail {
+    provider: PROVIDER.get(),
+};
 
 /// Prepares `name` / `email` claimed by `method`: the account, or the flows' error.
 pub(super) async fn prepare(
     world: &World,
     name: &str,
     email: &str,
-    method: &ClaimMethod,
+    method: ClaimMethod<'_>,
 ) -> Result<AccountId, ExternalFlowError<Failed>> {
     let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("name");
     let email = NormalizedEmail::parse(email).expect("email");
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         match world
             .flows
+            .accounts
             .create_prepared_in(auth, &username, &email, method)
-            .await?
+            .await
+            .map_err(ExternalFlowError::Flow)?
         {
             PreparedCreated::Held(held) => Ok(held.account().id()),
             other => panic!("prepared, not {other:?}"),
@@ -71,11 +77,10 @@ async fn prepared_rows(world: &World) -> i64 {
 }
 
 /// Runs `change` on `target` from the command line with the external flows' steps.
-async fn administer(
+pub(super) async fn administer(
     world: &World,
     target: AccountId,
     change: AdminChange<'_>,
-    method: Option<&ClaimMethod>,
 ) -> Result<AdminOutcome, FlowError<Failed>> {
     let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
@@ -86,21 +91,11 @@ async fn administer(
         else {
             panic!("live");
         };
-        let flows = &world.flows;
-        let done = match method {
-            Some(method) => {
-                flows
-                    .accounts
-                    .administer_in(held, &[change], &flows.steps_for(method), &"admin")
-                    .await?
-            }
-            None => {
-                flows
-                    .accounts
-                    .administer_in(held, &[change], &flows.steps(), &"admin")
-                    .await?
-            }
-        };
+        let done = world
+            .flows
+            .accounts
+            .administer_in(held, &[change], &"admin")
+            .await?;
         Ok(done.outcome())
     })
     .await
@@ -122,7 +117,7 @@ fn claimed(answer: &ExternalSignIn) -> bool {
 async fn prepared_accounts_are_claimed(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let pat = prepare(&world, "patp", "pat@mail.example", &by_id("p1"))
+    let pat = prepare(&world, "patp", "pat@mail.example", by_id("p1"))
         .await
         .expect("prepare");
     assert_eq!(prepared_rows(&world).await, 1);
@@ -144,8 +139,7 @@ async fn prepared_accounts_are_claimed(backend: Backend) {
             ..
         }
     ));
-    let method = ClaimMethod::AuthoritativeEmail { provider: PROVIDER };
-    let quinn = prepare(&world, "quinn", "quinn@corp.example", &method)
+    let quinn = prepare(&world, "quinn", "quinn@corp.example", BY_AUTHORITY)
         .await
         .expect("prepare");
     assert!(
@@ -171,55 +165,54 @@ async fn prepared_accounts_are_claimed(backend: Backend) {
 async fn unworkable_methods_are_refused(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let workable = async |method: &ClaimMethod, email: &str| {
+    let workable = async |method: ClaimMethod<'_>, email: &str| {
         world
             .flows
             .claim_method_workable(method, &NormalizedEmail::parse(email).expect("email"))
             .await
             .expect("workable")
     };
-    let refused = async |name: &str, email: &str, method: &ClaimMethod| {
+    let refused = async |name: &str, email: &str, method: ClaimMethod<'_>| {
         matches!(
             prepare(&world, name, email, method).await,
             Err(ExternalFlowError::Flow(FlowError::ClaimUnworkable))
         )
     };
-    let authoritative = ClaimMethod::AuthoritativeEmail { provider: PROVIDER };
     assert_eq!(
-        workable(&authoritative, "rae@mail.example").await,
+        workable(BY_AUTHORITY, "rae@mail.example").await,
         Err(Unworkable::NotAuthoritative)
     );
-    assert!(refused("raer", "rae@mail.example", &authoritative).await);
-    assert_eq!(workable(&by_id("x1"), "sam@mail.example").await, Ok(()));
-    let _sam = prepare(&world, "samx", "sam@mail.example", &by_id("x1"))
+    assert!(refused("raer", "rae@mail.example", BY_AUTHORITY).await);
+    assert_eq!(workable(by_id("x1"), "sam@mail.example").await, Ok(()));
+    let _sam = prepare(&world, "samx", "sam@mail.example", by_id("x1"))
         .await
         .expect("prepare");
     assert_eq!(
-        workable(&by_id("x1"), "tom@mail.example").await,
+        workable(by_id("x1"), "tom@mail.example").await,
         Err(Unworkable::IdPrepared)
     );
-    assert!(refused("tomx", "tom@mail.example", &by_id("x1")).await);
+    assert!(refused("tomx", "tom@mail.example", by_id("x1")).await);
     let _linked = finish(&world, &profile("x2", Some("uma@mail.example"), true)).await;
     assert_eq!(
-        workable(&by_id("x2"), "vic@mail.example").await,
+        workable(by_id("x2"), "vic@mail.example").await,
         Err(Unworkable::IdLinked)
     );
-    assert!(refused("vicx", "vic@mail.example", &by_id("x2")).await);
+    assert!(refused("vicx", "vic@mail.example", by_id("x2")).await);
     set_policy(&world, |policy| policy.claims = None);
     assert_eq!(
-        workable(&by_id("x3"), "wes@mail.example").await,
+        workable(by_id("x3"), "wes@mail.example").await,
         Err(Unworkable::CannotClaim)
     );
-    assert!(refused("wesx", "wes@mail.example", &by_id("x3")).await);
+    assert!(refused("wesx", "wes@mail.example", by_id("x3")).await);
     set_policy(&world, |policy| {
         policy.claims = open_policy().claims;
         policy.enabled = false;
     });
     assert_eq!(
-        workable(&by_id("x3"), "wes@mail.example").await,
+        workable(by_id("x3"), "wes@mail.example").await,
         Err(Unworkable::ProviderUnavailable)
     );
-    assert!(refused("wesx", "wes@mail.example", &by_id("x3")).await);
+    assert!(refused("wesx", "wes@mail.example", by_id("x3")).await);
     assert_eq!(prepared_rows(&world).await, 1, "only the first");
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -231,7 +224,7 @@ async fn unworkable_methods_are_refused(backend: Backend) {
 async fn a_claim_is_judged_again(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _yan = prepare(&world, "yann", "yan@mail.example", &by_id("y1"))
+    let _yan = prepare(&world, "yann", "yan@mail.example", by_id("y1"))
         .await
         .expect("prepare");
     world.product.0.refuse_claims.store(true, Ordering::SeqCst);
@@ -241,6 +234,15 @@ async fn a_claim_is_judged_again(backend: Backend) {
     ));
     world.product.0.refuse_claims.store(false, Ordering::SeqCst);
     assert_eq!(prepared_rows(&world).await, 1, "nothing written");
+    // N3: an address outside the domain list is refused before any claim is looked up.
+    set_policy(&world, |policy| {
+        policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
+    });
+    assert!(matches!(
+        finish(&world, &claiming("y1", Some("yan@mail.example"), true)).await,
+        ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
+    ));
+    set_policy(&world, |policy| policy.allowed_domains = None);
     set_policy(&world, |policy| {
         policy.claims = Some(crate::flow::ClaimSource {
             kind: IdKind::OidcSub,
@@ -261,14 +263,9 @@ async fn a_claim_is_judged_again(backend: Backend) {
             issuer: "https://old.example".to_owned(),
         });
     });
-    let _zoe = prepare(
-        &world,
-        "zoez",
-        "zoe@corp.example",
-        &ClaimMethod::AuthoritativeEmail { provider: PROVIDER },
-    )
-    .await
-    .expect("prepare");
+    let _zoe = prepare(&world, "zoez", "zoe@corp.example", BY_AUTHORITY)
+        .await
+        .expect("prepare");
     set_policy(&world, |policy| policy.claims = open_policy().claims);
     assert!(matches!(
         finish(&world, &profile("zz", Some("zoe@corp.example"), true)).await,
@@ -299,14 +296,9 @@ async fn resets_and_removals(backend: Backend) {
     let _linked = finish(&world, &profile("z1", Some("zed@mail.example"), true)).await;
     let zed = account_by(&world, "zed@mail.example").await.id();
     assert_eq!(
-        administer(
-            &world,
-            zed,
-            AdminChange::ResetSignIn(ClaimKind::ExternalId),
-            Some(&by_id("z2"))
-        )
-        .await
-        .expect("reset"),
+        administer(&world, zed, AdminChange::ResetSignIn(by_id("z2")))
+            .await
+            .expect("reset"),
         AdminOutcome::Done
     );
     let account = account_by(&world, "zed@mail.example").await;
@@ -319,7 +311,7 @@ async fn resets_and_removals(backend: Backend) {
         "the old identity was removed"
     );
     assert!(claimed(&finish(&world, &claiming("z2", None, false)).await));
-    let amy = prepare(&world, "amyy", "amy@mail.example", &by_id("a1"))
+    let amy = prepare(&world, "amyy", "amy@mail.example", by_id("a1"))
         .await
         .expect("prepare");
     let hash = world
@@ -332,8 +324,7 @@ async fn resets_and_removals(backend: Backend) {
         administer(
             &world,
             amy,
-            AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep),
-            None
+            AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
         )
         .await
         .expect("temporary password"),
@@ -347,7 +338,7 @@ async fn resets_and_removals(backend: Backend) {
     assert!(!claimed(
         &finish(&world, &claiming("a1", None, false)).await
     ));
-    let bea = prepare(&world, "beab", "bea@mail.example", &by_id("b1"))
+    let bea = prepare(&world, "beab", "bea@mail.example", by_id("b1"))
         .await
         .expect("prepare");
     let accounts = world.accounts.clone();
@@ -362,12 +353,7 @@ async fn resets_and_removals(backend: Backend) {
         world
             .flows
             .accounts
-            .delete_account_in(
-                held,
-                NameAfterDeletion::Reserve,
-                &world.flows.steps(),
-                &"admin",
-            )
+            .delete_account_in(held, NameAfterDeletion::Reserve, &"admin")
             .await
             .map(|_| ())
     })
@@ -378,6 +364,28 @@ async fn resets_and_removals(backend: Backend) {
         0,
         "the deletion ends the claim"
     );
+    // An administrator's new address ends a preparation by authority (it vouched for the
+    // former one), and keeps one by id.
+    let cat = prepare(&world, "catt", "cat@corp.example", BY_AUTHORITY)
+        .await
+        .expect("prepare");
+    let dan = prepare(&world, "dann", "dan@corp.example", by_id("d1"))
+        .await
+        .expect("prepare");
+    for (account, address) in [(cat, "cat.new@corp.example"), (dan, "dan.new@corp.example")] {
+        let address = NormalizedEmail::parse(address).expect("email");
+        assert_eq!(
+            administer(&world, account, AdminChange::Email(&address))
+                .await
+                .expect("email"),
+            AdminOutcome::Done
+        );
+    }
+    assert_eq!(
+        prepared_rows(&world).await,
+        1,
+        "only the preparation by id stays"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -387,4 +395,88 @@ pub(super) async fn contract(backend: Backend) {
     Box::pin(unworkable_methods_are_refused(backend)).await;
     Box::pin(a_claim_is_judged_again(backend)).await;
     Box::pin(resets_and_removals(backend)).await;
+    Box::pin(leftovers_heal(backend)).await;
+}
+
+/// Ids are stored as the driver reports them (N2): an Entra object id as a lowercase UUID, a
+/// GitHub id as its digits; anything else can't be claimed.
+#[test]
+fn ids_are_normalized_per_kind() {
+    use super::super::prepared::normalized_id;
+    let oid = "0F8FAD5B-D9CB-469F-A165-70867728950E";
+    assert_eq!(
+        normalized_id(IdKind::EntraOid, oid).as_deref(),
+        Some("0f8fad5b-d9cb-469f-a165-70867728950e")
+    );
+    assert_eq!(normalized_id(IdKind::EntraOid, "not-a-uuid"), None);
+    assert_eq!(
+        normalized_id(IdKind::GithubId, " 42 ").as_deref(),
+        Some("42")
+    );
+    assert_eq!(normalized_id(IdKind::GithubId, "octocat"), None);
+    assert_eq!(
+        normalized_id(IdKind::OidcSub, "Sub|1").as_deref(),
+        Some("Sub|1")
+    );
+    assert_eq!(normalized_id(IdKind::OidcSub, ""), None);
+    assert_eq!(normalized_id(IdKind::OidcSub, &"x".repeat(256)), None);
+}
+
+/// A leftover preparation (its account no longer awaits a claim) never blocks the id: a new
+/// preparation replaces it, and the identity store's account deletion removes it, while a live
+/// one still refuses.
+async fn leftovers_heal(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let ada = prepare(&world, "adaa", "ada@mail.example", by_id("l1"))
+        .await
+        .expect("prepare");
+    assert!(
+        prepare(&world, "bobb", "bob@mail.example", by_id("l1"))
+            .await
+            .is_err(),
+        "a live preparation keeps its id"
+    );
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_auth_accounts SET email_standing = 'assumed' WHERE id = {}",
+            ada.get()
+        ))
+        .await
+        .expect("a leftover");
+    let bob = prepare(&world, "bobb", "bob@mail.example", by_id("l1"))
+        .await
+        .expect("the leftover is replaced");
+    assert_eq!(prepared_rows(&world).await, 1);
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_auth_accounts SET email_standing = 'assumed' WHERE id = {}",
+            bob.get()
+        ))
+        .await
+        .expect("a leftover");
+    let identities = world.flows.stores.identities.clone();
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let aster_forge_auth::accounts::AccountLock::Held(held) = accounts
+            .lock(auth, bob)
+            .await
+            .map_err(FlowError::<Failed>::Accounts)?
+        else {
+            panic!("live");
+        };
+        let held = held.advance::<Identity>();
+        identities
+            .delete_account_in(held.auth())
+            .await
+            .map(|_| ())
+            .map_err(|_| FlowError::Hook(Failed))
+    })
+    .await
+    .expect("delete");
+    assert_eq!(prepared_rows(&world).await, 0, "the leftover went");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
 }

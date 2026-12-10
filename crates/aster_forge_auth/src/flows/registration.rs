@@ -8,6 +8,7 @@ use super::AccountFlows;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, MailFlow};
 use super::queue::Target;
+use super::steps::AdminSteps;
 use crate::accounts::{AccountStatus, EmailStanding, NewlyCreated, TakenAddress};
 
 /// The mail a registration queues once its transaction committed: the new account's activation
@@ -28,7 +29,7 @@ impl std::fmt::Debug for RegistrationMail {
     }
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// The activation mail of an account the registration transaction just created awaiting
     /// activation ([`Created::Held`](crate::accounts::Created::Held)): nothing is written, and
     /// the mail is queued after the commit. Only `AccountStore::create` gives a

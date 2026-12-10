@@ -82,11 +82,36 @@ pub struct ExternalAuthProfile {
     pub display_name: Option<String>,
     /// Optional preferred username snapshot.
     pub preferred_username: Option<String>,
-    /// The immutable id a prepared account may be claimed by (design §2.7). Only the built-in
-    /// drivers set it, and only where the id can't be chosen: OIDC `sub` (discovery only), GitHub
-    /// `id` (with the default subject claim), Entra `oid` (a single tenant, the token's `tid`
-    /// equal to it). Generic `OAuth2`, QQ and a configured subject claim give `None`.
-    pub claim_id: Option<ExternalId>,
+    /// The immutable id a prepared account may be claimed by (design §2.7): crate-private, so
+    /// only this crate's built-in drivers set it ([`Self::claim_id`]).
+    pub(crate) claim_id: Option<ExternalId>,
+}
+
+impl ExternalAuthProfile {
+    /// A profile of `subject` at `identity_namespace`, without an address, names or a claim id:
+    /// for a product's own driver (its fields are public) and for tests. Only the built-in
+    /// drivers report a claim id.
+    #[must_use]
+    pub const fn new(identity_namespace: String, subject: String) -> Self {
+        Self {
+            identity_namespace,
+            subject,
+            email: None,
+            email_verified: false,
+            display_name: None,
+            preferred_username: None,
+            claim_id: None,
+        }
+    }
+
+    /// The immutable id a prepared account may be claimed by. Only the built-in drivers report
+    /// one, and only where the id can't be chosen: OIDC `sub` (discovery only), GitHub `id` (with
+    /// the default subject claim), Entra `oid` (a single tenant, the token's `tid` equal to it).
+    /// Generic `OAuth2`, QQ, a configured subject claim and a product's own driver give `None`.
+    #[must_use]
+    pub const fn claim_id(&self) -> Option<&ExternalId> {
+        self.claim_id.as_ref()
+    }
 }
 
 /// The kind of an immutable user id a driver reports for a claim (design §2.7).

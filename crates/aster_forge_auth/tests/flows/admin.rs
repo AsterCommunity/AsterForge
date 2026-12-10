@@ -151,9 +151,7 @@ async fn administer_as(
         else {
             panic!("the target is live and the actor signed in");
         };
-        let done = flows
-            .administer_in(held, &[change], &NoSteps, &"admin")
-            .await?;
+        let done = flows.administer_in(held, &[change], &"admin").await?;
         Ok::<_, FlowError<HookFailed>>((done.outcome(), done.mailed()))
     })
     .await

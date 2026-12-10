@@ -34,9 +34,7 @@ async fn delete(
         else {
             panic!("live");
         };
-        flows
-            .delete_account_in(held, name, &NoSteps, &"admin")
-            .await
+        flows.delete_account_in(held, name, &"admin").await
     })
     .await
 }

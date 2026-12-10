@@ -11,7 +11,7 @@ use super::hooks::{
     AccountEvent, AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, NoticeMail,
 };
 use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
-use super::steps::{AdminSteps, ClaimKind, StepEvent};
+use super::steps::{AdminSteps, ClaimMethod, StepEvent};
 use super::{AccountFlows, Inner, SecondFactors};
 use crate::accounts::{Account, AccountStatus, AddressWrite, AdminHeld, EmailStanding, Renamed};
 use crate::credentials::NewPasswordHash;
@@ -61,11 +61,11 @@ pub enum AdminChange<'a> {
     /// "Reset sign-in" (design §2.7): everything that gives access goes (the password, the second
     /// factors, the sessions, the reset and email-change links, and through
     /// [`AccountHooks::remove_credentials_in`] the product's credentials and linked identities),
-    /// and the account awaits a claim by `ClaimKind`, written by the [`AdminSteps`] at the `Flow`
-    /// stage and checked under the provider's exclusive lock (unworkable:
+    /// and the account awaits a claim by the method, its preparation written by the flows'
+    /// [`AdminSteps`] under the provider's exclusive lock (unworkable:
     /// [`FlowError::ClaimUnworkable`], rolled back). Alone in its batch; refused for a disabled
     /// account and for oneself. No mail: the account has no way in to read it from.
-    ResetSignIn(ClaimKind),
+    ResetSignIn(ClaimMethod<'a>),
 }
 
 /// With [`AdminChange::TemporaryPassword`]: whether the account keeps the other ways in.
@@ -357,7 +357,7 @@ enum Checked<'c, 'a> {
     Stop(AdminOutcome, Option<AdminAction>),
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Makes `changes` to the account `held` locks (`AccountStore::lock_for_admin`, with the
     /// recency the product asks for: `Recent` for a temporary password, say), all or nothing, in
     /// the product's transaction, which the product commits (design §3.7, 47 2026-12-10):
@@ -388,7 +388,6 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         mut held: AdminHeld<'t>,
         changes: &[AdminChange<'_>],
-        steps: &impl AdminSteps<H>,
         context: &H::Context,
     ) -> Result<Administered<'t>, FlowError<H::Error>> {
         let inner = &self.inner;
@@ -428,7 +427,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             inner.write_target_in(&mut held, change).await?;
         }
         inner
-            .finish_in(held, ordered, &former, steps, context)
+            .finish_in(held, ordered, &former, &*self.steps, context)
             .await
     }
 }
@@ -442,11 +441,11 @@ pub struct Recovery {
     pub remove_other_ways_in: bool,
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// The offline recovery of a locked-out account (`accounts recover <username>`, design
     /// §2.10), on the lock of [`Actor::Offline`](crate::sessions::Actor::Offline): enabled,
     /// activated, the temporary password `hash` with a change due (an account awaiting a claim
-    /// becomes assumed, its prepared sign-in removed by `steps`), and what `recovery` asks for
+    /// becomes assumed, its preparation removed by the flows' steps), and what `recovery` asks for
     /// removed, in one batch of [`Self::administer_in`]. Turning password sign-in on is the
     /// product's configuration.
     ///
@@ -458,7 +457,6 @@ impl<H: AccountHooks> AccountFlows<H> {
         held: AdminHeld<'t>,
         hash: &NewPasswordHash,
         recovery: Recovery,
-        steps: &impl AdminSteps<H>,
         context: &H::Context,
     ) -> Result<Administered<'t>, FlowError<H::Error>> {
         let ways = if recovery.remove_other_ways_in {
@@ -474,7 +472,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         if recovery.remove_second_factor {
             changes.push(AdminChange::RemoveSecondFactor);
         }
-        self.administer_in(held, &changes, steps, context).await
+        self.administer_in(held, &changes, context).await
     }
 }
 
@@ -600,14 +598,17 @@ impl<H: AccountHooks> Inner<H> {
         steps: &impl AdminSteps<H>,
         context: &H::Context,
     ) -> Result<Administered<'t>, FlowError<H::Error>> {
-        let event = step_event(&written);
+        let events = step_events(&written);
         let flow: AdminHeld<'t, Flow> = held.advance();
-        if let Some(event) = event {
-            steps.at_flow(flow.auth(), flow.target(), event).await?;
+        for event in &events {
+            steps.at_flow(flow.auth(), flow.target(), *event).await?;
         }
         let mut mfa: AdminHeld<'t, Mfa> = flow.advance();
-        let reset = event == Some(StepEvent::ResetSignIn);
-        if reset {
+        let reset = events
+            .iter()
+            .find(|event| matches!(event, StepEvent::ResetSignIn(_)))
+            .copied();
+        if reset.is_some() {
             self.remove_second_factors_in(&mut mfa).await?;
         }
         if written
@@ -634,7 +635,7 @@ impl<H: AccountHooks> Inner<H> {
         let token: AdminHeld<'t, Token> = mfa.advance();
         self.revoke_links_in(&token, &written).await?;
         let provider: AdminHeld<'t, Provider> = token.advance();
-        if let Some(event) = event.filter(|_| reset)
+        if let Some(event) = reset
             && !steps
                 .at_provider(provider.auth(), provider.target(), event)
                 .await?
@@ -798,12 +799,16 @@ impl<H: AccountHooks> Inner<H> {
     }
 }
 
-/// The step a written batch asks of the [`AdminSteps`]: a reset of the sign-in writes the
-/// prepared sign-in, a temporary password removes it.
-fn step_event(written: &[&AdminChange<'_>]) -> Option<StepEvent> {
-    written.iter().find_map(|change| match change {
-        AdminChange::ResetSignIn(_) => Some(StepEvent::ResetSignIn),
-        AdminChange::TemporaryPassword(..) => Some(StepEvent::PasswordSet),
-        _ => None,
-    })
+/// The steps a written batch asks of the [`AdminSteps`]: a reset of the sign-in writes the
+/// preparation, a temporary password removes it, a new address removes one by authority.
+fn step_events<'a>(written: &[&AdminChange<'a>]) -> Vec<StepEvent<'a>> {
+    written
+        .iter()
+        .filter_map(|change| match change {
+            AdminChange::ResetSignIn(method) => Some(StepEvent::ResetSignIn(*method)),
+            AdminChange::TemporaryPassword(..) => Some(StepEvent::PasswordSet),
+            AdminChange::Email(_) => Some(StepEvent::EmailChanged),
+            _ => None,
+        })
+        .collect()
 }

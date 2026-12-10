@@ -11,6 +11,7 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, Admission, AuditedAccount, FlowAudit, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
+use super::steps::AdminSteps;
 use super::{AccountFlows, Inner};
 
 /// How the product's verifier judged a password the account flows check.
@@ -102,7 +103,7 @@ impl<E> std::fmt::Display for Abort<E> {
     }
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Activates the account an activation link names, with its password (D1: the link alone
     /// is not enough). A malformed, unknown or dead link is refused at once, with no hash; then
     /// the password is checked with the product's verifier and its backoff (one hash), and, in

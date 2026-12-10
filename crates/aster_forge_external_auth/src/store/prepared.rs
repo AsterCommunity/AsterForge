@@ -4,7 +4,10 @@
 
 use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_db::DbError;
-use aster_forge_db::lock::insert_locked;
+use aster_forge_db::lock::{insert_locked, supports_row_locks};
+use aster_forge_db::transaction::InTransaction;
+use sea_orm::QuerySelect as _;
+use sea_orm::sea_query::LockType;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _,
 };
@@ -80,8 +83,33 @@ impl ExternalIdentityStore {
             external_id: Set(id),
         };
         let db = txn.transaction();
-        let inserted = insert_locked(&db, row).await.map_err(DbError::from)?;
-        Ok(inserted.is_some())
+        if insert_locked(&db, row.clone())
+            .await
+            .map_err(DbError::from)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        // The id is another account's preparation: stale when that account no longer awaits its
+        // claim (a leftover), replaced then; a live one keeps it.
+        let PreparedMethod::ExternalId(id) = method else {
+            return Ok(false);
+        };
+        let Some(other) = self.prepared_for(&db, id).await? else {
+            return Ok(false);
+        };
+        if other == txn.account()
+            || super::identities::delete_stale(&db, other)
+                .await
+                .map_err(DbError::from)?
+                == 0
+        {
+            return Ok(false);
+        }
+        Ok(insert_locked(&db, row)
+            .await
+            .map_err(DbError::from)?
+            .is_some())
     }
 
     /// Deletes the prepared sign-in of the account `txn` holds, if it has one.
@@ -112,20 +140,22 @@ impl ExternalIdentityStore {
         Ok(row.and_then(method_of))
     }
 
-    /// The account prepared for `id`, read without a lock (the claim locks the account and reads
-    /// again).
+    /// The account prepared for `id`, by a shared locking read in the transaction `conn` (where
+    /// the backend has row locks): a preparation committed after the transaction's snapshot is
+    /// seen (the claim locks the account and reads again).
     pub(crate) async fn prepared_for(
         &self,
-        conn: &impl ConnectionTrait,
+        conn: &impl InTransaction,
         id: &ExternalId,
     ) -> Result<Option<AccountId>, DbError> {
-        let row = prepared_sign_in::Entity::find()
+        let mut select = prepared_sign_in::Entity::find()
             .filter(prepared_sign_in::Column::IdKind.eq(kind_code(id.kind)))
             .filter(prepared_sign_in::Column::IdentityNamespace.eq(id.issuer.as_str()))
-            .filter(prepared_sign_in::Column::ExternalId.eq(id.id.as_str()))
-            .one(conn)
-            .await
-            .map_err(DbError::from)?;
+            .filter(prepared_sign_in::Column::ExternalId.eq(id.id.as_str()));
+        if supports_row_locks(conn.get_database_backend()) {
+            select = select.lock(LockType::Share);
+        }
+        let row = select.one(conn).await.map_err(DbError::from)?;
         Ok(row.map(|row| AccountId::new(row.account_id)))
     }
 }

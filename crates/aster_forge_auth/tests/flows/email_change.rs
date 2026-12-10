@@ -553,6 +553,7 @@ pub(super) async fn an_address_taken_during_the_confirmation_spends_the_link(bac
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        NoSteps,
     );
     let mut task = tokio::spawn(async move {
         let answer = on_confirming

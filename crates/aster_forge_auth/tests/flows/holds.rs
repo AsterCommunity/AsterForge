@@ -33,6 +33,7 @@ async fn stores_on(world: &World, db: &DatabaseConnection) -> (AccountStore, Acc
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        NoSteps,
     );
     (accounts, flows)
 }

@@ -25,7 +25,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         policy: &ProviderPolicy,
         claims: &Claims<'_>,
     ) -> Result<Option<Judged>, ExternalFlowError<H::Error>> {
-        let Some(id) = &claims.profile.claim_id else {
+        let Some(id) = claims.profile.claim_id() else {
             return Ok(None);
         };
         let Some(account) = self
@@ -97,7 +97,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             },
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
-                Abort::ProviderChanged | Abort::IdentityTaken => false,
+                Abort::ProviderChanged | Abort::IdentityTaken | Abort::Prepared => false,
             },
         )
         .await;
@@ -111,7 +111,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Err(Abort::ProviderChanged) => {
                 Ok(ExternalSignIn::Rejected(ExternalRejection::ProviderChanged))
             }
-            Err(Abort::IdentityTaken) => Ok(ExternalSignIn::Rejected(ExternalRejection::TryAgain)),
+            Err(Abort::IdentityTaken | Abort::Prepared) => {
+                Ok(ExternalSignIn::Rejected(ExternalRejection::TryAgain))
+            }
             Err(Abort::Failed(error)) => Err(error),
         }
     }
@@ -147,7 +149,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let still = match kind {
             ClaimKind::ExternalId => matches!(
                 &prepared,
-                Some(PreparedMethod::ExternalId(id)) if claims.profile.claim_id.as_ref() == Some(id)
+                Some(PreparedMethod::ExternalId(id)) if claims.profile.claim_id() == Some(id)
             ),
             ClaimKind::AuthoritativeEmail => prepared_by_email(prepared.as_ref(), flow, claims),
         };
@@ -158,8 +160,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             .email
             .as_ref()
             .filter(|email| email.as_str() == held.account().email());
-        let proven = kind == ClaimKind::AuthoritativeEmail
-            || (address.is_some() && evidence == Evidence::Authoritative);
+        // By authority, only the address it vouches for, as the account has it now (an
+        // administrator may have changed it since the judgement).
+        if kind == ClaimKind::AuthoritativeEmail && address.is_none() {
+            return Ok(rejected(ExternalRejection::AskYourAdministrator));
+        }
+        let proven = address.is_some()
+            && (kind == ClaimKind::AuthoritativeEmail || evidence == Evidence::Authoritative);
         let Some(held) = self.accounts.claim_in(held, kind, proven).await? else {
             return Ok(rejected(ExternalRejection::AskYourAdministrator));
         };

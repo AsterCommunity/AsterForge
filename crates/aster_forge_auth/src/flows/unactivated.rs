@@ -9,6 +9,7 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 
 use super::error::FlowError;
 use super::hooks::AccountHooks;
+use super::steps::AdminSteps;
 use super::{AccountFlows, Inner};
 use crate::accounts::{AccountLock, AccountStore, AccountStoreError, ExpiredHold};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
@@ -147,7 +148,7 @@ impl<E> std::fmt::Display for Abort<E> {
     }
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Removes what a registration leaves when it is never activated, once its registration
     /// window (the account store's [`RegistrationWindow`](crate::accounts::RegistrationWindow)
     /// from the registration) has ended: the hold on its name and, with a free address, the

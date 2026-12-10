@@ -1,56 +1,23 @@
-//! Accounts prepared in advance (K9, design §2.7): [`ClaimMethod`], the [`ClaimSteps`] that
-//! `AccountFlows::administer_in`, `delete_account_in` and `create_prepared_in` take, and
-//! [`ExternalFlows::create_prepared_in`]. The claim itself is in the callback.
+//! Accounts prepared in advance (K9, design §2.7): the [`ClaimSteps`] the product builds its
+//! `AccountFlows` with, and [`ExternalFlows::claim_method_workable`]. Preparing is
+//! `AccountFlows::create_prepared_in`; the claim is in the callback.
 
-use aster_forge_auth::AuthTxn;
+use std::sync::Arc;
+
 use aster_forge_auth::accounts::Account;
-use aster_forge_auth::flows::{AdminSteps, ClaimKind, FlowError, PreparedCreated, StepEvent, seal};
-use aster_forge_auth::stage::{Flow, NoAccount, Open, Provider};
+use aster_forge_auth::flows::{AdminSteps, ClaimMethod, FlowError, StepEvent};
+use aster_forge_auth::stage::{Flow, NoAccount, Provider};
+use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::identity::username::Username;
 
 use super::policy::{ProviderLock, ProviderPolicy};
-use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
-use crate::flow::ExternalId;
+use super::{ExternalFlowError, ExternalFlows, ExternalHooks, ExternalStores};
+use crate::flow::{ExternalId, IdKind};
 use crate::store::prepared::PreparedMethod;
-use crate::store::{ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId};
-
-/// How a prepared account is claimed (design §2.7), as the administrator chooses it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ClaimMethod {
-    /// The immutable id the provider `provider` reports for the person; its kind and issuer are
-    /// the provider's ([`ProviderPolicy::claims`]). Any account, administrators included.
-    ExternalId {
-        /// The provider the id is looked up at.
-        provider: ProviderId,
-        /// The id (an OIDC `sub`, a GitHub `id`, an Entra `oid`).
-        id: String,
-    },
-    /// The provider `provider`, authoritative for the address's exact domain: ordinary accounts
-    /// only (the product's `may_administer_in` and `admits_in` refuse an administrator's).
-    AuthoritativeEmail {
-        /// The provider.
-        provider: ProviderId,
-    },
-}
-
-impl ClaimMethod {
-    /// Its kind, as the account kernel sees it.
-    #[must_use]
-    pub const fn kind(&self) -> ClaimKind {
-        match self {
-            Self::ExternalId { .. } => ClaimKind::ExternalId,
-            Self::AuthoritativeEmail { .. } => ClaimKind::AuthoritativeEmail,
-        }
-    }
-
-    const fn provider(&self) -> ProviderId {
-        match self {
-            Self::ExternalId { provider, .. } | Self::AuthoritativeEmail { provider } => *provider,
-        }
-    }
-}
+use crate::store::{
+    ExternalAuthStoreError, ExternalIdentityStore, IdentityNamespace, IdentitySubject, ProviderId,
+};
 
 /// Why a claim method can't work (m12): refused when it is chosen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,33 +31,60 @@ pub enum Unworkable {
     NotAuthoritative,
     /// The id is linked to another account already.
     IdLinked,
-    /// Another account is prepared for the id.
+    /// Another account awaiting its claim is prepared for the id.
     IdPrepared,
-    /// The id is empty or longer than an identity's subject.
+    /// Not an id of the provider's kind: an Entra object id is a UUID, a GitHub id is a number,
+    /// and none is empty or longer than an identity's subject.
     InvalidId,
 }
 
 /// The longest id a claim compares (an identity's subject).
 const ID_MAX_BYTES: usize = 255;
 
-/// The method of `method` for the account with `email`, judged on `policy` (the provider as
-/// locked): its stored form, or why it can't work. The id's link is checked apart.
+/// `id` in the form the driver reports ids of `kind`: an Entra object id as a lowercase UUID, a
+/// GitHub id as its digits; `None` when it isn't one.
+pub(super) fn normalized_id(kind: IdKind, id: &str) -> Option<String> {
+    let id = id.trim();
+    if id.is_empty() || id.len() > ID_MAX_BYTES {
+        return None;
+    }
+    match kind {
+        IdKind::OidcSub => Some(id.to_owned()),
+        IdKind::GithubId => id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| id.to_owned()),
+        IdKind::EntraOid => {
+            let id = id.to_ascii_lowercase();
+            let uuid = id.len() == 36
+                && id.char_indices().all(|(index, ch)| {
+                    if matches!(index, 8 | 13 | 18 | 23) {
+                        ch == '-'
+                    } else {
+                        ch.is_ascii_hexdigit()
+                    }
+                });
+            uuid.then_some(id)
+        }
+    }
+}
+
+/// The preparation of `method` for the account with `email`, judged on `policy` (the provider
+/// as locked), or why it can't work. Whether the id is linked or prepared is checked apart.
 fn resolve(
     policy: Option<&ProviderPolicy>,
-    method: &ClaimMethod,
+    method: &ClaimMethod<'_>,
     email: &str,
 ) -> Result<PreparedMethod, Unworkable> {
     let policy = policy.ok_or(Unworkable::ProviderUnavailable)?;
     let source = policy.claims.as_ref().ok_or(Unworkable::CannotClaim)?;
     match method {
         ClaimMethod::ExternalId { id, .. } => {
-            if id.is_empty() || id.len() > ID_MAX_BYTES {
-                return Err(Unworkable::InvalidId);
-            }
+            let id = normalized_id(source.kind, id).ok_or(Unworkable::InvalidId)?;
             Ok(PreparedMethod::ExternalId(ExternalId {
                 kind: source.kind,
                 issuer: source.issuer.clone(),
-                id: id.clone(),
+                id,
             }))
         }
         ClaimMethod::AuthoritativeEmail { provider } => {
@@ -103,79 +97,137 @@ fn resolve(
                 return Err(Unworkable::NotAuthoritative);
             }
             Ok(PreparedMethod::AuthoritativeEmail {
-                provider: *provider,
+                provider: ProviderId::new(*provider),
                 issuer: source.issuer.clone(),
             })
         }
     }
 }
 
-/// The steps of an administrative change in `ExternalFlows`' tables: the prepared sign-in.
-/// [`ExternalFlows::steps`] for every change, [`ExternalFlows::steps_for`] for a reset of the
-/// sign-in with its method.
-pub struct ClaimSteps<'a, H: ExternalHooks> {
-    flows: &'a ExternalFlows<H>,
-    method: Option<&'a ClaimMethod>,
+/// The administrative steps of a product with external sign-in: an account's preparation,
+/// written under the provider's exclusive lock (a preparation, a reset of the sign-in) and
+/// removed with a temporary password, a deletion, or (by authority) a new address. Built once,
+/// for `AccountFlows::new`; `ExternalFlows::new` takes only flows built with it.
+pub struct ClaimSteps<H: ExternalHooks> {
+    identities: ExternalIdentityStore,
+    hooks: Arc<H>,
 }
 
-impl<H: ExternalHooks> seal::Sealed for ClaimSteps<'_, H> {}
+impl<H: ExternalHooks> Clone for ClaimSteps<H> {
+    fn clone(&self) -> Self {
+        Self {
+            identities: self.identities.clone(),
+            hooks: Arc::clone(&self.hooks),
+        }
+    }
+}
 
-impl<H: ExternalHooks> AdminSteps<H> for ClaimSteps<'_, H> {
+impl<H: ExternalHooks> ClaimSteps<H> {
+    /// The steps over `stores`' identity tables, locking providers through `hooks` (the
+    /// product's one hooks value, as `ExternalFlows::new` takes it).
+    #[must_use]
+    pub fn new(stores: &ExternalStores, hooks: Arc<H>) -> Self {
+        Self {
+            identities: stores.identities.clone(),
+            hooks,
+        }
+    }
+}
+
+impl<H: ExternalHooks> AdminSteps<H> for ClaimSteps<H> {
     async fn at_flow(
         &self,
         txn: &AuthTxn<'_, Flow>,
         _target: &Account,
-        event: StepEvent,
+        event: StepEvent<'_>,
     ) -> Result<(), FlowError<H::Error>> {
-        // Written at the provider's stage, once the method is resolved under its lock; a
-        // password set or a deletion ends the claim here.
-        if matches!(event, StepEvent::PasswordSet | StepEvent::Deleted) {
-            self.flows
-                .stores
-                .identities
+        let identities = &self.identities;
+        match event {
+            // Written at the provider's stage, once the method is resolved under its lock.
+            StepEvent::Prepared(_) | StepEvent::ResetSignIn(_) => Ok(()),
+            StepEvent::PasswordSet | StepEvent::Deleted => identities
                 .unprepare_in(txn)
                 .await
-                .map_err(FlowError::Database)?;
+                .map_err(FlowError::Database),
+            // The authority vouched for the former address only.
+            StepEvent::EmailChanged => {
+                let prepared = identities
+                    .prepared_of(&txn.transaction(), txn.account())
+                    .await
+                    .map_err(FlowError::Database)?;
+                if matches!(prepared, Some(PreparedMethod::AuthoritativeEmail { .. })) {
+                    identities
+                        .unprepare_in(txn)
+                        .await
+                        .map_err(FlowError::Database)?;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     async fn at_provider(
         &self,
         txn: &AuthTxn<'_, Provider>,
         target: &Account,
-        event: StepEvent,
+        event: StepEvent<'_>,
     ) -> Result<bool, FlowError<H::Error>> {
-        if !matches!(event, StepEvent::Prepared | StepEvent::ResetSignIn) {
+        let (StepEvent::Prepared(method) | StepEvent::ResetSignIn(method)) = event else {
             return Ok(true);
-        }
-        let Some(method) = self.method else {
-            return Ok(false);
         };
-        let flows = self.flows;
-        let policy = flows
+        let policy = self
             .hooks
-            .lock_provider_in(txn, method.provider(), ProviderLock::Exclusive)
+            .lock_provider_in(
+                txn,
+                ProviderId::new(method.provider()),
+                ProviderLock::Exclusive,
+            )
             .await
             .map_err(FlowError::Hook)?
             .filter(|policy| policy.enabled);
-        let Ok(prepared) = resolve(policy.as_ref(), method, target.email()) else {
+        let Ok(prepared) = resolve(policy.as_ref(), &method, target.email()) else {
             return Ok(false);
         };
-        if flows
-            .linked_elsewhere(&txn.transaction(), &prepared, target)
+        let db = txn.transaction();
+        if linked_account(&self.identities, &db, &prepared)
             .await
             .map_err(store_error)?
+            .is_some_and(|account| account != target.id())
         {
             return Ok(false);
         }
-        flows
-            .stores
-            .identities
+        self.identities
             .prepare_in(txn, &prepared)
             .await
             .map_err(FlowError::Database)
     }
+}
+
+/// The account the external id of `prepared` is linked to, by a locking read on `conn` (shared:
+/// a link committed after the transaction's snapshot is seen). An Entra `oid` isn't an identity
+/// key (`sub` is): not found, so two applications' pairwise `sub`s of one person can link to
+/// two accounts (O75's residual).
+async fn linked_account(
+    identities: &ExternalIdentityStore,
+    conn: &impl aster_forge_db::transaction::InTransaction,
+    prepared: &PreparedMethod,
+) -> Result<Option<AccountId>, ExternalAuthStoreError> {
+    let PreparedMethod::ExternalId(id) = prepared else {
+        return Ok(None);
+    };
+    if id.kind == IdKind::EntraOid {
+        return Ok(None);
+    }
+    let (Ok(namespace), Ok(subject)) = (
+        IdentityNamespace::new(id.issuer.clone()),
+        IdentitySubject::new(id.id.clone()),
+    ) else {
+        return Ok(None);
+    };
+    Ok(identities
+        .find_shared_in(conn, &namespace, &subject)
+        .await?
+        .map(|identity| identity.account))
 }
 
 /// A store's error as the account flows report it: its database error, or an unreadable row.
@@ -190,141 +242,50 @@ fn store_error<E>(error: ExternalAuthStoreError) -> FlowError<E> {
 }
 
 impl<H: ExternalHooks> ExternalFlows<H> {
-    /// The steps for an administrative change without a claim method: a temporary password or a
-    /// deletion removes the prepared sign-in. A reset of the sign-in with them is refused
-    /// ([`FlowError::ClaimUnworkable`]): use [`Self::steps_for`].
-    #[must_use]
-    pub const fn steps(&self) -> ClaimSteps<'_, H> {
-        ClaimSteps {
-            flows: self,
-            method: None,
-        }
-    }
-
-    /// The steps for a reset of the sign-in claimed by `method`: under the provider's exclusive
-    /// lock, the method is checked and the prepared sign-in written.
-    #[must_use]
-    pub const fn steps_for<'a>(&'a self, method: &'a ClaimMethod) -> ClaimSteps<'a, H> {
-        ClaimSteps {
-            flows: self,
-            method: Some(method),
-        }
-    }
-
-    /// Whether `method` would work for an account with `email`, read without a lock: for the
-    /// administrator's form, before the transaction (which checks again under the provider's
-    /// exclusive lock and rolls back with [`FlowError::ClaimUnworkable`]).
+    /// Whether `method` would work for an account with `email`, for the administrator's form,
+    /// in a transaction of its own (the provider locked shared): `Err` with the reason. The
+    /// preparation checks again under the provider's exclusive lock and rolls back with
+    /// [`FlowError::ClaimUnworkable`].
     ///
     /// # Errors
     ///
     /// The hook's or a store's error.
     pub async fn claim_method_workable(
         &self,
-        method: &ClaimMethod,
+        method: ClaimMethod<'_>,
         email: &NormalizedEmail,
     ) -> Result<Result<(), Unworkable>, ExternalFlowError<H::Error>> {
-        let policy = aster_forge_db::transaction::with_transaction(
+        let identities = &self.stores.identities;
+        aster_forge_db::transaction::with_transaction(
             &aster_forge_auth::AuthConnection::new(&self.stores.db),
             async |auth| {
                 let auth: AuthTxn<'_, Provider, NoAccount> = auth.advance();
-                self.hooks
-                    .lock_provider_in(&auth, method.provider(), ProviderLock::Shared)
+                let policy = self
+                    .hooks
+                    .lock_provider_in(
+                        &auth,
+                        ProviderId::new(method.provider()),
+                        ProviderLock::Shared,
+                    )
                     .await
-                    .map_err(ExternalFlowError::Hook)
+                    .map_err(ExternalFlowError::Hook)?
+                    .filter(|policy| policy.enabled);
+                let prepared = match resolve(policy.as_ref(), &method, email.as_str()) {
+                    Ok(prepared) => prepared,
+                    Err(why) => return Ok(Err(why)),
+                };
+                let db = auth.transaction();
+                if let PreparedMethod::ExternalId(id) = &prepared
+                    && identities.prepared_for(&db, id).await?.is_some()
+                {
+                    return Ok(Err(Unworkable::IdPrepared));
+                }
+                if linked_account(identities, &db, &prepared).await?.is_some() {
+                    return Ok(Err(Unworkable::IdLinked));
+                }
+                Ok(Ok(()))
             },
         )
-        .await?
-        .filter(|policy| policy.enabled);
-        let prepared = match resolve(policy.as_ref(), method, email.as_str()) {
-            Ok(prepared) => prepared,
-            Err(why) => return Ok(Err(why)),
-        };
-        if let PreparedMethod::ExternalId(id) = &prepared
-            && self
-                .stores
-                .identities
-                .prepared_for(&self.stores.db, id)
-                .await?
-                .is_some()
-        {
-            return Ok(Err(Unworkable::IdPrepared));
-        }
-        if self.linked_any(&self.stores.db, &prepared).await? {
-            return Ok(Err(Unworkable::IdLinked));
-        }
-        Ok(Ok(()))
-    }
-
-    /// An account prepared in advance by an administrator (design §2.7): created awaiting its
-    /// claim, without a password, its prepared sign-in written under the provider's exclusive
-    /// lock with `method` checked (unworkable: [`FlowError::ClaimUnworkable`], rolled back). The
-    /// product decides who may prepare, sets the profile on the returned lock (administrators
-    /// only by [`ClaimMethod::ExternalId`]) and audits the creation.
-    ///
-    /// # Errors
-    ///
-    /// A store's or a hook's error; return it so the transaction rolls back.
-    pub async fn create_prepared_in<'t>(
-        &self,
-        auth: AuthTxn<'t, Open, NoAccount>,
-        username: &Username,
-        email: &NormalizedEmail,
-        method: &ClaimMethod,
-    ) -> Result<PreparedCreated<'t>, ExternalFlowError<H::Error>> {
-        Ok(self
-            .accounts
-            .create_prepared_in(auth, username, email, &self.steps_for(method))
-            .await?)
-    }
-
-    /// Whether the external id of `prepared` is linked to an account other than `target`. An
-    /// Entra `oid` isn't an identity key (`sub` is): not checked.
-    async fn linked_elsewhere(
-        &self,
-        conn: &impl sea_orm::ConnectionTrait,
-        prepared: &PreparedMethod,
-        target: &Account,
-    ) -> Result<bool, ExternalAuthStoreError> {
-        let PreparedMethod::ExternalId(id) = prepared else {
-            return Ok(false);
-        };
-        Ok(self
-            .linked_account(conn, id)
-            .await?
-            .is_some_and(|account| account != target.id()))
-    }
-
-    /// Whether the external id of `prepared` is linked to any account.
-    async fn linked_any(
-        &self,
-        conn: &impl sea_orm::ConnectionTrait,
-        prepared: &PreparedMethod,
-    ) -> Result<bool, ExternalAuthStoreError> {
-        let PreparedMethod::ExternalId(id) = prepared else {
-            return Ok(false);
-        };
-        Ok(self.linked_account(conn, id).await?.is_some())
-    }
-
-    async fn linked_account(
-        &self,
-        conn: &impl sea_orm::ConnectionTrait,
-        id: &ExternalId,
-    ) -> Result<Option<aster_forge_auth::AccountId>, ExternalAuthStoreError> {
-        if id.kind == crate::flow::IdKind::EntraOid {
-            return Ok(None);
-        }
-        let (Ok(namespace), Ok(subject)) = (
-            IdentityNamespace::new(id.issuer.clone()),
-            IdentitySubject::new(id.id.clone()),
-        ) else {
-            return Ok(None);
-        };
-        Ok(self
-            .stores
-            .identities
-            .find_on(conn, &namespace, &subject)
-            .await?
-            .map(|identity| identity.account))
+        .await
     }
 }

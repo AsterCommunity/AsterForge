@@ -217,7 +217,7 @@ pub use provider::{
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
 pub use reset::{PasswordReset, ResetDone, ResetPreview};
-pub use steps::{AdminSteps, ClaimKind, NoSteps, StepEvent, seal};
+pub use steps::{AdminSteps, ClaimKind, ClaimMethod, NoSteps, StepEvent};
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
 
@@ -312,19 +312,24 @@ impl<H: AccountHooks> Inner<H> {
 }
 
 /// The account flows that mail a link. Cheap to clone; every clone queues for the one worker.
-pub struct AccountFlows<H: AccountHooks> {
+///
+/// `S` is the administrative steps another Forge crate owns ([`AdminSteps`]), fixed here:
+/// `aster_forge_external_auth`'s `ClaimSteps` with external sign-in, [`NoSteps`] without.
+pub struct AccountFlows<H: AccountHooks, S = NoSteps> {
     inner: Arc<Inner<H>>,
+    steps: Arc<S>,
 }
 
-impl<H: AccountHooks> Clone for AccountFlows<H> {
+impl<H: AccountHooks, S> Clone for AccountFlows<H, S> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
+            steps: Arc::clone(&self.steps),
         }
     }
 }
 
-impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
+impl<H: AccountHooks, S> std::fmt::Debug for AccountFlows<H, S> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("AccountFlows")
@@ -332,19 +337,21 @@ impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
     }
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// The flows over `stores`, checking passwords with `credentials` (the product's one
     /// verifier, with its backoff), and their worker, which the product spawns at once
     /// ([`DeferredMailWorker::run`]); requests are refused until it runs. `mail_wakeup` is the
     /// [`TaskWakeup`] the product's `MailOutboxConsumer` was built with: a delivery notifies it
     /// once its mail committed, so the mail is sent at once instead of at the consumer's next
-    /// poll.
+    /// poll. `steps` are the administrative steps of another Forge crate ([`NoSteps`] without
+    /// external sign-in), fixed for every administrative change.
     pub fn new(
         stores: FlowStores,
         credentials: CredentialVerifier<UsernamePolicy>,
         hooks: H,
         policy: FlowPolicy,
         mail_wakeup: TaskWakeup,
+        steps: S,
     ) -> (Self, DeferredMailWorker<H>) {
         let inner = Arc::new(Inner {
             credentials,
@@ -362,6 +369,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         (
             Self {
                 inner: Arc::clone(&inner),
+                steps: Arc::new(steps),
             },
             DeferredMailWorker { inner },
         )

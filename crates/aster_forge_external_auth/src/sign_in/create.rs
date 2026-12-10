@@ -25,6 +25,9 @@ pub(super) enum Abort<E> {
     ProviderChanged,
     /// Another callback linked the identity meanwhile.
     IdentityTaken,
+    /// An administrator prepared an account for the identity's claim id meanwhile (O69): it
+    /// claims that account, never a new one.
+    Prepared,
 }
 
 impl<E> From<ExternalFlowError<E>> for Abort<E> {
@@ -51,6 +54,7 @@ impl<E> std::fmt::Display for Abort<E> {
             Self::Failed(_) => "the external account creation failed",
             Self::ProviderChanged => "the provider changed during the sign-in",
             Self::IdentityTaken => "the identity was linked meanwhile",
+            Self::Prepared => "an account was prepared for the identity meanwhile",
         })
     }
 }
@@ -74,6 +78,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         evidence: Evidence,
         context: &H::Context,
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
+        // Between the judgement and the creation (two transactions): a preparation committed
+        // here is read again under the provider's lock.
+        aster_forge_db::pause_point!("external_auth.create.judged");
         let hooks = &self.hooks;
         let created = with_transaction_retry(
             &AuthConnection::new(&self.stores.db),
@@ -81,7 +88,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             |Attempt { txn, .. }| Box::pin(self.create_in(txn, flow, claims, evidence, context)),
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
-                Abort::ProviderChanged | Abort::IdentityTaken => false,
+                Abort::ProviderChanged | Abort::IdentityTaken | Abort::Prepared => false,
             },
         )
         .await;
@@ -90,6 +97,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Err(Abort::ProviderChanged) => {
                 Ok(ExternalSignIn::Rejected(ExternalRejection::ProviderChanged))
             }
+            Err(Abort::Prepared) => Ok(ExternalSignIn::Rejected(
+                ExternalRejection::AskYourAdministrator,
+            )),
             Err(Abort::IdentityTaken) => {
                 // Another callback created the account and linked the identity: sign in through it.
                 match self
@@ -156,6 +166,18 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         });
         if still.is_none() {
             return Err(Abort::ProviderChanged);
+        }
+        // O69: the preparation's exclusive lock orders it before this shared one, and the
+        // judgement was another transaction; read the preparations again.
+        if let Some(id) = claims.profile.claim_id()
+            && self
+                .stores
+                .identities
+                .prepared_for(&held.auth().transaction(), id)
+                .await?
+                .is_some()
+        {
+            return Err(Abort::Prepared);
         }
         let held = held.advance::<Identity>();
         let new = NewIdentity {

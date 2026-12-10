@@ -12,7 +12,7 @@ use super::error::FlowError;
 use super::hooks::{
     AccountEvent, AccountHooks, Admission, ExternalStepMail, FlowMail, MethodNotice,
 };
-use super::steps::{AdminSteps, ClaimKind, StepEvent};
+use super::steps::{AdminSteps, ClaimKind, ClaimMethod, StepEvent};
 use crate::AuthTxn;
 use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow};
 use crate::stage::{Flow, Identity, NoAccount, Open, Provider};
@@ -55,7 +55,7 @@ pub enum ProviderCreated<'t> {
     EmailTaken(AuthTxn<'t, Open, NoAccount>),
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Creates the account an external provider vouches for (`new`), without a password, in the
     /// external flows' transaction: assumed, then proven at once for
     /// [`ProviderEvidence::Authoritative`]; the product's profile row
@@ -117,9 +117,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// A store's or the hook's error; return it so the transaction rolls back.
-    pub async fn prove_through_provider_in<S>(
+    pub async fn prove_through_provider_in<T>(
         &self,
-        held: &mut Held<'_, S>,
+        held: &mut Held<'_, T>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         if matches!(held.account().standing(), EmailStanding::Proven { .. }) {
@@ -156,7 +156,7 @@ pub struct ExternalStep<'a> {
     pub pending: &'a str,
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Mails the external mail step's link (`step`) in the external flows' transaction, which
     /// holds no account: the product composes it ([`FlowMail::ExternalMailStep`]), Forge writes
     /// it to the outbox under its own key, replacing an unsent one. No audit: nobody is signed
@@ -166,9 +166,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// The hook's or the outbox's error; return it so the transaction rolls back.
-    pub async fn mail_external_step_in<S, W>(
+    pub async fn mail_external_step_in<T, W>(
         &self,
-        txn: &AuthTxn<'_, S, W>,
+        txn: &AuthTxn<'_, T, W>,
         step: ExternalStep<'_>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
@@ -193,9 +193,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// The hook's or the outbox's error; return it so the transaction rolls back.
-    pub async fn identity_linked_in<S>(
+    pub async fn identity_linked_in<T>(
         &self,
-        held: &Held<'_, S>,
+        held: &Held<'_, T>,
         provider: &str,
         external_account: &str,
         context: &H::Context,
@@ -233,14 +233,15 @@ pub enum PreparedCreated<'t> {
     EmailTaken,
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
-    /// An administrator's account prepared in advance (design §2.7): created awaiting its claim,
-    /// without a password, its prepared sign-in written by `steps` at the `Flow` stage and its
-    /// method checked under the provider's exclusive lock (unworkable:
-    /// [`FlowError::ClaimUnworkable`], rolled back). **Only
-    /// `ExternalFlows::create_prepared_in` should call it**, with its steps. The product decides
-    /// who may prepare, sets the profile (the role: administrators only by an external id) on the
-    /// returned lock, and audits the creation as it audits its other administrative creations.
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
+    /// An account prepared in advance by an administrator (design §2.7): created awaiting its
+    /// claim by `method`, without a password, its preparation written by the flows' steps under
+    /// the provider's exclusive lock, with the method checked there (unworkable:
+    /// [`FlowError::ClaimUnworkable`], rolled back; with [`NoSteps`](super::NoSteps), always). The
+    /// product answers its form first (`aster_forge_external_auth`'s
+    /// `ExternalFlows::claim_method_workable`), decides who may prepare, sets the profile on the
+    /// returned lock (the role: [`ClaimKind`]'s rule), and audits the creation as it audits its
+    /// other administrative creations.
     ///
     /// # Errors
     ///
@@ -251,8 +252,9 @@ impl<H: AccountHooks> AccountFlows<H> {
         auth: AuthTxn<'t, Open, NoAccount>,
         username: &Username,
         email: &NormalizedEmail,
-        steps: &impl AdminSteps<H>,
+        method: ClaimMethod<'_>,
     ) -> Result<PreparedCreated<'t>, FlowError<H::Error>> {
+        let steps = &*self.steps;
         let new = NewRow {
             username,
             email,
@@ -267,11 +269,15 @@ impl<H: AccountHooks> AccountFlows<H> {
         };
         let flow = held.advance::<Flow>();
         steps
-            .at_flow(flow.auth(), flow.account(), StepEvent::Prepared)
+            .at_flow(flow.auth(), flow.account(), StepEvent::Prepared(method))
             .await?;
         let provider = flow.advance::<Provider>();
         if !steps
-            .at_provider(provider.auth(), provider.account(), StepEvent::Prepared)
+            .at_provider(
+                provider.auth(),
+                provider.account(),
+                StepEvent::Prepared(method),
+            )
             .await?
         {
             return Err(FlowError::ClaimUnworkable);
@@ -334,9 +340,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// The hook's or the outbox's error; return it so the transaction rolls back.
-    pub async fn claimed_in<S>(
+    pub async fn claimed_in<T>(
         &self,
-        held: &Held<'_, S>,
+        held: &Held<'_, T>,
         provider: &str,
         external_account: &str,
         context: &H::Context,

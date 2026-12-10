@@ -14,7 +14,7 @@ use aster_forge_auth::credentials::{
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminChange, Admission, EmailCodePolicy, FlowAudit, FlowError,
-    FlowMail, FlowPolicy, FlowStores, MailPolicy, PasswordSignIn, SecondFactors,
+    FlowMail, FlowPolicy, FlowStores, MailPolicy, NoSteps, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
@@ -232,6 +232,7 @@ pub async fn flows(
         NoEmailCodes,
         policy(),
         TaskWakeup::default(),
+        NoSteps,
     );
     flows
 }

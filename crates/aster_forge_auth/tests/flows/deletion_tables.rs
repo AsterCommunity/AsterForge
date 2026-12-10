@@ -103,7 +103,10 @@ pub(super) const TABLES: [(&str, Class); 18] = [
         "aster_forge_external_auth_prepared_sign_ins",
         Class::AccountOwned(
             &["account_id"],
-            Fate::DeletedByProductHook("the external flows' steps of delete_account_in"),
+            Fate::DeletedByProductHook(
+                "the ClaimSteps the account flows are built with, and \
+                 ExternalIdentityStore::delete_account_in for a leftover",
+            ),
         ),
     ),
     (

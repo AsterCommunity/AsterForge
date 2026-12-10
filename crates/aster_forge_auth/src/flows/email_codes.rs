@@ -12,6 +12,7 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
 use super::policy::EMAIL_CODE;
+use super::steps::AdminSteps;
 use crate::accounts::{Account, AccountStoreError, EmailStanding};
 use crate::sign_in::{Continued, EmailCodes, PendingSignIn, SignInPurpose};
 use crate::stage::{Cooldown, Flow, Token};
@@ -45,7 +46,7 @@ pub enum EmailCodeSend {
     SignInAgain,
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Whether email codes are a second factor of `pending`'s account, for
     /// `MfaStore::second_factor_in`: for a new session or a continued sign-in (never a
     /// confirmation in place), of an account whose address is assumed or proven (never unchecked

@@ -225,6 +225,25 @@ impl ExternalIdentityStore {
         Ok(row.map(ExternalIdentity::from))
     }
 
+    #[cfg(feature = "flows")]
+    /// As [`Self::find`], by a shared locking read in the transaction `conn` (where the backend
+    /// has row locks): it sees a link committed after the transaction's snapshot.
+    pub(crate) async fn find_shared_in(
+        &self,
+        conn: &impl aster_forge_db::transaction::InTransaction,
+        namespace: &IdentityNamespace,
+        subject: &IdentitySubject,
+    ) -> Result<Option<ExternalIdentity>> {
+        let mut select = identity::Entity::find()
+            .filter(identity::Column::IdentityNamespace.eq(namespace.as_str()))
+            .filter(identity::Column::Subject.eq(subject.as_str()));
+        if aster_forge_db::lock::supports_row_locks(conn.get_database_backend()) {
+            select = select.lock(sea_orm::sea_query::LockType::Share);
+        }
+        let row = select.one(conn).await.map_err(database)?;
+        Ok(row.map(ExternalIdentity::from))
+    }
+
     /// The account's identities, oldest link first, at most `limit` per page (clamped to
     /// [`MAX_IDENTITY_PAGE`]), starting after `after`. Stable while identities are linked and
     /// unlinked: each identity appears on at most one page.
@@ -314,6 +333,12 @@ impl ExternalIdentityStore {
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
     pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Identity>) -> Result<u64> {
+        // Defence in depth: the account's preparation once it no longer awaits its claim (the
+        // flows' steps remove it already). A reset of the sign-in, which calls this through
+        // `remove_credentials_in`, keeps the preparation it just wrote: the account awaits.
+        delete_stale(&txn.transaction(), txn.account())
+            .await
+            .map_err(database)?;
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: several rows: an account's identities"
@@ -348,4 +373,34 @@ impl ExternalIdentityStore {
             .map_err(database)?;
         Ok(removed.rows_affected)
     }
+}
+
+/// Deletes the preparation of `account` when the account no longer awaits its claim (a later
+/// standing, or deleted): a leftover. How many rows it deleted (0 or 1).
+pub(crate) async fn delete_stale(
+    conn: &impl sea_orm::ConnectionTrait,
+    account: AccountId,
+) -> std::result::Result<u64, sea_orm::DbErr> {
+    let backend = sea_orm::ConnectionTrait::get_database_backend(conn);
+    let (first, second) = match backend {
+        sea_orm::DbBackend::Postgres => ("$1", "$2"),
+        _ => ("?", "?"),
+    };
+    let sql = format!(
+        "DELETE FROM {prepared} WHERE account_id = {first} AND NOT EXISTS (SELECT 1 FROM \
+         {accounts} WHERE id = {second} AND email_standing = 'awaiting_claim' AND deleted_at IS \
+         NULL)",
+        prepared = sea_orm::EntityName::table_name(&prepared_sign_in::Entity),
+        accounts = aster_forge_auth::ACCOUNTS_TABLE,
+    );
+    let removed = sea_orm::ConnectionTrait::execute_raw(
+        conn,
+        sea_orm::Statement::from_sql_and_values(
+            backend,
+            sql,
+            [account.get().into(), account.get().into()],
+        ),
+    )
+    .await?;
+    Ok(removed.rows_affected())
 }

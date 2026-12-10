@@ -456,6 +456,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        NoSteps,
     );
     let session = Session::of(&removal_db).await.unwrap().expect("not SQLite");
     let mut task = tokio::spawn(async move { removing.delete_unactivated(limit()).await });

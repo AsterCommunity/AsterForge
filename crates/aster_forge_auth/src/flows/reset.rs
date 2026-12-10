@@ -11,6 +11,7 @@ use super::hooks::{
     NoticeMail,
 };
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
+use super::steps::AdminSteps;
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AccountLock, AccountStore, Held};
 use crate::credentials::PasswordHash;
@@ -132,7 +133,7 @@ fn takes_reset(account: &Account, found: &FoundLink, policy: &FlowPolicy) -> boo
         && policy.password_sign_in() == PasswordSignIn::Enabled
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// What the reset by the link `secret` would do, for the reset page before its form: the
     /// confirmation's checks on a plain read, with nothing written ([`ResetPreview`]). The
     /// confirmation makes them again under the account's lock, with the product's profile and

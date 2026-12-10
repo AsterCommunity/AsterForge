@@ -46,7 +46,7 @@ pub enum NameRelease {
     Refused,
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Deletes the account `held` locks (`AccountStore::lock_for_admin`), step 1 of the two-step
     /// deletion (design §2.9), in the product's transaction, which the product commits. The
     /// product's [`AccountHooks::may_delete_in`] decides first, under the locks (a refusal is only
@@ -68,7 +68,6 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         held: AdminHeld<'_>,
         name: NameAfterDeletion,
-        steps: &impl AdminSteps<H>,
         context: &H::Context,
     ) -> Result<AccountDeletion, FlowError<H::Error>> {
         let inner = &self.inner;
@@ -89,7 +88,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 .await?;
             return Ok(AccountDeletion::Refused);
         }
-        inner.delete_in(held, name, steps, context).await
+        inner.delete_in(held, name, &*self.steps, context).await
     }
 
     /// Releases the name of the deleted account `held` locks

@@ -176,7 +176,9 @@ pub(crate) mod prepared_sign_ins {
         IDENTITY_NAMESPACE,
         EXTERNAL_ID,
     ];
-    /// Unique index: one prepared account per external id.
+    /// Unique index: one prepared account per external id. On `MySQL` it takes 2 + (512 + 255) ×
+    /// 4 = 3070 of the 3072 bytes an index key may have: never widen `identity_namespace` or
+    /// `external_id`, nor make `id_kind` wider than a small integer.
     pub(crate) const EXTERNAL_ID_INDEX: &str =
         "idx_aster_forge_external_auth_prepared_sign_ins_external_id";
 }

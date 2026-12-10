@@ -329,6 +329,16 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 ExternalRejection::ProviderUnavailable,
             )));
         };
+        // The domain list first: an address outside it is refused, a claim included.
+        if claims
+            .email
+            .as_ref()
+            .is_some_and(|email| !policy.admits(email))
+        {
+            return Ok(Judged::Answer(ExternalSignIn::Rejected(
+                ExternalRejection::DomainNotAllowed,
+            )));
+        }
         if let Some(claim) = self.claim_by_id_in(&auth, &policy, claims).await? {
             return Ok(claim);
         }
@@ -338,11 +348,6 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .await
                 .map(Judged::Answer);
         };
-        if !policy.admits(email) {
-            return Ok(Judged::Answer(ExternalSignIn::Rejected(
-                ExternalRejection::DomainNotAllowed,
-            )));
-        }
         let evidence = policy.evidence(claims.profile, email);
         if evidence == Evidence::None {
             return self

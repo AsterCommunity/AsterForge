@@ -482,6 +482,7 @@ impl World {
             self.hooks.clone(),
             policy,
             self.mail_wakeup.clone(),
+            NoSteps,
         )
     }
 

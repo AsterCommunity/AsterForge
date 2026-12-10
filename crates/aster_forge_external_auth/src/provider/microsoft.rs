@@ -259,6 +259,9 @@ async fn exchange_microsoft_callback(
         apply_microsoft_profile_overrides(&mut profile);
         // `sub` stays the identity key (pairwise per application: existing links stay); the
         // claim id is the tenant's object id instead (design §2.7).
+        // `Display` of the verified token emits the signing input it was verified over
+        // (openidconnect 4.1 `JsonWebToken::serialize`: `{signing_input}.{signature}`), so the
+        // payload read here is the verified one (`entra_claim_id` reads nothing else).
         profile.claim_id =
             entra_claim_id(provider, &id_token.to_string(), &profile.identity_namespace)?;
         validate_microsoft_token_issuer(

@@ -369,3 +369,25 @@ fn entra_object_ids_claim_in_one_tenant() {
     );
     assert_eq!(claim_source(&provider()).expect("source"), None);
 }
+
+/// `entra_claim_id` reads the payload of `IdToken`'s `Display`: openidconnect emits the
+/// compact form the token was parsed (and verified) from, unchanged (N7). Pinned here, so an
+/// upgrade that re-encodes the payload fails.
+#[test]
+fn a_verified_token_displays_as_it_was_received() {
+    use base64::Engine as _;
+    let encode = |value: &serde_json::Value| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+    };
+    // Members in an order and spacing a re-encoding would not keep.
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        r#"{"sub":"s","iss":"https://login.microsoftonline.com/t/v2.0", "aud":"c","exp":4102444800,"iat":1700000000,"oid":"o"}"#,
+    );
+    let compact = format!(
+        "{}.{payload}.c2lnbmF0dXJl",
+        encode(&serde_json::json!({ "alg": "RS256" }))
+    );
+    let token: openidconnect::core::CoreIdToken =
+        serde_json::from_value(serde_json::Value::String(compact.clone())).expect("a token");
+    assert_eq!(token.to_string(), compact);
+}

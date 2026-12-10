@@ -15,6 +15,7 @@ use super::hooks::{
     MailFlow,
 };
 use super::policy::purpose;
+use super::steps::AdminSteps;
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AddressWrite};
 use crate::sessions::{HeldSession, Recency, SessionLock, SessionProof};
@@ -142,7 +143,7 @@ impl<E> std::fmt::Display for Abort<E> {
     }
 }
 
-impl<H: AccountHooks> AccountFlows<H> {
+impl<H: AccountHooks, S: AdminSteps<H>> AccountFlows<H, S> {
     /// Asks to change the address of the account `proof`'s session to `new` (design §3.4), in a
     /// transaction of its own under the account's lock. A new address needs a recent sign-in.
     /// Then, under the product's address policy ([`AccountHooks::admits_new_address_in`]): the
