@@ -406,7 +406,7 @@ pub(super) async fn audit_redaction_follows_the_saved_row(
         })
         .await
         .expect("a sensitive custom row a registry will take over");
-    let seeding = SystemConfigStore::connect_with(
+    let seeding = SystemConfigStore::connect(
         &SchemaPreflight::new(
             db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(

@@ -32,7 +32,7 @@ pub(super) async fn the_tasks_set_makes_the_store_ready(backend: Backend) {
     .run()
     .await
     .expect("preflight");
-    ScheduledTaskDbStore::connect(&preflight).expect("store from the preflight");
+    ScheduledTaskDbStore::connect(&preflight, ()).expect("store from the preflight");
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -51,7 +51,7 @@ pub(super) async fn without_the_tasks_set_the_table_is_missing(backend: Backend)
     )
     .await
     .expect("no domain");
-    let error = ScheduledTaskDbStore::connect(&ready).expect_err("tasks not extended");
+    let error = ScheduledTaskDbStore::connect(&ready, ()).expect_err("tasks not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(

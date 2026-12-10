@@ -583,9 +583,9 @@ async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Sto
         .expect("migrate");
     let keys = keys();
     Stores {
-        mfa: MfaStore::connect_with(&ready, keys.clone()).expect("store"),
+        mfa: MfaStore::connect(&ready, keys.clone()).expect("store"),
         flows: flows_on(db, clock.clone(), keys.clone()).await,
-        accounts: AccountStore::connect_with(
+        accounts: AccountStore::connect(
             &system,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         )
