@@ -32,6 +32,7 @@ mod create;
 pub(crate) mod digest;
 pub(crate) mod entity;
 mod entry;
+mod supersede;
 #[cfg(feature = "test-support")]
 mod test_support;
 
@@ -39,8 +40,8 @@ pub use consumer::{
     DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
     DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, MailOutboxClaimed, MailOutboxConsumer, MailOutboxHandler,
 };
-pub use create::MailOutboxCreate;
 use create::create_row;
+pub use create::{MailOutboxCreate, MailSupersede};
 use entity::{ClaimantColumn, Column, Entity, Model};
 pub use entry::{MailOutboxCreateOutcome, MailOutboxEntry};
 

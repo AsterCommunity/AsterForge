@@ -122,6 +122,7 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
         to_address: "legacy3@example.com".to_owned(),
         to_name: None,
         payload_json: StoredMailPayload::from("{}".to_owned()),
+        supersede: MailSupersede::Never,
     };
     assert_eq!(
         enqueue(store, db, legacy_request.clone())

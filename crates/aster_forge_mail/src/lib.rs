@@ -80,7 +80,7 @@ pub use outbox::store::{
     DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
     DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, DOMAIN, MailOutboxClaimed, MailOutboxConsumer,
     MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxHandler,
-    MailOutboxStore, MailOutboxStoreError,
+    MailOutboxStore, MailOutboxStoreError, MailSupersede,
 };
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
