@@ -263,7 +263,7 @@ pub struct DeletedHeld<'t> {
 }
 
 impl<'t> DeletedHeld<'t> {
-    pub(super) const fn new(
+    pub(crate) const fn new(
         auth: AuthTxn<'t, stage::Account>,
         account: DeletedAccount,
         locked_at: DateTime<Utc>,
@@ -296,6 +296,46 @@ impl<'t> DeletedHeld<'t> {
     #[must_use]
     pub const fn locked_at(&self) -> DateTime<Utc> {
         self.locked_at
+    }
+}
+
+/// A deleted account an administrator locked, and the acting account
+/// ([`AccountStore::lock_deleted_for_admin`](super::AccountStore::lock_deleted_for_admin)): the
+/// witness the release of a deleted account's name takes (`AccountFlows::release_deleted_name_in`).
+#[cfg(feature = "flows")]
+#[derive(Debug)]
+#[must_use = "the accounts stay locked until the transaction ends"]
+pub struct DeletedAdminHeld<'t> {
+    target: DeletedHeld<'t>,
+    actor: Option<AccountId>,
+}
+
+#[cfg(feature = "flows")]
+impl<'t> DeletedAdminHeld<'t> {
+    pub(crate) const fn new(target: DeletedHeld<'t>, actor: Option<AccountId>) -> Self {
+        Self { target, actor }
+    }
+
+    /// The deleted account, as read under its lock.
+    #[must_use]
+    pub const fn target(&self) -> &DeletedAccount {
+        self.target.account()
+    }
+
+    /// The acting account, still locked; `None` for the server's command line.
+    #[must_use]
+    pub const fn actor(&self) -> Option<AccountId> {
+        self.actor
+    }
+
+    /// The witness, holding the target, for the product's own SQL (its profile rows).
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
+        self.target.auth()
+    }
+
+    pub(crate) const fn deleted_mut(&mut self) -> &mut DeletedHeld<'t> {
+        &mut self.target
     }
 }
 

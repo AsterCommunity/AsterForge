@@ -1,5 +1,6 @@
 //! Pagination, deletes in place of the product's cascades, and the error texts (D6).
 
+use super::super::flows::{PENDING_TABLE, pending_flow};
 use super::*;
 
 /// Pages are ordered by link time then id, hold at most the limit (clamped to the maximum), never
@@ -88,12 +89,24 @@ pub(super) async fn an_oversized_page_is_clamped(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Account deletion removes the held account's identities only; provider deletion, in a
+/// Account deletion removes the held account's identities and pending offers only; provider deletion, in a
 /// transaction holding no account, removes the provider's identities of every account.
 pub(super) async fn deletes_replace_the_cascades(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(&db, clock.clone()).await;
+    let (store, flows) = stores(&db, clock.clone()).await;
+    // A pending sign-in's offer to link to each account: the account's deletion takes its own.
+    for (name, account) in [("alice-offer", ALICE), ("bob-offer", BOB)] {
+        let (flow, _) = pending_flow(&db, &flows, name).await;
+        db.execute_sql(&format!(
+            "UPDATE {PENDING_TABLE} SET offer_account_id = {}, offer_basis = 'confirmed_email', \
+             offer_email = 'owner@example.com' WHERE flow_hash = '{}'",
+            account.get(),
+            flow.as_str()
+        ))
+        .await
+        .expect("offer");
+    }
     linked(&db, &store, ALICE, GITHUB, (ISSUER, "a1")).await;
     linked(&db, &store, ALICE, MIRROR, (ISSUER, "a2")).await;
     linked(&db, &store, BOB, GITHUB, (ISSUER, "b1")).await;
@@ -106,6 +119,23 @@ pub(super) async fn deletes_replace_the_cascades(backend: Backend) {
     .await;
     assert_eq!(removed.expect("delete account"), 2);
     assert_eq!(row_count(&db).await, 2);
+    let offers = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            format!(
+                "SELECT offer_account_id FROM {PENDING_TABLE} WHERE offer_account_id IS NOT NULL"
+            ),
+        ))
+        .await
+        .expect("offers")
+        .into_iter()
+        .map(|row| row.try_get_by_index::<i64>(0).expect("account"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        offers,
+        [BOB.get()],
+        "the deleted account's offer went, another's stayed"
+    );
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let anonymous: AuthTxn<'_, Identity, NoAccount> = auth.advance();
         store.delete_for_provider_in(&anonymous, GITHUB).await

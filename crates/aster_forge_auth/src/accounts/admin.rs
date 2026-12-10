@@ -8,7 +8,7 @@ use super::held::sealed::HoldsAccount as _;
 use super::holds::{self, Claim};
 use super::model::{AccountStatus, EmailStanding};
 use super::rows::admin::{self as rows, RowWrite};
-use super::{AccountStore, AdminHeld, DeletedHeld, Result};
+use super::{AccountStore, AdminHeld, DeletedAccount, DeletedHeld, Result};
 use crate::credentials::PasswordHash;
 
 /// What a rename did.
@@ -125,26 +125,32 @@ impl AccountStore {
 
     /// Marks the target deleted, at the last stage of a deletion, after everything that reaches
     /// it is gone: what signs in or reaches it cleared, the status disabled, the name kept or
-    /// released (`released`, to `~<id>`). The row stays for the keys that point at it.
+    /// released (`released`, to `~<id>`). The row stays for the keys that point at it. Returns
+    /// what is left of it: the lock's account is the account as it was, and is not read again.
     pub(crate) async fn mark_deleted_in<S>(
         &self,
-        held: &AdminHeld<'_, S>,
+        held: AdminHeld<'_, S>,
         released: bool,
-    ) -> Result<()> {
-        let id = held.held().id();
+    ) -> Result<DeletedAccount> {
+        let target = held.target();
+        let id = target.id();
         let name = released.then(|| released_name(id));
-        rows::mark_deleted(&held.transaction(), id, name.as_deref(), held.read_at()).await
+        let at = held.read_at();
+        rows::mark_deleted(&held.transaction(), id, name.as_deref(), at).await?;
+        Ok(DeletedAccount {
+            id,
+            public_id: target.public_id(),
+            username: name.unwrap_or_else(|| target.username().to_owned()),
+            created_at: target.created_at(),
+            deleted_at: at,
+        })
     }
 
-    /// Releases the name of a deleted account: from the commit on, its old name may be
-    /// registered again (the deleted account is named `~<id>`, which no username policy parses).
-    /// Whether it released it: `false` when it was released before. Audit it in the product's
-    /// administration log; the deleted account's history keeps its id.
-    ///
-    /// # Errors
-    ///
-    /// [`super::AccountStoreError::Database`]; return it so the transaction rolls back.
-    pub async fn release_name_in(&self, held: &mut DeletedHeld<'_>) -> Result<bool> {
+    /// Releases the name of a deleted account (the account flows' `release_deleted_name_in`, which
+    /// asks the product and audits it): from the commit on, its old name may be registered again
+    /// (the deleted account is named `~<id>`, which no username policy parses). Whether it
+    /// released it: `false` when it was released before.
+    pub(crate) async fn release_name_in(&self, held: &mut DeletedHeld<'_>) -> Result<bool> {
         let id = held.account().id();
         let name = released_name(id);
         let released =

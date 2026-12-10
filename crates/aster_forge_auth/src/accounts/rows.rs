@@ -181,7 +181,7 @@ pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId)
 /// whatever its state and judged afterwards, so a deletion that commits while the lock waits is
 /// seen on every backend (`PostgreSQL` would skip a row whose old version fails a filter, without
 /// waiting for it).
-pub(super) async fn lock_deleted(
+pub(crate) async fn lock_deleted(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,

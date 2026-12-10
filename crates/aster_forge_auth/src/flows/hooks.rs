@@ -8,11 +8,11 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use super::admin::{AdminAction, AdminChange};
-use crate::accounts::Account;
+use crate::accounts::{Account, DeletedAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
 use crate::verification::LinkSecret;
-use crate::{AccountId, AuthTxn};
+use crate::{AccountId, AccountPublicId, AuthTxn};
 
 /// The flow a deferred request runs.
 /// Exhaustive on purpose: a product's `flow_mail` and `flow_audit` match every flow and event, so
@@ -221,7 +221,7 @@ impl LinkMail<'_> {
 #[derive(Debug)]
 pub struct FlowAudit<'a> {
     pub(super) event: AccountEvent,
-    pub(super) account: &'a Account,
+    pub(super) account: AuditedAccount<'a>,
     pub(super) actor: Option<AccountId>,
     pub(super) repeat: bool,
     pub(super) key: &'a IdempotencyKey,
@@ -234,9 +234,10 @@ impl FlowAudit<'_> {
         self.event
     }
 
-    /// The account, as read under its lock.
+    /// The account, as read under its lock: live for every event but the release of a deleted
+    /// account's name. A deletion's audit names the account as it was before it.
     #[must_use]
-    pub const fn account(&self) -> &Account {
+    pub const fn account(&self) -> AuditedAccount<'_> {
         self.account
     }
 
@@ -261,6 +262,35 @@ impl FlowAudit<'_> {
     #[must_use]
     pub const fn idempotency_key(&self) -> &IdempotencyKey {
         self.key
+    }
+}
+
+/// The account an audit names ([`FlowAudit::account`]).
+#[derive(Clone, Copy, Debug)]
+pub enum AuditedAccount<'a> {
+    /// A live account (a deletion's audit: the account as it was before it).
+    Live(&'a Account),
+    /// A deleted account (the release of its name).
+    Deleted(&'a DeletedAccount),
+}
+
+impl AuditedAccount<'_> {
+    /// The internal id.
+    #[must_use]
+    pub const fn id(&self) -> AccountId {
+        match self {
+            Self::Live(account) => account.id(),
+            Self::Deleted(account) => account.id(),
+        }
+    }
+
+    /// The public id.
+    #[must_use]
+    pub const fn public_id(&self) -> AccountPublicId {
+        match self {
+            Self::Live(account) => account.public_id(),
+            Self::Deleted(account) => account.public_id(),
+        }
     }
 }
 
@@ -405,12 +435,14 @@ pub trait AccountHooks: Send + Sync + 'static {
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
-    /// An administrator deletes `account` ([`AdminChange::Delete`]), at the last stage of the lock
-    /// order, after Forge's rows of it and the product's credentials
+    /// An administrator deletes `account`
+    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), at the last
+    /// stage of the lock order, after Forge's rows of it and the product's credentials
     /// ([`Self::remove_credentials_in`]) are gone and before its row is marked deleted: revoke
     /// public access (Drive's shares, Yggdrasil's public texture URLs) and insert the product's
     /// purge task, in this transaction, so the task and the deletion commit together, or neither
-    /// does. **No content work here**: the purge task removes the content later, in batches, each
+    /// does. The product's own locks (a namespace guard, say) are taken here, after the
+    /// account's. **No content work here**: the purge task removes the content later, in batches, each
     /// under `AccountStore::lock_deleted`, and deletes the profile row last (design §2.9). An error
     /// rolls the whole deletion back. The lock-order rule of [`Self::remove_credentials_in`]
     /// applies.
@@ -419,6 +451,29 @@ pub trait AccountHooks: Send + Sync + 'static {
         txn: &AuthTxn<'_, IdentityStage>,
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Whether `actor` may delete `target`
+    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), as
+    /// [`Self::may_administer_in`] decides a change: the product's rule (the last administrator,
+    /// an administrator), read under the administrator's lock. `false` refuses it: audited, and
+    /// nothing else written.
+    fn may_delete_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        target: &Account,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// Whether `actor` may release the name of the deleted account `target`
+    /// ([`AccountFlows::release_deleted_name_in`](super::AccountFlows::release_deleted_name_in)),
+    /// read under the administrator's lock. `false` refuses it: audited, and nothing else
+    /// written.
+    fn may_release_name_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        target: &DeletedAccount,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Whether `actor` may make `change` to `target` (design §2.4): the product's rule, read
     /// under the administrator's lock, with the transaction at the `Account` stage. Read the
