@@ -340,8 +340,9 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 连接错误不再靠字符串替换脱敏：`connection.rs` 里替换 URL 和 userinfo 的代码已删除，驱动文本根本不进入
 `Display`、`Debug` 和日志。
 
-错误分两种（#611）：打开数据库（启动）失败是 `DbOpenError`，运行期失败是 `DbError`。两者都是
-`#[non_exhaustive]`，产品按 `kind()` 分支，不穷举变体；新增变体由 Forge 在 `kind()` 里归类，产品不用改。
+错误分两种（#611）：打开数据库（启动）失败是 `DbOpenError`，运行期失败是 `DbError`。产品按 `kind()` 分支：
+新增变体由 Forge 在 `kind()` 里归类，只按 `kind()` 分支的产品不用改。按 R7（#307）两者都不是 `#[non_exhaustive]`，
+新增变体仍是 breaking change，穷举变体的映射会被编译器要求更新。
 
 | `DbError` 变体 | 含义 | `kind()` | `is_retryable()` |
 | --- | --- | --- | --- |
@@ -1129,7 +1130,7 @@ let others = OtherDbStore::connect(&ready, ())?;
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
 - 数据库 URL 写的后端没有编进来时，`DbConfigProblem::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::system::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
-- 产品的 `From<DbError>` 按 `kind()` 映射（两个枚举都是 `#[non_exhaustive]`，不能穷举变体）：`OutcomeUnknown` 是结果未知（标记出来，不重放），`Unavailable` 是数据库不可达，`RolledBack` 是普通内部错误；`is_retryable()`、`database_error_kind()` 决定重试和冲突语义。`From<DbOpenError>` 也按 `kind()`：`Misconfigured` 是启动配置错误，`Unreachable` 是连接错误，`UnsupportedServer` 是部署错误（换服务器），都直接拒绝启动。不要调用 `DriverError::driver()` 拼文案。
+- 产品的 `From<DbError>` 按 `kind()` 映射（`kind()` 是推荐的分支方式；两个枚举按 R7 不是 `#[non_exhaustive]`，新增变体是 breaking change，穷举变体的映射会被编译器要求更新）：`OutcomeUnknown` 是结果未知（标记出来，不重放），`Unavailable` 是数据库不可达，`RolledBack` 是普通内部错误；`is_retryable()`、`database_error_kind()` 决定重试和冲突语义。`From<DbOpenError>` 也按 `kind()`：`Misconfigured` 是启动配置错误，`Unreachable` 是连接错误，`UnsupportedServer` 是部署错误（换服务器），都直接拒绝启动。不要调用 `DriverError::driver()` 拼文案。
 
 ## 测试要求
 

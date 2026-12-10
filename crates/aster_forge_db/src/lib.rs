@@ -369,10 +369,10 @@ fn database_error_kind_from_signals(
 /// `Display` and `Debug` never contain driver text, SQL, values or URLs: a driver failure is a
 /// [`DriverError`], which prints only its structured signals and keeps the raw `sea_orm::DbErr`
 /// behind [`DriverError::driver`]. Branch on [`Self::kind`] (and, for the driver's class, on
-/// [`Self::database_error_kind`] and [`Self::is_retryable`]), never on the variants or the text:
-/// the enum is `#[non_exhaustive]`.
+/// [`Self::database_error_kind`] and [`Self::is_retryable`]), never on the text. The enum is not
+/// `#[non_exhaustive]` (root `AGENTS.md` R7): a new variant is a breaking change, and a mapping
+/// that matches the variants must handle it.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum DbError {
     /// The driver failed: connecting ([`DriverStage::Connect`]), beginning, running a statement,
     /// committing with a known outcome (the server rolled back), rolling back or closing.
@@ -443,9 +443,8 @@ impl DbErrorKind {
 /// none is retried by Forge after its connection retries, and `Display` says what the operator
 /// changes.
 ///
-/// Branch on [`Self::kind`], never on the variants: the enum is `#[non_exhaustive]`.
+/// Branch on [`Self::kind`]. The enum is not `#[non_exhaustive]` (root `AGENTS.md` R7).
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum DbOpenError {
     /// The configuration was refused before any connection.
     #[error(transparent)]
@@ -505,7 +504,6 @@ impl From<DbConfigProblem> for DbOpenError {
 
 /// A database configuration refused before connecting ([`DbOpenError::Config`]). Not retryable.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum DbConfigProblem {
     /// The database URL is empty or only whitespace.
     #[error("invalid database configuration: the database URL is empty")]
@@ -551,7 +549,6 @@ pub enum DbConfigProblem {
 /// A `MySQL` server Forge refuses at [`DatabaseOpen::open`], once it connected (#536):
 /// [`DbOpenError::Server`].
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-#[non_exhaustive]
 pub enum ServerProblem {
     /// The `MySQL` server is older than the oldest version Forge supports: an older one ignores
     /// `CHECK` constraints or fails a migration partway.

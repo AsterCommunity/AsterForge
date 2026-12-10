@@ -1840,9 +1840,7 @@ cutover: stop old instances before the new one migrates. (#139)
     - `Server(ServerProblem)`: `TooOld`, `Unsupported`, `VersionUnreadable` (were `DbError::Server*`).
 
     `DatabaseConfig::validate`, `DatabaseConfigInput::validate` and `resolve` return `DbConfigProblem`.
-  - `DbError`, `DbOpenError`, `DbConfigProblem`, `ServerProblem` and
-    `aster_forge_db_migration::ForgeMigrationsError` are `#[non_exhaustive]`: exhaustive matches
-    no longer compile.
+  - Classification:
     - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`) and
       `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
       as on `ForgeMigrationsError::kind()`.
