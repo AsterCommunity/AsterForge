@@ -81,10 +81,8 @@ async fn example() -> MetricResult<()> {
 use aster_forge_metrics::{MetricResult, MetricsProvider};
 
 fn metrics_routes(provider: MetricsProvider) -> axum::Router {
-    axum::Router::new().nest(
-        "/health",
-        aster_forge_observability::axum::prometheus_router(provider),
-    )
+    aster_forge_observability::axum::prometheus_router("/health/metrics")
+        .layer(axum::Extension(provider))
 }
 
 fn create() -> MetricResult<axum::Router> {
@@ -93,7 +91,7 @@ fn create() -> MetricResult<axum::Router> {
 }
 ```
 
-`prometheus_router(provider)` 返回自带 `Extension<MetricsProvider>` 的 Router，内部固定路径 `/metrics`；上例最终路径是 `/health/metrics`。要只保护 exposition，在 nest/merge 到产品 router **之前**为这个 metrics router 添加认证 layer。产品仍要保留一个 provider clone，用于最终 flush/shutdown。
+`prometheus_router(path)` 和 Actix 的 `prometheus_resource(path)` 是同一个契约（#614）：路径由产品决定，provider 由产品注入（Axum 用 `Extension<MetricsProvider>` layer，对应 Actix 的 `app_data`），没注入时返回 `503`，导出失败也是 `503`，都带 `no-store`。要只保护 exposition，在 merge 到产品 router **之前**为这个 metrics router 添加认证 layer。产品仍要保留一个 provider clone，用于最终 flush/shutdown。
 
 ## HTTP 契约与错误边界
 

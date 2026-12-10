@@ -1,22 +1,33 @@
-//! Injectable Axum exposition; authentication and paths belong to the product.
+//! Injectable Prometheus route. Products own its path, the provider they inject and the
+//! authentication layered over it, as with the Actix resource.
 
-/// Builds an Axum router that exposes the provider's Prometheus snapshot at `/metrics` with
-/// `no-store` cache headers. Export failures map to `503`; authentication and mount path belong
-/// to the product.
+/// Builds an Axum router that serves the injected provider's Prometheus snapshot at `path` with
+/// `no-store` cache headers, the Axum twin of `actix::prometheus_resource` (feature `actix`).
+/// The provider comes from an `axum::Extension<MetricsProvider>` the product layers on (the Axum
+/// counterpart of Actix `app_data`), for example
+/// `prometheus_router("/metrics").layer(axum::Extension(provider))`; this route reads no global
+/// state. Without it the route answers `503`, as does a failed export. Products layer
+/// authentication over the router so it runs before this handler.
 #[cfg(feature = "prometheus")]
-pub fn prometheus_router(provider: aster_forge_metrics::MetricsProvider) -> axum::Router {
-    axum::Router::new()
-        .route("/metrics", axum::routing::get(prometheus_metrics))
-        .layer(axum::Extension(provider))
+pub fn prometheus_router(path: &str) -> axum::Router {
+    axum::Router::new().route(path, axum::routing::get(prometheus_metrics))
 }
 
 #[cfg(feature = "prometheus")]
 async fn prometheus_metrics(
-    axum::Extension(provider): axum::Extension<aster_forge_metrics::MetricsProvider>,
+    provider: Option<axum::Extension<aster_forge_metrics::MetricsProvider>>,
 ) -> axum::response::Response {
     use axum::{
         http::{StatusCode, header},
         response::IntoResponse,
+    };
+    let Some(axum::Extension(provider)) = provider else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CACHE_CONTROL, "no-store")],
+            "metrics provider is unavailable",
+        )
+            .into_response();
     };
     match provider
         .export_prometheus(std::time::Duration::from_secs(5))
@@ -53,8 +64,24 @@ mod tests {
     };
     use tower::ServiceExt;
 
+    /// The same contract as the Actix resource: the product's path, `503` without an injected
+    /// provider, the exposition with `no-store` once injected, `503` after shutdown.
     #[tokio::test]
     async fn injected_axum_endpoint_preserves_format_status_and_provider_isolation() {
+        let response = prometheus_router("/metrics")
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"metrics provider is unavailable");
+
         let provider = MetricsProvider::builder()
             .with_prometheus()
             .unwrap()
@@ -68,12 +95,12 @@ mod tests {
             .unwrap()
             .remove(0);
         ProductCounter::from_handle(handle).unwrap().inc(&[], 3);
-        let router = prometheus_router(provider.clone());
+        let router = prometheus_router("/custom").layer(axum::Extension(provider.clone()));
         let response = router
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/metrics")
+                    .uri("/custom")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -100,7 +127,7 @@ mod tests {
         let response = router
             .oneshot(
                 Request::builder()
-                    .uri("/metrics")
+                    .uri("/custom")
                     .body(Body::empty())
                     .unwrap(),
             )
