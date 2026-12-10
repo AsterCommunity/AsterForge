@@ -242,6 +242,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
         .run()
         .await
         .expect("preflight"),
+        (),
     )
     .expect("reader store");
     let mut fresh = fresh_store
@@ -312,6 +313,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
         .run()
         .await
         .expect("preflight"),
+        (),
     )
     .expect("second store");
     let concurrent = create(&second, &writer, request("snap"))

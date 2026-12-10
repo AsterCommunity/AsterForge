@@ -542,6 +542,7 @@ pub(super) fn profile_from_id_token(
         display_name,
         preferred_username,
         claim_id,
+        tenant: None,
     })
 }
 

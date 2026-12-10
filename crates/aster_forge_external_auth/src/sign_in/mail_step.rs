@@ -15,8 +15,8 @@ use aster_forge_auth::verification::{
 };
 use aster_forge_auth::{AuthConnection, AuthTxn};
 use aster_forge_crypto::Sha256Hasher;
-use aster_forge_db::schema::ReverseDns;
 use aster_forge_db::transaction::{Attempt, with_transaction, with_transaction_retry};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
@@ -493,8 +493,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             {
                 ProviderCreated::Held(held) => break held,
                 ProviderCreated::UsernameTaken(back) => auth = back,
-                ProviderCreated::EmailTaken(_) => {
-                    // Taken since the look-up: its owner signs in to link.
+                ProviderCreated::EmailTaken { owner, .. } => {
+                    // Taken since the look-up (the owner read under a shared lock), judged as the
+                    // look-up judges it: one awaiting a claim is the administrator's, any other
+                    // owner signs in to link.
+                    if matches!(owner.standing(), EmailStanding::AwaitingClaim) {
+                        return Err(Abort::Refused(MailStepRejection::AskYourAdministrator));
+                    }
                     return Ok(MailStepConfirmation::SignInToLink {
                         return_path: flow.return_path.clone(),
                     });

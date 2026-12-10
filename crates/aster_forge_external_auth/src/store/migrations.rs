@@ -26,7 +26,7 @@ pub(crate) mod names;
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_external_auth::store::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-/// let identities = ExternalIdentityStore::connect(&ready)?;
+/// let identities = ExternalIdentityStore::connect(&ready, ())?;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {

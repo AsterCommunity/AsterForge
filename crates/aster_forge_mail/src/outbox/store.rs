@@ -12,10 +12,11 @@
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{KeyOrdered, StampError};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem, storable};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
@@ -160,7 +161,7 @@ const CLAIM_WAIT: WaitBound =
 
 /// The mail outbox store over `aster_forge_mail_outbox`.
 ///
-/// Built once at startup with [`ForgeStore::connect_with`] (the process's runtime id, recorded
+/// Built once at startup with [`ForgeStore::connect`] (the process's runtime id, recorded
 /// in `claimed_by`) and cloned where mail is enqueued or dispatched (clones share the pool).
 /// Products enqueue with [`Self::create_in`] (in a transaction: their own, or one opened for the
 /// mail alone), dispatch with [`MailOutboxConsumer`](crate::MailOutboxConsumer), and read the
@@ -202,7 +203,7 @@ pub struct MailOutboxStore {
     instance: RuntimeId,
 }
 
-/// Built with `MailOutboxStore::connect_with(&ready, instance)`: `instance` is the process's
+/// Built with `MailOutboxStore::connect(&ready, instance)`: `instance` is the process's
 /// runtime id, generated once at startup with `RuntimeId::generate` and shared with the runtime
 /// lease, which every claim records in `claimed_by` for operators.
 impl ForgeStore for MailOutboxStore {

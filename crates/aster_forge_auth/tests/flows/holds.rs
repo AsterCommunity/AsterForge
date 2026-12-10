@@ -22,7 +22,7 @@ enum Registered {
 /// The account store and the flows on `db`, reading the world's clock.
 async fn stores_on(world: &World, db: &DatabaseConnection) -> (AccountStore, AccountFlows<Hooks>) {
     let ready = ready_on(db, &world.clock).await;
-    let accounts = AccountStore::connect_with(
+    let accounts = AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

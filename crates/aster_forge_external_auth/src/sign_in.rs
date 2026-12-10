@@ -96,8 +96,8 @@ impl ExternalStores {
         Ok(Self {
             db: db.clone(),
             accounts,
-            identities: ExternalIdentityStore::connect(ready)?,
-            flows: ExternalAuthFlowStore::connect(ready)?,
+            identities: ExternalIdentityStore::connect(ready, ())?,
+            flows: ExternalAuthFlowStore::connect(ready, ())?,
             tokens,
             cooldowns,
             mail_wakeup,

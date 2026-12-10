@@ -42,6 +42,7 @@ fn microsoft_profile_overrides_force_email_unverified() {
         display_name: Some("User".to_string()),
         preferred_username: None,
         claim_id: None,
+        tenant: None,
     };
 
     apply_microsoft_profile_overrides(&mut profile);
@@ -310,6 +311,27 @@ fn microsoft_issuer_validation_rejects_mismatches() {
     }
 }
 
+/// The claim id `entra_claim_id` reads from `token` (compact, its issuer `issuer`), as the
+/// exchange calls it.
+fn claim_of(
+    provider: &ExternalAuthProviderConfig,
+    token: &str,
+    issuer: &str,
+) -> Result<Option<ExternalId>> {
+    let payload = verified_payload(token);
+    let tenant = payload
+        .as_ref()
+        .and_then(|payload| token_tenant(payload, issuer));
+    entra_claim_id(provider, payload.as_ref(), tenant.as_ref(), issuer)
+}
+
+/// The tenant `token_tenant` reads from `token`.
+fn tenant_of(token: &str, issuer: &str) -> Option<MicrosoftTenantId> {
+    verified_payload(token)
+        .as_ref()
+        .and_then(|payload| token_tenant(payload, issuer))
+}
+
 /// A compact token whose payload is `claims` (the signature part is a placeholder: the exchange
 /// checks it before `entra_claim_id` reads the payload).
 fn token(claims: &serde_json::Value) -> String {
@@ -318,13 +340,12 @@ fn token(claims: &serde_json::Value) -> String {
     format!("eyJhbGciOiJSUzI1NiJ9.{payload}.signature")
 }
 
-fn single_tenant() -> ExternalAuthProviderConfig {
-    ExternalAuthProviderConfig {
-        issuer_url: Some(format!(
-            "https://login.microsoftonline.com/{TENANT_ID}/v2.0"
-        )),
-        ..provider()
-    }
+fn single_tenant(tenant: &str) -> ExternalAuthProviderConfig {
+    let mut provider = provider();
+    provider.options.microsoft = Some(crate::provider::MicrosoftExternalAuthProviderOptions::new(
+        tenant,
+    ));
+    provider
 }
 
 /// The Entra object id claims only in a single tenant, and only from a token of that tenant;
@@ -334,7 +355,7 @@ fn entra_object_ids_claim_in_one_tenant() {
     let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
     let own = token(&serde_json::json!({ "oid": "ABC-1", "tid": TENANT_ID }));
     assert_eq!(
-        entra_claim_id(&single_tenant(), &own, &issuer).expect("claim"),
+        claim_of(&single_tenant(TENANT_ID), &own, &issuer).expect("claim"),
         Some(ExternalId {
             kind: IdKind::EntraOid,
             issuer: issuer.clone(),
@@ -343,25 +364,25 @@ fn entra_object_ids_claim_in_one_tenant() {
     );
     let other = token(&serde_json::json!({ "oid": "abc-1", "tid": OTHER_TENANT_ID }));
     assert_eq!(
-        entra_claim_id(&single_tenant(), &other, &issuer).expect("claim"),
+        claim_of(&single_tenant(TENANT_ID), &other, &issuer).expect("claim"),
         None
     );
     let no_oid = token(&serde_json::json!({ "tid": TENANT_ID }));
     assert_eq!(
-        entra_claim_id(&single_tenant(), &no_oid, &issuer).expect("claim"),
+        claim_of(&single_tenant(TENANT_ID), &no_oid, &issuer).expect("claim"),
         None
     );
     assert_eq!(
-        entra_claim_id(&single_tenant(), "not-a-token", &issuer).expect("claim"),
+        claim_of(&single_tenant(TENANT_ID), "not-a-token", &issuer).expect("claim"),
         None
     );
     assert_eq!(
-        entra_claim_id(&provider(), &own, &issuer).expect("claim"),
+        claim_of(&provider(), &own, &issuer).expect("claim"),
         None,
         "multi-tenant (`common`): no claims"
     );
     assert_eq!(
-        claim_source(&single_tenant()).expect("source"),
+        claim_source(&single_tenant(TENANT_ID)).expect("source"),
         Some(crate::flow::ClaimSource {
             kind: IdKind::EntraOid,
             issuer,
@@ -390,4 +411,98 @@ fn a_verified_token_displays_as_it_was_received() {
     let token: openidconnect::core::CoreIdToken =
         serde_json::from_value(serde_json::Value::String(compact.clone())).expect("a token");
     assert_eq!(token.to_string(), compact);
+}
+
+/// A trusted tenant (m5, O45): only a Microsoft provider configured with that one tenant; a
+/// multi-tenant alias, another kind and another tenant are refused with the reason.
+#[test]
+fn a_trusted_tenant_is_the_configured_single_tenant() {
+    let refused = |provider: &ExternalAuthProviderConfig, tenant: &str| match trusted_tenant(
+        provider, tenant,
+    ) {
+        Err(ExternalAuthError::InvalidInput {
+            field: "trusted_tenant",
+            problem,
+        }) => problem,
+        other => panic!("refused, not {other:?}"),
+    };
+    let trusted = trusted_tenant(&single_tenant(TENANT_ID), &TENANT_ID.to_ascii_uppercase())
+        .expect("the configured tenant");
+    assert_eq!(trusted.as_str(), TENANT_ID);
+    for alias in ["common", "organizations", "consumers", "not-a-tenant"] {
+        assert_eq!(
+            refused(&single_tenant(TENANT_ID), alias),
+            ExternalAuthFieldProblem::NotSingleTenant,
+            "{alias}"
+        );
+    }
+    assert_eq!(
+        refused(&single_tenant(OTHER_TENANT_ID), TENANT_ID),
+        ExternalAuthFieldProblem::NotConfiguredTenant
+    );
+    for alias in ["common", "organizations"] {
+        assert_eq!(
+            refused(&single_tenant(alias), TENANT_ID),
+            ExternalAuthFieldProblem::NotConfiguredTenant,
+            "a multi-tenant provider: {alias}"
+        );
+    }
+    let mut google = single_tenant(TENANT_ID);
+    google.provider_kind = ExternalAuthProviderKind::Google;
+    assert_eq!(
+        refused(&google, TENANT_ID),
+        ExternalAuthFieldProblem::NotSupported
+    );
+}
+
+/// The tenant a verified token reports: its `tid`, only when its issuer is that tenant's.
+#[test]
+fn a_token_reports_the_tenant_that_issued_it() {
+    use base64::Engine as _;
+    let token = |claims: serde_json::Value| {
+        let encode = |value: &serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+        };
+        format!(
+            "{}.{}.c2lnbmF0dXJl",
+            encode(&serde_json::json!({ "alg": "RS256" })),
+            encode(&claims)
+        )
+    };
+    let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
+    assert_eq!(
+        tenant_of(&token(serde_json::json!({ "tid": TENANT_ID })), &issuer)
+            .map(|tenant| tenant.as_str().to_owned()),
+        Some(TENANT_ID.to_owned())
+    );
+    assert_eq!(
+        tenant_of(
+            &token(serde_json::json!({ "tid": TENANT_ID.to_ascii_uppercase() })),
+            &issuer
+        )
+        .map(|tenant| tenant.as_str().to_owned()),
+        Some(TENANT_ID.to_owned()),
+        "case"
+    );
+    assert_eq!(
+        tenant_of(
+            &token(serde_json::json!({ "tid": OTHER_TENANT_ID })),
+            &issuer
+        ),
+        None,
+        "another tenant's tid"
+    );
+    assert_eq!(
+        tenant_of(&token(serde_json::json!({ "tid": "common" })), &issuer),
+        None
+    );
+    assert_eq!(tenant_of(&token(serde_json::json!({})), &issuer), None);
+    assert_eq!(
+        tenant_of(
+            &token(serde_json::json!({ "tid": TENANT_ID })),
+            "https://login.microsoftonline.com/common/v2.0"
+        ),
+        None,
+        "an issuer of no tenant"
+    );
 }

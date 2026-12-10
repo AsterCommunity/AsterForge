@@ -466,6 +466,7 @@ pub(super) fn profile_from_userinfo(
                 .unwrap_or("preferred_username"),
         )),
         claim_id,
+        tenant: None,
     })
 }
 

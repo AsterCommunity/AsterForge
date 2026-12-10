@@ -321,8 +321,9 @@ async fn the_ask_at_the_cap_starts_again(backend: Backend) {
         .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
         .expect("now");
     let past_the_flow = now + chrono::TimeDelta::hours(2);
-    let world = world_with_token_clock(
+    let world = world_with(
         db,
+        UsernamePolicy::ASCII_4_TO_16,
         Arc::new(aster_forge_utils::time::ManualClock::new(past_the_flow)),
     )
     .await;

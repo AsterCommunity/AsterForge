@@ -425,7 +425,7 @@ async fn one_attempt_budget(world: &World) -> SecondFactorBudget {
             NonZeroU32::new(1).expect("burst"),
         )
         .expect("limit"),
-        aster_forge_db::schema::ReverseDns::new("com.example.test.one-attempt"),
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.one-attempt"),
         GcraFallback::Local,
     )
 }

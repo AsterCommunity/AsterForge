@@ -31,11 +31,12 @@ use aster_forge_cache::{
     CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns};
+use aster_forge_db::schema::{ForgeReady, ForgeStore};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 use database_support::{Backend, NoProduct, lock};
@@ -115,7 +116,7 @@ async fn issue_code_and_link(
 /// The token store under fixed keys.
 fn token_store(ready: &ForgeReady) -> VerificationTokenStore {
     let keys = TokenKeys::derive(&master());
-    VerificationTokenStore::connect_with(ready, keys).expect("store")
+    VerificationTokenStore::connect(ready, keys).expect("store")
 }
 
 #[tokio::test]
@@ -123,7 +124,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
-    let accounts = AccountStore::connect_with(
+    let accounts = AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )
@@ -228,7 +229,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
 async fn cooldowns_log_each_decision_with_the_wait() {
     let (database, db) = Backend::Sqlite.open().await;
     let ready = ready(&db, Arc::new(ManualClock::new(at(T0)))).await;
-    let store = CooldownStore::connect_with(&ready, CooldownKey::derive(&master())).expect("store");
+    let store = CooldownStore::connect(&ready, CooldownKey::derive(&master())).expect("store");
     let address = aster_forge_validation::email::NormalizedEmail::parse("canary@example.com")
         .expect("address");
     let period = CooldownPeriod::secs::<60>();
@@ -280,13 +281,13 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
-    let accounts = AccountStore::connect_with(
+    let accounts = AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )
     .expect("account store");
     let keys = MfaSecretKeys::new(MasterKey::generate());
-    let store = MfaStore::connect_with(&ready, keys.clone()).expect("store");
+    let store = MfaStore::connect(&ready, keys.clone()).expect("store");
     let flows = no_email_codes_support::flows(&ready, keys.clone(), &master(), clock.clone()).await;
     let totp_import = TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock.clone()));
     let limiter = GcraLimiter::new(

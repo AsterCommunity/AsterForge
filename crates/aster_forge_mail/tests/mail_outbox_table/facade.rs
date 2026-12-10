@@ -7,8 +7,7 @@ use super::*;
 pub(super) async fn facade_round_trip(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(0, 2));
-    let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let address = format!("{}@example.com", long("a", 255 - "@example.com".len()));
     // A product's own code at the column's width.
     let code = format!("share_notice_{}", long("x", 64 - "share_notice_".len()));
@@ -63,7 +62,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
 /// Invalid requests are refused before anything is written, exactly one byte past each limit.
 pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -152,7 +151,7 @@ impl std::fmt::Display for ProductError {
 /// transaction, lent or not, finds the row.
 pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -235,8 +234,7 @@ pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(10, 0));
-    let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let scenario = Scenario::new();
     let inserted = scenario
         .arm("mail_outbox_create.after_insert")

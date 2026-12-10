@@ -142,12 +142,12 @@ aster_forge_audit_logs
 表和全部索引由本 crate 的迁移集合创建。产品 extend 它，启动时走 `run_product_migrations`，再用返回的 `ForgeReady` 构造 store：
 
 ```rust
-use aster_forge_db::ForgeStore;
+use aster_forge_db::schema::ForgeStore;
 
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_audit::migrations());
 let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let audit = aster_forge_audit::AuditLogStore::connect(&ready)?;
+let audit = aster_forge_audit::AuditLogStore::connect(&ready, ())?;
 ```
 
 - 条目以 `com.astercosm.forge.audit/m20261204_000001_audit_logs` 记录在 `aster_forge_migrations`；领域常量 `aster_forge_audit::DOMAIN` 同时是 store 的 `ForgeStore::DOMAIN`。
@@ -420,7 +420,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | 删除的 API | 新接入方式 |
 | --- | --- |
 | `aster_forge_db` 的 `audit-log` feature 与 `audit_log` 模块 | `aster_forge_audit` 的 `store` feature |
-| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect(&ready)`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
+| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect(&ready, ())`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
 | `create_audit_log_row` / `create_audit_log_requests` / `create_audit_log_rows` 等自由函数 | `AuditLogStore` 的方法；事务内写入用 `create_in` / `create_many_in` |
 | `AuditLogDbStore::create_many(Vec<ActiveModel>)`、`create_many_requests` | `create_many(Vec<AuditLogCreate>)` |
 | `audit_log::Model`（查询结果） | `AuditLogEntry` |

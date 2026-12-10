@@ -50,6 +50,7 @@ fn profile_shows_only_the_namespace_and_presence() {
         display_name: Some("Canary Person".into()),
         preferred_username: None,
         claim_id: None,
+        tenant: None,
     };
     let debug = format!("{profile:?}");
     assert_hidden(&debug);

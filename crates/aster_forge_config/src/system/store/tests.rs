@@ -94,7 +94,7 @@ async fn store_on(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> S
     )
     .await
     .expect("the config migrations run");
-    SystemConfigStore::connect_with(&ready, config).expect("the store connects")
+    SystemConfigStore::connect(&ready, config).expect("the store connects")
 }
 
 async fn sqlite_store() -> SystemConfigStore {
@@ -498,7 +498,7 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     )
     .await
     .expect("the config migrations run");
-    let store = SystemConfigStore::connect_with(&ready, CONFIG).expect("the store connects");
+    let store = SystemConfigStore::connect(&ready, CONFIG).expect("the store connects");
 
     let refused = store
         .ensure_system_value_if_missing(&checked(PRIMARY_KEY, "value"))

@@ -99,7 +99,7 @@ impl Leases {
     /// The store from `ready`, which was made with [`Self::clock`]'s `clock`.
     fn connect(ready: &ForgeReady, clock: ManualClock) -> Self {
         Self {
-            store: RuntimeLeaseDbStore::connect(ready).expect("store"),
+            store: RuntimeLeaseDbStore::connect(ready, ()).expect("store"),
             clock,
         }
     }
@@ -225,7 +225,7 @@ async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLe
     .run()
     .await
     .expect("preflight");
-    RuntimeLeaseDbStore::connect(&ready).expect("store")
+    RuntimeLeaseDbStore::connect(&ready, ()).expect("store")
 }
 
 /// Who holds `lease` when the store's clock reads `now`.
@@ -263,7 +263,7 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
         ready
             .tables()
             .iter()
-            .map(aster_forge_db::TableSpec::table)
+            .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
         [TABLE]
     );
@@ -282,7 +282,7 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
     .run()
     .await
     .expect("preflight");
-    RuntimeLeaseDbStore::connect(&preflight).expect("store from the preflight");
+    RuntimeLeaseDbStore::connect(&preflight, ()).expect("store from the preflight");
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -301,7 +301,7 @@ async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
     )
     .await
     .expect("no domain");
-    let error = RuntimeLeaseDbStore::connect(&ready).expect_err("runtime not extended");
+    let error = RuntimeLeaseDbStore::connect(&ready, ()).expect_err("runtime not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(

@@ -15,9 +15,10 @@ use aster_forge_auth::stage::Flow;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -122,7 +123,8 @@ impl LoginFlow {
 pub(crate) struct PendingIdentity<'a> {
     pub(crate) namespace: &'a IdentityNamespace,
     pub(crate) subject: &'a IdentitySubject,
-    /// The email the provider asserted as verified.
+    /// The address the provider vouches for, as judged under its lock (verified, or
+    /// authoritative): never one only its raw verified flag reported.
     pub(crate) provider_email: Option<&'a str>,
     pub(crate) display_name: Option<&'a str>,
     pub(crate) preferred_username: Option<&'a str>,
@@ -376,8 +378,12 @@ impl ExternalAuthFlowStore {
     /// Creates the pending flow `flow` for the identity a callback reported, from the login flow
     /// `origin` that callback consumed: it copies the provider, the browser binding and the
     /// return path, so the flow continues only in the browser that started the sign-in. It
-    /// expires `lifetime` after the insert. At any stage: the row's key is a fresh 256-bit hash
-    /// nobody else locks, so the external flows write it after the provider's lock.
+    /// expires `lifetime` after the insert. At any stage, as the transaction's last write: the
+    /// row's key is a fresh 256-bit hash, but on `MySQL` the insert lands in ranges others lock
+    /// (the epoch placeholder `expires_at` inside the expiry sweep's next-key locks, a gap of the
+    /// primary key that a lookup of an unknown hash locks). Those lockers never wait on the
+    /// provider, a username claim or an account, so writing it last, after the provider's lock,
+    /// forms no cycle; at worst it waits behind one sweep batch.
     ///
     /// # Errors
     ///

@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use crate::provider::MicrosoftTenantId;
+
 /// What a redacting `Debug` shows in place of a hidden value.
 pub(crate) const REDACTED: &str = "<redacted>";
 
@@ -85,12 +87,15 @@ pub struct ExternalAuthProfile {
     /// The immutable id a prepared account may be claimed by (design §2.7): crate-private, so
     /// only this crate's built-in drivers set it ([`Self::claim_id`]).
     pub(crate) claim_id: Option<ExternalId>,
+    /// The Microsoft tenant that issued the token: crate-private, so only this crate's Microsoft
+    /// driver sets it ([`Self::tenant`]).
+    pub(crate) tenant: Option<MicrosoftTenantId>,
 }
 
 impl ExternalAuthProfile {
-    /// A profile of `subject` at `identity_namespace`, without an address, names or a claim id:
-    /// for a product's own driver (its fields are public) and for tests. Only the built-in
-    /// drivers report a claim id.
+    /// A profile of `subject` at `identity_namespace`, without an address, names, a claim id or
+    /// a tenant: for a product's own driver (its fields are public) and for tests. Only the
+    /// built-in drivers report a claim id or a tenant.
     #[must_use]
     pub const fn new(identity_namespace: String, subject: String) -> Self {
         Self {
@@ -101,6 +106,7 @@ impl ExternalAuthProfile {
             display_name: None,
             preferred_username: None,
             claim_id: None,
+            tenant: None,
         }
     }
 
@@ -111,6 +117,14 @@ impl ExternalAuthProfile {
     #[must_use]
     pub const fn claim_id(&self) -> Option<&ExternalId> {
         self.claim_id.as_ref()
+    }
+
+    /// The Microsoft tenant that issued the token: reported only by the built-in Microsoft
+    /// driver, from the verified token, when its `tid` equals its issuer's tenant. A trusted
+    /// tenant (`ProviderPolicy::trusted_tenant`) vouches only for sign-ins it issued.
+    #[must_use]
+    pub const fn tenant(&self) -> Option<&MicrosoftTenantId> {
+        self.tenant.as_ref()
     }
 }
 
@@ -188,6 +202,7 @@ impl fmt::Debug for ExternalAuthProfile {
                 &presence(self.preferred_username.as_ref()),
             )
             .field("claim_id", &self.claim_id)
+            .field("tenant", &self.tenant)
             .finish()
     }
 }

@@ -134,7 +134,7 @@ async fn clocked(db: &DatabaseConnection) -> Clocked {
     .await
     .expect("migrate");
     Clocked {
-        store: AuditLogStore::connect(&ready).expect("store"),
+        store: AuditLogStore::connect(&ready, ()).expect("store"),
         clock,
     }
 }

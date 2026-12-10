@@ -28,8 +28,7 @@ pub(crate) mod item {
 }
 
 fn sql(backend: DatabaseBackend) -> String {
-    item::Entity::find_by_id(1)
-        .for_update_on(backend)
+    super::for_update_on(item::Entity::find_by_id(1), backend)
         .build(backend)
         .to_string()
 }

@@ -306,8 +306,15 @@ cutover: stop old instances before the new one migrates. (#139)
   `FirstFactor::provider`, `AccountStore::find_by_email_in`,
   `AccountFlows::create_from_provider_in` / `prove_through_provider_in`, the
   `account_created_in` hook, `AccountEvent::{CreatedThroughProvider, ProvenThroughProvider}`.
+  A trusted Microsoft tenant (`ProviderPolicy::trusted_tenant: Option<MicrosoftTenantId>`, only
+  from `provider::microsoft::trusted_tenant`, which refuses another kind, `common`,
+  `organizations`, `consumers` and a tenant the provider isn't configured with) vouches for the
+  authoritative domains only in tokens it issued (`ExternalAuthProfile::tenant()`, nOAuth).
   **Breaking for the unreleased API:** the new required hook; products drop
-  `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`.
+  `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`;
+  `ExternalAuthProfile` gains a crate-private `tenant` (build one with `ExternalAuthProfile::new`);
+  `ProviderCreated::EmailTaken { auth, owner }`; `ExternalAuthFieldProblem::{NotSingleTenant,
+  NotConfiguredTenant}`.
 - **Accounts prepared in advance (#230, K9)** — `AccountFlows::create_prepared_in` creates an
   account awaiting its claim by `ClaimMethod::{ExternalId, AuthoritativeEmail}`, checked under the
   provider's exclusive lock (`ExternalFlows::claim_method_workable` answers the form first); a new
@@ -315,7 +322,9 @@ cutover: stop old instances before the new one migrates. (#139)
   `provider::claim_source`: OIDC and Google `sub`, GitHub `id`, single-tenant Entra `oid`) or
   authoritative address (equal to the account's under its lock) matches claims it
   (`SignedInHow::Claimed`, `FlowMail::AccountClaimed`, `AccountEvent::Claimed`); K7's creation
-  re-reads the preparations under the provider's lock (a hit answers `TryAgain`), and so do the mail step's creation and the link page, from the claim id the pending flow now keeps (`claim_id_kind`, `claim_issuer`, `claim_external_id`). "Reset sign-in"
+  re-reads the preparations under the provider's lock (a hit answers `TryAgain`), and so do the mail
+  step's creation and the link page, from the claim id the pending flow now keeps (`claim_id_kind`,
+  `claim_issuer`, `claim_external_id`). "Reset sign-in"
   (`AdminChange::ResetSignIn(method)`) removes every way in and prepares the account; a temporary
   password, a deletion and (by authority) a new address remove the preparation;
   `AccountFlows::recover_in` is the offline recovery. New table
@@ -1744,7 +1753,7 @@ cutover: stop old instances before the new one migrates. (#139)
   - Runtime lease ids and scheduled task ids, namespaces and names compare byte for byte on MySQL
     (`utf8mb4_0900_bin`).
   - `RuntimeLeaseStoreError::SchemaOutdated` now carries an
-    `aster_forge_db::SchemaGap` naming the missing table or columns. It checks
+    `aster_forge_db::schema::SchemaGap` naming the missing table or columns. It checks
     every column the store uses and names no migration.
   - A runtime-only consumer depends on `aster_forge_db` alone; CI checks that
     no table feature pulls in the migration crate or `sea-orm-migration`.
@@ -1881,12 +1890,12 @@ cutover: stop old instances before the new one migrates. (#139)
   the test-only escape hatch `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`
   (exactly `1`; changing it reruns the check). Dev-derived profiles are not
   guarded; aster-automation's dependency-graph guard covers them.
-- **Read snapshots** — `transaction::with_read_snapshot` /
-  `begin_read_snapshot` run several reads against one committed snapshot
+- **Read snapshots** — `transaction::with_read_snapshot` runs several reads against one committed
+  snapshot
   (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on
-  SQLite) and always release it with a rollback.
+  SQLite) and always releases it with a rollback.
 - **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
-  `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
+  `all_for_update`) applies `FOR UPDATE` on PostgreSQL/MySQL
   and relies on the single-connection SQLite writer otherwise.
 - **Prometheus scrape Basic auth** — `aster_forge_middleware` gains a
   `metrics-auth` feature with `actix::metrics_auth::MetricsBasicAuth` and
@@ -2004,6 +2013,107 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **`aster_forge_webdav`, `aster_forge_xml`: both WebDAV transports take the origin the same way,
+  and XML refuses every DTD with no switch (breaking, #619)** — the Actix transport took the
+  request's origin from `connection_info()`, which trusts `Forwarded` and `X-Forwarded-*`, while the
+  Axum transport read `X-Forwarded-Proto`; the two dropped or refused a response header they could
+  not carry differently; the XML DTD switch was never enabled or tested; and three WebDAV-only
+  error variants lived in the generic XML crate.
+  - `transport::{actix, axum}::{request_head, request_target}` take `origin:
+    Option<&DavRequestOrigin>`: the product's configured origin, else the request's own target
+    authority or its one `Host` ([RFC 9110 §7.2](https://www.rfc-editor.org/rfc/rfc9110#section-7.2);
+    none, two or an invalid one is 400 per [RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)).
+    `Forwarded` and `X-Forwarded-*` are never read
+    ([RFC 7239 §8](https://www.rfc-editor.org/rfc/rfc7239#section-8)). `DavRequestOrigin` is
+    parsed once from `"https://dav.example"` (`FromStr`, `DavRequestOriginError`); its fields are
+    private, and the absolute URIs of `Destination` (RFC 4918 §10.3) and `If` (§10.4) are compared
+    with it (scheme and host without case, default ports). `wire::headers::destination_relative_path`
+    takes `&DavRequestOrigin` instead of a scheme and host.
+  - Both adapters carry every response header line, repeated ones included, and answer 500 for a
+    header the framework cannot carry (Actix dropped it). One suite, `tests/transport.rs`, runs
+    each case through both.
+  - `aster_forge_xml`: `ParseOptions::allow_dtd`, `XmlSafetyPolicy::reject_doctype` and
+    `XmlStreamEvent::DocType` are gone; a document type declaration is always
+    `XmlSafetyError::ExternalEntity`, which WebDAV answers with `DAV:no-external-entities`
+    ([RFC 4918 §20.6](https://www.rfc-editor.org/rfc/rfc4918#section-20.6)).
+    `XmlDataProblem::{ConflictingNamespaceBinding, ConflictingDefaultNamespace, InvalidStatusCode}`
+    move into `aster_forge_webdav`, which alone produced them.
+
+  | Before | After |
+  | --- | --- |
+  | `transport::actix::request_target(&req, prefix)` (origin from `connection_info()`) | `transport::actix::request_target(&req, prefix, Some(&origin))` or `None` for the request's `Host` |
+  | `transport::axum::request_head(&req, prefix)` (scheme from `X-Forwarded-Proto`) | `transport::axum::request_head(&req, prefix, Some(&origin))` |
+  | `DavRequestOrigin { scheme, host }` | `"https://dav.example".parse::<DavRequestOrigin>()?` |
+  | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
+  | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
+
+- **One `ForgeStore::connect` (breaking, #611)** — `connect(&ready, config)` is the one way to
+  build a store; `connect_with` is gone, and a store without configuration (`Config = ()`) passes
+  `()`: `AuditLogStore::connect(&ready, ())`. Migration, for `ForgeStore` calls only (not sqlx's
+  `connect_with` or `NoSecondFactors::connect`): `Store::connect_with(&ready, config)` becomes
+  `Store::connect(&ready, config)`, and `Store::connect(&ready)` becomes `Store::connect(&ready, ())`.
+- **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
+  - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
+    `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return
+    the `Locked` witness. The rest of the sea-orm / sea-query lock family (`lock`,
+    `lock_with_behavior`, `lock_shared`, `lock_with_tables*`, `SelectStatement::lock_exclusive`)
+    still bypasses the witness; #622 tracks closing it.
+  - One path per item: `aster_forge_db::schema` is a public module (no longer `doc(hidden)`) and
+    the crate root no longer re-exports its types; use `aster_forge_db::schema::{ForgeReady,
+    ForgeStore, TableSpec, Verified, SchemaPreflight, StoreNotReady, …}`.
+  - No cross-crate re-exports: `aster_forge_db::schema::ReverseDns` (use
+    `aster_forge_utils::reverse_dns::ReverseDns`), `aster_forge_db::sort::SortOrder` (use
+    `aster_forge_api::SortOrder`), `aster_forge_db_migration::ForgeReady` (use
+    `aster_forge_db::schema::ForgeReady`), `aster_forge_redis::redis` and
+    `aster_forge_redis::ConnectionManager` (use the `redis` crate) are removed.
+  - `retry::with_retry`, its `attempt_timeout` and `DbError::Timeout` are removed: Forge retries
+    whole transactions only. `RetryConfig` is the transaction runners' budget, with
+    `base_delay` / `max_delay` as `Duration` (were `base_delay_ms` / `max_delay_ms`);
+    `RetryConfig::connection()` and its `Default` are crate-private. The startup connect retry's
+    WARN and DEBUG no longer carry an `outcome` field: without the attempt timeout it was always
+    `failed`.
+  - Removed for having no caller: `transaction::begin_read_snapshot` (use `with_read_snapshot`),
+    `aster_forge_db_migration::verify_forge_migrations_applied` with the
+    `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
+    `sqlite_fts_up_statements_with_rowid`.
+- **`aster_forge_webdav`: an exceeded quota answers 507 with `DAV:quota-not-exceeded`; the event
+  sink leaves the ports; a sabre PATCH's body policy is `Stream` (breaking, #618)** — the two gaps
+  left by #618's acceptance check, and the PATCH body policy.
+  - `DavBackendErrorKind::InsufficientStorage` splits into `QuotaExceeded` and `StorageLimit`.
+    `StorageLimit` is a server-side storage or resource limit that is neither quota nor disk (a
+    walk limit, a memory budget): a plain 507 (RFC 4918 §11.5) with no RFC 4331 precondition,
+    also in a COPY/MOVE/DELETE 207 entry. For `QuotaExceeded`, PUT, PATCH and MKCOL
+    answer it with 507 and `<D:error><D:quota-not-exceeded/></D:error>`
+    ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)). A COPY or MOVE step
+    reported through `DavMutationStepError::from_backend` becomes the new
+    `DavMutationStepError::QuotaExceeded { role }`, and then `DavMutationFailure::quota_exceeded`,
+    which carries the same precondition in its 207 entry or its direct 507; a quota refusal the
+    enumerator reports while a COPY/MOVE/DELETE lists a member keeps it too. New
+    `DavErrorCondition::QuotaNotExceeded`. A backend failure of a step goes through
+    `from_backend`, which keeps the quota precondition and gives `StorageLimit` a plain 507.
+    `DavMutationFailure::lock_path` is removed: the response composers read the failure's
+    precondition themselves, and nothing else called it. There is no kind for physical storage
+    that is full (`DAV:sufficient-disk-space`): no backend reports it to WebDAV yet (Drive's WebDAV
+    writes map every I/O error, a full disk included, to one internal failure). Forge's own walk
+    limit (more members than `maximum_directory_entries`) is a
+    `DavDirectoryReadError::PageLimitExceeded` instead of a backend error kind.
+  - The event sink is removed: Forge never published an event, so `DavEventSink`,
+    `publish_non_authoritative`, `NoopDavEventSink` and `DavObservationError` described a port
+    only the product called. The event values (`DavEvent`, `DavOperation`, `DavEventOutcome`,
+    `DavOperationObservations`, `DavStreamOutcome`, `DavProtocolFailureClass`) move from
+    `ports::event` to `observe`, as helpers a product uses with a sink of its own.
+  - `DavCapabilitySnapshot::body_policy(Patch)` is `Some(DavBodyPolicy::Stream)` when the sabre/dav
+    partial update is declared (it was `None`), so a product hands the transport's stream to
+    `patch` as it does to `put`.
+
+  | Before | After |
+  | --- | --- |
+  | `DavBackendErrorKind::InsufficientStorage` for a quota refusal | `DavBackendErrorKind::QuotaExceeded` (507 with `DAV:quota-not-exceeded`) |
+  | `DavBackendErrorKind::InsufficientStorage` for a traversal limit or a lock/metadata budget | `DavBackendErrorKind::StorageLimit` (plain 507; from the lock port it converts to `DavLockError::LimitExceeded`, the one representation there) |
+  | `DavBackendErrorKind::InsufficientStorage` for any other failure | `DavBackendErrorKind::Internal` (500) |
+  | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
+  | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |
 
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —

@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use http::header::HeaderMap;
-use http::uri::Authority;
 use http::{StatusCode, Uri};
 
 use crate::methods::lock::active_locks;
@@ -14,6 +13,7 @@ use crate::{
         DavIfStateResolver, DavLockSystem, DavMetaData, DavRequestResource, DavResolve,
         DavResolveError, DavTarget,
     },
+    wire::request::DavRequestOrigin,
 };
 use aster_forge_utils::http_validators;
 use std::future::Future;
@@ -283,8 +283,7 @@ pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolE
 pub fn destination_relative_path(
     headers: &HeaderMap,
     prefix: &str,
-    request_scheme: &str,
-    request_host: &str,
+    origin: &DavRequestOrigin,
 ) -> Result<Destination, DavProtocolError> {
     let raw = headers
         .get("Destination")
@@ -297,7 +296,7 @@ pub fn destination_relative_path(
         .map_err(|_| DavProtocolError::bad_request("Invalid Destination header"))?;
     match (uri.scheme_str(), uri.authority()) {
         (Some(scheme), Some(authority)) => {
-            if !origin_authority_matches(scheme, authority, request_scheme, request_host) {
+            if !origin.names(scheme, authority) {
                 return Err(DavProtocolError::bad_request(
                     "Destination must stay on this WebDAV server",
                 ));
@@ -359,16 +358,13 @@ pub async fn enforce_if_header<R: DavIfStateResolver>(
         return Ok(());
     };
     let request_target = request.target();
-    let (request_scheme, request_host) = (head.origin.scheme.as_str(), head.origin.host.as_str());
 
     let unmapped = DavIfResourceState::default();
     let request_resource = request_target.path().segments().collect::<Vec<_>>();
     let mut states: Vec<(Vec<String>, DavIfResourceState)> = Vec::new();
     for group in &if_header.groups {
         let path = match group.tagged_path.as_deref() {
-            Some(tagged_path) => {
-                tagged_dav_path(prefix, tagged_path, request_scheme, request_host)?
-            }
+            Some(tagged_path) => tagged_dav_path(prefix, tagged_path, &head.origin)?,
             None => Some(request_target.path().clone()),
         };
         let state = match path {
@@ -490,15 +486,14 @@ fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> boo
 fn tagged_dav_path(
     prefix: &str,
     tagged_path: &str,
-    request_scheme: &str,
-    request_host: &str,
+    origin: &DavRequestOrigin,
 ) -> Result<Option<DavPath>, DavProtocolError> {
     let uri: Uri = tagged_path
         .parse()
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))?;
     let path = match (uri.scheme_str(), uri.authority()) {
         (Some(scheme), Some(authority)) => {
-            if !origin_authority_matches(scheme, authority, request_scheme, request_host) {
+            if !origin.names(scheme, authority) {
                 return Ok(None);
             }
             uri.path()
@@ -574,40 +569,6 @@ pub(crate) fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, Dav
         .filter(|token| !token.is_empty() && !token.contains(['<', '>']))
         .ok_or_else(|| DavProtocolError::bad_request("Invalid Lock-Token header"))?;
     Ok(token.to_owned())
-}
-
-fn origin_authority_matches(
-    uri_scheme: &str,
-    uri_authority: &Authority,
-    request_scheme: &str,
-    request_host: &str,
-) -> bool {
-    if !uri_scheme.eq_ignore_ascii_case(request_scheme) {
-        return false;
-    }
-    let Ok(request_authority) = request_host.parse::<Authority>() else {
-        return false;
-    };
-    if uri_authority.as_str().contains('@') || request_authority.as_str().contains('@') {
-        return false;
-    }
-    uri_authority
-        .host()
-        .eq_ignore_ascii_case(request_authority.host())
-        && effective_port(uri_scheme, uri_authority)
-            == effective_port(request_scheme, &request_authority)
-}
-
-fn effective_port(scheme: &str, authority: &Authority) -> Option<u16> {
-    authority.port_u16().or_else(|| {
-        if scheme.eq_ignore_ascii_case("http") {
-            Some(80)
-        } else if scheme.eq_ignore_ascii_case("https") {
-            Some(443)
-        } else {
-            None
-        }
-    })
 }
 
 pub(crate) fn strip_mount_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {

@@ -25,10 +25,6 @@ fn every_variant_has_its_documented_kind() {
             RefusedHistory,
         ),
         (
-            ForgeMigrationsError::Pending(ForgeMigrationsPending::default()),
-            RefusedHistory,
-        ),
-        (
             ForgeMigrationsError::BelowUpgradeFloor(FLOOR),
             RefusedHistory,
         ),

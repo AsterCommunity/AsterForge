@@ -38,11 +38,12 @@ use aster_forge_auth::verification::{
 use aster_forge_auth::{AccountId, AuthConnection};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
+use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap};
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
@@ -157,7 +158,7 @@ async fn ready_store(
 ) -> VerificationTokenStore {
     let ready = migrate(db, clock).await.expect("migrate");
     seed_accounts(db, &[ALICE, BOB, AccountId::new(70)]).await;
-    VerificationTokenStore::connect_with(&ready, key()).expect("store")
+    VerificationTokenStore::connect(&ready, key()).expect("store")
 }
 
 /// The account store a transaction locks its account with, on the system clock (the token store's
@@ -166,7 +167,7 @@ async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    AccountStore::connect_with(
+    AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

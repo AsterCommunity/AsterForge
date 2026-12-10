@@ -729,7 +729,7 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
         .await
         .pop()
         .expect("racing");
-    let racing_accounts = AccountStore::connect_with(
+    let racing_accounts = AccountStore::connect(
         &ready_on(&racing, &world.clock).await,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

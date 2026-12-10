@@ -1,7 +1,7 @@
 //! What a token is for ([`VerificationPurpose`]), whom it is for ([`VerificationSubject`]) and
 //! what it carries ([`VerificationTarget`]).
 
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
 use crate::AccountId;

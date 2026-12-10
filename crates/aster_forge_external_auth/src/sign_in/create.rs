@@ -9,7 +9,7 @@ use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use aster_forge_validation::identity::username::Username;
 use rand::RngExt as _;
 
-use super::callback::{Claims, ExternalRejection, ExternalSignIn, Pending, SignedInHow};
+use super::callback::{Claims, ExternalRejection, ExternalSignIn, SignedInHow, owned, vouched};
 use super::policy::{AccountCreation, Evidence};
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
 use crate::store::flows::LoginFlow;
@@ -69,8 +69,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     /// Creates the account of `claims`' new identity, which the judgement under the provider's
     /// lock allowed with `evidence`, in a transaction of its own: the account (a username from
     /// the claims, up to five tries), the provider locked again and re-checked, the identity
-    /// linked. An address taken meanwhile (another first callback created it) leaves the pending
-    /// flow for its owner to link; an identity linked meanwhile signs in through it.
+    /// linked. An address taken meanwhile is judged again with its owner, as the judgement
+    /// judges it; an identity linked meanwhile signs in through it.
     pub(super) async fn create(
         &self,
         flow: &LoginFlow,
@@ -146,13 +146,19 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             {
                 ProviderCreated::Held(held) => break held,
                 ProviderCreated::UsernameTaken(back) => auth = back,
-                ProviderCreated::EmailTaken(back) => {
-                    // Another first callback created the account: its owner signs in and links.
+                ProviderCreated::EmailTaken { auth: back, owner } => {
+                    // Another first callback (or an administrator) took the address since the
+                    // judgement: judged again, as the judgement does, with the owner read under
+                    // its shared lock.
                     let back = back.advance::<Provider>();
-                    if self.policy_in(&back, flow).await?.is_none() {
+                    let Some(policy) = self.policy_in(&back, flow).await? else {
                         return Err(Abort::ProviderChanged);
-                    }
-                    return Ok(self.pending_in(&back, flow, claims, Pending::Link).await?);
+                    };
+                    let verdict = match vouched(&policy, claims) {
+                        Ok((_, evidence)) => owned(&owner, evidence),
+                        Err(verdict) => verdict,
+                    };
+                    return Ok(self.answer_in(&back, flow, claims, verdict).await?);
                 }
             }
         };

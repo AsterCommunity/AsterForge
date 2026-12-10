@@ -300,6 +300,7 @@ impl ExternalAuthProviderDriver for QqProviderDriver {
             preferred_username: None,
             // An `openid` is per application and can't be looked up: no claims (design §2.7).
             claim_id: None,
+            tenant: None,
         })
     }
 
