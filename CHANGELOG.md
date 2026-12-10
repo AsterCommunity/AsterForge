@@ -1781,6 +1781,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_cloud_files_{core,linux,macos_bridge,windows}` stay on the alpha line** — their
+  version is `0.1.0-alpha.4` (crates.io has `0.1.0-alpha.3`), not `0.1.0-beta.1`: no product syncs
+  files through them yet, so their API is not part of the beta. The release tooling versions each
+  crate on its own (`forge-release prepare --auto` publishes every version crates.io lacks), so
+  the beta.1 batch publishes them as `0.1.0-alpha.4`. Depend on them with
+  `version = "=0.1.0-alpha.4"`.
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
