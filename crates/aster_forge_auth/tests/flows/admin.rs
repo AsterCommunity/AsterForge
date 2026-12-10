@@ -241,8 +241,6 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
         (1, "proven", "active"),
         (2, "unchecked", "active"),
         (3, "assumed", "disabled"),
-        (4, "awaiting_activation", "active"),
-        (5, "assumed", "active"),
     ] {
         seed(&world.db, id, standing, status).await;
     }
@@ -318,10 +316,30 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
     let disabled = find_account(&world, 3).await;
     assert!(!disabled.has_password(), "nothing written");
     assert_eq!(disabled.session_version().value(), 1);
-    for (id, standing) in [
-        (4, EmailStanding::AwaitingActivation),
-        (5, EmailStanding::Assumed),
+    assert_eq!(
+        admin_events(&world.audits().await),
+        [
+            AccountEvent::Administered(AdminAction::TemporaryPassword),
+            AccountEvent::Administered(AdminAction::TemporaryPassword),
+            AccountEvent::AdministrationRefused(AdminAction::TemporaryPassword),
+        ]
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A temporary password vouches for no address: the standing stays. An account awaiting
+/// activation still can't sign in; activate it in the same batch.
+pub(super) async fn a_temporary_password_keeps_the_standing(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let hash = temporary_password(&world).await;
+    let (flows, _worker) = world.flows();
+    for (id, seeded, standing) in [
+        (4, "awaiting_activation", EmailStanding::AwaitingActivation),
+        (5, "assumed", EmailStanding::Assumed),
     ] {
+        seed(&world.db, id, seeded, "active").await;
         assert_eq!(
             administer(
                 &world,
@@ -335,19 +353,9 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
         assert_eq!(
             find_account(&world, id).await.standing(),
             standing,
-            "the standing stays (awaiting activation: activate in the same batch to sign in)"
+            "{seeded}"
         );
     }
-    assert_eq!(
-        admin_events(&world.audits().await),
-        [
-            AccountEvent::Administered(AdminAction::TemporaryPassword),
-            AccountEvent::Administered(AdminAction::TemporaryPassword),
-            AccountEvent::AdministrationRefused(AdminAction::TemporaryPassword),
-            AccountEvent::Administered(AdminAction::TemporaryPassword),
-            AccountEvent::Administered(AdminAction::TemporaryPassword),
-        ]
-    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

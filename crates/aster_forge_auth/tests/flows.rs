@@ -613,6 +613,7 @@ async fn contract(backend: Backend) {
     ))
     .await;
     Box::pin(admin::a_temporary_password_ends_the_reset_links(backend)).await;
+    Box::pin(admin::a_temporary_password_keeps_the_standing(backend)).await;
     Box::pin(admin::disabling_ends_the_reset_links(backend)).await;
     Box::pin(admin::activation_by_an_administrator_ends_the_window(
         backend,
