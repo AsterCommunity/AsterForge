@@ -17,7 +17,6 @@ title: "aster_forge_runtime"
 - 收集 shutdown phase 的执行顺序、耗时和错误。
 - 等待 `SIGINT` / `SIGTERM` / `Ctrl+C`。
 - 为产品入口提供 signal-to-cancel 和 shutdown report logging 这类小型 lifecycle helper。
-- 用 `ServiceLifecycle` 收掉多 Actix 产品重复的 signal、server await 和 after-stop 收尾流程。
 - 为 runtime 副作用队列提供通用的内存缓冲、批量 flush、延迟 flush 和溢出直写机制。
 - 用 runtime lease supervisor 管理多实例 singleton worker group。
 
@@ -201,28 +200,30 @@ feature：`db`
 aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db"] }
 ```
 
-`aster_forge_db` 句柄的生命周期适配器：`database_component(...)`、`database_component_after(...)`、`database_health_component(...)`、`DatabaseRuntimeComponent`、`DatabaseHealthComponent`、`check_database_component(...)`、`database_health_options()` 以及组件、shutdown phase 和健康检查的名字（`DATABASE_COMPONENT` = `database`、`DATABASE_CONNECTIONS_SHUTDOWN_PHASE` = `database_connections`、`DATABASE_HEALTH_CHECK` = `database`、`DATABASE_HEALTH_CHECK_TIMEOUT`）。它们以前在 `aster_forge_db` 的 `runtime-component` feature 下；搬到这里让 L0 的 db 不依赖 runtime（RFC 0001，#180）。名字的字符串值没变，产品的 shutdown 顺序不受影响。ping 直接用 sea-orm 的 `DatabaseConnection::ping`（#611 删掉了 `aster_forge_db::ping_database`）。这个 feature 不选数据库 TLS 后端。
+`aster_forge_db` 句柄的生命周期适配器：`DatabaseRuntimeComponent`、`DatabaseHealthComponent`、`check_database_component(...)`、`database_health_options()` 以及组件、shutdown phase 和健康检查的名字（`DATABASE_COMPONENT` = `database`、`DATABASE_CONNECTIONS_SHUTDOWN_PHASE` = `database_connections`、`DATABASE_HEALTH_CHECK` = `database`、`DATABASE_HEALTH_CHECK_TIMEOUT`）。它们以前在 `aster_forge_db` 的 `runtime-component` feature 下；搬到这里让 L0 的 db 不依赖 runtime（RFC 0001，#180）。名字的字符串值没变，产品的 shutdown 顺序不受影响。ping 直接用 sea-orm 的 `DatabaseConnection::ping`（#611 删掉了 `aster_forge_db::ping_database`）。这个 feature 不选数据库 TLS 后端。
 
 使用 `AsterRuntime` component 模式的产品把数据库句柄注册成 runtime component：
 
 ```rust
 aster_forge_runtime::AsterRuntime::builder()
-    .component(aster_forge_runtime::database_component_after(
+    .component(aster_forge_runtime::DatabaseRuntimeComponent::new(
         db_handles,
         &[
             aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
             aster_forge_mail::MAIL_OUTBOX_COMPONENT,
-            aster_forge_audit::AUDIT_MANAGER_COMPONENT,
+            aster_forge_audit::AUDIT_COMPONENT,
         ],
     ));
 ```
 
-`database_component_after()` 负责通用生命周期：注册 `database` 组件、注册标准 database ping health check、保存产品声明的 shutdown 依赖、在依赖组件关闭后消费 `DbHandles` 并调用 `close()`。产品仍然负责连接配置、migration、repository、额外业务健康检查和错误映射。
+依赖列表是构造参数，总是显式写出（没有依赖写 `&[]`）：数据库关闭前必须停下的组件正是这个组件要说清的事，所以不提供省略它的构造器（#608；`database_component`、`database_component_after` 和 `database_health_component` 已删除）。`DatabaseRuntimeComponent` 直接实现 `AsterRuntimeComponent` 和 `RuntimeComponentBundle`，既能交给 `.component(..)` 也能 `register_bundle`。
+
+`DatabaseRuntimeComponent` 负责通用生命周期：注册 `database` 组件、注册标准 database ping health check、保存产品声明的 shutdown 依赖、在依赖组件关闭后消费 `DbHandles` 并调用 `close()`。产品仍然负责连接配置、migration、repository、额外业务健康检查和错误映射。
 
 只需要标准数据库 ping 检查时：
 
 ```rust
-registry.register_bundle(aster_forge_runtime::database_health_component(
+registry.register_bundle(aster_forge_runtime::DatabaseHealthComponent::new(
     db_handles.reader().clone(),
 ));
 ```
@@ -234,7 +235,7 @@ registry.register_bundle(aster_forge_runtime::database_health_component(
 
 产品仍然负责决定使用 reader 还是 writer 连接、是否还需要 migration 状态、replica lag、follower readiness 等更高层诊断。不要在产品侧重复写普通 ping health，除非确实有额外业务语义。
 
-新产品接入时优先使用 `database_component_after(...)` 或 `database_health_component(...)`。低层 registry 注册函数是内部实现细节，不作为子系统 API 暴露。
+新产品接入时用 `DatabaseRuntimeComponent` 或 `DatabaseHealthComponent`。
 
 ## Runtime Component Registry
 
@@ -257,24 +258,24 @@ registry.register_bundle(aster_forge_runtime::database_health_component(
 - 组件拥有的 health checks。
 - 组件拥有的 shutdown phase。
 
-它可以作为产品 runtime 的统一组件目录。只需要裸健康检查、不关心组件依赖或 shutdown 绑定时，仍然可以直接用下面的 `HealthCheckRegistry`；但对于 Aster 产品主服务，推荐用 `RuntimeComponentRegistry` 把 health、shutdown 和组件 descriptor 绑在一起，避免同一组组件在多处重复注册。
+它是产品 runtime 的统一组件目录，健康检查也只通过它注册：`registry.component(name).kind(..).health(check_name, options, check)`，这样 health、shutdown 和组件 descriptor 绑在一起，同一组组件不会在多处重复注册。
 
-推荐接入方式和 Actix Web 的 route registration 一样：子系统暴露一个 `*_component(...)` 工厂，调用方只负责把 bundle 交给 `.component(...)` 或 `RuntimeComponentRegistry::register_bundle(...)`。不要让产品入口直接调用低层 registry 注册函数。
+加组件只有一条路（#608、API 审计 #6）：`AsterRuntime::builder().component(x)`，`x` 是任何 `RuntimeComponentBundle`——Forge 的组件类型（`DatabaseRuntimeComponent`、`ShutdownResourceComponent`、`DatabaseHealthComponent`、`aster_forge_cache::CacheHealthComponent`、`aster_forge_tasks::BackgroundTaskComponent`、`aster_forge_audit::AuditComponent`）和闭包 `|registry: &mut RuntimeComponentRegistry| { .. }` 一样直接传入。`runtime_component(..)` 和 `RuntimeComponentBundleRegistration` 已删除：它们包一层之后，需要 runtime shutdown token 的组件（后台任务组）会悄悄拿到一个永不取消的 token。现在需要 token 的组件在注册时从 `registry.shutdown_token()` 取（在 runtime 里就是 runtime 的 token）。
+
+`RuntimeComponentBundle::register` 带一个只有本 crate 能构造的 `Registration` 参数：产品可以实现这个 trait，但不能自己调用它；注册进 registry 只有 `register_bundle(x)` 一条路。一个 bundle 可以把收到的 `Registration` 转给内层 bundle，但只能在一次注册之内。裸 `RuntimeComponentRegistry::new()` 的 token 永不取消，只用于组件图和健康检查测试：在裸 registry 上注册后台任务组会启动停不下来的 worker。registry 的 `startup()` / `shutdown()` 是 crate 私有的：执行 phase 只有 `AsterRuntime` 这一条路。产品的组件图测试只检查 descriptor 和 `validate()`；要验证关机顺序，用一个立即返回的服务跑 `AsterRuntime::builder()..run()`，在 phase 里记录事件。`run_health(scope)` 仍然公开，它是生产的健康检查路径。
+
+在 registry 上注册的写法：`registry.component(name)` 返回 `RuntimeComponentBuilder`，链式 `.kind(..)`、`.depends_on(..)` / `.depends_on_all(..)`、`.startup(..)`、`.health(..)`、`.task(..)`、`.shutdown(..)`、`.shutdown_once(..)`；一组注册用 `register_bundle(bundle)`（闭包 `|registry: &mut RuntimeComponentRegistry| { .. }` 也是 bundle）。`component_startup`、`component_health_with_options`、`component_task`、`component_shutdown`、`component_shutdown_once` 这些转发和 `configured`、`configure`、`health_registry`、`health_registry_mut` 已删除。子系统暴露一个组件类型或工厂，调用方只负责把它交给 `.component(...)` 或 `register_bundle(...)`。
 
 ```rust
-use aster_forge_runtime::{
-    RuntimeComponentBundle, RuntimeComponentBundleRegistration, RuntimeComponentRegistry,
-};
+use aster_forge_runtime::{RuntimeComponentBundle, RuntimeComponentRegistry};
 
-pub fn core_health_component(
-    state: &AppState,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle> {
-    let database = aster_forge_runtime::database_health_component(state.reader_db().clone());
-    let cache = aster_forge_cache::cache_health_component(state.cache().clone());
+pub fn core_health_component(state: &AppState) -> impl RuntimeComponentBundle + Send + 'static {
+    let database = aster_forge_runtime::DatabaseHealthComponent::new(state.reader_db().clone());
+    let cache = aster_forge_cache::CacheHealthComponent::new(state.cache().clone());
 
-    aster_forge_runtime::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
+    move |registry: &mut RuntimeComponentRegistry| {
         registry.register_bundle(database).register_bundle(cache);
-    })
+    }
 }
 ```
 
@@ -291,13 +292,13 @@ let diagnostics = registry
     .await;
 ```
 
-如果子系统拥有 shutdown-only 资源，例如 outbox drain handle、audit flush guard 或产品自定义 manager，优先使用 `shutdown_resource_component_after()`。产品仍然提供资源和 shutdown closure，Forge 负责组件 boilerplate、依赖声明和 once-only 资源消费：
+如果子系统拥有 shutdown-only 资源（产品自定义的 manager 等），用 `ShutdownResourceComponent::new(..)`。依赖列表同样是构造参数（没有依赖写 `&[]`）；`shutdown_resource_component` 和 `_after` 已删除。产品提供资源和 shutdown closure，Forge 负责组件 boilerplate、依赖声明和 once-only 资源消费：
 
 ```rust
-let mail_outbox = aster_forge_runtime::shutdown_resource_component_after(
-    "mail_outbox",
-    RuntimeComponentKind::Mail,
-    "mail_outbox_drain",
+let product_manager = aster_forge_runtime::ShutdownResourceComponent::new(
+    "product_manager",
+    RuntimeComponentKind::Product,
+    "product_manager_flush",
     &[aster_forge_tasks::BACKGROUND_TASKS_COMPONENT],
     resources,
     |resources| async move {
@@ -335,7 +336,8 @@ runtime 负责补上 phase 名称：报告里 `StartupPhaseStatus::Failed` / `Sk
 更专门的公共 crate 可以在此基础上继续提供领域组件，例如：
 
 - `aster_forge_tasks::BackgroundTaskComponent`
-- `aster_forge_runtime::database_component_after(...)`
+- `aster_forge_runtime::DatabaseRuntimeComponent`
+- `aster_forge_audit::AuditComponent`
 
 entrypoint 里可以直接注册这些 component：
 
@@ -348,37 +350,12 @@ AsterRuntime::builder()
             .spawn(|shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token)),
     )
     .component(mail_outbox)
-    .component(aster_forge_runtime::database_component_after(...));
+    .component(aster_forge_runtime::DatabaseRuntimeComponent::new(db_handles, &[..]));
 ```
 
-如果入口要组合多个资源包，直接链式注册 bundle：
+shutdown 也走同一个注册模型。普通产品代码使用领域 crate 暴露的组件；如果 phase 需要消费数据库句柄、后台任务集合这类只能关闭一次的资源，由领域组件内部使用 builder 的 `.shutdown_once(..)` 处理 `Option<T>::take()` 这类机械层。
 
-```rust
-let mut registry = RuntimeComponentRegistry::new();
-registry
-    .register_bundle(ShutdownComponents { background_tasks, db_handles })
-    .register_bundle(ProductAuditComponents);
-
-let report = registry.shutdown().await;
-```
-
-shutdown 也走同一个注册模型。普通产品代码优先使用领域 crate 暴露的 component factory；如果 phase 需要消费数据库句柄、后台任务集合这类只能关闭一次的资源，由领域 component 内部使用 `component_shutdown_once()` 处理 `Option<T>::take()` 这类机械层。数据库 component 例子：
-
-```rust
-pub fn database_component(
-    db_handles: DbHandles,
-) -> RuntimeComponentBundleRegistration<aster_forge_runtime::DatabaseRuntimeComponent> {
-    aster_forge_runtime::database_component_after(
-        db_handles,
-        &[
-            aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
-            aster_forge_audit::AUDIT_LOGS_COMPONENT,
-        ],
-    )
-}
-```
-
-`RuntimeComponentRegistry::shutdown()` 会按 component dependency graph 执行 shutdown phase，而不是按注册顺序执行。依赖组件会先于依赖它的组件执行；没有 shutdown phase 的依赖只作为 descriptor metadata，不会阻塞低层 registry shutdown。`AsterRuntime::builder().build()` 会先调用 `RuntimeComponentRegistry::validate()`，因此产品入口里的缺失依赖和依赖环会作为 `AsterRuntimeError::ComponentGraph` 失败，而不是带着错误图进入生产。
+`AsterRuntime` 的关机会按 component dependency graph 执行 shutdown phase，而不是按注册顺序执行。依赖组件会先于依赖它的组件执行；没有 shutdown phase 的依赖只作为 descriptor metadata，不会阻塞低层 registry shutdown。`AsterRuntime::builder().build()` 会先调用 `RuntimeComponentRegistry::validate()`，因此产品入口里的缺失依赖和依赖环会作为 `AsterRuntimeError::ComponentGraph` 失败，而不是带着错误图进入生产。
 
 一个组件可以注册多个 shutdown phase（例如"停止接收 → flush 缓冲 → 关闭写入器"）：组件之间的执行顺序由依赖图决定，同一组件的多个 phase 按注册顺序执行，每个 phase 都有独立的状态和耗时报告。同一组件重复注册同名 phase 几乎一定是 bundle 被注册两次之类的事故，registry 拒绝第二次注册：`validate()`（因此 `AsterRuntime::builder().build()`）返回 `RuntimeComponentGraphError::DuplicateShutdownPhase`，进程不会启动（fail fast，#294）。
 
@@ -387,36 +364,19 @@ pub fn database_component(
 ```text
 background_tasks
 mail_outbox    -> depends_on background_tasks
-audit_logs     -> depends_on mail_outbox
-audit_manager  -> depends_on audit_logs
-database       -> depends_on background_tasks, mail_outbox, audit_manager
+audit          -> depends_on mail_outbox        (shutdown record, then writer drain)
+database       -> depends_on background_tasks, mail_outbox, audit
 ```
 
-上面的图假设产品把 `MAIL_OUTBOX_COMPONENT` 传给了 `aster_forge_audit` 的 `shutdown_dependencies`。即使按 `database, audit_manager, audit_logs, mail_outbox, background_tasks` 的顺序注册，shutdown 仍会按 `background_tasks -> mail_outbox -> audit_logs -> audit_manager -> database` 执行。产品侧不应该再把注册顺序当成 shutdown 正确性的来源。
+上面的图假设产品把 `MAIL_OUTBOX_COMPONENT` 写进了 `AuditComponent::new` 的 `after`。即使按 `database, audit, mail_outbox, background_tasks` 的顺序注册，shutdown 仍会按 `background_tasks -> mail_outbox -> audit -> database` 执行。产品侧不应该再把注册顺序当成 shutdown 正确性的来源。
 
-如果不需要链式添加依赖，可以直接使用 registry shortcut：
-
-```rust
-registry.component_shutdown_once(
-    "background_tasks",
-    RuntimeComponentKind::Tasks,
-    "background_tasks",
-    None,
-    background_tasks,
-    |background_tasks| async move {
-        background_tasks.shutdown().await;
-        Ok(())
-    },
-);
-```
-
-这些 shortcut 是给 shared crate 实现 component 时使用的低层 API。产品侧优先调用 `aster_forge_runtime::database_component_after(...)`、`aster_forge_tasks::BackgroundTaskComponent` 这类领域 component，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
+产品侧使用 `aster_forge_runtime::DatabaseRuntimeComponent`、`aster_forge_tasks::BackgroundTaskComponent`、`aster_forge_audit::AuditComponent` 这类领域组件，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
 
 边界约定：
 
 - Forge 负责 registry、descriptor、health/shutdown 机械层。
 - 产品侧负责资源创建、`AppState` 组合、业务 startup 顺序、审计和 API 响应格式。
-- 子系统不要自己创建根 registry；只暴露 `*_component(...)` 工厂。
+- 子系统不要自己创建根 registry；只暴露组件类型或工厂。
 - 产品入口尽量只声明 `.component(...)` 列表，不直接操作根 registry。
 - 如果健康检查已经是产品 runtime component 的一部分，优先走 `RuntimeComponentRegistry`，这样 admin 组件目录、readiness、diagnostics 和 shutdown descriptor 使用同一份注册来源。
 - `RuntimeComponentRegistry::validate()` 适合在产品自己的启动测试里单独调用；真实 `AsterRuntime` build 会自动校验。
@@ -471,17 +431,15 @@ service future panic 同样先执行产品 hook 和全部 component cleanup，�
 `AsterRuntimeError::Service { shutdown_report, before_shutdown_panicked }`。
 即使 service、hook、drain 同时失败，调用方仍能取得主失败及次级清理状态。
 service 正常返回的值（包括产品自己的 `Result::Err`）在 cleanup 成功时保持原样。
-低层 `ServiceLifecycle` 则在执行完 `after_stop` 后重新抛出原始 service panic；
-service 和 cleanup 同时 panic 时保留 service 的原始 payload。
 service future 完成后的析构同样在隔离范围内，析构 panic 也不会跳过上述清理。
 component shutdown 的 timeout 包含在 panic 隔离范围内：超时取消 pending future 时，
 如果其析构 panic，该 phase 记为 `Failed(PhasePanicked)`，后续 drain/close
 仍执行；普通超时仍记为 `TimedOut`。
 
-`AsterRuntime` 和 `ServiceLifecycle` 显式持有 signal listener：service 结束后、cleanup
+`AsterRuntime` 显式持有 signal listener：service 结束后、cleanup
 之前取消并 join listener，释放其 callback 持有的资源。取消 run future 时也会 abort
 listener。signal callback 只负责停止 service，service 结束后可能被取消；其余收尾工作
-应放入 component shutdown 或 after-stop hook。
+应放入 component shutdown。
 service 自行结束、panic 或 required startup abort 时，runtime 在清理前取消共享 root
 token 及 service 显式传入的 token；后者与 root 不同时也不能替换组件收到的 root。
 取消已经开始轮询的 run future 会同步取消这些 token（包括 startup 期间），但无法
@@ -495,12 +453,15 @@ AsterRuntime::builder()
     .component(background_tasks_component(state.clone()))
     .component(mail_runtime_component(state.get_ref()))
     .component(audit_runtime_component(state.get_ref()))
-    .component(database_component(state.get_ref().db_handles.clone()))
+    .component(aster_forge_runtime::DatabaseRuntimeComponent::new(
+        state.get_ref().db_handles.clone(),
+        &[BACKGROUND_TASKS_COMPONENT, MAIL_OUTBOX_COMPONENT, AUDIT_COMPONENT],
+    ))
     .run()
     .await?;
 ```
 
-`AsterRuntimeBuilder` 持有一个共享 shutdown token。HTTP server、background tasks、config reload subscription 等需要同一个 token 的子系统应该在自己的 component 构造函数里使用 `runtime_component_with_shutdown(...)` 或 `try_runtime_component_with_shutdown(...)`，然后让产品入口只写普通 `.component(...)`。产品入口不要再手工创建和传递 root `CancellationToken`。
+`AsterRuntimeBuilder` 持有一个共享 shutdown token。组件拿它只有一条路：注册时调用 `registry.shutdown_token()`（后台任务组、config reload subscription 都这样拿）。`runtime_component_with_shutdown` 已删除（#608 review）；`try_runtime_component_with_shutdown(...)` 只用于构造可能失败的服务组件（绑定 HTTP 监听），类型上只接受 `RuntimeServiceComponent`。不需要失败路径的服务直接 `RuntimeServiceComponent::new(.., CancellationToken::new(), ..)`：服务停止时 runtime 会同时取消它的 token 和共享 token。产品入口只写普通 `.component(...)`。产品入口不要再手工创建和传递 root `CancellationToken`。
 
 HTTP 组件通常是很薄的产品函数：产品负责创建 Actix `Server`，Forge 只接收 service future、共享 shutdown token 和 stop hook。
 
@@ -538,33 +499,36 @@ fn build_http_component(
 }
 ```
 
-普通组件应该由子系统暴露成构造函数，内部用 `runtime_component(...)` 适配 `RuntimeComponentBundle`。调用方仍然只看到 `.component(...)`，不用自己接触 root registry：
+普通组件由子系统暴露成一个类型，只实现 `RuntimeComponentBundle`；`AsterRuntimeBuilder::component` 对所有 bundle 有一个统一实现，调用方只看到 `.component(...)`，测试里同一个值也能 `register_bundle`。不要再为组件类型手写 `AsterRuntimeComponent`（与统一实现冲突，编译不过）；它只留给服务组件和 `runtime_component_with_shutdown` 这类工厂。
 
 ```rust
-pub fn database_component(db_handles: DbHandles) -> RuntimeComponentBundleRegistration<DatabaseComponents> {
-    runtime_component(DatabaseComponents::new(db_handles))
+impl RuntimeComponentBundle for DatabaseRuntimeComponent {
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: Registration) {
+        // registry.component(DATABASE_COMPONENT).kind(..).depends_on_all(..).health(..).shutdown_once(..)
+    }
 }
 ```
 
 如果产品有多个带资源的子系统，建议让各自业务模块暴露 domain component factory。入口可以按领域列出组件，但不要在入口里手工注册 shutdown phase 或直接操作 root registry：
 
 ```rust
-pub fn mail_runtime_component(
-    state: &AppState,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle> {
+pub fn mail_runtime_component(state: &AppState) -> impl RuntimeComponentBundle + Send + 'static {
     mail_outbox_component(MailOutboxRuntimeResources::from_state(state))
 }
 
-pub fn audit_runtime_component(
-    state: &AppState,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle> {
-    audit_component(AuditRuntimeResources::from_state(state))
+pub fn audit_runtime_component(state: &AppState) -> aster_forge_audit::AuditComponent<AppState> {
+    aster_forge_audit::AuditComponent::new(
+        state.audit_writer.clone(),
+        &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
+        state.clone(),
+        audit::lifecycle_entry, // fn(&AppState, ServerLifecycle) -> Option<AuditLogCreate>
+    )
 }
 ```
 
-这样入口只表达“HTTP + tasks + mail + audit + database”，资源拆解留在各自业务模块里。`audit_logs -> mail_outbox` 这类依赖由产品在 `aster_forge_audit` 的构造函数里显式传入（`shutdown_dependencies`）。需要持有整个 Actix state 的组件可以 clone `web::Data<AppState>`；只需要 database/runtime config/sender 的组件应该从 `&AppState` 抽最小资源，避免为方便而多包一层 `Arc` 或 clone 整个 state。
+这样入口只表达“HTTP + tasks + mail + audit + database”，资源拆解留在各自业务模块里。`audit -> mail_outbox` 这类依赖由产品在 `AuditComponent::new` 里显式传入（`after`）。需要持有整个 Actix state 的组件可以 clone `web::Data<AppState>`；只需要 database/runtime config/sender 的组件应该从 `&AppState` 抽最小资源，避免为方便而多包一层 `Arc` 或 clone 整个 state。
 
-这就是 Forge runtime 的目标形态：产品入口只声明“有哪些组件”，组件自己把 health、startup、task、shutdown 和 descriptor 注册进 Forge registry。记录 server shutdown audit、drain mail outbox、flush audit manager、close database 这类生命周期动作应该属于各自 component，不应该散落在入口的裸 `before_shutdown` hook 里。Forge 不替产品创建资源，也不把业务 shutdown 动作藏在框架默认值里。
+这就是 Forge runtime 的目标形态：产品入口只声明“有哪些组件”，组件自己把 health、startup、task、shutdown 和 descriptor 注册进 Forge registry。记录 server shutdown audit、drain mail outbox、drain audit writer、close database 这类生命周期动作应该属于各自 component，不应该散落在入口的裸 `before_shutdown` hook 里。Forge 不替产品创建资源，也不把业务 shutdown 动作藏在框架默认值里。
 
 ## 健康检查
 
@@ -581,8 +545,6 @@ pub fn audit_runtime_component(
 - `HealthCheckRequirement`
 - `HealthCheckScope`
 - `HealthCheckScopes`
-- `HealthCheckRegistry`
-- `HealthCheckRegistryBuilder`
 - `HealthMetricsRecorder`
 
 ### 报告模型
@@ -607,7 +569,7 @@ Forge 只提供健康报告模型和聚合规则：
 
 ### 注册式运行器
 
-`HealthCheckRegistry` 负责：
+健康检查只通过组件注册（`registry.component(name).health(check_name, options, check)`），由 `RuntimeComponentRegistry::run_health(scope)` 运行；内部的检查表是 crate 私有的（`HealthCheckRegistry`、`HealthCheckRegistryBuilder`、`register_required` / `register_optional` / `register_with_options` 已从公开 API 删除，#608、API 审计 #8）。运行时负责：
 
 - 并发执行健康检查。
 - 按注册顺序返回组件报告。
@@ -615,15 +577,15 @@ Forge 只提供健康报告模型和聚合规则：
 - 对每个检查应用独立超时。
 - 将超时和 panic 映射成组件报告。
 - 聚合成 `SystemHealthReport`。
-- 通过 `descriptors()` / `descriptors_for_scope()` 暴露注册信息，方便 admin UI、诊断 API 或 metrics catalog 展示。
+- 通过组件 descriptor 的 `health_checks` 暴露注册信息，方便 admin UI、诊断 API 或 metrics catalog 展示。
 
-推荐接入方式同样是 component 风格：共享子系统优先提供 `*_health_component(...)` 工厂，产品侧把这些 bundle 注册到 `RuntimeComponentRegistry`。低层 registry 注册函数是领域 crate 的内部实现细节，不作为子系统 API 暴露。
+推荐接入方式同样是 component 风格：共享子系统提供健康组件（`DatabaseHealthComponent`、`CacheHealthComponent`），产品侧把它们注册到 `RuntimeComponentRegistry`。
 
 ```rust
 let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
 registry
-    .register_bundle(aster_forge_runtime::database_health_component(reader_db.clone()))
-    .register_bundle(aster_forge_cache::cache_health_component(cache.clone()));
+    .register_bundle(aster_forge_runtime::DatabaseHealthComponent::new(reader_db.clone()))
+    .register_bundle(aster_forge_cache::CacheHealthComponent::new(cache.clone()));
 
 let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 ```
@@ -635,29 +597,11 @@ let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 - `Required`：超时或 panic 视为 `Unhealthy`。
 - `Optional`：超时或 panic 视为 `Degraded`。
 
-`HealthCheckOptions` 是推荐的新注册入口：
+`HealthCheckOptions` 是 `.health(..)` 的选项，一个检查是否必需、超时和 scope 都在这里：
 
 - `HealthCheckOptions::required(timeout)`：关键组件，失败影响 readiness 或整体健康。
 - `HealthCheckOptions::optional(timeout)`：可选组件，失败通常表示降级。
 - `.with_scopes(HealthCheckScopes::readiness_and_diagnostics())`：声明检查在哪些视图里执行。
-
-如果多个检查共享 timeout 或 scope，可以用 `HealthCheckRegistryBuilder`：
-
-```rust
-use aster_forge_runtime::{
-    HealthCheckRegistryBuilder, HealthCheckScopes, HealthComponentReport,
-};
-
-let mut builder = HealthCheckRegistryBuilder::new()
-    .default_timeout(Some(std::time::Duration::from_secs(5)))
-    .default_scopes(HealthCheckScopes::diagnostics());
-
-builder.register_required("database", || async {
-    HealthComponentReport::healthy("database", "database ping succeeded")
-});
-
-let registry = builder.build();
-```
 
 常见 scope 约定：
 
@@ -673,22 +617,19 @@ let registry = builder.build();
 use std::time::Duration;
 
 use aster_forge_runtime::{
-    HealthCheckOptions, HealthCheckRegistry, HealthCheckScope, HealthCheckScopes,
-    HealthComponentReport,
+    HealthCheckOptions, HealthCheckScope, HealthCheckScopes, HealthComponentReport,
+    RuntimeComponentRegistry,
 };
 
-fn configure_health_checks(registry: &mut HealthCheckRegistry) {
-    registry.register_with_options(
-        "database",
-        HealthCheckOptions::required(Some(Duration::from_secs(5)))
-            .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
-        || async { HealthComponentReport::healthy("database", "database ping succeeded") },
-    );
-}
+let mut registry = RuntimeComponentRegistry::new();
+registry.component("database").health(
+    "database",
+    HealthCheckOptions::required(Some(Duration::from_secs(5)))
+        .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
+    || async { HealthComponentReport::healthy("database", "database ping succeeded") },
+);
 
-let registry = HealthCheckRegistry::configured(configure_health_checks);
-
-let report = registry.run_scope(HealthCheckScope::Diagnostics).await;
+let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 assert_eq!(report.summary(), "database healthy");
 ```
 
@@ -697,29 +638,27 @@ assert_eq!(report.summary(), "database healthy");
 AsterDrive 的完整 diagnostics component 由产品 health service 组装，而不是在 runtime task 或 `main.rs` 里逐个调用检查：
 
 ```rust
-pub fn primary_health_component<S>(
-    state: S,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle + use<S>>
+pub fn primary_health_component<S>(state: S) -> impl RuntimeComponentBundle + Send + 'static
 where
     S: RemoteProtocolRuntimeState + Clone + Send + Sync + 'static,
 {
-    let database = aster_forge_runtime::database_health_component(state.writer_db().clone());
-    let cache = aster_forge_cache::cache_health_component(state.cache().clone());
+    let database = aster_forge_runtime::DatabaseHealthComponent::new(state.writer_db().clone());
+    let cache = aster_forge_cache::CacheHealthComponent::new(state.cache().clone());
 
-    aster_forge_runtime::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
+    move |registry: &mut RuntimeComponentRegistry| {
         registry.register_bundle(database).register_bundle(cache);
-        registry.component_health_with_options(
-            "remote_nodes",
-            RuntimeComponentKind::Product,
-            "remote_nodes",
-            HealthCheckOptions::required(None)
-                .with_scopes(HealthCheckScopes::diagnostics()),
-            move || {
-                let state = state.clone();
-                async move { check_remote_nodes_component(&state).await }
-            },
-        );
-    })
+        registry
+            .component("remote_nodes")
+            .kind(RuntimeComponentKind::Product)
+            .health(
+                "remote_nodes",
+                HealthCheckOptions::required(None).with_scopes(HealthCheckScopes::diagnostics()),
+                move || {
+                    let state = state.clone();
+                    async move { check_remote_nodes_component(&state).await }
+                },
+            );
+    }
 }
 ```
 
@@ -899,45 +838,18 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 
 源码：`src/startup.rs`（模块私有，条目从 crate 根导出）
 
-主要类型和函数：
+启动阶段只通过组件注册：`registry.component(name).startup(phase, policy, ..)`，由 `AsterRuntime` 按注册顺序执行（依赖只决定关机顺序：一个组件的启动阶段要用到另一个组件时，先注册被用的那个，例如先注册 `AuditComponent`，再注册会记审计的组件）。`StartupCoordinator` 是 crate 私有的；`run_required_startup_phase`、`run_optional_startup_phase` 和 `StartupPhaseOutcome` 已删除，Forge 和产品都没有调用方（#608、API 审计 #8）。产出资源的初始化（数据库句柄、`AppState`）留在产品入口里，在建 runtime 之前完成。
 
-- `run_required_startup_phase()`
-- `run_optional_startup_phase()`
-- `StartupCoordinator`
-- `StartupReport`
-- `StartupPhaseOutcome`
-- `StartupPhaseReport`
-- `StartupPhaseStatus`
-- `StartupPhaseFailurePolicy`
+公开的类型：
+
+- `StartupReport`、`StartupPhaseReport`、`StartupPhaseStatus`
+- `StartupPhaseFailurePolicy`：`Required` 失败时停止后续 phase，runtime 不启动；`Optional` 失败记进报告（`SkippedAfterFailure`，WARN），继续启动
 - `PhaseError`、`PhasePanicked`（`src/phase.rs`，startup 和 shutdown 共用）
 - `RuntimeTempDirError`（`InvalidScope { problem: RuntimeTempScopeProblem }`、`Io`）
 - `ensure_runtime_temp_dir()`
 - `create_runtime_temp_dir_guard()`
 
-### 单阶段 helper
-
-`run_required_startup_phase()` 适合包裹会返回产品资源的初始化步骤，例如：
-
-- 数据库连接和 reader/writer handle。
-- runtime config snapshot。
-- cache backend。
-- storage driver registry。
-- 最终 `AppState`。
-
-Forge 在 `startup_phase` span 里记录 phase 的开始（DEBUG）和完成耗时（INFO `elapsed_ms`）。失败会返回给调用方，Forge 只在 DEBUG 记录（返回或记录，二选一，#294）；只有把失败折叠进报告的 `StartupCoordinator` 记 ERROR。phase 的错误类型只需要能转换成 `PhaseError`（产品或 Forge 的错误类型，或 `PhaseError` 本身），和 `run_optional_startup_phase()` 一样；失败时返回 `PhaseError`，产品用 `downcast_ref` / `downcast` 取回自己的错误类型。
-
-```rust
-use aster_forge_runtime::run_required_startup_phase;
-
-let prepared = run_required_startup_phase("prepare_runtime_state", || async {
-    product_runtime::prepare_state().await
-})
-.await?;
-
-let state = prepared.value;
-```
-
-`run_optional_startup_phase()` 适合“失败不阻断启动”的步骤，例如可选 metrics exporter、可选 bootstrap 或非关键 warming。phase 的错误类型只需要能转换成 `PhaseError`；失败会连同原始错误记录成 `StartupPhaseStatus::SkippedAfterFailure`，调用方可以把 report 放进启动诊断里。
+每个 phase 在 `startup_phase` span 里执行：开始（DEBUG）、完成耗时（INFO `elapsed_ms`）；required phase 的失败在折叠进报告时记一次 ERROR。
 
 ### Runtime 临时目录
 
@@ -971,161 +883,26 @@ let work_dir = temp_dir.path();
 `aster_forge_utils::raii::TempDirGuard`。guard drop 时只清理这一层操作目录，不会删除共享的
 `_runtime` 根目录。`scope` 只允许非空 ASCII 字母、数字、`-` 和 `_`，避免公共 API 被路径片段穿透。
 
-### StartupCoordinator
-
-`StartupCoordinator` 适合一组纯副作用 phase：
-
-- 必须成功的 phase 用 `required()`。
-- 失败后继续启动的 phase 用 `optional()`。
-- required phase 失败后停止后续 phase。
-- optional phase 失败会记录 report，但继续执行后续 phase。
-
-它不适合直接承载会产出资源的初始化链。资源初始化优先用 `run_required_startup_phase()`，这样产品侧不需要为了框架化而把资源塞进 `Arc<Mutex<Option<T>>>` 之类的容器。
-
-产品 crate 仍然自己决定实际 startup 动作：
-
-- migration。
-- system config seed。
-- runtime config reload。
-- cache/storage/mail 初始化。
-- audit manager 初始化。
-- 产品专属启动状态准备。
-
 ## Shutdown
 
 源码：`src/shutdown.rs`（模块私有，条目从 crate 根导出）
 
-主要类型和函数：
+关闭阶段同样只通过组件注册（`.shutdown(..)`、`.shutdown_once(..)`），由 `AsterRuntime` 按组件依赖图执行。终止信号的等待和处理（`wait_for_termination_signal`、`spawn_termination_signal_handler`、`TerminationSignal`、`RuntimeSignalError`）和 `log_shutdown_report` 是 crate 私有的，`AsterRuntime` 自己安装 signal handler；`ShutdownCoordinator` 和 `ServiceLifecycle` 已删除，没有调用方（#608、API 审计 #8）。
 
-- `wait_for_termination_signal()`
-- `spawn_termination_signal_handler()`
-- `TerminationSignal`
-- `RuntimeSignalError`
-- `ShutdownCoordinator`
-- `ShutdownReport`
+公开的类型：
+
+- `ShutdownReport`（`has_failures()`）
 - `ShutdownPhaseReport`
-- `ShutdownPhaseStatus`
-- `log_shutdown_report()`
+- `ShutdownPhaseStatus`：`Succeeded`、`Failed(Arc<dyn Error + Send + Sync>)`（phase 返回的原始错误，或 panic 时的 `PhasePanicked`）、`TimedOut`
 
-### 终止信号
+终止信号：Unix `SIGINT`、`SIGTERM`，非 Unix 平台上的 `Ctrl+C`。收到信号后 runtime 取消共享 token 并执行服务组件的 stop 回调（例如 `server.handle().stop(true)`）。
 
-`wait_for_termination_signal()` 负责等待进程终止信号：
+phase 构造、轮询、完成后的析构、超时取消时的析构 panic 均生成 failed phase，后续阶段继续执行；报告记录 `PhasePanicked`，不复制 panic payload。
 
-- Unix `SIGINT`
-- Unix `SIGTERM`
-- 非 Unix 平台上的 `Ctrl+C`
-
-它只做信号等待和共享日志，不替产品决定 shutdown 顺序。
-
-`spawn_termination_signal_handler()` 是低层 helper：它等待终止信号，取消产品传入的 `CancellationToken`，然后执行产品提供的 stop 回调。Forge 不依赖 Actix，也不直接停止 HTTP server；Yggdrasil 这类产品仍然把 `server.handle().stop(true)` 作为回调传进去。
-
-已经采用 `AsterRuntime::builder()` 的产品不应该在入口里直接调用这个 helper；由 `AsterRuntime` 统一安装 signal handler。还没迁移到 component 模式的应用才需要这样手写：
-
-```rust
-let shutdown_token = tokio_util::sync::CancellationToken::new();
-let server = build_product_server(shutdown_token.clone())?;
-let handle = server.handle();
-
-let _signal_task = aster_forge_runtime::spawn_termination_signal_handler(
-    shutdown_token,
-    move || async move {
-        handle.stop(true).await;
-    },
-);
-
-let server_result = server.await;
-product_shutdown().await;
-server_result
-```
-
-### ServiceLifecycle
-
-`ServiceLifecycle` 是比 Actix server builder 更低一层的中间态抽象。它不依赖 Actix，也不创建 `App`、`HttpServer` 或产品 `AppState`。它只负责多个 Actix 产品已经重复的入口流程：
-
-- 启动 termination signal handler。
-- 收到信号后取消共享 `CancellationToken`。
-- 执行产品传入的 stop callback，例如 `server.handle().stop(true)`。
-- 等待产品 server future 结束。
-- 执行产品传入的 after-stop callback，例如产品专属审计、停止后台任务、关闭 DB。
-- 返回原始 server future 的结果。
-
-推荐产品侧继续保留自己的 `runtime::entrypoint::run()`，并在其中构建 Actix app：
-
-```rust
-let shutdown_token = tokio_util::sync::CancellationToken::new();
-let server = build_product_server(shutdown_token.clone())?;
-let handle = server.handle();
-
-aster_forge_runtime::ServiceLifecycle::new(server, shutdown_token)
-    .run(
-        move || async move {
-            handle.stop(true).await;
-        },
-        move || async move {
-            record_product_shutdown_event().await;
-            perform_product_shutdown().await;
-        },
-    )
-    .await
-```
-
-这条边界适合还没有切到 `AsterRuntime` component 模式的产品入口：产品可以先复用 signal、server await 和 after-stop 机械层，再逐步把 background tasks、mail outbox、audit manager、database close 这些生命周期资源收进 component graph。已经采用 `AsterRuntime::builder()` 的入口应优先把 shutdown 动作放到 component 里，而不是继续堆叠裸 after-stop hook。
-
-### Shutdown 协调器
-
-`ShutdownCoordinator` 负责：
-
-- 按注册顺序执行 shutdown phase。
-- 记录每个 phase 的耗时。
-- 对 phase 错误做聚合。
-- 支持独立超时。
-- 支持一次性资源句柄通过 `FnMut` 进入 phase。
-
-`ShutdownPhaseStatus` 包含：
-
-- `Succeeded`
-- `Failed(Arc<dyn Error + Send + Sync>)`：phase 返回的原始错误，或 panic 时的 `PhasePanicked`
-- `TimedOut`
-
-`ShutdownReport` 会保留 phase 执行顺序，并提供 `has_failures()` 方便上层日志判断。
-如果产品只需要统一记录最终结果，可以直接调用 `log_shutdown_report(&report)`。
-`ShutdownCoordinator` 与 component registry 共用超时及 panic 隔离：phase 构造、
-轮询、完成后的析构、超时取消时的析构 panic 均生成 failed phase，继续执行后续阶段。
-报告记录 `PhasePanicked`，不复制 panic payload。
-
-注意：`ShutdownCoordinator` 是低层顺序执行器，不解析 component dependency。需要组件目录、依赖校验和 dependency-aware shutdown 时，使用 `RuntimeComponentRegistry` 或 `AsterRuntime`。
-
-示例：
-
-```rust
-use aster_forge_runtime::ShutdownCoordinator;
-use std::time::Duration;
-
-let mut coordinator = ShutdownCoordinator::new();
-let mut db_handle = Some("db");
-
-coordinator.phase("database", Some(Duration::from_secs(5)), move || {
-    let db_handle = db_handle.take();
-    async move {
-        if db_handle.is_some() {
-            Ok(())
-        } else {
-            Err("db handle already consumed".into())
-        }
-    }
-});
-```
-
-产品 crate 仍然自己决定实际 shutdown 动作：
-
-- 记录 server-shutdown 审计事件。
-- 停止后台任务。
-- flush 日志、邮件或 outbox。
-- 关闭数据库、缓存或外部连接。
+产品 crate 仍然自己决定实际 shutdown 动作（停止后台任务、flush、关闭外部连接），作为组件的 shutdown phase 注册。
 
 ## 错误边界
 
-`RuntimeSignalError::Install` 描述安装或等待终止信号失败，`source()` 是原始 `io::Error`。
 phase 错误按上文“Phase 错误”保留原始类型：`ShutdownPhaseStatus::Failed` 和
 `StartupPhaseStatus::Failed` 保存 phase 返回的错误，`AsterRuntimeError` 的 `Display` 只说明哪个
 phase 失败，原因在 `source()` 里。

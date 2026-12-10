@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use std::error::Error as _;
 use std::time::Duration;
 
-use super::{AsterRuntime, AsterRuntimeError, RuntimeServiceComponent, ServiceLifecycle};
+use super::{AsterRuntime, AsterRuntimeError, RuntimeServiceComponent};
 use crate::{RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry};
 
 /// Typed phase error with its own source, as a product store error would be.
@@ -49,49 +49,22 @@ fn assert_test_resource_source(error: &AsterRuntimeError) {
     );
 }
 
-#[tokio::test]
-async fn lifecycle_runs_after_stop_and_returns_server_result() {
-    let after_stop_ran = Arc::new(AtomicBool::new(false));
-    let observed_after_stop = Arc::clone(&after_stop_ran);
-
-    let result = ServiceLifecycle::new(
-        async { Ok::<_, &'static str>(42) },
-        CancellationToken::default(),
-    )
-    .run(
-        || async {},
-        move || {
-            let observed_after_stop = Arc::clone(&observed_after_stop);
-            async move {
-                observed_after_stop.store(true, Ordering::SeqCst);
-            }
-        },
-    )
-    .await;
-
-    assert_eq!(result, Ok(42));
-    assert!(after_stop_ran.load(Ordering::SeqCst));
-}
-
 struct TestShutdownComponent {
     events: Arc<std::sync::Mutex<Vec<&'static str>>>,
 }
 
 impl RuntimeComponentBundle for TestShutdownComponent {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
-        registry.component_shutdown(
-            "test",
-            RuntimeComponentKind::Product,
-            "test_shutdown",
-            None,
-            move || {
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: crate::Registration) {
+        registry
+            .component("test")
+            .kind(RuntimeComponentKind::Product)
+            .shutdown("test_shutdown", None, move || {
                 let events = Arc::clone(&self.events);
                 async move {
                     events.lock().unwrap().push("component");
                     Ok(())
                 }
-            },
-        );
+            });
     }
 }
 
@@ -115,9 +88,9 @@ async fn aster_runtime_runs_before_shutdown_and_registered_components() {
                 before_events.lock().unwrap().push("before");
             }
         })
-        .component(crate::runtime_component(TestShutdownComponent {
+        .component(TestShutdownComponent {
             events: component_events,
-        }))
+        })
         .run()
         .await
         .expect("runtime should run");
@@ -140,11 +113,11 @@ async fn aster_runtime_runs_component_shutdown_when_startup_aborts() {
             CancellationToken::default(),
             || async {},
         ))
-        .component(crate::runtime_component(
-            move |registry: &mut RuntimeComponentRegistry| {
-                registry.component_startup(
-                    "database",
-                    RuntimeComponentKind::Core,
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("database")
+                .kind(RuntimeComponentKind::Core)
+                .startup(
                     "database_connect",
                     crate::StartupPhaseFailurePolicy::Required,
                     move || {
@@ -155,22 +128,20 @@ async fn aster_runtime_runs_component_shutdown_when_startup_aborts() {
                         }
                     },
                 );
-                registry.component_shutdown(
-                    "database",
-                    RuntimeComponentKind::Core,
-                    "database_close",
-                    None,
-                    move || {
-                        let shutdown_events = Arc::clone(&shutdown_events);
-                        async move {
-                            shutdown_events.lock().unwrap().push("database_shutdown");
-                            Ok(())
-                        }
-                    },
-                );
-                registry.component_startup(
-                    "cache",
-                    RuntimeComponentKind::Core,
+            registry
+                .component("database")
+                .kind(RuntimeComponentKind::Core)
+                .shutdown("database_close", None, move || {
+                    let shutdown_events = Arc::clone(&shutdown_events);
+                    async move {
+                        shutdown_events.lock().unwrap().push("database_shutdown");
+                        Ok(())
+                    }
+                });
+            registry
+                .component("cache")
+                .kind(RuntimeComponentKind::Core)
+                .startup(
                     "cache_connect",
                     crate::StartupPhaseFailurePolicy::Required,
                     || async {
@@ -178,8 +149,7 @@ async fn aster_runtime_runs_component_shutdown_when_startup_aborts() {
                         Ok(())
                     },
                 );
-            },
-        ))
+        })
         .run()
         .await;
 
@@ -213,9 +183,9 @@ async fn aster_runtime_builder_shares_shutdown_token_with_components() {
     let observed_component = Arc::clone(&observed);
 
     let result = AsterRuntime::builder()
-        .component(crate::runtime_component_with_shutdown(|shutdown| {
+        .component(crate::try_runtime_component_with_shutdown(|shutdown| {
             let component_token = shutdown.clone();
-            RuntimeServiceComponent::new(
+            Ok::<_, std::convert::Infallible>(RuntimeServiceComponent::new(
                 "http",
                 RuntimeComponentKind::Core,
                 async move {
@@ -224,26 +194,24 @@ async fn aster_runtime_builder_shares_shutdown_token_with_components() {
                 },
                 shutdown,
                 || async {},
-            )
+            ))
         }))
-        .component(crate::runtime_component_with_shutdown(|shutdown| {
-            crate::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-                registry.component_shutdown(
-                    "observer",
-                    RuntimeComponentKind::Product,
-                    "observe_shared_shutdown",
-                    None,
-                    move || {
-                        let observed_component = Arc::clone(&observed_component);
-                        let shutdown = shutdown.clone();
-                        async move {
-                            observed_component.store(shutdown.is_cancelled(), Ordering::SeqCst);
-                            Ok(())
-                        }
-                    },
-                );
-            })
-        }))
+        .unwrap()
+        // The registry hands every component the runtime's token (#608).
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            let shutdown = registry.shutdown_token();
+            registry
+                .component("observer")
+                .kind(RuntimeComponentKind::Product)
+                .shutdown("observe_shared_shutdown", None, move || {
+                    let observed_component = Arc::clone(&observed_component);
+                    let shutdown = shutdown.clone();
+                    async move {
+                        observed_component.store(shutdown.is_cancelled(), Ordering::SeqCst);
+                        Ok(())
+                    }
+                });
+        })
         .run()
         .await
         .expect("runtime should run");
@@ -290,11 +258,9 @@ fn aster_runtime_rejects_invalid_component_graph() {
             CancellationToken::default(),
             || async {},
         ))
-        .component(crate::runtime_component(
-            |registry: &mut RuntimeComponentRegistry| {
-                registry.component("database").depends_on("missing");
-            },
-        ))
+        .component(|registry: &mut RuntimeComponentRegistry| {
+            registry.component("database").depends_on("missing");
+        })
         .build();
 
     let Err(error) = result else {
@@ -321,27 +287,21 @@ fn aster_runtime_rejects_invalid_component_graph() {
 async fn aster_runtime_shutdown_error_names_first_failed_phase_and_keeps_its_source() {
     let result = AsterRuntime::builder()
         .component(test_service())
-        .component(crate::runtime_component(
-            |registry: &mut RuntimeComponentRegistry| {
-                registry.component_shutdown(
-                    "cache",
-                    RuntimeComponentKind::Cache,
-                    "cache_close",
-                    None,
-                    || async {
-                        connect_test_resource()?;
-                        Ok(())
-                    },
-                );
-                registry.component_shutdown(
-                    "database",
-                    RuntimeComponentKind::Database,
-                    "database_close",
-                    None,
-                    || async { Err("close failed".into()) },
-                );
-            },
-        ))
+        .component(|registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("cache")
+                .kind(RuntimeComponentKind::Cache)
+                .shutdown("cache_close", None, || async {
+                    connect_test_resource()?;
+                    Ok(())
+                });
+            registry
+                .component("database")
+                .kind(RuntimeComponentKind::Database)
+                .shutdown("database_close", None, || async {
+                    Err("close failed".into())
+                });
+        })
         .run()
         .await;
 
@@ -365,17 +325,16 @@ async fn aster_runtime_shutdown_error_names_first_failed_phase_and_keeps_its_sou
 async fn aster_runtime_shutdown_timeout_has_no_source() {
     let result = AsterRuntime::builder()
         .component(test_service())
-        .component(crate::runtime_component(
-            |registry: &mut RuntimeComponentRegistry| {
-                registry.component_shutdown(
-                    "cache",
-                    RuntimeComponentKind::Cache,
+        .component(|registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("cache")
+                .kind(RuntimeComponentKind::Cache)
+                .shutdown(
                     "cache_close",
                     Some(Duration::from_millis(1)),
                     std::future::pending,
                 );
-            },
-        ))
+        })
         .run()
         .await;
 
@@ -395,17 +354,20 @@ async fn aster_runtime_shutdown_timeout_has_no_source() {
 
 #[test]
 fn shutdown_resource_component_registers_dependencies_and_shutdown() {
-    let registry = RuntimeComponentRegistry::configured(|registry| {
-        crate::shutdown_resource_component_after(
-            "mail_outbox",
-            RuntimeComponentKind::Mail,
-            "mail_outbox_drain",
-            &["background_tasks"],
-            42_u8,
-            |_| async { Ok(()) },
-        )
-        .register(registry);
-    });
+    let registry = {
+        let mut registry = RuntimeComponentRegistry::new();
+        registry.register_bundle(|registry: &mut RuntimeComponentRegistry| {
+            registry.register_bundle(crate::ShutdownResourceComponent::new(
+                "mail_outbox",
+                RuntimeComponentKind::Mail,
+                "mail_outbox_drain",
+                &["background_tasks"],
+                42_u8,
+                |_| async { Ok(()) },
+            ));
+        });
+        registry
+    };
 
     let descriptor = registry
         .descriptor("mail_outbox")
@@ -428,3 +390,5 @@ async fn completed_panicking_signal_listener_is_joined_and_logged() {
     tokio::task::yield_now().await;
     super::RuntimeSignalTask(task).cancel_and_join().await;
 }
+
+mod shutdown_contracts;

@@ -5,16 +5,15 @@ use crate::errors::Result;
 const DATABASE_SHUTDOWN_DEPENDENCIES: &[&str] = &[
     aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
     aster_forge_mail::MAIL_OUTBOX_COMPONENT,
-    aster_forge_audit::AUDIT_MANAGER_COMPONENT,
+    aster_forge_audit::AUDIT_COMPONENT,
 ];
 
-/// Creates the database runtime component used by the product entrypoint.
+/// Creates the database runtime component used by the product entrypoint: the handles close
+/// after the task groups, the mail outbox drain and the audit writer drain.
 pub fn database_component(
     db_handles: aster_forge_db::DbHandles,
-) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
-    aster_forge_runtime::DatabaseRuntimeComponent,
-> {
-    aster_forge_runtime::database_component_after(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
+) -> aster_forge_runtime::DatabaseRuntimeComponent {
+    aster_forge_runtime::DatabaseRuntimeComponent::new(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
 }
 
 /// The database handles and the Forge stores built from the verified migrations.
@@ -43,9 +42,10 @@ pub fn report_migration_failure(
     );
 }
 
-/// Connects the writer, runs the migrations on it, builds the Forge stores from the verified
-/// result, then attaches the reader. `instance` is the process's runtime id; `clock` is the
-/// process's one clock, which the stores read.
+/// Connects the writer, runs the migrations on it, attaches the reader, then builds the Forge
+/// stores from the verified result (the audit store keeps the handles its writer connects
+/// from). `instance` is the process's runtime id; `clock` is the process's one clock, which the
+/// stores read.
 ///
 /// DB metrics are recorded when the shared recorder has a provider (the `metrics` feature with
 /// Prometheus enabled); otherwise the handles record none.
@@ -76,10 +76,12 @@ pub async fn prepare_database_handles(
             )));
         }
     };
+    let db_handles = writer.attach_reader().await?;
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
+    // The audit writer opens its own connection from the handles the store is connected with.
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::schema::ForgeStore>::connect(
         &ready,
-        (),
+        db_handles.clone(),
     )
     .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
     let mail_outbox =
@@ -88,7 +90,6 @@ pub async fn prepare_database_handles(
         )
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
-    let db_handles = writer.attach_reader().await?;
     Ok(PreparedDatabase {
         handles: db_handles,
         audit,

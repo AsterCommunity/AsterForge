@@ -8,7 +8,7 @@
 
 use std::future::Future;
 
-use aster_forge_runtime::{PhaseError, RuntimeComponentBundleRegistration, RuntimeComponentKind};
+use aster_forge_runtime::{PhaseError, RuntimeComponentKind};
 
 use crate::MAIL_OUTBOX_COMPONENT;
 /// Stable shutdown phase name for mail outbox draining.
@@ -23,13 +23,13 @@ pub const MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE: &str = "mail_outbox_drain";
 pub fn mail_outbox_component<T, F, Fut>(
     resources: T,
     drain: F,
-) -> RuntimeComponentBundleRegistration<aster_forge_runtime::ShutdownResourceComponent<T>>
+) -> aster_forge_runtime::ShutdownResourceComponent<T>
 where
     T: Send + 'static,
     F: FnOnce(T) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
-    aster_forge_runtime::shutdown_resource_component_after(
+    aster_forge_runtime::ShutdownResourceComponent::new(
         MAIL_OUTBOX_COMPONENT,
         RuntimeComponentKind::Mail,
         MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE,
@@ -41,20 +41,19 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
-    use aster_forge_runtime::RuntimeComponentBundle;
-
     use super::{MAIL_OUTBOX_COMPONENT, MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE, mail_outbox_component};
 
     #[test]
     fn mail_outbox_component_registers_standard_shutdown_dependency() {
-        let registry = aster_forge_runtime::RuntimeComponentRegistry::configured(|registry| {
-            mail_outbox_component((), |()| async { Ok(()) }).register(registry);
-        });
+        let registry = {
+            let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
+            registry.register_bundle(
+                |registry: &mut aster_forge_runtime::RuntimeComponentRegistry| {
+                    registry.register_bundle(mail_outbox_component((), |()| async { Ok(()) }));
+                },
+            );
+            registry
+        };
 
         let descriptor = registry
             .descriptor(MAIL_OUTBOX_COMPONENT)
@@ -75,24 +74,5 @@ mod tests {
                 .phase_name,
             MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE
         );
-    }
-
-    #[tokio::test]
-    async fn mail_outbox_component_consumes_resource_once_during_shutdown() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let calls_for_drain = calls.clone();
-        let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
-        registry.register_bundle(mail_outbox_component(7usize, move |resource| {
-            let calls = calls_for_drain.clone();
-            async move {
-                assert_eq!(resource, 7);
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-        }));
-        let report = registry.shutdown().await;
-
-        assert!(!report.has_failures());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

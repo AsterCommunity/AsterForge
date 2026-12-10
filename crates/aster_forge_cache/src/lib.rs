@@ -39,7 +39,7 @@ pub use group::{CacheGroup, GroupFill, GroupLookup};
 #[cfg(feature = "runtime-component")]
 pub use health::{
     CACHE_COMPONENT, CACHE_HEALTH_CHECK, CACHE_HEALTH_CHECK_TIMEOUT, CacheHealthComponent,
-    cache_health_component, cache_health_options, check_cache_component,
+    cache_health_options, check_cache_component,
 };
 pub use metrics::{CacheEvent, CacheMetrics, CacheMetricsRecorder, GcraEvent, RedisCircuitReason};
 pub use rate::gcra::{

@@ -160,13 +160,32 @@ async fn recovery_requires_stopped_writer_and_finish_never_hides_incomplete_drai
     )
     .await
     .unwrap_err();
-    assert!(error.to_string().contains("original service failure"));
-    assert!(error.to_string().contains("saved to"));
+    // The service's error keeps its type, beside the recovery file.
+    let AuditFinishError::Preserved {
+        path,
+        remaining,
+        service: Some(service),
+    } = &error
+    else {
+        panic!("expected the records preserved, got {error:?}");
+    };
+    assert!(path.starts_with(&directory));
+    assert_eq!(*remaining, 1);
+    assert_eq!(service.to_string(), "original service failure");
     assert!(
-        finish_audit(Ok(()), &writer, &directory, Duration::ZERO)
-            .await
-            .is_err()
+        std::error::Error::source(&error)
+            .is_some_and(<dyn std::error::Error>::is::<std::io::Error>)
     );
+    assert!(matches!(
+        finish_audit(
+            Ok::<(), std::io::Error>(()),
+            &writer,
+            &directory,
+            Duration::ZERO
+        )
+        .await,
+        Err(AuditFinishError::Preserved { service: None, .. })
+    ));
     assert_eq!(writer.unconfirmed().len(), 1);
     let alias = root.path().canonicalize().unwrap().join("alias");
     #[cfg(unix)]
@@ -180,13 +199,18 @@ async fn recovery_requires_stopped_writer_and_finish_never_hides_incomplete_drai
 #[tokio::test]
 async fn empty_recovery_preserves_service_result_without_creating_storage() {
     let db = sqlite().await;
-    let writer = AuditWriter::new(store(&db).await, &DbHandles::single(db.clone()));
+    let writer = AuditWriter::new(store(&db).await);
     let root = aster_forge_test::temp::TestTempDir::new("audit-empty");
     let directory = root.join("absent");
     assert_eq!(
-        finish_audit(Ok(42), &writer, &directory, Duration::ZERO)
-            .await
-            .unwrap(),
+        finish_audit(
+            Ok::<_, std::io::Error>(42),
+            &writer,
+            &directory,
+            Duration::ZERO
+        )
+        .await
+        .unwrap(),
         42
     );
     assert!(preserve_unconfirmed(&writer, &directory).unwrap().is_none());
@@ -202,7 +226,10 @@ async fn empty_recovery_preserves_service_result_without_creating_storage() {
     )
     .await
     .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    let AuditFinishError::Service(service) = error else {
+        panic!("expected the service's own error, got {error:?}");
+    };
+    assert_eq!(service.kind(), std::io::ErrorKind::Interrupted);
     db.close().await.unwrap();
 }
 
@@ -240,7 +267,7 @@ async fn recovered_records_replay_with_their_accepted_times() {
                     .run()
                     .await
                     .unwrap();
-            AuditLogStore::connect(&ready, ()).unwrap()
+            AuditLogStore::connect(&ready, aster_forge_db::DbHandles::single(db.clone())).unwrap()
         }
     };
     // A writer whose every write fails: its table is dropped after the store was connected.
@@ -248,7 +275,6 @@ async fn recovered_records_replay_with_their_accepted_times() {
     let accepting = ManualClock::new(time(10));
     let writer = AuditWriter::with_config(
         clocked(failing_db.clone(), &accepting).await,
-        &DbHandles::single(failing_db.clone()),
         AuditLogBufferConfig::new(4, 4, Duration::from_secs(30)),
         OverflowPolicy::Reject,
         None,

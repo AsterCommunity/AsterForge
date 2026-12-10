@@ -53,7 +53,7 @@ pub use buffered::{
     WriteFailure, WriteFailureCause, WriteFailureClass,
 };
 pub use component::{
-    RuntimeComponentBuilder, RuntimeComponentBundle, RuntimeComponentDescriptor,
+    Registration, RuntimeComponentBuilder, RuntimeComponentBundle, RuntimeComponentDescriptor,
     RuntimeComponentGraphError, RuntimeComponentKind, RuntimeComponentRegistry,
     RuntimeShutdownDescriptor, RuntimeStartupDescriptor, RuntimeTaskDescriptor,
 };
@@ -61,14 +61,13 @@ pub use component::{
 pub use database::{
     DATABASE_COMPONENT, DATABASE_CONNECTIONS_SHUTDOWN_PHASE, DATABASE_HEALTH_CHECK,
     DATABASE_HEALTH_CHECK_TIMEOUT, DatabaseHealthComponent, DatabaseRuntimeComponent,
-    check_database_component, database_component, database_component_after,
-    database_health_component, database_health_options,
+    check_database_component, database_health_options,
 };
+pub(crate) use health::HealthCheckRegistry;
 pub use health::{
-    HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckRegistryBuilder,
-    HealthCheckRequirement, HealthCheckScope, HealthCheckScopes, HealthComponentDetail,
-    HealthComponentDetailValue, HealthComponentReport, HealthMetricsRecorder, HealthStatus,
-    SystemHealthReport,
+    HealthCheckDescriptor, HealthCheckOptions, HealthCheckRequirement, HealthCheckScope,
+    HealthCheckScopes, HealthComponentDetail, HealthComponentDetailValue, HealthComponentReport,
+    HealthMetricsRecorder, HealthStatus, SystemHealthReport,
 };
 #[cfg(feature = "migrations")]
 pub use lease::migrations::{legacy, migrations};
@@ -85,20 +84,14 @@ pub use lease::supervisor::{
 };
 pub use lifecycle::{
     AsterRuntime, AsterRuntimeBuilder, AsterRuntimeComponent, AsterRuntimeError,
-    RuntimeComponentBundleRegistration, RuntimeComponentWithShutdown, RuntimeServiceComponent,
-    ServiceLifecycle, ShutdownResourceComponent, TryRuntimeComponentWithShutdown,
-    runtime_component, runtime_component_with_shutdown, shutdown_resource_component,
-    shutdown_resource_component_after, try_runtime_component_with_shutdown,
+    RuntimeServiceComponent, ShutdownResourceComponent, TryRuntimeComponentWithShutdown,
+    try_runtime_component_with_shutdown,
 };
 pub use phase::{PhaseError, PhasePanicked};
-pub use shutdown::{
-    RuntimeSignalError, ShutdownCoordinator, ShutdownPhaseReport, ShutdownPhaseStatus,
-    ShutdownReport, TerminationSignal, log_shutdown_report, spawn_termination_signal_handler,
-    wait_for_termination_signal,
-};
+pub use shutdown::{ShutdownPhaseReport, ShutdownPhaseStatus, ShutdownReport};
+pub(crate) use shutdown::{log_shutdown_report, spawn_termination_signal_handler};
+pub(crate) use startup::StartupCoordinator;
 pub use startup::{
-    RuntimeTempDirError, RuntimeTempScopeProblem, StartupCoordinator, StartupPhaseFailurePolicy,
-    StartupPhaseOutcome, StartupPhaseReport, StartupPhaseStatus, StartupReport,
-    create_runtime_temp_dir_guard, ensure_runtime_temp_dir, run_optional_startup_phase,
-    run_required_startup_phase,
+    RuntimeTempDirError, RuntimeTempScopeProblem, StartupPhaseFailurePolicy, StartupPhaseReport,
+    StartupPhaseStatus, StartupReport, create_runtime_temp_dir_guard, ensure_runtime_temp_dir,
 };

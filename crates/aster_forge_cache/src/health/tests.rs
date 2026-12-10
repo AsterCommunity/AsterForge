@@ -3,7 +3,7 @@ use std::sync::Arc;
 use aster_forge_runtime::{HealthComponentDetailValue, HealthStatus};
 use async_trait::async_trait;
 
-use super::{cache_health_component, check_cache_component};
+use super::{CacheHealthComponent, check_cache_component};
 use crate::{CacheBackend, CacheError};
 
 struct FakeCache {
@@ -182,12 +182,11 @@ async fn failed_deferred_gcra_checks_are_degraded_with_the_reason() {
 async fn cache_health_component_registers_diagnostics_component() {
     let cache = Arc::new(FakeCache::new("memory")) as Arc<dyn CacheBackend>;
 
-    let mut registry = aster_forge_runtime::RuntimeComponentRegistry::configured(|registry| {
-        aster_forge_runtime::RuntimeComponentBundle::register(
-            cache_health_component(cache),
-            registry,
-        );
-    });
+    let mut registry = {
+        let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
+        registry.register_bundle(CacheHealthComponent::new(cache));
+        registry
+    };
 
     let descriptor = registry
         .descriptor(super::CACHE_COMPONENT)

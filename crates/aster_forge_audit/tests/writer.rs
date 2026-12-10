@@ -74,8 +74,13 @@ async fn schema(db: &DatabaseConnection) {
 }
 /// The store over `db`, from the schema preflight a runtime-only consumer uses.
 async fn store(db: &DatabaseConnection) -> AuditLogStore {
+    store_over(&DbHandles::single(db.clone())).await
+}
+/// The store over `handles`' writer, connected with `handles` (the writer opens its own
+/// connection from them).
+async fn store_over(handles: &DbHandles) -> AuditLogStore {
     let ready = SchemaPreflight::new(
-        db,
+        handles.writer(),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
             aster_forge_utils::time::SystemClock,
         )),
@@ -84,7 +89,7 @@ async fn store(db: &DatabaseConnection) -> AuditLogStore {
     .run()
     .await
     .unwrap();
-    AuditLogStore::connect(&ready, ()).unwrap()
+    AuditLogStore::connect(&ready, handles.clone()).unwrap()
 }
 async fn sqlite() -> DatabaseConnection {
     let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
@@ -112,7 +117,6 @@ async fn writer(
 ) -> AuditWriter {
     AuditWriter::with_config(
         store(db).await,
-        &DbHandles::single(db.clone()),
         AuditLogBufferConfig::new(capacity, batch, delay),
         OverflowPolicy::DirectWrite,
         None,
@@ -233,12 +237,11 @@ async fn records_keep_the_time_they_were_accepted() {
                     .run()
                     .await
                     .unwrap();
-            AuditLogStore::connect(&ready, ()).unwrap()
+            AuditLogStore::connect(&ready, aster_forge_db::DbHandles::single(db.clone())).unwrap()
         }
     };
     let writer = AuditWriter::with_config(
         clocked(&db).await,
-        &DbHandles::single(db.clone()),
         AuditLogBufferConfig::new(8, 8, Duration::from_secs(30)),
         OverflowPolicy::DirectWrite,
         None,
@@ -352,47 +355,89 @@ async fn validation_failure_is_rejected_and_valid_records_persist() {
     db.close().await.unwrap();
 }
 
+/// A running runtime with `components` and a service that ends when the sender is used or
+/// dropped: components run only through `AsterRuntime` (#608).
+fn runtime(
+    components: impl FnOnce(&mut RuntimeComponentRegistry) + Send + 'static,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<(), AsterRuntimeError>>,
+) {
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let run = AsterRuntime::builder()
+        .component(RuntimeServiceComponent::new(
+            "service",
+            RuntimeComponentKind::Core,
+            async move {
+                let _ = stopped.await;
+            },
+            tokio_util::sync::CancellationToken::new(),
+            || async {},
+        ))
+        .component(components)
+        .run();
+    (stop, tokio::spawn(run))
+}
+
+/// Records each named event, in order.
+#[derive(Clone, Default)]
+struct Events(Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+impl Events {
+    fn push(&self, event: &'static str) {
+        self.0.lock().unwrap().push(event);
+    }
+    fn get(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// The lifecycle entries of the tests: entity 10 at start, 11 at shutdown.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    clippy::unnecessary_wraps,
+    reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
+)]
+fn lifecycle((): &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+    Some(request(match event {
+        ServerLifecycle::Start => 10,
+        ServerLifecycle::Shutdown => 11,
+    }))
+}
+
 async fn runtime_contract(db: DatabaseConnection, fail: bool) {
     let fault_db = db.clone();
     let writer = Arc::new(writer(&db, 4, 100, Duration::from_secs(30)).await);
-    let mut registry = RuntimeComponentRegistry::new();
-    let start_writer = writer.clone();
-    let shutdown_writer = writer.clone();
-    audit_component_with_writer(
-        (),
-        writer.clone(),
-        Duration::from_secs(2),
-        &[],
-        move |()| async move {
-            start_writer.record(request(10)).await?;
-            Ok(())
-        },
-        move |()| async move {
-            let mut record = request(11);
-            if fail {
-                record.action = "test_action".into();
-            }
-            shutdown_writer.record(record).await?;
-            Ok(())
-        },
-    )
-    .register(&mut registry);
-    let close_writer = writer.clone();
-    registry
-        .component("database")
-        .depends_on(AUDIT_MANAGER_COMPONENT)
-        .shutdown("database_close", None, move || {
-            let (db, writer) = (db.clone(), close_writer.clone());
-            async move {
-                assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
-                if !fail {
-                    assert_eq!(count(&db).await, 2);
+    let events = Events::default();
+    let (component_writer, close_writer, close_events) =
+        (writer.clone(), writer.clone(), events.clone());
+    let (stop, run) = runtime(move |registry| {
+        registry.register_bundle(
+            AuditComponent::new(component_writer, &[], (), lifecycle)
+                .drain_timeout(Duration::from_secs(2)),
+        );
+        registry
+            .component("database")
+            .depends_on(AUDIT_COMPONENT)
+            .shutdown("database_close", None, move || {
+                let (db, writer, events) = (db.clone(), close_writer.clone(), close_events.clone());
+                async move {
+                    assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
+                    if !fail {
+                        assert_eq!(count(&db).await, 2);
+                    }
+                    events.push("database_close");
+                    Ok(db.close().await?)
                 }
-                Ok(db.close().await?)
-            }
-        });
-    registry.validate().unwrap();
-    assert!(!registry.startup().await.aborted());
+            });
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while writer.snapshot().writer.persisted == 0 && writer.snapshot().writer.queued == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the start entry was recorded");
     assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Running);
     if fail {
         fault_db
@@ -400,15 +445,18 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
             .await
             .unwrap();
     }
-    let report = registry.shutdown().await;
-    assert_eq!(report.has_failures(), fail);
-    let phases: Vec<_> = report.phases.iter().map(|p| p.name).collect();
-    let flush = phases
-        .iter()
-        .position(|p| *p == AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE)
-        .unwrap();
-    let close = phases.iter().position(|p| *p == "database_close").unwrap();
-    assert!(flush < close);
+    stop.send(()).unwrap();
+    let result = run.await.unwrap();
+    if fail {
+        let Err(AsterRuntimeError::Shutdown { phase, .. }) = result else {
+            panic!("the drain fails: {result:?}");
+        };
+        assert_eq!(phase, AUDIT_WRITER_DRAIN_PHASE);
+    } else {
+        result.unwrap();
+    }
+    // The database closed after the writer drained, either way.
+    assert_eq!(events.get(), ["database_close"]);
     assert_eq!(writer.unconfirmed().len(), if fail { 2 } else { 0 });
 }
 
@@ -421,66 +469,61 @@ async fn runtime_reports_drain_failure_and_retains_records_before_database_close
     runtime_contract(sqlite().await, true).await;
 }
 
+// A product whose start entry panics while it is built: nothing is recorded.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature is `AuditComponent`'s `LifecycleRecord<bool>`"
+)]
+fn panicking_start(panics: &bool, event: ServerLifecycle) -> Option<AuditLogCreate> {
+    assert!(
+        !(*panics && event == ServerLifecycle::Start),
+        "product startup audit entry panicked"
+    );
+    (event == ServerLifecycle::Start).then(|| request(1))
+}
+
 async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
     let startup_panics = phase == "startup";
-    let writer = Arc::new(AuditWriter::new(
-        store(&db).await,
-        &DbHandles::single(db.clone()),
-    ));
-    let (close_writer, start_writer) = (writer.clone(), writer.clone());
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let close_writer = writer.clone();
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let close_flag = closed.clone();
+    let recorded = u64::from(!startup_panics);
     let result = AsterRuntime::builder()
-        .component(runtime_component_with_shutdown(|shutdown| {
-            RuntimeServiceComponent::new(
-                "http",
-                RuntimeComponentKind::Core,
-                async move {
-                    assert_ne!(phase, "service", "service panicked");
-                },
-                shutdown,
-                || async {},
-            )
-        }))
-        .component(audit_component_with_writer(
-            (),
-            writer.clone(),
-            Duration::from_secs(1),
-            &[],
-            move |()| async move {
-                start_writer.record(request(1)).await?;
-                assert!(!startup_panics, "product startup audit hook panicked");
-                Ok(())
+        .component(RuntimeServiceComponent::new(
+            "http",
+            RuntimeComponentKind::Core,
+            async move {
+                assert_ne!(phase, "service", "service panicked");
             },
-            |()| async { Ok(()) },
+            tokio_util::sync::CancellationToken::new(),
+            || async {},
         ))
+        .component(
+            AuditComponent::new(writer.clone(), &[], startup_panics, panicking_start)
+                .drain_timeout(Duration::from_secs(1)),
+        )
         .before_shutdown(move || async move {
             assert_ne!(
                 phase, "before_shutdown",
                 "product pre-shutdown hook panicked"
             );
         })
-        .component(runtime_component(
-            move |registry: &mut RuntimeComponentRegistry| {
-                registry
-                    .component("database")
-                    .depends_on(AUDIT_MANAGER_COMPONENT)
-                    .shutdown("database_close", None, move || {
-                        let (db, writer, flag) =
-                            (db.clone(), close_writer.clone(), close_flag.clone());
-                        async move {
-                            assert_eq!(
-                                writer.snapshot().writer.state,
-                                BufferedWriterState::Stopped
-                            );
-                            assert_eq!(count(&db).await, 1);
-                            db.close().await?;
-                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                            Ok(())
-                        }
-                    });
-            },
-        ))
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("database")
+                .depends_on(AUDIT_COMPONENT)
+                .shutdown("database_close", None, move || {
+                    let (db, writer, flag) = (db.clone(), close_writer.clone(), close_flag.clone());
+                    async move {
+                        assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
+                        assert_eq!(count(&db).await, recorded);
+                        db.close().await?;
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    }
+                });
+        })
         .run()
         .await;
     let report = match result {
@@ -503,76 +546,52 @@ async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
     };
     assert!(!report.has_failures());
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(writer.snapshot().writer.persisted, 1);
+    assert_eq!(writer.snapshot().writer.persisted, recorded);
     assert_eq!(writer.unconfirmed(), []);
 }
 
 async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
-    let writer = Arc::new(AuditWriter::new(
-        store(&db).await,
-        &DbHandles::single(db.clone()),
-    ));
-    let (start_writer, shutdown_writer, close_writer) =
-        (writer.clone(), writer.clone(), writer.clone());
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let close_writer = writer.clone();
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let close_flag = closed.clone();
     let result = AsterRuntime::builder()
-        .component(runtime_component_with_shutdown(|shutdown| {
-            RuntimeServiceComponent::new(
-                "http",
-                RuntimeComponentKind::Core,
-                async {},
-                shutdown,
-                || async {},
-            )
-        }))
-        .component(runtime_component(
-            |registry: &mut RuntimeComponentRegistry| {
-                registry.component("producer").shutdown(
-                    "producer_stop",
-                    Some(Duration::from_millis(1)),
-                    || async {
-                        let _guard = PanickingCancellationGuard;
-                        std::future::pending().await
-                    },
-                );
-            },
+        .component(RuntimeServiceComponent::new(
+            "http",
+            RuntimeComponentKind::Core,
+            async {},
+            tokio_util::sync::CancellationToken::new(),
+            || async {},
         ))
-        .component(audit_component_with_writer(
-            (),
-            writer.clone(),
-            Duration::from_secs(2),
-            &["producer"],
-            move |()| async move {
-                start_writer.record(request(1)).await?;
-                Ok(())
-            },
-            move |()| async move {
-                shutdown_writer.record(request(2)).await?;
-                Ok(())
-            },
-        ))
-        .component(runtime_component(
-            move |registry: &mut RuntimeComponentRegistry| {
-                registry
-                    .component("database")
-                    .depends_on(AUDIT_MANAGER_COMPONENT)
-                    .shutdown("database_close", None, move || {
-                        let (db, writer, flag) =
-                            (db.clone(), close_writer.clone(), close_flag.clone());
-                        async move {
-                            assert_eq!(
-                                writer.snapshot().writer.state,
-                                BufferedWriterState::Stopped
-                            );
-                            assert_eq!(count(&db).await, 2);
-                            db.close().await?;
-                            flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                            Ok(())
-                        }
-                    });
-            },
-        ))
+        .component(|registry: &mut RuntimeComponentRegistry| {
+            registry.component("producer").shutdown(
+                "producer_stop",
+                Some(Duration::from_millis(1)),
+                || async {
+                    let _guard = PanickingCancellationGuard;
+                    std::future::pending().await
+                },
+            );
+        })
+        .component(
+            AuditComponent::new(writer.clone(), &["producer"], (), lifecycle)
+                .drain_timeout(Duration::from_secs(2)),
+        )
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("database")
+                .depends_on(AUDIT_COMPONENT)
+                .shutdown("database_close", None, move || {
+                    let (db, writer, flag) = (db.clone(), close_writer.clone(), close_flag.clone());
+                    async move {
+                        assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
+                        assert_eq!(count(&db).await, 2);
+                        db.close().await?;
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    }
+                });
+        })
         .run()
         .await;
     let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {

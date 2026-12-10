@@ -1,10 +1,11 @@
 //! Shared audit runtime integration and the audit log table for Aster services.
 //!
 //! Product crates own audit actions, detail schemas, authorization rules and operator-facing
-//! presentation. Forge owns the runtime lifecycle contract shared by Aster products: record a
-//! best-effort server start and shutdown audit event, then stop and join the caller-owned audit
-//! writer before database handles close. Products pass the components the shutdown record waits
-//! for (for example `aster_forge_mail::MAIL_OUTBOX_COMPONENT`) to every constructor explicitly.
+//! presentation. Forge owns the runtime lifecycle contract shared by Aster products, in one
+//! runtime component, [`AuditComponent`] (feature `store`): start the product's writer, record
+//! the server start and shutdown entries the product builds, then drain and join the writer
+//! before database handles close. The product names the components the shutdown record waits for
+//! (for example `aster_forge_mail::MAIL_OUTBOX_COMPONENT`) explicitly.
 //!
 //! # Which entry point
 //!
@@ -73,8 +74,8 @@
     )
 )]
 
-use std::future::Future;
-
+#[cfg(feature = "store")]
+mod component;
 #[cfg(feature = "store")]
 mod csv_export;
 #[cfg(feature = "store")]
@@ -86,11 +87,12 @@ mod recovery;
 #[cfg(feature = "store")]
 mod store;
 
-use aster_forge_runtime::{
-    PhaseError, RuntimeComponentBundleRegistration, RuntimeComponentKind, RuntimeComponentRegistry,
-    StartupPhaseFailurePolicy, runtime_component,
+#[cfg(feature = "store")]
+pub use component::{
+    AUDIT_COMPONENT, AUDIT_WRITER_DRAIN_PHASE, AUDIT_WRITER_START_PHASE, AuditComponent,
+    AuditWriterPhaseError, DEFAULT_AUDIT_DRAIN_TIMEOUT, LifecycleRecord,
+    SERVER_SHUTDOWN_AUDIT_PHASE, SERVER_START_AUDIT_PHASE, ServerLifecycle,
 };
-
 #[cfg(feature = "store")]
 pub use csv_export::{
     AUDIT_CSV_BATCH_SIZE, AuditCsvColumn, AuditCsvExport, AuditCsvExportError, AuditCsvLayout,
@@ -98,10 +100,9 @@ pub use csv_export::{
 };
 #[cfg(feature = "store")]
 pub use db_writer::{
-    AUDIT_WRITER_START_PHASE, AuditLogBufferConfig, AuditRecordError, AuditWriter,
-    AuditWriterPhaseError, AuditWriterSnapshot, DEFAULT_AUDIT_LOG_BATCH_SIZE,
-    DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER, DEFAULT_AUDIT_LOG_QUEUE_CAPACITY,
-    audit_component_with_writer, audit_writer_component, finish_audit,
+    AuditFinishError, AuditLogBufferConfig, AuditRecordError, AuditWriter, AuditWriterSnapshot,
+    DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
+    DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, finish_audit,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
@@ -114,209 +115,3 @@ pub use store::{
     AuditLogOrder, AuditLogPage, AuditLogQuery, AuditLogQueryError, AuditLogSortKey,
     AuditLogSortValue, AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN,
 };
-
-/// Stable component name used for process lifecycle audit records.
-pub const AUDIT_LOGS_COMPONENT: &str = "audit_logs";
-/// Stable component name used for the buffered audit manager.
-pub const AUDIT_MANAGER_COMPONENT: &str = "audit_manager";
-/// Stable startup phase name for recording the process start event.
-pub const SERVER_START_AUDIT_PHASE: &str = "server_start_audit";
-/// Stable shutdown phase name for recording the process shutdown event.
-pub const SERVER_SHUTDOWN_AUDIT_PHASE: &str = "server_shutdown_audit";
-/// Stable shutdown phase name for flushing the buffered audit manager.
-pub const AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE: &str = "audit_manager_flush";
-
-/// Creates the full audit lifecycle component bundle used by product entrypoints.
-///
-/// `resources` is product-defined. It commonly contains a database connection
-/// and runtime config snapshot. `record_server_start` and `record_server_shutdown`
-/// record the product's own lifecycle audit entries. `flush_audit_manager` drains
-/// the product's buffered audit writer. `shutdown_dependencies` names the
-/// components that must finish before `server_shutdown` is recorded (for example
-/// `aster_forge_mail::MAIL_OUTBOX_COMPONENT`); pass `&[]` when there are none.
-/// The audit-manager flush runs after `AUDIT_LOGS_COMPONENT`.
-pub fn audit_component<T, StartFn, StartFut, ShutdownFn, ShutdownFut, FlushFn, FlushFut>(
-    resources: T,
-    shutdown_dependencies: &'static [&'static str],
-    record_server_start: StartFn,
-    record_server_shutdown: ShutdownFn,
-    flush_audit_manager: FlushFn,
-) -> RuntimeComponentBundleRegistration<impl aster_forge_runtime::RuntimeComponentBundle>
-where
-    T: Clone + Send + 'static,
-    StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    FlushFn: FnOnce(()) -> FlushFut + Send + Sync + 'static,
-    FlushFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    let startup_resources = resources.clone();
-    let server_start = server_start_audit_component(startup_resources, record_server_start);
-    let server_shutdown =
-        server_shutdown_audit_component(resources, shutdown_dependencies, record_server_shutdown);
-    let audit_manager = audit_manager_component(flush_audit_manager);
-
-    runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-        registry
-            .register_bundle(server_start)
-            .register_bundle(server_shutdown)
-            .register_bundle(audit_manager);
-    })
-}
-
-/// Creates the full audit lifecycle component for hooks that cannot fail.
-///
-/// This is the preferred entrypoint when product audit hooks already handle
-/// write failures internally and return `()`. It registers the same component
-/// graph as [`audit_component`], with the same explicit `shutdown_dependencies`,
-/// without forcing every product to wrap each hook in `Ok(())`.
-pub fn audit_component_infallible<
-    T,
-    StartFn,
-    StartFut,
-    ShutdownFn,
-    ShutdownFut,
-    FlushFn,
-    FlushFut,
->(
-    resources: T,
-    shutdown_dependencies: &'static [&'static str],
-    record_server_start: StartFn,
-    record_server_shutdown: ShutdownFn,
-    flush_audit_manager: FlushFn,
-) -> RuntimeComponentBundleRegistration<impl aster_forge_runtime::RuntimeComponentBundle>
-where
-    T: Clone + Send + 'static,
-    StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: Future<Output = ()> + Send + 'static,
-    ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: Future<Output = ()> + Send + 'static,
-    FlushFn: FnOnce(()) -> FlushFut + Send + Sync + 'static,
-    FlushFut: Future<Output = ()> + Send + 'static,
-{
-    audit_component(
-        resources,
-        shutdown_dependencies,
-        move |resources| async move {
-            record_server_start(resources).await;
-            Ok(())
-        },
-        move |resources| async move {
-            record_server_shutdown(resources).await;
-            Ok(())
-        },
-        move |()| async move {
-            flush_audit_manager(()).await;
-            Ok(())
-        },
-    )
-}
-
-/// Creates the audit shutdown component bundle without the server-start phase.
-///
-/// Use this only when a product intentionally records server startup elsewhere.
-/// Normal Aster services should use [`audit_component`] so startup, shutdown,
-/// and manager flush share one lifecycle component. `shutdown_dependencies`
-/// names the components that must finish before `server_shutdown` is recorded.
-pub fn shutdown_audit_component<T, RecordFn, RecordFut, FlushFn, FlushFut>(
-    resources: T,
-    shutdown_dependencies: &'static [&'static str],
-    record_server_shutdown: RecordFn,
-    flush_audit_manager: FlushFn,
-) -> RuntimeComponentBundleRegistration<impl aster_forge_runtime::RuntimeComponentBundle>
-where
-    T: Send + 'static,
-    RecordFn: FnOnce(T) -> RecordFut + Send + Sync + 'static,
-    RecordFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    FlushFn: FnOnce(()) -> FlushFut + Send + Sync + 'static,
-    FlushFut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    let server_shutdown =
-        server_shutdown_audit_component(resources, shutdown_dependencies, record_server_shutdown);
-    let audit_manager = audit_manager_component(flush_audit_manager);
-
-    runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-        registry
-            .register_bundle(server_shutdown)
-            .register_bundle(audit_manager);
-    })
-}
-
-/// Creates the server-start audit startup component.
-pub fn server_start_audit_component<T, F, Fut>(
-    resources: T,
-    record_server_start: F,
-) -> RuntimeComponentBundleRegistration<impl aster_forge_runtime::RuntimeComponentBundle>
-where
-    T: Send + 'static,
-    F: FnOnce(T) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-        let mut start = Some((resources, record_server_start));
-        registry.component_startup(
-            AUDIT_LOGS_COMPONENT,
-            RuntimeComponentKind::Product,
-            SERVER_START_AUDIT_PHASE,
-            StartupPhaseFailurePolicy::Required,
-            move || {
-                let start = start.take();
-                async move {
-                    let Some((resources, record_server_start)) = start else {
-                        return Err(ServerStartAuditAlreadyRan.into());
-                    };
-                    record_server_start(resources).await
-                }
-            },
-        );
-    })
-}
-
-/// The server-start audit phase ran again after its first run consumed the resources.
-#[derive(Debug, thiserror::Error)]
-#[error("server start audit phase already ran")]
-struct ServerStartAuditAlreadyRan;
-
-/// Creates the server-shutdown audit component, recorded after every component in
-/// `shutdown_dependencies` has shut down.
-pub fn server_shutdown_audit_component<T, F, Fut>(
-    resources: T,
-    shutdown_dependencies: &'static [&'static str],
-    record_server_shutdown: F,
-) -> RuntimeComponentBundleRegistration<aster_forge_runtime::ShutdownResourceComponent<T>>
-where
-    T: Send + 'static,
-    F: FnOnce(T) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    aster_forge_runtime::shutdown_resource_component_after(
-        AUDIT_LOGS_COMPONENT,
-        RuntimeComponentKind::Product,
-        SERVER_SHUTDOWN_AUDIT_PHASE,
-        shutdown_dependencies,
-        resources,
-        record_server_shutdown,
-    )
-}
-
-/// Creates the audit-manager flush component.
-pub fn audit_manager_component<F, Fut>(
-    flush_audit_manager: F,
-) -> RuntimeComponentBundleRegistration<aster_forge_runtime::ShutdownResourceComponent<()>>
-where
-    F: FnOnce(()) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    aster_forge_runtime::shutdown_resource_component_after(
-        AUDIT_MANAGER_COMPONENT,
-        RuntimeComponentKind::Product,
-        AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE,
-        &[AUDIT_LOGS_COMPONENT],
-        (),
-        flush_audit_manager,
-    )
-}
-
-#[cfg(test)]
-mod tests;

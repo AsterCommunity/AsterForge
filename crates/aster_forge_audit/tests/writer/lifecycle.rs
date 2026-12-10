@@ -1,45 +1,219 @@
-//! Producer dependencies, deadlines and panics around the database close.
+//! The audit component (#606): its phases around producers, the lifecycle record policy, and
+//! deadlines and panics around the database close.
 
 use super::*;
 
+/// The mail outbox's component name (`aster_forge_mail::MAIL_OUTBOX_COMPONENT`; audit does not
+/// depend on mail).
+const MAIL_OUTBOX_COMPONENT_NAME: &str = "mail_outbox";
+
+/// The shutdown order (#606, #608): the producers the audit component names (the mail outbox,
+/// whose drain records its sent mails' audits), then the shutdown record, then the writer drain,
+/// then the real database component's close. The database is registered first: the order comes
+/// from the dependencies alone.
 #[tokio::test]
-async fn explicit_producer_dependencies_order_the_shutdown_record() {
+async fn producers_then_the_shutdown_record_then_the_drain_then_the_database() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(
-        store(&db).await,
-        &DbHandles::single(db.clone()),
-    ));
-    let mut registry = RuntimeComponentRegistry::new();
-    audit_component_with_writer(
-        (),
-        writer.clone(),
-        Duration::from_secs(2),
-        &["producer"],
-        |()| async { Ok(()) },
-        |()| async { Ok(()) },
-    )
-    .register(&mut registry);
-    let producer_writer = writer.clone();
-    registry
-        .component("producer")
-        .shutdown("producer_stop", None, move || {
-            let writer = producer_writer.clone();
-            async move {
-                writer.record(request(1)).await?;
-                Ok(())
-            }
-        });
-    registry.validate().unwrap();
-    assert_eq!(
-        registry
-            .descriptor(AUDIT_LOGS_COMPONENT)
-            .unwrap()
-            .dependencies,
-        ["producer"]
-    );
-    assert!(!registry.startup().await.aborted());
-    assert!(!registry.shutdown().await.has_failures());
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let events = Events::default();
+    let (component_writer, producer_writer, producer_events) =
+        (writer.clone(), writer.clone(), events.clone());
+    let handles = DbHandles::single(db.clone());
+    let (stop, run) = runtime(move |registry| {
+        registry.register_bundle(DatabaseRuntimeComponent::new(
+            handles,
+            &[MAIL_OUTBOX_COMPONENT_NAME, AUDIT_COMPONENT],
+        ));
+        registry.register_bundle(
+            AuditComponent::new(
+                component_writer,
+                &[MAIL_OUTBOX_COMPONENT_NAME],
+                (),
+                super::lifecycle,
+            )
+            .drain_timeout(Duration::from_secs(2)),
+        );
+        registry.component(MAIL_OUTBOX_COMPONENT_NAME).shutdown(
+            "mail_outbox_drain",
+            None,
+            move || {
+                let (writer, events) = (producer_writer.clone(), producer_events.clone());
+                async move {
+                    // A sent mail's audit, recorded while the writer still runs.
+                    writer.record(request(1)).await?;
+                    events.push("mail_outbox_drain");
+                    Ok(())
+                }
+            },
+        );
+        registry.validate().unwrap();
+        assert_eq!(
+            registry.descriptor(AUDIT_COMPONENT).unwrap().dependencies,
+            [MAIL_OUTBOX_COMPONENT_NAME]
+        );
+        assert_eq!(
+            registry
+                .descriptor(AUDIT_COMPONENT)
+                .unwrap()
+                .startup
+                .iter()
+                .map(|phase| phase.phase_name)
+                .collect::<Vec<_>>(),
+            [AUDIT_WRITER_START_PHASE, SERVER_START_AUDIT_PHASE]
+        );
+    });
+    stop.send(()).unwrap();
+    run.await.unwrap().unwrap();
+
+    assert_eq!(events.get(), ["mail_outbox_drain"]);
     assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
+    // The start entry, the mail's entry and the shutdown entry, all drained before the close:
+    // the store's connection is closed now, so read the count through a fresh one.
+    assert_eq!(writer.snapshot().writer.persisted, 3);
+    assert_eq!(writer.unconfirmed(), []);
+}
+
+/// A lifecycle entry the product declines (`None`, its audit scope off) records nothing.
+#[tokio::test]
+async fn a_declined_lifecycle_entry_records_nothing() {
+    let db = sqlite().await;
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let component_writer = writer.clone();
+    let (stop, run) = runtime(move |registry| {
+        registry.register_bundle(AuditComponent::new(component_writer, &[], (), |(), _| None));
+    });
+    stop.send(()).unwrap();
+    run.await.unwrap().unwrap();
+    assert_eq!(writer.snapshot().writer.persisted, 0);
+    assert_eq!(count(&db).await, 0);
+    db.close().await.unwrap();
+}
+
+/// A start entry the product declines (`None`) while it produces a shutdown entry: no shutdown
+/// entry is written without a start (#606 review).
+#[tokio::test]
+async fn a_declined_start_entry_records_no_shutdown_entry() {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
+    )]
+    fn shutdown_only(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+        (event == ServerLifecycle::Shutdown).then(|| request(1))
+    }
+    let db = sqlite().await;
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let component_writer = writer.clone();
+    let (stop, run) = runtime(move |registry| {
+        registry.register_bundle(AuditComponent::new(
+            component_writer,
+            &[],
+            (),
+            shutdown_only,
+        ));
+    });
+    stop.send(()).unwrap();
+    run.await.unwrap().unwrap();
+    assert_eq!(writer.snapshot().writer.persisted, 0);
+    assert_eq!(
+        count(&db).await,
+        0,
+        "no shutdown entry without a start entry"
+    );
+    db.close().await.unwrap();
+}
+
+/// An entry the writer refuses at startup is the product's mistake: the required start phase
+/// fails with the writer's error, and the runtime does not start. The writer still drains, and
+/// no shutdown entry is written without a start entry (#606 review).
+#[tokio::test]
+async fn a_refused_start_entry_fails_startup_and_records_no_shutdown() {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        clippy::unnecessary_wraps,
+        reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
+    )]
+    fn invalid(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+        let mut entry = request(1);
+        if event == ServerLifecycle::Start {
+            entry.action = String::new();
+        }
+        Some(entry)
+    }
+    let db = sqlite().await;
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let component_writer = writer.clone();
+    let (_stop, run) = runtime(move |registry| {
+        registry.register_bundle(AuditComponent::new(component_writer, &[], (), invalid));
+    });
+    let error = run.await.unwrap().unwrap_err();
+
+    let AsterRuntimeError::Startup {
+        phase,
+        source,
+        shutdown_report,
+        ..
+    } = &error
+    else {
+        panic!("expected a startup failure, got {error:?}");
+    };
+    assert_eq!(*phase, SERVER_START_AUDIT_PHASE);
+    assert!(source.is::<AuditRecordError>(), "{source:?}");
+    assert!(matches!(
+        source.downcast_ref::<AuditRecordError>(),
+        Some(AuditRecordError::Invalid { .. })
+    ));
+    assert!(!shutdown_report.has_failures(), "{shutdown_report:?}");
+    assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
+    assert_eq!(
+        count(&db).await,
+        0,
+        "no shutdown entry without a start entry"
+    );
+    db.close().await.unwrap();
+}
+
+/// At shutdown nothing is refused any more: a failed shutdown entry is logged, its phase
+/// succeeds, and the drain runs.
+#[tokio::test]
+async fn a_refused_shutdown_entry_is_logged_and_the_drain_goes_on() {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        clippy::unnecessary_wraps,
+        reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
+    )]
+    fn invalid(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+        let mut entry = request(1);
+        if event == ServerLifecycle::Shutdown {
+            entry.action = String::new();
+        }
+        Some(entry)
+    }
+    let db = sqlite().await;
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let component_writer = writer.clone();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    // Run in the capturing task itself: a service that ends at once.
+    let result = logs
+        .capture_future(
+            AsterRuntime::builder()
+                .component(RuntimeServiceComponent::new(
+                    "service",
+                    RuntimeComponentKind::Core,
+                    async {},
+                    tokio_util::sync::CancellationToken::new(),
+                    || async {},
+                ))
+                .component(AuditComponent::new(component_writer, &[], (), invalid))
+                .run(),
+        )
+        .await;
+    result.unwrap();
+    let warned = logs
+        .events()
+        .into_iter()
+        .find(|event| event.message == "the server shutdown audit entry was not recorded")
+        .expect("the refusal is logged");
+    assert_eq!(warned.level, aster_forge_logging::Level::Warn);
     assert_eq!(count(&db).await, 1);
     db.close().await.unwrap();
 }
@@ -47,93 +221,89 @@ async fn explicit_producer_dependencies_order_the_shutdown_record() {
 #[tokio::test]
 async fn unrepresentable_component_deadline_reports_failure_after_joining() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(
-        store(&db).await,
-        &DbHandles::single(db.clone()),
+    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let component_writer = writer.clone();
+    let (stop, run) = runtime(move |registry| {
+        registry.register_bundle(
+            AuditComponent::new(component_writer, &[], (), |(), _| None)
+                .drain_timeout(Duration::MAX),
+        );
+    });
+    stop.send(()).unwrap();
+    let result = run.await.unwrap();
+    let Err(AsterRuntimeError::Shutdown { phase, source, .. }) = result else {
+        panic!("the drain fails: {result:?}");
+    };
+    assert_eq!(phase, AUDIT_WRITER_DRAIN_PHASE);
+    assert!(matches!(
+        source
+            .as_deref()
+            .and_then(|error| error.downcast_ref::<AuditWriterPhaseError>()),
+        Some(AuditWriterPhaseError::DrainTimeoutOutOfRange { .. })
     ));
-    let mut registry = RuntimeComponentRegistry::new();
-    audit_component_with_writer(
-        (),
-        writer.clone(),
-        Duration::MAX,
-        &[],
-        |()| async { Ok(()) },
-        |()| async { Ok(()) },
-    )
-    .register(&mut registry);
-    assert!(!registry.startup().await.aborted());
-    let report = registry.shutdown().await;
-    assert!(report.has_failures());
     assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
-    assert!(report.phases.iter().any(|phase| {
-        phase
-            .status
-            .error()
-            .and_then(|error| error.downcast_ref::<AuditWriterPhaseError>())
-            .is_some_and(|error| {
-                matches!(error, AuditWriterPhaseError::DrainTimeoutOutOfRange { .. })
-            })
-    }));
     db.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature is `AuditComponent`'s `LifecycleRecord<()>`"
+    )]
+    fn start_only(_: &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
+        (event == ServerLifecycle::Start).then(|| request(1))
+    }
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(
+    let writer = Arc::new(AuditWriter::with_config(
         store(&db).await,
-        &DbHandles::single(db.clone()),
+        AuditLogBufferConfig::new(8, 8, Duration::from_hours(1)),
+        OverflowPolicy::DirectWrite,
+        None,
     ));
     let fault_db = db.clone();
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let close_writer = writer.clone();
     let close_flag = closed.clone();
     let result = AsterRuntime::builder()
-        .component(runtime_component_with_shutdown(|shutdown| {
-            RuntimeServiceComponent::new(
-                "http",
-                RuntimeComponentKind::Core,
-                async {},
-                shutdown,
-                || async {},
-            )
-        }))
-        .component(audit_component_with_writer(
-            writer.clone(),
-            writer.clone(),
-            Duration::from_secs(1),
-            &[],
-            |writer| async move {
-                writer.record(request(1)).await?;
-                Ok(())
-            },
-            move |_| async move {
-                fault_db
-                    .execute_sql("DROP TABLE aster_forge_audit_logs")
-                    .await?;
-                Ok(())
-            },
+        .component(RuntimeServiceComponent::new(
+            "http",
+            RuntimeComponentKind::Core,
+            async {},
+            tokio_util::sync::CancellationToken::new(),
+            || async {},
         ))
-        .component(runtime_component(
-            move |registry: &mut RuntimeComponentRegistry| {
-                registry
-                    .component("database")
-                    .depends_on(AUDIT_MANAGER_COMPONENT)
-                    .shutdown("database_close", None, move || {
-                        let (db, writer, closed) =
-                            (db.clone(), close_writer.clone(), close_flag.clone());
-                        async move {
-                            assert_eq!(
-                                writer.snapshot().writer.state,
-                                BufferedWriterState::Stopped
-                            );
-                            db.close().await?;
-                            closed.store(true, std::sync::atomic::Ordering::SeqCst);
-                            Ok(())
-                        }
-                    });
-            },
-        ))
+        // A producer that breaks the table before the drain: the start entry is still queued.
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("producer")
+                .shutdown("producer_stop", None, move || {
+                    let db = fault_db.clone();
+                    async move {
+                        db.execute_sql("DROP TABLE aster_forge_audit_logs").await?;
+                        Ok(())
+                    }
+                });
+        })
+        .component(
+            AuditComponent::new(writer.clone(), &["producer"], (), start_only)
+                .drain_timeout(Duration::from_secs(1)),
+        )
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("database")
+                .depends_on(AUDIT_COMPONENT)
+                .shutdown("database_close", None, move || {
+                    let (db, writer, closed) =
+                        (db.clone(), close_writer.clone(), close_flag.clone());
+                    async move {
+                        assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
+                        db.close().await?;
+                        closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                        Ok(())
+                    }
+                });
+        })
         .run()
         .await;
     let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {
@@ -145,7 +315,7 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
         report
             .phases
             .iter()
-            .find(|phase| phase.name == AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE)
+            .find(|phase| phase.name == AUDIT_WRITER_DRAIN_PHASE)
             .unwrap()
             .status
             .error()

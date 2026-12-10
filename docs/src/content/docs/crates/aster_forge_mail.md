@@ -451,9 +451,7 @@ background_tasks -> mail_outbox -> database
 ```rust
 pub fn mail_outbox_component(
     resources: MailOutboxRuntimeResources,
-) -> RuntimeComponentBundleRegistration<
-    aster_forge_runtime::ShutdownResourceComponent<MailOutboxRuntimeResources>,
-> {
+) -> aster_forge_runtime::ShutdownResourceComponent<MailOutboxRuntimeResources> {
     aster_forge_mail::mail_outbox_component(resources, |resources| async move {
         // `resources.consumer` 是运行中的那个 `MailOutboxConsumer` 的克隆；runner 已先停止。
         resources.consumer.drain().await?;

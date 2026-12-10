@@ -204,98 +204,6 @@ struct RegisteredHealthCheck {
     check: Box<HealthCheckFn>,
 }
 
-impl RegisteredHealthCheck {
-    fn descriptor(&self) -> HealthCheckDescriptor {
-        HealthCheckDescriptor {
-            name: self.name,
-            requirement: self.options.requirement,
-            timeout: self.options.timeout,
-            scopes: self.options.scopes,
-        }
-    }
-}
-
-/// Builder for health check registries with shared defaults.
-#[derive(Default)]
-pub struct HealthCheckRegistryBuilder {
-    default_timeout: Option<Duration>,
-    default_scopes: HealthCheckScopes,
-    registry: HealthCheckRegistry,
-}
-
-impl HealthCheckRegistryBuilder {
-    /// Creates an empty registry builder.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the default timeout used by [`Self::register_required`] and
-    /// [`Self::register_optional`].
-    #[must_use]
-    pub const fn default_timeout(mut self, timeout: Option<Duration>) -> Self {
-        self.default_timeout = timeout;
-        self
-    }
-
-    /// Sets the default scope membership used by [`Self::register_required`]
-    /// and [`Self::register_optional`].
-    #[must_use]
-    pub const fn default_scopes(mut self, scopes: HealthCheckScopes) -> Self {
-        self.default_scopes = scopes;
-        self
-    }
-
-    /// Registers a required check using builder defaults.
-    pub fn register_required<F, Fut>(&mut self, name: &'static str, check: F) -> &mut Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = HealthComponentReport> + Send + 'static,
-    {
-        self.registry.register_with_options(
-            name,
-            HealthCheckOptions::required(self.default_timeout).with_scopes(self.default_scopes),
-            check,
-        );
-        self
-    }
-
-    /// Registers an optional check using builder defaults.
-    pub fn register_optional<F, Fut>(&mut self, name: &'static str, check: F) -> &mut Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = HealthComponentReport> + Send + 'static,
-    {
-        self.registry.register_with_options(
-            name,
-            HealthCheckOptions::optional(self.default_timeout).with_scopes(self.default_scopes),
-            check,
-        );
-        self
-    }
-
-    /// Registers a check with explicit options.
-    pub fn register_with_options<F, Fut>(
-        &mut self,
-        name: &'static str,
-        options: HealthCheckOptions,
-        check: F,
-    ) -> &mut Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = HealthComponentReport> + Send + 'static,
-    {
-        self.registry.register_with_options(name, options, check);
-        self
-    }
-
-    /// Consumes the builder and returns the registry.
-    #[must_use]
-    pub fn build(self) -> HealthCheckRegistry {
-        self.registry
-    }
-}
-
 /// Registry and concurrent runner for product-provided health checks.
 ///
 /// The registry owns scope selection, timeout handling, panic-to-report
@@ -303,49 +211,16 @@ impl HealthCheckRegistryBuilder {
 /// status calculation. Product code owns the actual probe logic and should
 /// return a `HealthComponentReport` with product-specific diagnostics.
 #[derive(Default)]
-pub struct HealthCheckRegistry {
+pub(crate) struct HealthCheckRegistry {
     checks: Vec<RegisteredHealthCheck>,
 }
 
 impl HealthCheckRegistry {
-    /// Creates an empty health check registry.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Creates a registry and applies one registration function.
-    ///
-    /// This is the lightweight path for product code that only needs to run
-    /// health probes. Use [`RuntimeComponentRegistry`](crate::RuntimeComponentRegistry)
-    /// only when the caller also needs component metadata or shutdown phases.
-    pub fn configured<F>(configure: F) -> Self
-    where
-        F: FnOnce(&mut Self),
-    {
-        let mut registry = Self::new();
-        registry.configure(configure);
-        registry
-    }
-
-    /// Applies one registration function and returns the registry.
-    ///
-    /// The shape intentionally mirrors Actix Web's `configure` pattern, so
-    /// subsystem modules can expose small registration functions without owning
-    /// the root registry.
-    pub fn configure<F>(&mut self, configure: F) -> &mut Self
-    where
-        F: FnOnce(&mut Self),
-    {
-        configure(self);
-        self
-    }
-
-    /// Registers a health check with full options.
+    /// Registers a health check.
     ///
     /// `name` is also used for timeout and panic reports. The check future
     /// should return a component report with the same stable name.
-    pub fn register_with_options<F, Fut>(
+    pub(crate) fn register<F, Fut>(
         &mut self,
         name: &'static str,
         options: HealthCheckOptions,
@@ -363,44 +238,8 @@ impl HealthCheckRegistry {
         self
     }
 
-    /// Registers a required health check.
-    pub fn register_required<F, Fut>(
-        &mut self,
-        name: &'static str,
-        timeout: Option<Duration>,
-        check: F,
-    ) -> &mut Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = HealthComponentReport> + Send + 'static,
-    {
-        self.register_with_options(name, HealthCheckOptions::required(timeout), check)
-    }
-
-    /// Registers an optional health check.
-    pub fn register_optional<F, Fut>(
-        &mut self,
-        name: &'static str,
-        timeout: Option<Duration>,
-        check: F,
-    ) -> &mut Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = HealthComponentReport> + Send + 'static,
-    {
-        self.register_with_options(name, HealthCheckOptions::optional(timeout), check)
-    }
-
-    /// Runs registered checks concurrently and returns an aggregate report.
-    ///
-    /// Component reports are returned in registration order even though checks
-    /// run concurrently.
-    pub async fn run(&self) -> SystemHealthReport {
-        self.run_selected(|_| true).await
-    }
-
     /// Runs only checks registered for `scope`.
-    pub async fn run_scope(&self, scope: HealthCheckScope) -> SystemHealthReport {
+    pub(crate) async fn run_scope(&self, scope: HealthCheckScope) -> SystemHealthReport {
         self.run_selected(|check| check.options.scopes.contains(scope))
             .await
     }
@@ -418,35 +257,6 @@ impl HealthCheckRegistry {
         let components = join_all(futures).await;
 
         SystemHealthReport::with_duration(components, started.elapsed())
-    }
-
-    /// Returns how many health checks are registered.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.checks.len()
-    }
-
-    /// Returns whether no health checks are registered.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.checks.is_empty()
-    }
-
-    /// Returns registered check descriptors in registration order.
-    pub fn descriptors(&self) -> Vec<HealthCheckDescriptor> {
-        self.checks
-            .iter()
-            .map(RegisteredHealthCheck::descriptor)
-            .collect()
-    }
-
-    /// Returns registered descriptors that belong to `scope`.
-    pub fn descriptors_for_scope(&self, scope: HealthCheckScope) -> Vec<HealthCheckDescriptor> {
-        self.checks
-            .iter()
-            .filter(|check| check.options.scopes.contains(scope))
-            .map(RegisteredHealthCheck::descriptor)
-            .collect()
     }
 }
 

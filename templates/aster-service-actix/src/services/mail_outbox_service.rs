@@ -115,10 +115,8 @@ pub mod runtime {
     /// Creates the mail outbox runtime component used by the product entrypoint.
     pub fn mail_runtime_component(
         state: &crate::runtime::AppState,
-    ) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
-        aster_forge_runtime::ShutdownResourceComponent<
-            aster_forge_mail::MailOutboxConsumer<super::MailOutboxHandler>,
-        >,
+    ) -> aster_forge_runtime::ShutdownResourceComponent<
+        aster_forge_mail::MailOutboxConsumer<super::MailOutboxHandler>,
     > {
         aster_forge_mail::mail_outbox_component(
             super::mail_outbox_consumer(state.mail_outbox.clone(), state.mail_sender.clone()),

@@ -1,9 +1,10 @@
-//! Runtime errors retain shutdown failures after all dependency cleanup has completed.
+//! Runtime errors retain shutdown failures after all dependency cleanup has completed (moved
+//! from an integration test: the registry's startup and shutdown are crate-private, #608).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aster_forge_runtime::*;
+use crate::*;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test(start_paused = true)]
@@ -18,22 +19,20 @@ async fn shutdown_timeout_reaches_caller_after_dependent_cleanup() {
             CancellationToken::default(),
             || async {},
         ))
-        .component(runtime_component(
-            move |registry: &mut RuntimeComponentRegistry| {
-                registry.component("writer").shutdown(
-                    "writer_stop",
-                    Some(Duration::from_secs(1)),
-                    std::future::pending,
-                );
-                registry
-                    .component("database")
-                    .depends_on("writer")
-                    .shutdown("database_close", None, move || {
-                        observed.lock().unwrap().push("database_close");
-                        async { Ok(()) }
-                    });
-            },
-        ))
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry.component("writer").shutdown(
+                "writer_stop",
+                Some(Duration::from_secs(1)),
+                std::future::pending,
+            );
+            registry
+                .component("database")
+                .depends_on("writer")
+                .shutdown("database_close", None, move || {
+                    observed.lock().unwrap().push("database_close");
+                    async { Ok(()) }
+                });
+        })
         .run()
         .await;
     let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {
@@ -57,22 +56,20 @@ async fn startup_error_retains_secondary_shutdown_error_and_cleanup_order() {
             CancellationToken::default(),
             || async {},
         ))
-        .component(runtime_component(
-            |registry: &mut RuntimeComponentRegistry| {
-                registry
-                    .component("writer")
-                    .startup(
-                        "writer_start",
-                        StartupPhaseFailurePolicy::Required,
-                        || async { Err("startup failed".into()) },
-                    )
-                    .shutdown("writer_stop", None, || async { Err("drain failed".into()) });
-                registry
-                    .component("database")
-                    .depends_on("writer")
-                    .shutdown("database_close", None, || async { Ok(()) });
-            },
-        ))
+        .component(|registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("writer")
+                .startup(
+                    "writer_start",
+                    StartupPhaseFailurePolicy::Required,
+                    || async { Err("startup failed".into()) },
+                )
+                .shutdown("writer_stop", None, || async { Err("drain failed".into()) });
+            registry
+                .component("database")
+                .depends_on("writer")
+                .shutdown("database_close", None, || async { Ok(()) });
+        })
         .run()
         .await;
     let Err(AsterRuntimeError::Startup {
@@ -103,24 +100,22 @@ async fn panicking_shutdown_hook_is_reported_without_skipping_dependency_cleanup
                 CancellationToken::default(),
                 || async {},
             ))
-            .component(runtime_component(
-                move |registry: &mut RuntimeComponentRegistry| {
-                    registry
-                        .component("producer")
-                        .shutdown("producer_stop", None, move || {
-                            assert!(!synchronous, "callback construction panicked");
-                            async { panic!("callback polling panicked") }
-                        });
-                    registry
-                        .component("writer")
-                        .depends_on("producer")
-                        .shutdown("writer_stop", None, || async { Ok(()) });
-                    registry
-                        .component("database")
-                        .depends_on("writer")
-                        .shutdown("database_close", None, || async { Ok(()) });
-                },
-            ))
+            .component(move |registry: &mut RuntimeComponentRegistry| {
+                registry
+                    .component("producer")
+                    .shutdown("producer_stop", None, move || {
+                        assert!(!synchronous, "callback construction panicked");
+                        async { panic!("callback polling panicked") }
+                    });
+                registry
+                    .component("writer")
+                    .depends_on("producer")
+                    .shutdown("writer_stop", None, || async { Ok(()) });
+                registry
+                    .component("database")
+                    .depends_on("writer")
+                    .shutdown("database_close", None, || async { Ok(()) });
+            })
             .run()
             .await;
         let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {
@@ -149,32 +144,30 @@ async fn startup_hook_panics_still_run_cleanup_and_abort_later_startup() {
                 CancellationToken::default(),
                 || async {},
             ))
-            .component(runtime_component(
-                move |registry: &mut RuntimeComponentRegistry| {
-                    registry
-                        .component("writer")
-                        .startup(
-                            "writer_start",
-                            StartupPhaseFailurePolicy::Required,
-                            move || {
-                                assert!(!synchronous, "startup construction panicked");
-                                async { panic!("startup polling panicked") }
-                            },
-                        )
-                        .startup(
-                            "later_start",
-                            StartupPhaseFailurePolicy::Required,
-                            move || {
-                                later.lock().unwrap().push("later_start");
-                                async { Ok(()) }
-                            },
-                        )
-                        .shutdown("writer_stop", None, move || {
-                            cleanup.lock().unwrap().push("writer_stop");
+            .component(move |registry: &mut RuntimeComponentRegistry| {
+                registry
+                    .component("writer")
+                    .startup(
+                        "writer_start",
+                        StartupPhaseFailurePolicy::Required,
+                        move || {
+                            assert!(!synchronous, "startup construction panicked");
+                            async { panic!("startup polling panicked") }
+                        },
+                    )
+                    .startup(
+                        "later_start",
+                        StartupPhaseFailurePolicy::Required,
+                        move || {
+                            later.lock().unwrap().push("later_start");
                             async { Ok(()) }
-                        });
-                },
-            ))
+                        },
+                    )
+                    .shutdown("writer_stop", None, move || {
+                        cleanup.lock().unwrap().push("writer_stop");
+                        async { Ok(()) }
+                    });
+            })
             .build()
             .unwrap();
         let result = tokio::spawn(runtime.run())
@@ -201,14 +194,17 @@ async fn startup_hook_panics_still_run_cleanup_and_abort_later_startup() {
 #[tokio::test]
 async fn optional_startup_panic_is_reported_and_later_phases_continue() {
     for synchronous in [true, false] {
-        let mut coordinator = StartupCoordinator::new();
-        coordinator
-            .optional("optional", move || {
+        let mut registry = RuntimeComponentRegistry::new();
+        registry
+            .component("product")
+            .startup("optional", StartupPhaseFailurePolicy::Optional, move || {
                 assert!(!synchronous, "optional startup construction panicked");
                 async { panic!("optional startup polling panicked") }
             })
-            .required("next", || async { Ok(()) });
-        let report = tokio::spawn(async move { coordinator.run().await })
+            .startup("next", StartupPhaseFailurePolicy::Required, || async {
+                Ok(())
+            });
+        let report = tokio::spawn(async move { registry.startup().await })
             .await
             .expect("optional startup panic must be isolated");
         assert!(!report.aborted());
@@ -234,17 +230,15 @@ async fn before_shutdown_panic_still_runs_cleanup_and_retains_secondary_failure(
                 assert!(!synchronous, "before-shutdown construction panicked");
                 async { panic!("before-shutdown polling panicked") }
             })
-            .component(runtime_component(
-                |registry: &mut RuntimeComponentRegistry| {
-                    registry
-                        .component("writer")
-                        .shutdown("writer_stop", None, || async { Err("drain failed".into()) });
-                    registry
-                        .component("database")
-                        .depends_on("writer")
-                        .shutdown("database_close", None, || async { Ok(()) });
-                },
-            ))
+            .component(|registry: &mut RuntimeComponentRegistry| {
+                registry
+                    .component("writer")
+                    .shutdown("writer_stop", None, || async { Err("drain failed".into()) });
+                registry
+                    .component("database")
+                    .depends_on("writer")
+                    .shutdown("database_close", None, || async { Ok(()) });
+            })
             .build()
             .unwrap();
         let result = tokio::spawn(runtime.run())
@@ -289,25 +283,6 @@ async fn completed_runtime_releases_signal_callback_resources() {
         dropped.load(std::sync::atomic::Ordering::SeqCst),
         1,
         "signal listener must not retain old service resources after runtime completion"
-    );
-}
-
-#[tokio::test]
-async fn completed_service_lifecycle_releases_signal_callback_resources() {
-    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let capture = SignalCapture(dropped.clone());
-    ServiceLifecycle::new(async {}, CancellationToken::default())
-        .run(
-            move || async move {
-                drop(capture);
-            },
-            || async {},
-        )
-        .await;
-    assert_eq!(
-        dropped.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "low-level lifecycle must also join its signal listener"
     );
 }
 
@@ -365,16 +340,14 @@ async fn service_panic_cannot_bypass_component_cleanup() {
             CancellationToken::default(),
             || async {},
         ))
-        .component(runtime_component(
-            move |registry: &mut RuntimeComponentRegistry| {
-                registry
-                    .component("database")
-                    .shutdown("database_close", None, move || {
-                        cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
-                        async { Ok(()) }
-                    });
-            },
-        ))
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("database")
+                .shutdown("database_close", None, move || {
+                    cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
+                    async { Ok(()) }
+                });
+        })
         .build()
         .unwrap();
     let result = tokio::spawn(runtime.run()).await;
@@ -401,31 +374,27 @@ async fn normal_service_exit_cancels_shared_token_before_joining_components() {
         let shutdown = builder.shutdown_token().clone();
         let worker = tokio::spawn(shutdown.clone().cancelled_owned());
         let result = builder
-            .component(runtime_component_with_shutdown(move |shutdown| {
-                RuntimeServiceComponent::new(
-                    "service",
-                    RuntimeComponentKind::Core,
-                    async move {
-                        if service_failed {
-                            Err("product service failure")
-                        } else {
-                            Ok(42)
-                        }
-                    },
-                    shutdown,
-                    || async {},
-                )
-            }))
-            .component(runtime_component(
-                move |registry: &mut RuntimeComponentRegistry| {
-                    registry.component("worker").shutdown_once(
-                        "worker_join",
-                        Some(Duration::from_secs(1)),
-                        worker,
-                        |worker| async move { Ok(worker.await?) },
-                    );
+            .component(RuntimeServiceComponent::new(
+                "service",
+                RuntimeComponentKind::Core,
+                async move {
+                    if service_failed {
+                        Err("product service failure")
+                    } else {
+                        Ok(42)
+                    }
                 },
+                tokio_util::sync::CancellationToken::new(),
+                || async {},
             ))
+            .component(move |registry: &mut RuntimeComponentRegistry| {
+                registry.component("worker").shutdown_once(
+                    "worker_join",
+                    Some(Duration::from_secs(1)),
+                    worker,
+                    |worker| async move { Ok(worker.await?) },
+                );
+            })
             .run()
             .await
             .unwrap();
@@ -439,35 +408,6 @@ async fn normal_service_exit_cancels_shared_token_before_joining_components() {
         );
         assert!(shutdown.is_cancelled());
     }
-}
-
-#[tokio::test]
-async fn low_level_service_panic_still_runs_after_stop_and_preserves_panic_payload() {
-    let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cleanup = cleaned.clone();
-    let result = tokio::spawn(
-        ServiceLifecycle::new(
-            async {
-                std::panic::panic_any(42_usize);
-            },
-            CancellationToken::default(),
-        )
-        .run(
-            || async {},
-            move || async move {
-                cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
-            },
-        ),
-    )
-    .await;
-    assert!(
-        cleaned.load(std::sync::atomic::Ordering::SeqCst),
-        "after_stop must run even when the service panics"
-    );
-    assert_eq!(
-        result.unwrap_err().into_panic().downcast_ref::<usize>(),
-        Some(&42)
-    );
 }
 
 #[tokio::test]
@@ -490,17 +430,15 @@ async fn service_panic_retains_secondary_hook_and_shutdown_failures() {
                 assert!(!synchronous, "hook construction failed");
                 async { panic!("hook polling failed") }
             })
-            .component(runtime_component(
-                |registry: &mut RuntimeComponentRegistry| {
-                    registry
-                        .component("writer")
-                        .shutdown("drain", None, || async { Err("drain failed".into()) });
-                    registry
-                        .component("database")
-                        .depends_on("writer")
-                        .shutdown("close", None, || async { Ok(()) });
-                },
-            ))
+            .component(|registry: &mut RuntimeComponentRegistry| {
+                registry
+                    .component("writer")
+                    .shutdown("drain", None, || async { Err("drain failed".into()) });
+                registry
+                    .component("database")
+                    .depends_on("writer")
+                    .shutdown("close", None, || async { Ok(()) });
+            })
             .run()
             .await;
         let Err(AsterRuntimeError::Service {
@@ -536,32 +474,30 @@ async fn separate_service_token_cannot_replace_component_root_on_exit_or_startup
                 service_token.clone(),
                 || async {},
             ))
-            .component(runtime_component(
-                move |registry: &mut RuntimeComponentRegistry| {
-                    registry
-                        .component("worker")
-                        .startup(
-                            "start",
-                            StartupPhaseFailurePolicy::Required,
-                            move || async move {
-                                if startup_fails {
-                                    Err("startup failed".into())
-                                } else {
-                                    Ok(())
-                                }
-                            },
-                        )
-                        .shutdown_once(
-                            "join",
-                            Some(Duration::from_secs(1)),
-                            worker,
-                            move |worker| async move {
-                                assert!(check_token.is_cancelled());
-                                Ok(worker.await?)
-                            },
-                        );
-                },
-            ))
+            .component(move |registry: &mut RuntimeComponentRegistry| {
+                registry
+                    .component("worker")
+                    .startup(
+                        "start",
+                        StartupPhaseFailurePolicy::Required,
+                        move || async move {
+                            if startup_fails {
+                                Err("startup failed".into())
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    )
+                    .shutdown_once(
+                        "join",
+                        Some(Duration::from_secs(1)),
+                        worker,
+                        move |worker| async move {
+                            assert!(check_token.is_cancelled());
+                            Ok(worker.await?)
+                        },
+                    );
+            })
             .run()
             .await;
         if startup_fails {
@@ -596,21 +532,19 @@ async fn cancelling_during_startup_notifies_both_token_domains() {
                 service_token.clone(),
                 || async {},
             ))
-            .component(runtime_component(
-                move |registry: &mut RuntimeComponentRegistry| {
-                    registry.component("worker").startup(
-                        "start",
-                        StartupPhaseFailurePolicy::Required,
-                        move || {
-                            let notify = notify.clone();
-                            async move {
-                                notify.notify_one();
-                                std::future::pending().await
-                            }
-                        },
-                    );
-                },
-            ))
+            .component(move |registry: &mut RuntimeComponentRegistry| {
+                registry.component("worker").startup(
+                    "start",
+                    StartupPhaseFailurePolicy::Required,
+                    move || {
+                        let notify = notify.clone();
+                        async move {
+                            notify.notify_one();
+                            std::future::pending().await
+                        }
+                    },
+                );
+            })
             .run(),
     );
     entered.notified().await;
@@ -621,115 +555,23 @@ async fn cancelling_during_startup_notifies_both_token_domains() {
 }
 
 #[tokio::test]
-async fn low_level_cleanup_panics_preserve_the_primary_payload() {
-    for service_panics in [false, true] {
-        for synchronous in [false, true] {
-            let shutdown = CancellationToken::new();
-            let check = shutdown.clone();
-            let result = tokio::spawn(
-                ServiceLifecycle::new(
-                    async move {
-                        if service_panics {
-                            std::panic::panic_any(42_usize);
-                        }
-                        7
-                    },
-                    shutdown.clone(),
-                )
-                .run(
-                    || async {},
-                    move || {
-                        assert!(check.is_cancelled());
-                        if synchronous {
-                            std::panic::panic_any(99_usize);
-                        }
-                        async {
-                            std::panic::panic_any(99_usize);
-                        }
-                    },
-                ),
-            )
-            .await;
-            assert_eq!(
-                result.unwrap_err().into_panic().downcast_ref::<usize>(),
-                Some(&if service_panics { 42 } else { 99 })
-            );
-            assert!(shutdown.is_cancelled());
-        }
-    }
-}
-
-#[tokio::test]
-async fn low_level_normal_outputs_and_cancellation_reach_cleanup_unchanged() {
-    for output in [Ok(42), Err("product error")] {
-        let shutdown = CancellationToken::new();
-        let check = shutdown.clone();
-        let actual = ServiceLifecycle::new(async move { output }, shutdown.clone())
-            .run(
-                || async {},
-                move || async move {
-                    assert!(check.is_cancelled());
-                },
-            )
-            .await;
-        assert_eq!(actual, output);
-        assert!(shutdown.is_cancelled());
-    }
-}
-
-#[tokio::test]
-async fn cancelling_low_level_run_notifies_workers_and_releases_signal_resources() {
-    let shutdown = CancellationToken::new();
-    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let capture = SignalCapture(dropped.clone());
-    let entered = Arc::new(tokio::sync::Notify::new());
-    let notify = entered.clone();
-    let run = tokio::spawn(
-        ServiceLifecycle::new(
-            async move {
-                notify.notify_one();
-                std::future::pending::<()>().await;
-            },
-            shutdown.clone(),
-        )
-        .run(
-            move || async move {
-                drop(capture);
-            },
-            || async {},
-        ),
-    );
-    entered.notified().await;
-    run.abort();
-    assert!(run.await.unwrap_err().is_cancelled());
-    assert!(shutdown.is_cancelled());
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while dropped.load(std::sync::atomic::Ordering::SeqCst) == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn low_level_shutdown_coordinator_isolates_construction_and_polling_panics() {
+async fn shutdown_phases_isolate_construction_and_polling_panics() {
     for synchronous in [true, false] {
         for timeout in [None, Some(Duration::from_secs(1))] {
             let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let cleanup = cleaned.clone();
-            let mut coordinator = ShutdownCoordinator::new();
-            coordinator
-                .phase("producer", timeout, move || {
+            let mut registry = RuntimeComponentRegistry::new();
+            registry
+                .component("product")
+                .shutdown("producer", timeout, move || {
                     assert!(!synchronous, "construction panicked");
                     async { panic!("polling panicked") }
                 })
-                .phase("database", None, move || {
+                .shutdown("database", None, move || {
                     cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
                     async { Ok(()) }
                 });
-            let result = tokio::spawn(async move { coordinator.run().await }).await;
+            let result = tokio::spawn(async move { registry.shutdown().await }).await;
             assert!(
                 cleaned.load(std::sync::atomic::Ordering::SeqCst),
                 "one panicking phase must not skip database cleanup"
@@ -811,28 +653,24 @@ async fn completed_service_future_destructor_panic_still_runs_component_cleanup(
     let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cleanup = cleaned.clone();
     let run = AsterRuntime::builder()
-        .component(runtime_component_with_shutdown(|shutdown| {
-            RuntimeServiceComponent::new(
-                "service",
-                RuntimeComponentKind::Core,
-                PanickingPhaseFuture {
-                    complete: true,
-                    polled: false,
-                },
-                shutdown,
-                || async {},
-            )
-        }))
-        .component(runtime_component(
-            move |registry: &mut RuntimeComponentRegistry| {
-                registry
-                    .component("database")
-                    .shutdown("close", None, move || {
-                        cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
-                        async { Ok(()) }
-                    });
+        .component(RuntimeServiceComponent::new(
+            "service",
+            RuntimeComponentKind::Core,
+            PanickingPhaseFuture {
+                complete: true,
+                polled: false,
             },
+            tokio_util::sync::CancellationToken::new(),
+            || async {},
         ))
+        .component(move |registry: &mut RuntimeComponentRegistry| {
+            registry
+                .component("database")
+                .shutdown("close", None, move || {
+                    cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
+                    async { Ok(()) }
+                });
+        })
         .run();
     let result = tokio::spawn(run).await;
     assert!(
@@ -843,7 +681,7 @@ async fn completed_service_future_destructor_panic_still_runs_component_cleanup(
 }
 
 #[tokio::test(start_paused = true)]
-async fn low_level_shutdown_coordinator_also_isolates_phase_destructor_panics() {
+async fn shutdown_phases_also_isolate_phase_destructor_panics() {
     for (complete, timeout) in [
         (false, Some(Duration::from_secs(1))),
         (true, Some(Duration::from_secs(1))),
@@ -851,54 +689,26 @@ async fn low_level_shutdown_coordinator_also_isolates_phase_destructor_panics() 
     ] {
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cleanup = closed.clone();
-        let mut coordinator = ShutdownCoordinator::new();
-        coordinator
-            .phase("worker", timeout, move || PanickingPhaseFuture {
+        let mut registry = RuntimeComponentRegistry::new();
+        registry
+            .component("product")
+            .shutdown("worker", timeout, move || PanickingPhaseFuture {
                 complete,
                 polled: false,
             })
-            .phase("database", None, move || {
+            .shutdown("database", None, move || {
                 cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
                 async { Ok(()) }
             });
-        let report = tokio::spawn(async move { coordinator.run().await })
+        let report = tokio::spawn(async move { registry.shutdown().await })
             .await
-            .expect("coordinator must isolate phase destruction as well as polling");
+            .expect("the registry must isolate phase destruction as well as polling");
         assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
         assert!(
             matches!(&report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.is::<PhasePanicked>())
         );
         assert!(report.phases[1].status.is_success());
     }
-}
-
-#[tokio::test]
-async fn low_level_completed_service_destructor_panic_runs_cleanup_and_retains_payload() {
-    let cleaned = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let cleanup = cleaned.clone();
-    let shutdown = CancellationToken::new();
-    let result = tokio::spawn(
-        ServiceLifecycle::new(
-            PanickingPhaseFuture {
-                complete: true,
-                polled: false,
-            },
-            shutdown.clone(),
-        )
-        .run(
-            || async {},
-            move || async move {
-                cleanup.store(true, std::sync::atomic::Ordering::SeqCst);
-            },
-        ),
-    )
-    .await;
-    assert!(cleaned.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(shutdown.is_cancelled());
-    assert_eq!(
-        result.unwrap_err().into_panic().downcast_ref::<usize>(),
-        Some(&42)
-    );
 }
 
 #[test]
@@ -924,25 +734,26 @@ fn builder_reports_assembly_errors_and_try_components_preserve_product_errors() 
         Err(AsterRuntimeError::DuplicateService)
     ));
 
-    let missing = AsterRuntime::builder().component(try_runtime_component_with_shutdown::<
-        RuntimeServiceComponent<()>,
-        _,
-        _,
-    >(|_| {
-        Err::<RuntimeServiceComponent<()>, _>("product assembly failed")
-    }));
+    let missing =
+        AsterRuntime::builder().component(try_runtime_component_with_shutdown::<(), _, _>(|_| {
+            Err::<RuntimeServiceComponent<()>, _>("product assembly failed")
+        }));
     assert!(matches!(missing, Err("product assembly failed")));
 
-    let registry = RuntimeComponentRegistry::configured(|registry| {
-        shutdown_resource_component(
-            "resource",
-            RuntimeComponentKind::Product,
-            "resource_close",
-            1_u8,
-            |_| async { Ok(()) },
-        )
-        .register(registry);
-    });
+    let registry = {
+        let mut registry = RuntimeComponentRegistry::new();
+        registry.register_bundle(|registry: &mut RuntimeComponentRegistry| {
+            registry.register_bundle(ShutdownResourceComponent::new(
+                "resource",
+                RuntimeComponentKind::Product,
+                "resource_close",
+                &[],
+                1_u8,
+                |_| async { Ok(()) },
+            ));
+        });
+        registry
+    };
     assert_eq!(
         registry.descriptor("resource").unwrap().kind,
         RuntimeComponentKind::Product

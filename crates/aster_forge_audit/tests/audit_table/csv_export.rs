@@ -735,7 +735,7 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
         .run()
         .await
         .expect("preflight"),
-        (),
+        aster_forge_db::DbHandles::single(writer.clone()),
     )
     .expect("second store");
     let concurrent = create(&second, &writer, request("snapshot"))
