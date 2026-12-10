@@ -38,9 +38,9 @@ use aster_forge_config::system::config_value_audit_string;
 use aster_forge_config::{
     ConfigCoreError, ConfigNotificationError,
     system::{
-        CheckedValue, ConfigAudience, ConfigChangeNotifier, ConfigDefinition, ConfigKey,
-        ConfigNotification, ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue,
-        ConfigValueLookup, ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
+        ConfigAudience, ConfigChangeNotifier, ConfigDefinition, ConfigKey, ConfigNotification,
+        ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup,
+        ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
         SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, StorageValue, SyncConfigSnapshot,
         SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
         SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
@@ -146,17 +146,6 @@ const SEED_CONFIG: SystemConfigStoreConfig =
 
 // --- Helpers ----------------------------------------------------------------------------------
 
-/// The seed registry's checked value of a registered key.
-fn seed_checked(key: &str, value: &str) -> CheckedValue {
-    SEED_REGISTRY
-        .normalize_value(
-            &std::collections::HashMap::<String, String>::new(),
-            key,
-            value,
-        )
-        .expect("the write check takes the value")
-}
-
 /// What the seed registry makes of `value` under `key` through the one write entry: a registered
 /// key's checked value or a custom key's value.
 fn seed_value(key: &str, value: &str) -> StorageValue {
@@ -169,9 +158,9 @@ fn seed_value(key: &str, value: &str) -> StorageValue {
         .expect("the seed registry takes the value")
 }
 
-fn upsert(value: &StorageValue) -> SystemConfigUpsert<'_> {
+fn upsert(value: &StorageValue) -> SystemConfigUpsert {
     SystemConfigUpsert {
-        value,
+        value: value.clone(),
         visibility: None,
         sensitivity: None,
         updated_by: None,

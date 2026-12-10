@@ -5,7 +5,7 @@
 //! settings pages, and code-generated documentation without every subsystem
 //! inventing its own copy of the same definition list.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 
 mod storage_value;
@@ -406,29 +406,6 @@ impl ConfigRegistry {
             .find(|(_, definition)| definition.key == key)
     }
 
-    /// Validates that keys are non-empty and unique.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`] when registry keys are empty or duplicated.
-    pub fn validate_unique_keys(&self) -> Result<()> {
-        let mut seen = BTreeSet::new();
-        for definition in self.definitions {
-            let problem = if definition.key.trim().is_empty() {
-                ConfigDefinitionProblem::EmptyKey
-            } else if seen.insert(definition.key) {
-                continue;
-            } else {
-                ConfigDefinitionProblem::DuplicateKey
-            };
-            return Err(ConfigCoreError::InvalidDefinition {
-                key: definition.key,
-                problem,
-            });
-        }
-        Ok(())
-    }
-
     /// Validates that all categories belong to `allowed_categories`.
     ///
     /// # Errors
@@ -446,20 +423,6 @@ impl ConfigRegistry {
             }
         }
         Ok(())
-    }
-
-    /// Validates only the structural storage shape for a known key.
-    ///
-    /// This does not parse the value as the setting's type or run the dependency validator. A
-    /// structurally valid value can still violate the setting's rules. Use [`Self::normalize_value`] or
-    /// [`Self::value_to_storage_for_key`] for the full validation pipeline before persistence.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`] when the key is unknown or the storage shape is invalid.
-    pub fn validate_value_structure(&self, key: &str, value: &str) -> Result<()> {
-        let definition = self.require(key)?;
-        validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))
     }
 
     /// Validates and normalizes a logical value for a known key.
@@ -529,27 +492,6 @@ impl ConfigRegistry {
         ))
     }
 
-    /// Converts an API-facing value into normalized storage for a known key.
-    ///
-    /// Converts according to the registered type, then runs [`Self::normalize_value`]. A setting
-    /// stored sealed is refused ([`ConfigCoreError::SealedSetting`]): the product seals it and
-    /// calls [`Self::normalize_value`]. Persistence, audit, snapshot updates, and notification
-    /// remain caller-owned.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`] when the key is unknown or sealed, conversion or structure
-    /// validation fails, or the setting's type or the dependency validator rejects the value.
-    pub fn value_to_normalized_storage(
-        &self,
-        lookup: &dyn ConfigValueLookup,
-        key: &str,
-        value: &ConfigValue,
-    ) -> Result<CheckedValue> {
-        let storage = request_storage(self.require(key)?, value)?;
-        self.normalize_value(lookup, key, &storage)
-    }
-
     /// Converts an API-facing value into what the store writes, for either a registered key or a
     /// custom key: the one entry for a write whose key comes from a request.
     ///
@@ -586,6 +528,36 @@ impl ConfigRegistry {
             .to_storage_for_type(ConfigValueType::String)
             .map_err(|error| error.for_key(key))?;
         self.custom_value(key, &storage).map(StorageValue::Custom)
+    }
+
+    /// What the store writes for `key` with `value` in storage form, for either a registered key
+    /// or a custom key: the write entry for a stored string (an admin save of the stored form, an
+    /// import, a CLI). A registered setting goes through [`Self::normalize_value`] (a sealed one
+    /// takes its envelope), any other key through [`Self::custom_value`]. A request's
+    /// [`ConfigValue`] goes through [`Self::value_to_storage_for_key`] instead.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::normalize_value`] for a registered key; a custom key is never refused here.
+    pub fn storage_value(
+        &self,
+        lookup: &dyn ConfigValueLookup,
+        key: &str,
+        value: &str,
+    ) -> Result<StorageValue> {
+        if self.contains_key(key) {
+            self.normalize_value(lookup, key, value)
+                .map(StorageValue::Registered)
+        } else {
+            self.custom_value(key, value).map(StorageValue::Custom)
+        }
+    }
+
+    /// Whether the setting `key` has a dependency validator, which reads other stored values: a
+    /// store checks it against its rows, and any other setting against none.
+    pub(crate) fn has_dependency_validator(&self, key: &str) -> bool {
+        self.get(key)
+            .is_some_and(|definition| definition.dependency_validator.is_some())
     }
 
     /// The value of a custom key, already in storage form (an import of stored rows): a scalar
@@ -635,8 +607,6 @@ impl ConfigRegistry {
     /// Returns [`ConfigCoreError`] when a default fails structure validation, normalization,
     /// or dependency validation.
     pub fn default_seed_records(&self) -> Result<Vec<ConfigSeedRecord>> {
-        self.validate_unique_keys()?;
-
         let mut lookup = BTreeMap::<String, String>::new();
         let mut rows = Vec::with_capacity(self.definitions.len());
 

@@ -229,7 +229,7 @@ pub use error::{
 ///     static EMPTY_REGISTRY = [];
 /// }
 /// assert!(REGISTRY.contains_key("second"));
-/// assert!(EMPTY_REGISTRY.validate_unique_keys().is_ok());
+/// assert!(EMPTY_REGISTRY.definitions().is_empty());
 /// ```
 ///
 /// ```compile_fail,E0080
@@ -255,10 +255,21 @@ pub use error::{
 /// }
 /// ```
 ///
+/// An empty key, or one of only whitespace, does not compile either (#613):
+///
 /// ```compile_fail,E0080
 /// use aster_forge_config::system::ConfigKey;
 ///
 /// const SETTING: ConfigKey<String> = ConfigKey::new("", String::new);
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY = [SETTING.definition()];
+/// }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use aster_forge_config::system::ConfigKey;
+///
+/// const SETTING: ConfigKey<String> = ConfigKey::new(" \u{3000}", String::new);
 /// aster_forge_config::define_config_registry! {
 ///     static REGISTRY = [SETTING.definition()];
 /// }
@@ -290,7 +301,7 @@ pub const fn __assert_unique_config_definition_keys(definitions: &[system::Confi
     let mut index = 0;
     while index < definitions.len() {
         let key = definitions[index].key();
-        assert!(!key.is_empty(), "config definition key cannot be empty");
+        assert!(!is_blank(key), "config definition key cannot be empty");
 
         let mut other = index + 1;
         while other < definitions.len() {
@@ -302,6 +313,32 @@ pub const fn __assert_unique_config_definition_keys(definitions: &[system::Confi
         }
         index += 1;
     }
+}
+
+/// Whether `key` is empty or only whitespace (`str::trim` would leave nothing), in const.
+const fn is_blank(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        // `key` is UTF-8: decode one scalar value from its lead byte and continuation bytes.
+        let lead = bytes[index] as u32;
+        let (width, mut scalar) = match lead {
+            0x00..=0x7f => (1, lead),
+            0xc0..=0xdf => (2, lead & 0x1f),
+            0xe0..=0xef => (3, lead & 0x0f),
+            _ => (4, lead & 0x07),
+        };
+        let mut continuation = 1;
+        while continuation < width {
+            scalar = (scalar << 6) | (bytes[index + continuation] as u32 & 0x3f);
+            continuation += 1;
+        }
+        match char::from_u32(scalar) {
+            Some(character) if character.is_whitespace() => index += width,
+            _ => return false,
+        }
+    }
+    true
 }
 
 const fn const_str_eq(left: &str, right: &str) -> bool {

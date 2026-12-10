@@ -57,11 +57,23 @@ crate::define_config_registry! {
         ConfigKey::<String>::new("custom.banner", String::new).definition(),
     ];
 }
-// Built by hand: the macro refuses the duplicate key at compile time.
-static DUPLICATE_REGISTRY: ConfigRegistry = {
-    struct Marker;
-    ConfigRegistry::__from_macro::<Marker>(&[PRIMARY, PRIMARY])
-};
+/// A dependency validator that refuses every value, the default included.
+fn refuse_everything(
+    _: &dyn crate::system::ConfigValueLookup,
+    key: &str,
+    _: &str,
+) -> crate::Result<()> {
+    Err(crate::ConfigCoreError::rejected_value(
+        key,
+        std::io::Error::other("refused"),
+    ))
+}
+crate::define_config_registry! {
+    /// A registry whose default its own validator refuses.
+    static REFUSING_REGISTRY = [ConfigKey::<String>::new("refused", String::new)
+        .definition()
+        .validated_with(refuse_everything)];
+}
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
 
 /// A product without migrations of its own.
@@ -128,9 +140,9 @@ fn value(key: &str, stored: &str) -> StorageValue {
     }
 }
 
-fn upsert(value: &StorageValue) -> SystemConfigUpsert<'_> {
+fn upsert(value: &StorageValue) -> SystemConfigUpsert {
     SystemConfigUpsert {
-        value,
+        value: value.clone(),
         visibility: None,
         sensitivity: None,
         updated_by: None,
@@ -241,7 +253,7 @@ async fn a_taken_over_sensitive_custom_row_stays_sensitive() {
 #[tokio::test]
 async fn an_invalid_registry_inserts_nothing() {
     let db = memory_db().await;
-    let store = store_on(&db, SystemConfigStoreConfig::new(&DUPLICATE_REGISTRY, &[])).await;
+    let store = store_on(&db, SystemConfigStoreConfig::new(&REFUSING_REGISTRY, &[])).await;
     assert!(matches!(
         store.ensure_defaults().await,
         Err(SystemConfigStoreError::InvalidRegistry(_))
@@ -501,7 +513,7 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     let store = SystemConfigStore::connect_with(&ready, CONFIG).expect("the store connects");
 
     let refused = store
-        .ensure_system_value_if_missing(&checked(PRIMARY_KEY, "value"))
+        .ensure_system_value_if_missing(PRIMARY_KEY, "value")
         .await
         .expect_err("a pre-epoch reading");
     assert!(matches!(
@@ -516,7 +528,7 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     clock.set(at);
     assert_eq!(
         store
-            .ensure_system_value_if_missing(&checked(PRIMARY_KEY, "value"))
+            .ensure_system_value_if_missing(PRIMARY_KEY, "value")
             .await
             .expect("insert"),
         Seeded::Inserted
@@ -530,14 +542,14 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
     let store = sqlite_store().await;
     assert_eq!(
         store
-            .ensure_system_value_if_missing(&checked(ARRAY_KEY, r#"["https://example.com"]"#))
+            .ensure_system_value_if_missing(ARRAY_KEY, r#"["https://example.com"]"#)
             .await
             .expect("insert"),
         Seeded::Inserted
     );
     assert_eq!(
         store
-            .ensure_system_value_if_missing(&checked(ARRAY_KEY, r#"["https://ignored.com"]"#))
+            .ensure_system_value_if_missing(ARRAY_KEY, r#"["https://ignored.com"]"#)
             .await
             .expect("present"),
         Seeded::AlreadyPresent
@@ -545,12 +557,28 @@ async fn ensure_system_value_if_missing_inserts_registered_keys_once() {
     let stored = store.find(ARRAY_KEY).await.expect("find").expect("row");
     assert_eq!(stored.value, r#"["https://example.com"]"#);
     assert_eq!(stored.value_type, ConfigValueType::StringArray);
-    // A value another registry checked: the store's registry does not declare its key.
-    let elsewhere = foreign("unknown_config_key", "value");
+    // A key the store's registry does not declare is refused before any statement.
     assert!(matches!(
-        store.ensure_system_value_if_missing(&elsewhere).await,
-        Err(SystemConfigStoreError::ForeignCheckedValue { ref key }) if key == "unknown_config_key"
+        store.ensure_system_value_if_missing("unknown_config_key", "value").await,
+        Err(SystemConfigStoreError::UnregisteredSystemKey { ref key }) if key == "unknown_config_key"
     ));
+    // A value the registry refuses is an error, and nothing is written (#613).
+    let error = store
+        .ensure_system_value_if_missing(ARRAY_KEY, "a, b")
+        .await;
+    assert!(
+        matches!(&error, Err(SystemConfigStoreError::RefusedValue(_))),
+        "{error:?}"
+    );
+    assert_eq!(
+        store
+            .find(ARRAY_KEY)
+            .await
+            .expect("find")
+            .expect("row")
+            .value,
+        r#"["https://example.com"]"#
+    );
     assert!(
         store
             .find("unknown_config_key")
@@ -581,7 +609,7 @@ async fn rewrites_keep_the_last_editor() {
     let rewrite = async |key: &str, to: Option<&str>| {
         transaction::with_transaction(&store.db, async |txn| {
             store
-                .rewrite_value_in(txn, key, |_| to.map(|to| checked(ARRAY_KEY, to)))
+                .rewrite_value_in(txn, key, |_| to.map(ToOwned::to_owned))
                 .await
         })
         .await
@@ -600,32 +628,28 @@ async fn rewrites_keep_the_last_editor() {
     assert!(!rewrite(PRIMARY_KEY, Some("[]")).await, "no row");
 }
 
-/// A rewrite returning the checked value of another key is refused and writes nothing: the
-/// check it passed was that key's, not this row's.
+/// A rewrite the store's registry refuses is an error that names the key, and writes nothing
+/// (#613): before, the product's closure could only drop the refusal.
 #[tokio::test]
-async fn a_rewrite_with_another_keys_value_is_refused() {
+async fn a_refused_rewrite_is_an_error_and_writes_nothing() {
     let store = sqlite_store().await;
     store.ensure_defaults().await.expect("seed");
-    let before = store.find(PRIMARY_KEY).await.expect("find").expect("row");
+    let before = store.find(ARRAY_KEY).await.expect("find").expect("row");
     let error = transaction::with_transaction(&store.db, async |txn| {
         store
-            .rewrite_value_in(txn, PRIMARY_KEY, |_| {
-                Some(checked(ARRAY_KEY, r#"["https://other.example"]"#))
-            })
+            .rewrite_value_in(txn, ARRAY_KEY, |_| Some("a, b".to_owned()))
             .await
     })
     .await
-    .expect_err("another key's value");
-    assert!(matches!(
-        &error,
-        SystemConfigStoreError::RewriteKeyMismatch { key } if key == PRIMARY_KEY
-    ));
+    .expect_err("not a JSON array");
+    let SystemConfigStoreError::RefusedValue(source) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(source.to_string().contains(ARRAY_KEY), "{source}");
+    assert!(!source.to_string().contains("a, b"), "{source}");
+    assert_eq!(error.to_string(), "the config registry refused the value");
     assert_eq!(
-        error.to_string(),
-        format!("the rewrite of config '{PRIMARY_KEY}' returned a value of another key")
-    );
-    assert_eq!(
-        store.find(PRIMARY_KEY).await.expect("find"),
+        store.find(ARRAY_KEY).await.expect("find"),
         Some(before),
         "nothing was written"
     );
@@ -634,8 +658,7 @@ async fn a_rewrite_with_another_keys_value_is_refused() {
 /// A value the store's registry did not make is refused and nothing is written: a value another
 /// registry checked under a key this one does not declare, or under the same key against its
 /// own definition (a boolean, which this registry's string setting would not have produced); a
-/// custom value of a key this registry declares; a rewrite of an undeclared key, or one
-/// returning another registry's value.
+/// custom value of a key this registry declares; a rewrite of an undeclared key.
 #[tokio::test]
 async fn a_value_another_registry_made_is_refused() {
     let store = sqlite_store().await;
@@ -669,11 +692,6 @@ async fn a_value_another_registry_made_is_refused() {
         error.to_string(),
         format!("the value of config '{PRIMARY_KEY}' was checked by another registry")
     );
-    let error = store
-        .ensure_system_value_if_missing(&foreign(PRIMARY_KEY, "true"))
-        .await
-        .expect_err("another definition of the same key");
-    foreign_error(&error, PRIMARY_KEY);
 
     let custom = StorageValue::Custom(CustomValue::new(PRIMARY_KEY.to_owned(), "raw".to_owned()));
     let error = store
@@ -689,23 +707,17 @@ async fn a_value_another_registry_made_is_refused() {
         format!("config '{PRIMARY_KEY}' is registered and cannot be written as a custom key")
     );
 
-    let rewrite = async |key: &str, to: CheckedValue| {
-        transaction::with_transaction(&store.db, async |txn| {
-            store.rewrite_value_in(txn, key, |_| Some(to)).await
-        })
-        .await
-    };
-    let error = rewrite("custom.banner", foreign("custom.banner", "rewritten"))
-        .await
-        .expect_err("a rewrite of an unregistered key");
+    let error = transaction::with_transaction(&store.db, async |txn| {
+        store
+            .rewrite_value_in(txn, "custom.banner", |_| Some("rewritten".to_owned()))
+            .await
+    })
+    .await
+    .expect_err("a rewrite of an unregistered key");
     assert!(
         matches!(&error, SystemConfigStoreError::UnregisteredSystemKey { key } if key == "custom.banner"),
         "{error:?}"
     );
-    let error = rewrite(PRIMARY_KEY, foreign(PRIMARY_KEY, "false"))
-        .await
-        .expect_err("a rewrite to another registry's value");
-    foreign_error(&error, PRIMARY_KEY);
 
     assert_eq!(
         store.list_all().await.expect("list"),
@@ -845,7 +857,7 @@ async fn database_failures_are_database_errors() {
             .await
             .expect_err("upsert"),
         store
-            .ensure_system_value_if_missing(&checked(PRIMARY_KEY, "value"))
+            .ensure_system_value_if_missing(PRIMARY_KEY, "value")
             .await
             .expect_err("ensure"),
         store.ensure_defaults().await.expect_err("seed"),
@@ -924,4 +936,92 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
         next = error.source();
     }
     shown
+}
+
+/// A dependency validator that reads another setting: `checked` takes `true` only while `plain`
+/// is `on`.
+fn requires_plain_on(
+    lookup: &dyn crate::system::ConfigValueLookup,
+    key: &str,
+    value: &str,
+) -> crate::Result<()> {
+    const PLAIN: ConfigKey<String> = ConfigKey::new("plain", String::new);
+    if value == "true" && PLAIN.read(lookup).ok().as_deref() != Some("on") {
+        return Err(crate::ConfigCoreError::rejected_value(
+            key,
+            std::io::Error::other("requires plain=on"),
+        ));
+    }
+    Ok(())
+}
+
+crate::define_config_registry! {
+    /// One setting a dependency validator checks against another one, and one without.
+    static VALIDATED_REGISTRY = [
+        ConfigKey::<String>::new("plain", String::new).definition(),
+        ConfigKey::<bool>::new("checked", || false)
+            .definition()
+            .validated_with(requires_plain_on),
+    ];
+}
+
+/// A single seed is checked in the store's transaction (#613), and reads the stored rows only
+/// when the setting has a dependency validator: a setting without one costs no read of the whole
+/// table, and one with one is checked against the rows as stored, the seed before it included.
+#[tokio::test]
+async fn a_seed_reads_the_rows_only_for_a_dependency_validator() {
+    use aster_forge_db::DbQueryKind::Select;
+    use aster_forge_db::testing::statement_log::{LoggedStatement::Succeeded, StatementLog};
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let handles = aster_forge_db::Database::connect(&aster_forge_db::DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .metrics(log.clone())
+    .open()
+    .await
+    .expect("recorded connection");
+    let store = store_on(
+        handles.writer(),
+        SystemConfigStoreConfig::new(&VALIDATED_REGISTRY, &[]),
+    )
+    .await;
+    let selects = |log: &StatementLog| {
+        log.take()
+            .into_iter()
+            .filter(|statement| *statement == Succeeded(Select))
+            .count()
+    };
+
+    log.clear();
+    assert_eq!(
+        store
+            .ensure_system_value_if_missing("plain", "off")
+            .await
+            .expect("seed"),
+        Seeded::Inserted
+    );
+    let plain_selects = selects(&log);
+
+    let refused = store
+        .ensure_system_value_if_missing("checked", "true")
+        .await
+        .expect_err("plain is off");
+    assert!(
+        matches!(refused, SystemConfigStoreError::RefusedValue(_)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        selects(&log),
+        plain_selects + 1,
+        "the validated setting reads the rows once"
+    );
+    assert_eq!(store.find("checked").await.expect("find"), None);
+
+    store
+        .ensure_system_value_if_missing("checked", "false")
+        .await
+        .expect("a value the validator takes");
 }

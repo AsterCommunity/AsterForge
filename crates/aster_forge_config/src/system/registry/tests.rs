@@ -2,14 +2,13 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{
     CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup,
     ConfigValueType, CustomValue, StorageValue,
 };
 use crate::{
-    ConfigCoreError, ConfigDefinitionProblem, ConfigValueProblem,
+    ConfigCoreError, ConfigValueProblem,
     system::{
         ConfigKey, ConfigSource, ConfigValue, ConfigVisibility, SettingValue, SystemConfigEntry,
     },
@@ -94,13 +93,6 @@ const fn keyed(key: &'static str) -> ConfigDefinition {
 }
 
 const DUPLICATE: ConfigDefinition = keyed("primary");
-
-static DEFAULT_CALLS: AtomicUsize = AtomicUsize::new(0);
-
-fn counting_default() -> Trimmed {
-    DEFAULT_CALLS.fetch_add(1, Ordering::Relaxed);
-    Trimmed("counted".to_owned())
-}
 
 #[test]
 fn definition_takes_key_type_and_default_from_the_setting() {
@@ -189,17 +181,24 @@ fn static_key_validation_rejects_empty_last_key() {
     crate::__assert_unique_config_definition_keys(&[PRIMARY, ENABLED, keyed("")]);
 }
 
+/// The compile-time check refuses a key `str::trim` empties, as the runtime check did (#613): a
+/// key of only whitespace, ASCII or not, used to compile and fail at startup. A key with a space
+/// inside is not blank.
 #[test]
-fn registry_rejects_duplicate_keys_and_unknown_categories() {
-    let duplicate_registry = hand_built!(&[PRIMARY, DUPLICATE]);
-    assert!(matches!(
-        duplicate_registry.validate_unique_keys(),
-        Err(ConfigCoreError::InvalidDefinition {
-            key: "primary",
-            problem: ConfigDefinitionProblem::DuplicateKey
-        })
-    ));
+fn static_key_validation_rejects_whitespace_only_keys() {
+    for key in [" ", "\t\n", "\u{3000}", " \u{2003}\u{85} "] {
+        let result = std::panic::catch_unwind(|| {
+            crate::__assert_unique_config_definition_keys(&[keyed(key)]);
+        });
+        assert!(result.is_err(), "{key:?}");
+    }
+    for key in ["a", " a", "a b", "\u{e9}", "\u{1f600}"] {
+        crate::__assert_unique_config_definition_keys(&[keyed(key)]);
+    }
+}
 
+#[test]
+fn registry_rejects_unknown_categories() {
     let category_registry = hand_built!(&[PRIMARY]);
     assert!(category_registry.validate_categories(&["general"]).is_ok());
     let error = category_registry
@@ -209,36 +208,6 @@ fn registry_rejects_duplicate_keys_and_unknown_categories() {
         error.to_string(),
         "invalid config definition \"primary\": category \"general\" is not allowed"
     );
-}
-
-#[test]
-fn default_seed_records_rejects_invalid_keys_before_generating_rows() {
-    const COUNTING: ConfigKey<Trimmed> = ConfigKey::new("primary", counting_default);
-    const DUPLICATE_WITH_COUNTING_DEFAULT: ConfigDefinition = COUNTING.definition();
-    const EMPTY: ConfigDefinition = keyed("");
-    const WHITESPACE_ONLY: ConfigDefinition = keyed("   ");
-    const TABBED: ConfigDefinition = keyed("\t\n");
-
-    DEFAULT_CALLS.store(0, Ordering::Relaxed);
-    let duplicate_registry = hand_built!(&[PRIMARY, DUPLICATE]);
-    assert!(duplicate_registry.default_seed_records().is_err());
-
-    let duplicate_with_counting_default = hand_built!(&[PRIMARY, DUPLICATE_WITH_COUNTING_DEFAULT],);
-    assert!(
-        duplicate_with_counting_default
-            .default_seed_records()
-            .is_err()
-    );
-    assert_eq!(DEFAULT_CALLS.load(Ordering::Relaxed), 0);
-
-    let empty_registry = hand_built!(&[EMPTY]);
-    assert!(empty_registry.default_seed_records().is_err());
-
-    let whitespace_registry = hand_built!(&[WHITESPACE_ONLY]);
-    assert!(whitespace_registry.default_seed_records().is_err());
-
-    let tabbed_registry = hand_built!(&[TABBED]);
-    assert!(tabbed_registry.default_seed_records().is_err());
 }
 
 #[test]
@@ -303,7 +272,7 @@ fn registry_converts_api_values_into_normalized_storage() {
 
     assert_eq!(
         registry
-            .value_to_normalized_storage(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
+            .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
             .unwrap()
             .as_str(),
         "x"
@@ -484,16 +453,10 @@ fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
     }
 
     for value in [ENVELOPE, "hunter2"] {
-        let refusals = [
-            SEALED
-                .value_to_storage_for_key(&lookup, "signing_key", &ConfigValue::from(value))
-                .map(|_| ())
-                .unwrap_err(),
-            SEALED
-                .value_to_normalized_storage(&lookup, "signing_key", &ConfigValue::from(value))
-                .map(|_| ())
-                .unwrap_err(),
-        ];
+        let refusals = [SEALED
+            .value_to_storage_for_key(&lookup, "signing_key", &ConfigValue::from(value))
+            .map(|_| ())
+            .unwrap_err()];
         for error in refusals {
             assert!(
                 matches!(&error, ConfigCoreError::SealedSetting { key } if key == "signing_key"),

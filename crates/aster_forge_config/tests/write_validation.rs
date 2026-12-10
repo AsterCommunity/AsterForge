@@ -8,7 +8,7 @@ use aster_forge_config::{
     ConfigCoreError, Result,
     system::{
         ConfigDefinition, ConfigKey, ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue,
-        StorageValue, StringList,
+        StorageValue, StringList, validate_storage_value,
     },
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, SettingError, Switch};
@@ -105,22 +105,18 @@ fn recording_lookup(enabled: bool) -> impl Fn(&str) -> Option<String> {
 #[test]
 fn structure_validation_does_not_enforce_domain_rules() {
     for value in ["0", "61", "13", "1.5", "-1"] {
-        REGISTRY.validate_value_structure("ttl", value).unwrap();
+        validate_storage_value(ConfigValueType::Number, value).unwrap();
     }
     for value in ["", "text", "NaN", "inf", "-inf", "1e999"] {
-        assert!(REGISTRY.validate_value_structure("ttl", value).is_err());
+        assert!(validate_storage_value(ConfigValueType::Number, value).is_err());
     }
-    assert!(matches!(
-        REGISTRY.validate_value_structure("unknown", "5"),
-        Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"
-    ));
     assert!(take_stages().is_empty(), "structure checks parse nothing");
 }
 
 #[derive(Clone, Copy, Debug)]
 enum EntryPoint {
     LogicalString,
-    KnownApiValue,
+    StorageString,
     RegisteredOrCustomApiValue,
 }
 
@@ -129,9 +125,10 @@ fn normalize(entry: EntryPoint, lookup: &dyn ConfigValueLookup, value: &str) -> 
         EntryPoint::LogicalString => REGISTRY
             .normalize_value(lookup, "ttl", value)
             .map(|value| value.as_str().to_owned()),
-        EntryPoint::KnownApiValue => REGISTRY
-            .value_to_normalized_storage(lookup, "ttl", &ConfigValue::from(value))
-            .map(|value| value.as_str().to_owned()),
+        EntryPoint::StorageString => REGISTRY.storage_value(lookup, "ttl", value).map(|value| {
+            assert!(matches!(value, StorageValue::Registered(_)), "{value:?}");
+            value.as_str().to_owned()
+        }),
         EntryPoint::RegisteredOrCustomApiValue => REGISTRY
             .value_to_storage_for_key(lookup, "ttl", &ConfigValue::from(value))
             .map(|value| {
@@ -145,7 +142,7 @@ fn normalize(entry: EntryPoint, lookup: &dyn ConfigValueLookup, value: &str) -> 
 fn every_full_validation_entry_obeys_stage_order_and_short_circuits() {
     for entry in [
         EntryPoint::LogicalString,
-        EntryPoint::KnownApiValue,
+        EntryPoint::StorageString,
         EntryPoint::RegisteredOrCustomApiValue,
     ] {
         for (input, enabled, expected_stages, expected_value) in [
@@ -242,18 +239,16 @@ fn missing_dependency_is_rejected() {
 #[test]
 fn unknown_key_and_wrong_api_shape_do_not_invoke_callbacks() {
     let lookup = |_: &str| -> Option<String> { panic!("callbacks must not run") };
-    for result in [
+    assert!(matches!(
         REGISTRY.normalize_value(&lookup, "unknown", "5"),
-        REGISTRY.value_to_normalized_storage(&lookup, "unknown", &ConfigValue::from("5")),
-    ] {
-        assert!(matches!(result, Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"));
-    }
+        Err(ConfigCoreError::UnknownKey { key }) if key == "unknown"
+    ));
+    // A key the registry does not declare is a custom key's value, checked by nothing.
+    assert!(matches!(
+        REGISTRY.storage_value(&lookup, "unknown", "5"),
+        Ok(StorageValue::Custom(_))
+    ));
     let array = ConfigValue::StringArray(vec!["5".to_string()]);
-    assert!(
-        REGISTRY
-            .value_to_normalized_storage(&lookup, "ttl", &array)
-            .is_err()
-    );
     assert!(
         REGISTRY
             .value_to_storage_for_key(&lookup, "ttl", &array)
@@ -315,20 +310,20 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
         static REGISTRY = [ARRAY.definition(), BOOLEAN.definition()];
     }
     for value in ["[]", r#"["", "https://example.com"]"#] {
-        REGISTRY.validate_value_structure("array", value).unwrap();
+        validate_storage_value(ConfigValueType::StringArray, value).unwrap();
     }
     for value in ["", "null", "{}", "[1]", "[true]", "[null]", "[\"x\",]"] {
         assert!(
-            REGISTRY.validate_value_structure("array", value).is_err(),
+            validate_storage_value(ConfigValueType::StringArray, value).is_err(),
             "{value}"
         );
     }
     for value in ["true", "false"] {
-        REGISTRY.validate_value_structure("boolean", value).unwrap();
+        validate_storage_value(ConfigValueType::Boolean, value).unwrap();
     }
     for value in ["", "yes", "1", "null"] {
         assert!(
-            REGISTRY.validate_value_structure("boolean", value).is_err(),
+            validate_storage_value(ConfigValueType::Boolean, value).is_err(),
             "{value}"
         );
     }

@@ -15,9 +15,7 @@ use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 
 use super::common::{Backend, second_connection};
-use super::{
-    COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, seed_checked, seed_value, upsert,
-};
+use super::{COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, seed_value, upsert};
 use sea_orm::DatabaseConnection;
 
 /// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
@@ -227,9 +225,7 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
         move || async move {
             with_transaction(&operation_db, async |txn| {
                 rewriter
-                    .rewrite_value_in(txn, KEY, |value| {
-                        Some(seed_checked(KEY, &value.to_uppercase()))
-                    })
+                    .rewrite_value_in(txn, KEY, |value| Some(value.to_uppercase()))
                     .await
             })
             .await

@@ -21,7 +21,7 @@ use crate::{
     ConfigCoreError,
     system::{
         CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType,
-        ConfigVisibility, StorageValue, SystemConfigEntry,
+        ConfigVisibility, StorageValue, SyncConfigSnapshot, SystemConfigEntry,
     },
 };
 
@@ -81,13 +81,6 @@ pub enum SystemConfigStoreError {
         /// The system key.
         key: String,
     },
-    /// A rewrite ([`SystemConfigStore::rewrite_value_in`]) returned a value of another key.
-    /// Nothing was written.
-    #[error("the rewrite of config '{key}' returned a value of another key")]
-    RewriteKeyMismatch {
-        /// The key being rewritten.
-        key: String,
-    },
     /// The upsert would clear the sensitivity of a sensitive custom row; sensitivity can only be
     /// added.
     #[error("config '{key}' is sensitive and stays sensitive")]
@@ -99,6 +92,12 @@ pub enum SystemConfigStoreError {
     /// rejected one).
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
+    /// The store's registry refused a value a write passed as a string
+    /// ([`SystemConfigStore::rewrite_value_in`],
+    /// [`SystemConfigStore::ensure_system_value_if_missing`]): the source names the key and the
+    /// rule, never the value. Nothing was written.
+    #[error("the config registry refused the value")]
+    RefusedValue(#[source] ConfigCoreError),
     /// The clock, read under the row's lock for an update, reads a time no backend stores
     /// (a `Clock` reading). Nothing was written by that step.
     #[error("the clock is outside the range the system config store can write")]
@@ -139,11 +138,11 @@ pub enum ConfigSensitivity {
 }
 
 /// A write of one value.
-#[derive(Clone, Copy, Debug)]
-pub struct SystemConfigUpsert<'a> {
+#[derive(Clone, Debug)]
+pub struct SystemConfigUpsert {
     /// The key and the value, as the registry made them: a registered setting's checked value or
     /// a custom key's value.
-    pub value: &'a StorageValue,
+    pub value: StorageValue,
     /// Visibility for a custom key (system keys take the registry's); `None` keeps the stored
     /// one, or `private` for a new row.
     pub visibility: Option<ConfigVisibility>,
@@ -251,9 +250,10 @@ impl SystemConfigStoreConfig {
 /// custom value's key must not be one the registry declares. Anything else is refused. Write and
 /// audit in one transaction; update snapshots and publish reload hints only after it commits.
 ///
-/// The check needs a lookup for dependency validators. A request uses the runtime snapshot;
-/// startup seeding and repair use the stored rows, read in the same transaction:
-/// `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`.
+/// The check needs a lookup for dependency validators. A request uses the runtime cache. Startup
+/// seeding ([`Self::ensure_system_value_if_missing`]) and repair ([`Self::rewrite_value_in`])
+/// take a storage string and the store checks it with its own registry in its transaction,
+/// against the stored rows when the setting has a dependency validator (#613).
 ///
 /// An unchecked write does not compile:
 ///
@@ -279,11 +279,10 @@ impl SystemConfigStoreConfig {
 /// # };
 /// async fn checked(registry: &ConfigRegistry, store: &SystemConfigStore) {
 ///     let snapshot = SyncConfigSnapshot::from_configs(store.list_all().await.unwrap());
-///     let value: StorageValue =
-///         registry.normalize_value(&snapshot, "signup_open", "true").unwrap().into();
+///     let value: StorageValue = registry.storage_value(&snapshot, "signup_open", "true").unwrap();
 ///     let _ = store
 ///         .upsert(SystemConfigUpsert {
-///             value: &value,
+///             value,
 ///             visibility: None,
 ///             sensitivity: None,
 ///             updated_by: None,
@@ -483,7 +482,7 @@ impl SystemConfigStore {
     pub async fn upsert_in(
         &self,
         txn: &impl InTransaction,
-        request: SystemConfigUpsert<'_>,
+        request: SystemConfigUpsert,
     ) -> Result<SystemConfigEntry> {
         upsert_row(txn, &self.clock, self.config.registry, request).await
     }
@@ -493,7 +492,7 @@ impl SystemConfigStore {
     /// # Errors
     ///
     /// As [`Self::upsert_in`].
-    pub async fn upsert(&self, request: SystemConfigUpsert<'_>) -> Result<SystemConfigEntry> {
+    pub async fn upsert(&self, request: SystemConfigUpsert) -> Result<SystemConfigEntry> {
         let (clock, registry) = (&self.clock, self.config.registry);
         transaction::with_transaction(&self.db, async |txn| {
             upsert_row(txn, clock, registry, request).await
@@ -529,9 +528,10 @@ impl SystemConfigStore {
     /// Rewrites the stored value of `key` in the product's transaction when `rewrite` returns a
     /// new one, for startup normalization of a stored format. Returns whether it wrote. `rewrite`
     /// sees the locked row's value, so a value committed concurrently is never overwritten with
-    /// the rewrite of an older one, and returns the new value checked: the product's repair of a
-    /// legacy form ends with the registry's check ([`ConfigRegistry::normalize_value`], with a
-    /// lookup over the rows of `txn`).
+    /// the rewrite of an older one, and returns the new value in storage form. The store checks it
+    /// with its registry ([`ConfigRegistry::normalize_value`]) in `txn`, against the rows of `txn`
+    /// when the setting has a dependency validator, and a refusal is an error (#613): a repair
+    /// never writes a value its registry refuses, and the product learns why.
     ///
     /// A repair's dependency validators read the stored rows, and a row still in its legacy form
     /// reads as that form: repair a setting another one's validator depends on first.
@@ -542,17 +542,18 @@ impl SystemConfigStore {
     /// # Errors
     ///
     /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the store's registry does not
-    /// declare `key` (before any statement), [`SystemConfigStoreError::RewriteKeyMismatch`] when
-    /// `rewrite` returns a value of another key, [`SystemConfigStoreError::ForeignCheckedValue`]
-    /// when another registry checked it, and [`SystemConfigStoreError::Database`] when a
-    /// statement fails. A missing row is not an error: nothing is rewritten.
+    /// declare `key` (before any statement), [`SystemConfigStoreError::RefusedValue`] when the
+    /// registry refuses the rewritten value (nothing is written), and
+    /// [`SystemConfigStoreError::Database`] when a statement fails. A missing row is not an error:
+    /// nothing is rewritten.
     pub async fn rewrite_value_in(
         &self,
         txn: &impl InTransaction,
         key: &str,
-        rewrite: impl FnOnce(&str) -> Option<CheckedValue>,
+        rewrite: impl FnOnce(&str) -> Option<String>,
     ) -> Result<bool> {
-        if !self.config.registry.contains_key(key) {
+        let registry = self.config.registry;
+        if !registry.contains_key(key) {
             return Err(SystemConfigStoreError::UnregisteredSystemKey {
                 key: key.to_owned(),
             });
@@ -562,16 +563,12 @@ impl SystemConfigStore {
         };
         let existing = existing.into_row();
         aster_forge_db::pause_point!("system_config_rewrite.after_lock");
-        let Some(value) = rewrite(&existing.value) else {
+        let Some(rewritten) = rewrite(&existing.value) else {
             return Ok(false);
         };
-        if value.key() != key {
-            return Err(SystemConfigStoreError::RewriteKeyMismatch {
-                key: key.to_owned(),
-            });
-        }
-        own_definition(self.config.registry, &value)?;
-        let value = value.into_stored();
+        let value = check_in(txn, registry, key, &rewritten)
+            .await?
+            .into_stored();
         if value == existing.value {
             return Ok(false);
         }
@@ -619,28 +616,32 @@ impl SystemConfigStore {
         Ok(report)
     }
 
-    /// Inserts a system row with `value` when none exists, in its own transaction, and dates it
-    /// from the store's clock after the insert (like every inserted row, #286). Unlike
-    /// [`Self::ensure_defaults`] the value is not the registry's default but one the product
-    /// chose (from its static configuration), checked by the registry.
+    /// Inserts the system row of `key` with `value` (storage form) when none exists, in its own
+    /// transaction, and dates it from the store's clock after the insert (like every inserted
+    /// row, #286). Unlike [`Self::ensure_defaults`] the value is not the registry's default but
+    /// one the product chose (from its static configuration). The store checks it with its
+    /// registry in the same transaction (#613), reading the stored rows only when the setting has
+    /// a dependency validator: a single seed needs no read of the whole table first.
     ///
     /// # Errors
     ///
-    /// [`SystemConfigStoreError::ForeignCheckedValue`] when another registry checked the value
-    /// (before any statement), [`SystemConfigStoreError::AfterInsert`] when the inserted row could not be dated (the
-    /// transaction rolled back, nothing was written), and [`SystemConfigStoreError::Database`]
-    /// when a statement fails.
-    pub async fn ensure_system_value_if_missing(&self, value: &CheckedValue) -> Result<Seeded> {
-        let definition = own_definition(self.config.registry, value)?;
+    /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the store's registry does not
+    /// declare `key` (before any statement), [`SystemConfigStoreError::RefusedValue`] when it
+    /// refuses `value` (nothing is written), [`SystemConfigStoreError::AfterInsert`] when the
+    /// inserted row could not be dated (the transaction rolled back, nothing was written), and
+    /// [`SystemConfigStoreError::Database`] when a statement fails.
+    pub async fn ensure_system_value_if_missing(&self, key: &str, value: &str) -> Result<Seeded> {
+        let registry = self.config.registry;
+        let Some(definition) = registry.get(key) else {
+            return Err(SystemConfigStoreError::UnregisteredSystemKey {
+                key: key.to_owned(),
+            });
+        };
         let clock = &self.clock;
         transaction::with_transaction(&self.db, async |txn| {
+            let value = check_in(txn, registry, key, value).await?.into_stored();
             // A placeholder: an inserted row gets its time from `stamp`, after the insert.
-            let row = system_row(
-                definition,
-                value.as_str().to_owned(),
-                DateTime::UNIX_EPOCH,
-                None,
-            );
+            let row = system_row(definition, value, DateTime::UNIX_EPOCH, None);
             match lock::insert_locked(txn, row).await.map_err(database)? {
                 Some(inserted) => {
                     stamp(clock, inserted).await?;
@@ -651,6 +652,24 @@ impl SystemConfigStore {
         })
         .await
     }
+}
+
+/// `value` of the registered `key`, checked by `registry` in `txn`: against the rows of `txn` when
+/// the setting has a dependency validator, which reads them, and against no rows otherwise.
+async fn check_in(
+    txn: &impl InTransaction,
+    registry: &ConfigRegistry,
+    key: &str,
+    value: &str,
+) -> Result<CheckedValue> {
+    let lookup = if registry.has_dependency_validator(key) {
+        SyncConfigSnapshot::from_configs(list_entries(txn).await?)
+    } else {
+        SyncConfigSnapshot::default()
+    };
+    registry
+        .normalize_value(&lookup, key, value)
+        .map_err(SystemConfigStoreError::RefusedValue)
 }
 
 /// Every row by ascending id on `db`: the store's connection or the caller's transaction.
@@ -748,14 +767,14 @@ async fn upsert_row(
     txn: &impl InTransaction,
     clock: &Clock,
     registry: &'static ConfigRegistry,
-    request: SystemConfigUpsert<'_>,
+    request: SystemConfigUpsert,
 ) -> Result<SystemConfigEntry> {
     // A placeholder: an inserted row gets its time from `stamp`, after the insert.
     let now = DateTime::UNIX_EPOCH;
     let (key, value) = (request.value.key(), request.value.as_str());
     let definition = registry.get(key);
     // The value comes from the registry that made it; the row's metadata from this store's.
-    match (request.value, definition) {
+    match (&request.value, definition) {
         (StorageValue::Registered(value), _) => {
             own_definition(registry, value)?;
         }

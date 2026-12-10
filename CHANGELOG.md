@@ -1824,6 +1824,25 @@ cutover: stop old instances before the new one migrates. (#139)
     connection observer is `aster_forge_events::EventConnectionObserver` with
     `EventConnectionObservation` (`backoff` is a `Duration`); `ConfigSyncConnectionObservation`
     and `ConfigSyncConnectionObserver` are removed.
+  - Write entries (#613). `ConfigRegistry::storage_value(lookup, key, &str)` is the write entry
+    for a stored string, registered key or custom: the helper both products wrote
+    (`contains_key ? normalize_value : custom_value`, AsterDrive and AsterYggdrasil
+    `src/config/system_config.rs`), moved into Forge; delete it there.
+    `SystemConfigUpsert.value` is an owned `StorageValue` (`SystemConfigUpsert` has no lifetime),
+    so a test helper can return an upsert. `rewrite_value_in`'s closure returns the rewritten
+    storage string (`Option<String>`), which the store checks with its registry in the
+    transaction: a refusal is `SystemConfigStoreError::RefusedValue` instead of a value the
+    closure could only drop with `.ok()`. `ensure_system_value_if_missing(key, value)` takes the
+    key and the storage string and checks it in its own transaction, reading the stored rows only
+    when the setting has a dependency validator, so a product no longer reads the whole table for
+    one seed. Removed: `ConfigRegistry::validate_value_structure` (only a structure check; use
+    `validate_storage_value(value_type, value)`), `ConfigRegistry::value_to_normalized_storage`
+    (use `value_to_storage_for_key`), `SystemConfigStoreError::RewriteKeyMismatch`.
+  - A registry key that is empty or only whitespace (as `str::trim` sees it) no longer compiles:
+    `define_config_registry!`'s check used `is_empty` while the runtime check used
+    `trim().is_empty()`, so `" "` compiled and refused startup. The runtime check is gone with
+    `ConfigRegistry::validate_unique_keys`, and `ConfigDefinitionProblem::{EmptyKey,
+    DuplicateKey}` with it.
   - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
     `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products

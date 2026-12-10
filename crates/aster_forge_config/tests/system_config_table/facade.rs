@@ -16,7 +16,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     assert_eq!(value.len(), 65_535);
     let written = store
         .upsert(SystemConfigUpsert {
-            value: &seed_value(&key, &value),
+            value: seed_value(&key, &value),
             visibility: Some(ConfigVisibility::Authenticated),
             sensitivity: Some(ConfigSensitivity::Sensitive),
             updated_by: Some(i64::MAX),
@@ -133,7 +133,7 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
     );
     assert_eq!(
         store
-            .ensure_system_value_if_missing(&seed_checked("site_name", "other"))
+            .ensure_system_value_if_missing("site_name", "other")
             .await
             .expect("present"),
         Seeded::AlreadyPresent
@@ -272,9 +272,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
         .expect("an edited system row");
     let rewritten = with_transaction(&db, async |txn| {
         store
-            .rewrite_value_in(txn, "site_name", |value| {
-                Some(seed_checked("site_name", &value.to_uppercase()))
-            })
+            .rewrite_value_in(txn, "site_name", |value| Some(value.to_uppercase()))
             .await
     })
     .await
@@ -305,9 +303,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
         .expect("delete");
     assert!(
         store
-            .rewrite_value_in(&txn, "site_secret", |_| {
-                Some(seed_checked("site_secret", "rewritten"))
-            })
+            .rewrite_value_in(&txn, "site_secret", |_| { Some("rewritten".to_owned()) })
             .await
             .expect("rewrite")
     );
@@ -380,7 +376,7 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
         );
     }
     // The rewrite of the registered `site_name` leaves the custom `SITE_NAME` alone.
-    let rewritten = seed_checked("site_name", "rewritten");
+    let rewritten = "rewritten".to_owned();
     with_transaction(&db, async |txn| {
         assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
         assert!(
