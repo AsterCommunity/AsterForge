@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCatalogError,
     MailTemplateDefinition, TemplatePlaceholderSet, TemplateVariableSpec, html_to_text,

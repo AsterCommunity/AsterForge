@@ -2,6 +2,11 @@
 //! template code it does not send, a payload it cannot decode) and a test sender refusing with
 //! `SmtpFailure::refused` (test support).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_mail::SmtpFailure;
 
 use super::*;

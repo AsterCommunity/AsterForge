@@ -195,11 +195,11 @@ pub struct DispatchStats {
 impl DispatchStats {
     /// Adds another counter set into this one.
     pub fn merge(&mut self, other: Self) {
-        self.claimed += other.claimed;
-        self.sent += other.sent;
-        self.retried += other.retried;
-        self.failed += other.failed;
-        self.claims_lost += other.claims_lost;
+        self.claimed = self.claimed.saturating_add(other.claimed);
+        self.sent = self.sent.saturating_add(other.sent);
+        self.retried = self.retried.saturating_add(other.retried);
+        self.failed = self.failed.saturating_add(other.failed);
+        self.claims_lost = self.claims_lost.saturating_add(other.claims_lost);
     }
 
     /// Returns whether the dispatch pass did any visible work.
@@ -290,7 +290,7 @@ impl MailOutboxDispatchContext {
     /// Returns the attempt count after the current delivery attempt.
     #[must_use]
     pub const fn delivery_attempt_count(&self) -> i32 {
-        self.attempt_count + 1
+        self.attempt_count.saturating_add(1)
     }
 }
 
@@ -340,6 +340,11 @@ pub trait MailOutboxDispatchRow {
 /// `processing_started_at`.
 #[cfg(feature = "runtime-component")]
 pub const MAIL_OUTBOX_TAKEOVER_MARGIN: Duration = Duration::from_mins(1);
+
+/// Half of [`MAIL_OUTBOX_TAKEOVER_MARGIN`], a whole number of seconds.
+#[cfg(feature = "runtime-component")]
+const HALF_TAKEOVER_MARGIN: Duration =
+    Duration::from_secs(MAIL_OUTBOX_TAKEOVER_MARGIN.as_secs() / 2);
 
 /// Configuration for the shared mail outbox dispatcher.
 ///
@@ -394,7 +399,7 @@ impl MailOutboxDispatchConfig {
     #[must_use]
     pub fn processing_stale(&self, send_timeout: MailSendTimeout) -> Duration {
         self.send_budget(send_timeout)
-            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN / 2)
+            .saturating_add(HALF_TAKEOVER_MARGIN)
     }
 
     /// What a claim must have left of its window for its delivery to start: the send timeout,
@@ -411,7 +416,7 @@ impl MailOutboxDispatchConfig {
         send_timeout
             .get()
             .saturating_add(Duration::from_millis(mark_sent))
-            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN / 2)
+            .saturating_add(HALF_TAKEOVER_MARGIN)
     }
 }
 

@@ -2,6 +2,11 @@
 //! with `250` (`221` to `QUIT`, `354` to `DATA`) except the one it was told to refuse, and
 //! answers that with a given reply, so lettre returns a real error for it.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};

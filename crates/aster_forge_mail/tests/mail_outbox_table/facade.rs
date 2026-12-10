@@ -1,5 +1,10 @@
 //! Round trips, invalid requests and creates inside the product transaction.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// Every field at its limit reads back unchanged, and the row's times are the store clock's
