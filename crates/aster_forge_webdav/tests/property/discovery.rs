@@ -195,7 +195,7 @@ fn class_two_supported_lock_and_empty_namespace_search_grammar_are_rendered() {
     );
     class2.compliance.class1 = true;
     class2.locking = DavLockingCapability::Class2;
-    let class2 = plan_capabilities(class2).expect("class 2 snapshot");
+    let class2 = plan_capabilities::<Unlimited>(class2).expect("class 2 snapshot");
     let supported_lock = build_live_propfind_item(
         "/file".to_owned(),
         &class2,
@@ -221,7 +221,7 @@ fn class_two_supported_lock_and_empty_namespace_search_grammar_are_rendered() {
     search.search = DavSearchCapabilities {
         grammars: &GRAMMARS,
     };
-    let search = plan_capabilities(search).expect("SEARCH snapshot");
+    let search = plan_capabilities::<Unlimited>(search).expect("SEARCH snapshot");
     let item = build_live_propfind_item(
         "/search/".to_owned(),
         &search,
@@ -242,7 +242,7 @@ fn class_two_supported_lock_and_empty_namespace_search_grammar_are_rendered() {
 
 #[test]
 fn propname_omits_an_empty_success_group() {
-    let snapshot = plan_capabilities(DavCapabilityDeclaration::new(
+    let snapshot = plan_capabilities::<Unlimited>(DavCapabilityDeclaration::new(
         DavResourceState::Unmapped,
         DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Propfind]),
     ))
@@ -265,21 +265,29 @@ fn propname_omits_an_empty_success_group() {
 fn metadata_is_read_once_per_propfind_item() {
     struct CountingValues {
         calls: AtomicUsize,
+        metadata: Meta,
     }
 
     impl DavLivePropertyValueSnapshot for CountingValues {
-        fn metadata(&self) -> DavLivePropertyMetadata<'_> {
+        type Metadata = Meta;
+
+        fn metadata(&self) -> Option<&Meta> {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            DavLivePropertyMetadata {
-                display_name: Some("documents"),
-                content_type: Some("httpd/unix-directory"),
-                ..DavLivePropertyMetadata::default()
-            }
+            Some(&self.metadata)
+        }
+
+        fn display_name(&self) -> Option<&str> {
+            Some("documents")
         }
     }
 
     let values = CountingValues {
         calls: AtomicUsize::new(0),
+        metadata: Meta {
+            is_dir: true,
+            content_type: Some("httpd/unix-directory".to_owned()),
+            ..Meta::default()
+        },
     };
     build_live_propfind_item(
         "/documents/".to_owned(),

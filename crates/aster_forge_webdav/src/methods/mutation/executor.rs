@@ -36,7 +36,7 @@ use super::{
 /// Invalid request shapes return a typed backend-style stop outcome rather than invoking the port.
 ///
 /// The walk knows only the paths of the collections it lists. It names each one through
-/// [`DavDirectoryEnumerator::collection_at`] once, then reads its pages.
+/// [`DavResolve::resolve`](crate::ports::backend::DavResolve::resolve) once, then reads its pages.
 #[expect(
     clippy::too_many_lines,
     reason = "the iterative state machine keeps queue accounting, frame propagation, and cancellation order visible in one loop"

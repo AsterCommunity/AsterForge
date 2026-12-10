@@ -27,12 +27,11 @@ impl DavCapabilityProvider for CompleteProvider {
         DavCollectionSyncExtension,
         DavPreferExtension
     );
+}
 
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
+impl CompleteProvider {
+    /// The full declaration, or with `minimal` a runtime subset of it.
+    fn declaration(minimal: bool) -> DavCapabilityDeclaration {
         let mut declaration = declaration(
             DavResourceState::Collection,
             &[
@@ -57,7 +56,7 @@ impl DavCapabilityProvider for CompleteProvider {
         declaration.search = DavSearchCapabilities {
             grammars: &[DavSearchGrammar::BASICSEARCH],
         };
-        if context.principal.as_deref() == Some("minimal") {
+        if minimal {
             declaration.extensions = DavExtensionSet::from_packages(&[
                 DavExtensionPackage::Quota,
                 DavExtensionPackage::Prefer,
@@ -67,33 +66,22 @@ impl DavCapabilityProvider for CompleteProvider {
             declaration.search = DavSearchCapabilities::default();
             declaration.versioning = DavVersioningCapabilities::default();
         }
-        std::future::ready(Ok(declaration))
+        declaration
     }
 }
 
 #[test]
 fn aggregate_profile_compiles_from_marker_traits_and_runtime_can_select_a_subset() {
-    let target = DavCapabilityTarget::new(DavPath::new("/").expect("path"), true);
-    let complete = futures::executor::block_on(plan_capabilities_with_provider(
-        &CompleteProvider,
-        &target,
-        &DavCapabilityContext::default(),
-    ))
-    .expect("complete profile");
+    let complete = plan_capabilities::<CompleteProvider>(CompleteProvider::declaration(false))
+        .expect("complete profile");
     assert_eq!(
         complete.dav_header().expect("DAV header"),
         "1, 3, version-control"
     );
     assert_eq!(complete.preferences(), DavPreferenceSet::all());
 
-    let subset = futures::executor::block_on(plan_capabilities_with_provider(
-        &CompleteProvider,
-        &target,
-        &DavCapabilityContext {
-            principal: Some("minimal".to_owned()),
-        },
-    ))
-    .expect("runtime subset");
+    let subset = plan_capabilities::<CompleteProvider>(CompleteProvider::declaration(true))
+        .expect("runtime subset");
     assert!(subset.supports_extension(DavExtensionPackage::Quota));
     assert!(!subset.supports_extension(DavExtensionPackage::Search));
 }
@@ -112,12 +100,10 @@ impl DavWorkspaceSupport for WorkspaceProvider {}
 
 impl DavCapabilityProvider for WorkspaceProvider {
     type Profile = dav_capability_profile!(DavClass1Profile; DavWorkspaceExtension);
+}
 
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
+impl WorkspaceProvider {
+    fn declaration() -> DavCapabilityDeclaration {
         let mut declaration = declaration(DavResourceState::Collection, &[DavMethod::Options]);
         declaration.extensions = DavExtensionSet::from_packages(&[
             DavExtensionPackage::VersionControl,
@@ -129,18 +115,14 @@ impl DavCapabilityProvider for WorkspaceProvider {
             state: DavVersioningState::CheckedIn,
             ..DavVersioningCapabilities::default()
         };
-        std::future::ready(Ok(declaration))
+        declaration
     }
 }
 
 #[test]
 fn workspace_marker_includes_all_rfc_prerequisite_packages_in_the_static_profile() {
-    let snapshot = futures::executor::block_on(plan_capabilities_with_provider(
-        &WorkspaceProvider,
-        &DavCapabilityTarget::new(DavPath::new("/workspace").expect("path"), false),
-        &DavCapabilityContext::default(),
-    ))
-    .expect("workspace profile and declaration");
+    let snapshot = plan_capabilities::<WorkspaceProvider>(WorkspaceProvider::declaration())
+        .expect("workspace profile and declaration");
 
     for package in [
         DavExtensionPackage::VersionControl,
@@ -158,75 +140,46 @@ impl DavClass1Support for Class1DeclaringQuota {}
 
 impl DavCapabilityProvider for Class1DeclaringQuota {
     type Profile = DavClass1Profile;
+}
 
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
+impl Class1DeclaringQuota {
+    fn declaration() -> DavCapabilityDeclaration {
         let mut declaration = declaration(DavResourceState::Collection, &[DavMethod::Options]);
         declaration.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::Quota]);
-        std::future::ready(Ok(declaration))
+        declaration
     }
 }
 
 #[test]
 fn provider_rejects_runtime_classes_and_packages_above_the_static_profile() {
-    let error = futures::executor::block_on(plan_capabilities_with_provider(
-        &Class1DeclaringQuota,
-        &DavCapabilityTarget::new(DavPath::new("/").expect("path"), true),
-        &DavCapabilityContext::default(),
-    ))
-    .expect_err("quota exceeds class 1 profile");
+    let error = plan_capabilities::<Class1DeclaringQuota>(Class1DeclaringQuota::declaration())
+        .expect_err("quota exceeds class 1 profile");
     assert_eq!(
         error,
-        DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::ExtensionExceedsProfile {
+        DavCapabilityPlanError::ExtensionExceedsProfile {
             package: DavExtensionPackage::Quota,
-        })
+        }
     );
 }
 
-struct DeclarationProvider<Profile> {
-    declaration: DavCapabilityDeclaration,
-    profile: PhantomData<fn() -> Profile>,
-}
+/// A provider whose profile is `Profile`: the declarations each test plans are its own.
+struct ProfileProvider<Profile>(PhantomData<fn() -> Profile>);
 
-impl<Profile> DeclarationProvider<Profile> {
-    fn new(declaration: DavCapabilityDeclaration) -> Self {
-        Self {
-            declaration,
-            profile: PhantomData,
-        }
-    }
-}
+impl<Profile> DavClass1Support for ProfileProvider<Profile> {}
 
-impl<Profile> DavClass1Support for DeclarationProvider<Profile> {}
-
-impl<Profile> DavCapabilityProvider for DeclarationProvider<Profile>
+impl<Profile> DavCapabilityProvider for ProfileProvider<Profile>
 where
     Profile: DavCapabilityProfile<Self>,
 {
     type Profile = Profile;
-
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
-        std::future::ready(Ok(self.declaration.clone()))
-    }
 }
 
-fn profile_error<Profile>(declaration: DavCapabilityDeclaration) -> DavCapabilityEvaluationError
+fn profile_error<Profile>(declaration: DavCapabilityDeclaration) -> DavCapabilityPlanError
 where
-    Profile: DavCapabilityProfile<DeclarationProvider<Profile>>,
+    Profile: DavCapabilityProfile<ProfileProvider<Profile>>,
 {
-    futures::executor::block_on(plan_capabilities_with_provider(
-        &DeclarationProvider::<Profile>::new(declaration),
-        &DavCapabilityTarget::new(DavPath::new("/target").expect("path"), false),
-        &DavCapabilityContext::default(),
-    ))
-    .expect_err("declaration must exceed its profile")
+    plan_capabilities::<ProfileProvider<Profile>>(declaration)
+        .expect_err("declaration must exceed its profile")
 }
 
 #[test]
@@ -234,7 +187,7 @@ fn provider_rejects_every_runtime_axis_above_its_static_profile() {
     let class1 = declaration(DavResourceState::File, &[DavMethod::Options]);
     assert_eq!(
         profile_error::<DavNonDavProfile>(class1),
-        DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::Class1ExceedsProfile)
+        DavCapabilityPlanError::Class1ExceedsProfile
     );
 
     let mut class2 = declaration(
@@ -244,14 +197,14 @@ fn provider_rejects_every_runtime_axis_above_its_static_profile() {
     class2.locking = DavLockingCapability::Class2;
     assert_eq!(
         profile_error::<DavClass1Profile>(class2),
-        DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::Class2ExceedsProfile)
+        DavCapabilityPlanError::Class2ExceedsProfile
     );
 
     let mut class3 = declaration(DavResourceState::File, &[DavMethod::Options]);
     class3.compliance.class3 = true;
     assert_eq!(
         profile_error::<DavClass1Profile>(class3),
-        DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::Class3ExceedsProfile)
+        DavCapabilityPlanError::Class3ExceedsProfile
     );
 
     let mut partial = DavCapabilityDeclaration::new(
@@ -263,17 +216,7 @@ fn provider_rejects_every_runtime_axis_above_its_static_profile() {
     };
     assert_eq!(
         profile_error::<DavNonDavProfile>(partial),
-        DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::PartialPutExceedsProfile)
-    );
-
-    let mut patch = DavCapabilityDeclaration::new(
-        DavResourceState::File,
-        DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Patch]),
-    );
-    patch.writes.patch = DavPatchCapability::Formats(&PATCH_FORMATS);
-    assert_eq!(
-        profile_error::<DavNonDavProfile>(patch),
-        DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::PatchExceedsProfile)
+        DavCapabilityPlanError::PartialPutExceedsProfile
     );
 
     let mut private = DavCapabilityDeclaration::new(
@@ -285,9 +228,7 @@ fn provider_rejects_every_runtime_axis_above_its_static_profile() {
     };
     assert_eq!(
         profile_error::<DavNonDavProfile>(private),
-        DavCapabilityEvaluationError::Plan(
-            DavCapabilityPlanError::PrivateUpdateRangeExceedsProfile
-        )
+        DavCapabilityPlanError::PrivateUpdateRangeExceedsProfile
     );
 }
 
@@ -301,29 +242,65 @@ impl DavClass3Support for Class123Provider {}
 
 impl DavCapabilityProvider for Class123Provider {
     type Profile = DavClass2And3Profile;
+}
 
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
+impl Class123Provider {
+    fn declaration() -> DavCapabilityDeclaration {
         let mut declaration = declaration(
             DavResourceState::File,
             &[DavMethod::Options, DavMethod::Lock, DavMethod::Unlock],
         );
         declaration.locking = DavLockingCapability::Class2;
         declaration.compliance.class3 = true;
-        std::future::ready(Ok(declaration))
+        declaration
     }
 }
 
 #[test]
 fn class_123_profile_requires_both_independent_support_traits() {
-    let snapshot = futures::executor::block_on(plan_capabilities_with_provider(
-        &Class123Provider,
-        &DavCapabilityTarget::new(DavPath::new("/file").expect("path"), false),
-        &DavCapabilityContext::default(),
-    ))
-    .expect("class 1, 2, 3 profile");
+    let snapshot = plan_capabilities::<Class123Provider>(Class123Provider::declaration())
+        .expect("class 1, 2, 3 profile");
     assert_eq!(snapshot.dav_header().expect("DAV header"), "1, 2, 3");
+}
+
+/// Fail fast: a product validates every declaration it can produce at startup and on reload, so a
+/// declaration past its profile stops the process instead of answering 500 to the requests that
+/// meet it.
+#[test]
+fn validate_capabilities_refuses_the_first_declaration_past_the_profile() {
+    let class1 = declaration(DavResourceState::File, &[DavMethod::Options]);
+    let mut quota = declaration(DavResourceState::Collection, &[DavMethod::Options]);
+    quota.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::Quota]);
+    assert_eq!(
+        validate_capabilities::<Class1DeclaringQuota>([class1.clone()]),
+        Ok(())
+    );
+    assert_eq!(
+        validate_capabilities::<Class1DeclaringQuota>([class1, quota]),
+        Err(DavCapabilityPlanError::ExtensionExceedsProfile {
+            package: DavExtensionPackage::Quota,
+        })
+    );
+}
+
+/// A refused declaration a request meets anyway answers 500, and the first refusal of a run is
+/// logged at ERROR with the rule it broke; the rest of the run stays at DEBUG.
+#[test]
+fn a_refused_declaration_answers_500_and_logs_one_error() {
+    let refusal = DavCapabilityPlanError::ExtensionExceedsProfile {
+        package: DavExtensionPackage::Quota,
+    };
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    for _ in 0..3 {
+        let response = logs.capture(|| capability_plan_error_response(&refusal));
+        assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers.get(CACHE_CONTROL).unwrap(), "no-store");
+    }
+    let text = logs.text();
+    let errors = text
+        .lines()
+        .filter(|line| line.starts_with("ERROR "))
+        .count();
+    assert_eq!(errors, 1, "{text}");
+    assert!(text.contains(&refusal.to_string()), "{text}");
 }

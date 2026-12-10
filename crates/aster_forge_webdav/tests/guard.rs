@@ -1,5 +1,6 @@
 //! Contract tests for `If` header state evaluation and the parent-collection guard.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
@@ -98,24 +99,22 @@ struct TestMeta {
 }
 
 impl DavMetaData for TestMeta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH)
     }
 
     fn is_dir(&self) -> bool {
         self.is_dir
     }
 
-    fn etag(&self) -> Option<String> {
-        self.etag.clone()
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.etag
+            .clone()
+            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
     }
 }
 
@@ -243,11 +242,10 @@ impl DavLockSystem for TestLockSystem {
 fn lock(path: &str, token: &str) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(DavPath::new(path).expect("test lock path should be valid")),
+        path: DavPath::new(path).expect("test lock path should be valid"),
         creator: None,
         owner: None,
         timeout_at: None,
-        timeout: Some(Duration::from_mins(1)),
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }
@@ -264,9 +262,10 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
     let mut filesystem = TestFileSystem::default();
     filesystem.etags.insert(path.to_owned(), "v1".to_owned());
     let locks = TestLockSystem::default();
+    let v1 = DavEntityTag::new("v1").expect("entity tag");
     let resource = DavConditionalResource {
         exists: true,
-        etag: Some("v1"),
+        etag: Some(&v1),
         last_modified: Some(SystemTime::UNIX_EPOCH),
     };
 

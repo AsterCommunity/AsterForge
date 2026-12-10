@@ -19,6 +19,16 @@ use aster_forge_webdav::{
 };
 use aster_forge_xml::XmlSafetyPolicy;
 
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 #[path = "xml/stored.rs"]
 mod stored;
 
@@ -52,7 +62,7 @@ fn report_snapshot() -> DavCapabilitySnapshot {
         state: DavVersioningState::CheckedIn,
         ..DavVersioningCapabilities::default()
     };
-    plan_capabilities(declaration).expect("REPORT snapshot fixture")
+    plan_capabilities::<Unlimited>(declaration).expect("REPORT snapshot fixture")
 }
 
 fn report_parser(body: &[u8]) -> Result<(), DavXmlError> {
@@ -78,7 +88,8 @@ fn version_control_parser(body: &[u8]) -> Result<(), DavXmlError> {
         state: DavVersioningState::Versionable,
         ..DavVersioningCapabilities::default()
     };
-    let snapshot = plan_capabilities(declaration).expect("VERSION-CONTROL snapshot fixture");
+    let snapshot =
+        plan_capabilities::<Unlimited>(declaration).expect("VERSION-CONTROL snapshot fixture");
     match plan_version_control_request(&snapshot, body) {
         Ok(_) => Ok(()),
         Err(DavVersionControlPlanError::Xml(error)) => Err(error),

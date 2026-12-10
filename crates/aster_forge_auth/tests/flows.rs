@@ -61,7 +61,7 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
-use aster_forge_mail::{MailOutboxCreate, MailTemplateCode};
+use aster_forge_mail::{MailOutboxCreate, MailSupersede, MailTemplateCode};
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource};
@@ -91,6 +91,9 @@ struct Sent {
     /// When the link stops working; `None` for the notice.
     expires_at: Option<DateTime<Utc>>,
     repeat: bool,
+    /// Whether a newer mail of the flow to the address replaced it before it was sent (#149):
+    /// its payload is cleared, so `link` and `expires_at` are empty and `repeat` false.
+    superseded: bool,
 }
 
 /// What the product's hooks do, and what they saw.
@@ -238,6 +241,8 @@ impl AccountHooks for Hooks {
             },
             to_name: None,
             payload_json: payload.to_string().into(),
+            // Forge decides the supersede of a flow's mail (#149): the hook's choice is overridden.
+            supersede: MailSupersede::Never,
         })
     }
 
@@ -494,8 +499,8 @@ impl World {
         self.db
             .query_all_raw(Statement::from_string(
                 self.db.get_database_backend(),
-                "SELECT template_code, to_address, payload_json FROM aster_forge_mail_outbox \
-                 ORDER BY id",
+                "SELECT template_code, to_address, payload_json, status \
+                 FROM aster_forge_mail_outbox ORDER BY id",
             ))
             .await
             .expect("outbox rows")
@@ -516,6 +521,7 @@ impl World {
                         .as_i64()
                         .map(|seconds| DateTime::from_timestamp(seconds, 0).expect("time")),
                     repeat: payload["repeat"].as_bool().unwrap_or_default(),
+                    superseded: text(3) == "superseded",
                 }
             })
             .collect()
@@ -662,6 +668,7 @@ async fn contract(backend: Backend) {
     losses::a_mailed_link_writes_its_outbox_and_audit_rows(backend).await;
     losses::a_declined_audit_still_mails(backend).await;
     losses::forge_owns_the_key_and_the_recipient(backend).await;
+    losses::a_second_reset_supersedes_the_unsent_first(backend).await;
     losses::a_delivered_mail_wakes_the_outbox_consumer(backend).await;
     registration::registration_mails_the_link_after_the_commit(backend).await;
     registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;

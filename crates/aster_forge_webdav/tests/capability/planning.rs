@@ -35,7 +35,7 @@ fn every_package_plans_on_an_applicable_resource_and_projects_its_catalog() {
                 grammars: &[DavSearchGrammar::BASICSEARCH],
             };
         }
-        let snapshot = plan_capabilities(declaration).unwrap_or_else(|error| {
+        let snapshot = plan_capabilities::<Unlimited>(declaration).unwrap_or_else(|error| {
             panic!("package {package:?} on {resource:?} should plan: {error}")
         });
         assert!(snapshot.supports_extension(package));
@@ -106,7 +106,7 @@ fn maximum_compatible_package_set_plans_for_every_resource_state() {
                 grammars: &[DavSearchGrammar::BASICSEARCH],
             };
         }
-        let snapshot = plan_capabilities(declaration).unwrap_or_else(|error| {
+        let snapshot = plan_capabilities::<Unlimited>(declaration).unwrap_or_else(|error| {
             panic!("maximum package set on {resource:?} should plan: {error}")
         });
         assert_eq!(snapshot.extensions(), packages);
@@ -122,7 +122,7 @@ fn deltav_dependencies_and_extension_only_methods_are_validated() {
     let mut workspace = declaration(DavResourceState::Collection, &[DavMethod::Options]);
     workspace.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::Workspace]);
     assert_eq!(
-        plan_capabilities(workspace),
+        plan_capabilities::<Unlimited>(workspace),
         Err(DavCapabilityPlanError::ExtensionMissingPrerequisite {
             package: DavExtensionPackage::Workspace,
             required: DavExtensionPackage::VersionControl,
@@ -135,7 +135,7 @@ fn deltav_dependencies_and_extension_only_methods_are_validated() {
         DavExtensionPackage::Workspace,
     ]);
     assert_eq!(
-        plan_capabilities(incomplete),
+        plan_capabilities::<Unlimited>(incomplete),
         Err(DavCapabilityPlanError::ExtensionMissingPrerequisite {
             package: DavExtensionPackage::Workspace,
             required: DavExtensionPackage::CheckoutInPlace,
@@ -156,7 +156,7 @@ fn deltav_dependencies_and_extension_only_methods_are_validated() {
         state: DavVersioningState::Versionable,
         ..DavVersioningCapabilities::default()
     };
-    let snapshot = plan_capabilities(valid).expect("complete workspace prerequisites");
+    let snapshot = plan_capabilities::<Unlimited>(valid).expect("complete workspace prerequisites");
     assert!(snapshot.supports(DavMethod::Mkworkspace));
     assert_eq!(
         snapshot.dav_header().expect("DAV header"),
@@ -168,7 +168,7 @@ fn deltav_dependencies_and_extension_only_methods_are_validated() {
         &[DavMethod::Options, DavMethod::VersionControl],
     );
     assert_eq!(
-        plan_capabilities(method_without_package),
+        plan_capabilities::<Unlimited>(method_without_package),
         Err(DavCapabilityPlanError::ExtensionMethodWithoutPackage {
             method: DavMethod::VersionControl,
         })
@@ -185,7 +185,7 @@ fn deltav_dependencies_and_extension_only_methods_are_validated() {
         ..DavVersioningCapabilities::default()
     };
     assert_eq!(
-        plan_capabilities(immutable_with_method),
+        plan_capabilities::<Unlimited>(immutable_with_method),
         Err(DavCapabilityPlanError::VersionControlMethodNotApplicable)
     );
 
@@ -197,7 +197,7 @@ fn deltav_dependencies_and_extension_only_methods_are_validated() {
         ..DavVersioningCapabilities::default()
     };
     let supported_but_disallowed =
-        plan_capabilities(supported_but_disallowed).expect("package support snapshot");
+        plan_capabilities::<Unlimited>(supported_but_disallowed).expect("package support snapshot");
     assert!(supported_but_disallowed.supports(DavMethod::VersionControl));
     assert!(!supported_but_disallowed.allows(DavMethod::VersionControl));
     assert_eq!(
@@ -223,7 +223,7 @@ fn package_applicability_is_checked_before_discovery_is_rendered() {
         let mut declaration = declaration(resource, &[DavMethod::Options]);
         declaration.extensions = DavExtensionSet::from_packages(&[package]);
         assert_eq!(
-            plan_capabilities(declaration),
+            plan_capabilities::<Unlimited>(declaration),
             Err(DavCapabilityPlanError::ExtensionNotApplicable { package, resource })
         );
     }
@@ -231,7 +231,7 @@ fn package_applicability_is_checked_before_discovery_is_rendered() {
 
 #[test]
 fn ordinary_post_does_not_imply_the_rfc_5995_add_member_package() {
-    let ordinary = plan_capabilities(declaration(
+    let ordinary = plan_capabilities::<Unlimited>(declaration(
         DavResourceState::File,
         &[DavMethod::Options, DavMethod::Post],
     ))
@@ -249,7 +249,7 @@ fn ordinary_post_does_not_imply_the_rfc_5995_add_member_package() {
         &[DavMethod::Options, DavMethod::Post],
     );
     add_member.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::AddMember]);
-    let add_member = plan_capabilities(add_member).expect("RFC 5995 endpoint");
+    let add_member = plan_capabilities::<Unlimited>(add_member).expect("RFC 5995 endpoint");
     assert!(add_member.supports_extension(DavExtensionPackage::AddMember));
     assert_eq!(
         add_member.body_policy(DavMethod::Post, 64),
@@ -267,14 +267,14 @@ fn search_generates_dasl_without_inventing_a_dav_token() {
     );
     search.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::Search]);
     assert_eq!(
-        plan_capabilities(search.clone()),
+        plan_capabilities::<Unlimited>(search.clone()),
         Err(DavCapabilityPlanError::SearchWithoutBasicSearch)
     );
 
     search.search = DavSearchCapabilities {
         grammars: &SEARCH_GRAMMARS,
     };
-    let snapshot = plan_capabilities(search).expect("SEARCH discovery");
+    let snapshot = plan_capabilities::<Unlimited>(search).expect("SEARCH discovery");
     assert_eq!(snapshot.dav_header().expect("class 1 only"), "1");
     assert_eq!(
         snapshot.dasl_header().expect("DASL header"),
@@ -340,7 +340,7 @@ fn search_generates_dasl_without_inventing_a_dav_token() {
         invalid.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::Search]);
         invalid.search = DavSearchCapabilities { grammars };
         assert_eq!(
-            plan_capabilities(invalid),
+            plan_capabilities::<Unlimited>(invalid),
             Err(expected),
             "invalid grammar descriptors: {grammars:?}"
         );
@@ -349,7 +349,7 @@ fn search_generates_dasl_without_inventing_a_dav_token() {
 
 #[test]
 fn snapshot_is_the_single_method_body_and_discovery_source() {
-    let basic = plan_capabilities(declaration(
+    let basic = plan_capabilities::<Unlimited>(declaration(
         DavResourceState::Unmapped,
         &[DavMethod::Options, DavMethod::Mkcol],
     ))
@@ -366,7 +366,7 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
         &[DavMethod::Options, DavMethod::Mkcol],
     );
     extended.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::ExtendedMkcol]);
-    let extended = plan_capabilities(extended).expect("extended MKCOL");
+    let extended = plan_capabilities::<Unlimited>(extended).expect("extended MKCOL");
     assert_eq!(
         extended.body_policy(DavMethod::Mkcol, 64),
         Ok(Some(
@@ -383,7 +383,7 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
         &[DavMethod::Options, DavMethod::Report],
     );
     sync.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::CollectionSync]);
-    let sync = plan_capabilities(sync).expect("collection sync");
+    let sync = plan_capabilities::<Unlimited>(sync).expect("collection sync");
     assert_eq!(
         sync.body_policy(DavMethod::Report, 128),
         Ok(Some(
@@ -397,7 +397,7 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
         &[DavMethod::Options, DavMethod::Report],
     );
     acl.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::AccessControl]);
-    let acl = plan_capabilities(acl).expect("ACL report snapshot");
+    let acl = plan_capabilities::<Unlimited>(acl).expect("ACL report snapshot");
     assert_eq!(
         acl.body_policy(DavMethod::Report, 96),
         Ok(Some(
@@ -410,7 +410,7 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
         Err(DavMethodGateError::MethodNotAllowed)
     );
 
-    let get = plan_capabilities(declaration(
+    let get = plan_capabilities::<Unlimited>(declaration(
         DavResourceState::File,
         &[DavMethod::Options, DavMethod::Get],
     ))
@@ -428,7 +428,9 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
         DavResourceState::File,
         &[DavMethod::Options, DavMethod::Patch],
     );
-    patch.writes.patch = DavPatchCapability::Formats(&PATCH_FORMATS);
-    let patch = plan_capabilities(patch).expect("PATCH snapshot");
+    patch.writes.private_update_range = DavPrivateUpdateRangeCapability::XUpdateRange {
+        precondition: DavWritePrecondition::Optional,
+    };
+    let patch = plan_capabilities::<Unlimited>(patch).expect("PATCH snapshot");
     assert_eq!(patch.body_policy(DavMethod::Patch, 128), Ok(None));
 }

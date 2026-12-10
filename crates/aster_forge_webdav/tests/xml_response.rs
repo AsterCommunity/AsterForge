@@ -1,20 +1,15 @@
 //! Contract tests for `WebDAV` XML response writing: property payloads and escaping boundaries.
 
-use std::time::Duration;
-
 use aster_forge_webdav::{
-    ports::backend::DavLockScope,
-    wire::headers::DavTreeDepth,
     wire::multistatus::{DavMultiStatusLimits, dav_multistatus_bytes},
+    wire::xml::DavXmlElement,
     wire::xml::response::{
-        DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_element,
-        dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
+        DavErrorCondition, DavMultiStatusItem, DavPropStat, dav_element, dav_error_element,
         dav_property_child_element, dav_property_name_element, dav_property_text_element,
         dav_supported_lock_element,
     },
-    wire::xml::{DavXmlElement, DavXmlFragment},
 };
-use aster_forge_xml::{BorrowedDocument, ElementRef};
+use aster_forge_xml::BorrowedDocument;
 use http::StatusCode;
 
 fn xml(element: &DavXmlElement) -> String {
@@ -115,76 +110,6 @@ fn supportedlock_has_exclusive_and_shared_write_entries() {
     assert!(output.contains("<D:exclusive"), "{output}");
     assert!(output.contains("<D:shared"), "{output}");
     assert_eq!(output.matches("<D:write").count(), 2, "{output}");
-}
-
-#[test]
-fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
-    let owner = DavXmlFragment::from_stored(
-        "<Z:owner xmlns:Z=\"DAV:\"> <Z:href>用户 &amp; owner</Z:href>\n</Z:owner>".as_bytes(),
-    )
-    .expect("owner");
-    let locks = [
-        DavLockXml {
-            token: "urn:uuid:a b".to_owned(),
-            owner: Some(owner.clone()),
-            timeout: Some(Duration::from_mins(2)),
-            scope: DavLockScope::Exclusive,
-            depth: DavTreeDepth::Infinity,
-            root_href: "/webdav/a%20b".to_owned(),
-        },
-        DavLockXml {
-            token: "urn:uuid:shared".to_owned(),
-            owner: None,
-            timeout: None,
-            scope: DavLockScope::Shared,
-            depth: DavTreeDepth::Zero,
-            root_href: "/webdav/shared".to_owned(),
-        },
-    ];
-    let output = xml(&dav_lock_discovery_element(&locks));
-    assert!(output.contains("<D:exclusive"), "{output}");
-    assert!(output.contains("<D:shared"), "{output}");
-    assert!(output.contains("Second-120"), "{output}");
-    assert!(output.contains("Infinite"), "{output}");
-    assert!(output.contains("<D:depth>infinity</D:depth>"), "{output}");
-    assert!(output.contains("urn:uuid:a%20b"), "{output}");
-    assert!(output.contains(owner.as_str()), "{output}");
-    let parsed = BorrowedDocument::parse(output.as_bytes()).expect("lockdiscovery XML");
-    let active_locks = parsed.root().child_elements().collect::<Vec<_>>();
-    assert_eq!(active_locks.len(), 2);
-    assert_eq!(
-        active_locks[0]
-            .child_elements()
-            .map(ElementRef::name)
-            .collect::<Vec<_>>(),
-        [
-            "lockscope",
-            "locktype",
-            "depth",
-            "owner",
-            "timeout",
-            "locktoken",
-            "lockroot",
-        ]
-    );
-    assert_eq!(
-        active_locks[1]
-            .child_elements()
-            .map(ElementRef::name)
-            .collect::<Vec<_>>(),
-        [
-            "lockscope",
-            "locktype",
-            "depth",
-            "timeout",
-            "locktoken",
-            "lockroot",
-        ]
-    );
-
-    let response = xml(&dav_lock_response_element(&locks));
-    assert!(response.contains("xmlns:D=\"DAV:\""), "{response}");
-    BorrowedDocument::parse(response.as_bytes()).unwrap();
 }
 
 #[test]
