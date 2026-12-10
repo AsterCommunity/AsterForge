@@ -593,33 +593,6 @@ fn rfc4918_9_10_3_a_member_lock_refuses_a_depth_infinity_lock_with_207() {
     assert_eq!(memory.locks().len(), 1);
 }
 
-/// The port's own failure, in its transaction, is answered by its kind.
-#[test]
-fn a_failure_of_the_lock_port_is_answered_by_its_kind() {
-    for (error, status) in [
-        (
-            DavLockError::Backend(DavBackendError::new(DavBackendErrorKind::Internal)),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
-        (
-            DavBackendError::new(DavBackendErrorKind::Forbidden).into(),
-            StatusCode::FORBIDDEN,
-        ),
-        (DavLockError::ParentMissing, StatusCode::CONFLICT),
-    ] {
-        let mut memory = Memory::new(&[], &["/a.txt"]);
-        memory.lock_failure = Some(error.clone());
-        let response = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
-        assert_eq!(response.status, status, "{error:?}");
-        assert_eq!(memory.calls().len(), 1, "{error:?}");
-    }
-    // One representation of a refusal.
-    assert_eq!(
-        DavLockError::from(DavBackendError::new(DavBackendErrorKind::Forbidden)),
-        DavLockError::Forbidden
-    );
-}
-
 /// RFC 4918 §6.4: only the creator may use a lock, so another principal that submits its token
 /// cannot refresh it: 403.
 #[test]
@@ -642,51 +615,6 @@ fn rfc4918_6_4_only_the_creator_refreshes_a_lock() {
 
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(memory.calls(), NO_CALLS);
-}
-
-/// RFC 4918 §11.5: 507 when "the server is unable to store the representation needed to
-/// successfully complete the request"; Forge answers a backend's lock limit with it.
-#[test]
-fn rfc4918_11_5_a_full_lock_store_is_507() {
-    let mut memory = Memory::new(&[], &["/a.txt"]);
-    memory.lock_limit = 0;
-    let response = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
-
-    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
-    assert_not_cached(&response);
-}
-
-/// A backend failure is answered by its kind, the same way for LOCK and UNLOCK.
-#[test]
-fn a_backend_failure_is_answered_by_its_kind() {
-    for (kind, status) in [
-        (DavBackendErrorKind::Forbidden, StatusCode::FORBIDDEN),
-        (
-            DavBackendErrorKind::Internal,
-            StatusCode::INTERNAL_SERVER_ERROR,
-        ),
-    ] {
-        let mut memory = Memory::new(&[], &["/a.txt"]);
-        memory.hold(held(
-            "urn:uuid:alice",
-            "/a.txt",
-            "alice",
-            DavLockScope::Exclusive,
-            DavTreeDepth::Zero,
-        ));
-        memory.failure = Some(kind);
-        let locked = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
-        assert_eq!(locked.status, status, "LOCK {kind:?}");
-        assert_not_cached(&locked);
-        let unlocked = send_unlock(
-            &memory,
-            alice(),
-            "/a.txt",
-            &[("Lock-Token", "<urn:uuid:alice>")],
-        );
-        assert_eq!(unlocked.status, status, "UNLOCK {kind:?}");
-        assert_not_cached(&unlocked);
-    }
 }
 
 /// RFC 4918 §9.11 and §9.11.1: UNLOCK removes the lock named by `Lock-Token` and answers 204
@@ -986,33 +914,5 @@ fn rfc9110_13_2_1_a_parent_lock_precedes_the_if_header() {
     assert_eq!(memory.calls(), NO_CALLS);
 }
 
-/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a lock port refusing on
-/// a server limit that is neither quota nor disk (a lock-metadata budget) answers LOCK and UNLOCK
-/// with a plain 507 and no precondition body.
-#[test]
-fn rfc4918_11_5_a_lock_over_a_storage_limit_is_a_plain_507() {
-    let mut memory = Memory::new(&[], &["/a.txt"]);
-    memory.hold(held(
-        "urn:uuid:alice",
-        "/a.txt",
-        "alice",
-        DavLockScope::Exclusive,
-        DavTreeDepth::Zero,
-    ));
-    memory.failure = Some(DavBackendErrorKind::StorageLimit);
-    let locked = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
-    assert_eq!(locked.status, StatusCode::INSUFFICIENT_STORAGE);
-    assert!(
-        matches!(locked.body, DavResponseBody::Empty),
-        "{}",
-        body(&locked)
-    );
-    let unlocked = send_unlock(
-        &memory,
-        alice(),
-        "/a.txt",
-        &[("Lock-Token", "<urn:uuid:alice>")],
-    );
-    assert_eq!(unlocked.status, StatusCode::INSUFFICIENT_STORAGE);
-    assert!(matches!(unlocked.body, DavResponseBody::Empty));
-}
+#[path = "lock/failures.rs"]
+mod failures;
