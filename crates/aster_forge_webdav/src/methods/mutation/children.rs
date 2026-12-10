@@ -248,7 +248,6 @@ pub(super) fn record_directory_read_failure(
 ) {
     match error {
         DavDirectoryReadError::Cancelled => *stop = Some(DavMutationStop::Cancelled),
-
         DavDirectoryReadError::PageLimitExceeded
         | DavDirectoryReadError::InvalidLimit
         | DavDirectoryReadError::InvalidPage(_) => {

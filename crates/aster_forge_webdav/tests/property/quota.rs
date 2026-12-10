@@ -86,13 +86,20 @@ fn rfc4331_3_4_values_are_octets() {
     }
 }
 
-/// RFC 4331 §3 and §4: "The value of this property is protected", so PROPPATCH may not set it.
+/// RFC 4331 §3 and §4: "The value of this property is protected", and "a 403 Forbidden response
+/// is RECOMMENDED for attempts to write" it. The atomic PROPPATCH plan refuses the whole request:
+/// 403 for the quota property, 424 for the property beside it.
 #[test]
 fn rfc4331_3_4_quota_properties_are_protected() {
     let snapshot = live_snapshot();
     for quota in QUOTA_NAMES {
-        assert!(
-            is_protected_live_property(&snapshot, &dav_property(quota)),
+        let protected = is_protected_live_property(&snapshot, &dav_property(quota));
+        assert!(protected, "{quota}");
+        let plan = plan_atomic_proppatch([protected, false]);
+        assert!(!plan.apply, "{quota}");
+        assert_eq!(
+            plan.statuses,
+            [StatusCode::FORBIDDEN, StatusCode::FAILED_DEPENDENCY],
             "{quota}"
         );
     }
