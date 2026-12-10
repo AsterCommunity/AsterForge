@@ -81,7 +81,7 @@ async fn notices(world: &World) -> Vec<String> {
         .query_all_raw(Statement::from_string(
             world.db.get_database_backend(),
             "SELECT to_address FROM aster_forge_mail_outbox \
-             WHERE template_code = 'password_changed' ORDER BY id",
+             WHERE template_code = 'password_changed' AND status <> 'superseded' ORDER BY id",
         ))
         .await
         .expect("notices")
@@ -174,6 +174,30 @@ pub(super) async fn a_reset_sets_the_password(backend: Backend) {
     assert!(
         signs_in(&world, "user1", NEW_PASSWORD).await,
         "a spent link changes nothing"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Two resets in a row: the second link replaced nothing it shouldn't (the first was spent),
+/// and both "password changed" notices stay, each reporting its own change, where a link mailed
+/// again replaces the unsent one (#149).
+pub(super) async fn each_password_change_keeps_its_notice(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 9, "proven", "active").await;
+    let (flows, _worker) = world.flows();
+    for password in [NEW_PASSWORD, "a second new password"] {
+        let link = reset_link(&world, "user9@example.com").await;
+        assert!(matches!(
+            confirm_reset(&flows, &link, password).await,
+            PasswordReset::Reset(_)
+        ));
+    }
+    assert_eq!(
+        notices(&world).await,
+        ["user9@example.com", "user9@example.com"],
+        "neither notice superseded"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;

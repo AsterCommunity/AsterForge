@@ -710,6 +710,7 @@ async fn contract(backend: Backend) {
     activation::a_dead_link_checks_no_password(backend).await;
     activation::an_unparseable_username_cannot_activate(backend).await;
     reset::a_reset_sets_the_password(backend).await;
+    Box::pin(reset::each_password_change_keeps_its_notice(backend)).await;
     reset::an_unproven_reset_removes_credentials(backend).await;
     reset::a_refused_reset_writes_only_its_audit(backend).await;
     reset::links_issued_before_a_reset_die_with_it(backend).await;
