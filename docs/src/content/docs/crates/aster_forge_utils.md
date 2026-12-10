@@ -264,20 +264,6 @@ assert!(audit.is_within(&FORGE));
 
 `TempFileGuard` 和 `TempDirGuard` 用于测试或临时流程失败时自动清理。长期资源生命周期不要靠 RAII guard 偷偷控制，产品服务应该显式管理。
 
-### text
-
-主要 API：
-
-- `char_count(value)`
-- `truncate_utf8_to_max_bytes(value, max_bytes)`
-
-`char_count` 统计的是 Unicode scalar value，不是 grapheme cluster。它适合现有 Aster
-服务里“最多 N 个 `chars()`”这种规则；如果产品要按用户感知字符处理，需要在产品侧另设
-Unicode segmentation 策略。
-
-`truncate_utf8_to_max_bytes` 用于保守的字节限制，例如文件名、任务展示名、外部错误摘要等。
-它不会截断到非法 UTF-8 边界。
-
 ### time
 
 Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemClock`、测试的 `ManualClock`），不被直接读：Forge 和产品一律经 `aster_forge_db::clock::Clock` 读时间（#404）。`Clock` 只有两种读法：`now(&held)` 要求锁见证（锁之后读，D1），`now_unlocked(WaitBound)` 写明这次读数之前没有锁、之后的语句可能等什么。产品在启动时用 `Clock::new(time_source.clone())` 建一个句柄，克隆一份传给生成 `ForgeReady` 的调用（`run_product_migrations` 或 `SchemaPreflight::new`；没有默认时钟，#445；store 构造时经 `Verified::into_parts()` 拿到它），另一份留给自己读，整个进程读同一个来源。

@@ -41,12 +41,6 @@ pub fn normalize_name(name: &str) -> String {
     crate::unicode::nfc(name).into_owned()
 }
 
-/// Counts Unicode scalar values in a string.
-#[must_use]
-pub fn char_count(value: &str) -> usize {
-    value.chars().count()
-}
-
 /// Normalizes a file or folder name and validates the normalized result.
 ///
 /// # Errors
@@ -234,26 +228,17 @@ pub fn format_copy_name_with_limit(
     let ext = template.ext.as_deref().unwrap_or("");
     let ext = bounded_copy_extension(ext, suffix.len(), max_len);
     let max_base_len = max_len.saturating_sub(suffix.len() + ext.len());
-    let mut base = truncate_utf8_to_max_bytes(&template.base_name, max_base_len);
+    let mut base = utf8_prefix(&template.base_name, max_base_len).to_owned();
     if base.is_empty() {
-        base = truncate_utf8_to_max_bytes(COPY_FALLBACK_STEM, max_base_len);
+        base = utf8_prefix(COPY_FALLBACK_STEM, max_base_len).to_owned();
     }
 
     format!("{base}{suffix}{ext}")
 }
 
-/// Truncates a string to at most `max_len` bytes without splitting a UTF-8 code point.
-#[must_use]
-pub fn truncate_utf8_to_max_bytes(value: &str, max_len: usize) -> String {
-    if value.len() <= max_len {
-        return value.to_string();
-    }
-
-    let mut end = max_len;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
+/// The longest prefix of `value` of at most `max_len` bytes that ends on a character boundary.
+fn utf8_prefix(value: &str, max_len: usize) -> &str {
+    &value[..value.floor_char_boundary(max_len)]
 }
 
 fn bounded_copy_extension(ext: &str, suffix_len: usize, max_len: usize) -> String {
@@ -268,7 +253,7 @@ fn bounded_copy_extension(ext: &str, suffix_len: usize, max_len: usize) -> Strin
         return String::new();
     }
 
-    let mut candidate = truncate_utf8_to_max_bytes(ext, max_ext_len);
+    let mut candidate = utf8_prefix(ext, max_ext_len).to_owned();
     while candidate.ends_with('.') || candidate.ends_with(' ') {
         candidate.pop();
     }
