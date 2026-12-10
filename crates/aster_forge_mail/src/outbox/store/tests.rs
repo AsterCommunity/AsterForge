@@ -16,15 +16,16 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use super::consumer::tests::DispatchPass as _;
 use super::{
     ClaimFence, Column, Entity, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
     MailOutboxField, MailOutboxFieldProblem, MailOutboxStore, MailOutboxStoreError, Model,
 };
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
-    DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxClaim,
-    MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxMark, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailRuntimeSettings, MailTemplateCode, MemoryMailSender, RenderedMail,
-    StoredMailPayload,
+    DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxDispatchConfig,
+    MailOutboxDispatchContext, MailOutboxRetryPolicy, MailOutboxStatus, MailRuntimeSettings,
+    MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload,
 };
 
 /// A product without migrations of its own.
@@ -135,6 +136,7 @@ fn create_request() -> MailOutboxCreate {
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
         payload_json: StoredMailPayload::from("{\"code\":\"123456\"}".to_string()),
+        supersede: MailSupersede::Never,
     }
 }
 
@@ -512,6 +514,51 @@ fn a_claim_deadline_is_stored_precision_and_capped() {
     assert!(deadline.timestamp_subsec_nanos() < 1_000_000_000);
 }
 
+/// Releasing an unstarted claim applies once: the row is due again at the release, its claim
+/// cleared and its version moved on, and a second release with the same fence is a lost claim
+/// that writes nothing.
+#[tokio::test]
+async fn an_unstarted_claim_is_released_once() {
+    let store = sqlite_store().await;
+    let now = instant();
+    let row = enqueue(store.at(now), create_request())
+        .await
+        .expect("mail outbox row should insert")
+        .created();
+    let (_, fence) = claim(&store, listed(&store, now).await, now).await;
+
+    let later = now + ChronoDuration::seconds(5);
+    assert_eq!(
+        store
+            .at(later)
+            .release_unstarted(fence)
+            .await
+            .expect("release should query"),
+        MailOutboxMark::Applied
+    );
+    let released = stored(&store, row.id).await;
+    assert_eq!(
+        (
+            released.status,
+            released.attempt_count,
+            released.next_attempt_at,
+            released.processing_started_at,
+            released.claim_stale_at,
+            released.state_version,
+        ),
+        (MailOutboxStatus::Retry, 0, later, None, None, 2)
+    );
+    assert_eq!(
+        store
+            .at(later)
+            .release_unstarted(fence)
+            .await
+            .expect("second release should query"),
+        MailOutboxMark::ClaimLost
+    );
+    assert_eq!(stored(&store, row.id).await, released, "nothing written");
+}
+
 /// After a takeover, every mark of the first claim writes nothing and reports the lost claim;
 /// the takeover's own marks apply. A stale `mark_failed` must not clear the payload the takeover
 /// is delivering.
@@ -549,6 +596,14 @@ async fn a_taken_over_claim_cannot_mark_the_row() {
             .mark_failed(first, 1, later, "stale")
             .await
             .expect("mark failed should query"),
+        MailOutboxMark::ClaimLost
+    );
+    assert_eq!(
+        store
+            .at(later)
+            .release_unstarted(first)
+            .await
+            .expect("release should query"),
         MailOutboxMark::ClaimLost
     );
     assert_eq!(
@@ -645,6 +700,10 @@ async fn the_state_version_wraps_at_its_maximum() {
         .await
         .expect("mail outbox row should insert")
         .created();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: sets one outbox row's state version outside the store"
+    )]
     Entity::update_many()
         .col_expr(Column::StateVersion, Expr::value(i64::MAX))
         .filter(Column::Id.eq(row.id))
@@ -672,7 +731,8 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
         .expect("mail outbox row should insert")
         .created();
     let config = dispatch_config();
-    let sender = crate::memory_sender();
+    let mailbox = crate::testing::MemoryMailSender::default();
+    let sender = mailbox.sender();
     let delivered_payload_len = Arc::new(AtomicUsize::new(0));
     let delivered_payload_len_for_deliver = delivered_payload_len.clone();
     let sent_context = Arc::new(Mutex::new(None::<(MailOutboxDispatchContext, String)>));
@@ -720,9 +780,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     assert_eq!(context.id, row.id);
     assert_eq!(context.to_name.as_deref(), Some("Operator"));
     assert_eq!(subject, "Sent subject", "on_sent receives the sent subject");
-    let message = crate::memory_sender_ref(&sender)
-        .and_then(MemoryMailSender::last_message)
-        .expect("the delivery sent a message");
+    let message = mailbox.last_message().expect("the delivery sent a message");
     assert_eq!(message.to.address, row.to_address);
     assert_eq!(message.to.display_name.as_deref(), Some("Operator"));
 
@@ -752,7 +810,7 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
         .at(now)
         .dispatch_due(
             &config,
-            &crate::memory_sender(),
+            &crate::testing::MemoryMailSender::default().sender(),
             |_delivery| async {
                 Err::<(), DispatchError>(
                     DbError::from(sea_orm::DbErr::Custom("smtp down".to_owned())).into(),
@@ -790,4 +848,61 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
         next = error.source();
     }
     shown
+}
+
+/// A supersede is traced at DEBUG with the new row's id and the count, never the recipient
+/// (#149); an enqueue that supersedes nothing logs nothing.
+#[tokio::test]
+async fn a_supersede_is_traced_without_the_address() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let store = sqlite_store().await;
+    let mail_events = |logs: &CapturedLogs| {
+        logs.events()
+            .into_iter()
+            .filter(|event| event.target.starts_with("aster_forge_mail"))
+            .collect::<Vec<_>>()
+    };
+    let superseding = || MailOutboxCreate {
+        to_address: "ada.lovelace@example.com".to_string(),
+        supersede: MailSupersede::Unsent,
+        ..create_request()
+    };
+    let quiet = CapturedLogs::new();
+    quiet
+        .capture_future(enqueue(&store, superseding()))
+        .await
+        .expect("first")
+        .created();
+    assert_eq!(
+        mail_events(&quiet),
+        [],
+        "nothing superseded, nothing logged"
+    );
+
+    let logs = CapturedLogs::new();
+    let newer = logs
+        .capture_future(enqueue(&store, superseding()))
+        .await
+        .expect("newer")
+        .created();
+    let events = mail_events(&logs);
+    assert_eq!(events.len(), 1, "{}", logs.text());
+    let event = &events[0];
+    assert_eq!(
+        (
+            event.level,
+            event.message.as_str(),
+            event.field("mail_outbox_id"),
+            event.field("superseded"),
+        ),
+        (
+            Level::Debug,
+            "an enqueued mail superseded unsent mail outbox rows",
+            Some(newer.id.to_string().as_str()),
+            Some("1"),
+        )
+    );
+    assert!(!logs.text().contains("lovelace"), "{}", logs.text());
 }

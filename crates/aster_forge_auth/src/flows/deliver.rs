@@ -1,21 +1,135 @@
 //! One deferred request, in one transaction: the account under its lock, the product's profile
-//! and admission, the allowance, the link, the mail and the audit.
+//! and admission, the allowance, the link, the mail and the audit, all within
+//! the policy's [`DeliveryDeadline`](super::DeliveryDeadline).
 
-use aster_forge_db::retry::RetryConfig;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+
+use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
+use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
+use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
+use rand::RngExt as _;
 
 use super::Inner;
 use super::error::FlowError;
-use super::hooks::{AccountHooks, LinkMail, MailFlow};
-use super::policy::{MailPolicy, purpose};
-use super::queue::Request;
-use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
+use super::hooks::{
+    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
+};
+use super::policy::{FlowPolicy, MailPolicy, purpose};
+use super::queue::{Request, Target};
+use crate::accounts::{
+    Account, AccountLock, AccountStatus, AccountStore, AccountStoreError, EmailStanding, Held,
+};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
-    AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
+    AllowanceDecision, CooldownSubject, Lifetime, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
+
+/// The idempotency key of one delivery's outbox and audit rows, or of one event's audit row: the
+/// flow's or the event's name and 128 random bits, so a link mailed again is a mail and an entry
+/// of its own. A deadlock retry draws a new one: the rolled-back attempt left no row. A commit
+/// whose outcome is lost is not retried. This departs on purpose from
+/// `MailOutboxCreate::idempotency_key`'s advice (a key derived from the action): a derived key
+/// would collide on a link mailed again. The prefix, a `snake_case` name and 32 hex digits always
+/// make a valid key; an error would end the transaction.
+pub(super) fn fresh_key(name: &str) -> Result<IdempotencyKey, IdempotencyKeyError> {
+    let mut bytes = [0_u8; 16];
+    rand::rng().fill(&mut bytes[..]);
+    IdempotencyKey::parse(&format!(
+        "aster-forge-auth:{name}:{}",
+        data_encoding::HEXLOWER.encode(&bytes)
+    ))
+}
+
+/// Where a delivery is, for the WARN of one past its deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Stage {
+    /// Waiting for a connection and its `BEGIN`.
+    Begin,
+    /// A retryable failure: the retry's backoff and the next `BEGIN`.
+    Retry,
+    Lock,
+    Profile,
+    Admission,
+    Allowance,
+    Link,
+    Mail,
+    Audit,
+    Commit,
+}
+
+impl Stage {
+    const ALL: [Self; 10] = [
+        Self::Begin,
+        Self::Retry,
+        Self::Lock,
+        Self::Profile,
+        Self::Admission,
+        Self::Allowance,
+        Self::Link,
+        Self::Mail,
+        Self::Audit,
+        Self::Commit,
+    ];
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Begin => "begin",
+            Self::Retry => "retry",
+            Self::Lock => "lock",
+            Self::Profile => "profile",
+            Self::Admission => "admission",
+            Self::Allowance => "allowance",
+            Self::Link => "link",
+            Self::Mail => "mail",
+            Self::Audit => "audit",
+            Self::Commit => "commit",
+        }
+    }
+}
+
+/// The stage a delivery reached, shared with the deadline that may cut it.
+struct Progress(AtomicU8);
+
+impl Progress {
+    const fn new() -> Self {
+        Self(AtomicU8::new(Stage::Begin as u8))
+    }
+
+    fn reach(&self, stage: Stage) {
+        self.0.store(stage as u8, Ordering::Relaxed);
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::ALL
+            .get(usize::from(self.0.load(Ordering::Relaxed)))
+            .copied()
+            .unwrap_or(Stage::Begin)
+    }
+}
+
+/// Why a request was dropped.
+enum Dropped<E> {
+    Failed(FlowError<E>),
+    /// Past its deadline, at this stage: the statement in flight cancelled on the server and the
+    /// delivery rolled back (at `commit`, the commit may have landed).
+    PastDeadline {
+        stage: Stage,
+        deadline: Duration,
+    },
+}
+
+impl<E> From<FlowError<E>> for Dropped<E> {
+    fn from(error: FlowError<E>) -> Self {
+        Self::Failed(error)
+    }
+}
 
 /// How a request ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,15 +167,23 @@ impl Outcome {
 }
 
 /// Whether an account in this state takes `flow`: a reset for an account awaiting activation,
-/// unproven or proven; an activation mail for one awaiting activation. Never for a disabled one
-/// or one awaiting a claim.
-fn eligible(flow: MailFlow, account: &Account) -> bool {
-    if account.status() != AccountStatus::Active {
-        return false;
-    }
+/// unproven or proven; an activation mail for one awaiting activation; the taken-address notice
+/// for any live account (its owner should know, whatever the account's state). A reset or an
+/// activation is never for a disabled account or one awaiting a claim, and no flow is for an
+/// account whose registration window has passed (judged apart, before and under the lock).
+pub(super) fn eligible(flow: MailFlow, account: &Account) -> bool {
     match flow {
-        MailFlow::PasswordReset => !matches!(account.standing(), EmailStanding::AwaitingClaim),
-        MailFlow::Activation => matches!(account.standing(), EmailStanding::AwaitingActivation),
+        MailFlow::AddressTaken => true,
+        MailFlow::PasswordReset => {
+            account.status() == AccountStatus::Active
+                && !matches!(account.standing(), EmailStanding::AwaitingClaim)
+        }
+        MailFlow::Activation => {
+            account.status() == AccountStatus::Active
+                && matches!(account.standing(), EmailStanding::AwaitingActivation)
+        }
+        // Mailed in the request's own transaction, never queued.
+        MailFlow::EmailChange => false,
     }
 }
 
@@ -85,37 +207,97 @@ impl<H: AccountHooks> Inner<H> {
                 outcome = outcome.as_str(),
                 "account flow request decided"
             ),
-            Err(error) => aster_forge_logging::warn!(
+            Err(Dropped::Failed(error)) => aster_forge_logging::warn!(
                 flow = flow.as_str(),
                 error = &error as &dyn std::error::Error,
                 "account flow request dropped"
             ),
+            Err(Dropped::PastDeadline { stage, deadline }) => aster_forge_logging::warn!(
+                flow = flow.as_str(),
+                stage = stage.as_str(),
+                deadline_ms = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
+                "account flow request dropped: its delivery passed the deadline and was rolled back"
+            ),
         }
     }
 
-    async fn decide(&self, request: &Request<H::Context>) -> Result<Outcome, FlowError<H::Error>> {
+    async fn decide(&self, request: &Request<H::Context>) -> Result<Outcome, Dropped<H::Error>> {
         let policy = self.policy();
         if !policy.takes(request.flow) {
             return Ok(Outcome::Disabled);
         }
         // Look up outside, lock first inside.
-        let Some(found) = self
-            .accounts
-            .find_any_login_in(self.db(), &request.identifier)
-            .await?
-        else {
+        let found = match &request.target {
+            Target::Account(id) => self
+                .accounts
+                .find_in(self.db(), *id)
+                .await
+                .map_err(FlowError::from)?,
+            Target::Login(identifier) => self
+                .accounts
+                .find_any_login_in(self.db(), identifier)
+                .await
+                .map_err(FlowError::from)?
+                .map(|login| login.account().clone()),
+        };
+        let Some(found) = found else {
             return Ok(Outcome::Unknown);
         };
-        let id = found.account().id();
-        with_transaction_retry(
-            &AuthConnection::new(self.db()),
-            &RetryConfig::deadlock(),
+        // An account past its registration window awaits its removal, which waits for the
+        // account's lock: every flow refuses it before the lock (a reset, an activation link, a
+        // taken-address notice), so no request for it can hold the removal up. Judged again under
+        // the lock below.
+        if self
+            .accounts
+            .window_ended_unlocked(&found)
+            .map_err(FlowError::from)?
+        {
+            return Ok(Outcome::NotEligible);
+        }
+        let id = found.id();
+        let progress = Progress::new();
+        // Past it, the runner cancels the statement in flight on the server, so the account's
+        // row and the connection are free at once, not when a hook's wait ends.
+        let deadline = policy.delivery_deadline();
+        let connection = AuthConnection::new(self.db());
+        let retry = policy.delivery_retry();
+        let delivery = with_transaction_retry(
+            &connection,
+            &retry,
             |Attempt { txn, .. }| {
-                Box::pin(self.attempt(txn, id, request, policy.mail(request.flow)))
+                Box::pin(async {
+                    let outcome = self.attempt(txn, id, request, &policy, &progress).await;
+                    if outcome.is_ok() {
+                        progress.reach(Stage::Commit);
+                    }
+                    outcome
+                })
             },
-            |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
-        )
-        .await
+            |error: &FlowError<H::Error>| {
+                let retryable = error.is_retryable(|hook| self.hooks.is_retryable(hook));
+                if retryable {
+                    progress.reach(Stage::Retry);
+                }
+                retryable
+            },
+        );
+        let delivered = delivery.await;
+        // A mail committed, or may have (a commit whose outcome is unknown: the connection lost
+        // at `COMMIT`, or the deadline cutting it): wake the outbox's consumer so it sends it now,
+        // not at its next poll. The outbox stays the truth.
+        if matches!(&delivered, Ok(Outcome::Mailed { .. }))
+            || matches!(&delivered, Err(FlowError::Database(error)) if error.commit_outcome_is_unknown())
+        {
+            self.mail_wakeup.notify();
+        }
+        match delivered {
+            Ok(outcome) => Ok(outcome),
+            Err(FlowError::Database(DbError::PastDeadline { .. })) => Err(Dropped::PastDeadline {
+                stage: progress.stage(),
+                deadline,
+            }),
+            Err(error) => Err(Dropped::Failed(error)),
+        }
     }
 
     async fn attempt(
@@ -123,20 +305,27 @@ impl<H: AccountHooks> Inner<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         id: AccountId,
         request: &Request<H::Context>,
-        mail: &MailPolicy,
+        policy: &FlowPolicy,
+        progress: &Progress,
     ) -> Result<Outcome, FlowError<H::Error>> {
         let flow = request.flow;
+        progress.reach(Stage::Lock);
         let AccountLock::Held(held) = self.accounts.lock(auth, id).await? else {
             return Ok(Outcome::Unknown);
         };
         let account = held.account().clone();
-        if !still_named(&request.identifier, &account) {
+        if let Target::Login(identifier) = &request.target
+            && !still_named(identifier, &account)
+        {
             return Ok(Outcome::Unknown);
         }
-        if !eligible(flow, &account) {
+        // An account whose registration window passed awaits its removal: no more mail of any
+        // flow.
+        if !eligible(flow, &account) || AccountStore::window_passed(&held) {
             return Ok(Outcome::NotEligible);
         }
         let hooks = &self.hooks;
+        progress.reach(Stage::Profile);
         let Some(profile) = hooks
             .lock_profile_in(held.auth(), &account)
             .await
@@ -144,6 +333,7 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(Outcome::NoProfile);
         };
+        progress.reach(Stage::Admission);
         if !hooks
             .admits_in(held.auth(), &account, &profile, flow)
             .await
@@ -151,6 +341,103 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Ok(Outcome::NotAdmitted);
         }
+        let mailed = match policy.mail(flow) {
+            Some(mail) => {
+                self.mail_link_in(held, flow, mail, &request.context, progress)
+                    .await?
+            }
+            None => {
+                self.notice_in(held, policy, &request.context, progress)
+                    .await?
+            }
+        };
+        Ok(
+            mailed.map_or(Outcome::AllowanceUsedUp, |repeat| Outcome::Mailed {
+                repeat,
+            }),
+        )
+    }
+
+    /// The taken-address notice: the owner's address allowance
+    /// ([`ADDRESS_TAKEN_NOTICE`](super::ADDRESS_TAKEN_NOTICE), its
+    /// own, never the account's activation mail), then the mail and its audit. `None` when the
+    /// allowance is used up; `Some(false)` (never a repeat) when it is mailed.
+    async fn notice_in(
+        &self,
+        held: Held<'_>,
+        policy: &FlowPolicy,
+        context: &H::Context,
+        progress: &Progress,
+    ) -> Result<Option<bool>, FlowError<H::Error>> {
+        let account = held.account().clone();
+        let address =
+            NormalizedEmail::parse(account.email()).map_err(|_| AccountStoreError::CorruptRow {
+                account: account.id(),
+                column: "email",
+            })?;
+        let cooling = held.advance::<Cooldown>();
+        progress.reach(Stage::Allowance);
+        let decision = self
+            .cooldowns
+            .try_take_in(
+                cooling.auth(),
+                purpose(MailFlow::AddressTaken),
+                &[CooldownSubject::Address(&address)],
+                policy.address_taken_notices(),
+            )
+            .await?;
+        if let AllowanceDecision::UsedUp { .. } = decision {
+            return Ok(None);
+        }
+        let token = cooling.advance::<Token>();
+        let key = fresh_key(MailFlow::AddressTaken.as_str())?;
+        let mail = FlowMail::AddressTaken(NoticeMail {
+            account: &account,
+            key: &key,
+        });
+        self.queue_mail_and_audit(
+            token.auth(),
+            &mail,
+            AccountEvent::AddressTakenNoticed,
+            false,
+            context,
+            progress,
+        )
+        .await?;
+        Ok(Some(false))
+    }
+}
+
+impl<H: AccountHooks> Inner<H> {
+    /// The lifetime of `flow`'s link for `account`: the policy's, and an activation link ends no
+    /// later than the account's registration window, after which the account is removed. An
+    /// account without one (imported) keeps the policy's lifetime.
+    fn link_lifetime(flow: MailFlow, mail: &MailPolicy, account: &Account) -> Lifetime {
+        let lifetime = mail.lifetime();
+        let Some(window_ends) = account
+            .registration_expires_at()
+            .filter(|_| flow == MailFlow::Activation)
+        else {
+            return lifetime;
+        };
+        match lifetime.cap() {
+            Some(cap) if cap <= window_ends => lifetime,
+            _ => lifetime.not_after(window_ends),
+        }
+    }
+
+    /// Plans the link of `flow`, takes its allowance (a repeat's or a new link's) for the held
+    /// account, writes the link, and queues its mail and audit. `None` when the allowance is used
+    /// up, with nothing written; else whether the live link was mailed again.
+    async fn mail_link_in(
+        &self,
+        held: Held<'_>,
+        flow: MailFlow,
+        mail: &MailPolicy,
+        context: &H::Context,
+        progress: &Progress,
+    ) -> Result<Option<bool>, FlowError<H::Error>> {
+        let account = held.account().clone();
         let purpose = purpose(flow);
         let subject = VerificationSubject::account_of(held.auth())?;
         let target = VerificationTarget::new(account.email())?;
@@ -159,6 +446,7 @@ impl<H: AccountHooks> Inner<H> {
             .plan_link_in(held.auth(), purpose, &subject, Some(&target))
             .await?;
         let cooling = held.advance::<Cooldown>();
+        progress.reach(Stage::Allowance);
         let decision = self
             .cooldowns
             .try_take_in(
@@ -169,31 +457,129 @@ impl<H: AccountHooks> Inner<H> {
             )
             .await?;
         if let AllowanceDecision::UsedUp { .. } = decision {
-            return Ok(Outcome::AllowanceUsedUp);
+            return Ok(None);
         }
         let token = cooling.advance::<Token>();
+        progress.reach(Stage::Link);
         let link = self
             .tokens
-            .mail_link_in(token.auth(), plan, mail.lifetime())
+            .mail_link_in(
+                token.auth(),
+                plan,
+                Self::link_lifetime(flow, mail, &account),
+            )
             .await?;
         let repeat = link.is_repeat();
-        hooks
-            .send_mail_in(
-                token.auth(),
-                LinkMail {
-                    flow,
-                    account: &account,
-                    link: link.secret(),
-                    expires_at: link.expires_at(),
-                    repeat,
-                },
-            )
-            .await
+        let key = fresh_key(flow.as_str())?;
+        let mail = FlowMail::Link(LinkMail {
+            flow,
+            account: &account,
+            to: account.email(),
+            link: link.secret(),
+            expires_at: link.expires_at(),
+            repeat,
+            key: &key,
+        });
+        self.queue_mail_and_audit(
+            token.auth(),
+            &mail,
+            AccountEvent::mailed(flow),
+            repeat,
+            context,
+            progress,
+        )
+        .await?;
+        Ok(Some(repeat))
+    }
+
+    /// The mail's outbox row and its audit row (`event`), composed by the product and written by
+    /// Forge in the delivery's transaction, under the delivery's own key.
+    async fn queue_mail_and_audit(
+        &self,
+        txn: &AuthTxn<'_, Token>,
+        mail: &FlowMail<'_>,
+        event: AccountEvent,
+        repeat: bool,
+        context: &H::Context,
+        progress: &Progress,
+    ) -> Result<(), FlowError<H::Error>> {
+        progress.reach(Stage::Mail);
+        self.queue_mail_in(txn, mail, context).await?;
+        progress.reach(Stage::Audit);
+        self.audit_in(
+            txn,
+            &FlowAudit {
+                event,
+                account: AuditedAccount::Live(mail.account()),
+                actor: None,
+                repeat,
+                key: mail.idempotency_key(),
+            },
+            context,
+        )
+        .await
+    }
+
+    /// The mail's outbox row, composed by the product and written by Forge in `txn`, under the
+    /// mail's own key and to the account's address as read under its lock.
+    pub(super) async fn queue_mail_in<S>(
+        &self,
+        txn: &AuthTxn<'_, S>,
+        mail: &FlowMail<'_>,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let outbox_row = self
+            .hooks
+            .flow_mail(mail, context)
             .map_err(FlowError::Hook)?;
-        hooks
-            .record_in(token.auth(), &account, flow, &request.context)
-            .await
-            .map_err(FlowError::Hook)?;
-        Ok(Outcome::Mailed { repeat })
+        // Forge's, whatever the product composed: the mail's own key, its recipient (the
+        // account's address as read under its lock, or the address the mail names), and the
+        // supersede (#149): a link or an address-taken notice
+        // mailed again replaces the unsent one before it; a notice of a change never does (each
+        // reports its own change). Exact, as the flow holds the account's lock before it reads
+        // anything.
+        let outbox_row = MailOutboxCreate {
+            idempotency_key: mail.idempotency_key().clone(),
+            to_address: mail.recipient().to_owned(),
+            supersede: mail.supersede(),
+            ..outbox_row
+        };
+        // The key is this mail's own and new: a row already present is a fault.
+        if let MailOutboxCreateOutcome::AlreadyPresent(_) = self
+            .outbox
+            .create_in(&txn.transaction(), outbox_row)
+            .await?
+        {
+            return Err(FlowError::KeyTaken);
+        }
+        Ok(())
+    }
+
+    /// The audit row of `audit`, composed by the product and written by Forge in `txn`, under the
+    /// event's own key. `None` from the product (its audit scope declines the entry) writes
+    /// nothing, and the transaction goes on.
+    pub(super) async fn audit_in<S>(
+        &self,
+        txn: &AuthTxn<'_, S>,
+        audit: &FlowAudit<'_>,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let Some(audit_row) = self
+            .hooks
+            .flow_audit(audit, context)
+            .map_err(FlowError::Hook)?
+        else {
+            return Ok(());
+        };
+        let audit_row = AuditLogCreate {
+            idempotency_key: audit.key.clone(),
+            ..audit_row
+        };
+        if let AuditLogCreateOutcome::AlreadyPresent(_) =
+            self.audit.create_in(&txn.transaction(), audit_row).await?
+        {
+            return Err(FlowError::KeyTaken);
+        }
+        Ok(())
     }
 }

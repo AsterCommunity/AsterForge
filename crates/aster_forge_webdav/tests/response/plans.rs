@@ -11,11 +11,14 @@ fn options_and_method_not_allowed_share_the_canonical_method_set() {
         options.headers.get(ALLOW).unwrap(),
         "OPTIONS, GET, HEAD, PUT, PATCH, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, UNLOCK, REPORT, VERSION-CONTROL"
     );
-    assert_eq!(options.headers.get("DAV").unwrap(), "1, 2, version-control");
+    assert_eq!(
+        options.headers.get("DAV").unwrap(),
+        "1, 2, version-control, sabredav-partialupdate"
+    );
     assert_eq!(options.headers.get("MS-Author-Via").unwrap(), "DAV");
     assert_eq!(
         options.headers.get("Accept-Patch").unwrap(),
-        "application/merge-patch+json"
+        "application/x-sabredav-partialupdate"
     );
 
     let rejected = method_not_allowed_response(&snapshot);

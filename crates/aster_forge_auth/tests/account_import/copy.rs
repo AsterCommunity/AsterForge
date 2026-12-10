@@ -11,7 +11,7 @@ const LEGACY_VERSION: i64 = 7;
 
 /// Every column follows the import's rules: canonical name and address, copied times, status,
 /// session version and flag, pending address cleared; the standing and the hash follow the
-/// confirmed address and the linked identities.
+/// confirmed address and the linked identities. The copy records that accounts existed.
 pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     let (database, db) = open(backend, Shape::Drive).await;
     let mut disabled = Legacy::new(2, "Bert");
@@ -34,6 +34,10 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     )
     .await;
     credential(&db, "external_auth_identities", 3).await;
+    assert!(
+        !store(&db).await.any_ever_in(&db).await.expect("any"),
+        "nothing imported yet: first-run setup is open"
+    );
 
     let outcome = import(Shape::Drive)
         .run(&SchemaManager::new(&db))
@@ -47,6 +51,10 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
         }
     );
     let store = store(&db).await;
+    assert!(
+        store.any_ever_in(&db).await.expect("any"),
+        "the import records that accounts existed: first-run setup stays closed"
+    );
     assert_eq!(
         account(&store, &db, 0).await.username(),
         "zara",
@@ -78,6 +86,11 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
         (dora.standing(), dora.has_password()),
         (EmailStanding::AwaitingActivation, true),
         "unconfirmed without one: the password stays, activation opens it"
+    );
+    assert_eq!(
+        dora.registration_expires_at(),
+        None,
+        "an imported account is never removed for not activating (47, 2026-12-10)"
     );
     assert!(!account(&store, &db, 5).await.has_password(), "empty hash");
     assert_eq!(

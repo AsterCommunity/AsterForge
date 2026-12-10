@@ -2,7 +2,8 @@
 //! backend (schema equals entity). These need the private entity, so they live beside it; the
 //! store and the startup contract are tested through the public API in `tests/accounts.rs`.
 
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
+use aster_forge_db::schema::{ForgeStore, TableSpec};
+
 use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
@@ -10,18 +11,19 @@ use aster_forge_db_migration::{
     ForgeForeignKey, ForgeMigrations, ForgeTableName, MigrationLockOptions, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::prelude::*;
 
 use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
 use crate::AccountPublicId;
 use crate::accounts::ACCOUNTS_DOMAIN;
-use crate::accounts::holds;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
-    m20261209_000003_username_holds, migrations, names,
+    m20261209_000003_username_holds, m20261210_000002_first_account, migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
+use crate::accounts::{first_account, holds};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
@@ -37,7 +39,9 @@ const COLUMNS: &[&str] = &[
     names::PASSWORD_HASH,
     names::STATUS,
     names::MUST_CHANGE_PASSWORD,
+    names::ACCESS_REVIEW_DUE,
     names::SESSION_VERSION,
+    names::REGISTRATION_EXPIRES_AT,
     names::DELETED_AT,
     names::CREATED_AT,
     names::UPDATED_AT,
@@ -54,6 +58,13 @@ fn the_entity_uses_the_migration_names() {
     assert_eq!(
         holds.columns(),
         [names::HOLD_USERNAME, names::HELD_UNTIL],
+        "in table order"
+    );
+    let first = &first_account::tables()[0];
+    assert_eq!(first.table(), names::FIRST_ACCOUNT_TABLE);
+    assert_eq!(
+        first.columns(),
+        [names::FIRST_ACCOUNT_ID, names::FIRST_ACCOUNT_CREATED_AT],
         "in table order"
     );
 }
@@ -82,7 +93,8 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
             names::TABLE,
             names::SESSIONS_TABLE,
             names::PENDING_TABLE,
-            names::HOLD_TABLE
+            names::HOLD_TABLE,
+            names::FIRST_ACCOUNT_TABLE
         ]
     );
     assert_eq!(
@@ -114,12 +126,21 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
         m20261209_000003_username_holds::ENTRY.table(),
         names::HOLD_TABLE
     );
+    assert_eq!(
+        m20261210_000002_first_account::ENTRY.name(),
+        "m20261210_000002_first_account"
+    );
+    assert_eq!(
+        m20261210_000002_first_account::ENTRY.table(),
+        names::FIRST_ACCOUNT_TABLE
+    );
 }
 
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
+    assert_forge_identifiers(&m20261210_000002_first_account::ENTRY);
     assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
     assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
 }
@@ -231,6 +252,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
             session_table(),
             pending_table(),
             holds::entity_table(),
+            first_account::entity_table(),
         ],
     )
     .await;
@@ -342,11 +364,14 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     let txn = aster_forge_db::transaction::begin(&db)
         .await
         .expect("begin");
-    let Insert::Inserted(first, _) =
-        insert(&txn, &clock, new_account(&alice, &alice_at, &password))
-            .await
-            .expect("insert")
-    else {
+    let Insert::Inserted(first, _) = insert(
+        &txn,
+        &clock,
+        new_account(&alice, &alice_at, &password),
+        None,
+    )
+    .await
+    .expect("insert") else {
         panic!("a new account");
     };
     let taken = first.public_id();
@@ -355,6 +380,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
         &txn,
         &clock,
         new_account(&bobby, &bob_at, &password),
+        None,
         || taken,
     )
     .await;
@@ -368,6 +394,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
         &txn,
         &clock,
         new_account(&bobby, &bob_at, &password),
+        None,
         || ids.next().expect("two ids"),
     )
     .await
@@ -382,6 +409,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
                 &txn,
                 &clock,
                 new_account(&bobby, &alice_at, &password),
+                None,
                 || taken
             )
             .await,
@@ -395,6 +423,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
                 &txn,
                 &clock,
                 new_account(&policy.parse("carol").expect("name"), &bob_at, &password),
+                None,
                 || { taken }
             )
             .await,

@@ -15,7 +15,6 @@ title: "aster_forge_cache"
 - 本地开发或 Redis 不可用时回退到内存缓存。
 - 多个服务复用同样的 Redis 健康检查和 fallback 逻辑。
 - 需要原子 `take`、`set if absent` 或 prefix invalidation。
-- 需要 Bloom filter 为 cache-aside 查询提供低成本的存在性预筛选。
 
 不适合放在这里的内容：
 
@@ -31,7 +30,6 @@ title: "aster_forge_cache"
 
 可选 feature：
 
-- `bloom`：启用并发 Bloom filter 和原子流式重建 session。
 - `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端见上文：默认 `redis-rustls`，否则在 `aster_forge_redis` 上选。
 - `redis-rustls`（默认）：`redis` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。
 - `runtime-component`：启用 `cache_health_component(...)` 等 runtime health 组件。
@@ -46,12 +44,6 @@ aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", defa
 
 ```toml
 aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["redis", "runtime-component"] }
-```
-
-同时使用 Bloom 和内存/Redis backend 时：
-
-```toml
-aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["bloom", "redis"] }
 ```
 
 ## 配置结构
@@ -83,7 +75,7 @@ let cache = aster_forge_cache::create_cache(
 ).await?;
 ```
 
-每个构造入口（`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
+每个构造入口（`create_cache`、`MemoryCache::new`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
 
 缓存构造不涉及 GCRA：不读 `INFO`，不需要淘汰策略参数，也不要求 Redis 版本。只有用 GCRA 的产品才在启动时构造 `GcraLimiter`，由它做 Redis 版本与淘汰检查（见下文 GCRA 一节）。
 
@@ -112,7 +104,9 @@ default_ttl = 3600
 `create_cache()` 是唯一的构造入口，返回 `Result<Arc<dyn CacheBackend>>`；调用方用 policy 显式决定配置的 backend **不可用**时怎么办（#388）：
 
 - `CacheBackendFailurePolicy::ReturnError`：返回错误，由产品启动层映射和处理。
-- `CacheBackendFailurePolicy::FallbackToMemory`：只在 backend 不可用时（`CacheError::is_unavailable()` 为真，比如启动时 Redis 不可达）记录 warn、计数（`CacheEvent::StartupFellBackToMemory`）并创建 memory backend。
+- `CacheBackendFailurePolicy::FallbackToMemory`：只在 backend 不可用时（`CacheError::is_unavailable()` 为真，比如启动时 Redis 不可达）记录 warn、计数（`CacheEvent::StartedOnLocalFallback`），照样建 **Redis** cache，只是 fallback circuit 一开始就是打开的：它先用本地 memory fallback 服务，Redis 回来后按 circuit 的探测自己重连（#614）。这和运行中断连后的状态完全一样，不需要重启；以前这里建的是一个永久的 memory cache，进程不会再连 Redis，health 一直 degraded 到重启为止，多实例限流也悄悄变成了按进程。
+
+Redis 连接用 `aster_forge_redis::connection_manager` 建的惰性 `ConnectionManager`：构造时不连接，第一条命令才连，连接失败后下一条命令自己重连。cache 构造时发一个 `PING` 判断 Redis 是否应答，这个 `PING` 的错误就是首次连接的错误。
 
 **配置错误在两种 policy 下都返回 `Err`**（fail-fast）：未知或没编译的 backend、无效的 Redis URL 或 endpoint、没有 Redis TLS 后端时的 `rediss://`、客户端拒绝的 TLS 握手（证书不受信任或不匹配、`rediss://` 指向明文端口），以及 Redis 确定性拒绝的连接（如认证失败）。这些错误每次启动都会一样失败，降级到 memory 只会把配置错误藏起来。分类是 `CacheError::is_unavailable()` 对错误种类的穷尽 match，Redis 部分沿用 `RedisDriverError::is_unavailable()`（它按类型识别 rustls 的握手失败，不看文本）。原来那个任何错误都降级、直接返回 `Arc<dyn CacheBackend>` 的 `create_cache(config, metrics)` 已删除，`create_cache_with_policy` 改名为 `create_cache`。
 
@@ -122,8 +116,39 @@ default_ttl = 3600
 - `RedisClient(RedisClientError)`：endpoint 打不开（URL、凭据、TLS 后端、首次连接），原错误是 source。
 - `RedisHealthCheck(RedisDriverError)`：Redis 对健康检查回了错误。`RedisDriverError` 来自 `aster_forge_redis`，只打印 kind 和错误码；是不是故障用它的 `is_unavailable()` 判断，不看文本。
 - `RedisHealthCheckTimeout { timeout_ms }`、`RedisFallbackMode { remaining_ms }`。
+- `GcraChecksFailed(GcraStartupError)`：Redis 能应答，但没通过启动时推迟的 GCRA 检查（见下文），GCRA 仍走每次调用的 fallback；source 说明哪项没过。它不是不可用（`is_unavailable()` 为假）。
 
-GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：`GcraLimiter::new` 失败就拒绝启动。Forge 只提供机制，不替产品决定 Redis 不可用时“启动失败”还是“降级运行”。
+GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：Redis 应答但没通过（版本太旧、可能淘汰、拒绝 `INFO`），`GcraLimiter::new` 就拒绝启动。只有一种情况例外：Redis **不应答**，而 cache 是按 `FallbackToMemory` 建的，这时检查推迟，见下一节。Forge 只提供机制，不替产品决定 Redis 不可用时“启动失败”还是“降级运行”。
+
+### 启动时 Redis 不可达：推迟的 GCRA 检查（#614）
+
+`FallbackToMemory` 表示产品选择了"Redis 宕机也启动"。这时 `GcraLimiter::new` 读不到 `INFO`，如果因此拒绝启动，就等于把产品的选择收回了。所以检查推迟到 Redis 应答时再做：
+
+```text
+GcraLimiter::new 运行检查
+  ├─ 通过 ───────────────────────────────────────────▶ GCRA 由 Redis 判定
+  ├─ Redis 应答但没通过（太旧、会淘汰、NOPERM）────────▶ 拒绝启动（和以前一样）
+  └─ Redis 不可用
+       ├─ ReturnError ───────────────────────────────▶ 拒绝启动（和以前一样）
+       └─ FallbackToMemory ─▶ 待检查（WARN 一次，GcraEvent::ChecksDeferred）
+
+待检查 / 检查失败：每次 acquire 都走调用方的 GcraFallback（Local 或 Refuse），和运行中断连一样；
+待检查时计 GcraEvent::RedisUnavailable（Redis 没应答），检查失败时计 GcraEvent::RedisUnfit（Redis
+应答了但不合格）。circuit 放行探测时（检查失败后至少隔一个冷却期，5 秒），
+一次 acquire 或一次健康检查重跑检查（同一时间只有一个调用在跑，其余直接走 fallback）：
+  ├─ 通过 ────────────▶ 之后 GCRA 由 Redis 判定（INFO 一次），不再检查
+  ├─ Redis 仍不可用 ──▶ circuit 重新打开，仍是待检查
+  └─ Redis 应答但不合格 ▶ 检查失败：ERROR（每段失败只记一次，之后 DEBUG）、
+                         每次失败计 GcraEvent::LateChecksFailed、健康检查报 degraded 并带原因
+                         （CacheError::GcraChecksFailed）；GCRA 留在 fallback，之后再查，
+                         Redis 修好后不用重启
+```
+
+Redis 启动时就能应答的部署不受影响：检查照旧在启动时一次做完，失败就拒绝启动。
+
+eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `RedisEvictionPolicy` 分开保存，
+`GcraReady` 带着自己 limiter 的 policy，acquire 只看自己那份状态。同一个会淘汰的 Redis 上，
+`RequireNoEviction` 的 limiter 留在 fallback（健康检查报原因），`AcceptEvictionRisk` 的 limiter 照常用 Redis。
 
 ## CacheBackend 边界
 
@@ -141,7 +166,7 @@ GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：`
 - `lookup_in_group` / `fill_in_group` / `delete_in_group` / `invalidate_group`（见下文“缓存组”）
 - `health_check`
 
-`scope() -> CacheScope` 回答 backend 的状态由谁看到：memory 是 `CacheScope::Process`（每个实例各一份），Redis 是 `CacheScope::Shared`（连到同一个 Redis 的所有实例共享，Redis 暂时不可用、走本地 fallback 时也仍是 `Shared`）。它是构造出来的 backend 的性质，不是配置：Redis 配置启动时按 `FallbackToMemory` 回落成 memory，`scope()` 就是 `Process`。需要按"进程内还是全部署"区别行为的使用方（例如中间件的限流档位，#190）问构造出来的 backend 或 `GcraLimiter::scope()`，不要比较 `backend_name()` 或配置字符串。`scope` 没有默认实现，包装器必须转发，否则装饰器会把共享 backend 悄悄变成进程内的（或反过来）。`as_str()` 给出 `process` / `shared`，用于 `scope` 日志字段。
+`scope() -> CacheScope` 回答 backend 的状态由谁看到：memory 是 `CacheScope::Process`（每个实例各一份），Redis 是 `CacheScope::Shared`（连到同一个 Redis 的所有实例共享，Redis 暂时不可用、走本地 fallback 时也仍是 `Shared`，包括启动时就不可达的情况）。它是构造出来的 backend 的性质，不是配置。需要按"进程内还是全部署"区别行为的使用方（例如中间件的限流档位，#190）问构造出来的 backend 或 `GcraLimiter::scope()`，不要比较 `backend_name()` 或配置字符串。`scope` 没有默认实现，包装器必须转发，否则装饰器会把共享 backend 悄悄变成进程内的（或反过来）。`as_str()` 给出 `process` / `shared`，用于 `scope` 日志字段。
 
 `CacheExt` 提供 JSON 方法：
 
@@ -250,8 +275,8 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 | `RedisCircuitOpened { reason: Unavailable \| Timeout }` | Redis 不可用或操作超时，fallback circuit 从关闭变为打开。每次故障只记一次：circuit 已打开时的失败、冷却期后探测仍失败都不再记 | warn |
 | `RedisCircuitClosed` | circuit 打开后（含冷却期结束后的探测）第一次成功，每次故障恢复只记一次 | info |
 | `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都计数 | 每个 operation 一次故障记一次 warn，重复记 debug，该 operation 再次成功记 info |
-| `StartupFellBackToMemory` | `FallbackToMemory` 下配置的 backend 不可用，改建 memory cache | warn |
-| `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`、`FallbackUsed`、`CapacityExhausted { source }` | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info |
+| `StartedOnLocalFallback` | `FallbackToMemory` 下启动时 Redis 不可用，Redis cache 在本地 fallback 上启动（circuit 打开）；Redis 回来时照常记 `RedisCircuitClosed` | warn |
+| `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`（Redis 没应答）、`RedisUnfit`（Redis 应答但没通过推迟的检查，acquire 走了 fallback）、`FallbackUsed`、`CapacityExhausted { source }`；推迟的检查：`ChecksDeferred`（启动时推迟，一次）、`LateChecksFailed`（Redis 应答但检查没过，每次检查都计） | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info；推迟记 warn，检查失败每段记一次 error，检查通过记 info |
 
 选中的 backend 记一条 INFO `cache backend selected`：Redis 带 `endpoint_host`（只有主机名，不带凭据、端口、路径和查询），memory 带 `default_ttl_ms`。每次读取在 TRACE 级记 `operation`、`hit`、`source`（`redis`、`local_fallback` 或 `memory`），从不记录 key。
 
@@ -327,36 +352,6 @@ Redis backend 有健康检查和 fallback circuit。fallback circuit 只对可�
 
 Forge 只负责后端机制，不负责产品可用性策略。
 
-## Bloom filter
-
-`bloom` feature 提供：
-
-- `aster_forge_cache::bloom::BloomConfig`
-- `aster_forge_cache::bloom::BloomFilter`
-- `aster_forge_cache::bloom::BloomRebuild`
-- `aster_forge_cache::bloom::BloomError`
-
-产品直接组合这些 primitive，并保留自己的查询顺序、key 规范、TTL、持久化来源和 false-positive 处理：
-
-```rust
-use std::sync::Arc;
-
-use aster_forge_cache::bloom::{BloomConfig, BloomFilter};
-
-let filter = Arc::new(BloomFilter::new(BloomConfig::new(10_000, 0.001))?);
-filter.insert("short-code");
-
-if filter.contains("short-code") {
-    // Continue with the product-owned negative/object/storage lookup chain.
-}
-```
-
-大数据集重建使用 `start_rebuild()` 创建 session，逐批调用 `insert_many()`，数据源完整结束后再 `commit()`。commit 前读取端继续使用旧 filter；重建期间的并发 `insert()` 会被记录并合并到新 filter。数据源报错时直接丢弃 session，旧 filter 保持可用。
-
-同一 filter 只允许一个 active rebuild。重建期间再次调用 `start_rebuild()` 或 `clear()` 会返回 `BloomError::RebuildInProgress`，避免清空并发写入 buffer。
-
-`new()`、`clear()` 和 `start_rebuild()` 在 `false_positive_rate` 不在 (0, 1) 开区间内（含 NaN）时返回 `BloomError::InvalidFalsePositiveRate`，读不到随机种子时返回 `BloomError::SeedUnavailable`。
-
 ## 健康检查
 
 需要 Cargo feature：`runtime-component`。
@@ -364,18 +359,16 @@ if filter.contains("short-code") {
 如果产品使用 `aster_forge_runtime::RuntimeComponentRegistry`，可以直接注册标准 cache diagnostics：
 
 ```rust
-registry.register_bundle(aster_forge_cache::cache_health_component(
-    config.cache.clone(),
-    cache.clone(),
-));
+registry.register_bundle(aster_forge_cache::cache_health_component(cache.clone()));
 ```
 
-这个检查注册在 `cache` component 下，只进入 diagnostics scope，并且是 optional health check。行为：
+这个检查注册在 `cache` component 下，只进入 diagnostics scope，并且是 optional health check。由 backend 自己的 `health_check()` 决定（不再比较配置字符串，#614：构造出来的永远是配置的 backend）：
 
-- 配置 backend 和 active backend 不一致时返回 degraded，例如 Redis 初始化失败后回退 memory。
-- active backend `health_check()` 成功时返回 healthy。
-- active backend `health_check()` 失败时返回 unhealthy。
-- report detail 会包含 `active_backend`，fallback 时还会包含 `configured_backend`。
+- 成功时返回 healthy。
+- Redis 不可用（`CacheError::is_unavailable()`：circuit 打开、探测超时或失败）返回 degraded，detail `fallback = "local"`，两种 failure policy 都一样：请求仍由本地 fallback 服务（47 的决定，#614）。**`ReturnError` 下运行中断连以前是 unhealthy，现在是 degraded**：readiness 要对它做反应的部署要看 degraded。failure policy 只决定启动：启动时连不上 Redis，`ReturnError` 照旧拒绝启动。
+- Redis 应答但没通过推迟的 GCRA 检查（`CacheError::GcraChecksFailed`）返回 degraded，消息带原因，detail `gcra = "fallback"`。
+- 其他失败返回 unhealthy。
+- report detail 都包含 `active_backend`。
 
 产品仍然决定这个 diagnostics 结果是否影响 readiness、admin overview 或告警策略。普通产品不应该再重复写 cache backend fallback/ping 的 report 拼装。
 
@@ -436,10 +429,10 @@ cargo test -p aster_forge_cache --features redis
 
 共享容器在多次运行之间保留数据，测试 key 必须带进程唯一前缀，crate 内的 `unique_key(...)` helper 已处理。
 
-primitive benchmark 位于 `crates/aster_forge_cache/benches/cache.rs`，覆盖 Bloom check/insert/bulk insert 和 memory backend get/set/delete。只编译 benchmark：
+primitive benchmark 位于 `crates/aster_forge_cache/benches/cache.rs`，覆盖 memory backend get/set/delete 和 group invalidation。只编译 benchmark：
 
 ```bash
-cargo bench -p aster_forge_cache --features bloom,memory --no-run
+cargo bench -p aster_forge_cache --features memory --no-run
 ```
 
 ## 参考项目

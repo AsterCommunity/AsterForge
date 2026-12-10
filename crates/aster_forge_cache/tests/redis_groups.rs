@@ -2,11 +2,29 @@
 //! an invalidation that touches no entry whatever the group holds. The backend-independent
 //! contract runs from `tests/cache.rs`.
 
-use aster_forge_cache::{CacheBackend, CacheGroup, RedisCache};
+use aster_forge_cache::{CacheBackend, CacheGroup};
 use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
 use redis::AsyncCommands;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The Redis cache [`create_cache`](aster_forge_cache::create_cache) builds for `url`: the one
+/// constructor (#614).
+async fn connect_redis(
+    url: &str,
+    default_ttl: u64,
+) -> Result<std::sync::Arc<dyn aster_forge_cache::CacheBackend>, aster_forge_cache::CacheError> {
+    aster_forge_cache::create_cache(
+        &aster_forge_cache::CacheConfig {
+            backend: "redis".to_owned(),
+            endpoint: url.into(),
+            default_ttl,
+        },
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+        aster_forge_cache::CacheMetrics::disabled(),
+    )
+    .await
+}
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
@@ -31,8 +49,13 @@ fn own_database(url: &str, database: u8) -> String {
     format!("{base}/{database}")
 }
 
-async fn connect(url: &str) -> (RedisCache, redis::aio::MultiplexedConnection) {
-    let cache = RedisCache::new(url, 60, aster_forge_cache::CacheMetrics::disabled())
+async fn connect(
+    url: &str,
+) -> (
+    std::sync::Arc<dyn CacheBackend>,
+    redis::aio::MultiplexedConnection,
+) {
+    let cache = connect_redis(url, 60)
         .await
         .expect("Redis cache should connect to the test container");
     let conn = redis::Client::open(url)
@@ -54,7 +77,7 @@ fn generation_key(segments: &[&str]) -> Vec<u8> {
     key
 }
 
-async fn fill(cache: &RedisCache, group: &CacheGroup, leaf: &str, value: &[u8], ttl: u64) {
+async fn fill(cache: &dyn CacheBackend, group: &CacheGroup, leaf: &str, value: &[u8], ttl: u64) {
     let lookup = cache.lookup_in_group(group, leaf).await;
     assert!(
         cache
@@ -98,7 +121,7 @@ async fn generations_outlive_their_entries() {
     assert!(child_ttl <= 600_000, "{child_ttl}");
 
     // A shorter fill keeps the longer lifetime on both levels.
-    fill(&cache, &group, "b", b"short", 5).await;
+    fill(cache.as_ref(), &group, "b", b"short", 5).await;
     for key in [&root_key, &child_key] {
         let ttl: i64 = conn.pttl(key).await.expect("PTTL");
         assert!(ttl > 590_000, "{ttl}");
@@ -116,7 +139,7 @@ async fn an_evicted_generation_is_a_miss_never_a_stale_hit() {
     let child = unique("evicted-child");
     let group = CacheGroup::new(root).child(&child);
     let child_key = generation_key(&[root, &child]);
-    fill(&cache, &group, "a", b"old", 600).await;
+    fill(cache.as_ref(), &group, "a", b"old", 600).await;
     let before: Vec<u8> = conn.get(&child_key).await.expect("GET");
 
     conn.del::<_, ()>(&child_key).await.expect("DEL");
@@ -125,7 +148,7 @@ async fn an_evicted_generation_is_a_miss_never_a_stale_hit() {
     assert_ne!(before, after);
 
     // The same for the root: every child misses.
-    fill(&cache, &group, "b", b"old", 600).await;
+    fill(cache.as_ref(), &group, "b", b"old", 600).await;
     conn.del::<_, ()>(generation_key(&[root]))
         .await
         .expect("DEL");
@@ -144,7 +167,7 @@ async fn invalidation_deletes_one_key_whatever_the_group_holds() {
         let segment = unique("size");
         let group = CacheGroup::new("many").child(&segment);
         for index in 0..entries {
-            fill(&cache, &group, &index.to_string(), b"value", 600).await;
+            fill(cache.as_ref(), &group, &index.to_string(), b"value", 600).await;
         }
         let before = keys_containing(&mut conn, &segment).await;
         assert_eq!(
@@ -237,7 +260,7 @@ async fn measure_invalidation_against_a_keyspace_scan() {
 
         let group = CacheGroup::new("measure").child(entries);
         for index in 0..entries {
-            fill(&cache, &group, &index.to_string(), b"value", 600).await;
+            fill(cache.as_ref(), &group, &index.to_string(), b"value", 600).await;
         }
         let started = std::time::Instant::now();
         cache.invalidate_group(&group).await;

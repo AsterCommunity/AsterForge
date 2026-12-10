@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 use super::{ForgeMigrationSet, ForgeMigrationsAssemblyError};
 

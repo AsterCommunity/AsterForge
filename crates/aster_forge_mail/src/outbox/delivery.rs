@@ -8,9 +8,8 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use super::MailOutboxDispatchRow;
 use crate::{MailDeliveryError, MailRecipient, MailRuntimeSettings, MailSender, RenderedMail};
 
-/// One claimed row handed to the `deliver` callback of
-/// [`dispatch_mail_outbox`](super::dispatch_mail_outbox) (and `MailOutboxStore::dispatch_due`):
-/// the row, and the only way to send it.
+/// One claimed row handed to [`MailOutboxHandler::deliver`](crate::MailOutboxHandler::deliver)
+/// by the outbox's dispatcher: the row, and the only way to send it.
 ///
 /// [`Self::send`] sends the rendered mail to the row's recipient through the dispatch's sender,
 /// carrying the row's idempotency key, and records the send in this delivery's slot. The
@@ -169,7 +168,7 @@ impl<R> MailOutboxDelivery<R> {
     }
 
     /// The same delivery over another representation of the row (the store's model as the
-    /// entry `dispatch_due` hands out).
+    /// entry the dispatcher hands out).
     #[cfg(feature = "store")]
     pub(crate) fn map<S>(self, convert: impl FnOnce(R) -> S) -> MailOutboxDelivery<S> {
         MailOutboxDelivery {
@@ -184,9 +183,9 @@ impl<R> MailOutboxDelivery<R> {
     /// Sends `rendered` to the row's recipient, from `settings`' sender address and name (as
     /// [`crate::send_rendered_with`] builds it), with the row's idempotency key, and records the
     /// outcome for the dispatcher. A success counts the attempt as sent and passes `rendered`'s
-    /// subject to `on_sent`; a failure is what the dispatcher's retry decision reads
-    /// ([`MailOutboxRetryPolicy::delivery_failure_decision`](super::MailOutboxRetryPolicy::delivery_failure_decision)),
-    /// whatever error `deliver` then returns.
+    /// subject to `on_sent`; a failure is what the dispatcher's retry decision reads (permanent
+    /// at once, otherwise retried until the retry policy's attempts run out), whatever error
+    /// `deliver` then returns.
     ///
     /// # Errors
     ///

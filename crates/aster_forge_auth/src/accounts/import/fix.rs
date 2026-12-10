@@ -59,6 +59,10 @@ impl AccountImport {
                 .map_err(AccountFixError::Clock)?;
             let legacy = source::rows(self, txn).await?;
             let value = self.new_value(&legacy, account, fix)?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "one legacy account row by id, under the row lock the transaction took just before"
+            )]
             let mut update = Query::update();
             update
                 .table(Alias::new(self.users))

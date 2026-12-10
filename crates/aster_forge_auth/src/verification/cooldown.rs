@@ -5,8 +5,9 @@
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Locked};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, TimeDelta};
 use sea_orm::sea_query::{LockBehavior, LockType};
@@ -289,12 +290,17 @@ async fn lock_rows(
 async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
     let mut removed = 0;
     for key in keys {
-        removed += cooldown::Entity::delete_many()
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: one allowance slot by its full primary key, under the lock the caller holds"
+        )]
+        let deleted = cooldown::Entity::delete_many()
             .filter(row_of(key))
             .exec(db)
             .await
             .map_err(database)?
             .rows_affected;
+        removed += deleted;
     }
     Ok(removed)
 }
@@ -354,6 +360,10 @@ impl CooldownStore {
         let digest = self
             .key
             .digest(&VerificationSubject::encoded_account(txn.account()));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let removed = cooldown::Entity::delete_many()
             .filter(cooldown::Column::SubjectDigest.eq(digest))
             .exec(&txn.transaction())

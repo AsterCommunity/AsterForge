@@ -56,7 +56,9 @@ pub use effects::{TransactionEffects, with_effects};
 pub(crate) use in_transaction::lend;
 pub use in_transaction::{InTransaction, TransactionRef};
 pub use retry::{Attempt, AttemptFuture, with_effects_retry, with_transaction_retry};
-pub use snapshot::{begin_read_snapshot, with_read_snapshot};
+#[cfg(all(test, feature = "sqlite"))]
+use snapshot::begin_read_snapshot;
+pub use snapshot::with_read_snapshot;
 pub use source::{Fresh, TransactionSource};
 
 /// A connection that starts **top-level** transactions.
@@ -66,7 +68,7 @@ pub use source::{Fresh, TransactionSource};
 /// reads see the outer transaction's uncommitted writes. Boundaries whose
 /// guarantees depend on a real commit, a complete rollback or a committed snapshot
 /// ([`with_effects`], [`with_transaction_retry`], [`with_effects_retry`],
-/// [`with_read_snapshot`], [`begin_read_snapshot`]) therefore begin only on a root connection. Code that
+/// [`with_read_snapshot`]) therefore begin only on a root connection. Code that
 /// takes part in a caller's transaction composes through `*_on(txn, effects)`
 /// functions instead of opening a nested boundary.
 ///
@@ -351,8 +353,12 @@ pub async fn begin<C: BeginTransaction>(db: &C) -> Result<C::Transaction> {
 ///
 /// Returns [`DbError::CommitOutcomeUnknown`] when the commit failed without
 /// evidence that the server rolled back (it may have committed), and a
-/// classified database error when the failure is known to have rolled back
-/// (deadlock, serialization failure).
+/// classified database error when the failure is known to have rolled back:
+/// a deadlock or serialization failure, and, on `PostgreSQL` and `SQLite`, an
+/// integrity constraint checked at `COMMIT` (a deferred key, #575). On
+/// `PostgreSQL` any error the server answers to `COMMIT` means it did not
+/// commit; only a lost connection (no answer) leaves the outcome unknown, so
+/// never count `ConnectionLost` as a rollback.
 pub async fn commit<T>(txn: T) -> Result<()>
 where
     T: sea_orm::TransactionSession + sea_orm::ConnectionTrait,
@@ -365,13 +371,14 @@ where
         }
         return Err(error);
     }
+    let backend = txn.get_database_backend();
     #[expect(
         clippy::disallowed_methods,
         reason = "the commit primitive that classifies the outcome for every caller"
     )]
     txn.commit()
         .await
-        .map_err(|error| commit_error(DriverError::new(DriverStage::Commit, error)))
+        .map_err(|error| commit_error(backend, DriverError::new(DriverStage::Commit, error)))
 }
 
 /// `PostgreSQL` aborts a transaction after any failed statement, and a later
@@ -394,11 +401,11 @@ async fn ensure_not_aborted<T: sea_orm::ConnectionTrait>(txn: &T) -> Result<()> 
         .map_err(|error| driver_error(DriverStage::Commit, error))
 }
 
-/// Only a commit failure whose kind proves the server rolled back (deadlock,
-/// serialization failure) is a plain driver error; anything else may have
-/// committed.
-fn commit_error(error: DriverError) -> DbError {
-    if commit_outcome_known_rolled_back(error.kind()) {
+/// Only a commit failure whose kind proves the transaction did not commit
+/// ([`commit_outcome_known_rolled_back`]) is a plain driver error; anything
+/// else may have committed.
+fn commit_error(backend: sea_orm::DatabaseBackend, error: DriverError) -> DbError {
+    if commit_outcome_known_rolled_back(backend, error.kind()) {
         DbError::Driver(error)
     } else {
         DbError::CommitOutcomeUnknown(error)
@@ -424,11 +431,8 @@ fn driver_error(stage: DriverStage, error: DbErr) -> DbError {
 
 fn transaction_delay(config: &crate::retry::RetryConfig, attempt: u32) -> Duration {
     aster_forge_utils::backoff::cap_delay(
-        aster_forge_utils::backoff::exponential_delay(
-            Duration::from_millis(config.base_delay_ms),
-            attempt,
-        ),
-        Duration::from_millis(config.max_delay_ms),
+        aster_forge_utils::backoff::exponential_delay(config.base_delay, attempt),
+        config.max_delay,
     )
 }
 
@@ -504,11 +508,34 @@ fn retry_decision(
     Some(delay)
 }
 
-fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> bool {
-    matches!(
-        kind,
-        Some(crate::DatabaseErrorKind::Deadlock | crate::DatabaseErrorKind::SerializationFailure)
-    )
+/// Whether a `COMMIT` that failed with `kind` on `backend` is known not to have committed.
+///
+/// - A deadlock or a serialization failure: the server rolled the transaction back, on every
+///   backend.
+/// - An integrity constraint checked at `COMMIT` (a `DEFERRABLE INITIALLY DEFERRED` key or
+///   unique constraint, #575):
+///   - `PostgreSQL` rolls the transaction back when its `COMMIT` fails;
+///   - `SQLite` keeps it open (only a deferred foreign key can fail there), and the failed
+///     transaction's drop queues its `ROLLBACK` on the connection ahead of any later statement,
+///     so it never commits;
+///   - `MySQL` has no deferred constraints, so its `COMMIT` never fails this way; should one,
+///     nothing proves the outcome, and it stays unknown.
+///
+/// Anything else, a lost connection above all, may have committed.
+fn commit_outcome_known_rolled_back(
+    backend: sea_orm::DatabaseBackend,
+    kind: Option<crate::DatabaseErrorKind>,
+) -> bool {
+    match kind {
+        Some(
+            crate::DatabaseErrorKind::Deadlock | crate::DatabaseErrorKind::SerializationFailure,
+        ) => true,
+        Some(kind) if kind.is_integrity_constraint() => matches!(
+            backend,
+            sea_orm::DatabaseBackend::Postgres | sea_orm::DatabaseBackend::Sqlite
+        ),
+        _ => false,
+    }
 }
 
 /// Runs a transaction callback with consistent tracing and rollback guarding.

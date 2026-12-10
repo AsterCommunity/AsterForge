@@ -57,7 +57,7 @@
 //! | Situation | Level |
 //! | --- | --- |
 //! | Background retry (lease renewal, subscription reconnect, outbox row, heartbeat) | First failure WARN; later attempts DEBUG with `attempt`, `max_attempts`, `delay_ms`; recovery INFO. |
-//! | Foreground retry whose final result is returned (`with_retry`, `with_transaction_retry`) | DEBUG per attempt. Connection setup at startup (`operation = "connect"`) stays WARN. |
+//! | Foreground retry whose final result is returned (`with_transaction_retry`, `with_effects_retry`) | DEBUG per attempt. Connection setup at startup (`operation = "connect"`) stays WARN. |
 //! | Retry refused (commit outcome unknown, budget spent, error not retryable) | DEBUG with `reason`. |
 //! | Fallback entered (Redis to local, cache to memory) | WARN once at the transition, INFO on recovery, DEBUG or TRACE per use while degraded. |
 //! | Row lock wait | A TRACE span. |

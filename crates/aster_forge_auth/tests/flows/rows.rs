@@ -47,8 +47,8 @@ pub(super) async fn password_reset_rows(backend: Backend) {
     deliver(&world, &requests).await;
 
     let mut mailed: Vec<String> = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .map(|sent| sent.to)
         .collect();
@@ -62,14 +62,14 @@ pub(super) async fn password_reset_rows(backend: Backend) {
     );
     assert!(
         world
-            .hooks
             .mails()
+            .await
             .iter()
             .all(|sent| sent.flow == MailFlow::PasswordReset && !sent.repeat)
     );
     let mut audited: Vec<i64> = world
-        .hooks
         .audits()
+        .await
         .iter()
         .map(|(_, id, _)| id.get())
         .collect();
@@ -109,8 +109,8 @@ pub(super) async fn activation_rows(backend: Backend) {
     )
     .await;
     let mut mailed: Vec<String> = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .map(|sent| sent.to)
         .collect();
@@ -122,8 +122,8 @@ pub(super) async fn activation_rows(backend: Backend) {
     );
     assert!(
         world
-            .hooks
             .mails()
+            .await
             .iter()
             .all(|sent| sent.flow == MailFlow::Activation)
     );
@@ -138,23 +138,38 @@ pub(super) async fn the_allowance_of_new_links_and_repeats(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 1, "assumed", "active").await;
+    // Each mail as it was queued: the next one supersedes it while it is unsent (#149).
+    let mut queued = Vec::new();
     for minute in 0..4 {
         world.clock.set(at(T0 + 60 * minute));
         deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+        let mails = world.mails().await;
+        if mails.len() > queued.len() {
+            queued.push(mails.last().expect("a mail").clone());
+        }
     }
-    let mails = world.hooks.mails();
     assert_eq!(
-        mails.len(),
+        queued.len(),
         3,
         "a new link, two repeats, then the allowance is used up"
     );
     assert_eq!(
-        mails.iter().map(|sent| sent.repeat).collect::<Vec<_>>(),
+        queued.iter().map(|sent| sent.repeat).collect::<Vec<_>>(),
         [false, true, true]
     );
     assert!(
-        mails.iter().all(|sent| sent.link == mails[0].link),
+        queued.iter().all(|sent| sent.link == queued[0].link),
         "the same link each time"
+    );
+    assert_eq!(
+        world
+            .mails()
+            .await
+            .iter()
+            .map(|sent| sent.superseded)
+            .collect::<Vec<_>>(),
+        [true, true, false],
+        "only the newest is left to send"
     );
     assert_eq!(
         world.reset_slots(1).await,

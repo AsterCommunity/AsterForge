@@ -72,7 +72,7 @@ impl VerificationTokenStore {
     /// - is live, with more than half of its lifetime (issue to expiry) left;
     /// - has the same target and binding, compared exactly: a change of either always issues a
     ///   new link;
-    /// - derives from the store's [`LinkKey`](crate::verification::LinkKey): after a key change
+    /// - derives from the store's link key: after a key change
     ///   it no longer does.
     ///
     /// A repeat keeps the secret and the issue, and its expiry only ever moves earlier: to
@@ -209,6 +209,7 @@ impl VerificationTokenStore {
         Ok(row.filter(|row| live(row, now)).map(|row| FoundLink {
             purpose: purpose.clone(),
             subject: VerificationSubject::stored(row.subject),
+            target: VerificationTarget::stored(row.target, row.binding),
             issue_id: IssueId::stored(row.issue_id),
         }))
     }
@@ -239,6 +240,10 @@ impl VerificationTokenStore {
             log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         token::Entity::update_many()
             .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
             .col_expr(token::Column::AttemptsLeft, Expr::value(0_i16))
@@ -266,6 +271,10 @@ async fn shorten_expiry(
     if latest >= row.expires_at {
         return Ok(row.expires_at);
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     token::Entity::update_many()
         .col_expr(token::Column::ExpiresAt, Expr::value(latest))
         .filter(key(subject, purpose))

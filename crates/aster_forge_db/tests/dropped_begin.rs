@@ -2,7 +2,7 @@
 //! for the answer to BEGIN leaves a transaction that is rolled back before the connection is used
 //! again.
 
-use aster_forge_db::transaction::{begin, begin_read_snapshot};
+use aster_forge_db::transaction::{begin, with_read_snapshot};
 use aster_forge_db::{Database, DatabaseConfig, ExecuteSql as _};
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
@@ -130,7 +130,11 @@ async fn a_dropped_begin_rolls_back(url: &str, options: &str) {
     // Each round has its own next statement: a repeated one is prepared and its text not sent.
     for (snapshot, next_use) in [(false, "SELECT 4711"), (true, "SELECT 4712")] {
         if snapshot {
-            proxy.drop_waiting(begin_read_snapshot(db)).await;
+            proxy
+                .drop_waiting(with_read_snapshot(db, async |_snapshot| {
+                    Ok::<_, aster_forge_db::DbError>(())
+                }))
+                .await;
         } else {
             proxy.drop_waiting(begin(db)).await;
         }

@@ -4,13 +4,13 @@
 use std::marker::PhantomData;
 
 use crate::discovery::extension::{DavExtensionPackage, DavExtensionSet};
-use crate::ports::backend::DavBackendError;
+use crate::ports::backend::{DavRandomWriteHandle, DavWriteSystem};
 
-use super::error::{DavCapabilityEvaluationError, DavCapabilityPlanError};
-use super::snapshot::{DavCapabilitySnapshot, plan_capabilities};
+use super::error::DavCapabilityPlanError;
+use super::snapshot::{DavCapabilitySnapshot, plan_declaration};
 use super::{
-    DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityTarget, DavLockingCapability,
-    DavPartialPutCapability, DavPatchCapability, DavPrivateUpdateRangeCapability,
+    DavCapabilityDeclaration, DavLockingCapability, DavPartialPutCapability,
+    DavPrivateUpdateRangeCapability,
 };
 
 /// Product implementation provides RFC 4918 class 1.
@@ -81,12 +81,21 @@ pub trait DavAddMemberSupport: DavClass1Support {}
 /// Product implementation provides RFC 8144 Prefer handling.
 pub trait DavPreferSupport: DavClass1Support {}
 
-/// Product implementation provides RFC 9110 byte-range partial PUT.
-pub trait DavPartialPutSupport: Send + Sync {}
-/// Product implementation provides RFC 5789 PATCH document handling.
-pub trait DavPatchSupport: Send + Sync {}
-/// Product implementation provides the private `X-Update-Range` compatibility surface.
-pub trait DavPrivateUpdateRangeSupport: Send + Sync {}
+/// Product implementation provides RFC 9110 byte-range partial PUT, through the range write of
+/// [`Self::Writes`].
+pub trait DavPartialPutSupport: Send + Sync {
+    /// The write port that runs the partial update; its
+    /// [`RangeHandle`](crate::ports::backend::DavWriteSystem::RangeHandle) decides
+    /// [`DavCapabilityProfile::RANGE_WRITES`].
+    type Writes: DavWriteSystem;
+}
+
+/// Product implementation provides the sabre/dav `X-Update-Range` partial update, through the
+/// range write of [`Self::Writes`].
+pub trait DavPrivateUpdateRangeSupport: Send + Sync {
+    /// The write port that runs the partial update, as for [`DavPartialPutSupport::Writes`].
+    type Writes: DavWriteSystem;
+}
 
 mod sealed {
     pub trait Sealed {}
@@ -106,10 +115,13 @@ pub trait DavCapabilityProfile<Provider: ?Sized>: sealed::Sealed {
     const EXTENSIONS: DavExtensionSet;
     /// Whether the profile may advertise byte-range partial PUT.
     const PARTIAL_PUT: bool;
-    /// Whether the profile may advertise RFC 5789 PATCH.
-    const PATCH: bool;
     /// Whether the profile may advertise the private `X-Update-Range` surface.
     const PRIVATE_UPDATE_RANGE: bool;
+    /// Whether the write ports of the profile's partial updates implement the range write: false
+    /// when one names a backend whose `RangeHandle` is
+    /// [`DavNoRangeWrite`](crate::ports::backend::DavNoRangeWrite). Planning refuses such a
+    /// declaration ([`DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`]).
+    const RANGE_WRITES: bool = true;
 }
 
 /// Static profile advertising no DAV compliance classes.
@@ -137,7 +149,6 @@ macro_rules! base_profile {
             const CLASS3: bool = $class3;
             const EXTENSIONS: DavExtensionSet = DavExtensionSet::empty();
             const PARTIAL_PUT: bool = false;
-            const PATCH: bool = false;
             const PRIVATE_UPDATE_RANGE: bool = false;
         }
     };
@@ -149,7 +160,6 @@ impl<Provider: ?Sized> DavCapabilityProfile<Provider> for DavNonDavProfile {
     const CLASS3: bool = false;
     const EXTENSIONS: DavExtensionSet = DavExtensionSet::empty();
     const PARTIAL_PUT: bool = false;
-    const PATCH: bool = false;
     const PRIVATE_UPDATE_RANGE: bool = false;
 }
 base_profile!(DavClass1Profile, DavClass1Support, true, false, false);
@@ -168,7 +178,6 @@ impl<Provider: DavClass2Support + DavClass3Support + ?Sized> DavCapabilityProfil
     const CLASS3: bool = true;
     const EXTENSIONS: DavExtensionSet = DavExtensionSet::empty();
     const PARTIAL_PUT: bool = false;
-    const PATCH: bool = false;
     const PRIVATE_UPDATE_RANGE: bool = false;
 }
 
@@ -307,8 +316,8 @@ where
     const CLASS3: bool = Base::CLASS3;
     const EXTENSIONS: DavExtensionSet = Base::EXTENSIONS.union(Extension::PACKAGES);
     const PARTIAL_PUT: bool = Base::PARTIAL_PUT;
-    const PATCH: bool = Base::PATCH;
     const PRIVATE_UPDATE_RANGE: bool = Base::PRIVATE_UPDATE_RANGE;
+    const RANGE_WRITES: bool = Base::RANGE_WRITES;
 }
 
 impl<Provider, Base, Extension> sealed::Class1Profile<Provider>
@@ -326,22 +335,13 @@ where
 ///
 /// ```compile_fail
 /// use aster_forge_webdav::dav_capability_profile;
-/// use aster_forge_webdav::ports::backend::DavBackendError;
 /// use aster_forge_webdav::discovery::capability::{
-///     DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
-///     DavClass1Profile, DavClass1Support, DavQuotaExtension,
+///     DavCapabilityProvider, DavClass1Profile, DavClass1Support, DavQuotaExtension,
 /// };
 /// struct MissingQuotaImplementation;
 /// impl DavClass1Support for MissingQuotaImplementation {}
 /// impl DavCapabilityProvider for MissingQuotaImplementation {
 ///     type Profile = dav_capability_profile!(DavClass1Profile; DavQuotaExtension);
-///     async fn capabilities(
-///         &self,
-///         _target: &DavCapabilityTarget,
-///         _context: &DavCapabilityContext,
-///     ) -> Result<DavCapabilityDeclaration, DavBackendError> {
-///         loop {}
-///     }
 /// }
 /// ```
 ///
@@ -349,23 +349,15 @@ where
 ///
 /// ```compile_fail
 /// use aster_forge_webdav::dav_capability_profile;
-/// use aster_forge_webdav::ports::backend::DavBackendError;
 /// use aster_forge_webdav::discovery::capability::{
-///     DavCapabilityContext, DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilityTarget,
-///     DavClass1Support, DavNonDavProfile, DavQuotaExtension, DavQuotaSupport,
+///     DavCapabilityProvider, DavClass1Support, DavNonDavProfile, DavQuotaExtension,
+///     DavQuotaSupport,
 /// };
 /// struct InvalidBase;
 /// impl DavClass1Support for InvalidBase {}
 /// impl DavQuotaSupport for InvalidBase {}
 /// impl DavCapabilityProvider for InvalidBase {
 ///     type Profile = dav_capability_profile!(DavNonDavProfile; DavQuotaExtension);
-///     async fn capabilities(
-///         &self,
-///         _target: &DavCapabilityTarget,
-///         _context: &DavCapabilityContext,
-///     ) -> Result<DavCapabilityDeclaration, DavBackendError> {
-///         loop {}
-///     }
 /// }
 /// ```
 #[macro_export]
@@ -384,8 +376,7 @@ macro_rules! dav_capability_profile {
 
 /// Profile wrapper that adds RFC 9110 byte-range partial PUT on top of `Base`.
 pub struct DavWithPartialPut<Base>(PhantomData<fn() -> Base>);
-/// Profile wrapper that adds RFC 5789 PATCH on top of `Base`.
-pub struct DavWithPatch<Base>(PhantomData<fn() -> Base>);
+
 /// Profile wrapper that adds the private `X-Update-Range` surface on top of `Base`.
 pub struct DavWithPrivateUpdateRange<Base>(PhantomData<fn() -> Base>);
 
@@ -393,21 +384,18 @@ impl<Provider: ?Sized, Base: sealed::Class1Profile<Provider>> sealed::Class1Prof
     for DavWithPartialPut<Base>
 {
 }
-impl<Provider: ?Sized, Base: sealed::Class1Profile<Provider>> sealed::Class1Profile<Provider>
-    for DavWithPatch<Base>
-{
-}
+
 impl<Provider: ?Sized, Base: sealed::Class1Profile<Provider>> sealed::Class1Profile<Provider>
     for DavWithPrivateUpdateRange<Base>
 {
 }
 
 impl<Base: sealed::Sealed> sealed::Sealed for DavWithPartialPut<Base> {}
-impl<Base: sealed::Sealed> sealed::Sealed for DavWithPatch<Base> {}
+
 impl<Base: sealed::Sealed> sealed::Sealed for DavWithPrivateUpdateRange<Base> {}
 
 macro_rules! write_profile {
-    ($wrapper:ident, $support:path, $partial:expr, $patch:expr, $private:expr) => {
+    ($wrapper:ident, $support:path, $partial:expr, $private:expr, $range:ty) => {
         impl<Provider, Base> DavCapabilityProfile<Provider> for $wrapper<Base>
         where
             Provider: $support + ?Sized,
@@ -418,83 +406,127 @@ macro_rules! write_profile {
             const CLASS3: bool = Base::CLASS3;
             const EXTENSIONS: DavExtensionSet = Base::EXTENSIONS;
             const PARTIAL_PUT: bool = $partial || Base::PARTIAL_PUT;
-            const PATCH: bool = $patch || Base::PATCH;
             const PRIVATE_UPDATE_RANGE: bool = $private || Base::PRIVATE_UPDATE_RANGE;
+            const RANGE_WRITES: bool =
+                <$range as RangeWrites<Provider>>::RANGE_WRITES && Base::RANGE_WRITES;
         }
     };
 }
 
-write_profile!(DavWithPartialPut, DavPartialPutSupport, true, false, false);
-write_profile!(DavWithPatch, DavPatchSupport, false, true, false);
+/// Whether the write port a wrapper's support trait names implements the range write.
+trait RangeWrites<Provider: ?Sized> {
+    const RANGE_WRITES: bool;
+}
+
+/// The partial PUT's write port.
+struct PartialPutWrites;
+/// The `X-Update-Range` PATCH's write port.
+struct UpdateRangeWrites;
+impl<Provider: DavPartialPutSupport + ?Sized> RangeWrites<Provider> for PartialPutWrites {
+    const RANGE_WRITES: bool =
+        <<Provider::Writes as DavWriteSystem>::RangeHandle as DavRandomWriteHandle>::IMPLEMENTED;
+}
+
+impl<Provider: DavPrivateUpdateRangeSupport + ?Sized> RangeWrites<Provider> for UpdateRangeWrites {
+    const RANGE_WRITES: bool =
+        <<Provider::Writes as DavWriteSystem>::RangeHandle as DavRandomWriteHandle>::IMPLEMENTED;
+}
+
+write_profile!(
+    DavWithPartialPut,
+    DavPartialPutSupport,
+    true,
+    false,
+    PartialPutWrites
+);
+
 write_profile!(
     DavWithPrivateUpdateRange,
     DavPrivateUpdateRangeSupport,
     false,
-    false,
-    true
+    true,
+    UpdateRangeWrites
 );
 
-#[expect(
-    async_fn_in_trait,
-    reason = "The provider is generic and intentionally preserves native async futures."
-)]
-/// Product-side source of resource-aware capability facts.
+/// A product's static capability profile: the compile-time maximum its declarations may
+/// advertise.
 ///
-/// The associated profile is the compile-time advertising maximum; runtime declarations that
-/// exceed it are rejected before planning.
+/// The support traits ([`DavClass2Support`], [`DavQuotaSupport`], …) are implemented by the
+/// provider type, so a profile that names an RFC package the product does not implement does not
+/// compile. [`plan_capabilities`] checks every declaration against it.
 pub trait DavCapabilityProvider: Send + Sync {
     /// Static maximum capability profile this provider may advertise.
     type Profile: DavCapabilityProfile<Self>;
-
-    /// Projects the product's capability declaration for one target and request context.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DavBackendError`] when the provider cannot resolve facts for the target.
-    async fn capabilities(
-        &self,
-        target: &DavCapabilityTarget,
-        context: &DavCapabilityContext,
-    ) -> Result<DavCapabilityDeclaration, DavBackendError>;
 }
 
-/// Resolves product facts and enforces the static profile maximum before planning.
+/// Plans a capability snapshot from a product's runtime declaration: the one entry, so no
+/// declaration bypasses the provider's static profile.
+///
+/// The declaration is checked against `Provider::Profile` first (compliance classes, RFC
+/// packages, partial updates and their range write), then against the protocol rules of each
+/// capability.
 ///
 /// # Errors
 ///
-/// Returns an error when provider lookup fails or its declaration exceeds the static profile.
-pub async fn plan_capabilities_with_provider<Provider: DavCapabilityProvider>(
-    provider: &Provider,
-    target: &DavCapabilityTarget,
-    context: &DavCapabilityContext,
-) -> Result<DavCapabilitySnapshot, DavCapabilityEvaluationError> {
-    let declaration = provider.capabilities(target, context).await?;
+/// [`DavCapabilityPlanError`] when the declaration exceeds the profile or breaks a capability rule.
+/// A product's declarations are a finite function of its configuration and the resource kind, so
+/// a refusal is a product bug: [`validate_capabilities`] finds it at startup, and a request that
+/// meets one anyway answers 500
+/// ([`capability_plan_error_response`](crate::wire::response::capability_plan_error_response)).
+pub fn plan_capabilities<Provider: DavCapabilityProvider>(
+    declaration: DavCapabilityDeclaration,
+) -> Result<DavCapabilitySnapshot, DavCapabilityPlanError> {
     if declaration.compliance.class1 && !Provider::Profile::CLASS1 {
-        return Err(DavCapabilityPlanError::Class1ExceedsProfile.into());
+        return Err(DavCapabilityPlanError::Class1ExceedsProfile);
     }
     if declaration.locking == DavLockingCapability::Class2 && !Provider::Profile::CLASS2 {
-        return Err(DavCapabilityPlanError::Class2ExceedsProfile.into());
+        return Err(DavCapabilityPlanError::Class2ExceedsProfile);
     }
     if declaration.compliance.class3 && !Provider::Profile::CLASS3 {
-        return Err(DavCapabilityPlanError::Class3ExceedsProfile.into());
+        return Err(DavCapabilityPlanError::Class3ExceedsProfile);
     }
     for package in declaration.extensions.iter() {
         if !Provider::Profile::EXTENSIONS.contains(package) {
-            return Err(DavCapabilityPlanError::ExtensionExceedsProfile { package }.into());
+            return Err(DavCapabilityPlanError::ExtensionExceedsProfile { package });
         }
     }
     if declaration.writes.partial_put != DavPartialPutCapability::Disabled
         && !Provider::Profile::PARTIAL_PUT
     {
-        return Err(DavCapabilityPlanError::PartialPutExceedsProfile.into());
+        return Err(DavCapabilityPlanError::PartialPutExceedsProfile);
     }
-    if declaration.writes.patch != DavPatchCapability::Disabled && !Provider::Profile::PATCH {
-        return Err(DavCapabilityPlanError::PatchExceedsProfile.into());
-    }
+
     if declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled
         && !Provider::Profile::PRIVATE_UPDATE_RANGE
     {
-        return Err(DavCapabilityPlanError::PrivateUpdateRangeExceedsProfile.into());
+        return Err(DavCapabilityPlanError::PrivateUpdateRangeExceedsProfile);
     }
-    plan_capabilities(declaration).map_err(Into::into)
+    // Fail fast: a partial update the backend cannot write is refused when it is declared, not
+    // answered with an error by every request that uses it.
+    if (declaration.writes.partial_put != DavPartialPutCapability::Disabled
+        || declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled)
+        && !Provider::Profile::RANGE_WRITES
+    {
+        return Err(DavCapabilityPlanError::PartialUpdateWithoutRangeWrite);
+    }
+    plan_declaration(declaration)
+}
+
+/// Plans every declaration a product can produce, so a refused one stops startup (or a
+/// configuration reload) instead of answering 500 to the requests that meet it.
+///
+/// A product's declarations are a finite function of its configuration and the resource kind:
+/// call this with each of them at startup and on every reload, and refuse to start or to apply
+/// the new configuration on an error.
+///
+/// # Errors
+///
+/// The first refused declaration's [`DavCapabilityPlanError`].
+pub fn validate_capabilities<Provider: DavCapabilityProvider>(
+    declarations: impl IntoIterator<Item = DavCapabilityDeclaration>,
+) -> Result<(), DavCapabilityPlanError> {
+    for declaration in declarations {
+        plan_capabilities::<Provider>(declaration)?;
+    }
+    Ok(())
 }

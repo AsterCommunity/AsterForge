@@ -238,7 +238,6 @@ proptest! {
             max_text_bytes: text,
             max_events: events,
             max_namespace_bindings: bindings,
-            reject_doctype: true,
         };
         for policy in [
             XmlSafetyPolicy { max_input_bytes: bytes, ..wide },

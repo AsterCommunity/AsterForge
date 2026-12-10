@@ -1,14 +1,15 @@
-//! Strict outbox log assertions run in their own test binary so unrelated
-//! subscriber registration and callsite-interest rebuilds cannot affect capture.
+//! Strict outbox log assertions: what the dispatch engine logs never carries a recipient, a
+//! subject or the product's error text above DEBUG.
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::ports::{deadline_in, dispatch};
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
+use crate::{
+    DEFAULT_ERROR_MAX_LEN, MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxDispatchRow,
+    MailOutboxRetryPolicy, MailRuntimeSettings, RenderedMail,
+};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
-use aster_forge_mail::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxClaim, MailOutboxDelivery, MailOutboxDispatchConfig,
-    MailOutboxDispatchRow, MailOutboxMark, MailOutboxRetryPolicy, MailRuntimeSettings,
-    RenderedMail, dispatch_mail_outbox, memory_sender,
-};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 /// The product's error: only its text, which these rows try to forge log records with.
@@ -68,7 +69,7 @@ fn config() -> MailOutboxDispatchConfig {
 fn settings() -> MailRuntimeSettings {
     MailRuntimeSettings {
         smtp_host: "smtp.example.com".to_owned(),
-        smtp_port: aster_forge_mail::SmtpPort::new::<587>(),
+        smtp_port: crate::SmtpPort::new::<587>(),
         smtp_username: String::new(),
         smtp_password: String::new(),
         from_address: "noreply@example.com".to_owned(),
@@ -109,9 +110,9 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
     for attempt_count in [0, 2] {
         let logs = CapturedLogs::new();
         let stats = logs
-            .capture_future(dispatch_mail_outbox(
+            .capture_future(dispatch(
                 &config(),
-                &memory_sender(),
+                &crate::testing::MemoryMailSender::default().sender(),
                 move |_| async move {
                     Ok::<_, ProductError>(vec![StoredRow {
                         template_code: "template\nforged".to_string(),
@@ -124,7 +125,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
                     Ok::<_, ProductError>(Some(MailOutboxClaim {
                         row,
                         fence: (),
-                        window_left: window,
+                        deadline: deadline_in(window),
                     }))
                 },
                 |_| async { Err::<(), _>(ProductError("transport\nforged\u{1b}[31m".to_owned())) },
@@ -141,7 +142,9 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
         assert_eq!(stats.retried, usize::from(attempt_count == 0));
         assert_eq!(stats.failed, usize::from(attempt_count == 2));
         let text = logs.text();
-        assert_eq!(text.lines().count(), 6, "{text}");
+        // The product's error, the decision, the WARN and the pass's summary: no per-row
+        // claim or start line (#100).
+        assert_eq!(text.lines().count(), 4, "{text}");
         assert_eq!(
             text.lines()
                 .filter(|line| line.starts_with("WARN "))
@@ -149,8 +152,8 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
             1,
             "{text}"
         );
-        assert!(text.contains("dispatching due mail outbox rows"), "{text}");
-        assert!(text.contains("claimed mail outbox row"), "{text}");
+        assert!(text.contains("mail outbox rows processed"), "{text}");
+        assert!(!text.contains("claimed mail outbox row"), "{text}");
         assert!(
             text.contains("mail outbox delivery failure decided"),
             "{text}"
@@ -178,10 +181,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
         assert!(text.contains("transport\\nforged"), "{text}");
         // An invalid historical template code is escaped in the delivery span.
         assert!(text.contains("template\\nforged"), "{text}");
-        assert!(
-            text.contains("finished dispatching due mail outbox rows"),
-            "{text}"
-        );
+        assert!(text.contains("mail outbox rows processed"), "{text}");
         assert!(!text.contains("template\nforged"), "{text}");
         assert!(!text.contains("transport\nforged"), "{text}");
         assert!(!text.contains('\u{1b}'));
@@ -193,15 +193,15 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
 async fn an_idle_tick_logs_at_trace_only() {
     let logs = CapturedLogs::new();
     let stats = logs
-        .capture_future(dispatch_mail_outbox(
+        .capture_future(dispatch(
             &config(),
-            &memory_sender(),
+            &crate::testing::MemoryMailSender::default().sender(),
             |_| async { Ok::<Vec<StoredRow>, ProductError>(Vec::new()) },
             |row, window| async move {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row,
                     fence: (),
-                    window_left: window,
+                    deadline: deadline_in(window),
                 }))
             },
             |_| async { Ok::<(), ProductError>(()) },
@@ -236,18 +236,18 @@ async fn no_address_or_subject_at_any_level() {
     let mark_sent_calls = &mark_sent_calls;
     let logs = CapturedLogs::new();
     let stats = logs
-        .capture_future(dispatch_mail_outbox(
+        .capture_future(dispatch(
             &MailOutboxDispatchConfig {
                 mark_sent_retry_delays_ms: &[0, 0],
                 ..config()
             },
-            &memory_sender(),
+            &crate::testing::MemoryMailSender::default().sender(),
             |_| async { Ok::<_, ProductError>(vec![row(0), StoredRow { id: 8, ..row(1) }]) },
             |row, window| async move {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row,
                     fence: (),
-                    window_left: window,
+                    deadline: deadline_in(window),
                 }))
             },
             move |delivery: MailOutboxDelivery<StoredRow>| async move {
@@ -307,15 +307,15 @@ async fn the_retry_events_carry_the_fields() {
     for (attempt_count, level) in [(0, Level::Warn), (1, Level::Debug)] {
         let logs = CapturedLogs::new();
         let stats = logs
-            .capture_future(dispatch_mail_outbox(
+            .capture_future(dispatch(
                 &config(),
-                &memory_sender(),
+                &crate::testing::MemoryMailSender::default().sender(),
                 move |_| async move { Ok::<_, ProductError>(vec![row(attempt_count)]) },
                 |row, window| async move {
                     Ok::<_, ProductError>(Some(MailOutboxClaim {
                         row,
                         fence: (),
-                        window_left: window,
+                        deadline: deadline_in(window),
                     }))
                 },
                 |_| async { Err::<(), _>(ProductError("render failed".to_owned())) },

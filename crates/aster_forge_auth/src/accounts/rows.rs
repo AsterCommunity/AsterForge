@@ -1,13 +1,13 @@
 //! Every statement on `aster_forge_auth_accounts`. The entity is private to this module, so no
 //! other code can read the table without going through [`live`]: a deleted account is invisible
-//! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`], [`lock_deleted`]
+//! to every lookup and lock. The taken-key check of [`insert`], [`lock_deleted`]
 //! (the purge's lock, which holds deleted accounts only), [`lock_unheld`] (the session cleanup's
 //! lock, which reads ids only), the page of deleted accounts and the labels for history are the
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{
-    Inserted, LockedOne, LockingSelect as _, insert_locked, supports_row_locks,
+    Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked, supports_row_locks,
 };
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
@@ -98,18 +98,6 @@ pub(super) async fn find_login(
     }))
 }
 
-/// Whether any row exists, deleted accounts included.
-pub(super) async fn any_ever(conn: &impl ConnectionTrait) -> Result<bool> {
-    Ok(Entity::find()
-        .select_only()
-        .column(Column::Id)
-        .limit(1)
-        .into_tuple::<i64>()
-        .one(conn)
-        .await?
-        .is_some())
-}
-
 /// Locks the live account `id` and reads the clock after the lock.
 pub(crate) async fn lock(
     txn: &impl InTransaction,
@@ -154,11 +142,46 @@ pub(crate) async fn lock_unheld(
     Ok(held)
 }
 
+/// The id of the live account named `username`: the removal of accounts that never activated
+/// finds a hold's account so. A plain read; the removal locks the account by its id next, and
+/// judges it under that lock.
+#[cfg(feature = "flows")]
+pub(in crate::accounts) async fn live_id_named(
+    conn: &impl ConnectionTrait,
+    username: &str,
+) -> Result<Option<AccountId>> {
+    Ok(live()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::Username.eq(username))
+        .into_tuple::<i64>()
+        .one(conn)
+        .await?
+        .map(AccountId::new))
+}
+
+/// Deletes the row of the live account `id` for good: the removal of an account that never
+/// activated, which holds its lock and judged it under the lock. Whether it deleted the row.
+#[cfg(feature = "flows")]
+pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<bool> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: auth store, #585: the never-activated account's row by id under its account lock"
+    )]
+    let removed = Entity::delete_many()
+        .filter(Column::Id.eq(id.get()))
+        .filter(Column::DeletedAt.is_null())
+        .exec(txn)
+        .await?
+        .rows_affected;
+    Ok(removed == 1)
+}
+
 /// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked
 /// whatever its state and judged afterwards, so a deletion that commits while the lock waits is
 /// seen on every backend (`PostgreSQL` would skip a row whose old version fails a filter, without
 /// waiting for it).
-pub(super) async fn lock_deleted(
+pub(crate) async fn lock_deleted(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
@@ -192,12 +215,23 @@ pub(super) enum Insert {
 /// the address is, a generated key was (the id behind a lagging `PostgreSQL` sequence, or the
 /// public id): it inserts once more with new ones, and a second refusal is
 /// [`AccountStoreError::GeneratedKeyTaken`].
+///
+/// `registration_ends` is the account's registration window end ([`Account::registration_expires_at`]):
+/// `Some` exactly for an account created awaiting activation.
 pub(super) async fn insert(
     txn: &impl InTransaction,
     clock: &Clock,
     new: NewAccount<'_>,
+    registration_ends: Option<DateTime<Utc>>,
 ) -> Result<Insert> {
-    insert_with_ids(txn, clock, new, AccountPublicId::generate).await
+    insert_with_ids(
+        txn,
+        clock,
+        new,
+        registration_ends,
+        AccountPublicId::generate,
+    )
+    .await
 }
 
 /// How many times [`insert`] tries, with new generated keys each time.
@@ -208,24 +242,30 @@ async fn insert_with_ids(
     txn: &impl InTransaction,
     clock: &Clock,
     new: NewAccount<'_>,
+    registration_ends: Option<DateTime<Utc>>,
     mut next_id: impl FnMut() -> AccountPublicId,
 ) -> Result<Insert> {
     for _ in 0..INSERT_ATTEMPTS {
         let public_id = next_id();
-        let Some(inserted) = insert_locked(txn, new_row(new, public_id)).await? else {
+        let Some(inserted) = insert_locked(txn, new_row(new, public_id, registration_ends)).await?
+        else {
             match taken_key(txn, new).await? {
                 Some(taken) => return Ok(taken),
                 // Neither the name nor the address: a generated key (the id or the public id).
                 None => continue,
             }
         };
-        return stamp_new(clock, new, public_id, inserted).await;
+        return stamp_new(clock, new, registration_ends, public_id, inserted).await;
     }
     Err(AccountStoreError::GeneratedKeyTaken)
 }
 
 /// The row [`insert`] writes, with placeholder times.
-fn new_row(new: NewAccount<'_>, public_id: AccountPublicId) -> ActiveModel {
+fn new_row(
+    new: NewAccount<'_>,
+    public_id: AccountPublicId,
+    registration_ends: Option<DateTime<Utc>>,
+) -> ActiveModel {
     ActiveModel {
         public_id: Set(public_id.to_string()),
         username: Set(new.username.as_str().to_owned()),
@@ -240,6 +280,8 @@ fn new_row(new: NewAccount<'_>, public_id: AccountPublicId) -> ActiveModel {
         deleted_at: Set(None),
         created_at: Set(DateTime::UNIX_EPOCH),
         updated_at: Set(DateTime::UNIX_EPOCH),
+        registration_expires_at: Set(registration_ends),
+        access_review_due: Set(false),
         ..Default::default()
     }
 }
@@ -258,7 +300,10 @@ async fn taken_key(txn: &impl InTransaction, new: NewAccount<'_>) -> Result<Opti
 }
 
 /// Whether a row matches `condition`, read with a shared lock where the backend has row locks.
-async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Result<bool> {
+pub(in crate::accounts) async fn exists_shared(
+    txn: &impl InTransaction,
+    condition: SimpleExpr,
+) -> Result<bool> {
     let mut select = Entity::find().filter(condition);
     if supports_row_locks(txn.get_database_backend()) {
         select = select.lock(LockType::Share);
@@ -270,6 +315,7 @@ async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Resul
 async fn stamp_new(
     clock: &Clock,
     new: NewAccount<'_>,
+    registration_ends: Option<DateTime<Utc>>,
     public_id: AccountPublicId,
     inserted: Inserted<'_, Entity>,
 ) -> Result<Insert> {
@@ -295,6 +341,8 @@ async fn stamp_new(
         must_change_password: new.must_change_password,
         session_version: SessionVersion::new(1),
         created_at,
+        registration_expires_at: registration_ends,
+        access_review_due: false,
     };
     Ok(Insert::Inserted(account, created_at))
 }
@@ -306,11 +354,93 @@ pub(crate) async fn set_session_version(
     version: i64,
     now: DateTime<Utc>,
 ) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     Entity::update_many()
         .col_expr(Column::SessionVersion, Expr::value(version))
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::Id.eq(id.get()))
         .exec(txn)
+        .await?;
+    Ok(())
+}
+
+/// Marks the address of an account the transaction holds as proven at `now`; its registration is
+/// no longer pending, so its window end goes.
+#[cfg(feature = "flows")]
+pub(super) async fn set_proven(
+    txn: &impl InTransaction,
+    id: AccountId,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: auth store, #585: the held account's row by id, its address marked proven"
+    )]
+    Entity::update_many()
+        .col_expr(
+            Column::EmailStanding,
+            Expr::value(super::list::StandingKind::Proven.as_str()),
+        )
+        .col_expr(Column::EmailProvenAt, Expr::value(now))
+        .col_expr(
+            Column::RegistrationExpiresAt,
+            Expr::value(Option::<DateTime<Utc>>::None),
+        )
+        .col_expr(Column::UpdatedAt, Expr::value(now))
+        .filter(Column::Id.eq(id.get()))
+        .exec(txn)
+        .await?;
+    Ok(())
+}
+
+/// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
+/// password change due, no pending address, the address proven (an account awaiting activation leaves its window),
+/// and the access review due. The session version is the caller's (`bump_session_version`).
+#[cfg(feature = "flows")]
+pub(super) async fn set_reset_password(
+    txn: &impl InTransaction,
+    id: AccountId,
+    hash: &PasswordHash,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let hash = hash.as_str().to_owned();
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .update(txn, |update| {
+            update
+                .col_expr(Column::PasswordHash, Expr::value(hash.clone()))
+                .col_expr(Column::MustChangePassword, Expr::value(false))
+                .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None))
+                .col_expr(
+                    Column::EmailStanding,
+                    Expr::value(super::list::StandingKind::Proven.as_str()),
+                )
+                .col_expr(Column::EmailProvenAt, Expr::value(now))
+                .col_expr(
+                    Column::RegistrationExpiresAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::AccessReviewDue, Expr::value(true))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+        })
+        .await?;
+    Ok(())
+}
+
+/// Clears the access review of an account the transaction holds, at `now`.
+pub(super) async fn clear_access_review(
+    txn: &impl InTransaction,
+    id: AccountId,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .update(txn, |update| {
+            update
+                .col_expr(Column::AccessReviewDue, Expr::value(false))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+        })
         .await?;
     Ok(())
 }
@@ -322,6 +452,10 @@ pub(super) async fn replace_hash(
     old: &str,
     new: &PasswordHash,
 ) -> Result<bool> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     let updated = Entity::update_many()
         .col_expr(Column::PasswordHash, Expr::value(new.as_str()))
         .filter(Column::Id.eq(id.get()))
@@ -371,6 +505,8 @@ impl TryFrom<Model> for Account {
                 .map(SessionVersion::new)
                 .ok_or_else(|| corrupt("session_version"))?,
             created_at: row.created_at,
+            registration_expires_at: row.registration_expires_at,
+            access_review_due: row.access_review_due,
         })
     }
 }
@@ -407,6 +543,8 @@ impl TryFrom<Model> for DeletedAccount {
     }
 }
 
+#[cfg(feature = "flows")]
+pub(in crate::accounts) mod flow_writes;
 mod list;
 
 #[cfg(feature = "migrations")]

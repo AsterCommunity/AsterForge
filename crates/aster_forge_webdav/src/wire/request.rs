@@ -2,13 +2,19 @@
 
 use http::{HeaderMap, Method, Uri};
 
-use crate::ports::event::DavOperation;
+use crate::observe::DavOperation;
 use crate::wire::headers::{
     DavProtocolError, Depth, Destination, IfHeader, destination_relative_path, parse_copy_depth,
-    parse_delete_depth, parse_if_header, parse_lock_depth, parse_move_depth, parse_overwrite,
-    parse_propfind_depth, strip_mount_prefix,
+    parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
+    strip_mount_prefix,
 };
 use crate::{path::DavPath, wire::headers::DavOverwrite};
+
+mod origin;
+
+#[cfg(any(feature = "actix", feature = "axum"))]
+pub(crate) use origin::request_origin;
+pub use origin::{DavRequestOrigin, DavRequestOriginError};
 
 /// `WebDAV` method recognized by the protocol layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,22 +418,13 @@ impl Iterator for DavMethodSetIter {
     }
 }
 
-/// Request origin needed for same-origin tagged URI and destination validation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DavRequestOrigin {
-    /// Request scheme, resolved from the URI or forwarded headers.
-    pub scheme: String,
-    /// Request authority used for absolute URI and `Destination` comparison.
-    pub host: String,
-}
-
 /// Parsed request target shared by known and unknown method handling.
 ///
 /// Only [`DavRequestHead::parse_target`] builds one, so its path is the request's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavRequestTarget<'a> {
     target: DavPath,
-    /// Origin used for same-origin validation of absolute targets and destinations.
+    /// The server's configured origin, for absolute `Destination` and `If` URIs.
     pub origin: DavRequestOrigin,
     /// Mount prefix the target was stripped of, for rebuilding external hrefs.
     pub mount_path: &'a str,
@@ -444,7 +441,10 @@ pub struct DavRequestHead {
     target: DavPath,
     /// Origin used for same-origin validation.
     pub origin: DavRequestOrigin,
-    /// Parsed `Depth` header, when the method contract accepts one.
+    /// Parsed `Depth` header of a PROPFIND, COPY, MOVE or DELETE. A LOCK reads its `Depth` only
+    /// when it creates a lock: "A server MUST ignore the Depth header on a LOCK refresh"
+    /// ([RFC 4918 §9.10.2](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.2)), and whether a
+    /// LOCK is a refresh depends on its body.
     pub depth: Option<Depth>,
     /// The `Overwrite` header of a COPY or MOVE, with its default `T` applied when it is absent
     /// (RFC 4918 §10.6), so no caller picks a default. Other methods ignore the header and carry
@@ -454,7 +454,32 @@ pub struct DavRequestHead {
     pub destination: Option<Destination>,
     /// Parsed `If` header with tags and state tokens, when present.
     pub if_header: Option<IfHeader>,
+    /// The headers the method runners read only when the request needs them
+    /// ([`METHOD_HEADERS`]); never `Authorization`, `Cookie` or any other header, so the head can
+    /// be logged.
+    method_headers: HeaderMap,
 }
+
+/// The headers a method runner reads only when the request needs them: a LOCK's `Depth` and
+/// `Timeout` (a refresh ignores `Depth`, RFC 4918 §9.10.2), an UNLOCK's `Lock-Token`, and the
+/// representation and conditional headers of a write, among them a partial update's
+/// `Content-Range`, `Content-Type` and `X-Update-Range`. The head keeps these and nothing else.
+const METHOD_HEADERS: [http::header::HeaderName; 14] = [
+    http::header::HeaderName::from_static("depth"),
+    http::header::HeaderName::from_static("timeout"),
+    http::header::HeaderName::from_static("lock-token"),
+    http::header::IF_MATCH,
+    http::header::IF_NONE_MATCH,
+    http::header::IF_MODIFIED_SINCE,
+    http::header::IF_UNMODIFIED_SINCE,
+    http::header::IF_RANGE,
+    http::header::RANGE,
+    http::header::CONTENT_LENGTH,
+    http::header::CONTENT_RANGE,
+    http::header::CONTENT_TYPE,
+    http::header::HeaderName::from_static("x-update-range"),
+    http::header::HeaderName::from_static("x-expected-entity-length"),
+];
 
 impl DavRequestTarget<'_> {
     /// Mount-relative `WebDAV` path decoded from the request URI.
@@ -469,6 +494,11 @@ impl DavRequestHead {
     #[must_use]
     pub const fn target(&self) -> &DavPath {
         &self.target
+    }
+
+    /// The request's [`METHOD_HEADERS`], for the method runners.
+    pub(crate) const fn method_headers(&self) -> &HeaderMap {
+        &self.method_headers
     }
 
     /// Parses a mount-relative target before method dispatch or product code runs.
@@ -508,7 +538,6 @@ impl DavRequestHead {
             DavMethod::Copy => Some(parse_copy_depth(headers)?),
             DavMethod::Move => Some(parse_move_depth(headers)?),
             DavMethod::Delete => Some(parse_delete_depth(headers)?),
-            DavMethod::Lock => Some(parse_lock_depth(headers)?),
             _ => None,
         };
         let (overwrite, destination) = match method {
@@ -517,8 +546,7 @@ impl DavRequestHead {
                 Some(destination_relative_path(
                     headers,
                     request_target.mount_path,
-                    &request_target.origin.scheme,
-                    &request_target.origin.host,
+                    &request_target.origin,
                 )?),
             ),
             _ => (DavOverwrite::Allowed, None),
@@ -532,6 +560,18 @@ impl DavRequestHead {
             overwrite,
             destination,
             if_header: parse_if_header(headers)?,
+            method_headers: method_headers(headers),
         })
     }
+}
+
+/// The [`METHOD_HEADERS`] of `headers`, every line of each.
+fn method_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut kept = HeaderMap::new();
+    for name in METHOD_HEADERS {
+        for value in headers.get_all(&name) {
+            kept.append(name.clone(), value.clone());
+        }
+    }
+    kept
 }

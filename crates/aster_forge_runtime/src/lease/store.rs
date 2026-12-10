@@ -2,10 +2,11 @@
 
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -390,6 +391,10 @@ async fn acquire_existing_lease(
     let owner_or_expired = Condition::any()
         .add(Column::OwnerId.eq(owner_id.as_str()))
         .add(Column::ExpiresAt.lte(now));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one lease row by lease id, fenced on generation and owner or expiry"
+    )]
     let update = Entity::update_many()
         .col_expr(Column::OwnerId, Expr::value(owner_id.as_str()))
         .col_expr(Column::ExpiresAt, Expr::value(expires_at))
@@ -433,6 +438,10 @@ async fn renew_lease(
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
 ) -> aster_forge_db::Result<bool> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one lease row by its fence (lease id, owner, generation)"
+    )]
     let update = Entity::update_many()
         .col_expr(Column::ExpiresAt, Expr::value(expires_at))
         .col_expr(Column::LastRenewedAt, Expr::value(now))
@@ -459,6 +468,10 @@ async fn release_lease(
     fence: &RuntimeLeaseFence,
     now: DateTime<Utc>,
 ) -> aster_forge_db::Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one lease row by its fence (lease id, owner, generation)"
+    )]
     Entity::update_many()
         .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
         .col_expr(Column::UpdatedAt, Expr::value(now))

@@ -284,3 +284,107 @@ fn every_kind_has_a_distinct_snake_case_name() {
             .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
     }));
 }
+
+/// The safe methods of RFC 9110 §9.2.1 are the only ones left alone, whichever `http` version
+/// the method comes from (#615: one check for Actix and Axum).
+#[test]
+fn only_the_safe_methods_are_safe_for_both_method_types() {
+    for method in ["GET", "HEAD", "OPTIONS", "TRACE"] {
+        assert!(!super::is_unsafe_method(
+            &http::Method::from_bytes(method.as_bytes()).unwrap()
+        ));
+        assert!(!super::is_unsafe_method(&method));
+    }
+    for method in [
+        "POST", "PUT", "PATCH", "DELETE", "CONNECT", "PROPFIND", "get",
+    ] {
+        assert!(super::is_unsafe_method(
+            &http::Method::from_bytes(method.as_bytes()).unwrap()
+        ));
+    }
+    #[cfg(feature = "actix")]
+    {
+        assert!(!super::is_unsafe_method(&actix_web::http::Method::GET));
+        assert!(super::is_unsafe_method(&actix_web::http::Method::POST));
+    }
+}
+
+/// The request origin a policy names is bounded and normalized before it is compared.
+#[test]
+fn the_request_origin_is_bounded_and_normalized() {
+    assert_eq!(
+        super::request_origin("https", "forge.example.com").unwrap(),
+        "https://forge.example.com"
+    );
+    assert_eq!(
+        super::request_origin("https", &"h".repeat(513))
+            .unwrap_err()
+            .kind(),
+        CsrfErrorKind::RequestHostInvalid
+    );
+    assert_eq!(
+        super::request_origin(&"x".repeat(17), "forge.example.com")
+            .unwrap_err()
+            .kind(),
+        CsrfErrorKind::RequestSchemeInvalid
+    );
+}
+
+/// The own origin is the configured one, or the host the request arrived with: under
+/// `RequestHost` the `Host` header (the URI authority without one) is the service's own over
+/// `http` or `https`; under `Configured` that `Host` means nothing.
+#[test]
+fn the_own_origin_is_configured_or_the_arrival_host() {
+    let request_host = RequestSourcePolicy {
+        own_origin: OwnOrigin::RequestHost,
+        public_site_origins: Vec::new(),
+        mode: RequestSourceMode::Required,
+    };
+    let configured = RequestSourcePolicy {
+        own_origin: OwnOrigin::Configured {
+            scheme: "https".to_owned(),
+            host: "forge.example.com".to_owned(),
+        },
+        ..request_host.clone()
+    };
+    let check = |policy: &RequestSourcePolicy, origin: &str, host: Option<&str>| {
+        ensure_request_source(Some(origin), None, None, policy, host).map_err(|error| error.kind())
+    };
+    let host = super::arrival_host(Some(b"evil.example".as_slice()), Some("forge.example.com"));
+    assert_eq!(host, Some("evil.example"), "the Host header wins");
+    assert_eq!(
+        super::arrival_host(None, Some("forge.example.com")),
+        Some("forge.example.com")
+    );
+
+    for origin in ["https://forge.example.com", "http://forge.example.com"] {
+        assert_eq!(
+            check(&request_host, origin, Some("forge.example.com")),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        check(
+            &request_host,
+            "https://evil.example",
+            Some("forge.example.com")
+        ),
+        Err(CsrfErrorKind::RequestOriginUntrusted)
+    );
+    assert_eq!(
+        check(&request_host, "https://forge.example.com", None),
+        Err(CsrfErrorKind::RequestOriginUntrusted)
+    );
+    assert_eq!(
+        check(
+            &configured,
+            "https://forge.example.com",
+            Some("evil.example")
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check(&configured, "https://evil.example", Some("evil.example")),
+        Err(CsrfErrorKind::RequestOriginUntrusted)
+    );
+}

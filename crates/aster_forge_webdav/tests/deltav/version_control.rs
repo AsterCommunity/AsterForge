@@ -63,7 +63,7 @@ fn version_control_plans_versionable_and_already_controlled_targets() {
         Err(DavVersionControlPlanError::MethodNotAllowed)
     );
 
-    let unsupported = plan_capabilities(DavCapabilityDeclaration::new(
+    let unsupported = plan_capabilities::<Unlimited>(DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(&[DavMethod::Options]),
     ))
@@ -106,14 +106,15 @@ struct RecordingVersionControlPort {
     result: Result<DavVersionControlResult, DavWriteError>,
 }
 
-#[async_trait]
 impl DavVersionControlPort for RecordingVersionControlPort {
-    async fn version_control(
+    fn version_control(
         &self,
         plan: DavVersionControlPlan,
-    ) -> Result<DavVersionControlResult, DavWriteError> {
-        self.seen.lock().expect("recording lock").push(plan);
-        self.result.clone()
+    ) -> impl Future<Output = Result<DavVersionControlResult, DavWriteError>> + Send {
+        std::future::ready({
+            self.seen.lock().expect("recording lock").push(plan);
+            self.result.clone()
+        })
     }
 }
 
@@ -139,6 +140,7 @@ fn version_control_executor_passes_the_plan_once_and_preserves_its_error() {
         DavWriteError::from(DavBackendError::new(DavBackendErrorKind::Conflict)),
         DavLockRefusal::TokenNotSubmitted {
             lock_root: DavPath::new("/locked/").expect("lock root"),
+            checked: DavPath::new("/locked/").expect("checked resource"),
         }
         .into(),
     ] {
@@ -183,7 +185,7 @@ fn checked_in_mutations_cover_every_auto_version_mode_and_lock_state() {
 
     let mut declaration = checked_in.declaration().clone();
     declaration.versioning.auto_version = DavAutoVersion::CheckoutCheckin;
-    let auto = plan_capabilities(declaration).expect("auto-version snapshot");
+    let auto = plan_capabilities::<Unlimited>(declaration).expect("auto-version snapshot");
     assert_eq!(
         plan_versioning_method(&auto, DavMethod::Put),
         Ok(DavVersioningMethodPlan::AutoCheckoutCheckin)
@@ -214,7 +216,7 @@ fn checked_in_mutations_cover_every_auto_version_mode_and_lock_state() {
         let mut declaration = checked_in.declaration().clone();
         declaration.versioning.auto_version = auto_version;
         declaration.versioning.write_locked = write_locked;
-        let snapshot = plan_capabilities(declaration).expect("auto-version snapshot");
+        let snapshot = plan_capabilities::<Unlimited>(declaration).expect("auto-version snapshot");
         assert_eq!(
             plan_versioning_method(&snapshot, DavMethod::Put),
             Ok(expected)
@@ -223,7 +225,8 @@ fn checked_in_mutations_cover_every_auto_version_mode_and_lock_state() {
 
     let mut locked_checkout = checked_in.declaration().clone();
     locked_checkout.versioning.auto_version = DavAutoVersion::LockedCheckout;
-    let locked_checkout = plan_capabilities(locked_checkout).expect("unlocked target snapshot");
+    let locked_checkout =
+        plan_capabilities::<Unlimited>(locked_checkout).expect("unlocked target snapshot");
     assert_eq!(
         plan_versioning_method(&locked_checkout, DavMethod::Put),
         Err(DavVersioningPrecondition::CannotModifyVersionControlledContent)
@@ -255,8 +258,8 @@ fn checked_out_mutations_and_unlock_use_explicit_automatic_checkout_lock_facts()
     auto_checkout_lock.versioning.auto_version = DavAutoVersion::CheckoutUnlockedCheckin;
     auto_checkout_lock.versioning.write_locked = true;
     auto_checkout_lock.versioning.auto_checkout_lock = true;
-    let auto_checkout_lock =
-        plan_capabilities(auto_checkout_lock).expect("automatic checkout lock snapshot");
+    let auto_checkout_lock = plan_capabilities::<Unlimited>(auto_checkout_lock)
+        .expect("automatic checkout lock snapshot");
     assert_eq!(
         plan_versioning_method(&auto_checkout_lock, DavMethod::Unlock),
         Ok(DavVersioningMethodPlan::AutoCheckinOnUnlock)
@@ -301,7 +304,8 @@ fn immutable_version_mutations_cover_modify_rename_copy_and_delete_policy() {
     );
     let mut delete_allowed = version.declaration().clone();
     delete_allowed.versioning.allow_version_delete = true;
-    let delete_allowed = plan_capabilities(delete_allowed).expect("version DELETE snapshot");
+    let delete_allowed =
+        plan_capabilities::<Unlimited>(delete_allowed).expect("version DELETE snapshot");
     assert_eq!(
         plan_versioning_method(&delete_allowed, DavMethod::Delete),
         Ok(DavVersioningMethodPlan::DeleteVersion)

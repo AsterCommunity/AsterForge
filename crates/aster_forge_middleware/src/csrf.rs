@@ -1,23 +1,29 @@
 //! Framework-neutral CSRF token and request-source validation.
-use http::{
-    Method,
-    header::{HeaderName, InvalidHeaderName},
-};
+//!
+//! The checks themselves are crate-private: products reach each operation through one adapter
+//! entry point (`csrf::actix` or `csrf::axum`, #615).
+// Without an adapter the crate-private checks have no caller.
+#![cfg_attr(
+    all(not(test), not(any(feature = "actix", feature = "axum"))),
+    expect(dead_code, reason = "only the Actix and Axum adapters call the checks")
+)]
+use http::header::{HeaderName, InvalidHeaderName};
 use rand::RngExt;
-use std::sync::OnceLock;
 
 #[cfg(feature = "actix")]
 pub mod actix;
 #[cfg(feature = "axum")]
 pub mod axum;
 
-/// Default CSRF cookie name used by compatibility helpers.
+/// The cookie name of [`CsrfTokenNames::default`].
 ///
-/// Prefer [`CsrfTokenNames`] when a product can share a browser origin with another Aster service.
+/// A product that can share a browser origin with another Aster service configures its own
+/// [`CsrfTokenNames`].
 pub const CSRF_COOKIE: &str = "aster_csrf";
-/// Default CSRF request header name used by compatibility helpers.
+/// The header name of [`CsrfTokenNames::default`].
 ///
-/// Prefer [`CsrfTokenNames`] when a product can share a browser origin with another Aster service.
+/// A product that can share a browser origin with another Aster service configures its own
+/// [`CsrfTokenNames`].
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
 const DEFAULT_CSRF_HEADER_LOWER: &str = "x-csrf-token";
 
@@ -217,22 +223,12 @@ impl Default for CsrfTokenNames {
     }
 }
 
-/// Returns the shared default CSRF token names.
-///
-/// This is intended for compatibility helpers and tests. Product integrations that support
-/// service-specific names should construct and store their own [`CsrfTokenNames`] instead.
-pub fn default_csrf_token_names() -> &'static CsrfTokenNames {
-    static DEFAULT_NAMES: OnceLock<CsrfTokenNames> = OnceLock::new();
-    DEFAULT_NAMES.get_or_init(CsrfTokenNames::default)
-}
-
-/// Returns whether `method` can mutate state and should be protected by CSRF checks.
+/// Returns whether `method` can mutate state and should be protected by CSRF checks: anything
+/// but the safe methods of RFC 9110 §9.2.1 (`GET`, `HEAD`, `OPTIONS`, `TRACE`). It takes any
+/// method type, so Axum's (`http` 1) and Actix's (`http` 0.2) both pass as they are.
 #[must_use]
-pub fn is_unsafe_method(method: &Method) -> bool {
-    !matches!(
-        *method,
-        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
-    )
+pub fn is_unsafe_method(method: &impl AsRef<str>) -> bool {
+    !matches!(method.as_ref(), "GET" | "HEAD" | "OPTIONS" | "TRACE")
 }
 
 /// Builds a URL-safe random CSRF token.
@@ -253,7 +249,7 @@ pub fn build_csrf_token() -> String {
 /// # Errors
 ///
 /// Returns [`CsrfError`] when a header is too long, malformed, missing when required, or untrusted.
-pub fn ensure_headers_allowed(
+pub(crate) fn ensure_headers_allowed(
     origin: Option<&str>,
     referer: Option<&str>,
     sec_fetch_site: Option<&str>,
@@ -269,6 +265,95 @@ pub fn ensure_headers_allowed(
         public_site_origins,
         mode,
     ))
+}
+
+/// Where a request may come from: the service's own origin and further trusted origins. Both
+/// adapters take it the same way (#615 follow-up).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestSourcePolicy {
+    /// The service's own origin.
+    pub own_origin: OwnOrigin,
+    /// Further trusted origins, already normalized (the public site, a separate frontend).
+    pub public_site_origins: Vec<String>,
+    /// Whether a trusted `Origin` or `Referer` is required.
+    pub mode: RequestSourceMode,
+}
+
+/// The service's own origin, which a request's `Origin` or `Referer` may name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnOrigin {
+    /// The product's configured public origin: the scheme and host browsers use (`https` behind
+    /// a TLS-terminating proxy). Use it once the product has one; then the request's `Host` is
+    /// not trusted.
+    Configured {
+        /// The scheme browsers use to reach the service.
+        scheme: String,
+        /// The host and port browsers use to reach the service.
+        host: String,
+    },
+    /// The host the request arrived with: its `Host` header (the URI authority over HTTP/2),
+    /// never `Forwarded` or `X-Forwarded-*`. For a product without a configured public origin
+    /// yet (a fresh install, before the admin sets the public URL): an `Origin` or `Referer`
+    /// whose host and port equal it, over `http` or `https`, is the service's own.
+    ///
+    /// This is sound against CSRF: a cross-site page cannot set `Host`, and the forwarded headers
+    /// it could name are never read. Behind a proxy that rewrites `Host`, it refuses (configure
+    /// the public origin); it never lets a foreign origin through. Trust in `Host` is unsafe for
+    /// building URLs, not for this comparison.
+    RequestHost,
+}
+
+/// Checks a request's `Origin`, `Referer` and `Sec-Fetch-Site` values (`None` when absent; an
+/// opaque non-UTF-8 value is passed as `"\u{fffd}"`, which never validates) against `policy`;
+/// `request_host` is the host the request arrived with (its `Host` header, or the URI authority),
+/// read by the adapter. The one source check both adapters translate their requests into.
+///
+/// # Errors
+///
+/// Returns [`CsrfError`] when the own origin is malformed, or a header is too long, malformed,
+/// missing when required, or untrusted.
+pub(crate) fn ensure_request_source(
+    origin: Option<&str>,
+    referer: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    policy: &RequestSourcePolicy,
+    request_host: Option<&str>,
+) -> Result<()> {
+    let trusted = match &policy.own_origin {
+        OwnOrigin::Configured { scheme, host } => Some((request_origin(scheme, host)?, None)),
+        OwnOrigin::RequestHost => match request_host {
+            Some(host) => Some((
+                request_origin("https", host)?,
+                Some(request_origin("http", host)?),
+            )),
+            // No host to compare: only the public origins are trusted.
+            None => None,
+        },
+    };
+    let (own, other_scheme) = trusted.unwrap_or_default();
+    let mut public_site_origins = std::borrow::Cow::Borrowed(policy.public_site_origins.as_slice());
+    if let Some(other) = other_scheme {
+        public_site_origins.to_mut().push(other);
+    }
+    ensure_headers_allowed(
+        origin,
+        referer,
+        sec_fetch_site,
+        &own,
+        &public_site_origins,
+        policy.mode,
+    )
+}
+
+/// The host a request arrived with: its `Host` header, else the URI authority (HTTP/2's
+/// `:authority`). Never a forwarded header.
+pub(crate) fn arrival_host<'a>(
+    host_header: Option<&'a [u8]>,
+    uri_authority: Option<&'a str>,
+) -> Option<&'a str> {
+    host_header
+        .map(|value| std::str::from_utf8(value).unwrap_or("\u{fffd}"))
+        .or(uri_authority)
 }
 
 /// Logs a CSRF refusal at DEBUG: its reason, never the token or a header value.
@@ -386,7 +471,7 @@ fn header_name_error(_: &InvalidHeaderName) -> CsrfError {
 ///
 /// # Errors
 /// Returns a classified error for malformed or oversized input.
-pub fn request_origin(scheme: &str, host: &str) -> Result<String> {
+pub(crate) fn request_origin(scheme: &str, host: &str) -> Result<String> {
     ensure_value_len(
         scheme,
         MAX_REQUEST_SCHEME_LEN,
@@ -491,7 +576,7 @@ fn origin_from_url(url: &str) -> Result<String> {
 ///
 /// # Errors
 /// Returns a classified error for missing, empty, or mismatched values.
-pub fn ensure_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
+pub(crate) fn ensure_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
     logged_refusal(check_token_values(cookie, header))
 }
 

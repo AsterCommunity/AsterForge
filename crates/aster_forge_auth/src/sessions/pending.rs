@@ -136,6 +136,10 @@ pub(crate) async fn start(
         .skip(PENDING_SIGN_INS_KEPT)
         .collect();
     if !older.is_empty() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         entity::Entity::delete_many()
             .filter(entity::Column::Id.is_in(older))
             .exec(txn)

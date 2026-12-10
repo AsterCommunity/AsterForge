@@ -5,6 +5,7 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
+-- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
 -- current schema
 item KEY `idx_aster_forge_auth_username_holds_held_until` (`held_until`)
 item PRIMARY KEY (`username`)

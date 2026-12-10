@@ -17,8 +17,8 @@
 //!   `migrations()` and the legacy-table import (`legacy`), for the component
 //!   that runs the migrations.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): reads of the outbox for
-//!   product tests (`MailOutboxStore::find`, `find_latest`) and `SmtpFailure::refused`, the
-//!   refusal a test sender returns.
+//!   product tests (`MailOutboxStore::find`, `find_latest`), `SmtpFailure::refused`, the
+//!   refusal a test sender returns, and `testing::MemoryMailSender`, an in-memory sender.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -56,6 +56,8 @@ mod sender;
 mod template;
 #[cfg(test)]
 mod test_smtp;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 /// Stable component name used for mail outbox lifecycle handling.
 pub const MAIL_OUTBOX_COMPONENT: &str = "mail_outbox";
@@ -69,30 +71,31 @@ pub use config::{
     MailTemplateSubject, SmtpHost, SmtpPort, SmtpPortBounds,
 };
 pub use message::{MailMessage, MailRecipient};
+#[cfg(feature = "store")]
+pub use outbox::MailOutboxDelivery;
 #[cfg(feature = "migrations")]
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
-    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
-    MailOutboxStore, MailOutboxStoreError,
+    DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
+    DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, DOMAIN, MailOutboxClaimed, MailOutboxConsumer,
+    MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxHandler,
+    MailOutboxStore, MailOutboxStoreError, MailSupersede,
 };
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
-    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxClaim, MailOutboxDelivery,
-    MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox,
-    retry_delay_secs, retry_mark_sent, truncate_error,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
+    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxRetryPolicy, MailOutboxStatus,
+    MailTemplateCode, StoredMailPayload, retry_delay_secs, truncate_error,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
     MailSendResult, MailSendTimeout, MailSendTimeoutError, MailSender, MailSettingsProblem,
-    MemoryMailSender, SmtpFailure, SmtpFailureKind, SmtpMailSender, memory_sender,
-    memory_sender_ref, send_rendered_with, smtp_sender,
+    SmtpFailure, SmtpFailureKind, SmtpMailSender, send_rendered_with, smtp_sender,
 };
 pub use template::{
-    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,
-    MailTemplateRegistry, MailTemplateRegistryError, RenderedMail, TemplatePlaceholderSet,
+    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCatalogError,
+    MailTemplateDefinition, MailTemplateRegistrar, RenderedMail, TemplatePlaceholderSet,
     TemplateVariableGroup, TemplateVariableItem, TemplateVariableSpec, html_to_text,
     render_placeholders, render_template,
 };

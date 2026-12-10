@@ -1,0 +1,364 @@
+//! Registration (§3.2): one transaction that claims the name and inserts the account or holds the
+//! name, then one mail queued after the commit; a taken address answered as a free one.
+
+use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
+use aster_forge_auth::credentials::PasswordHash;
+use aster_forge_auth::flows::FlowError;
+use aster_forge_db::DbError;
+use aster_forge_validation::email::NormalizedEmail;
+
+use super::*;
+
+pub(super) const PASSWORD: &str = "correct horse battery";
+
+/// What a registration answered.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Answer {
+    /// "Check your mail": the address was free, or taken.
+    CheckYourMail,
+    UsernameTaken,
+}
+
+/// Why a test registration failed.
+#[derive(Debug)]
+pub(super) enum NotRegistered {
+    Flow(FlowError<HookFailed>),
+    ProductFailed,
+}
+
+impl From<DbError> for NotRegistered {
+    fn from(error: DbError) -> Self {
+        Self::Flow(FlowError::Database(error))
+    }
+}
+
+impl std::fmt::Display for NotRegistered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("not registered")
+    }
+}
+
+/// Registers `name` with `email` awaiting activation as a product does: one transaction (the
+/// account and its activation mail, or the name held and the owner's notice), then the mail
+/// queued after the commit. `fail` makes the product's callback fail at the end, so everything
+/// rolls back.
+pub(super) async fn register_as(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    name: &str,
+    email: &str,
+    fail: bool,
+) -> Result<Answer, NotRegistered> {
+    let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
+    let email = NormalizedEmail::parse(email).expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    let new = NewAccount {
+        username: &username,
+        email: &email,
+        password: &hash,
+        standing: NewStanding::AwaitingActivation,
+        must_change_password: false,
+    };
+    let accounts = world.accounts.clone();
+    let mail = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let mail = match accounts
+            .create(auth, new)
+            .await
+            .map_err(|error| NotRegistered::Flow(FlowError::Accounts(error)))?
+        {
+            Created::Held(created) => Some(
+                flows
+                    .activation_mail(&created)
+                    .map_err(NotRegistered::Flow)?,
+            ),
+            Created::EmailTaken(taken) => Some(
+                flows
+                    .hold_taken_address_in(taken)
+                    .await
+                    .map_err(NotRegistered::Flow)?,
+            ),
+            Created::UsernameTaken => None,
+        };
+        if fail {
+            return Err(NotRegistered::ProductFailed);
+        }
+        Ok(mail)
+    })
+    .await?;
+    Ok(match mail {
+        Some(mail) => {
+            flows.queue_registration_mail(mail, "register");
+            Answer::CheckYourMail
+        }
+        None => Answer::UsernameTaken,
+    })
+}
+
+/// Registers `name` (`<name>@example.com`) through a fresh worker, waits for its delivery, and
+/// asserts the activation link was mailed.
+pub(super) async fn registered(world: &World, name: &str) {
+    let to = format!("{name}@example.com");
+    assert_eq!(
+        answer(world, name, &to).await,
+        Answer::CheckYourMail,
+        "{name}"
+    );
+    assert!(
+        world
+            .mails()
+            .await
+            .iter()
+            .any(|sent| sent.flow == MailFlow::Activation && sent.to == to),
+        "{name}: the activation link was mailed"
+    );
+}
+
+/// Registers `name` with `email` through a fresh worker and waits for its delivery.
+pub(super) async fn answer(world: &World, name: &str, email: &str) -> Answer {
+    let (flows, worker) = world.flows();
+    let running = start(worker);
+    let answer = register_as(world, &flows, name, email, false)
+        .await
+        .expect("registered");
+    running.drain().await;
+    answer
+}
+
+/// The live account `name`, if any, whatever its standing (the sign-in lookup, `find_login_in`,
+/// leaves out an account that may not sign in, such as one awaiting activation).
+pub(super) async fn find(world: &World, name: &str) -> Option<Account> {
+    let backend = world.db.get_database_backend();
+    let placeholder = if backend == DatabaseBackend::Postgres {
+        "$1"
+    } else {
+        "?"
+    };
+    let rows = world
+        .db
+        .query_all_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "SELECT id FROM {ACCOUNTS_TABLE} WHERE username = {placeholder} \
+                 AND deleted_at IS NULL"
+            ),
+            [name.into()],
+        ))
+        .await
+        .expect("query");
+    let id: i64 = rows.first()?.try_get_by_index(0).expect("id");
+    world
+        .accounts
+        .find_in(&world.db, AccountId::new(id))
+        .await
+        .expect("find")
+}
+
+pub(super) async fn mails_of(world: &World, flow: MailFlow, to: &str) -> usize {
+    world
+        .mails()
+        .await
+        .iter()
+        .filter(|sent| sent.flow == flow && sent.to == to)
+        .count()
+}
+
+/// The activation mail is delivered after the commit, audited with the registration's context; a
+/// registration that rolls back leaves no account, no mail, and its name and address free.
+pub(super) async fn registration_mails_the_link_after_the_commit(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    assert!(
+        world.audits().await.iter().any(|(event, _, context)| *event
+            == AccountEvent::ActivationMailed
+            && *context == "register"),
+        "the mail is audited with the registration's context"
+    );
+
+    let (flows, worker) = world.flows();
+    let running = start(worker);
+    assert!(matches!(
+        register_as(&world, &flows, "carol", "carol@example.com", true).await,
+        Err(NotRegistered::ProductFailed)
+    ));
+    running.drain().await;
+    assert!(find(&world, "carol").await.is_none(), "no account");
+    assert_eq!(
+        mails_of(&world, MailFlow::Activation, "carol@example.com").await,
+        0,
+        "nothing was queued"
+    );
+    registered(&world, "carol").await;
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Only an account created awaiting activation has an activation mail: one created `Assumed`
+/// (activation off) is refused with `NotAwaitingActivation`, and nothing is queued.
+pub(super) async fn an_assumed_account_has_no_activation_mail(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("alice")
+        .expect("username");
+    let email = NormalizedEmail::parse("alice@example.com").expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    let accounts = world.accounts.clone();
+    let refused = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let Created::Held(created) = accounts
+            .create(
+                auth,
+                NewAccount {
+                    username: &username,
+                    email: &email,
+                    password: &hash,
+                    standing: NewStanding::Assumed,
+                    must_change_password: false,
+                },
+            )
+            .await
+            .map_err(|error| NotRegistered::Flow(FlowError::Accounts(error)))?
+        else {
+            panic!("a free name and address");
+        };
+        flows.activation_mail(&created).map_err(NotRegistered::Flow)
+    })
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(NotRegistered::Flow(FlowError::NotAwaitingActivation))
+        ),
+        "{refused:?}"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// With no worker running the registration still commits and answers alike; its mail is lost,
+/// and "send the activation mail again" recovers it.
+pub(super) async fn a_stopped_worker_still_registers_and_a_resend_mails(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _not_running) = world.flows();
+    assert_eq!(
+        register_as(&world, &flows, "alice", "alice@example.com", false)
+            .await
+            .expect("registered"),
+        Answer::CheckYourMail
+    );
+    let alice = find(&world, "alice").await.expect("the account committed");
+    assert_eq!(alice.standing().as_str(), "awaiting_activation");
+    assert!(world.mails().await.is_empty(), "the mail was lost");
+    deliver(&world, &[(MailFlow::Activation, "alice")]).await;
+    assert_eq!(
+        mails_of(&world, MailFlow::Activation, "alice@example.com").await,
+        1,
+        "the resend mails the link"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The probe "register (name, an address), then the name again" answers alike through the flows
+/// whether the address was free or taken: "check your mail", then "username taken" (design §5.1,
+/// 47 2026-12-09); the taken address's owner gets a notice, and no account is made. The hold's
+/// expiry and upkeep are the store's (`tests/accounts/holds.rs`).
+pub(super) async fn a_taken_address_answers_as_a_free_one(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    assert_eq!(
+        answer(&world, "carol", "carol@example.com").await,
+        Answer::CheckYourMail
+    );
+    assert_eq!(
+        answer(&world, "carol", "carol2@example.com").await,
+        Answer::UsernameTaken
+    );
+    assert_eq!(
+        answer(&world, "bobby", "alice@example.com").await,
+        Answer::CheckYourMail
+    );
+    assert!(find(&world, "bobby").await.is_none(), "no account");
+    assert_eq!(
+        mails_of(&world, MailFlow::AddressTaken, "alice@example.com").await,
+        1,
+        "the owner is told"
+    );
+    assert_eq!(
+        answer(&world, "bobby", "bobby@example.com").await,
+        Answer::UsernameTaken,
+        "the flows hold the name"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Registering with a taken address queues a notice to its owner, within the owner's notice
+/// allowance (one an hour): a flood mails one notice, and it never uses up the owner's own
+/// activation mail. The flood comes after the registration link expired, so the owner's resend
+/// needs a new link: had the notices taken the account's activation slots (one new link an
+/// hour), it would be refused. Alice's registration window is moved a day out, so the resend
+/// comes before it ends.
+pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    let backend = world.db.get_database_backend();
+    let placeholder = if backend == DatabaseBackend::Postgres {
+        "$1"
+    } else {
+        "?"
+    };
+    world
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "UPDATE {ACCOUNTS_TABLE} SET registration_expires_at = {placeholder} \
+                 WHERE username = 'alice'"
+            ),
+            [at(T0 + 86_400).into()],
+        ))
+        .await
+        .expect("a window of a day");
+    let registered_mails = world.mails().await.len();
+    for minute in 0..5 {
+        world.clock.set(at(T0 + 3600 + 60 * minute));
+        assert_eq!(
+            answer(&world, &format!("probe{minute}"), "alice@example.com").await,
+            Answer::CheckYourMail
+        );
+    }
+    assert_eq!(
+        mails_of(&world, MailFlow::AddressTaken, "alice@example.com").await,
+        1,
+        "a flood mails one notice an hour"
+    );
+    assert_eq!(world.mails().await.len(), registered_mails + 1);
+    let alice = find(&world, "alice").await.expect("alice").id();
+    assert_eq!(
+        world
+            .audits()
+            .await
+            .into_iter()
+            .filter(
+                |(event, account, context)| *event == AccountEvent::AddressTakenNoticed
+                    && *account == alice
+                    && context == "register"
+            )
+            .count(),
+        1,
+        "the notice is audited, for the owner's account, with the registration's context"
+    );
+    deliver(&world, &[(MailFlow::Activation, "alice")]).await;
+    assert_eq!(
+        mails_of(&world, MailFlow::Activation, "alice@example.com").await,
+        2,
+        "the owner's activation resend still goes: the notices took none of it"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

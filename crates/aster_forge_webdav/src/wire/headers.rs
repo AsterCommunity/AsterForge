@@ -3,19 +3,20 @@
 use std::time::Duration;
 
 use http::header::HeaderMap;
-use http::uri::Authority;
 use http::{StatusCode, Uri};
 
 use crate::methods::lock::active_locks;
 use crate::{
     path::DavPath,
     ports::backend::{
-        DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem,
-        DavRequestResource, DavResolve, DavResolveFuture, DavTarget, FsError,
+        DavBackendError, DavBackendErrorKind, DavFileSystem, DavIfResourceState,
+        DavIfStateResolver, DavLockSystem, DavMetaData, DavRequestResource, DavResolve,
+        DavResolveError, DavTarget,
     },
+    wire::request::DavRequestOrigin,
 };
 use aster_forge_utils::http_validators;
-use async_trait::async_trait;
+use std::future::Future;
 
 /// `WebDAV` `Depth` header value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,20 +197,9 @@ pub fn parse_delete_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError
     Ok(parse_depth_header(headers)?.unwrap_or(Depth::Infinity))
 }
 
-/// Parses the `Depth` semantics used by `LOCK`.
-///
-/// # Errors
-///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_lock_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError> {
-    match parse_depth_header(headers)? {
-        None | Some(Depth::Infinity) => Ok(Depth::Infinity),
-        Some(Depth::Zero) => Ok(Depth::Zero),
-        Some(Depth::One) => Err(DavProtocolError::bad_request("Invalid Depth header")),
-    }
-}
-
-fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolError> {
+/// Parses the `Depth` header (RFC 4918 §10.2), `None` when it is absent. Each method decides what
+/// an absent or a disallowed value means.
+pub(crate) fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolError> {
     let Some(value) = headers.get("Depth") else {
         return Ok(None);
     };
@@ -293,8 +283,7 @@ pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolE
 pub fn destination_relative_path(
     headers: &HeaderMap,
     prefix: &str,
-    request_scheme: &str,
-    request_host: &str,
+    origin: &DavRequestOrigin,
 ) -> Result<Destination, DavProtocolError> {
     let raw = headers
         .get("Destination")
@@ -307,7 +296,7 @@ pub fn destination_relative_path(
         .map_err(|_| DavProtocolError::bad_request("Invalid Destination header"))?;
     match (uri.scheme_str(), uri.authority()) {
         (Some(scheme), Some(authority)) => {
-            if !origin_authority_matches(scheme, authority, request_scheme, request_host) {
+            if !origin.names(scheme, authority) {
                 return Err(DavProtocolError::bad_request(
                     "Destination must stay on this WebDAV server",
                 ));
@@ -359,9 +348,9 @@ pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProto
 /// # Errors
 ///
 /// Returns an error when resource state lookup fails or no submitted state list matches.
-pub async fn enforce_if_header<T: DavTarget>(
-    resolver: &dyn DavIfStateResolver<Target = T>,
-    request: &DavRequestResource<'_, T>,
+pub async fn enforce_if_header<R: DavIfStateResolver>(
+    resolver: &R,
+    request: &DavRequestResource<'_, R::Target>,
     prefix: &str,
 ) -> Result<(), DavIfEvaluationError> {
     let head = request.head();
@@ -369,16 +358,13 @@ pub async fn enforce_if_header<T: DavTarget>(
         return Ok(());
     };
     let request_target = request.target();
-    let (request_scheme, request_host) = (head.origin.scheme.as_str(), head.origin.host.as_str());
 
     let unmapped = DavIfResourceState::default();
     let request_resource = request_target.path().segments().collect::<Vec<_>>();
     let mut states: Vec<(Vec<String>, DavIfResourceState)> = Vec::new();
     for group in &if_header.groups {
         let path = match group.tagged_path.as_deref() {
-            Some(tagged_path) => {
-                tagged_dav_path(prefix, tagged_path, request_scheme, request_host)?
-            }
+            Some(tagged_path) => tagged_dav_path(prefix, tagged_path, &head.origin)?,
             None => Some(request_target.path().clone()),
         };
         let state = match path {
@@ -424,12 +410,16 @@ pub async fn enforce_if_header<T: DavTarget>(
 /// # Errors
 ///
 /// Returns an error when filesystem or lock state lookup fails, or conditions do not match.
-pub async fn enforce_if_header_with_backends<T: DavTarget>(
-    filesystem: &dyn DavFileSystem<Target = T>,
-    lock_system: &dyn DavLockSystem<Target = T>,
-    request: &DavRequestResource<'_, T>,
+pub async fn enforce_if_header_with_backends<F, L>(
+    filesystem: &F,
+    lock_system: &L,
+    request: &DavRequestResource<'_, F::Target>,
     prefix: &str,
-) -> Result<(), DavIfEvaluationError> {
+) -> Result<(), DavIfEvaluationError>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
     let resolver = BackendIfStateResolver {
         filesystem,
         lock_system,
@@ -437,26 +427,39 @@ pub async fn enforce_if_header_with_backends<T: DavTarget>(
     enforce_if_header(&resolver, request, prefix).await
 }
 
-struct BackendIfStateResolver<'a, T> {
-    filesystem: &'a dyn DavFileSystem<Target = T>,
-    lock_system: &'a dyn DavLockSystem<Target = T>,
+struct BackendIfStateResolver<'a, F, L> {
+    filesystem: &'a F,
+    lock_system: &'a L,
 }
 
-impl<T: DavTarget> DavResolve for BackendIfStateResolver<'_, T> {
-    type Target = T;
+impl<F, L> DavResolve for BackendIfStateResolver<'_, F, L>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
+    type Target = F::Target;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, T> {
+    fn resolve<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<F::Target, DavResolveError>> + Send + 'a {
         self.filesystem.resolve(path)
     }
 }
 
-#[async_trait]
-impl<T: DavTarget> DavIfStateResolver for BackendIfStateResolver<'_, T> {
-    async fn resolve_if_state(&self, target: &T) -> Result<DavIfResourceState, DavBackendError> {
+impl<F, L> DavIfStateResolver for BackendIfStateResolver<'_, F, L>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
+    async fn resolve_if_state(
+        &self,
+        target: &F::Target,
+    ) -> Result<DavIfResourceState, DavBackendError> {
         let etag = match self.filesystem.metadata(target).await {
             Ok(metadata) => metadata.etag(),
-            Err(FsError::NotFound) => None,
-            Err(error) => return Err(error.into()),
+            Err(error) if error.kind == DavBackendErrorKind::NotFound => None,
+            Err(error) => return Err(error),
         };
         let lock_tokens = active_locks(self.lock_system, self.lock_system.discover(target).await?)?
             .into_iter()
@@ -472,8 +475,8 @@ fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> boo
             state.lock_tokens.iter().any(|token| token == value) ^ *negated
         }
         IfStateCondition::Etag { value, negated } => {
-            state.etag.as_deref().is_some_and(|etag| {
-                http_validators::if_none_match_header_matches(value, true, Some(etag))
+            state.etag.as_ref().is_some_and(|etag| {
+                http_validators::if_none_match_header_matches(value, true, Some(etag.as_str()))
                     .unwrap_or(false)
             }) ^ *negated
         }
@@ -483,15 +486,14 @@ fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> boo
 fn tagged_dav_path(
     prefix: &str,
     tagged_path: &str,
-    request_scheme: &str,
-    request_host: &str,
+    origin: &DavRequestOrigin,
 ) -> Result<Option<DavPath>, DavProtocolError> {
     let uri: Uri = tagged_path
         .parse()
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))?;
     let path = match (uri.scheme_str(), uri.authority()) {
         (Some(scheme), Some(authority)) => {
-            if !origin_authority_matches(scheme, authority, request_scheme, request_host) {
+            if !origin.names(scheme, authority) {
                 return Ok(None);
             }
             uri.path()
@@ -510,12 +512,19 @@ fn tagged_dav_path(
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))
 }
 
-/// Parses a bounded LOCK timeout using a product-supplied maximum duration.
+/// Negotiates the lock lifetime from the `Timeout` header
+/// ([RFC 4918 §10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)): the first value
+/// Forge understands, at most `maximum`. An absent header and `Infinite` get `maximum`.
 ///
-/// # Errors
+/// §10.7 says the server "is not required to honor or even consider" the header, so a value it
+/// cannot read could be ignored or refused. **Chosen: refused, 400**: ignoring it would grant a
+/// lifetime the client did not ask for.
 ///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_lock_timeout(
+/// `TimeType = ("Second-" DAVTimeOutVal | "Infinite")` is written in the augmented BNF of
+/// [RFC 2616 §2.1](https://www.rfc-editor.org/rfc/rfc2616#section-2.1)
+/// ([RFC 4918 §2](https://www.rfc-editor.org/rfc/rfc4918#section-2)), where quoted literal text
+/// "is case-insensitive" unless stated otherwise: `second-60` and `INFINITE` are both valid.
+pub(crate) fn parse_lock_timeout(
     headers: &HeaderMap,
     maximum: Duration,
 ) -> Result<Duration, DavProtocolError> {
@@ -534,8 +543,10 @@ pub fn parse_lock_timeout(
             return Ok(maximum);
         }
         if let Some(seconds) = candidate
-            .strip_prefix("Second-")
-            .and_then(|seconds| seconds.parse::<u64>().ok())
+            .get(..7)
+            .zip(candidate.get(7..))
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("Second-"))
+            .and_then(|(_, seconds)| seconds.parse::<u64>().ok())
         {
             return Ok(Duration::from_secs(seconds).min(maximum));
         }
@@ -543,12 +554,9 @@ pub fn parse_lock_timeout(
     Err(DavProtocolError::bad_request("Invalid Timeout header"))
 }
 
-/// Parses the required angle-bracketed `Lock-Token` request header.
-///
-/// # Errors
-///
-/// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, DavProtocolError> {
+/// Parses the `Lock-Token` header of an UNLOCK, a Coded-URL
+/// ([RFC 4918 §10.5](https://www.rfc-editor.org/rfc/rfc4918#section-10.5)).
+pub(crate) fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, DavProtocolError> {
     let raw = headers
         .get("Lock-Token")
         .ok_or_else(|| DavProtocolError::bad_request("Missing Lock-Token header"))?
@@ -561,40 +569,6 @@ pub fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, DavProtoco
         .filter(|token| !token.is_empty() && !token.contains(['<', '>']))
         .ok_or_else(|| DavProtocolError::bad_request("Invalid Lock-Token header"))?;
     Ok(token.to_owned())
-}
-
-fn origin_authority_matches(
-    uri_scheme: &str,
-    uri_authority: &Authority,
-    request_scheme: &str,
-    request_host: &str,
-) -> bool {
-    if !uri_scheme.eq_ignore_ascii_case(request_scheme) {
-        return false;
-    }
-    let Ok(request_authority) = request_host.parse::<Authority>() else {
-        return false;
-    };
-    if uri_authority.as_str().contains('@') || request_authority.as_str().contains('@') {
-        return false;
-    }
-    uri_authority
-        .host()
-        .eq_ignore_ascii_case(request_authority.host())
-        && effective_port(uri_scheme, uri_authority)
-            == effective_port(request_scheme, &request_authority)
-}
-
-fn effective_port(scheme: &str, authority: &Authority) -> Option<u16> {
-    authority.port_u16().or_else(|| {
-        if scheme.eq_ignore_ascii_case("http") {
-            Some(80)
-        } else if scheme.eq_ignore_ascii_case("https") {
-            Some(443)
-        } else {
-            None
-        }
-    })
 }
 
 pub(crate) fn strip_mount_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {

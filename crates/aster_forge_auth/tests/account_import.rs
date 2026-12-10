@@ -64,6 +64,7 @@ use interrupted::an_import_stopped_at_any_step_completes_on_a_rerun;
 use order::{a_later_step_makes_the_account_table_the_truth, many_rows_take_several_statements};
 use refusals::{
     a_fix_refuses_what_the_import_would, a_refusal_lists_every_value_and_changes_nothing,
+    configured_names_are_plain_lowercase_identifiers,
     the_migration_error_lists_refusals_without_addresses,
     the_proposed_fixes_make_the_rows_importable,
 };
@@ -539,6 +540,7 @@ async fn contract(backend: Backend) {
     the_proposed_fixes_make_the_rows_importable(backend).await;
     a_fix_refuses_what_the_import_would(backend).await;
     the_migration_error_lists_refusals_without_addresses(backend).await;
+    configured_names_are_plain_lowercase_identifiers(backend).await;
     new_ids_continue_after_the_high_water_mark(backend).await;
     a_rerun_copies_the_legacy_table_again(backend).await;
     a_moved_table_is_left_alone(backend).await;
@@ -576,20 +578,20 @@ async fn mysql_account_import() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sqlite_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::Sqlite).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Sqlite)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::Sqlite).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::Postgres).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::Postgres)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_adoption_killed() {
-    an_adoption_killed_at_any_step_completes(Backend::MySql).await;
+    Box::pin(an_adoption_killed_at_any_step_completes(Backend::MySql)).await;
     an_adoption_killed_in_the_migration_run_completes(Backend::MySql).await;
 }

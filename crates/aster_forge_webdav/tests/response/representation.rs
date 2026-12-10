@@ -2,6 +2,7 @@
 //!
 //! Each test replaces the resource between resolving the representation and opening its bytes.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::HashMap;
 
 use aster_forge_utils::http_range::HttpByteRange;
@@ -52,29 +53,25 @@ struct Version<'a> {
 }
 
 impl DavMetaData for Version<'_> {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
-        Ok(representation_time())
+    fn modified(&self) -> Option<SystemTime> {
+        Some(representation_time())
     }
 
     fn is_dir(&self) -> bool {
         false
     }
 
-    fn etag(&self) -> Option<String> {
-        Some(self.etag.to_owned())
+    fn etag(&self) -> Option<DavEntityTag> {
+        Some(DavEntityTag::new(self.etag).expect("entity tag"))
     }
 
     /// Every version has its own type, so a response shows which version it describes.
     fn content_type(&self) -> Option<&str> {
         (self.etag == "v2").then_some("image/png")
-    }
-
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
-        Ok(representation_time())
     }
 }
 

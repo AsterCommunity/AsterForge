@@ -8,11 +8,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
 use crate::wire::headers::DavProtocolError;
 use crate::{
-    discovery::capability::{
-        DavCapabilityContext, DavCapabilityProvider, DavCapabilitySnapshot, DavCapabilityTarget,
-    },
+    discovery::capability::DavCapabilitySnapshot,
     methods::conditional::{DavConditionalPlan, DavConditionalResource},
-    methods::resource::DavParentCollectionError,
     wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
@@ -47,16 +44,23 @@ impl DavPreparedBody {
     }
 }
 
-/// Parses an Actix request into the transport-neutral request head.
+/// Parses an Actix request into the transport-neutral request head, as
+/// [`crate::transport::axum::request_head`] does for Axum.
+///
+/// `origin` is the product's configured origin, if it has one; without it the request's own
+/// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
+/// ([`DavRequestOrigin`]).
 ///
 /// # Errors
 ///
-/// Returns [`DavProtocolError`] when the URI, mount path, origin, or headers are invalid.
+/// Returns [`DavProtocolError`] when the URI, the `Host`, the mount path or the headers are
+/// invalid.
 pub fn request_head(
     request: &HttpRequest,
     mount_path: &str,
+    origin: Option<&DavRequestOrigin>,
 ) -> Result<Option<DavRequestHead>, DavProtocolError> {
-    let request_target = request_target(request, mount_path)?;
+    let request_target = request_target(request, mount_path, origin)?;
     let Some(method) = DavMethod::from_name(request.method().as_str()) else {
         return Ok(None);
     };
@@ -66,37 +70,33 @@ pub fn request_head(
 
 /// Parses the request target before resolving whether the HTTP method is known to Forge.
 ///
+/// `origin` is the product's configured origin, if it has one; without it the request's own
+/// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
+/// ([`DavRequestOrigin`]).
+///
 /// # Errors
 ///
-/// Returns [`DavProtocolError`] when the URI, origin, or mount-relative target is invalid.
+/// Returns [`DavProtocolError`] when the URI, the `Host` or the mount-relative target is invalid.
 pub fn request_target<'a>(
     request: &HttpRequest,
     mount_path: &'a str,
+    origin: Option<&DavRequestOrigin>,
 ) -> Result<DavRequestTarget<'a>, DavProtocolError> {
     let uri: Uri = request
         .uri()
         .to_string()
         .parse()
         .map_err(|_| DavProtocolError::bad_request("Invalid request URI"))?;
-    let connection = request.connection_info();
-    let origin = DavRequestOrigin {
-        scheme: connection.scheme().to_string(),
-        host: connection.host().to_string(),
-    };
+    let origin = crate::wire::request::request_origin(
+        origin,
+        &uri,
+        request
+            .headers()
+            .get_all(actix_web::http::header::HOST)
+            .map(actix_header::HeaderValue::as_bytes),
+        request.app_config().secure(),
+    )?;
     DavRequestHead::parse_target(&uri, mount_path, &origin)
-}
-
-/// Resolves and validates the product capability declaration.
-///
-/// # Errors
-///
-/// Returns a typed failure when provider lookup or capability validation fails.
-pub async fn capability_snapshot<Provider: DavCapabilityProvider>(
-    provider: &Provider,
-    target: &DavCapabilityTarget,
-    context: &DavCapabilityContext,
-) -> Result<DavCapabilitySnapshot, crate::discovery::capability::DavCapabilityEvaluationError> {
-    crate::discovery::capability::plan_capabilities_with_provider(provider, target, context).await
 }
 
 /// Applies the resource-aware dispatch gate to an Actix request method.
@@ -119,9 +119,12 @@ pub fn into_response(response: DavResponse) -> HttpResponse {
     for (name, value) in &response.headers {
         let name = actix_header::HeaderName::from_bytes(name.as_str().as_bytes());
         let value = actix_header::HeaderValue::from_bytes(value.as_bytes());
-        if let (Ok(name), Ok(value)) = (name, value) {
-            builder.insert_header((name, value));
-        }
+        let (Ok(name), Ok(value)) = (name, value) else {
+            // A header the framework cannot carry is a server error, as in the Axum adapter:
+            // dropping it (a `Lock-Token`, an `ETag`) would change what the response means.
+            return HttpResponse::InternalServerError().finish();
+        };
+        builder.append_header((name, value));
     }
     match response.body {
         DavResponseBody::Empty => builder.finish(),
@@ -177,14 +180,12 @@ pub fn plan_http_conditionals(
     crate::methods::conditional::plan_http_conditionals(method, &headers, resource)
 }
 
-/// Maps capability evaluation failures to Actix at the handler boundary.
+/// Maps a refused capability declaration to Actix at the handler boundary.
 #[must_use]
 pub fn capability_error_response(
-    error: &crate::discovery::capability::DavCapabilityEvaluationError,
+    error: &crate::discovery::capability::DavCapabilityPlanError,
 ) -> HttpResponse {
-    into_response(crate::wire::response::capability_evaluation_error_response(
-        error,
-    ))
+    into_response(crate::wire::response::capability_plan_error_response(error))
 }
 
 /// Maps a rejected method gate to the canonical 405 Actix response.
@@ -201,26 +202,6 @@ pub fn conditional_plan_error_response(
     into_response(crate::wire::response::conditional_plan_error_response(
         error,
     ))
-}
-
-/// Maps parent-collection enforcement failures to Actix at the handler boundary.
-#[must_use]
-pub fn parent_collection_error_response(error: DavParentCollectionError) -> HttpResponse {
-    match error {
-        DavParentCollectionError::MethodNotAllowed => {
-            into_response(crate::methods::resource::mutation_plan_error_response(
-                crate::methods::resource::DavMutationPlanError::MethodNotAllowed,
-            ))
-        }
-        DavParentCollectionError::Conflict => {
-            into_response(crate::methods::resource::mutation_plan_error_response(
-                crate::methods::resource::DavMutationPlanError::Conflict,
-            ))
-        }
-        DavParentCollectionError::Backend(error) => {
-            into_response(crate::wire::response::backend_error_response(&error))
-        }
-    }
 }
 
 /// Copies Actix header types into the transport-neutral `http` 1.x map.
@@ -277,6 +258,21 @@ pub async fn collect_bounded_body(
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// The request content of a method whose body policy is [`DavBodyPolicy::Stream`], as the
+/// stream [`crate::methods::put::put`] writes. A payload that fails to read ends it with
+/// [`DavBodyError::ReadFailed`]; one over the transport's payload limit with
+/// [`DavBodyError::BodyTooLarge`].
+pub fn body_stream(
+    payload: &mut actix_web::web::Payload,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, DavBodyError>> + '_ {
+    payload.map(|chunk| {
+        chunk.map_err(|error| match error {
+            actix_web::error::PayloadError::Overflow => DavBodyError::BodyTooLarge,
+            _ => DavBodyError::ReadFailed,
+        })
+    })
 }
 
 /// Applies an already planned body policy while leaving streaming bodies untouched.

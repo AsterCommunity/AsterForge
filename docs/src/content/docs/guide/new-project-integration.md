@@ -125,7 +125,7 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_tasks` | 无 | `runtime`, `runtime-component`, `store`, `migrations`, `openapi` | retry、dedupe、steps、spec 默认可用；worker/scheduled runtime 和 component factory 分开启用；`store` 是 `aster_forge_scheduled_tasks` 表和 `ScheduledTaskDbStore`，`migrations` 加上它的 migration 集合。 |
 | `aster_forge_webdav` | 无 | `actix` | transport-neutral 协议内核默认可用；Actix adapter 显式启用。 |
 
-`aster_forge_db::sort::SortOrder` 与 `aster_forge_api::SortOrder` 是同一个类型。API 层解析出的排序方向可以直接传给 DB sort helper。`pagination::fetch_offset_page` 会通过 `E: From<DbError>` 返回产品错误类型，因此产品 repository 不需要复制 pagination helper 或为每个调用点手写 `map_err`。
+`aster_forge_api::SortOrder` 与 `aster_forge_api::SortOrder` 是同一个类型。API 层解析出的排序方向可以直接传给 DB sort helper。`pagination::fetch_offset_page` 会通过 `E: From<DbError>` 返回产品错误类型，因此产品 repository 不需要复制 pagination helper 或为每个调用点手写 `map_err`。
 
 panic hook 只在可执行入口显式安装；CLI 按产品输出合同选择 `PanicOutput::Silent` 或自定义 sink，完整报告只交给私有 writer。默认 UTC、文件权限及首次安装行为见 [panic 合同](/crates/aster_forge_panic/)。
 
@@ -266,53 +266,41 @@ Forge 承接 outbox 状态机、dispatch loop、retry decision、sender trait、
 
 新项目应该让 `aster_forge_mail_outbox` 表和 claim/retry/sent/failed 状态机走 `aster_forge_mail::MailOutboxStore`（feature `store`，启动时从 `ForgeReady` 构造一次，放进 app state），不要自己再写 claimable 查询。
 
-推荐的 dispatch 边界是：Forge DB store 管状态机，产品只给模板渲染、发送和审计 hook。
+推荐的 dispatch 边界是：Forge DB store 和 `MailOutboxConsumer` 管状态机和发送节奏，产品只实现 `MailOutboxHandler`（模板渲染、发送和审计 hook）。
 
 ```rust
-pub async fn dispatch_due_with(
-    store: &aster_forge_mail::MailOutboxStore,
-    db: &sea_orm::DatabaseConnection,
-    runtime_config: &RuntimeConfig,
-    mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
-) -> Result<aster_forge_mail::DispatchStats> {
-    store
-        .dispatch_due(
-            &MAIL_OUTBOX_DISPATCH_CONFIG,
-            mail_sender,
-            |delivery| async move {
-                // 渲染 delivery.row()，经 delivery.send 发送：邮件自动带上这一行的幂等键
-                // 和稳定的 Message-ID；只有这次发送成功，这一行才会被标记为已发送。
-                let rendered = render_outbox_mail(runtime_config, delivery.row())?;
-                delivery
-                    .send(&runtime_mail_settings(runtime_config), rendered)
-                    .await?;
-                Ok(())
-            },
-            |context, attempt_count, subject| async move {
-                record_mail_sent_audit(db, runtime_config, context, attempt_count, subject).await;
-            },
-            |context, attempt_count, error_message| async move {
-                record_mail_failed_audit(
-                    db,
-                    runtime_config,
-                    context,
-                    attempt_count,
-                    error_message,
-                )
-                .await;
-            },
-        )
-        .await
+struct ProductMail { state: AppState }
+
+impl aster_forge_mail::MailOutboxHandler for ProductMail {
+    type Error = AppError;
+
+    fn sender(&self) -> std::sync::Arc<dyn aster_forge_mail::MailSender> {
+        self.state.mail_sender().clone()
+    }
+
+    async fn deliver(
+        &self,
+        delivery: aster_forge_mail::MailOutboxDelivery<aster_forge_mail::MailOutboxEntry>,
+    ) -> Result<(), AppError> {
+        // 渲染 delivery.row()，经 delivery.send 发送：邮件自动带上这一行的幂等键
+        // 和稳定的 Message-ID；只有这次发送成功，这一行才会被标记为已发送。
+        let config = self.state.runtime_config();
+        let rendered = render_outbox_mail(config, delivery.row())?;
+        delivery.send(&runtime_mail_settings(config), rendered).await?;
+        Ok(())
+    }
+
+    async fn on_sent(&self, context: aster_forge_mail::MailOutboxDispatchContext, attempt: i32, subject: String) {
+        record_mail_sent_audit(&self.state, context, attempt, subject).await;
+    }
+
+    async fn on_failed(&self, context: aster_forge_mail::MailOutboxDispatchContext, attempt: i32, error: String) {
+        record_mail_failed_audit(&self.state, context, attempt, error).await;
+    }
 }
 ```
 
-产品不要再自己拼 `list_claimable`、`try_claim`、`mark_sent`、`mark_retry`、`mark_failed`
-闭包。只有没有使用 Forge `aster_forge_mail_outbox` 表的产品，才直接接底层
-`aster_forge_mail::dispatch_mail_outbox(...)`。
-
-`dispatch_due` 要求产品错误类型实现 `From<aster_forge_mail::MailOutboxStoreError>`：outbox 的
-数据库失败以这个类型交回（上例的 `Result` 依赖它）。产品其余的数据库操作仍需要 `From<DbError>`
-或 error module 里的等价映射。邮件发送失败仍然保持产品错误语义，不要包装成数据库错误。
+启动时用 `MailOutboxConsumer::new(store, MAIL_OUTBOX_DISPATCH_CONFIG, ProductMail { .. }, wakeup)` 构造，交给 `aster_forge_tasks::BackgroundTaskComponent::consumer` 运行（和后台任务的消费者一样，不要再注册一个定时的 mail dispatch 任务）；入队的事务提交之后调用 `wakeup.notify()`；关机组件在 runner 停止后调用 `consumer.drain()`。产品不要再自己拼 claimable 查询、claim 或标记。
 
 outbox store 读的是生成 `ForgeReady` 时传入的时钟（#445）：产品在启动时建一个 `aster_forge_db::clock::Clock`
 （`Clock::new(time_source.clone())`，`time_source` 是进程唯一的 `Arc<dyn TimeSource>`，见 [`aster_forge_utils` 的 time 模块](/crates/aster_forge_utils/#time)），

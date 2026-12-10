@@ -74,6 +74,7 @@ async fn fresh_entry<C: ConnectionTrait>(db: &C, id: i64) -> MailOutboxEntry {
             "retry" => MailOutboxStatus::Retry,
             "sent" => MailOutboxStatus::Sent,
             "failed" => MailOutboxStatus::Failed,
+            "superseded" => MailOutboxStatus::Superseded,
             other => panic!("unknown status {other}"),
         },
         attempt_count: row.try_get_by_index(5).expect("attempt_count"),
@@ -128,21 +129,24 @@ use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
     run_product_migrations,
 };
+use aster_forge_mail::testing::MemoryMailSender;
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, DOMAIN, DispatchStats,
-    MailDeliveryError, MailMessage, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery,
-    MailOutboxDispatchConfig, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
-    MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore, MailOutboxStoreError,
-    MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender, MailTemplateCode,
-    MemoryMailSender, RenderedMail, StoredMailPayload, legacy, memory_sender, memory_sender_ref,
-    migrations,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailDeliveryError, MailMessage, MailOutboxConsumer,
+    MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery, MailOutboxDispatchConfig,
+    MailOutboxDispatchContext, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
+    MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore,
+    MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender,
+    MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload, legacy, migrations,
 };
+use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
@@ -166,6 +170,7 @@ fn request(to_address: &str) -> MailOutboxCreate {
         to_address: to_address.to_owned(),
         to_name: Some("Operator".to_owned()),
         payload_json: StoredMailPayload::from(r#"{"code":"123456"}"#.to_owned()),
+        supersede: MailSupersede::Never,
     }
 }
 
@@ -247,6 +252,12 @@ fn threshold_config() -> MailOutboxDispatchConfig {
 }
 
 /// The takeover window of a pass through the tests' sender ([`memory_sender`]).
+/// What a claim must have left of its window right before its send (the send timeout, the
+/// `mark_sent` retries and half the margin): the window minus the other half of the margin.
+fn send_budget() -> Duration {
+    takeover_window() - Duration::from_std(MAIL_OUTBOX_TAKEOVER_MARGIN / 2).expect("a margin")
+}
+
 fn takeover_window() -> Duration {
     Duration::from_std(threshold_config().processing_stale(memory_sender().send_timeout()))
         .expect("a window")
@@ -264,7 +275,109 @@ fn mail_settings() -> MailRuntimeSettings {
     }
 }
 
-/// What `deliver` receives from `dispatch_due`.
+/// The product side of a test pass: closures for the delivery and the two audits, through the
+/// real [`MailOutboxConsumer`].
+struct ClosureHandler<D, S, F, E> {
+    sender: Arc<dyn MailSender>,
+    deliver: D,
+    on_sent: S,
+    on_failed: F,
+    error: std::marker::PhantomData<fn() -> E>,
+}
+
+impl<D, DF, S, SF, F, FF, E> MailOutboxHandler for ClosureHandler<D, S, F, E>
+where
+    D: Fn(Delivery) -> DF + Send + Sync,
+    DF: Future<Output = Result<(), E>> + Send,
+    S: Fn(MailOutboxDispatchContext, i32, String) -> SF + Send + Sync,
+    SF: Future<Output = ()> + Send,
+    F: Fn(MailOutboxDispatchContext, i32, String) -> FF + Send + Sync,
+    FF: Future<Output = ()> + Send,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    type Error = E;
+
+    fn sender(&self) -> Arc<dyn MailSender> {
+        Arc::clone(&self.sender)
+    }
+
+    fn deliver(&self, delivery: Delivery) -> impl Future<Output = Result<(), E>> + Send {
+        (self.deliver)(delivery)
+    }
+
+    fn on_sent(
+        &self,
+        context: MailOutboxDispatchContext,
+        attempt_count: i32,
+        subject: String,
+    ) -> impl Future<Output = ()> + Send {
+        (self.on_sent)(context, attempt_count, subject)
+    }
+
+    fn on_failed(
+        &self,
+        context: MailOutboxDispatchContext,
+        attempt_count: i32,
+        error_message: String,
+    ) -> impl Future<Output = ()> + Send {
+        (self.on_failed)(context, attempt_count, error_message)
+    }
+}
+
+/// One deterministic pass of the real dispatcher over `self`
+/// ([`MailOutboxConsumer::dispatch_pass`]), with closures for the product side.
+trait DispatchPass {
+    async fn dispatch_due<D, DF, S, SF, F, FF, E>(
+        &self,
+        config: &MailOutboxDispatchConfig,
+        sender: &Arc<dyn MailSender>,
+        deliver: D,
+        on_sent: S,
+        on_failed: F,
+    ) -> Result<DispatchStats, E>
+    where
+        D: Fn(Delivery) -> DF + Send + Sync,
+        DF: Future<Output = Result<(), E>> + Send,
+        S: Fn(MailOutboxDispatchContext, i32, String) -> SF + Send + Sync,
+        SF: Future<Output = ()> + Send,
+        F: Fn(MailOutboxDispatchContext, i32, String) -> FF + Send + Sync,
+        FF: Future<Output = ()> + Send,
+        E: From<MailOutboxStoreError> + std::error::Error + Send + Sync + 'static;
+}
+
+impl DispatchPass for MailOutboxStore {
+    async fn dispatch_due<D, DF, S, SF, F, FF, E>(
+        &self,
+        config: &MailOutboxDispatchConfig,
+        sender: &Arc<dyn MailSender>,
+        deliver: D,
+        on_sent: S,
+        on_failed: F,
+    ) -> Result<DispatchStats, E>
+    where
+        D: Fn(Delivery) -> DF + Send + Sync,
+        DF: Future<Output = Result<(), E>> + Send,
+        S: Fn(MailOutboxDispatchContext, i32, String) -> SF + Send + Sync,
+        SF: Future<Output = ()> + Send,
+        F: Fn(MailOutboxDispatchContext, i32, String) -> FF + Send + Sync,
+        FF: Future<Output = ()> + Send,
+        E: From<MailOutboxStoreError> + std::error::Error + Send + Sync + 'static,
+    {
+        let handler = ClosureHandler {
+            sender: Arc::clone(sender),
+            deliver,
+            on_sent,
+            on_failed,
+            error: std::marker::PhantomData::<fn() -> E>,
+        };
+        MailOutboxConsumer::new(self.clone(), config.clone(), handler, TaskWakeup::default())
+            .dispatch_pass()
+            .await
+            .map_err(E::from)
+    }
+}
+
+/// What `deliver` receives from a pass.
 type Delivery = MailOutboxDelivery<MailOutboxEntry>;
 
 /// Sends `delivery` with a fixed rendering through the pass's sender.
@@ -316,28 +429,48 @@ impl MailSender for TestSender {
     fn send_timeout(&self) -> MailSendTimeout {
         self.timeout
     }
+}
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+/// A sender for the tests and the list its memory sender fills. It dereferences to the
+/// `Arc<dyn MailSender>` the code under test takes; [`captured`] reads the list.
+struct Mailbox {
+    sender: Arc<dyn MailSender>,
+    memory: MemoryMailSender,
+}
+
+impl std::ops::Deref for Mailbox {
+    type Target = Arc<dyn MailSender>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sender
     }
 }
 
-fn test_sender(timeout: std::time::Duration, fail_after_accepting: usize) -> Arc<dyn MailSender> {
-    Arc::new(TestSender {
-        timeout: MailSendTimeout::new(timeout).expect("a valid send timeout"),
-        inner: MemoryMailSender::default(),
-        fail_after_accepting: std::sync::Mutex::new(fail_after_accepting),
-    })
+/// A memory sender.
+fn memory_sender() -> Mailbox {
+    let memory = MemoryMailSender::default();
+    Mailbox {
+        sender: memory.sender(),
+        memory,
+    }
 }
 
-/// Every message a [`TestSender`] (or a memory sender) captured, failed sends included.
-fn captured(sender: &Arc<dyn MailSender>) -> Vec<MailMessage> {
-    match sender.as_any().downcast_ref::<TestSender>() {
-        Some(test) => test.inner.messages(),
-        None => memory_sender_ref(sender)
-            .map(MemoryMailSender::messages)
-            .expect("a memory or test sender"),
+fn test_sender(timeout: std::time::Duration, fail_after_accepting: usize) -> Mailbox {
+    let memory = MemoryMailSender::default();
+    Mailbox {
+        sender: Arc::new(TestSender {
+            timeout: MailSendTimeout::new(timeout).expect("a valid send timeout"),
+            inner: memory.clone(),
+            fail_after_accepting: std::sync::Mutex::new(fail_after_accepting),
+        }),
+        memory,
     }
+}
+
+/// Every message a [`test_sender`] or [`memory_sender`] captured, failed sends included: the one
+/// read of captured messages in these tests.
+fn captured(sender: &Mailbox) -> Vec<MailMessage> {
+    sender.memory.messages()
 }
 
 /// The mail set migrated, its stores reading `clock` (#286).
@@ -434,8 +567,20 @@ async fn contract(backend: Backend) {
     a_row_is_due_exactly_at_its_next_attempt(backend).await;
     a_processing_row_is_taken_over_exactly_when_stale(backend).await;
     a_takeover_waits_for_the_claimants_own_deadline(backend).await;
-    a_delayed_claim_takes_its_deadline_from_after_the_lock(backend).await;
-    a_claim_without_a_send_timeout_left_is_released_unsent(backend).await;
+    a_delay_before_the_claim_shortens_its_window(backend).await;
+    a_claim_without_a_send_and_its_marks_left_is_released_unsent(backend).await;
+    consumer::an_enqueue_wakes_the_runner(backend).await;
+    consumer::the_runner_sends_at_most_its_concurrency(backend).await;
+    consumer::an_unstarted_claim_is_released(backend).await;
+    consumer::a_release_after_a_takeover_writes_nothing(backend).await;
+    consumer::a_mail_costs_a_claim_and_a_mark(backend).await;
+    consumer::a_send_started_too_late_is_released_unsent(backend).await;
+    consumer::a_failed_claim_releases_the_batch_claimed_so_far(backend).await;
+    #[cfg(feature = "database-container-tests")]
+    if !matches!(backend, Backend::Sqlite) {
+        consumer::two_dispatchers_claim_a_row_once(backend).await;
+        consumer::a_claim_racing_a_mark_claims_nothing(backend).await;
+    }
     for outcome in [
         FirstOutcome::Sent,
         FirstOutcome::Retry,
@@ -455,6 +600,13 @@ async fn contract(backend: Backend) {
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
     adoption_refuses_a_taken_legacy_key(backend).await;
+    supersede::an_enqueue_supersedes_the_unsent_mail_before_it(backend).await;
+    supersede::a_mail_waiting_for_a_retry_is_superseded(backend).await;
+    supersede::a_claimed_mail_is_not_superseded(backend).await;
+    supersede::a_row_listed_before_it_was_superseded_is_not_claimed(backend).await;
+    supersede::a_retry_with_the_same_key_supersedes_nothing(backend).await;
+    supersede::a_superseding_mail_needs_an_address_that_normalizes(backend).await;
+    supersede::the_dispatch_context_carries_the_idempotency_key(backend).await;
 }
 
 #[tokio::test]
@@ -539,6 +691,8 @@ mod adoption;
 mod claims;
 #[path = "mail_outbox_table/clock.rs"]
 mod clock;
+#[path = "mail_outbox_table/consumer.rs"]
+mod consumer;
 #[path = "mail_outbox_table/delivery.rs"]
 mod delivery;
 #[path = "mail_outbox_table/facade.rs"]
@@ -551,6 +705,8 @@ mod idempotency;
 mod reads;
 #[path = "mail_outbox_table/startup.rs"]
 mod startup;
+#[path = "mail_outbox_table/supersede.rs"]
+mod supersede;
 #[path = "mail_outbox_table/takeovers.rs"]
 mod takeovers;
 
@@ -559,8 +715,8 @@ use adoption::{
     adoption_refuses_a_taken_legacy_key,
 };
 use claims::{
-    a_claim_without_a_send_timeout_left_is_released_unsent,
-    a_delayed_claim_takes_its_deadline_from_after_the_lock,
+    a_claim_without_a_send_and_its_marks_left_is_released_unsent,
+    a_delay_before_the_claim_shortens_its_window,
     a_processing_row_is_taken_over_exactly_when_stale, a_row_is_due_exactly_at_its_next_attempt,
     a_takeover_waits_for_the_claimants_own_deadline,
 };

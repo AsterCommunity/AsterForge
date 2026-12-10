@@ -45,7 +45,7 @@ fn the_set_is_the_mail_domain_with_its_entries() {
     assert_eq!(set.domain().to_string(), "com.astercosm.forge.mail");
     assert!(
         set.domain()
-            .is_within(&aster_forge_db::schema::ReverseDns::new(
+            .is_within(&aster_forge_utils::reverse_dns::ReverseDns::new(
                 "com.astercosm.forge"
             ))
     );
@@ -137,7 +137,8 @@ fn legacy_builders_render_exactly_the_shipped_sql() {
 fn mail_outbox_table() -> EntityTable {
     use names::{
         CLAIM_STALE_AT, CREATED_AT, DUE_INDEX, IDEMPOTENCY_KEY, IDEMPOTENCY_KEY_INDEX,
-        NEXT_ATTEMPT_AT, PROCESSING_INDEX, SENT_AT, SENT_AT_INDEX, STATUS,
+        NEXT_ATTEMPT_AT, PROCESSING_INDEX, SENT_AT, SENT_AT_INDEX, STATUS, SUPERSEDE_INDEX,
+        SUPERSEDE_KEY,
     };
     EntityTable::of::<entity::Entity>()
         .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
@@ -146,6 +147,7 @@ fn mail_outbox_table() -> EntityTable {
         .index(DUE_INDEX, &[STATUS, NEXT_ATTEMPT_AT, CREATED_AT])
         .index(PROCESSING_INDEX, &[STATUS, CLAIM_STALE_AT, CREATED_AT])
         .index(SENT_AT_INDEX, &[SENT_AT])
+        .index(SUPERSEDE_INDEX, &[SUPERSEDE_KEY, STATUS])
 }
 
 /// A product without migrations of its own.

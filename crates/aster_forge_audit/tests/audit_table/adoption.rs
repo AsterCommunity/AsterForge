@@ -61,7 +61,7 @@ impl MigratorTrait for Adopted {
 
 async fn adopt(
     db: &DatabaseConnection,
-) -> Result<aster_forge_db::ForgeReady, ForgeMigrationsError> {
+) -> Result<aster_forge_db::schema::ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<Adopted>(
         db,
         ForgeMigrations::new().extend(migrations()),

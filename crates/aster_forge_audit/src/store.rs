@@ -15,8 +15,9 @@ use std::time::Duration;
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::StampError;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -420,6 +421,10 @@ impl AuditLogStore {
         let Some(cutoff) = retention_cutoff(now, retention) else {
             return Ok(0);
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: several rows: the retention delete by created_at"
+        )]
         let result = Entity::delete_many()
             .filter(Column::CreatedAt.lt(cutoff))
             .exec(&self.db)

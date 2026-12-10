@@ -1,4 +1,6 @@
 //! Wire contracts exercised through both transport stacks.
+
+mod parity;
 use actix_web::{App, HttpMessage, HttpRequest, HttpResponse, test, web};
 use axum::response::IntoResponse;
 use axum::{
@@ -20,10 +22,10 @@ async fn both_transports_replace_inbound_request_ids_with_server_generated_uuid_
                 web::get().to(|req: HttpRequest| async move {
                     let id = req
                         .extensions()
-                        .get::<crate::request_id::actix::RequestId>()
+                        .get::<crate::request_id::RequestId>()
                         .unwrap()
-                        .0
-                        .clone();
+                        .as_str()
+                        .to_owned();
                     HttpResponse::BadRequest().body(id)
                 }),
             ),
@@ -33,8 +35,8 @@ async fn both_transports_replace_inbound_request_ids_with_server_generated_uuid_
         .route(
             "/",
             get(
-                |Extension(id): Extension<crate::request_id::axum::RequestId>| async move {
-                    (http::StatusCode::BAD_REQUEST, id.0)
+                |Extension(id): Extension<crate::request_id::RequestId>| async move {
+                    (http::StatusCode::BAD_REQUEST, id.as_str().to_owned())
                 },
             ),
         )

@@ -270,10 +270,7 @@ pub fn core_health_component(
     state: &AppState,
 ) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle> {
     let database = aster_forge_runtime::database_health_component(state.reader_db().clone());
-    let cache = aster_forge_cache::cache_health_component(
-        state.config().cache.clone(),
-        state.cache().clone(),
-    );
+    let cache = aster_forge_cache::cache_health_component(state.cache().clone());
 
     aster_forge_runtime::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
         registry.register_bundle(database).register_bundle(cache);
@@ -337,7 +334,7 @@ runtime 负责补上 phase 名称：报告里 `StartupPhaseStatus::Failed` / `Sk
 
 更专门的公共 crate 可以在此基础上继续提供领域组件，例如：
 
-- `aster_forge_tasks::background_task_component_with_definitions_from_shutdown(...)`
+- `aster_forge_tasks::BackgroundTaskComponent`
 - `aster_forge_runtime::database_component_after(...)`
 
 entrypoint 里可以直接注册这些 component：
@@ -345,10 +342,11 @@ entrypoint 里可以直接注册这些 component：
 ```rust
 AsterRuntime::builder()
     .component(http_component)
-    .component(aster_forge_tasks::background_task_component_with_definitions_from_shutdown(
-        registered_runtime_tasks(),
-        |shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token),
-    ))
+    .component(
+        aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
+            .definitions(registered_runtime_tasks())
+            .spawn(|shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token)),
+    )
     .component(mail_outbox)
     .component(aster_forge_runtime::database_component_after(...));
 ```
@@ -412,7 +410,7 @@ registry.component_shutdown_once(
 );
 ```
 
-这些 shortcut 是给 shared crate 实现 component 时使用的低层 API。产品侧优先调用 `aster_forge_runtime::database_component_after(...)`、`aster_forge_tasks::background_task_component_with_definitions_from_shutdown(...)` 这类领域 component factory，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
+这些 shortcut 是给 shared crate 实现 component 时使用的低层 API。产品侧优先调用 `aster_forge_runtime::database_component_after(...)`、`aster_forge_tasks::BackgroundTaskComponent` 这类领域 component，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
 
 边界约定：
 
@@ -625,10 +623,7 @@ Forge 只提供健康报告模型和聚合规则：
 let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
 registry
     .register_bundle(aster_forge_runtime::database_health_component(reader_db.clone()))
-    .register_bundle(aster_forge_cache::cache_health_component(
-        cache_config.clone(),
-        cache.clone(),
-    ));
+    .register_bundle(aster_forge_cache::cache_health_component(cache.clone()));
 
 let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 ```
@@ -709,10 +704,7 @@ where
     S: RemoteProtocolRuntimeState + Clone + Send + Sync + 'static,
 {
     let database = aster_forge_runtime::database_health_component(state.writer_db().clone());
-    let cache = aster_forge_cache::cache_health_component(
-        state.config().cache.clone(),
-        state.cache().clone(),
-    );
+    let cache = aster_forge_cache::cache_health_component(state.cache().clone());
 
     aster_forge_runtime::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
         registry.register_bundle(database).register_bundle(cache);

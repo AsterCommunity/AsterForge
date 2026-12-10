@@ -1,12 +1,16 @@
 //! [`AccountStore`].
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
+#[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
+use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
+use super::first_account;
 use super::held::{
     AccountLock, Created, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress,
 };
@@ -15,7 +19,9 @@ use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
 };
-use super::model::{Account, LoginAccount, NewAccount};
+#[cfg(feature = "flows")]
+use super::model::EmailStanding;
+use super::model::{Account, LoginAccount, NewAccount, NewStanding};
 use super::rows;
 use crate::credentials::PasswordHash;
 use crate::shared::setting::RegistrationWindow;
@@ -25,8 +31,8 @@ use crate::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
 /// `ForgeMigrationSet::requires`.
-pub const ACCOUNTS_DOMAIN: aster_forge_db::schema::ReverseDns =
-    aster_forge_db::schema::ReverseDns::new("com.astercosm.forge.auth.accounts");
+pub const ACCOUNTS_DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+    aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.auth.accounts");
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
 /// [module documentation](super).
@@ -59,6 +65,7 @@ impl ForgeStore for AccountStore {
     fn tables() -> Vec<TableSpec> {
         let mut tables = rows::tables();
         tables.extend(holds::tables());
+        tables.extend(first_account::tables());
         tables
     }
 
@@ -71,11 +78,13 @@ impl ForgeStore for AccountStore {
 impl AccountStore {
     /// The database the store was connected to: what the account flows and the upkeep begin
     /// their transactions on, so they cannot run on another one.
+    #[cfg(feature = "flows")]
     pub(crate) const fn connection(&self) -> &DatabaseConnection {
         &self.db
     }
 
     /// The store's clock.
+    #[cfg(feature = "flows")]
     pub(super) const fn clock(&self) -> &Clock {
         &self.clock
     }
@@ -135,22 +144,34 @@ impl AccountStore {
     /// username. When neither is taken but the insert was refused, a key the store generated was
     /// (the id behind a lagging sequence, or the public id): it tries once more with new ones.
     ///
+    /// An account created awaiting activation gets a registration window: it ends one
+    /// [`RegistrationWindow`] after the claim ([`Account::registration_expires_at`]), and the
+    /// claimed name is held until the same end, exactly as
+    /// `AccountFlows::hold_taken_address_in` (feature `flows`) holds the name of a registration
+    /// with a taken address. Both registrations then free their name in one way
+    /// only: when `AccountFlows::delete_unactivated` deletes that hold, in the transaction that
+    /// removes the account if it never activated. The first account created here also records
+    /// that an account existed ([`Self::any_ever_in`]), in the same transaction.
+    ///
     /// One `create` per transaction: a refusal consumes the witness, and the transaction still
     /// holds the claim and the row of the account that has the name or address. Only the
-    /// product's own SQL ([`TakenAddress::auth`]) and [`Self::hold_in`] can run in it after a
-    /// taken address, nothing after a taken name; end it promptly, and try another candidate in
+    /// product's own SQL ([`TakenAddress::auth`]) and `AccountFlows::hold_taken_address_in` can
+    /// run in it after a taken address, nothing after a taken name; end it promptly, and try another candidate in
     /// a new transaction.
     ///
     /// `create` is the one place that tells whether a name is taken: it also sees the holds,
     /// which no lookup does. A product offers no other "is this name free" check, and a future
-    /// rename or administrator's create of a name claims it the same way.
+    /// rename or administrator's create of a name claims it the same way (a rename of an account
+    /// awaiting activation moves its hold too).
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`] when the claim or the
-    /// insert failed, [`AccountStoreError::GeneratedKeyTaken`] (retryable) when the generated keys
-    /// were taken twice, and [`AccountStoreError::AfterInsert`] after the insert. Return every
-    /// error, so the transaction rolls back (the claim's placeholder too).
+    /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`] when the claim, the
+    /// insert or a write after it failed, [`AccountStoreError::GeneratedKeyTaken`] (retryable)
+    /// when the generated keys were taken twice, [`AccountStoreError::AfterInsert`] when the new
+    /// row's times could not be set, and [`AccountStoreError::ClaimLost`] when the claimed name
+    /// could not be held. Return every error, so the transaction rolls back (the claim's
+    /// placeholder too).
     pub async fn create<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -161,42 +182,134 @@ impl AccountStore {
                 Claim::Free(at) => at,
                 Claim::Held => return Ok(Created::UsernameTaken),
             };
+        let window_end = self.window_end(claimed_at)?;
+        let registration_ends =
+            matches!(new.standing, NewStanding::AwaitingActivation).then_some(window_end);
         Ok(
-            match rows::insert(&auth.transaction(), &self.clock, new).await? {
-                rows::Insert::Inserted(account, now) => Created::Held(NewlyCreated::new(
-                    Held::new(auth.account_locked(account.id()), account, now),
-                )),
+            match rows::insert(&auth.transaction(), &self.clock, new, registration_ends).await? {
+                rows::Insert::Inserted(account, now) => {
+                    first_account::record(&auth.transaction(), account.created_at()).await?;
+                    if let Some(until) = registration_ends {
+                        holds::hold(&auth.transaction(), new.username.as_str(), until).await?;
+                    }
+                    Created::Held(NewlyCreated::new(Held::new(
+                        auth.account_locked(account.id()),
+                        account,
+                        now,
+                    )))
+                }
                 rows::Insert::UsernameTaken => Created::UsernameTaken,
                 rows::Insert::EmailTaken => Created::EmailTaken(TakenAddress {
                     auth,
+                    #[cfg(feature = "flows")]
                     username: new.username.as_str().to_owned(),
+                    #[cfg(feature = "flows")]
                     email: new.email.clone(),
-                    claimed_at,
+                    #[cfg(feature = "flows")]
+                    held_until: window_end,
                 }),
             },
         )
     }
 
-    /// Holds the username a registration with a taken address claimed, in its transaction, for
-    /// the store's [`RegistrationWindow`] from the claim, the window an account a registration
-    /// with a free address made has to activate: `create` answers [`Created::UsernameTaken`] for
-    /// it until [`Self::delete_expired_holds`] deletes it once it expired. (The removal of
-    /// accounts that never activate, after the same window, is a later change, #230; until then
-    /// such an account keeps its name.) One update of the row
-    /// the claim locked. Returns the address, for a notice to its owner.
+    /// The end of a registration window that starts at `claimed_at`, as the store can write it.
+    fn window_end(&self, claimed_at: DateTime<Utc>) -> Result<DateTime<Utc>> {
+        aster_forge_utils::time::storable(claimed_at + TimeDelta::seconds(self.window.get::<i64>()))
+            .map_err(AccountStoreError::Clock)
+    }
+
+    /// Holds the username a registration with a taken address claimed, in its transaction, until
+    /// the end of the registration window from the claim: the same end, computed the same way, as
+    /// the window and the hold of an account a registration with a free address creates
+    /// ([`Self::create`]). `create` answers [`Created::UsernameTaken`] for the name until
+    /// `AccountFlows::delete_unactivated` deletes the hold once it expired, the one way either
+    /// registration's name is freed. One update of the row the claim locked. Returns the address,
+    /// for a notice to its owner.
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::Clock`] when the claim plus the window is a time the store cannot
-    /// write, [`AccountStoreError::ClaimLost`] when the claimed row is not there to hold, and
+    /// [`AccountStoreError::ClaimLost`] when the claimed row is not there to hold, and
     /// [`AccountStoreError::Database`]. Return it, so the transaction rolls back.
-    pub async fn hold_in(&self, taken: TakenAddress<'_>) -> Result<NormalizedEmail> {
-        let until = aster_forge_utils::time::storable(
-            taken.claimed_at + chrono::TimeDelta::seconds(self.window.get::<i64>()),
-        )
-        .map_err(AccountStoreError::Clock)?;
-        holds::hold(&taken.auth.transaction(), &taken.username, until).await?;
+    #[cfg(feature = "flows")]
+    pub(crate) async fn hold_in(&self, taken: TakenAddress<'_>) -> Result<NormalizedEmail> {
+        holds::hold(&taken.auth.transaction(), &taken.username, taken.held_until).await?;
         Ok(taken.email)
+    }
+
+    /// Marks the held account's address as proven, at the time of its lock: the activation of an
+    /// account awaiting it (the account flows), or an accepted email code to an assumed address.
+    /// The account may sign in from then on, its status allowing.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn prove_address_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::set_proven(&held.auth().transaction(), id, at).await?;
+        let account = held.account_mut();
+        account.standing = EmailStanding::Proven { at };
+        account.registration_expires_at = None;
+        Ok(())
+    }
+
+    /// Sets the held account's password by a password reset, at the time of its lock: the hash,
+    /// no password change due, the address proven (the mail proved it: an account awaiting
+    /// activation leaves its registration window, so the removal leaves it alone), and the access
+    /// review due. The account flows' reset confirmation bumps the session version with it.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn reset_password_in(
+        &self,
+        held: &mut Held<'_>,
+        hash: &PasswordHash,
+    ) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::set_reset_password(&held.auth().transaction(), id, hash, at).await?;
+        let account = held.account_mut();
+        account.has_password = true;
+        account.must_change_password = false;
+        account.standing = EmailStanding::Proven { at };
+        account.registration_expires_at = None;
+        account.access_review_due = true;
+        Ok(())
+    }
+
+    /// Sets the password the held account chose for itself (the account flows' password change),
+    /// with no change due: the hash only, in its transaction. The session version and the links
+    /// are the flow's.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn change_own_password_in<S>(
+        &self,
+        held: &mut Held<'_, S>,
+        hash: &PasswordHash,
+    ) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::flow_writes::write(
+            &held.auth().transaction(),
+            id,
+            &rows::flow_writes::RowWrite::OwnPassword(hash),
+            at,
+        )
+        .await?;
+        let account = held.account_mut();
+        account.has_password = true;
+        account.must_change_password = false;
+        Ok(())
+    }
+
+    /// Finishes the held account's access review, at any stage: its new sessions are no longer
+    /// restricted to `Restriction::ReviewAccess`. The product calls it in the transaction of its
+    /// review page's answer, holding the account through the review session
+    /// (`lock_session` with an `AccessReviewProof`), or at once when there is nothing to choose;
+    /// then it issues a normal session. Nothing happens to an account without a review due.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`]; return it so the transaction rolls back.
+    pub async fn finish_access_review_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
+        if !held.account().access_review_due() {
+            return Ok(());
+        }
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::clear_access_review(&held.auth().transaction(), id, at).await?;
+        held.account_mut().access_review_due = false;
+        Ok(())
     }
 
     /// Stores a stronger hash of the password that just passed
@@ -366,15 +479,18 @@ impl AccountStore {
         rows::labels(conn, ids).await
     }
 
-    /// Whether any account ever existed, deleted ones included. First-run setup asks this, under
-    /// the product's own setup lock: counting live accounts would offer the setup again once every
-    /// account is deleted.
+    /// Whether an account was ever created or imported here, whatever became of it. First-run
+    /// setup asks this, under the product's own setup lock. It reads a row written in the
+    /// transaction of the first account's `create` or import and never deleted, not the account
+    /// rows: counting live accounts would offer the setup again once every account is deleted, and
+    /// counting rows would once the last account, one that never activated, is removed
+    /// (`AccountFlows::delete_unactivated`).
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
     pub async fn any_ever_in(&self, conn: &impl ConnectionTrait) -> Result<bool> {
-        rows::any_ever(conn).await
+        Ok(first_account::recorded(conn).await?)
     }
 
     /// The live account `id`, locked.

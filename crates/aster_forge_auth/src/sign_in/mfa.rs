@@ -2,8 +2,9 @@
 
 use std::time::Duration;
 
+use super::email_codes::Offered;
 use super::purpose::Plan;
-use super::{NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
+use super::{EmailCodes, NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
 use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
 use crate::stage::Mfa;
 use aster_forge_db::lock::LockedOne;
@@ -63,7 +64,7 @@ impl MfaStore {
     /// |---|---|---|
     /// | Passkey with user verification | any (not read) | completed: the passkey counts as both factors |
     /// | Password, passkey with presence only | `None` | completed when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] with a new pending sign-in's token (at most [`PENDING_SIGN_INS_KEPT`](crate::sessions::PENDING_SIGN_INS_KEPT) per account) |
-    /// | Password, passkey with presence only | `Totp`, `RecoveryCode` | completed when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
+    /// | Password, passkey with presence only | `Totp`, `RecoveryCode` | completed when the code is accepted (a TOTP step not spent yet, or an unused recovery code), with one attempt of `budget` taken first |
     ///
     /// For a sign-in continued from its pending row ([`Continued`](crate::sign_in::Continued)),
     /// only a code completes, as above, and completing deletes the row; `None` is
@@ -76,34 +77,58 @@ impl MfaStore {
     /// with a password alone ([`SignInDecision::SecondFactorNeeded`]) or a recovery code; one
     /// without confirms with a password or a passkey, never with a code.
     ///
-    /// Forge's guarantee covers TOTP and recovery codes. A passkey is the product's word (Forge
-    /// does not verify `WebAuthn` assertions, #529); an instance that requires an email code at
-    /// sign-in enforces that itself until Forge has email codes.
+    /// **Email codes** (`email_codes`, which only `AccountFlows::email_codes_in` makes, from the
+    /// product's own answer): when offered, they are a second factor of the account. A new session or a continued sign-in without TOTP then needs a code too (`None`
+    /// asks for it instead of completing, and a continued sign-in does not start over), and
+    /// [`SecondFactorInput::EmailCode`] passes when it is the live code mailed to the account's
+    /// current address, with one attempt of `budget` taken first and one of the code's own spent
+    /// on a wrong one. An accepted code proves an assumed address (it reached that mailbox); a
+    /// code mailed to an address the account no longer has is refused. Not offered, an email code
+    /// is rejected after taking its attempt, as a TOTP code is without TOTP.
+    ///
+    /// Forge's guarantee covers TOTP, recovery codes and email codes. A passkey is the product's
+    /// word (Forge does not verify `WebAuthn` assertions, #529).
     ///
     /// # Errors
     ///
-    /// As [`Self::verify_totp_in`] and [`Self::use_recovery_code_in`];
-    /// [`MfaStoreError::Database`](crate::mfa::MfaStoreError::Database)
-    /// for the factor row's lock. Return the error from the callback so the transaction rolls back.
+    /// [`MfaStoreError::Budget`](crate::mfa::MfaStoreError::Budget) when the budget gave no
+    /// decision (nothing verified), [`MfaStoreError::SecretUnreadable`](crate::mfa::MfaStoreError::SecretUnreadable),
+    /// [`MfaStoreError::Clock`](crate::mfa::MfaStoreError::Clock) and
+    /// [`MfaStoreError::Database`](crate::mfa::MfaStoreError::Database) (the factor row's lock
+    /// included). Return the error from the callback so the transaction rolls back.
     pub async fn second_factor_in<'t, P: SignInPurpose>(
         &self,
-        pending: PendingSignIn<'t, Mfa, P>,
+        mut pending: PendingSignIn<'t, Mfa, P>,
         input: P::Input<'_>,
         budget: &SecondFactorBudget,
+        email_codes: &EmailCodes<'_>,
     ) -> Result<SignInDecision<'t, P>> {
-        let auth = pending.step_auth();
+        // Bound to this sign-in, offered or not: another's answer is a product bug, not "none".
+        let email_codes = email_codes
+            .for_sign_in(pending.account().id(), pending.id())
+            .map_err(crate::mfa::MfaStoreError::EmailCode)?;
+        let mailed = email_codes.is_some() && PendingSignIn::<'t, Mfa, P>::takes_email_codes();
         let checked = match pending.plan(input) {
             Plan::Accept => SecondFactorOutcome::Accepted,
-            Plan::Totp(code) => self.verify_totp_in(auth, budget, code).await?,
-            Plan::RecoveryCode(code) => self.use_recovery_code_in(auth, budget, code).await?,
+            Plan::Totp(code) => {
+                self.verify_totp_in(pending.step_auth(), budget, code)
+                    .await?
+            }
+            Plan::RecoveryCode(code) => {
+                self.use_recovery_code_in(pending.step_auth(), budget, code)
+                    .await?
+            }
+            Plan::EmailCode(code) => {
+                check_email_code(&mut pending, budget, email_codes, code).await?
+            }
             Plan::UnlessTotp => {
-                if has_totp(auth).await? {
+                if mailed || has_totp(pending.step_auth()).await? {
                     return needed(pending).await;
                 }
                 SecondFactorOutcome::Accepted
             }
             Plan::Pending(input) => {
-                if !has_totp(auth).await? {
+                if !mailed && !has_totp(pending.step_auth()).await? {
                     pending
                         .abandon()
                         .await
@@ -113,10 +138,15 @@ impl MfaStore {
                 match input {
                     SecondFactorInput::None => return needed(pending).await,
                     SecondFactorInput::Totp(code) => {
-                        self.verify_totp_in(auth, budget, code).await?
+                        self.verify_totp_in(pending.step_auth(), budget, code)
+                            .await?
                     }
                     SecondFactorInput::RecoveryCode(code) => {
-                        self.use_recovery_code_in(auth, budget, code).await?
+                        self.use_recovery_code_in(pending.step_auth(), budget, code)
+                            .await?
+                    }
+                    SecondFactorInput::EmailCode(code) => {
+                        check_email_code(&mut pending, budget, email_codes, code).await?
                     }
                 }
             }
@@ -133,6 +163,56 @@ impl MfaStore {
             SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
         }))
     }
+}
+
+/// Checks an email code for the sign-in's account: one attempt of `budget` first, then the live
+/// code of [`EMAIL_CODE`](crate::flows::EMAIL_CODE) (a wrong one spends one of its attempts: the
+/// caller commits). Accepted only when it was mailed for this pending sign-in, to the account's
+/// current address, which it then proves if it was assumed. Without email codes offered, or for
+/// a new session (no code was mailed for a sign-in that has no pending row yet), rejected after
+/// the attempt.
+async fn check_email_code<P: SignInPurpose>(
+    pending: &mut PendingSignIn<'_, Mfa, P>,
+    budget: &SecondFactorBudget,
+    email_codes: Option<&Offered<'_>>,
+    code: &str,
+) -> Result<SecondFactorOutcome> {
+    use crate::accounts::EmailStanding;
+    use crate::verification::{CodeVerdict, VerificationSubject};
+
+    let account = pending.held.account().id();
+    if let Some(limited) = crate::mfa::admit(budget, account).await? {
+        return Ok(limited);
+    }
+    let (Some(offered), Some(row)) = (
+        email_codes,
+        super::purpose::Complete::pending_row(&pending.purpose),
+    ) else {
+        return Ok(SecondFactorOutcome::Rejected);
+    };
+    let subject = VerificationSubject::account_of(pending.held.auth())?;
+    let verdict = offered
+        .tokens
+        .consume_account_code_in(
+            pending.held.auth(),
+            &crate::flows::EMAIL_CODE,
+            &subject,
+            code,
+        )
+        .await?;
+    let CodeVerdict::Accepted(record) = verdict else {
+        return Ok(SecondFactorOutcome::Rejected);
+    };
+    let mailed_for_this = record.target().is_some_and(|target| {
+        target.value() == pending.held.account().email() && target.binding() == Some(row)
+    });
+    if !mailed_for_this {
+        return Ok(SecondFactorOutcome::Rejected);
+    }
+    if matches!(pending.held.account().standing(), EmailStanding::Assumed) {
+        offered.accounts.prove_address_in(&mut pending.held).await?;
+    }
+    Ok(SecondFactorOutcome::Accepted)
 }
 
 /// Whether the account has an active TOTP, read under the factor row's lock.

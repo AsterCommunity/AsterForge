@@ -30,7 +30,7 @@ async fn memory_limiter() -> aster_forge_cache::GcraLimiter {
 fn tier() -> aster_forge_middleware::rate_limit::RateLimitTier {
     aster_forge_middleware::rate_limit::RateLimitTier::new(
         aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.test.e2e"),
-        aster_forge_middleware::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -53,10 +53,9 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
         &memory_limiter().await,
         tier(),
         TrustedProxyIpKeyExtractor::new(TrustedProxies::default()).with_rejection_response(
-            move |retry_after, mut response| {
-                response
-                    .insert_header(("Retry-After", retry_after.to_string()))
-                    .body(format!("retry in {retry_after}s"))
+            move |rejection, mut response| {
+                let retry_after = rejection.retry_after_seconds();
+                response.body(format!("retry in {retry_after}s"))
             },
         ),
         clock,

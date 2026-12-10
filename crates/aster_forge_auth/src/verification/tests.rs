@@ -3,7 +3,7 @@
 //! `tests/verification.rs`.
 
 use aster_forge_db::DbError;
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, Database};
 
@@ -19,6 +19,12 @@ use super::{CodeAttempts, CodeDigits, TokenTtl, VerificationField, VerificationF
 use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
+
+/// A master key, one per `seed`: the keys of these tests are derived from it, as in production.
+fn master(seed: char) -> aster_forge_crypto::MasterKey {
+    aster_forge_crypto::MasterKey::new(seed.to_string().repeat(16) + &"0123456789abcdef".repeat(2))
+        .expect("master key")
+}
 
 fn invalid(
     result: Result<impl std::fmt::Debug, VerificationStoreError>,
@@ -114,7 +120,7 @@ async fn account_subjects_read_back_their_account() {
 #[test]
 fn link_secrets_parse_exactly_43_canonical_base64url_characters() {
     let generated = LinkSecret::derive(
-        &LinkKey::new(&[1; 32]).expect("key"),
+        &LinkKey::derive(&master('a')),
         &VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.password-reset")),
         &VerificationSubject::flow(&[7; 32]),
         &IssueId::generate(),
@@ -248,60 +254,28 @@ fn targets_and_bindings_are_1_to_320_bytes_without_nul() {
     assert!(debug.contains("value_bytes: 15"), "{debug}");
 }
 
-/// HMAC under the zero-padded key equals HMAC under the key itself, for every allowed length,
-/// and the message binds purpose and subject. The values are HMAC-SHA-256 under the unpadded key
-/// over `code\ncom.astercosm.drive.email-code\n<subject>\n123456`, computed outside Rust.
+/// A code's hash is keyed and binds the purpose and the subject: another key, purpose or
+/// subject gives another hash, and it is not the unkeyed SHA-256 of the code. The derived key's
+/// value is pinned below.
 #[test]
 fn code_hashes_are_hmac_over_purpose_subject_and_code() {
     let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.email-code"));
     let subject = VerificationSubject::flow(&[7; 32]);
-    for (length, expected) in [
-        (
-            32,
-            "a45416407b9b1f2be7a87797fa29bde337eddff0fd8c74e24482a43c2d2beb8b",
-        ),
-        (
-            48,
-            "3d42aa07a9d5c3cd1c7b85a4981a140a4f42a8919d8187d9033ebd3500019eca",
-        ),
-        (
-            64,
-            "2d37cf47317fea559d049553f5df70edeae5f9f3d3ec9e72ca040420c81ff664",
-        ),
-    ] {
-        let key = CodeHashKey::new(&vec![0x5a; length]).expect("key");
-        assert_eq!(
-            key.hash(&purpose, &subject, b"123456"),
-            expected,
-            "{length}"
-        );
-        assert_ne!(
-            key.hash(&purpose, &subject, b"123456"),
-            // The unkeyed SHA-256 of the code.
-            "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92"
-        );
-    }
-    let key = CodeHashKey::new(&[1; 32]).expect("key");
+    let key = CodeHashKey::derive(&master('a'));
     let other_purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.other"));
     let other_subject = VerificationSubject::flow(&[8; 32]);
     let hash = key.hash(&purpose, &subject, b"123456");
+    assert_ne!(
+        hash,
+        // The unkeyed SHA-256 of the code.
+        "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92"
+    );
     assert_ne!(hash, key.hash(&other_purpose, &subject, b"123456"));
     assert_ne!(hash, key.hash(&purpose, &other_subject, b"123456"));
     assert_ne!(
         hash,
-        CodeHashKey::new(&[2; 32])
-            .expect("key")
-            .hash(&purpose, &subject, b"123456")
+        CodeHashKey::derive(&master('b')).hash(&purpose, &subject, b"123456")
     );
-    for length in [0, 31, 65] {
-        assert_eq!(
-            invalid(CodeHashKey::new(&vec![1; length])),
-            (
-                VerificationField::CodeHashKey,
-                VerificationFieldProblem::OutOfRange { min: 32, max: 64 }
-            )
-        );
-    }
     assert_eq!(format!("{key:?}"), "CodeHashKey(..)");
 }
 
@@ -313,13 +287,6 @@ fn the_derived_code_key_is_pinned() {
     let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.email-code"));
     let subject = VerificationSubject::flow(&[7; 32]);
     let derived = CodeHashKey::derive(&master);
-    let subkey = master.derive_subkey(super::CODE_HASH_KEY_LABEL);
-    assert_eq!(
-        derived.hash(&purpose, &subject, b"123456"),
-        CodeHashKey::new(&subkey[..])
-            .expect("subkey")
-            .hash(&purpose, &subject, b"123456")
-    );
     assert_eq!(
         super::CODE_HASH_KEY_LABEL,
         "aster-forge/verification-code-hash/v1"
@@ -353,20 +320,13 @@ fn the_derived_link_is_pinned() {
         "28d792f1309eb44db9cedd5fa5bab1bb681ece5a822a70a60564c0471751b153",
         "the stored form is the SHA-256 of the 32 tag bytes"
     );
-    let subkey = master.derive_subkey(super::LINK_KEY_LABEL);
-    let given = LinkKey::new(&subkey[..]).expect("subkey");
-    assert_eq!(
-        LinkSecret::derive(&given, &purpose, &subject, &issue).hash(),
-        link.hash(),
-        "LinkKey::derive is LinkKey::new over the HKDF subkey"
-    );
 }
 
 /// Every input moves the link: another key, purpose, subject or issue gives another secret, and
 /// the same inputs give the same one (which is how a live link is mailed again).
 #[test]
 fn every_input_moves_the_link() {
-    let key = LinkKey::new(&[1; 32]).expect("key");
+    let key = LinkKey::derive(&master('a'));
     let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.password-reset"));
     let subject = VerificationSubject::flow(&[7; 32]);
     let issue = IssueId::stored("00112233445566778899aabbccddeeff".to_owned());
@@ -376,7 +336,7 @@ fn every_input_moves_the_link() {
         link,
         "the same inputs"
     );
-    let other_key = LinkKey::new(&[2; 32]).expect("key");
+    let other_key = LinkKey::derive(&master('b'));
     let other_purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.activation"));
     let other_subject = VerificationSubject::flow(&[8; 32]);
     let other_issue = IssueId::stored("00112233445566778899aabbccddeef0".to_owned());
@@ -400,22 +360,13 @@ fn every_input_moves_the_link() {
     ] {
         assert_ne!(other.hash(), link, "{why}");
     }
-    for length in [0, 31, 65] {
-        assert_eq!(
-            invalid(LinkKey::new(&vec![1; length])),
-            (
-                VerificationField::LinkKey,
-                VerificationFieldProblem::OutOfRange { min: 32, max: 64 }
-            )
-        );
-    }
     assert_eq!(format!("{key:?}"), "LinkKey(..)");
 }
 
 /// A new code equal to the superseded one is drawn again; another code is kept at once.
 #[test]
 fn a_code_equal_to_the_superseded_one_is_drawn_again() {
-    let key = CodeHashKey::new(&[3; 32]).expect("key");
+    let key = CodeHashKey::derive(&master('c'));
     let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.email-code"));
     let subject = VerificationSubject::flow(&[4; 32]);
     let hash = |code: &[u8]| key.hash(&purpose, &subject, code);

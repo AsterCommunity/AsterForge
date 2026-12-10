@@ -25,16 +25,23 @@ pub enum DavPreparedBody {
     Bytes(Vec<u8>),
 }
 
-/// Parses an Axum request into a transport-neutral request head.
+/// Parses an Axum request into the transport-neutral request head, as
+/// [`crate::transport::actix::request_head`] does for Actix.
+///
+/// `origin` is the product's configured origin, if it has one; without it the request's own
+/// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
+/// ([`DavRequestOrigin`]).
 ///
 /// # Errors
 ///
-/// Returns a protocol error when the request target or headers are invalid.
+/// Returns [`DavProtocolError`] when the URI, the `Host`, the mount path or the headers are
+/// invalid.
 pub fn request_head(
     request: &Request,
     mount_path: &str,
+    origin: Option<&DavRequestOrigin>,
 ) -> Result<Option<DavRequestHead>, DavProtocolError> {
-    let target = request_target(request, mount_path)?;
+    let target = request_target(request, mount_path, origin)?;
     let Some(method) = DavMethod::from_name(request.method().as_str()) else {
         return Ok(None);
     };
@@ -42,39 +49,37 @@ pub fn request_head(
     DavRequestHead::parse_known_method(method, &target, &headers).map(Some)
 }
 
-/// Parses and validates the request target.
+/// Parses the request target before resolving whether the HTTP method is known to Forge.
+///
+/// `origin` is the product's configured origin, if it has one; without it the request's own
+/// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
+/// ([`DavRequestOrigin`]).
 ///
 /// # Errors
 ///
-/// Returns a protocol error when the URI or mount path is invalid.
+/// Returns [`DavProtocolError`] when the URI, the `Host` or the mount-relative target is invalid.
 pub fn request_target<'a>(
     request: &Request,
     mount_path: &'a str,
+    origin: Option<&DavRequestOrigin>,
 ) -> Result<DavRequestTarget<'a>, DavProtocolError> {
     let uri: Uri = request
         .uri()
         .to_string()
         .parse()
         .map_err(|_| DavProtocolError::bad_request("Invalid request URI"))?;
-    let origin = DavRequestOrigin {
-        scheme: request
-            .uri()
-            .scheme_str()
-            .or_else(|| {
-                request
-                    .headers()
-                    .get("x-forwarded-proto")
-                    .and_then(|v| v.to_str().ok())
-            })
-            .unwrap_or("http")
-            .to_string(),
-        host: request
+    // Axum does not report whether the listener is TLS: an HTTP/2 target carries its scheme,
+    // and an HTTP/1.1 origin-form target without a configured origin is `http`.
+    let origin = crate::wire::request::request_origin(
+        origin,
+        &uri,
+        request
             .headers()
-            .get("host")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_string(),
-    };
+            .get_all(http::header::HOST)
+            .iter()
+            .map(HeaderValue::as_bytes),
+        false,
+    )?;
     DavRequestHead::parse_target(&uri, mount_path, &origin)
 }
 
@@ -122,6 +127,22 @@ pub fn convert_header_map(source: &HeaderMap) -> Result<HeaderMap, DavProtocolEr
         headers.append(name, value);
     }
     Ok(headers)
+}
+
+/// The request content of a method whose body policy is [`DavBodyPolicy::Stream`], as the
+/// stream [`crate::methods::put::put`] writes. A body that fails to read ends it with
+/// [`DavBodyError::ReadFailed`]; one over a length limit layer with
+/// [`DavBodyError::BodyTooLarge`], as [`prepare_request_body`] reports it.
+pub fn body_stream(body: Body) -> impl futures::Stream<Item = Result<bytes::Bytes, DavBodyError>> {
+    body.into_data_stream().map(|chunk| {
+        chunk.map_err(|error| {
+            if is_length_limit_error(&error) {
+                DavBodyError::BodyTooLarge
+            } else {
+                DavBodyError::ReadFailed
+            }
+        })
+    })
 }
 
 /// Collects a request body according to the selected bounded body policy.

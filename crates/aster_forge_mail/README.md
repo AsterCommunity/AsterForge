@@ -3,10 +3,12 @@
 Shared mail infrastructure helpers for Aster services.
 
 This crate intentionally does not own product templates, recipients, audit
-records, user context, SMTP configuration keys, or database entities. It only
-provides small mechanics that recur around mail outbox dispatch: dispatch
-counters, retry delay selection, error truncation, and best-effort retry when
-persisting a successful SMTP delivery. It also provides a product-neutral
+records, user context or SMTP configuration keys. With feature `store` it owns
+the shared mail outbox table and its dispatcher, `MailOutboxConsumer`: a task
+consumer that products run with `aster_forge_tasks::BackgroundTaskComponent::consumer`, sending
+up to a bounded number of mails at once, woken when a mail is enqueued, with
+idle backoff between polls; the product gives it a `MailOutboxHandler` for
+rendering, delivery and audits. It also provides a product-neutral
 template registry and placeholder rendering helpers for services that own
 their own template codes and payloads.
 

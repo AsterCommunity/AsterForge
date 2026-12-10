@@ -36,7 +36,6 @@ pub mod reverse_dns;
 pub mod setting;
 #[cfg(unix)]
 pub mod state_directory;
-pub mod text;
 pub mod time;
 pub mod url;
 

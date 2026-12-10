@@ -1,32 +1,121 @@
-//! The account flows that mail a link (feature `flows`): a password reset and the
-//! activation mail asked for again, answered at once and delivered by a worker.
+//! The account flows that mail (feature `flows`): a password reset, registration's
+//! activation mail (or the notice to the owner of a taken address) and the activation mail asked
+//! for again, answered at once and delivered by a worker; the activation itself, and the reset's
+//! confirmation.
 //!
-//! - **The request path does no database work.** [`AccountFlows::request_password_reset`] and
-//!   [`AccountFlows::request_activation`] parse the address or identifier, queue the request and
-//!   return, the same for every address, known or not; they are not `async`. Answer every
-//!   accepted request alike ("if the account exists, a mail is on its way").
+//! - **The request path does no database work.** [`AccountFlows::request_password_reset`],
+//!   [`AccountFlows::request_activation`] and [`AccountFlows::queue_registration_mail`] queue the
+//!   request and return, the same for every address, known or not; they are not `async`. Answer
+//!   every accepted request alike ("if the account exists, a mail is on its way").
 //! - **The worker decides, in one transaction per request.** [`DeferredMailWorker::run`] looks
 //!   the account up, locks it, checks its state, asks the product ([`AccountHooks`]) for its
 //!   profile and admission, takes the flow's allowance (a new link or the live one again, as
-//!   `VerificationTokenStore::plan_link_in` says), mails the link and records it: all of it, or
-//!   none.
+//!   `VerificationTokenStore::plan_link_in` says), and writes the mail to the outbox and the
+//!   entry to the audit log, both composed by the product: all of it, or none, within
+//!   the policy's [`DeliveryDeadline`].
 //! - **What can be lost, and what that costs.** A request refused because the queue was full
-//!   (answered as accepted), one dropped after three retries or another error, and those waiting
-//!   when the process is killed: none of them wrote anything or took any allowance, and the user
-//!   asks again.
+//!   (answered as accepted), one dropped after three retries, another error or the deadline,
+//!   and those waiting when the process is killed: none of them wrote anything or took any
+//!   allowance, and the user asks again. A registration's mail is queued after its transaction
+//!   committed: when an activation mail is lost (no worker, a full queue, a crash before the
+//!   delivery), the account awaits activation without its mail, and "send the activation mail
+//!   again" recovers it within the window; a lost taken-address notice is not sent again.
 //!
 //! | State of the account | Password reset | Activation mail |
 //! |---|---|---|
 //! | none, deleted, or no longer named so | nothing | nothing |
-//! | awaiting activation | mailed | mailed |
+//! | awaiting activation, within its window | mailed | mailed |
+//! | awaiting activation, its window passed (awaiting removal) | nothing | nothing |
 //! | unchecked, assumed, proven | mailed | nothing |
 //! | awaiting a claim, or disabled | nothing | nothing |
 //! | no profile, not admitted, allowance used up | nothing | nothing |
-//! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | as above |
+//! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | refused at once |
+//!
+//! Registration and activation (D1: activating takes the password):
+//!
+//! - **Registering with activation on** answers alike whether the address is free or taken, and
+//!   both transactions have the same shape. `AccountStore::create` first claims the username
+//!   (one upsert); then, with the address free, it inserts the account, and the product its
+//!   profile row, and [`AccountFlows::activation_mail`] names the mail; with the address taken
+//!   ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)),
+//!   [`AccountFlows::hold_taken_address_in`] holds the username for the registration window
+//!   (one update) and names the notice. After the commit,
+//!   [`AccountFlows::queue_registration_mail`] queues it, and the worker writes the link, the
+//!   allowance, the mail and the audit, or the notice within its own allowance
+//!   ([`ADDRESS_TAKEN_NOTICE`], by address, never using up the owner's activation mail).
+//!   Registering the name again answers "username taken" either way: both registrations hold the
+//!   name until their window ends (one registration window after the claim; activation links end
+//!   with it), and [`AccountFlows::delete_unactivated`] frees it only by deleting the expired
+//!   hold, in one order for both, removing the account that never activated in the same
+//!   transaction.
+//!   What may still tell them apart: one small write against another (an account insert, a
+//!   hold's update) may differ in timing. A taken username is answered at once.
+//! - **Activating:** [`AccountFlows::confirm_activation`] takes the link and the password. A dead
+//!   link is refused without a hash; the password passes the product's verifier with its
+//!   backoff; under the account's lock the account must still await activation, be active,
+//!   have the link's address and its session version; the product admits it. Then the address
+//!   is proven and the answer is a first factor for the sign-in.
+//! - **Password sign-in off:** there is no local registration ([`FlowError::Disabled`]) and no
+//!   resend; a link mailed before still activates with the password
+//!   ([`Activation::ActivatedSignInAnotherWay`]). An instance that signs in through providers
+//!   only creates its accounts through them, which prove the address by their own mail.
+//!
+//! The password reset by its link (§3.3):
+//!
+//! - **Before the form:** [`AccountFlows::preview_password_reset`] makes the confirmation's
+//!   checks on a plain read and says whether the reset keeps the account's passkeys, linked
+//!   logins and app passwords ([`ResetPreview::KeepsCredentials`]: the address is proven) or
+//!   removes them ([`ResetPreview::RemovesCredentials`]); the page says so before the new password
+//!   is set.
+//! - **Confirming:** [`AccountFlows::confirm_password_reset`] is the one way a reset link sets a
+//!   password. A dead link, or one the account no longer takes, is refused without a hash; under
+//!   the account's lock it is checked again, password sign-in included (read from the policy
+//!   now: a link mailed before it was switched off stops working at once, and works again once
+//!   it is back on, while live). Then the address is proven (an account awaiting activation
+//!   inside its window leaves it: the removal then leaves it alone), the session version moves,
+//!   and the access review is due: the account's next sessions are restricted to
+//!   `Restriction::ReviewAccess`, bearer sessions refused, until the product finishes the review
+//!   (`AccountStore::finish_access_review_in`). The link is consumed, and every other link and
+//!   code of the account deleted: nothing issued before the reset (an email change awaiting
+//!   confirmation, say) works after it. Last, an unproven account loses what gives access
+//!   without a sign-in ([`AccountHooks::remove_credentials_in`]); second factors stay.
+//!
+//! | State of the account at the confirmation | Answer | Written |
+//! |---|---|---|
+//! | proven | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
+//! | awaiting activation inside its window, unchecked, assumed | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
+//! | awaiting activation past its window, awaiting a claim, disabled, another address, password sign-in off | [`PasswordReset::LinkNotValid`] | nothing |
+//! | no profile, not admitted (under the lock) | [`PasswordReset::LinkNotValid`] | the refusal's audit |
+//! | dead, malformed or spent link | [`PasswordReset::LinkNotValid`] | nothing, no hash |
+//!
+//! Administration (§3.7): [`AccountFlows::administer_in`] makes a batch of [`AdminChange`]s (a
+//! product's multi-field update, say) under the administrator's lock
+//! (`AccountStore::lock_for_admin`), in the product's transaction, all or nothing: the product's
+//! [`AccountHooks::may_administer_in`] decides each change first (a refusal is only audited),
+//! every check runs before any write, and Forge then writes the account in a fixed order, moves
+//! the session version once, and ends what the changes end:
+//!
+//! | Change | Writes | Ends | Mail |
+//! |---|---|---|---|
+//! | [`AdminChange::RequirePasswordChange`] | a password change due | every session; new ones restricted to the change | none |
+//! | [`AdminChange::TemporaryPassword`] | the hash, a change due; awaiting a claim → assumed | every session, the reset links, with [`OtherWaysIn::Remove`] the product's credentials | "password changed" |
+//! | [`AdminChange::Status`] | the status | every session; disabling, the reset links | none |
+//! | [`AdminChange::EndSessions`] | nothing | every session | none |
+//! | [`AdminChange::Activate`] | awaiting activation → assumed, the window ended | nothing | none |
+//! | [`AdminChange::RemoveSecondFactor`] | the second factors ([`SecondFactors`]) | every session | "second factor removed" |
+//! | [`AdminChange::Rename`] | the username, claimed as a registration claims it | nothing | none |
 //!
 //! ```ignore
-//! let stores = FlowStores::connect(&ready, registration_window, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
-//! let (flows, worker) = AccountFlows::new(stores, hooks, policy);
+//! let stores = FlowStores::connect(
+//!     &ready,
+//!     registration_window,
+//!     TokenKeys::derive(&master_key),
+//!     CooldownKey::derive(&master_key),
+//!     runtime_id, // the process's, as the outbox dispatcher's
+//!     SecondFactors::Mfa(mfa_store), // or SecondFactors::None(NoSecondFactors::connect(&ready).await?)
+//! )?;
+//! // The wakeup the product's `MailOutboxConsumer` was built with.
+//! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone());
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
 //! match flows.request_password_reset(&body.email, request_info) {
@@ -35,70 +124,165 @@
 //!     Err(RequestRefused::Malformed) => answer_malformed(),
 //!     Err(RequestRefused::WorkerStopped) => answer_unavailable(),
 //! }
+//!
+//! // In the handler of POST /register (with activation on): one transaction, then one mail.
+//! // Under the flows' delivery deadline: with a taken address, `create` reads the owner's account
+//! // with a shared lock until this transaction ends, which the removal of an account past its
+//! // window waits for.
+//! let retry = RetryConfig::deadlock().within(delivery_deadline);
+//! let mail = with_transaction_retry(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
+//!     match accounts.create(txn, new_account).await? {
+//!         Created::Held(created) => {
+//!             insert_profile(&created.auth().transaction(), created.account().id()).await?;
+//!             Ok(Some(flows.activation_mail(&created)?))
+//!         }
+//!         Created::EmailTaken(taken) => Ok(Some(flows.hold_taken_address_in(taken).await?)),
+//!         Created::UsernameTaken => Ok(None),
+//!     }
+//! }), is_retryable).await?;
+//! match mail {
+//!     Some(mail) => { flows.queue_registration_mail(mail, request_info); answer_check_your_mail() }
+//!     None => answer_username_taken(),
+//! }
+//!
+//! // GET the reset page, before its form; then POST /password/reset/confirm, after the
+//! // product's own password rules:
+//! match flows.preview_password_reset(&query.token).await? {
+//!     ResetPreview::KeepsCredentials => reset_form(),
+//!     ResetPreview::RemovesCredentials => reset_form_saying_what_goes(),
+//!     ResetPreview::LinkNotValid => link_not_valid_page(),
+//! }
+//! match flows.confirm_password_reset(&body.token, &body.new_password, &request_info).await? {
+//!     PasswordReset::Reset(done) => sign_in_with(done.first_factor()), // a review session next
+//!     PasswordReset::PasswordTooLong => answer_password_too_long(),
+//!     PasswordReset::LinkNotValid => answer_link_not_valid(),
+//! }
 //! ```
 
 use std::sync::{Arc, RwLock};
 
+use aster_forge_audit::AuditLogStore;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
+use aster_forge_mail::MailOutboxStore;
+use aster_forge_tasks::TaskWakeup;
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
+use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::DatabaseConnection;
 
 use crate::accounts::{AccountStore, RegistrationWindow};
+use crate::credentials::CredentialVerifier;
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
+mod activation;
+mod admin;
+mod deletion;
 mod deliver;
+mod email_change;
+#[cfg(feature = "mfa")]
+mod email_codes;
 mod error;
 mod hooks;
+mod password;
 mod policy;
 mod queue;
+mod registration;
+mod reset;
+mod unactivated;
 mod worker;
 
-pub use error::RequestRefused;
-pub use hooks::{AccountHooks, LinkMail, MailFlow};
-pub use policy::{ACTIVATION, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn};
+pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
+pub use activation::Activation;
+pub use admin::{AdminAction, AdminChange, AdminOutcome, Administered, OtherWaysIn};
+pub use deletion::{AccountDeletion, NameAfterDeletion, NameRelease};
+pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRequest};
+#[cfg(feature = "mfa")]
+pub use email_codes::EmailCodeSend;
+pub use error::{FlowError, RequestRefused};
+pub use hooks::{
+    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, CodeMail, FlowAudit, FlowMail,
+    LinkMail, MailFlow, NoticeMail,
+};
+pub use password::{PasswordChange, PasswordChangeRequest};
+pub use policy::{
+    ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, EMAIL_CHANGE, EMAIL_CODE,
+    EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
+pub use registration::RegistrationMail;
+pub use reset::{PasswordReset, ResetDone, ResetPreview};
+pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
 
-use queue::{Pushed, Queue, Request};
+use queue::{Pushed, Queue, Request, Target};
+
+/// The second factors the administration removes ([`AdminChange::RemoveSecondFactor`]): the
+/// product's MFA store, or proof that it has none. Both are connected from the same `ForgeReady`
+/// and checked at startup, so a product with Forge's second-factor tables cannot pass `None`
+/// (`NoSecondFactors::connect` refuses then) and leave them behind.
+#[derive(Clone, Debug)]
+pub enum SecondFactors {
+    /// The product's MFA store (feature `mfa`).
+    #[cfg(feature = "mfa")]
+    Mfa(crate::mfa::MfaStore),
+    /// The product has no second factors.
+    None(crate::sign_in::NoSecondFactors),
+}
 
 /// The stores the flows write, connected from one `ForgeReady`, so the flows' transactions and
-/// every store are on the one database.
+/// every store are on the one database: the accounts, the links, the allowances, the mail
+/// outbox and the audit log the deliveries write, and the second factors.
 #[derive(Clone, Debug)]
 pub struct FlowStores {
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
+    outbox: MailOutboxStore,
+    audit: AuditLogStore,
+    second_factors: SecondFactors,
 }
 
 impl FlowStores {
-    /// The account, link and allowance stores of `ready`, with the instance's registration
-    /// window, the link keys and the allowance key ([`TokenKeys::derive`] and
-    /// [`CooldownKey::derive`] from the master key, say).
+    /// The account, link, allowance, mail outbox and audit stores of `ready`, with the instance's
+    /// registration window, the link keys and the allowance key ([`TokenKeys::derive`] and
+    /// [`CooldownKey::derive`] from the master key, say) and the process's runtime id (the outbox
+    /// store's; the flows only insert rows), and the product's [`SecondFactors`].
     ///
     /// # Errors
     ///
-    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account and
-    /// verification migration sets.
+    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account, verification,
+    /// mail and audit migration sets.
     pub fn connect(
         ready: &ForgeReady,
         window: RegistrationWindow,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
+        instance: RuntimeId,
+        second_factors: SecondFactors,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
             accounts: AccountStore::connect_with(ready, window)?,
             tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
             cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
+            outbox: MailOutboxStore::connect_with(ready, instance)?,
+            audit: AuditLogStore::connect(ready)?,
+            second_factors,
         })
     }
 }
 
 /// What the request path and the worker share.
 pub(crate) struct Inner<H: AccountHooks> {
+    credentials: CredentialVerifier<UsernamePolicy>,
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
+    outbox: MailOutboxStore,
+    audit: AuditLogStore,
+    second_factors: SecondFactors,
+    /// The outbox consumer's wakeup: notified after a delivery committed its mail.
+    mail_wakeup: TaskWakeup,
     hooks: H,
     policy: RwLock<Arc<FlowPolicy>>,
     queue: Queue<H::Context>,
@@ -143,13 +327,28 @@ impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
-    /// The flows over `stores` and their worker, which the product spawns at once
-    /// ([`DeferredMailWorker::run`]); requests are refused until it runs.
-    pub fn new(stores: FlowStores, hooks: H, policy: FlowPolicy) -> (Self, DeferredMailWorker<H>) {
+    /// The flows over `stores`, checking passwords with `credentials` (the product's one
+    /// verifier, with its backoff), and their worker, which the product spawns at once
+    /// ([`DeferredMailWorker::run`]); requests are refused until it runs. `mail_wakeup` is the
+    /// [`TaskWakeup`] the product's `MailOutboxConsumer` was built with: a delivery notifies it
+    /// once its mail committed, so the mail is sent at once instead of at the consumer's next
+    /// poll.
+    pub fn new(
+        stores: FlowStores,
+        credentials: CredentialVerifier<UsernamePolicy>,
+        hooks: H,
+        policy: FlowPolicy,
+        mail_wakeup: TaskWakeup,
+    ) -> (Self, DeferredMailWorker<H>) {
         let inner = Arc::new(Inner {
+            credentials,
             accounts: stores.accounts,
             tokens: stores.tokens,
             cooldowns: stores.cooldowns,
+            outbox: stores.outbox,
+            audit: stores.audit,
+            second_factors: stores.second_factors,
+            mail_wakeup,
             hooks,
             policy: RwLock::new(Arc::new(policy)),
             queue: Queue::new(),
@@ -202,13 +401,18 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// # Errors
     ///
-    /// As [`Self::request_password_reset`].
+    /// As [`Self::request_password_reset`]: with password sign-in off there is no activation
+    /// (D1: activating takes the password).
     pub fn request_activation(
         &self,
         identifier: &str,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        let identifier = LoginIdentifier::parse(identifier, self.inner.policy().usernames())
+        let policy = self.inner.policy();
+        if !policy.takes(MailFlow::Activation) {
+            return Err(RequestRefused::Disabled);
+        }
+        let identifier = LoginIdentifier::parse(identifier, policy.usernames())
             .map_err(|_| RequestRefused::Malformed)?;
         self.queue(MailFlow::Activation, identifier, context)
     }
@@ -219,14 +423,20 @@ impl<H: AccountHooks> AccountFlows<H> {
         identifier: LoginIdentifier,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        let key = match &identifier {
-            LoginIdentifier::Email(email) => email.as_str().to_owned(),
-            LoginIdentifier::Username(username) => username.as_str().to_owned(),
-        };
+        if self.enqueue(flow, Target::Login(identifier), context) {
+            Ok(())
+        } else {
+            Err(RequestRefused::WorkerStopped)
+        }
+    }
+
+    /// Pushes a request and logs how it went: `false` when no worker runs (one ERROR per
+    /// episode, counted). A full queue answers `true`: the request is dropped silently, with one
+    /// WARN per episode.
+    fn enqueue(&self, flow: MailFlow, target: Target, context: H::Context) -> bool {
         let pushed = self.inner.queue.push(Request {
             flow,
-            key,
-            identifier,
+            target,
             context,
         });
         match pushed {
@@ -237,7 +447,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         "account flow requests refused: the deferred mail worker is not running"
                     );
                 }
-                Err(RequestRefused::WorkerStopped)
+                false
             }
             Ok(Pushed::Full { first: true }) => {
                 aster_forge_logging::warn!(
@@ -245,7 +455,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     capacity = DEFERRED_QUEUE_CAPACITY,
                     "account flow queue full: requests are answered but dropped"
                 );
-                Ok(())
+                true
             }
             Ok(pushed) => {
                 aster_forge_logging::debug!(
@@ -253,7 +463,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     queued = pushed.as_str(),
                     "account flow request queued"
                 );
-                Ok(())
+                true
             }
         }
     }

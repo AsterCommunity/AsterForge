@@ -75,7 +75,7 @@ pub(super) async fn the_worker_drains_on_shutdown() {
     gate.add_permits(10);
     running.task.await.expect("the worker ends");
     assert_eq!(
-        world.hooks.mails().len(),
+        world.mails().await.len(),
         5,
         "every waiting request was delivered"
     );
@@ -153,7 +153,7 @@ pub(super) async fn a_full_queue_answers_alike_and_warns_once() {
     assert_eq!(warnings, 1, "one WARN per episode");
     gate.add_permits(10);
     running.drain().await;
-    assert_eq!(world.hooks.mails().len(), 2);
+    assert_eq!(world.mails().await.len(), 2);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -222,7 +222,7 @@ pub(super) async fn the_request_path_does_no_store_work() {
 }
 
 /// With password sign-in off, a reset request is refused at once for every input, an address
-/// or not, worker or not; the activation mail is still taken.
+/// or not, worker or not; so are the activation mail and the taken-address notice.
 pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
     let (database, world) = sqlite_world().await;
     let (flows, worker) = world.flows_with(policy(PasswordSignIn::Disabled));
@@ -241,7 +241,11 @@ pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
             "{input}"
         );
     }
-    assert_eq!(flows.request_activation("user1", "request"), Ok(()));
+    assert_eq!(
+        flows.request_activation("user1", "request"),
+        Err(RequestRefused::Disabled),
+        "no activation either: it takes the password"
+    );
     running.drain().await;
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -272,8 +276,8 @@ pub(super) async fn a_queued_reset_is_dropped_once_password_sign_in_is_off() {
     gate.add_permits(10);
     running.drain().await;
     let mailed: Vec<String> = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .map(|sent| sent.to)
         .collect();

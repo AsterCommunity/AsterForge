@@ -142,6 +142,8 @@ pub struct Account {
     pub(super) must_change_password: bool,
     pub(crate) session_version: SessionVersion,
     pub(super) created_at: DateTime<Utc>,
+    pub(super) registration_expires_at: Option<DateTime<Utc>>,
+    pub(super) access_review_due: bool,
 }
 
 impl Account {
@@ -211,6 +213,24 @@ impl Account {
     #[must_use]
     pub const fn created_at(&self) -> DateTime<Utc> {
         self.created_at
+    }
+
+    /// The end of a registration's window, set by `AccountStore::create` for an account created
+    /// awaiting activation: from then on, if it is still awaiting activation, the account may be
+    /// removed. Nothing removes it at that moment: the next run of the product's periodic
+    /// `AccountFlows::delete_unactivated` after it does, unless the product's hook keeps it.
+    /// `None` for every other account, imported ones included, which are never removed this way.
+    #[must_use]
+    pub const fn registration_expires_at(&self) -> Option<DateTime<Utc>> {
+        self.registration_expires_at
+    }
+
+    /// Whether the account's access review is due: a password reset made it due, and its new
+    /// sessions are restricted to `Restriction::ReviewAccess` (after a due password change)
+    /// until the product finishes the review (`AccountStore::finish_access_review_in`).
+    #[must_use]
+    pub const fn access_review_due(&self) -> bool {
+        self.access_review_due
     }
 }
 

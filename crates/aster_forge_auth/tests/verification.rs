@@ -30,19 +30,20 @@ use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::VERIFICATION_DOMAIN;
 use aster_forge_auth::verification::{
-    CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink,
-    Lifetime, LinkKey, LinkSecret, TokenKeys, TokenTtl, VerificationField,
-    VerificationFieldProblem, VerificationKind, VerificationPurpose, VerificationStoreError,
-    VerificationSubject, VerificationTarget, VerificationTokenStore,
+    CodeAttempts, CodeDigits, CodePolicy, CodeVerdict, IssuedCode, IssuedLink, Lifetime,
+    LinkSecret, TokenKeys, TokenTtl, VerificationField, VerificationFieldProblem, VerificationKind,
+    VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTarget,
+    VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
+use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap};
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
@@ -109,16 +110,15 @@ fn policy(attempts: u32) -> CodePolicy {
     CodePolicy::new(CodeDigits::new::<6>(), attempts, ttl(600))
 }
 
-const KEY: [u8; 32] = [0x42; 32];
-
-fn key() -> TokenKeys {
-    TokenKeys::new(
-        CodeHashKey::new(&KEY).expect("key"),
-        LinkKey::new(&LINK_KEY).expect("link key"),
-    )
+/// The product's master key, which the token keys are derived from.
+fn master(seed: char) -> aster_forge_crypto::MasterKey {
+    aster_forge_crypto::MasterKey::new(seed.to_string().repeat(16) + &"0123456789abcdef".repeat(2))
+        .expect("master key")
 }
 
-const LINK_KEY: [u8; 32] = [0x24; 32];
+fn key() -> TokenKeys {
+    TokenKeys::derive(&master('k'))
+}
 
 /// Mails a link as a product does: plan it under the account's lock, then mail it at the `Token`
 /// stage (the live link again, or a new one).

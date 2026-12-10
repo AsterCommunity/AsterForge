@@ -1,5 +1,6 @@
 //! [`Held`]: the lock-order witness together with the account row it locked.
 
+#[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
@@ -92,22 +93,26 @@ pub enum Created<'t> {
     UsernameTaken,
     /// A live account has the address. Nothing but the claim's placeholder was written. With
     /// activation on, answer as registered and hold the name
-    /// ([`AccountStore::hold_in`](super::AccountStore::hold_in)); without it, answer "already in
-    /// use" and drop it.
+    /// (`AccountFlows::hold_taken_address_in` (feature `flows`)); without it, answer "already in use" and drop it.
     EmailTaken(TakenAddress<'t>),
 }
 
 /// A registration whose address a live account has, in the creating transaction, which claimed
 /// its username: only [`AccountStore::create`](super::AccountStore::create) gives one.
-/// [`AccountStore::hold_in`](super::AccountStore::hold_in) holds the name with it, so registering
+/// `AccountFlows::hold_taken_address_in` (feature `flows`) holds the name with it, so registering
 /// the name again answers "username taken" as it would after a registration with a free address.
 /// `Debug` hides the name and the address.
 #[must_use = "the name is claimed until the transaction ends; hold it, or answer \"already in use\""]
 pub struct TakenAddress<'t> {
     pub(super) auth: AuthTxn<'t, stage::Open, stage::NoAccount>,
+    #[cfg(feature = "flows")]
     pub(super) username: String,
+    #[cfg(feature = "flows")]
     pub(super) email: NormalizedEmail,
-    pub(super) claimed_at: DateTime<Utc>,
+    /// The end of the registration window from the claim: until when the account flows hold the
+    /// name.
+    #[cfg(feature = "flows")]
+    pub(super) held_until: DateTime<Utc>,
 }
 
 impl<'t> TakenAddress<'t> {
@@ -258,7 +263,7 @@ pub struct DeletedHeld<'t> {
 }
 
 impl<'t> DeletedHeld<'t> {
-    pub(super) const fn new(
+    pub(crate) const fn new(
         auth: AuthTxn<'t, stage::Account>,
         account: DeletedAccount,
         locked_at: DateTime<Utc>,
@@ -276,6 +281,11 @@ impl<'t> DeletedHeld<'t> {
         &self.account
     }
 
+    #[cfg(feature = "flows")]
+    pub(super) const fn account_mut(&mut self) -> &mut DeletedAccount {
+        &mut self.account
+    }
+
     /// The witness, for the product's own SQL (its purge batch).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
@@ -286,6 +296,46 @@ impl<'t> DeletedHeld<'t> {
     #[must_use]
     pub const fn locked_at(&self) -> DateTime<Utc> {
         self.locked_at
+    }
+}
+
+/// A deleted account an administrator locked, and the acting account
+/// ([`AccountStore::lock_deleted_for_admin`](super::AccountStore::lock_deleted_for_admin)): the
+/// witness the release of a deleted account's name takes (`AccountFlows::release_deleted_name_in`).
+#[cfg(feature = "flows")]
+#[derive(Debug)]
+#[must_use = "the accounts stay locked until the transaction ends"]
+pub struct DeletedAdminHeld<'t> {
+    target: DeletedHeld<'t>,
+    actor: Option<AccountId>,
+}
+
+#[cfg(feature = "flows")]
+impl<'t> DeletedAdminHeld<'t> {
+    pub(crate) const fn new(target: DeletedHeld<'t>, actor: Option<AccountId>) -> Self {
+        Self { target, actor }
+    }
+
+    /// The deleted account, as read under its lock.
+    #[must_use]
+    pub const fn target(&self) -> &DeletedAccount {
+        self.target.account()
+    }
+
+    /// The acting account, still locked; `None` for the server's command line.
+    #[must_use]
+    pub const fn actor(&self) -> Option<AccountId> {
+        self.actor
+    }
+
+    /// The witness, holding the target, for the product's own SQL (its profile rows).
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
+        self.target.auth()
+    }
+
+    pub(crate) const fn deleted_mut(&mut self) -> &mut DeletedHeld<'t> {
+        &mut self.target
     }
 }
 

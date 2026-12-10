@@ -11,8 +11,7 @@ use aster_forge_auth::sign_in::{
 };
 use aster_forge_auth::sign_in::{ReverifyLock, SignInLock};
 use aster_forge_auth::tokens::{
-    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
-    TokenLifetimes,
+    JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes,
 };
 
 use super::pending::{continued, started};
@@ -69,8 +68,11 @@ async fn sign_in(
             return Ok::<_, StepError>("refused");
         };
         let decision = store
-            .mfa
-            .second_factor_in(pending.advance::<Mfa>(), input, budget)
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
+                input,
+                budget,
+            )
             .await?;
         if let SignInDecision::Completed(signed_in) = &decision {
             assert_eq!(
@@ -400,20 +402,13 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
     let ready = migrate_mfa(db, system.clone()).await.expect("migrate");
     let sessions = Sessions::connect(
         &ready,
-        SessionTokens::new(
-            JwtSigner::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                Arc::new(RandomIdSource),
-            ),
-            JwtVerifier::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                JwtLeeway::secs::<0>(),
-                system,
-            ),
-        )
-        .expect("one key and domain"),
+        SessionTokens::new(JwtVerifier::new(
+            JwtKey::hmac(KEY).expect("key"),
+            domain(),
+            JwtLeeway::secs::<0>(),
+            system,
+        ))
+        .expect("a key long enough"),
     )
     .await
     .expect("session store");
@@ -425,8 +420,11 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
             panic!("the account may sign in");
         };
         let SignInDecision::Completed(signed_in) = store
-            .mfa
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
+                SecondFactorInput::None,
+                &budget,
+            )
             .await?
         else {
             panic!("a passkey with user verification signs in");
@@ -467,8 +465,11 @@ async fn reverify(
             return Ok::<_, StepError>("refused");
         };
         let decision: SignInDecision<'_, InPlace> = store
-            .mfa
-            .second_factor_in(pending.advance::<Mfa>(), input, budget)
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
+                input,
+                budget,
+            )
             .await?;
         Ok(match decision {
             SignInDecision::Completed(reverified) => {

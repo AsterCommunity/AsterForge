@@ -1,12 +1,14 @@
 //! One-time verification tokens and the mail allowances between sends (feature `verification`), in
-//! Forge-owned tables, for account activation, password reset, email change and email codes.
+//! Forge-owned tables: the links and codes of the account flows (activation, password reset), and
+//! the product's own (email change and email codes until K6, its invitations).
 //!
 //! - [`VerificationTokenStore`] owns `aster_forge_auth_verification_tokens` (domain
 //!   [`VERIFICATION_DOMAIN`], `com.astercosm.forge.auth`). It issues a link or a code per
 //!   [`VerificationPurpose`] and [`VerificationSubject`] (issuing again supersedes; a live link
 //!   is mailed again rather than replaced), finds a link without a lock so the product learns
 //!   whom it is for, and consumes links and codes once. Secrets are stored only as hashes; a
-//!   link's secret is derived under the [`LinkKey`], so only the key's holder can mail it again.
+//!   link's secret is derived under the link key ([`TokenKeys`]), so only the key's holder can mail
+//!   it again.
 //! - [`CooldownStore`] owns `aster_forge_auth_verification_cooldowns` (same domain): how often
 //!   something is sent per purpose and [`CooldownSubject`] (an address, an account, a flow, or
 //!   a requester and an address), as an [`Allowance`] of windows (`count` per `period`) whose
@@ -31,6 +33,10 @@
 //! which subjects are limited and how much, the mail, the URL and its error answers (a request
 //! over its allowance may answer exactly as a sent one).
 //!
+//! A password reset and an account's activation are not built on these stores by the product:
+//! they are `AccountFlows`' (feature `flows`), which also own the account's writes. The example
+//! is a link of the product's own, confirming a product row (an invitation to a team, say).
+//!
 //! ```no_run
 //! # use aster_forge_auth::stage::{Cooldown, Token};
 //! # use aster_forge_auth::verification::{
@@ -43,7 +49,8 @@
 //! # use aster_forge_db::transaction::with_transaction;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;
-//! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _, ReverseDns};
+//! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+//! # use aster_forge_utils::reverse_dns::ReverseDns;
 //! # use aster_forge_validation::email::NormalizedEmail;
 //! # use sea_orm::{ConnectionTrait, DatabaseConnection};
 //! /// The product's error. Both stores' errors (and the database's, for begin and commit)
@@ -74,18 +81,18 @@
 //!     }
 //! }
 //! impl std::error::Error for AppError {}
-//! # async fn set_password(_: &impl ConnectionTrait, _: AccountId, _: &str) -> Result<(), AppError> { Ok(()) }
-//! # async fn send_reset_mail(_: &str, _: chrono::DateTime<chrono::Utc>) {}
+//! # async fn accept_invitation(_: &impl ConnectionTrait, _: AccountId) -> Result<(), AppError> { Ok(()) }
+//! # async fn send_invitation_mail(_: &str, _: chrono::DateTime<chrono::Utc>) {}
 //! # async fn example(
 //! #     db: DatabaseConnection, ready: ForgeReady, accounts: AccountStore, master_key: MasterKey,
-//! #     reset_allowance: Allowance, account: AccountId, email: NormalizedEmail,
-//! #     link: &str, new_password_hash: &str,
+//! #     invitation_allowance: Allowance, account: AccountId, email: NormalizedEmail,
+//! #     link: &str,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
-//! const RESET: VerificationPurpose =
-//!     VerificationPurpose::new(ReverseDns::new("com.example.product.password-reset"));
+//! const INVITATION: VerificationPurpose =
+//!     VerificationPurpose::new(ReverseDns::new("com.example.product.team-invitation"));
 //!
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
-//! // extended and the process's `Clock` passed (the stores read that clock); `reset_allowance`
+//! // extended and the process's `Clock` passed (the stores read that clock); `invitation_allowance`
 //! // is an `Allowance` built from the configuration (one a minute and four an hour, say).
 //! let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
 //! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
@@ -97,11 +104,11 @@
 //!         return Ok(None);
 //!     };
 //!     let subject = VerificationSubject::account_of(held.auth())?;
-//!     let plan = tokens.plan_link_in(held.auth(), &RESET, &subject, None).await?;
+//!     let plan = tokens.plan_link_in(held.auth(), &INVITATION, &subject, None).await?;
 //!     let cooling = held.advance::<Cooldown>();
 //!     let address = [CooldownSubject::Address(&email)];
 //!     let decision = cooldowns
-//!         .try_take_in(cooling.auth(), &RESET, &address, &reset_allowance)
+//!         .try_take_in(cooling.auth(), &INVITATION, &address, &invitation_allowance)
 //!         .await?;
 //!     if let AllowanceDecision::UsedUp { .. } = decision {
 //!         return Ok(None);
@@ -114,15 +121,15 @@
 //! // Mail after the commit, naming the expiry; a repeat mails the same link, so each mail gets
 //! // an idempotency key of its own.
 //! if let Some(issued) = issued {
-//!     send_reset_mail(issued.secret().expose(), issued.expires_at()).await;
+//!     send_invitation_mail(issued.secret().expose(), issued.expires_at()).await;
 //! }
 //!
 //! // Confirmation: find the link, lock its account, consume it.
 //! let secret = LinkSecret::parse(link).ok_or(AppError::Rejected)?;
-//! let found = tokens.find_link(&RESET, &secret).await?.ok_or(AppError::Rejected)?;
+//! let found = tokens.find_link(&INVITATION, &secret).await?.ok_or(AppError::Rejected)?;
 //! let account = found.subject().account().ok_or(AppError::Rejected)?;
-//! // Consume the link and change the password in one transaction: a failed change rolls the
-//! // consumption back, so the user can retry.
+//! // Consume the link and accept the invitation (the product's own row) in one transaction: a
+//! // failed write rolls the consumption back, so the user can retry.
 //! with_transaction(&AuthConnection::new(&db), async |auth| -> Result<(), AppError> {
 //!     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
 //!         return Err(AppError::Rejected); // deleted meanwhile
@@ -131,7 +138,7 @@
 //!     let Some(_record) = tokens.consume_link_in(token.auth(), found).await? else {
 //!         return Err(AppError::Rejected); // used, superseded or expired meanwhile: one answer
 //!     };
-//!     set_password(&token.auth().transaction(), account, new_password_hash).await?;
+//!     accept_invitation(&token.auth().transaction(), account).await?;
 //!     Ok(())
 //! })
 //! .await?;
@@ -164,8 +171,7 @@ pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreEr
 pub use migrations::migrations;
 pub use policy::{CodePolicy, Lifetime};
 pub use secret::{
-    CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_KEY_LABEL, LINK_SECRET_CHARS, LinkKey,
-    LinkSecret, MAX_TOKEN_KEY_BYTES, MIN_TOKEN_KEY_BYTES, TokenKeys,
+    CODE_HASH_KEY_LABEL, IssueId, LINK_KEY_LABEL, LINK_SECRET_CHARS, LinkSecret, TokenKeys,
 };
 #[cfg(feature = "test-support")]
 pub use store::VerificationTokenSnapshot;

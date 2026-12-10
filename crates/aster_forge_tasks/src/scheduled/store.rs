@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -353,6 +354,10 @@ async fn refresh_display_name(
         return Ok(());
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one task row by task id"
+    )]
     Entity::update_many()
         .col_expr(
             Column::DisplayName,
@@ -380,6 +385,10 @@ async fn claim_due(
         .add(Column::ClaimOwnerId.is_null())
         .add(Column::ClaimExpiresAt.is_null())
         .add(Column::ClaimExpiresAt.lte(now));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one task row by task id, due and claimable"
+    )]
     let update = Entity::update_many()
         .col_expr(
             Column::ClaimOwnerId,
@@ -433,6 +442,10 @@ async fn renew_claim(
     let claim_expires_at = claim_expiry(now, renewal.claim_ttl)?;
     // The owner + claim-timestamp predicate matches completion: a firing another
     // runtime reclaimed (new owner or newer last_claimed_at) can never be revived.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one task row by its claim fence"
+    )]
     let update = Entity::update_many()
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::UpdatedAt, Expr::value(now))
@@ -451,6 +464,10 @@ async fn release_claim(
     claim: &ScheduledTaskClaim,
     now: DateTime<Utc>,
 ) -> Result<bool> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one task row by its claim fence"
+    )]
     let update = Entity::update_many()
         .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))
         .col_expr(
@@ -479,6 +496,10 @@ async fn complete_claim(
     let next_run_at =
         after(now, completion.interval).ok_or(ScheduledTaskStoreError::NextRunOverflow)?;
     validate_next_run(&completion.claim, next_run_at)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: one task row by its claim fence"
+    )]
     let update = Entity::update_many()
         .col_expr(Column::NextRunAt, Expr::value(next_run_at))
         .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))

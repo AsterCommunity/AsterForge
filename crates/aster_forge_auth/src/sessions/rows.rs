@@ -32,10 +32,13 @@ pub(super) fn restriction_of(name: &str) -> Option<Restriction> {
     }
 }
 
-/// The restriction a new session of `account` gets: fixed at issue, from the account.
+/// The restriction a new session of `account` gets: fixed at issue, from the account. A due
+/// password change comes first, then a due access review (after a reset).
 pub(super) const fn restriction_for(account: &Account) -> Restriction {
     if account.must_change_password() {
         Restriction::MustChangePassword
+    } else if account.access_review_due() {
+        Restriction::ReviewAccess
     } else {
         Restriction::None
     }
@@ -107,6 +110,9 @@ pub(super) enum LiveOf<'a> {
     BrowserBut(&'a SessionId),
     /// The bearer sessions: a launcher's sign out.
     Bearer,
+    /// All of them, of both kinds, but this one: the account changed its own password in it.
+    #[cfg(feature = "flows")]
+    AllBut(&'a SessionId),
 }
 
 /// Revokes `which` of the live sessions of `account` at `now`, under the account's lock. The cleanup takes an account's lock before its rows and skips a held account, so
@@ -131,7 +137,15 @@ pub(super) async fn revoke_live(
         LiveOf::Bearer => {
             live = live.add(Column::Kind.eq(credential_name(SessionCredential::Bearer)));
         }
+        #[cfg(feature = "flows")]
+        LiveOf::AllBut(except) => {
+            live = live.add(Column::Id.ne(except.as_str()));
+        }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     let revoked = session::Entity::update_many()
         .col_expr(Column::RevokedAt, Expr::value(Some(now)))
         .filter(live)

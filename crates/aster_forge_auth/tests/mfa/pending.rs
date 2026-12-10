@@ -13,9 +13,7 @@ use aster_forge_auth::sessions::{
 use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_auth::sign_in::{ContinuedLock, SignInLock};
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput};
-use aster_forge_auth::tokens::{
-    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
-};
+use aster_forge_auth::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier};
 
 use super::sign_in::StepError;
 use super::*;
@@ -44,8 +42,11 @@ pub(super) async fn started(
             panic!("the account may sign in");
         };
         match store
-            .mfa
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
+                SecondFactorInput::None,
+                &budget,
+            )
             .await?
         {
             SignInDecision::SecondFactorNeeded(token) => Ok::<_, StepError>(token),
@@ -111,10 +112,7 @@ async fn continued_from(
         };
         assert_eq!(pending.pending_id(), id, "the token's own sign-in");
         assert_eq!(pending.account().id(), account, "the token's own account");
-        let decision = store
-            .mfa
-            .second_factor_in(pending.advance::<Mfa>(), input, &budget)
-            .await?;
+        let decision = store.step(pending, input, &budget).await?;
         Ok(decision.as_str())
     })
     .await
@@ -228,10 +226,7 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
             else {
                 panic!("the pending sign-in is current");
             };
-            let decision = store
-                .mfa
-                .second_factor_in(pending.advance::<Mfa>(), input, &one)
-                .await?;
+            let decision = store.step(pending, input, &one).await?;
             Ok::<_, StepError>(decision.as_str())
         })
         .await
@@ -452,20 +447,13 @@ pub(super) async fn sessions_on(ready: &ForgeReady, clock: Arc<dyn TimeSource>) 
     let domain = || JwtDomain::new("issuer", "local-web").expect("domain");
     Sessions::connect(
         ready,
-        SessionTokens::new(
-            JwtSigner::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                Arc::new(RandomIdSource),
-            ),
-            JwtVerifier::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                JwtLeeway::secs::<0>(),
-                clock,
-            ),
-        )
-        .expect("one key and domain"),
+        SessionTokens::new(JwtVerifier::new(
+            JwtKey::hmac(KEY).expect("key"),
+            domain(),
+            JwtLeeway::secs::<0>(),
+            clock,
+        ))
+        .expect("a key long enough"),
     )
     .await
     .expect("session store")

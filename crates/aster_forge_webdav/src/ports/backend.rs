@@ -3,23 +3,21 @@
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use aster_forge_utils::http_range::HttpByteRange;
-use async_trait::async_trait;
 use bytes::Bytes;
 use futures::Stream;
 
-use crate::ports::credential::protects;
-use crate::{
-    path::DavPath,
-    ports::credential::{DavMutationCredentials, DavPrincipalId},
-    wire::headers::DavTreeDepth,
-    wire::xml::DavXmlFragment,
-};
+use crate::{path::DavPath, ports::credential::DavMutationCredentials};
 
+mod lock;
 mod resolve;
-pub use resolve::{DavRequestResource, DavResolve, DavResolveError, DavResolveFuture, DavTarget};
+pub use lock::{
+    DavLock, DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockRemoval,
+    DavLockRenewal, DavLockScope, DavLockSystem,
+};
+pub use resolve::{DavRequestResource, DavResolve, DavResolveError, DavTarget, DavTargetMismatch};
 
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
@@ -91,8 +89,11 @@ pub enum DavBackendErrorKind {
     Conflict,
     /// Target resource name already exists.
     AlreadyExists,
-    /// Storage quota or space is exhausted.
-    InsufficientStorage,
+    /// The change would exceed the principal's storage quota: 507 with the
+    /// `DAV:quota-not-exceeded` precondition
+    /// ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)). There is no kind for
+    /// physical storage that is full: no backend reports it apart from other failures yet.
+    QuotaExceeded,
     /// Payload exceeds an adapter or storage size limit.
     PayloadTooLarge,
     /// Request content is invalid for the adapter.
@@ -128,9 +129,10 @@ pub enum DavWriteError {
     /// The request does not satisfy a lock that protects what it changes.
     #[error(transparent)]
     Locked(#[from] DavLockRefusal),
-    /// The request's `If-Match` or `If-None-Match` no longer holds: [`DavWriteMode`] does not allow
-    /// the write now, or the stored entity tag is another one. The response is 412 (RFC 9110
-    /// §13.1.1, §13.1.2).
+    /// The target changed since the request's preconditions were evaluated: the
+    /// [`DavWriteMode`] does not hold at the commit. The response is 412
+    /// ([RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.1),
+    /// [§13.2.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1)).
     #[error("a precondition of the write no longer holds")]
     PreconditionFailed,
     /// The backend failed or refused for another reason.
@@ -152,6 +154,10 @@ pub enum DavLockRefusal {
     TokenNotSubmitted {
         /// Root of the lock.
         lock_root: DavPath,
+        /// The resource whose check the lock refused: the target or the parent passed to
+        /// [`blocking_lock`](crate::ports::credential::DavMutationCredentials::blocking_lock), as
+        /// its path. Only a COPY or MOVE step reads it, for the side it reports the refusal under.
+        checked: DavPath,
     },
     /// The request submitted the token, but its principal may not use the lock: another principal
     /// created it, or no `WebDAV` principal did (§6.4). The 423 does not ask for the token again.
@@ -159,6 +165,8 @@ pub enum DavLockRefusal {
     NotUsable {
         /// Root of the lock.
         lock_root: DavPath,
+        /// The resource whose check the lock refused, as for [`Self::TokenNotSubmitted`].
+        checked: DavPath,
     },
 }
 
@@ -167,56 +175,20 @@ impl DavLockRefusal {
     #[must_use]
     pub const fn lock_root(&self) -> &DavPath {
         match self {
-            Self::TokenNotSubmitted { lock_root } | Self::NotUsable { lock_root } => lock_root,
+            Self::TokenNotSubmitted { lock_root, .. } | Self::NotUsable { lock_root, .. } => {
+                lock_root
+            }
+        }
+    }
+
+    /// Returns the resource whose check the lock refused.
+    #[must_use]
+    pub const fn checked(&self) -> &DavPath {
+        match self {
+            Self::TokenNotSubmitted { checked, .. } | Self::NotUsable { checked, .. } => checked,
         }
     }
 }
-
-/// Low-level file-system failure exposed by the product adapter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum FsError {
-    /// Target path does not exist.
-    #[error("not found")]
-    NotFound,
-    /// Adapter policy or permission denied the file-system operation.
-    #[error("forbidden")]
-    Forbidden,
-    /// Failure that fits no more specific file-system category.
-    #[error("general failure")]
-    GeneralFailure,
-    /// Target name already exists.
-    #[error("already exists")]
-    Exists,
-    /// Storage quota or space is exhausted.
-    #[error("insufficient storage")]
-    InsufficientStorage,
-    /// Payload exceeds the storage size limit.
-    #[error("too large")]
-    TooLarge,
-    /// Request arguments are invalid for the file-system port.
-    #[error("bad request")]
-    BadRequest,
-}
-
-impl From<FsError> for DavBackendError {
-    fn from(error: FsError) -> Self {
-        let kind = match error {
-            FsError::NotFound => DavBackendErrorKind::NotFound,
-            FsError::Forbidden => DavBackendErrorKind::Forbidden,
-            FsError::GeneralFailure => DavBackendErrorKind::Internal,
-            FsError::Exists => DavBackendErrorKind::AlreadyExists,
-            FsError::InsufficientStorage => DavBackendErrorKind::InsufficientStorage,
-            FsError::TooLarge => DavBackendErrorKind::PayloadTooLarge,
-            FsError::BadRequest => DavBackendErrorKind::InvalidInput,
-        };
-        Self::new(kind)
-    }
-}
-
-/// Result type used by the canonical [`DavFileSystem`] port.
-pub type FsResult<T> = Result<T, FsError>;
-/// Pinned future type used by the canonical [`DavFileSystem`] port.
-pub type FsFuture<'a, T> = Pin<Box<dyn Future<Output = FsResult<T>> + Send + 'a>>;
 
 /// `WebDAV` resource type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -230,86 +202,172 @@ pub enum DavResourceKind {
 /// Protocol-visible state used to evaluate one resource referenced by an `If` header.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DavIfResourceState {
-    /// Current entity tag compared against `If` list members.
-    pub etag: Option<String>,
+    /// Current strong entity tag compared against `If` list members.
+    pub etag: Option<DavEntityTag>,
     /// Lock tokens currently held on the resource.
     pub lock_tokens: Vec<String>,
 }
 
 /// Product adapter used while evaluating `WebDAV` `If` conditions.
-#[async_trait]
 pub trait DavIfStateResolver: DavResolve {
     /// Reads the protocol-visible `If` state of one resolved resource.
     ///
     /// # Errors
     ///
     /// Returns a backend error when the adapter cannot read the resource state.
-    async fn resolve_if_state(
-        &self,
-        target: &Self::Target,
-    ) -> Result<DavIfResourceState, DavBackendError>;
+    fn resolve_if_state<'a>(
+        &'a self,
+        target: &'a Self::Target,
+    ) -> impl Future<Output = Result<DavIfResourceState, DavBackendError>> + Send + 'a;
 }
 
-/// Whether a complete write may create its target, replace it, or both (RFC 9110 §9.3.4,
-/// §13.1.1, §13.1.2).
+/// What a complete write may find at its target when it commits: the state the request's
+/// preconditions were evaluated against ([RFC 9110 §13.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1)).
 ///
-/// The target can appear or disappear after the conditional headers were evaluated, so the backend
-/// decides it atomically with the write, in `open_write` or in `finish`. A write that the mode does
-/// not allow fails with [`DavWriteError::PreconditionFailed`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DavWriteMode {
-    /// A PUT without `If-Match` or `If-None-Match: *`: create the target, or replace it.
+/// Another request can change the target between the evaluation and the commit, also while the
+/// body is uploading. RFC 9110 §13.1.1 has `If-Match` for exactly that lost update, so the backend
+/// checks the mode **in the transaction that commits the write**, in [`DavWriteHandle::finish`],
+/// and fails with [`DavWriteError::PreconditionFailed`] (412) when it no longer holds. A check in
+/// `open_write` only saves the upload of a write that is already refused; it is never the only
+/// one. A handle keeps the version identity it needs for that (for `ReplaceUnchanged`, from the
+/// metadata). The preconditions are
+/// `If-Match`, `If-None-Match`, `If-Unmodified-Since` and the entity tags of the `If` header's
+/// untagged lists ([RFC 4918 §10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)).
+pub enum DavWriteMode<'a, M> {
+    /// The request has no precondition: create the target, or replace whatever is there.
     CreateOrReplace,
-    /// `If-None-Match: *`: create the target, and fail if it exists.
+    /// The URL must still be unmapped: `If-None-Match: *`, or preconditions that were evaluated
+    /// against an unmapped target.
     CreateOnly,
-    /// `If-Match`, with `*` or entity tags: replace the existing target, and fail if it is gone.
+    /// `If-Match: *` alone: replace whatever representation is current, and fail if there is none.
     ReplaceOnly,
+    /// The preconditions were evaluated against this representation, the metadata
+    /// [`DavFileSystem::metadata`] returned for the target: replace it only if it is still the
+    /// current one. The backend compares by its own identity of the version (an entity tag, a
+    /// row version), never by the time.
+    ReplaceUnchanged(&'a M),
 }
 
-/// What every write passes to the backend: the planned size, a checksum, and the credentials.
+impl<M> Clone for DavWriteMode<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for DavWriteMode<'_, M> {}
+
+/// Shows the mode, not the product's metadata, which need not be `Debug`.
+impl<M> std::fmt::Debug for DavWriteMode<'_, M> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::CreateOrReplace => "CreateOrReplace",
+            Self::CreateOnly => "CreateOnly",
+            Self::ReplaceOnly => "ReplaceOnly",
+            Self::ReplaceUnchanged(_) => "ReplaceUnchanged",
+        })
+    }
+}
+
+/// What every write passes to the backend: the planned size and the credentials.
 ///
-/// A complete write ([`DavWriteSystem::open_write`]) gets a [`DavWriteMode`] as well. A random
-/// write ([`DavRandomWriteSystem::open_random_write`]) changes ranges of an existing
-/// representation and never creates one, so it has no mode.
+/// Both a complete write ([`DavWriteSystem::open_write`]) and a range write
+/// ([`DavWriteSystem::open_range_write`]) get a [`DavWriteMode`] as well.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavWriteOptions {
-    /// Planned final length, when the protocol layer can determine it up front.
+    /// Planned final length of a complete write, when the protocol layer can determine it up
+    /// front. For a range write it is only the complete length the client declared
+    /// (`Content-Range: bytes S-E/L`), a hint the backend may check but never truncates to.
     pub expected_length: Option<u64>,
-    /// Integrity checksum the adapter should verify across the committed write, when provided.
-    pub checksum: Option<String>,
     /// Credentials the backend checks again in the transaction that commits.
     pub credentials: DavMutationCredentials,
 }
 
-/// Protocol-visible resource metadata supplied by the product adapter.
-pub trait DavMetaData: Send + Sync {
-    /// Representation size in bytes; collections report zero.
-    fn len(&self) -> u64;
+/// A strong entity tag: the opaque value **without its quotes**
+/// ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3):
+/// `opaque-tag = DQUOTE *etagc DQUOTE`).
+///
+/// The one shape a backend gives: [`Self::new`] refuses a quoted or weak (`W/"…"`) tag, since
+/// both contain a `"`, which `etagc` excludes. It also refuses `obs-text`: RFC 9110 §5.5 asks new
+/// fields to use visible US-ASCII, and a header value cannot carry it portably. Forge adds the
+/// quotes when it renders the tag.
+///
+/// ```
+/// use aster_forge_webdav::ports::backend::DavEntityTag;
+/// assert_eq!(DavEntityTag::new("v7").unwrap().as_str(), "v7");
+/// assert!(DavEntityTag::new("\"v7\"").is_err());
+/// assert!(DavEntityTag::new("W/\"v7\"").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DavEntityTag(String);
+
+/// A value that is not a bare strong entity tag: it holds a character outside `etagc`
+/// (`%x21 / %x23-7E`), such as a `"` of a quoted or weak tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("an entity tag is the opaque value without quotes, of visible ASCII other than '\"'")]
+pub struct DavEntityTagError;
+
+impl DavEntityTag {
+    /// Checks `opaque` against `etagc` and keeps it.
     ///
     /// # Errors
     ///
-    /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn modified(&self) -> FsResult<SystemTime>;
+    /// [`DavEntityTagError`] when a character is not `%x21 / %x23-7E`.
+    pub fn new(opaque: impl Into<String>) -> Result<Self, DavEntityTagError> {
+        let opaque = opaque.into();
+        if opaque
+            .bytes()
+            .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
+        {
+            Ok(Self(opaque))
+        } else {
+            Err(DavEntityTagError)
+        }
+    }
+
+    /// The opaque value, without quotes.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The tag as it is sent: `"value"`.
+    #[must_use]
+    pub fn quoted(&self) -> String {
+        format!("\"{}\"", self.0)
+    }
+}
+
+/// Metadata of one resource: the one model the ports return and the property composer reads.
+///
+/// Every value is read from metadata the backend already fetched, so no accessor fails.
+pub trait DavMetaData: Send + Sync {
+    /// Representation size in bytes: `Content-Length` and `DAV:getcontentlength`
+    /// ([RFC 4918 §15.4](https://www.rfc-editor.org/rfc/rfc4918#section-15.4)), defined for a
+    /// non-collection only. Collections report zero.
+    fn content_length(&self) -> u64;
+    /// Last modification time: the `Last-Modified` header
+    /// ([RFC 9110 §8.8.2](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.2)) and
+    /// `DAV:getlastmodified` ([RFC 4918 §15.7](https://www.rfc-editor.org/rfc/rfc4918#section-15.7)).
+    /// `None` defines neither.
+    fn modified(&self) -> Option<SystemTime>;
     /// Reports whether the resource is a `WebDAV` collection.
     fn is_dir(&self) -> bool;
-    /// Current entity tag used for conditional requests, when the adapter provides one.
-    fn etag(&self) -> Option<String>;
-    /// Content type advertised for the representation, when the adapter provides one.
+    /// The strong entity tag of the representation ([`DavEntityTag`]). Forge renders it once,
+    /// the same way, for the `ETag` header, `DAV:getetag`
+    /// ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the
+    /// same) and the comparisons of `If-Match`, `If-None-Match` and `If`.
+    fn etag(&self) -> Option<DavEntityTag>;
+    /// Media type of the representation (`DAV:getcontenttype`, RFC 4918 §15.5).
     fn content_type(&self) -> Option<&str> {
         None
     }
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn created(&self) -> FsResult<SystemTime>;
-    /// Reports whether the representation carries no bytes.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
+    /// Language of the representation (`DAV:getcontentlanguage`, RFC 4918 §15.3).
+    fn content_language(&self) -> Option<&str> {
+        None
     }
-    /// Reports whether the resource is a non-collection resource.
-    fn is_file(&self) -> bool {
-        !self.is_dir()
+    /// Creation time (`DAV:creationdate`, RFC 4918 §15.1).
+    fn created(&self) -> Option<SystemTime> {
+        None
     }
 }
 
@@ -336,8 +394,8 @@ pub trait DavDirectoryEntry: Send {
 /// [`DavDirectoryEnumerator::read_directory_page`] receives a non-zero `maximum_entries` value.
 /// The backend must return no more than that number of entries.
 pub struct DavDirectoryPageRequest<'a, K, C> {
-    /// Collection whose children are enumerated, as the enumerator identifies it
-    /// ([`DavDirectoryEnumerator::Collection`]).
+    /// Collection whose children are enumerated, as the enumerator resolved it
+    /// ([`DavResolve::resolve`], the one resolution port): paging resolves no path.
     pub collection: &'a K,
     /// Continuation cursor from the previous page, if any.
     pub cursor: Option<&'a C>,
@@ -379,35 +437,17 @@ pub struct DavDirectoryPage<E, C> {
 }
 
 /// Product adapter for stable, bounded directory enumeration.
-pub trait DavDirectoryEnumerator: Send + Sync {
-    /// How a page request names its collection: the product's resolved value (for example its
-    /// [`DavTarget`], or a collection handle made from it), so paging resolves no path.
-    type Collection: Send + Sync;
+pub trait DavDirectoryEnumerator: DavResolve {
     /// Opaque, product-owned continuation cursor type.
     type Cursor: Eq + Hash + Send + Sync;
     /// Entry type yielded by pages of this enumerator.
     type Entry: DavDirectoryEntry;
 
-    /// Names the collection at `path` for listing.
-    ///
-    /// The recursive COPY, MOVE and DELETE executor knows only the paths of the collections below
-    /// the request's resource. It calls this once for each collection it lists, never once per
-    /// page.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the collection cannot be resolved; the walk reports it for
-    /// that collection.
-    fn collection_at<'a>(
-        &'a self,
-        path: &'a DavPath,
-    ) -> impl Future<Output = Result<Self::Collection, DavBackendError>> + Send + 'a;
-
     /// Returns one page satisfying the bounds and ordering contract on
     /// [`DavDirectoryPageRequest`] and [`DavDirectoryPage`].
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Target, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     + Send
     + 'a;
@@ -450,27 +490,80 @@ pub trait DavWriteHandle: Send {
     fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
 }
 
-/// Product adapter used for complete, sequential representation writes.
-pub trait DavWriteSystem: Send + Sync {
+/// Product adapter for complete, sequential representation writes: the port PUT writes through
+/// ([`crate::methods::put::put`]).
+pub trait DavWriteSystem: DavFileSystem {
     /// Sequential write handle type produced by this system.
     type Handle: DavWriteHandle;
 
-    /// Opens a sequential write that replaces the whole representation, as `mode` allows.
+    /// Opens a sequential write that replaces the whole representation of `target`, as `mode`
+    /// allows.
+    ///
+    /// `target` is the request's resource as it was resolved. In its transaction the backend
+    /// resolves `target`'s path again, checks the parent's or the resource's locks with
+    /// `options.credentials`, and checks that `mode` still holds.
+    ///
+    /// # Errors
+    ///
+    /// [`DavWriteError::PreconditionFailed`] when `mode` no longer holds; [`DavWriteError::Locked`]
+    /// for a lock; a backend error otherwise.
     fn open_write<'a>(
         &'a self,
-        path: &'a DavPath,
-        mode: DavWriteMode,
+        target: &'a Self::Target,
+        mode: DavWriteMode<'a, Self::Metadata>,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
+
+    /// The handle of a range write: [`DavNoRangeWrite`] for a backend that declares no partial
+    /// update.
+    type RangeHandle: DavRandomWriteHandle;
+
+    /// Opens a range write of the existing representation of `target`, for a partial update the
+    /// product declared (a `Content-Range` PUT or an `X-Update-Range` PATCH). `mode` is
+    /// [`DavWriteMode::ReplaceOnly`] or [`DavWriteMode::ReplaceUnchanged`]: a partial update never
+    /// creates a representation.
+    ///
+    /// Forge calls this only for a partial update the product declared, and capability planning
+    /// refuses that declaration when `RangeHandle` is [`DavNoRangeWrite`]. A backend without
+    /// partial updates keeps the default with `type RangeHandle = DavNoRangeWrite;`; one with a
+    /// real handle implements this.
+    ///
+    /// # Errors
+    ///
+    /// [`DavBackendErrorKind::NotFound`] when the representation is gone, and the errors of
+    /// [`Self::open_write`].
+    fn open_range_write<'a>(
+        &'a self,
+        _target: &'a Self::Target,
+        _mode: DavWriteMode<'a, Self::Metadata>,
+        _options: DavWriteOptions,
+    ) -> impl Future<Output = Result<Self::RangeHandle, DavWriteError>> + Send + 'a {
+        std::future::ready(Err(
+            DavBackendError::new(DavBackendErrorKind::Unsupported).into()
+        ))
+    }
 }
 
-/// Explicit random-write handle used only by negotiated partial-write capabilities.
+/// A write of byte ranges of an existing representation, for the partial updates a product
+/// declares: a `Content-Range` PUT ([RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5))
+/// and the sabre/dav `X-Update-Range` PATCH (<https://sabre.io/dav/http-patch/>).
 ///
 /// Dropping a handle before `finish` or `abort` must roll back or clean up the uncommitted write.
 /// It must never commit implicitly or leak staging resources. `finish` remains the sole commit
 /// boundary, while `abort` is the explicit abandonment and cleanup path.
 pub trait DavRandomWriteHandle: Send {
-    /// Writes one chunk at an explicit byte offset.
+    /// Whether this is a real range write. Only [`DavNoRangeWrite`] says no, and capability
+    /// planning refuses a partial update whose backend names it
+    /// ([`DavCapabilityProfile::RANGE_WRITES`](crate::discovery::capability::DavCapabilityProfile::RANGE_WRITES)).
+    const IMPLEMENTED: bool = true;
+
+    /// The length of the representation the write started from, for a range that Forge places
+    /// relative to its end (`X-Update-Range: bytes=-N` and `append`).
+    fn current_length(&self) -> u64;
+
+    /// Writes one chunk at an explicit byte offset. An offset beyond the current end extends the
+    /// representation, and the gap reads as zero bytes ("the space in between will be filled with
+    /// NULL bytes", sabre/dav).
     fn write_at(
         &mut self,
         offset: u64,
@@ -482,18 +575,44 @@ pub trait DavRandomWriteHandle: Send {
     fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
 }
 
-/// Optional product adapter for random writes. Ordinary writers do not implement this port.
-pub trait DavRandomWriteSystem: Send + Sync {
-    /// Random-write handle type produced by this system.
-    type Handle: DavRandomWriteHandle;
+/// The range-write handle of a backend that declares no partial update: it cannot exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DavNoRangeWrite {}
 
-    /// Opens an explicit-offset write of an existing representation and returns its handle. It
-    /// fails with [`DavBackendErrorKind::NotFound`] if the representation is gone.
-    fn open_random_write<'a>(
-        &'a self,
-        path: &'a DavPath,
-        options: DavWriteOptions,
-    ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
+impl DavRandomWriteHandle for DavNoRangeWrite {
+    const IMPLEMENTED: bool = false;
+
+    fn current_length(&self) -> u64 {
+        match *self {}
+    }
+
+    #[expect(
+        unreachable_code,
+        reason = "the type has no values, so no write is ever made"
+    )]
+    fn write_at(
+        &mut self,
+        _offset: u64,
+        _buf: Bytes,
+    ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_ {
+        std::future::ready(match *self {})
+    }
+
+    #[expect(
+        unreachable_code,
+        reason = "the type has no values, so no write is ever made"
+    )]
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(match self {})
+    }
+
+    #[expect(
+        unreachable_code,
+        reason = "the type has no values, so no write is ever made"
+    )]
+    fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send {
+        std::future::ready(match self {})
+    }
 }
 
 /// Stored dead property exchanged with the product adapter.
@@ -505,370 +624,49 @@ pub struct DavProp {
     pub prefix: Option<String>,
     /// Namespace URI of the property, when declared.
     pub namespace: Option<String>,
-    /// The stored value: the text of a [`DavXmlFragment`], or any other text. `None` for a
+    /// The stored value: the text of a [`DavXmlFragment`](crate::wire::xml::DavXmlFragment), or any other text. `None` for a
     /// property without one. [`DavPropertyElement::from_stored`](crate::wire::xml::DavPropertyElement::from_stored)
     /// says how a response shows it.
     pub xml: Option<Vec<u8>>,
 }
 
-/// Resource port for metadata, MKCOL and quota.
+/// Resource port for metadata and MKCOL.
 ///
 /// COPY, MOVE and DELETE go through [`crate::methods::mutation::DavMutationPort`]. Dead properties have no port: a
 /// product reads them by its own resource identity, in one query for each directory page, and
-/// writes them in a transaction that checks the request's credentials again.
+/// writes them in a transaction that checks the request's credentials again. Quota is a live
+/// property ([RFC 4331 §3](https://www.rfc-editor.org/rfc/rfc4331#section-3)), read with the
+/// others through [`DavLivePropertyValueSnapshot::quota`](crate::methods::property::DavLivePropertyValueSnapshot::quota).
 pub trait DavFileSystem: DavResolve {
+    /// The metadata this backend reads for one resolved resource.
+    type Metadata: DavMetaData;
+
     /// Reads protocol-visible metadata for one resolved resource.
-    fn metadata<'a>(&'a self, target: &'a Self::Target) -> FsFuture<'a, Box<dyn DavMetaData>>;
-    /// Creates the collection at `path` and checks the parent's locks again in the same
-    /// transaction.
     ///
     /// # Errors
     ///
-    /// RFC 4918 §9.3.1 gives two failures a status of their own for MKCOL, which the handler sends
-    /// instead of [`write_error_response`](crate::methods::lock::write_error_response): 405 for
-    /// [`DavBackendErrorKind::AlreadyExists`], and 409 for [`DavBackendErrorKind::NotFound`], a
-    /// missing parent.
+    /// [`DavBackendErrorKind::NotFound`] for an unmapped target; another kind when the metadata
+    /// cannot be read.
+    fn metadata<'a>(
+        &'a self,
+        target: &'a Self::Target,
+    ) -> impl Future<Output = Result<Self::Metadata, DavBackendError>> + Send + 'a;
+
+    /// Creates the collection at `target`'s path, which was unmapped when it was resolved. Called
+    /// through [`crate::methods::resource::mkcol`], which has checked the parent and its locks.
+    ///
+    /// In its transaction the backend resolves the path again and checks the parent's locks with
+    /// `credentials`, since another request may have created the resource or locked the parent.
+    ///
+    /// # Errors
+    ///
+    /// [RFC 4918 §9.3.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.3.1) gives two failures
+    /// a status of their own: [`DavBackendErrorKind::AlreadyExists`] is 405 ("MKCOL can only be
+    /// executed on an unmapped URL"), and [`DavBackendErrorKind::NotFound`], a missing parent, is
+    /// 409. Any other failure is answered like any refused write.
     fn create_dir<'a>(
         &'a self,
-        path: &'a DavPath,
-        credentials: DavMutationCredentials,
-    ) -> Pin<Box<dyn Future<Output = Result<(), DavWriteError>> + Send + 'a>>;
-
-    /// Returns used bytes and the quota limit, when the adapter enforces one.
-    fn get_quota(&self) -> FsFuture<'_, (u64, Option<u64>)> {
-        Box::pin(async { Ok((0, None)) })
-    }
-}
-
-/// Protocol-visible lock state persisted by the product adapter.
-#[derive(Debug, Clone)]
-pub struct DavLock {
-    /// Opaque lock token URI identifying this lock.
-    pub token: String,
-    /// Root path the lock directly covers.
-    pub path: Box<DavPath>,
-    /// Principal that created the lock through `WebDAV` (RFC 4918 §6.4).
-    ///
-    /// `None` for a lock that no `WebDAV` principal created, such as one of another protocol or of
-    /// the product itself, and for a lock whose creator was not recorded. Such a lock is listed
-    /// like any other, but no `WebDAV` request can use, refresh or remove it.
-    pub creator: Option<DavPrincipalId>,
-    /// Client-supplied `owner` XML.
-    pub owner: Option<DavXmlFragment>,
-    /// Absolute expiry time, when the adapter tracks one.
-    pub timeout_at: Option<SystemTime>,
-    /// Remaining lifetime granted at creation or refresh.
-    pub timeout: Option<Duration>,
-    /// Exclusive or shared.
-    pub scope: DavLockScope,
-    /// The lock root alone, or the whole subtree below it.
-    pub depth: DavTreeDepth,
-}
-
-/// The scope of a lock (RFC 4918 §6.1, §14.13).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DavLockScope {
-    /// Only its creator may change what the lock protects.
-    Exclusive,
-    /// Other principals may hold shared locks on the same resources (§6.2).
-    Shared,
-}
-
-impl DavLock {
-    /// Reports whether this lock covers the resource at `path`.
-    ///
-    /// RFC 4918 §6.1 and §7.4: a lock covers its own root, and a depth-infinity lock also covers
-    /// every descendant of that root. Collection trailing slashes do not change the answer.
-    #[must_use]
-    pub fn covers(&self, path: &DavPath) -> bool {
-        let root = self.path.segments().collect::<Vec<_>>();
-        let path = path.segments().collect::<Vec<_>>();
-        protects(&root, self.depth, &path)
-    }
-}
-
-/// Pinned future type used by the [`DavLockSystem`] port.
-pub type LsFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-
-/// Failure reported by lock preflight before persistence is touched.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DavLockPreflightError {
-    /// Lock count or depth limit for the target scope is exceeded.
-    LimitExceeded,
-    /// Preflight failure without a more specific category.
-    GeneralFailure,
-}
-
-/// Failure while acquiring, refreshing, validating, or removing locks.
-#[derive(Debug, Clone)]
-pub enum DavLockError {
-    /// An existing lock conflicts with the requested one: 423 from
-    /// [`lock_acquire_conflict_response`](crate::methods::lock::lock_acquire_conflict_response).
-    Conflict(Box<DavLock>),
-    /// The lock would create a resource, and the request does not satisfy a lock on its parent
-    /// (RFC 4918 §7.4). The client lacks a token here, not a compatible lock, so the response is
-    /// [`write_error_response`](crate::methods::lock::write_error_response) for the refusal, as for any write.
-    ParentLocked(DavLockRefusal),
-    /// Parent collection required by the lock request does not exist.
-    ParentMissing,
-    /// Submitted token does not match the lock being modified.
-    TokenMismatch,
-    /// The requesting principal may not refresh or remove the lock: 403 (RFC 4918 §9.11.1).
-    Forbidden,
-    /// Lock count or depth limit for the target scope is exceeded.
-    LimitExceeded,
-    /// Referenced lock or resource does not exist.
-    NotFound,
-    /// Adapter-side persistence failure without a protocol mapping.
-    Backend,
-}
-
-/// Outcome of a successful lock acquisition.
-#[derive(Debug, Clone)]
-pub struct DavLockAcquireResult {
-    /// Persisted lock state as created.
-    pub lock: DavLock,
-    /// Whether the locked resource already existed before the request.
-    pub resource_existed: bool,
-}
-
-/// Product backend input for acquiring a new `WebDAV` lock.
-///
-/// A LOCK always locks the request's own resource, so the request carries the
-/// [`DavRequestResource`] the request resolved once, not a path. The target read before the
-/// transaction only saves work: in its transaction the backend resolves `target().path()` again,
-/// because since the pre-read the resource may have appeared, gone, or moved (a concurrent MOVE
-/// leaves an id-keyed resource at another path), and the lock is always recorded for the path.
-/// [`DavLockAcquireResult::resource_existed`] and a lock-null resource's parent come from that
-/// in-transaction resolution, never from the pre-read target.
-#[derive(Debug)]
-pub struct DavLockAcquireRequest<'a, T> {
-    resource: &'a DavRequestResource<'a, T>,
-    /// Client-supplied `owner` XML to persist with the lock.
-    pub owner: Option<&'a DavXmlFragment>,
-    /// Requested lifetime; the adapter may clamp it.
-    pub timeout: Option<Duration>,
-    /// Exclusive or shared.
-    pub scope: DavLockScope,
-    /// The lock root alone, or the whole subtree below it.
-    pub depth: DavTreeDepth,
-    creator: DavPrincipalId,
-    credentials: DavMutationCredentials,
-}
-
-impl<'a, T: DavTarget> DavLockAcquireRequest<'a, T> {
-    /// Asks for a lock on the request's `resource` in the name of the principal in `credentials`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DavLockError::Forbidden`] for an anonymous principal, so that no lock is stored
-    /// without a creator (RFC 4918 §6.4).
-    pub fn new(
-        resource: &'a DavRequestResource<'a, T>,
-        owner: Option<&'a DavXmlFragment>,
-        timeout: Option<Duration>,
-        scope: DavLockScope,
-        depth: DavTreeDepth,
-        credentials: DavMutationCredentials,
-    ) -> Result<Self, DavLockError> {
-        let creator = credentials
-            .principal_id()
-            .cloned()
-            .ok_or(DavLockError::Forbidden)?;
-        Ok(Self {
-            resource,
-            owner,
-            timeout,
-            scope,
-            depth,
-            creator,
-            credentials,
-        })
-    }
-
-    /// Returns the request's resolved resource, which the lock root covers. Its path is the lock
-    /// root ([`DavTarget::path`]).
-    #[must_use]
-    pub const fn target(&self) -> &'a T {
-        self.resource.target()
-    }
-
-    /// Returns the creator to store with the lock.
-    #[must_use]
-    pub const fn creator(&self) -> &DavPrincipalId {
-        &self.creator
-    }
-
-    /// Returns the request's credentials, for the parent's locks when the lock creates a resource.
-    #[must_use]
-    pub const fn credentials(&self) -> &DavMutationCredentials {
-        &self.credentials
-    }
-}
-
-/// Permission to remove one lock, issued by [`crate::methods::lock::unlock`].
-#[derive(Debug)]
-pub struct DavLockRemoval<'a, T> {
-    pub(crate) target: &'a T,
-    pub(crate) token: &'a str,
-}
-
-impl<T> Clone for DavLockRemoval<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T> Copy for DavLockRemoval<'_, T> {}
-
-impl<'a, T> DavLockRemoval<'a, T> {
-    /// Returns the request's target, which the lock covers.
-    #[must_use]
-    pub const fn target(&self) -> &'a T {
-        self.target
-    }
-
-    /// Returns the token of the lock to remove.
-    #[must_use]
-    pub const fn token(&self) -> &'a str {
-        self.token
-    }
-}
-
-/// Permission to refresh one lock, issued by [`crate::methods::lock::refresh_lock`].
-#[derive(Debug)]
-pub struct DavLockRenewal<'a, T> {
-    pub(crate) target: &'a T,
-    pub(crate) token: &'a str,
-}
-
-impl<T> Clone for DavLockRenewal<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T> Copy for DavLockRenewal<'_, T> {}
-
-impl<'a, T> DavLockRenewal<'a, T> {
-    /// Returns the request's target, which the lock covers.
-    #[must_use]
-    pub const fn target(&self) -> &'a T {
-        self.target
-    }
-
-    /// Returns the token of the lock to refresh.
-    #[must_use]
-    pub const fn token(&self) -> &'a str {
-        self.token
-    }
-}
-
-/// Canonical lock persistence and conflict backend port.
-///
-/// The methods that list locks may include expired ones, which Forge drops by [`Self::now`]. In
-/// their own transactions, `lock` and `refresh` check expiry themselves.
-pub trait DavLockSystem: Send + Sync {
-    /// The resolved resource the lock reads take: the request's [`DavResolve::Target`].
-    type Target: DavTarget;
-
-    /// Reads the clock that lock timeouts are measured with.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the time is unknown. No lock decision is made then.
-    fn now(&self) -> Result<SystemTime, DavBackendError>;
-
-    /// Runs adapter-side preflight checks before a lock is created.
-    ///
-    /// # Errors
-    ///
-    /// Returns a preflight error when the target scope cannot accept another lock.
-    fn prepare_lock<'a>(
-        &'a self,
-        _target: &'a Self::Target,
-    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    /// Acquires a new lock atomically after preflight succeeded.
-    ///
-    /// Re-resolve `request.target().path()` in the transaction: the pre-read target only saves
-    /// work, and the resource may have appeared, gone or moved since (see
-    /// [`DavLockAcquireRequest`]). Whether the resource existed, and a lock-null resource's parent,
-    /// come from that resolution.
-    ///
-    /// In its transaction the backend ignores expired locks, whose time it compares after the row
-    /// locks (RFC 4918 §6.6).
-    ///
-    /// The lock compatibility of RFC 4918 §9.10.5 applies to locks with a creator. A lock without
-    /// one is somebody else's whatever its scope, so it conflicts with every new lock, shared or
-    /// exclusive, that would protect a resource it protects.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed lock failure such as a conflicting lock or a missing parent. A lock that
-    /// creates a resource checks the parent's locks with [`DavLockAcquireRequest::credentials`] in
-    /// the same transaction, and returns [`DavLockError::ParentLocked`] if one blocks.
-    fn lock<'a>(
-        &'a self,
-        request: DavLockAcquireRequest<'a, Self::Target>,
-    ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>>;
-
-    /// Removes one lock. Called through [`crate::methods::lock::unlock`], which decides whether it may go.
-    fn unlock<'a>(
-        &'a self,
-        removal: DavLockRemoval<'a, Self::Target>,
-    ) -> LsFuture<'a, Result<(), DavLockError>>;
-    /// Refreshes one lock, optionally negotiating a new timeout. Called through
-    /// [`crate::methods::lock::refresh_lock`], which decides whether the request may refresh it.
-    ///
-    /// The lock can expire between that decision and the transaction, and another principal may
-    /// have changed the resource since. In its transaction, after the row locks, the backend
-    /// therefore checks again that the lock has not expired and covers the target, and returns
-    /// [`DavLockError::TokenMismatch`] if not. An expired lock never comes back.
-    fn refresh<'a>(
-        &'a self,
-        renewal: DavLockRenewal<'a, Self::Target>,
-        timeout: Option<Duration>,
-    ) -> LsFuture<'a, Result<DavLock, DavLockError>>;
-    /// Reports whether `principal`, which did not create `lock`, may remove it with UNLOCK.
-    ///
-    /// RFC 4918 §6.4 allows this for privileged users such as the resource owner or an
-    /// administrator. The privilege covers UNLOCK only, never a change of the locked resource or a
-    /// refresh, and Forge never asks about a lock without a creator. Nobody has it by default.
-    fn may_remove_lock<'a>(
-        &'a self,
-        _principal: &'a DavPrincipalId,
-        _lock: &'a DavLock,
-    ) -> LsFuture<'a, Result<bool, DavBackendError>> {
-        Box::pin(async { Ok(false) })
-    }
-    /// Returns all locks directly or deeply covering `target`.
-    fn discover<'a>(
-        &'a self,
         target: &'a Self::Target,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
-    /// Returns every visible lock that covers `collection` or any of its direct members, each
-    /// lock once.
-    ///
-    /// Called through [`crate::methods::lock::member_locks`]. An implementation reads the locks in a fixed number
-    /// of queries, never one per member.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the lock state cannot be read; never an empty set instead.
-    fn discover_members<'a>(
-        &'a self,
-        collection: &'a Self::Target,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
-    /// Returns the locks that protect `target` and, at [`DavTreeDepth::Infinity`], anything below
-    /// it.
-    ///
-    /// A target that maps to nothing is protected by the depth-infinity locks of its ancestors.
-    fn conflicting_locks<'a>(
-        &'a self,
-        target: &'a Self::Target,
-        depth: DavTreeDepth,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
+        credentials: DavMutationCredentials,
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send + 'a;
 }

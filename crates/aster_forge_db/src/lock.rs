@@ -36,6 +36,11 @@
 //! refuses `TransactionTrait::begin`), or lock with [`touch_one_for_update`] where a caller's
 //! transaction may have begun `DEFERRED`.
 //!
+//! A write to several rows goes through [`KeyOrdered`], which writes them one full primary key at
+//! a time, in key order, so it never waits in a cycle with another writer that does the same.
+//! Clippy refuses sea-orm's bulk writes elsewhere in Forge (Forge-local `disallowed-methods` in
+//! `clippy.toml`); an exempt or still-pending site carries an `#[expect]` with its reason.
+//!
 //! # Witnesses
 //!
 //! What a statement locked is returned as a witness that borrows the transaction, so it can
@@ -89,9 +94,14 @@ use sea_orm::{
 
 use crate::transaction::InTransaction;
 
+// The canary of the Forge-local bulk-write entries in clippy.toml (#543).
+#[cfg(test)]
+mod bulk_write_canary;
 mod insert;
+mod key_ordered;
 
 pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
+pub use key_ordered::KeyOrdered;
 
 /// A lock this transaction holds: what [`Clock::now`](crate::clock::Clock::now) needs
 /// before it reads the clock.
@@ -207,6 +217,8 @@ enum LockMode {
     Insert,
     /// [`ensure_locked`]: the upsert, then the locking read.
     Ensure,
+    /// A [`KeyOrdered`] write: the keys, then one statement (two with `SKIP LOCKED`) per key.
+    KeyOrdered,
 }
 
 impl LockMode {
@@ -216,6 +228,7 @@ impl LockMode {
             Self::Touch => "touch",
             Self::Insert => "insert",
             Self::Ensure => "ensure",
+            Self::KeyOrdered => "key_ordered",
         }
     }
 }
@@ -256,11 +269,6 @@ impl RowLock {
 ///
 /// See the [module documentation](self) for the `SQLite` semantics.
 pub trait LockingSelect<E: EntityTrait>: Sized {
-    /// Applies `FOR UPDATE` when the backend supports row locks and leaves
-    /// the query unchanged on `SQLite`.
-    #[must_use]
-    fn for_update_on(self, backend: DatabaseBackend) -> Self;
-
     /// Loads at most one row and locks it for the rest of the transaction `txn`; the witness
     /// borrows `txn`.
     ///
@@ -285,24 +293,31 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send;
 }
 
-impl<E: EntityTrait> LockingSelect<E> for Select<E> {
-    fn for_update_on(self, backend: DatabaseBackend) -> Self {
-        if supports_row_locks(backend) {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the backend-aware locking primitive itself"
-            )]
-            self.lock_exclusive()
-        } else {
-            self
-        }
+/// `query` with `FOR UPDATE` when `backend` takes row locks, unchanged on `SQLite`. Crate-private
+/// (#611): a locking query run anywhere but [`LockingSelect`] would lock without a transaction
+/// and without a witness, so callers outside this crate lock through `one_for_update` and
+/// `all_for_update`, which take `&impl InTransaction` and return [`Locked`].
+pub(crate) fn for_update_on<E: EntityTrait>(
+    query: Select<E>,
+    backend: DatabaseBackend,
+) -> Select<E> {
+    if supports_row_locks(backend) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the backend-aware locking primitive itself"
+        )]
+        query.lock_exclusive()
+    } else {
+        query
     }
+}
 
+impl<E: EntityTrait> LockingSelect<E> for Select<E> {
     fn one_for_update<T: InTransaction>(
         self,
         txn: &T,
     ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
-        let query = self.for_update_on(txn.get_database_backend());
+        let query = for_update_on(self, txn.get_database_backend());
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
         async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
@@ -313,7 +328,7 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
-        let query = self.for_update_on(txn.get_database_backend());
+        let query = for_update_on(self, txn.get_database_backend());
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
         async move {
@@ -355,6 +370,10 @@ pub async fn touch_one_for_update<E: EntityTrait>(
     let lock = RowLock::new::<E>(LockMode::Touch);
     let span = lock.span();
     async move {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SQLite only: a no-op update of one row by a unique key, which takes the writer lock"
+        )]
         let touched = E::update_many()
             .col_expr(touch, Expr::col(touch))
             .filter(filter.clone())

@@ -1,6 +1,7 @@
 //! Contract tests for property models:
 //! dead and live property lookup, filtering, and backend interaction.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,15 +13,16 @@ use aster_forge_webdav::{
     },
     discovery::extension::{DavExtensionPackage, DavExtensionSet, DavLiveProperty, DavReportType},
     methods::property::{
-        DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
-        DavLivePropertyMetadata, DavLivePropertyProvider, DavLivePropertyRequirements,
-        DavLivePropertyValueSnapshot, DavQuotaSnapshot, build_live_propfind_item,
-        build_live_propfind_item_with_provider, build_proppatch_item, format_creation_date,
-        is_protected_live_property, live_property_requirements, plan_atomic_proppatch,
-        property_multistatus_response, propfind_finite_depth_response, propfind_request_label,
-        propfind_xml_error_response, proppatch_xml_error_response,
+        DavActiveLocks, DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
+        DavLivePropertyProvider, DavLivePropertyRequirements, DavLivePropertyValueSnapshot,
+        DavQuotaSnapshot, build_live_propfind_item, build_live_propfind_item_with_provider,
+        build_proppatch_item, format_creation_date, is_protected_live_property,
+        live_property_requirements, plan_atomic_proppatch, property_multistatus_response,
+        propfind_finite_depth_response, propfind_request_label, propfind_xml_error_response,
+        proppatch_xml_error_response,
     },
-    ports::backend::{DavBackendError, DavBackendErrorKind, DavLockScope, DavProp},
+    path::DavPath,
+    ports::backend::{DavBackendError, DavBackendErrorKind, DavLockScope, DavMetaData, DavProp},
     wire::headers::DavTreeDepth,
     wire::request::{DavMethod, DavMethodSet},
     wire::response::DavResponseBody,
@@ -31,6 +33,16 @@ use aster_forge_webdav::{
     },
 };
 use http::StatusCode;
+
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
 
 static LIVE_SEARCH_GRAMMARS: [DavSearchGrammar; 2] = [
     DavSearchGrammar::BASICSEARCH,
@@ -80,14 +92,52 @@ fn live_snapshot() -> DavCapabilitySnapshot {
     declaration.search = DavSearchCapabilities {
         grammars: &LIVE_SEARCH_GRAMMARS,
     };
-    plan_capabilities(declaration).expect("live-property capability snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("live-property capability snapshot")
+}
+
+/// The resource metadata the live-property tests read, as a backend's `DavMetaData`.
+#[derive(Debug, Clone, Default)]
+struct Meta {
+    is_dir: bool,
+    len: u64,
+    content_type: Option<String>,
+    etag: Option<String>,
+    created: Option<SystemTime>,
+    modified: Option<SystemTime>,
+}
+
+impl DavMetaData for Meta {
+    fn content_length(&self) -> u64 {
+        self.len
+    }
+
+    fn modified(&self) -> Option<SystemTime> {
+        self.modified
+    }
+
+    fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.etag
+            .clone()
+            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
+    }
+
+    fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
+    }
+
+    fn created(&self) -> Option<SystemTime> {
+        self.created
+    }
 }
 
 #[derive(Debug, Clone)]
 struct Values {
     display_name: String,
-    content_type: String,
-    etag: String,
+    metadata: Meta,
     quota: Option<DavQuotaSnapshot>,
     current_principal: Option<String>,
     unauthenticated: bool,
@@ -101,8 +151,15 @@ impl Default for Values {
     fn default() -> Self {
         Self {
             display_name: "documents".to_owned(),
-            content_type: "httpd/unix-directory".to_owned(),
-            etag: "\"collection-v1\"".to_owned(),
+            metadata: Meta {
+                is_dir: true,
+                len: 0,
+                content_type: Some("httpd/unix-directory".to_owned()),
+                // The bare opaque value; Forge adds the quotes (RFC 9110 §8.8.3).
+                etag: Some("collection-v1".to_owned()),
+                created: Some(UNIX_EPOCH + Duration::from_secs(784_111_777)),
+                modified: Some(UNIX_EPOCH + Duration::from_secs(784_111_777)),
+            },
             quota: Some(DavQuotaSnapshot {
                 used_bytes: 400,
                 available_bytes: Some(600),
@@ -126,16 +183,14 @@ impl Default for Values {
 }
 
 impl DavLivePropertyValueSnapshot for Values {
-    fn metadata(&self) -> DavLivePropertyMetadata<'_> {
-        DavLivePropertyMetadata {
-            creation_date: Some(UNIX_EPOCH + Duration::from_secs(784_111_777)),
-            display_name: Some(&self.display_name),
-            content_language: None,
-            content_length: None,
-            content_type: Some(&self.content_type),
-            etag: Some(&self.etag),
-            last_modified: Some(UNIX_EPOCH + Duration::from_secs(784_111_777)),
-        }
+    type Metadata = Meta;
+
+    fn metadata(&self) -> Option<&Meta> {
+        Some(&self.metadata)
+    }
+
+    fn display_name(&self) -> Option<&str> {
+        Some(&self.display_name)
     }
 
     fn dead_properties(&self) -> &[DavProp] {
@@ -173,7 +228,13 @@ impl DavLivePropertyValueSnapshot for Values {
 
 struct DefaultValues;
 
-impl DavLivePropertyValueSnapshot for DefaultValues {}
+impl DavLivePropertyValueSnapshot for DefaultValues {
+    type Metadata = Meta;
+
+    fn metadata(&self) -> Option<&Meta> {
+        None
+    }
+}
 
 fn snapshot_for(
     resource: DavResourceState,
@@ -200,7 +261,7 @@ fn snapshot_for(
             grammars: &[DavSearchGrammar::BASICSEARCH],
         };
     }
-    plan_capabilities(declaration).expect("property snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("property snapshot")
 }
 
 fn property_names(
@@ -247,5 +308,7 @@ mod discovery;
 mod propfind;
 #[path = "property/propname.rs"]
 mod propname;
+#[path = "property/quota.rs"]
+mod quota;
 #[path = "property/values.rs"]
 mod values;

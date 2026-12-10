@@ -111,8 +111,10 @@ impl fmt::Display for MailTemplateCode {
 /// code as it is, anything else escaped as a string literal. A row's code is the product's
 /// stored text, and an old row may predate the code rules, so a line break in it cannot forge a
 /// log record.
+#[cfg(feature = "store")]
 pub(super) struct LoggedTemplateCode<'a>(pub(super) &'a str);
 
+#[cfg(feature = "store")]
 impl fmt::Display for LoggedTemplateCode<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if validate_template_code(self.0.as_bytes()).is_ok() {
@@ -149,6 +151,8 @@ const fn template_code_rule(problem: MailOutboxFieldProblem) -> &'static str {
         MailOutboxFieldProblem::InvalidCharacter => {
             "a mail template code may contain only a-z, 0-9 and '_'"
         }
+        // Not a rule of template codes; `validate_template_code` never returns it.
+        MailOutboxFieldProblem::NotAnEmailAddress => "a mail template code is malformed",
     }
 }
 

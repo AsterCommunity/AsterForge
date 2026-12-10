@@ -4,13 +4,9 @@
 //! (`migrations`, feature `migrations`).
 
 use std::fmt;
-use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_logging::{EscapedChain, Instrument as _};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 
 #[cfg(feature = "store")]
 use sea_orm::entity::prelude::*;
@@ -18,9 +14,12 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(debug_assertions, feature = "openapi"))]
 use utoipa::ToSchema;
 
-use crate::{MailDeliveryError, MailSendTimeout, MailSender};
+use crate::MailSendTimeout;
 
+#[cfg(feature = "store")]
 mod delivery;
+#[cfg(feature = "store")]
+mod dispatch;
 #[cfg(feature = "migrations")]
 pub(super) mod migrations;
 mod retry;
@@ -28,13 +27,13 @@ mod retry;
 pub(super) mod store;
 mod template_code;
 
+#[cfg(feature = "store")]
 pub use delivery::MailOutboxDelivery;
-use delivery::{ClaimEnd, ClaimSlot};
-pub use retry::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxDeliveryFailureDecision, MailOutboxRetryPolicy,
-    retry_delay_secs, truncate_error,
-};
-use template_code::LoggedTemplateCode;
+#[cfg(feature = "store")]
+pub(crate) use dispatch::{dispatch_mail_outbox, drain_mail_outbox, log_summary, process_claim};
+#[cfg(feature = "store")]
+pub(crate) use retry::MailOutboxDeliveryFailureDecision;
+pub use retry::{DEFAULT_ERROR_MAX_LEN, MailOutboxRetryPolicy, retry_delay_secs, truncate_error};
 pub use template_code::MailTemplateCode;
 
 /// Default retry delays for persisting "sent" after successful delivery.
@@ -60,6 +59,9 @@ pub enum MailOutboxFieldProblem {
     /// The value contains a byte other than a lowercase ASCII letter, a digit or `_` (template
     /// codes).
     InvalidCharacter,
+    /// The value is not an email address `aster_forge_validation::NormalizedEmail` accepts (the
+    /// recipient of a mail that supersedes, whose key is the normalized address, #149).
+    NotAnEmailAddress,
 }
 
 impl fmt::Display for MailOutboxFieldProblem {
@@ -69,6 +71,7 @@ impl fmt::Display for MailOutboxFieldProblem {
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::InvalidStart => formatter.write_str("must start with a lowercase ASCII letter"),
             Self::InvalidCharacter => formatter.write_str("may contain only a-z, 0-9 and '_'"),
+            Self::NotAnEmailAddress => formatter.write_str("must be an email address"),
         }
     }
 }
@@ -148,13 +151,17 @@ pub enum MailOutboxStatus {
     /// Row exhausted retry policy.
     #[cfg_attr(feature = "store", sea_orm(string_value = "failed"))]
     Failed,
+    /// A later mail of the same purpose to the same recipient replaced the row before it was
+    /// sent (#149): never claimed, its payload cleared.
+    #[cfg_attr(feature = "store", sea_orm(string_value = "superseded"))]
+    Superseded,
 }
 
 impl MailOutboxStatus {
     /// Returns whether the status is terminal.
     #[must_use]
     pub const fn is_terminal(self) -> bool {
-        matches!(self, Self::Sent | Self::Failed)
+        matches!(self, Self::Sent | Self::Failed | Self::Superseded)
     }
 }
 
@@ -169,7 +176,8 @@ pub struct DispatchStats {
     pub retried: usize,
     /// Rows permanently failed.
     pub failed: usize,
-    /// Rows whose sent, retry or failed mark returned [`MailOutboxMark::ClaimLost`]: usually
+    /// Rows whose sent, retry or failed mark wrote nothing (the row no longer carried the claim's
+    /// fence): usually
     /// another dispatcher took the row over, but a `mark_sent` retry after a commit whose result
     /// was lost counts here too. Not a count of takeovers or of failed deliveries.
     pub claims_lost: usize,
@@ -198,27 +206,28 @@ impl DispatchStats {
 
 /// A row a dispatcher claimed, and the fence its outcome must match.
 ///
-/// The claim callback of [`dispatch_mail_outbox`] returns it. The delivery callback and the
-/// [`MailOutboxDispatchContext`] are built from `row`, never from the listed snapshot, and every
-/// sent, retry and failed mark of this claim (each `mark_sent` retry included) receives `fence`.
+/// The claim step returns it. The delivery and the [`MailOutboxDispatchContext`] are built from
+/// `row`, never from the listed snapshot, and every sent, retry and failed mark of this claim
+/// (each `mark_sent` retry included) receives `fence`.
+#[cfg(feature = "store")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MailOutboxClaim<R, F> {
+pub(crate) struct MailOutboxClaim<R, F> {
     /// The row as the claim left it.
-    pub row: R,
+    pub(crate) row: R,
     /// What identifies this claim: a mark applies only while the row still carries it.
-    pub fence: F,
-    /// How much of the claim's takeover window is left, read from the clock after the claim
-    /// took effect: the claim's deadline minus that reading, zero once it passed. The dispatcher
-    /// starts `deliver` only when this covers the whole send timeout; otherwise it releases the
-    /// claim without sending (a retry mark due at once, with the attempt count unchanged), since
-    /// another dispatcher could take the row over while this one still sends.
-    pub window_left: Duration,
+    pub(crate) fence: F,
+    /// The claim's deadline (`claim_stale_at`): another dispatcher may take the row over from
+    /// then on. The dispatcher recomputes the window left from it right before the send and
+    /// releases the claim unsent when the rest cannot cover a send and its marks
+    /// ([`MailOutboxDispatchConfig::send_budget`]).
+    pub(crate) deadline: chrono::DateTime<chrono::Utc>,
 }
 
 /// What a fenced sent, retry or failed mark did.
+#[cfg(feature = "store")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
-pub enum MailOutboxMark {
+pub(crate) enum MailOutboxMark {
     /// The row still carried the claim's fence and now has the new state.
     Applied,
     /// The row no longer carries the claim's fence, so nothing was written: another dispatcher
@@ -227,10 +236,11 @@ pub enum MailOutboxMark {
     ClaimLost,
 }
 
+#[cfg(feature = "store")]
 impl MailOutboxMark {
     /// The mark as a static `snake_case` string, for the `outcome` log field.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Applied => "applied",
             Self::ClaimLost => "claim_lost",
@@ -256,6 +266,13 @@ pub struct MailOutboxDispatchContext {
     pub to_address: String,
     /// Optional recipient display name used for audit records.
     pub to_name: Option<String>,
+    /// The idempotency key the row was created with: the correlation between the request that
+    /// enqueued the mail and the mail's own audit entries (#158). A product derives the key from
+    /// its request-side audit entry (for example `password-reset:<audit entry id>`), so recording
+    /// it on the "mail sent" and "delivery failed" entries links them back; the outbox stores no
+    /// IP, user agent or actor. Every attempt of the row carries the same key, and a mail that
+    /// supersedes another (#149) has its own.
+    pub idempotency_key: IdempotencyKey,
 }
 
 impl MailOutboxDispatchContext {
@@ -300,6 +317,7 @@ pub trait MailOutboxDispatchRow {
             template_code: self.template_code().to_string(),
             to_address: self.to_address().to_string(),
             to_name: self.to_name().map(str::to_string),
+            idempotency_key: self.idempotency_key().clone(),
         }
     }
 }
@@ -313,7 +331,7 @@ pub const MAIL_OUTBOX_TAKEOVER_MARGIN: Duration = Duration::from_mins(1);
 /// Configuration for the shared mail outbox dispatcher.
 ///
 /// It configures no time value of its own. The sender's send timeout
-/// ([`MailSender::send_timeout`]) bounds each delivery, and the window after which another
+/// ([`MailSender::send_timeout`](crate::MailSender::send_timeout)) bounds each delivery, and the window after which another
 /// dispatcher may take over a processing row ([`Self::processing_stale`]) is derived from it, so
 /// a takeover only ever happens after the first dispatcher has given up on the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -360,6 +378,17 @@ impl MailOutboxDispatchConfig {
     /// message, which does not make every duplicate harmless.
     #[must_use]
     pub fn processing_stale(&self, send_timeout: MailSendTimeout) -> Duration {
+        self.send_budget(send_timeout)
+            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN / 2)
+    }
+
+    /// What a claim must have left of its window for its delivery to start: the send timeout,
+    /// the `mark_sent` retry delays and half of [`MAIL_OUTBOX_TAKEOVER_MARGIN`] for clock skew
+    /// between dispatcher nodes. The other half covers the claim's own statements: a claim
+    /// delayed past it (a batch claimed ahead of its send, a pooled connection, a lock wait) is
+    /// released unsent rather than raced by a takeover.
+    #[must_use]
+    pub(crate) fn send_budget(&self, send_timeout: MailSendTimeout) -> Duration {
         let mark_sent: u64 = self
             .mark_sent_retry_delays_ms
             .iter()
@@ -367,442 +396,10 @@ impl MailOutboxDispatchConfig {
         send_timeout
             .get()
             .saturating_add(Duration::from_millis(mark_sent))
-            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN)
+            .saturating_add(MAIL_OUTBOX_TAKEOVER_MARGIN / 2)
     }
 }
 
-/// Runs one mail outbox dispatch pass using product-provided persistence callbacks.
-///
-/// Forge owns the control flow and retry classification. Product crates own time calculation,
-/// repository calls, template rendering, mail auditing, and error types.
-///
-/// `sender` is the sender every delivery of the pass sends through, and the owner of its time
-/// budget. `list_claimable` receives the batch size and returns the rows that are due, and the
-/// processing rows whose claim deadline has passed. Each `deliver` runs under `sender`'s send
-/// timeout ([`MailSender::send_timeout`]): a delivery that runs longer is abandoned (its future
-/// dropped) and handled as a failed attempt with the error
-/// `mail delivery timed out after <n> ms`, so a dispatcher is done with a row before its own claim
-/// deadline.
-///
-/// `deliver` receives the claimed row as a [`MailOutboxDelivery`], renders the mail and sends it
-/// with [`MailOutboxDelivery::send`]. Whether that delivery's `send` succeeded is the only basis
-/// of success: every message of the row carries the row's idempotency key and stable
-/// `Message-ID`. Once `send` succeeded the attempt counts as sent, even if `deliver` then fails
-/// or times out; a `deliver` that returns `Ok(())` without sending is a failed attempt with the
-/// error `mail outbox delivery returned without sending the mail`.
-///
-/// The persistence callbacks form a fenced state machine:
-///
-/// - `try_claim` receives a listed row and this dispatcher's takeover window,
-///   [`MailOutboxDispatchConfig::processing_stale`] for `sender`'s send timeout. It claims the row
-///   only if the row is still claimable and unchanged since it was listed, and records the claim's
-///   deadline: the claim time plus the window. Another dispatcher may take the row over only once
-///   that deadline has passed, so the claimant's own window decides, never the taker's. It returns
-///   the claimed row and the claim's fence ([`MailOutboxClaim`]), or `None` when another
-///   dispatcher got there first. Delivery and the [`MailOutboxDispatchContext`] use the claimed
-///   row.
-/// - `mark_sent` (through [`retry_mark_sent`], every retry with the same fence), `mark_retry` and
-///   `mark_failed` receive the fence and write only while the row still carries it. A row taken
-///   over by another dispatcher returns [`MailOutboxMark::ClaimLost`]: this pass counts it in
-///   [`DispatchStats::claims_lost`] and calls no outcome hook.
-///
-/// # Errors
-///
-/// Returns the product callback error when listing, claiming, delivery, or outcome persistence fails.
-#[expect(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "The dispatcher keeps claim, delivery, outcome persistence, retry, and audit callbacks in one fenced dispatch transaction."
-)]
-pub async fn dispatch_mail_outbox<
-    R,
-    F,
-    E,
-    List,
-    ListFut,
-    Claim,
-    ClaimFut,
-    Deliver,
-    DeliverFut,
-    MarkSent,
-    MarkSentFut,
-    MarkRetry,
-    MarkRetryFut,
-    MarkFailed,
-    MarkFailedFut,
-    OnSent,
-    OnSentFut,
-    OnFailed,
-    OnFailedFut,
->(
-    config: &MailOutboxDispatchConfig,
-    sender: &Arc<dyn MailSender>,
-    mut list_claimable: List,
-    mut try_claim: Claim,
-    mut deliver: Deliver,
-    mut mark_sent: MarkSent,
-    mut mark_retry: MarkRetry,
-    mut mark_failed: MarkFailed,
-    mut on_sent: OnSent,
-    mut on_failed: OnFailed,
-) -> Result<DispatchStats, E>
-where
-    R: MailOutboxDispatchRow,
-    F: Clone,
-    E: std::error::Error + 'static,
-    List: FnMut(u64) -> ListFut,
-    ListFut: Future<Output = Result<Vec<R>, E>>,
-    Claim: FnMut(R, Duration) -> ClaimFut,
-    ClaimFut: Future<Output = Result<Option<MailOutboxClaim<R, F>>, E>>,
-    Deliver: FnMut(MailOutboxDelivery<R>) -> DeliverFut,
-    DeliverFut: Future<Output = Result<(), E>>,
-    MarkSent: FnMut(F, usize) -> MarkSentFut,
-    MarkSentFut: Future<Output = Result<MailOutboxMark, E>>,
-    MarkRetry: FnMut(F, i32, i64, String) -> MarkRetryFut,
-    MarkRetryFut: Future<Output = Result<MailOutboxMark, E>>,
-    MarkFailed: FnMut(F, i32, String) -> MarkFailedFut,
-    MarkFailedFut: Future<Output = Result<MailOutboxMark, E>>,
-    OnSent: FnMut(MailOutboxDispatchContext, i32, String) -> OnSentFut,
-    OnSentFut: Future<Output = ()>,
-    OnFailed: FnMut(MailOutboxDispatchContext, i32, String) -> OnFailedFut,
-    OnFailedFut: Future<Output = ()>,
-{
-    let send_timeout = sender.send_timeout();
-    let processing_stale = config.processing_stale(send_timeout);
-    let dispatch_span = aster_forge_logging::span!(
-        DEBUG,
-        "mail_outbox_dispatch",
-        batch_size = config.batch_size,
-        due = _
-    );
-    async {
-        let rows = list_claimable(config.batch_size).await?;
-        let mut stats = DispatchStats::default();
-        aster_forge_logging::record!(dispatch_span, due = rows.len());
-        let processing_stale_ms = duration_to_u64_millis_saturating(processing_stale);
-        if rows.is_empty() {
-            // Every idle tick: TRACE only (P4, P6).
-            aster_forge_logging::trace!(processing_stale_ms, "no mail outbox rows due");
-            return Ok(stats);
-        }
-        aster_forge_logging::debug!(processing_stale_ms, "dispatching due mail outbox rows");
-
-        for listed in rows {
-            let listed_id = listed.id();
-            let Some(claim) = try_claim(listed, processing_stale).await? else {
-                aster_forge_logging::debug!(
-                    mail_outbox_id = listed_id,
-                    "mail outbox claim skipped because the row was claimed or changed since it was listed"
-                );
-                continue;
-            };
-            let context = claim.row.dispatch_context();
-            let delivery_span = aster_forge_logging::span!(
-                DEBUG,
-                "mail_outbox_delivery",
-                mail_outbox_id = context.id,
-                template_code = %LoggedTemplateCode(&context.template_code),
-                attempt = context.delivery_attempt_count()
-            );
-            async {
-                let MailOutboxClaim {
-                    row,
-                    fence,
-                    window_left,
-                } = claim;
-                stats.claimed += 1;
-                aster_forge_logging::debug!("claimed mail outbox row");
-                // WARN and ERROR events repeat the row id: the DEBUG span is off at the default
-                // INFO level, and an operator must find the row.
-                let mail_outbox_id = context.id;
-
-                if window_left < send_timeout.get() {
-                    // Another dispatcher may take the row over before a send started now could
-                    // end.
-                    let error_message = config.retry_policy.truncate_error(&format!(
-                        "mail outbox claim released unsent: {} ms of its takeover window were left, \
-                         less than the {} ms send timeout",
-                        window_left.as_millis(),
-                        send_timeout.get().as_millis()
-                    ));
-                    aster_forge_logging::warn!(
-                        mail_outbox_id,
-                        window_left_ms = duration_to_u64_millis_saturating(window_left),
-                        send_timeout_ms = duration_to_u64_millis_saturating(send_timeout.get()),
-                        "mail outbox claim released unsent: its takeover window cannot cover the send timeout"
-                    );
-                    match mark_retry(fence, context.attempt_count, 0, error_message).await? {
-                        MailOutboxMark::Applied => stats.retried += 1,
-                        MailOutboxMark::ClaimLost => stats.claims_lost += 1,
-                    }
-                    return Ok(());
-                }
-
-                // A fresh slot for this claim; the delivery holds the only other handle.
-                let slot = ClaimSlot::default();
-                let claim_end = ClaimEnd(slot.clone());
-                let delivery = MailOutboxDelivery::new(row, Arc::clone(sender), slot);
-                let outcome = tokio::time::timeout(send_timeout.get(), deliver(delivery)).await;
-                // This claim's own send record decides, and closing it ends the claim for every
-                // handle of the delivery: what `deliver` returned cannot make a row sent whose
-                // mail did not go out, or a retry of one whose mail did, and a delivery kept past
-                // this point sends nothing. A failed send is decided on its own typed error, never
-                // on `deliver`'s.
-                let delivery = match (claim_end.end(), outcome) {
-                    (Some(Ok(subject)), Ok(Ok(()))) => Ok(subject),
-                    (Some(Ok(subject)), failed) => {
-                        aster_forge_logging::warn!(
-                            mail_outbox_id,
-                            timed_out = failed.is_err(),
-                            "mail outbox delivery failed after its send succeeded; counting it as sent"
-                        );
-                        Ok(subject)
-                    }
-                    (Some(Err(error)), _) => Err(error),
-                    (None, Ok(Ok(()))) => Err(MailDeliveryError::NotSent),
-                    (None, Ok(Err(error))) => {
-                        // The product's own error (rendering, its settings) may hold personal
-                        // data: debug level only, its chain escaped, never stored. The failure
-                        // is logged below.
-                        aster_forge_logging::debug!(
-                            error = ?EscapedChain::new(&error),
-                            "mail outbox deliver failed before sending the mail"
-                        );
-                        Err(MailDeliveryError::NotSent)
-                    }
-                    (None, Err(_elapsed)) => Err(MailDeliveryError::TimedOut {
-                        timeout: send_timeout,
-                    }),
-                };
-                match delivery {
-                    Ok(subject) => {
-                        aster_forge_logging::debug!("mail outbox delivery succeeded");
-                        match retry_mark_sent(
-                            context.id,
-                            config.mark_sent_retry_delays_ms,
-                            |_id, attempt| mark_sent(fence.clone(), attempt),
-                        )
-                        .await
-                        {
-                            Ok(MailOutboxMark::Applied) => {
-                                stats.sent += 1;
-                                let attempt_count = context.delivery_attempt_count();
-                                on_sent(context, attempt_count, subject).await;
-                            }
-                            Ok(MailOutboxMark::ClaimLost) => {
-                                stats.claims_lost += 1;
-                                aster_forge_logging::warn!(
-                                    mail_outbox_id,
-                                    "mail delivered, but the claim was lost before mark_sent; the row's current state stands"
-                                );
-                            }
-                            Err(error) => {
-                                // The product's error may quote the row: its text only at DEBUG.
-                                aster_forge_logging::debug!(
-                                    error = ?EscapedChain::new(&error),
-                                    "mark_sent failed after all retries"
-                                );
-                                aster_forge_logging::error!(
-                                    mail_outbox_id,
-                                    processing_stale_ms,
-                                    "mail delivery succeeded but mark_sent failed after all retries; \
-                                     row remains Processing and may be re-claimed, causing duplicate delivery"
-                                );
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        let permanent = error.is_permanent();
-                        let decision = config
-                            .retry_policy
-                            .delivery_failure_decision(context.delivery_attempt_count(), &error);
-                        retry::log_decision(&config.retry_policy, &decision, &error);
-                        match decision {
-                            MailOutboxDeliveryFailureDecision::PermanentFailure {
-                                attempt_count,
-                                error_message,
-                            } => match mark_failed(fence, attempt_count, error_message.clone())
-                                .await?
-                            {
-                                MailOutboxMark::Applied => {
-                                    stats.failed += 1;
-                                    on_failed(context, attempt_count, error_message).await;
-                                    aster_forge_logging::warn!(
-                                        mail_outbox_id,
-                                        permanent,
-                                        error = &error as &dyn std::error::Error,
-                                        "mail outbox delivery permanently failed"
-                                    );
-                                }
-                                MailOutboxMark::ClaimLost => {
-                                    stats.claims_lost += 1;
-                                    aster_forge_logging::warn!(
-                                        mail_outbox_id,
-                                        permanent,
-                                        error = &error as &dyn std::error::Error,
-                                        "mail outbox delivery failed, but the claim was lost before mark_failed; the row's current state stands"
-                                    );
-                                }
-                            },
-                            MailOutboxDeliveryFailureDecision::Retry {
-                                attempt_count,
-                                retry_delay_secs,
-                                error_message,
-                            } => match mark_retry(
-                                fence,
-                                attempt_count,
-                                retry_delay_secs,
-                                error_message,
-                            )
-                            .await?
-                            {
-                                MailOutboxMark::Applied => {
-                                    stats.retried += 1;
-                                    // A background retry of the row (P3): its first failure
-                                    // warns, its later ones are DEBUG, and the last one warns
-                                    // as a permanent failure above.
-                                    if attempt_count <= 1 {
-                                        aster_forge_logging::warn!(
-                                            mail_outbox_id,
-                                            error = &error as &dyn std::error::Error,
-                                            "mail outbox delivery failed; scheduled retry"
-                                        );
-                                    } else {
-                                        aster_forge_logging::debug!(
-                                            error = &error as &dyn std::error::Error,
-                                            "mail outbox delivery failed; scheduled retry"
-                                        );
-                                    }
-                                }
-                                MailOutboxMark::ClaimLost => {
-                                    stats.claims_lost += 1;
-                                    aster_forge_logging::warn!(
-                                        mail_outbox_id,
-                                        permanent,
-                                        error = &error as &dyn std::error::Error,
-                                        "mail outbox delivery failed, but the claim was lost before mark_retry; the row's current state stands"
-                                    );
-                                }
-                            },
-                        }
-                    }
-                }
-                Ok(())
-            }
-            .instrument(delivery_span)
-            .await?;
-        }
-
-        aster_forge_logging::debug!(
-            claimed = stats.claimed,
-            sent = stats.sent,
-            retried = stats.retried,
-            failed = stats.failed,
-            claims_lost = stats.claims_lost,
-            "finished dispatching due mail outbox rows"
-        );
-        Ok(stats)
-    }
-    .instrument(dispatch_span.clone())
-    .await
-}
-
-/// Runs mail outbox dispatch passes until no rows are claimed or the configured drain limit is hit.
-///
-/// # Errors
-///
-/// Returns the dispatcher error from a drain round that does not complete successfully.
-pub async fn drain_mail_outbox<E, Dispatch, DispatchFut>(
-    config: &MailOutboxDispatchConfig,
-    mut dispatch: Dispatch,
-) -> Result<DispatchStats, E>
-where
-    E: std::fmt::Display,
-    Dispatch: FnMut() -> DispatchFut,
-    DispatchFut: Future<Output = Result<DispatchStats, E>>,
-{
-    let mut total = DispatchStats::default();
-    aster_forge_logging::trace!("draining mail outbox");
-
-    for _ in 0..config.drain_max_rounds {
-        let stats = dispatch().await?;
-        let claimed = stats.claimed;
-        total.merge(stats);
-        if claimed == 0 {
-            aster_forge_logging::trace!("mail outbox drain finished because no rows were claimed");
-            break;
-        }
-    }
-
-    aster_forge_logging::debug!(
-        claimed = total.claimed,
-        sent = total.sent,
-        retried = total.retried,
-        failed = total.failed,
-        "mail outbox drain completed"
-    );
-    Ok(total)
-}
-
-/// Retries a product-provided `mark_sent` operation after SMTP success.
-///
-/// This helper exists to narrow the duplicate-delivery window where SMTP has accepted a message
-/// but the database row still says `Processing`. The caller provides the persistence function, so
-/// repositories, transactions, timestamps and product errors stay in the product crate. Each
-/// retry is fenced on the same claim as the first attempt ([`dispatch_mail_outbox`] passes the
-/// claim's fence to every call); a mark that finds the claim lost returns
-/// [`MailOutboxMark::ClaimLost`], which ends the retries.
-///
-/// # Errors
-///
-/// Returns the final persistence error after every configured mark-sent retry fails.
-pub async fn retry_mark_sent<F, Fut, E>(
-    id: i64,
-    retry_delays_ms: &[u64],
-    mut mark_sent: F,
-) -> Result<MailOutboxMark, E>
-where
-    F: FnMut(i64, usize) -> Fut,
-    Fut: Future<Output = Result<MailOutboxMark, E>>,
-    E: std::error::Error + 'static,
-{
-    let mut last_err = None;
-    for (index, delay_ms) in retry_delays_ms.iter().enumerate() {
-        if *delay_ms > 0 {
-            tokio::time::sleep(Duration::from_millis(*delay_ms)).await;
-        }
-
-        let attempt = index + 1;
-        match mark_sent(id, attempt).await {
-            Ok(mark) => {
-                aster_forge_logging::debug!(
-                    mark_attempt = attempt,
-                    outcome = mark.as_str(),
-                    "marked mail outbox row as sent"
-                );
-                return Ok(mark);
-            }
-            Err(error) => {
-                // The last failure is returned, and the dispatcher reports it at ERROR (P1).
-                let attempts_left = retry_delays_ms.len() - attempt;
-                if attempts_left > 0 {
-                    aster_forge_logging::debug!(
-                        mark_attempt = attempt,
-                        attempts_left,
-                        error = ?EscapedChain::new(&error),
-                        "mark_sent failed, will retry"
-                    );
-                }
-                last_err = Some(error);
-            }
-        }
-    }
-
-    match last_err {
-        Some(error) => Err(error),
-        None => mark_sent(id, retry_delays_ms.len() + 1).await,
-    }
-}
-
-#[cfg(test)]
+// The dispatcher's tests drive the engine, which exists with `store`.
+#[cfg(all(test, feature = "store"))]
 mod tests;

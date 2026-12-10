@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Asterisk, Expr, Func, Query};
 use sea_orm::{
@@ -29,6 +30,7 @@ mod totp;
 
 use error::database;
 
+pub use error::EmailCodeError;
 pub(crate) use error::Result;
 pub use error::{MfaField, MfaFieldProblem, MfaStoreError};
 pub use keys::MfaSecretKeys;
@@ -108,7 +110,7 @@ pub struct MfaRemoval {
 ///   update (no step spent yet, or `last_used_step` below the code's step), and only the update
 ///   that changed the row accepts. The guarantee is about spent steps, not digits: the same six
 ///   digits may still be accepted for a later step that enters the window afterwards (see
-///   [`MfaStore::verify_totp_in`]). A code matching two steps of the window spends the later one.
+///   the sign-in's code check, `MfaStore::second_factor_in`). A code matching two steps of the window spends the later one.
 ///   Secrets are sealed with the product's master key (context
 ///   `com.astercosm.forge.auth.mfa/totp-secret/v1`) and bound to the account and to the active or
 ///   pending slot.
@@ -141,6 +143,13 @@ pub struct MfaRemoval {
 /// writes go to the transaction's database while [`MfaStore::status`] reads the verified one, so
 /// a transaction on another database, even one migrated the same way, writes where `status`
 /// never looks, and nothing reports it.
+///
+/// A code is checked only in the sign-in's (or reverify's) second-factor step,
+/// [`MfaStore::second_factor_in`]: the checks it runs are not public.
+///
+/// ```compile_fail
+/// let _ = aster_forge_auth::mfa::MfaStore::verify_totp_in;
+/// ```
 #[derive(Clone)]
 pub struct MfaStore {
     db: DatabaseConnection,
@@ -249,11 +258,19 @@ impl MfaStore {
             }
             LockedOne::Absent => false,
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         totp_factor::Entity::delete_many()
             .filter(totp_factor::Column::AccountId.eq(account.get()))
             .exec(db)
             .await
             .map_err(database)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let codes = recovery_code::Entity::delete_many()
             .filter(recovery_code::Column::AccountId.eq(account.get()))
             .exec(db)
@@ -317,7 +334,7 @@ impl MfaStore {
 }
 
 /// Takes one budget attempt: `Some` with the outcome to return when it was not admitted.
-async fn admit(
+pub(crate) async fn admit(
     budget: &SecondFactorBudget,
     account: AccountId,
 ) -> Result<Option<SecondFactorOutcome>> {

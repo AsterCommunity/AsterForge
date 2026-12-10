@@ -255,32 +255,17 @@ db_handles.close().await?;
 
 模块：`retry`
 
-重试分两层：
+Forge 只重试整个事务：`transaction::with_transaction_retry` / `with_effects_retry`（见「事务」一节）重放完整的
+`begin -> callback -> commit`，并分类 commit 结果，结果未知时从不重放。不再有单语句重试的公开 API（#611 删掉了
+`with_retry`、它的 `attempt_timeout` 和 `DbError::Timeout`）：事务里逐语句重跑会落在 autocommit 上，产生部分写入；
+幂等的单语句由产品自己决定是否重试。启动时的连接在 crate 内部重试（`operation = "connect"`、`"connect_reader"`），
+每次重试记 WARN：运维默认就要看到数据库还连不上；不再重试时记 DEBUG "database operation not retried"，带
+`reason`（`budget_spent`/`not_retryable`）。事务重试每次失败记 DEBUG "retrying transaction" 或 "transaction not retried"，
+`reason` 多一种 `commit_outcome_unknown`。
 
-- 多语句事务：`transaction::with_transaction_retry`（见「事务」一节）。它重放完整
-  `begin -> callback -> commit` 并分类 commit 结果，是唯一对事务安全的重试层。
-- 连接启动和幂等单语句（读取、upsert、按主键删除）：`with_retry(operation, &config,
-  attempt_timeout, || async { ... })`，只重试 `DbError::is_retryable()` 为真的错误。
-  **禁止用在多语句事务内**：deadlock 会回滚整个事务，事后逐语句重跑会落在 autocommit 上，
-  产生部分写入。`operation` 是写进重试日志和 `DbError::Timeout` 的 `&'static str`（snake_case）。
-  `attempt_timeout` 为 `Some` 时，超时的一次尝试被丢弃并重试；最后一次也超时就返回
-  `DbError::Timeout { operation, attempt_timeout }`。只给超时后继续运行或已经生效也安全的工作设超时。
-
-每次失败的尝试记一条 DEBUG 决策（#294）：重试时是 "retrying database operation"，带 `attempt`、
-`max_attempts`、`delay_ms`、`outcome`（`failed`/`timed_out`）、`error_kind` 和 `error`；不再重试时是
-"database operation not retried"，带 `reason`（`budget_spent`/`not_retryable`），最终错误由调用方决定是否记录。
-只有启动时的连接（`operation = "connect"`、`"connect_reader"`）每次重试记 WARN：运维默认就要看到数据库还连不上。
-事务重试同理，每次失败记 DEBUG "retrying transaction" 或 "transaction not retried"，`reason` 多一种
-`commit_outcome_unknown`。
-
-这是唯一的单语句重试 API：`with_sea_orm_retry`、`with_sea_orm_retry_timeout`、
-`is_retryable_sea_orm_error` 和 `DbError::RetryExhausted` 已删除（#305），预算用完时返回最后一次的错误。
-
-`RetryConfig` 是唯一的重试配置类型，通过画像构造再按需覆盖字段：
-
-- `RetryConfig::connection()`（也是 `Default`）：连接/启动路径，3 次、100ms 基础、5s 上限。
-- `RetryConfig::deadlock()`：deadlock/serialization 重试，3 次、5ms 基础、50ms 上限——
-  锁竞争窗口很短，快退避才有效。`with_transaction_retry` 应该用这个画像。
+`RetryConfig` 是事务 runner 的重试预算：从 `RetryConfig::deadlock()`（3 次、5 ms 基础、50 ms 上限——锁竞争窗口很短，
+快退避才有效）开始，按需覆盖字段 `max_retries`、`base_delay`、`max_delay`（都是 `Duration`），`within(deadline)`
+给整个事务加期限。连接启动用的画像在 crate 内部。
 
 延迟由 `aster_forge_utils::backoff` 的指数退避 + 50%–150% 乘性抖动 + 硬上限组成
 （事务重试走无抖动的确定性退避）。产品侧决定哪些调用允许重试，尤其要区分：
@@ -353,7 +338,6 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 | --- | --- | --- |
 | `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
 | `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | 否 |
-| `Timeout { operation, attempt_timeout }` | `with_retry` 的每次尝试都超时 | 否 |
 | `Inferred { kind, what }` | store 推断出的冲突 | `kind` 是瞬时锁冲突时为真 |
 | `Config(DbConfigProblem)` | 连接前拒绝的配置 | 否 |
 | `ReaderAlreadyAttached` | `attach_reader` 调了两次 | 否 |
@@ -366,7 +350,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
   把 `DbErr::Conn` 和 `DbErr::ConnectionAcquire` 一律记为 `DriverStage::Connect`（`is_retryable()` 为真），
   不论发生在连接、`transaction::begin` 还是 `rollback`。
 - `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
-  语句中途时，语句可能已经执行，`with_retry` 重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
+  语句中途时，语句可能已经执行，重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
   重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）在批次中途断线时保留整批、退避重写。`COMMIT` 已经发出
   后连接断开，两种后端都是结果未知：`CommitOutcomeUnknown`，其 `DriverError::kind()` 为 `ConnectionLost`（MySQL 上实测），
   服务器可能已经提交，调用方不能按已回滚处理。只有一种情况是已知失败：PostgreSQL 上 `transaction::commit`
@@ -411,7 +395,7 @@ PostgreSQL 默认转义符就是 `\`，SQLite 没有默认转义符，所以自�
 
 产品侧仍然负责字段白名单和索引设计。
 
-`sort::SortOrder` 直接重导出 `aster_forge_api::SortOrder`。API 查询参数和 repository
+排序方向就是 `aster_forge_api::SortOrder`（#611 起 `aster_forge_db::sort` 不再重导出它，直接从 api crate 引入）。API 查询参数和 repository
 排序必须复用同一个方向类型，不要在产品仓库或 DB crate 里再定义一套等价 enum，也不需要
 编写 `API SortOrder -> DB SortOrder` 转换 facade：
 
@@ -502,7 +486,7 @@ SQLite 上 `begin`、`with_transaction`、`with_transaction_retry`、`with_effec
   一个数据库文件时。
 - PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
 
-在连接上开始事务是取消安全的：`begin`、`begin_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
+在连接上开始事务是取消安全的：`begin`、`with_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
 savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调返回；要取消就取消整个外层边界，不要只取消内层 begin。
 两个 retry 形式只在连接上运行，因为能重跑的只有整个外层事务。
 里面要开事务的泛型函数写 `C: ConnectionTrait + BeginTransaction`（`DatabaseConnection`、`DatabaseTransaction`、migration 的
@@ -551,14 +535,19 @@ let file = transaction::with_transaction_retry(
 自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
 运行器还持有这个连接，所以取消不会落到已经还回池里的连接。取消（含建连接）和之后的回滚共用 5 秒宽限，取消没送到时在客户端
 丢弃兜底，这不会释放服务器上的锁，要等语句自己结束（改写 `KILL` 的连接代理如 ProxySQL 会落到这里；PgBouncer 会转发取消）。期限落在 COMMIT 上时 `commit_in_flight` 为 true，结果未知。SQLite 没有取消：期限一到就丢弃，
-正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。`with_retry` 不看
-`deadline`，它用自己的 `attempt_timeout`。
+正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。
 
 每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
 
 所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
-失败使用同一分类：只有驱动错误能证明服务端已经回滚（死锁、序列化失败）时返回带分类的普通
-数据库错误，其余一律返回 `DbError::CommitOutcomeUnknown`。
+失败使用同一分类：只有错误能证明事务没有提交时返回带分类的普通数据库错误，其余一律返回
+`DbError::CommitOutcomeUnknown`。能证明的情况按后端（#575）：
+
+| COMMIT 失败的分类 | PostgreSQL | SQLite | MySQL |
+| --- | --- | --- | --- |
+| 死锁、序列化失败 | 已回滚 | 已回滚 | 已回滚 |
+| 完整性约束（deferred 外键、deferred 唯一约束，`is_integrity_constraint()`） | 已回滚：COMMIT 失败时服务端回滚 | 已回滚：事务仍开着（只有 deferred 外键会在 COMMIT 失败），失败事务被丢弃时在这条连接的下一条语句之前排上 ROLLBACK | 结果未知：MySQL 没有 deferred 约束，COMMIT 不会这样失败；真遇到也没有证据 |
+| 连接断开等其他错误 | 结果未知 | 结果未知 | 结果未知 |
 
 ### 事务内的参数：`InTransaction`
 
@@ -634,7 +623,7 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
 - 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
 - 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 和两个 retry 形式同样如此。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + BeginTransaction`。
-- `with_effects`、`with_transaction_retry`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
+- `with_effects`、`with_transaction_retry`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
 - 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
 - 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
@@ -655,10 +644,12 @@ retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`�
 每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
 
 测试「提交结果未知」时，开启 `test-support` feature，在事务回调里调用
-`transaction::test_support::fail_commit(txn)`：它写入一行违反 deferred 外键的临时表数据，让真实的 COMMIT
-失败，Forge 报告 `CommitOutcomeUnknown`，副作用收到同样的结局。服务端实际已回滚，所以测试应断言报告的
-结局和副作用，而不是断言写入已持久化。支持 SQLite（需 `PRAGMA foreign_keys=ON`，Forge 的 `connect`
-默认开启）和 PostgreSQL；MySQL 没有 deferred 约束，会直接返回错误。产品 repo 不需要改签名：
+`transaction::test_support::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
+执行 `pg_terminate_backend(pg_backend_pid())` 结束自己的会话。客户端看到连接在 COMMIT 中途断开，这正是结果未知的
+那种失败，Forge 报告 `CommitOutcomeUnknown`（`kind()` 为 `ConnectionLost`），副作用收到同样的结局。会话在提交记录之前
+结束，实际没有提交，所以测试应断言报告的结局和副作用，而不是断言写入已持久化；连接池会换一个新连接。**只支持
+PostgreSQL**（#575）：COMMIT 时失败的约束在 PostgreSQL 和 SQLite 上都是已确认回滚，SQLite 和 MySQL 也没法从事务内部
+丢掉一次 COMMIT，所以「结果未知」的测试跑在 PostgreSQL 容器上；SQLite、MySQL 上直接返回错误。产品 repo 不需要改签名：
 
 ```toml
 [dev-dependencies]
@@ -811,7 +802,7 @@ assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
 
 `fail_commit` 固定「提交结果未知」，暂停点固定之后的交错。例如 A 的提交结果未知、在对账前停住，B 抢先提交同一行，
 A 对账时必须按自己的 token 判断，而不是看到行存在就认为自己成功
-（`crates/aster_forge_db/src/testing/interleave/tests/commit_outcome.rs`）：
+（`crates/aster_forge_db/tests/commit_outcome.rs`，PostgreSQL）：
 
 ```rust
 let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
@@ -827,7 +818,7 @@ if let Err(error) = &claimed && error.commit_outcome_is_unknown() {
 
 ### 读快照
 
-模块：`transaction`（`with_read_snapshot`、`begin_read_snapshot`）
+模块：`transaction`（`with_read_snapshot`；#611 起 `begin_read_snapshot` 是 crate 私有的）
 
 一个响应由多条查询拼成、且这些查询必须彼此一致时（选择与投影、列表与总数），在同一个只读快照里执行：
 
@@ -850,7 +841,7 @@ let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
 
 ### 加锁读取与锁见证
 
-模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`）
+模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
 
 写入的前置条件（存在性、归属、状态、唯一性）要在写事务内加锁读取并复查。`LockingSelect` 按后端选择写法，
 调用点不再 `match` 后端；它只接受 `&impl InTransaction`（#256），在连接池上调用编译不过：
@@ -876,8 +867,11 @@ let owner_name = &user.name; // `Locked` 解引用到这一行；放弃见证用
   事务的类型不记录它怎样开始：写事务一律经 `transaction` 开始（共享 clippy 清单禁止 `TransactionTrait::begin`）；
   `_in` 方法收到的调用方事务可能以 `DEFERRED` 开始时，用 `touch_one_for_update`（SQLite 上先做一次不改值的 `UPDATE`
   拿写锁，再读）。
-- 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。需要自己组装查询时用
-  `for_update_on(backend)`（不产生见证）。
+- 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。`for_update_on` 不再公开（#611）：自己组装的查询
+  用 `one_for_update` / `all_for_update` 在事务里加锁，拿到见证。只在某个后端加锁的（例如 MySQL 上冲突后的
+  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。sea-orm / sea-query
+  其余的加锁方法（`lock`、`lock_with_behavior`、`lock_shared`、`SelectStatement::lock_exclusive` 等）还能绕过见证，
+  由 #622 收口（整族禁用，`LockingSelect` 补上 skip-locked 和共享锁）。
 
 `Locked` 像锁守卫一样解引用（`Deref`）到行，所以仓储函数直接返回见证，调用方照旧读字段；没有单独的 `row()`。
 store 要交出自己的类型（解码后的条目、投影）时用 `Locked::map(f)`，锁和生命周期不变，见证随之交给调用方
@@ -905,6 +899,53 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 **行已经写入**，调用方必须回滚；被提交的行
 保留插入时的占位时间（Unix epoch），已过期。领域错误把它包成一个变体（`ExternalAuthStoreError::AfterInsert`、
 `SystemConfigStoreError::AfterInsert`），不能冒充「什么也没写」的变体。
+
+#### 按主键顺序写多行：`KeyOrdered`
+
+一条多行 `DELETE` / `UPDATE` 按执行计划访问行的顺序加锁；MySQL 上小表的谓词还可能变成整表扫描，把扫过的行
+（包括别的主体的行）都锁住。别处按主键顺序加锁的写者会和它死锁（#543）。`lock::KeyOrdered` 改成：
+
+1. 在事务里不加锁读出 `rows(select)` 选中的主键（`select` 的过滤、排序和 `limit` 决定选哪些行，写入不按这个顺序）；
+2. 排序、去重；
+3. 按主键顺序逐行写，每条语句按完整主键加上 `recheck` 条件：按完整主键的语句只加记录锁，不管优化器怎么看表的大小。
+   `skip_locked()` 时每行先按完整主键和 `recheck` 条件 `FOR UPDATE SKIP LOCKED`，别的事务持有的行、或已不匹配的行原样留下。
+
+```rust
+use aster_forge_db::lock::KeyOrdered;
+
+// 最旧的 256 行已过期、没人持有的行，在锁下仍是过期的才删。
+let deleted = KeyOrdered::rows(
+    token::Entity::find().filter(token::Column::ExpiresAt.lte(now)).order_by_asc(token::Column::ExpiresAt).limit(256),
+)
+.skip_locked()
+.recheck(Condition::all().add(token::Column::ExpiresAt.lte(now)))
+.delete(txn)
+.await?;
+
+// 一个账号的所有会话：等待别人持有的行，逐行更新。
+KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(account)))
+    .update(txn, |update| update.col_expr(session::Column::RevokedAt, Expr::value(now)))
+    .await?;
+```
+
+- `select` 的过滤是不加锁读的，不会在锁下再查：读出之后可能被别的事务改掉的条件（过期时间、状态）写进 `recheck`，
+  多次调用会叠加。
+- 语句数：读主键 1 条，每行 1 条（`skip_locked` 时 PostgreSQL/MySQL 每行 2 条）。不用加锁之后的一条 `IN` 列表写：
+  MySQL 上那条语句仍可能扫过别人持有的行。
+- 读出之后被删掉的行不再写；MySQL（可重复读）上这样的主键会在那个位置加间隙锁，直到事务结束。
+- SQLite 上事务从 `BEGIN IMMEDIATE` 起持有写锁，各步之间没有别的写者，`skip_locked` 什么也不会跳过。
+- 主键顺序是 Rust 对键值的 `Ord`。别的写者用 SQL `ORDER BY` 锁同样的行时，只有数据库的排序和 Rust 一致才同序：
+  整数、UUID、逐字节比较的字符串（`binary_key`、`"C"` 排序规则）；按区域或 `_ci` 排序规则比较的文本键可能不一致。
+- PostgreSQL 的重新判断依赖 `READ COMMITTED`（Forge 写事务的隔离级别）；MySQL 上等待模式里没通过 `recheck` 的行也
+  一直锁到事务结束（PostgreSQL 不锁），都不改变加锁顺序。
+- Forge 里 sea-orm 的批量写（`EntityTrait::delete_many`/`update_many`、`Delete::many`、`Update::many`、sea-query 的
+  `Query::delete`/`update`）由 clippy 拦下：`clippy.toml` 里 aster-automation 管理块之外的 Forge 本地
+  `disallowed-methods`，别名、glob 导入和宏里的调用都认得。多行写用 `KeyOrdered`；按完整主键、在调用方已持有的锁下
+  写一行的（或迁移期的写）放进一个具名 helper，加 `#[expect(clippy::disallowed_methods, reason = "…")]` 写明原因；
+  尚未改写的同样带 `expect`，原因写 `pending #543 PR2|PR3: …`（`aster_forge_auth` 在 #543 第二个 PR，其他 crate 在第三个），
+  改写一处就删掉一个 `expect`。裸 SQL 不在 lint 范围内，留给 review。
+- `tests/key_ordered.rs`（测试集 `key-ordered`）在 PostgreSQL 和 MySQL 上钉住：两个写者以相反顺序选中同样的行时
+  排队而不死锁、等待中的写者不持有别的行；`SKIP LOCKED` 写者越过被持有的行不等待；`recheck` 在锁下判断。
 
 ### 读时钟：`Clock`
 
@@ -1013,7 +1054,7 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
 
 ```rust
 // 纯运行时消费方：
-let ready = aster_forge_db::SchemaPreflight::new(&db, clock.clone())
+let ready = aster_forge_db::schema::SchemaPreflight::new(&db, clock.clone())
     .require::<ThingDbStore>()
     .require::<OtherDbStore>()
     .run()

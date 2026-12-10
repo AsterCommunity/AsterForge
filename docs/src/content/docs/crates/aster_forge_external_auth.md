@@ -66,7 +66,7 @@ aster_forge_external_auth = {
 - provider 栅栏：身份只能经由关联它的 provider 登录。同 issuer 的第二个 provider 配置不能冒用它。
 - 所有写操作都接收 `aster_forge_auth` 的 `AuthTxn` 加锁顺序见证（流程在 `Flow` 阶段，身份在 `Identity` 阶段），先锁行再读时钟。新建流程时先插入行（拿到键上的锁，等完挡住插入的锁），再读时钟写入创建与到期时间，等锁不会吃掉流程的有效期。插入之后的失败是 `AfterInsert(StampError)`（时钟读数不可存、到期时间超出 `LATEST_STORABLE` 即 9999-12-31T23:59:59.499999，或更新时间失败）：行已经写入，调用方的事务必须回滚（事务边界遇到 `Err` 会回滚）；若仍被提交，这行的时间停在 epoch，已经过期。`InvalidEntry` 和插入本身的 `Database` 错误保证什么都没写；`Clock` 只来自加锁读之后的读数，那一步什么都没写。时钟是 store 构造时从 `ForgeReady` 得到的 `Clock`（#286），只能凭锁见证读（`Locked` 行、`Inserted::stamp`），方法不接收时钟参数；读数和由它推出的到期时间都经过共享校验，存储的时间精确到微秒，与 Forge 其他表一致。
 - `delete_expired` 先删过期的登录流程并提交，再用这一批剩下的额度读待关联流程；读待关联表失败时返回错误，但已删除的登录流程不会恢复。
-- 没有指向产品账号表和 provider 表的外键。产品删除账号时在同一个事务里调用 `delete_account_in`，删除 provider 时调用 `delete_for_provider_in`，替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
+- 没有指向产品账号表和 provider 表的外键。产品删除账号时在同一个事务里调用 `delete_account_in`（它同时删掉指向这个账号的待关联提议：`offer_account_id` 和 `offer_email`，逐行按主键、跳过别的登录正持有的行，那些提议在流程过期前接受时要锁账号，账号已删除），删除 provider 时调用 `delete_for_provider_in`，替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
 - 产品通过 `list_for_account`（按关联时间和 id 的游标分页）、`find` 和 `unlink_in` 实现"已关联账号"页面。至少保留一种登录方式由产品自己判断。
 
 接入：
@@ -250,16 +250,14 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 
 外部认证 secret（OAuth/OIDC `state`、flow token、浏览器绑定 proof）只以 `aster_forge_crypto::TokenHash::of(..)` 的摘要保存和查询（SHA-256，64 位小写 hex，常量时间比较；用法见 [`aster_forge_crypto`](/crates/aster_forge_crypto/) 的「已存 secret 的摘要」一节）。#437 之前它在 `aster_forge_external_auth::normalize` 里，由 `state_hash`、`token_hash` 两个转发函数构造；这些路径已删除，没有 re-export，存储形式不变，不需要数据迁移。
 
-## 自定义 provider
+## Registry 入口与测试替换
 
-外部系统如果要注册自定义连接器，产品可以创建自己的 `ExternalAuthProviderRegistry`：
+registry 的入口（#615）：`ExternalAuthProviderRegistry::new()`（本次构建编译进来的全部内置 driver）或进程级的 `default_registry()`；查找用 `get_driver`、`descriptor_for`、`descriptors`、`supported_kinds`、`contains`、`driver_for_provider`（先校验配置再取 driver；单独的 `validate_provider_config` 改为 crate 内部）。provider kind 是封闭的六个值，没有给新 kind 的扩展点，所以原来的 `empty()`、`with_external_registrations`、`add`/`add_arc`、`register_arc`、`ensure_provider_supported`、`oidc()` 和错误 `DriverAlreadyRegistered` 已删除。`register(driver)` 替换某个 kind 的 driver，是产品测试换成假 driver 的方式：
 
 ```rust
 let mut registry = aster_forge_external_auth::provider::ExternalAuthProviderRegistry::new();
-registry.register(driver)?;
+registry.register(fake_oidc_driver)?; // 描述符的 kind 必须与 driver 的 kind 一致
 ```
-
-不要修改 Forge 的 `default_registry()` 来塞产品私有 provider。默认 registry 只放通用或明确共享的连接器。
 
 ## 错误边界
 
@@ -268,7 +266,7 @@ registry.register(driver)?;
 | 变体 | 含义 | 建议映射 |
 | --- | --- | --- |
 | `InvalidInput { field, problem }` | provider 设置或提交值（`return_path`、`flow_token`）被拒绝 | 提交值（`return_path`、`flow_token`）被拒绝是请求的校验错误，客户端改正后重新提交；provider 设置被拒绝时，管理端保存、测试中是校验错误，登录中说明已存的 provider 配置不可用，是配置错误 |
-| `DriverNotRegistered`、`DriverAlreadyRegistered`、`DriverDescriptorMismatch` | 产品的 registry 装配问题 | 配置错误 |
+| `DriverNotRegistered`、`DriverDescriptorMismatch` | 产品的 registry 装配问题 | 配置错误 |
 | `ProtocolMismatch` | provider 行的协议与 driver 不符 | 校验错误 |
 | `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | 按 `class()` 映射，见下表 |
 | `InvalidStored { field, problem }` | 产品存的流程状态（`nonce`、`pkce_verifier`、`redirect_uri`）、provider `options` 或 `allowed_domains` 缺失或损坏 | 内部 / 存储错误 |

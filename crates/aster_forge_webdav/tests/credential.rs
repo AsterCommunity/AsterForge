@@ -1,20 +1,21 @@
 //! RFC 4918 §6.4 and §7.5: a request may change what a lock protects only if its `If` header is
 //! true, it submitted the lock's token, and its authenticated principal created the lock.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
     methods::lock::{
-        enforce_parent_unlocked, enforce_unlocked, member_locks, refresh_lock, unlock,
+        enforce_parent_unlocked, enforce_unlocked, lock as lock_method, member_locks, unlock,
     },
     methods::resource::resolve_parent,
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveFuture,
-        DavTarget, DavWriteError, FsError, FsFuture, LsFuture,
+        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveError,
+        DavTarget, DavWriteError,
     },
     ports::credential::{
         DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
@@ -71,7 +72,8 @@ async fn parent_unlocked(
 
 /// The request's own resource, resolved once from its head.
 fn resource(request: &DavRequestHead) -> DavRequestResource<'_, PathTarget> {
-    block_on(DavRequestResource::resolve(&NoFiles, request)).expect("request resource")
+    let target = block_on(NoFiles.resolve(request.target())).expect("request target");
+    DavRequestResource::bind(request, target).expect("request resource")
 }
 
 struct NoFiles;
@@ -79,22 +81,53 @@ struct NoFiles;
 impl DavResolve for NoFiles {
     type Target = PathTarget;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
-        Box::pin(async move { Ok(on(path)) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(on(path)))
+    }
+}
+
+/// Metadata of nothing: [`NoFiles`] maps no path.
+struct NoMeta;
+
+impl DavMetaData for NoMeta {
+    fn content_length(&self) -> u64 {
+        0
+    }
+
+    fn modified(&self) -> Option<SystemTime> {
+        Some(NOW)
+    }
+
+    fn is_dir(&self) -> bool {
+        false
+    }
+
+    fn etag(&self) -> Option<DavEntityTag> {
+        None
     }
 }
 
 impl DavFileSystem for NoFiles {
-    fn metadata<'a>(&'a self, _target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
-        Box::pin(async { Err(FsError::NotFound) })
+    type Metadata = NoMeta;
+
+    fn metadata(
+        &self,
+        _target: &PathTarget,
+    ) -> impl Future<Output = Result<NoMeta, DavBackendError>> + Send {
+        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::NotFound)))
     }
 
-    fn create_dir<'a>(
-        &'a self,
-        _path: &'a DavPath,
+    fn create_dir(
+        &self,
+        _target: &PathTarget,
         _credentials: DavMutationCredentials,
-    ) -> LsFuture<'a, Result<(), DavWriteError>> {
-        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Internal).into()) })
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(Err(
+            DavBackendError::new(DavBackendErrorKind::Internal).into()
+        ))
     }
 }
 
@@ -158,82 +191,87 @@ impl DavLockSystem for Locks {
         Ok(NOW)
     }
 
-    fn lock<'a>(
-        &'a self,
-        _request: DavLockAcquireRequest<'a, PathTarget>,
-    ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>> {
-        Box::pin(async { Err(DavLockError::Backend) })
+    fn lock(
+        &self,
+        _request: DavLockAcquireRequest<'_, PathTarget>,
+    ) -> impl Future<Output = Result<DavLockAcquireResult, DavLockError>> + Send {
+        std::future::ready(Err(
+            DavBackendError::new(DavBackendErrorKind::Internal).into()
+        ))
     }
 
-    fn unlock<'a>(
-        &'a self,
-        removal: DavLockRemoval<'a, PathTarget>,
-    ) -> LsFuture<'a, Result<(), DavLockError>> {
-        self.removed
-            .lock()
-            .unwrap()
-            .push(removal.token().to_owned());
-        Box::pin(async { Ok(()) })
+    fn unlock(
+        &self,
+        removal: DavLockRemoval<'_, PathTarget>,
+    ) -> impl Future<Output = Result<(), DavLockError>> + Send {
+        std::future::ready({
+            self.removed
+                .lock()
+                .unwrap()
+                .push(removal.token().to_owned());
+            Ok(())
+        })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        renewal: DavLockRenewal<'a, PathTarget>,
-        _timeout: Option<Duration>,
-    ) -> LsFuture<'a, Result<DavLock, DavLockError>> {
-        self.refreshed
-            .lock()
-            .unwrap()
-            .push(renewal.token().to_owned());
-        let lock = self
-            .held
-            .iter()
-            .find(|lock| lock.token == renewal.token() && lock.covers(renewal.target().path()))
-            .cloned();
-        Box::pin(async { lock.ok_or(DavLockError::TokenMismatch) })
+    fn refresh(
+        &self,
+        renewal: DavLockRenewal<'_, PathTarget>,
+    ) -> impl Future<Output = Result<DavLock, DavLockError>> + Send {
+        std::future::ready({
+            self.refreshed
+                .lock()
+                .unwrap()
+                .push(renewal.token().to_owned());
+            self.held
+                .iter()
+                .find(|lock| lock.token == renewal.token() && lock.covers(renewal.target().path()))
+                .cloned()
+                .ok_or(DavLockError::TokenMismatch)
+        })
     }
 
-    fn may_remove_lock<'a>(
-        &'a self,
-        principal: &'a DavPrincipalId,
-        _lock: &'a DavLock,
-    ) -> LsFuture<'a, Result<bool, DavBackendError>> {
-        Box::pin(async move { Ok(self.administrator == Some(principal.as_str())) })
+    fn may_remove_lock(
+        &self,
+        principal: &DavPrincipalId,
+        _lock: &DavLock,
+    ) -> impl Future<Output = Result<bool, DavBackendError>> + Send {
+        std::future::ready(Ok(self.administrator == Some(principal.as_str())))
     }
 
-    fn discover<'a>(
-        &'a self,
-        target: &'a PathTarget,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.touching(target.path(), DavTreeDepth::Zero);
-        Box::pin(async { locks })
+    fn discover(
+        &self,
+        target: &PathTarget,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(self.touching(target.path(), DavTreeDepth::Zero))
     }
 
-    fn discover_members<'a>(
-        &'a self,
-        collection: &'a PathTarget,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        let collection = collection.path();
-        self.queries
-            .lock()
-            .unwrap()
-            .push((collection.as_str().to_owned(), DavTreeDepth::Infinity));
-        let locks = self.touching(collection, DavTreeDepth::Infinity);
-        Box::pin(async { locks })
+    fn discover_members(
+        &self,
+        collection: &PathTarget,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready({
+            let collection = collection.path();
+            self.queries
+                .lock()
+                .unwrap()
+                .push((collection.as_str().to_owned(), DavTreeDepth::Infinity));
+            self.touching(collection, DavTreeDepth::Infinity)
+        })
     }
 
-    fn conflicting_locks<'a>(
-        &'a self,
-        target: &'a PathTarget,
+    fn conflicting_locks(
+        &self,
+        target: &PathTarget,
         depth: DavTreeDepth,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        let path = target.path();
-        self.queries
-            .lock()
-            .unwrap()
-            .push((path.as_str().to_owned(), depth));
-        let locks = self.touching(path, depth);
-        Box::pin(async { locks })
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready({
+            let path = target.path();
+            self.queries
+                .lock()
+                .unwrap()
+                .push((path.as_str().to_owned(), depth));
+            self.touching(path, depth)
+        })
     }
 }
 
@@ -252,11 +290,10 @@ fn principal(value: &str) -> DavPrincipal {
 fn lock(root: &str, token: &str, creator: Option<&str>) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(path(root)),
+        path: path(root),
         creator: creator.map(id),
         owner: None,
         timeout_at: Some(NOW + Duration::from_secs(1)),
-        timeout: None,
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }
@@ -275,10 +312,9 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
         headers.insert("If", HeaderValue::from_str(value).expect("If value"));
         parse_if_header(&headers).expect("If grammar")
     });
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("/webdav{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
     let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
@@ -286,6 +322,48 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
     head.method = method;
     head.if_header = if_header;
     head
+}
+
+/// A LOCK or UNLOCK request to `target` with `headers`, run through Forge: its status.
+fn lock_status(
+    locks: &Locks,
+    method: DavMethod,
+    target: &str,
+    headers: &[(&str, &str)],
+    who: DavPrincipal,
+) -> http::StatusCode {
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
+    let uri: http::Uri = format!("/webdav{target}").parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        map.insert(
+            http::header::HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+            HeaderValue::from_str(value).expect("header value"),
+        );
+    }
+    let head = DavRequestHead::parse_known_method(method, &target, &map).expect("request head");
+    let resource = resource(&head);
+    let response = block_on(async {
+        match method {
+            DavMethod::Unlock => unlock(&NoFiles, locks, &resource, who, "/webdav").await,
+            _ => {
+                lock_method(
+                    &NoFiles,
+                    locks,
+                    &resource,
+                    who,
+                    b"",
+                    Duration::from_mins(1),
+                    "/webdav",
+                )
+                .await
+            }
+        }
+    });
+    response.status
 }
 
 fn credentials(
@@ -499,6 +577,7 @@ fn deep_operations_need_the_locks_of_members() {
         check(DavTreeDepth::Infinity),
         Err(DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/tree/member"),
+            checked: path("/tree/"),
         }))
     );
 }
@@ -511,9 +590,11 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
     let refusals = [
         DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/locked/"),
+            checked: path("/locked/member"),
         },
         DavLockRefusal::NotUsable {
             lock_root: path("/locked/"),
+            checked: path("/locked/member"),
         },
     ];
     for (if_header, refusal) in [None, Some(submitted.as_str())].into_iter().zip(refusals) {
@@ -552,21 +633,30 @@ fn rfc4918_6_6_expired_locks_do_not_count() {
 
     let own = Locks::new(vec![expired(lock("/locked/", TOKEN, Some(ALICE)))]);
     let request = request(DavMethod::Lock, "/locked/", Some(&submitted));
-    let credentials = credentials(&own, &request, who()).expect("If is true");
-    assert!(matches!(
-        block_on(refresh_lock(
+    // §9.10.6: a refresh of a lock that is gone is 412; §9.11.1: an UNLOCK of one is 409.
+    assert_eq!(
+        lock_status(
             &own,
-            &on(request.target()),
-            TOKEN,
-            None,
-            &credentials
-        )),
-        Err(DavLockError::TokenMismatch)
-    ));
-    assert!(matches!(
-        block_on(unlock(&own, &on(request.target()), TOKEN, &credentials)),
-        Err(DavLockError::TokenMismatch)
-    ));
+            DavMethod::Lock,
+            "/locked/",
+            &[("If", &submitted)],
+            who()
+        ),
+        http::StatusCode::PRECONDITION_FAILED
+    );
+    let token = format!("<{TOKEN}>");
+    assert_eq!(
+        lock_status(
+            &own,
+            DavMethod::Unlock,
+            "/locked/",
+            &[("Lock-Token", &token)],
+            who()
+        ),
+        http::StatusCode::CONFLICT
+    );
+    assert_eq!(own.removed(), NONE);
+    assert_eq!(own.refreshed(), NONE);
     assert!(
         block_on(member_locks(&own, &on(request.target())))
             .expect("member locks")
@@ -672,17 +762,28 @@ fn guards_skip_the_mount_root_parent_and_fail_closed() {
         assert!(matches!(result, Err(DavWriteError::Backend(_))));
     }
     // A backend's refusal stays a 403; everything else is a failure.
-    for (kind, forbidden) in [
-        (DavBackendErrorKind::Internal, false),
-        (DavBackendErrorKind::Forbidden, true),
+    let token = format!("<{TOKEN}>");
+    for (kind, status) in [
+        (
+            DavBackendErrorKind::Internal,
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (DavBackendErrorKind::Forbidden, http::StatusCode::FORBIDDEN),
     ] {
         let locks = Locks {
             failure: Some(kind),
             ..Locks::default()
         };
-        let error = block_on(unlock(&locks, &on(&path("/a")), TOKEN, &credentials)).unwrap_err();
-        assert_eq!(matches!(error, DavLockError::Forbidden), forbidden);
-        assert_eq!(matches!(error, DavLockError::Backend), !forbidden);
+        assert_eq!(
+            lock_status(
+                &locks,
+                DavMethod::Unlock,
+                "/a",
+                &[("Lock-Token", &token)],
+                principal(ALICE)
+            ),
+            status
+        );
     }
 }
 
@@ -703,18 +804,19 @@ fn rfc4918_9_11_1_unlock_needs_the_creator_or_the_privilege() {
             administrator: Some("admin"),
             ..Locks::new(vec![lock("/locked/", TOKEN, creator)])
         };
-        let credentials = DavMutationCredentials::without_tokens(who.clone());
-        let result = block_on(unlock(
+        let token = format!("<{TOKEN}>");
+        let status = lock_status(
             &locks,
-            &on(&path("/locked/member")),
-            TOKEN,
-            &credentials,
-        ));
+            DavMethod::Unlock,
+            "/locked/member",
+            &[("Lock-Token", &token)],
+            who.clone(),
+        );
         if allowed {
-            assert!(result.is_ok(), "{who:?}");
+            assert_eq!(status, http::StatusCode::NO_CONTENT, "{who:?}");
             assert_eq!(locks.removed(), [TOKEN]);
         } else {
-            assert!(matches!(result, Err(DavLockError::Forbidden)), "{who:?}");
+            assert_eq!(status, http::StatusCode::FORBIDDEN, "{who:?}");
             assert_eq!(locks.removed(), NONE);
         }
     }
@@ -735,20 +837,18 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
             administrator: Some("admin"),
             ..Locks::new(vec![lock("/locked/", TOKEN, creator)])
         };
-        let request = request(DavMethod::Lock, "/locked/member", Some(&submitted));
-        let credentials = credentials(&locks, &request, who.clone()).expect("If is true");
-        let result = block_on(refresh_lock(
+        let status = lock_status(
             &locks,
-            &on(request.target()),
-            TOKEN,
-            None,
-            &credentials,
-        ));
+            DavMethod::Lock,
+            "/locked/member",
+            &[("If", &submitted)],
+            who.clone(),
+        );
         if allowed {
-            assert!(result.is_ok(), "{who:?}");
+            assert_eq!(status, http::StatusCode::OK, "{who:?}");
             assert_eq!(locks.refreshed(), [TOKEN]);
         } else {
-            assert!(matches!(result, Err(DavLockError::Forbidden)), "{who:?}");
+            assert_eq!(status, http::StatusCode::FORBIDDEN, "{who:?}");
             assert_eq!(locks.refreshed(), NONE);
         }
         assert_eq!(
@@ -758,69 +858,40 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
     }
 }
 
-/// RFC 4918 §6.4: a lock request always has a creator.
-#[test]
-fn rfc4918_6_4_a_lock_request_needs_an_authenticated_principal() {
-    let head = request(DavMethod::Lock, "/a", None);
-    let target = resource(&head);
-    let acquire = |who| {
-        DavLockAcquireRequest::new(
-            &target,
-            None,
-            None,
-            DavLockScope::Exclusive,
-            DavTreeDepth::Zero,
-            DavMutationCredentials::without_tokens(who),
-        )
-    };
-    assert_eq!(
-        acquire(principal(ALICE)).expect("authenticated").creator(),
-        &id(ALICE)
-    );
-    assert!(matches!(
-        acquire(DavPrincipal::Anonymous),
-        Err(DavLockError::Forbidden)
-    ));
-}
-
-/// RFC 4918 §9.10.2: the creator still has to submit the token to refresh the lock.
-#[test]
-fn rfc4918_9_10_2_refresh_needs_the_submitted_token() {
-    let locks = Locks::new(vec![lock("/locked/", TOKEN, Some(ALICE))]);
-    let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
-    assert!(matches!(
-        block_on(refresh_lock(
-            &locks,
-            &on(&path("/locked/")),
-            TOKEN,
-            None,
-            &credentials
-        )),
-        Err(DavLockError::Forbidden)
-    ));
-    assert_eq!(locks.refreshed(), NONE);
-}
-
-/// RFC 4918 §9.10.6 and §9.11.1: the request must be within the scope of the lock it names.
+/// RFC 4918 §9.10.6 and §9.11.1: the request must be within the scope of the lock it names. A
+/// refresh that names a lock elsewhere is 412, and one whose token names no lock fails its `If`
+/// header, 412 too; an UNLOCK of either is 409.
 #[test]
 fn rfc4918_9_11_1_a_lock_that_does_not_cover_the_request_is_a_mismatch() {
     let locks = Locks::new(vec![lock("/locked/", TOKEN, Some(ALICE))]);
-    let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
-    for (target, token) in [("/elsewhere", TOKEN), ("/locked/", "urn:uuid:unknown")] {
-        assert!(matches!(
-            block_on(unlock(&locks, &on(&path(target)), token, &credentials)),
-            Err(DavLockError::TokenMismatch)
-        ));
-        assert!(matches!(
-            block_on(refresh_lock(
+    for (target, token, tag) in [
+        ("/elsewhere", TOKEN, "</webdav/locked/> "),
+        ("/locked/", "urn:uuid:unknown", ""),
+    ] {
+        let lock_token = format!("<{token}>");
+        assert_eq!(
+            lock_status(
                 &locks,
-                &on(&path(target)),
-                token,
-                None,
-                &credentials
-            )),
-            Err(DavLockError::TokenMismatch)
-        ));
+                DavMethod::Unlock,
+                target,
+                &[("Lock-Token", &lock_token)],
+                principal(ALICE)
+            ),
+            http::StatusCode::CONFLICT,
+            "{target}"
+        );
+        let if_header = format!("{tag}(<{token}>)");
+        assert_eq!(
+            lock_status(
+                &locks,
+                DavMethod::Lock,
+                target,
+                &[("If", &if_header)],
+                principal(ALICE)
+            ),
+            http::StatusCode::PRECONDITION_FAILED,
+            "{target}"
+        );
     }
     assert_eq!(locks.removed(), NONE);
     assert_eq!(locks.refreshed(), NONE);

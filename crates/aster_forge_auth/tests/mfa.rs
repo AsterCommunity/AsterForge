@@ -16,12 +16,14 @@
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
 mod database_support;
+mod no_email_codes_support;
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
 use account_support::{hold, seed_accounts};
+use aster_forge_auth::AuthTxn;
 use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::mfa::MFA_DOMAIN;
@@ -31,7 +33,10 @@ use aster_forge_auth::mfa::{
     SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpImport, TotpImportError,
     TotpImportOutcome, TotpImportProblem, TotpImportSecret, TotpStep,
 };
-use aster_forge_auth::stage::Mfa;
+use aster_forge_auth::sign_in::{
+    FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
+};
+use aster_forge_auth::stage::{Mfa, NoAccount, Open};
 use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
@@ -40,7 +45,7 @@ use aster_forge_cache::{
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
+use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap, TableSpec};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
@@ -49,6 +54,7 @@ use aster_forge_db_migration::{
     ForgeMigrationsError, ForgeTableName, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
@@ -199,16 +205,19 @@ fn keys() -> MfaSecretKeys {
 const ALICE: AccountId = AccountId::new(7);
 const BOB: AccountId = AccountId::new(8);
 
-/// The product startup with the MFA domain extended, its stores reading `clock`.
+/// The product startup with the MFA domain extended, and the tables of the account flows it
+/// implies (the second-factor step asks them about email codes), its stores reading `clock`.
 async fn migrate_mfa(
     db: &DatabaseConnection,
     clock: Arc<dyn TimeSource>,
 ) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::mfa::migrations()),
+        no_email_codes_support::with_flow_tables(
+            ForgeMigrations::new()
+                .extend(aster_forge_auth::accounts::migrations())
+                .extend(aster_forge_auth::mfa::migrations()),
+        ),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -303,6 +312,68 @@ async fn confirm(
     .expect("confirm")
 }
 
+/// The first factor the checks below start from: a passkey with presence only, one factor, so
+/// the second-factor step checks the code. Read before the check's transaction.
+async fn one_factor(db: &DatabaseConnection, store: &Stores, account: AccountId) -> FirstFactor {
+    let account = store
+        .accounts
+        .find_in(db, account)
+        .await
+        .expect("find")
+        .expect("seeded");
+    FirstFactor::passkey(&account, PasskeyVerification::PresenceOnly)
+}
+
+/// A second factor checked as products check one, in `auth`'s transaction: `first` locks its
+/// account, then `MfaStore::second_factor_in` checks `input`. The step's decision as the check's
+/// outcome (completed is accepted).
+async fn check_in(
+    store: &Stores,
+    auth: AuthTxn<'_, Open, NoAccount>,
+    first: &FirstFactor,
+    budget: &SecondFactorBudget,
+    input: SecondFactorInput<'_>,
+) -> Result<SecondFactorOutcome, MfaStoreError> {
+    let SignInLock::Pending(pending) = store
+        .accounts
+        .lock_first_factor(auth, first)
+        .await
+        .expect("lock")
+    else {
+        panic!("the account may sign in");
+    };
+    Ok(
+        match store
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
+                input,
+                budget,
+            )
+            .await?
+        {
+            SignInDecision::Completed(_) => SecondFactorOutcome::Accepted,
+            SignInDecision::Rejected => SecondFactorOutcome::Rejected,
+            SignInDecision::Limited { retry_after } => SecondFactorOutcome::Limited { retry_after },
+            other => panic!("a code was given: {}", other.as_str()),
+        },
+    )
+}
+
+/// [`check_in`] in a transaction of its own, committed whatever it answered.
+async fn check(
+    db: &DatabaseConnection,
+    store: &Stores,
+    account: AccountId,
+    budget: &SecondFactorBudget,
+    input: SecondFactorInput<'_>,
+) -> Result<SecondFactorOutcome, MfaStoreError> {
+    let first = one_factor(db, store, account).await;
+    with_transaction(&AuthConnection::new(db), async |auth| {
+        check_in(store, auth, &first, budget, input).await
+    })
+    .await
+}
+
 async fn verify(
     db: &DatabaseConnection,
     store: &Stores,
@@ -310,9 +381,9 @@ async fn verify(
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(store, db, account, |auth| store
-        .verify_totp_in(auth, budget, code))
-    .expect("verify")
+    check(db, store, account, budget, SecondFactorInput::Totp(code))
+        .await
+        .expect("verify")
 }
 
 async fn use_code(
@@ -322,8 +393,14 @@ async fn use_code(
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(store, db, account, |auth| store
-        .use_recovery_code_in(auth, budget, code))
+    check(
+        db,
+        store,
+        account,
+        budget,
+        SecondFactorInput::RecoveryCode(code),
+    )
+    .await
     .expect("use recovery code")
 }
 
@@ -357,15 +434,16 @@ async fn race(
     code: String,
     recovery: bool,
 ) -> Result<SecondFactorOutcome, RaceError> {
+    let first = one_factor(&db, &store, ALICE).await;
+    let input = if recovery {
+        SecondFactorInput::RecoveryCode(&code)
+    } else {
+        SecondFactorInput::Totp(&code)
+    };
     with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
-        let auth = held.auth();
-        if recovery {
-            store.use_recovery_code_in(auth, &budget, &code).await
-        } else {
-            store.verify_totp_in(auth, &budget, &code).await
-        }
-        .map_err(RaceError::Store)
+        check_in(&store, auth, &first, &budget, input)
+            .await
+            .map_err(RaceError::Store)
     })
     .await
 }
@@ -450,11 +528,27 @@ async fn enrol(
 #[derive(Clone)]
 struct Stores {
     mfa: MfaStore,
+    /// The test product's account flows: its second-factor step asks them whether email codes
+    /// are a second factor of the account (never, here), as a product's does.
+    flows: Arc<aster_forge_auth::flows::AccountFlows<no_email_codes_support::NoEmailCodes>>,
     accounts: AccountStore,
     /// The product's TOTP import, sealing with the MFA store's keys.
     import: TotpImport,
     /// For finding pending sign-ins before the transaction that continues them.
     sessions: aster_forge_auth::sessions::Sessions,
+}
+
+impl Stores {
+    /// The second-factor step of `pending`, as a product runs it.
+    async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
+        &self,
+        pending: aster_forge_auth::sign_in::PendingSignIn<'t, aster_forge_auth::stage::Flow, P>,
+        input: P::Input<'_>,
+        budget: &SecondFactorBudget,
+    ) -> Result<SignInDecision<'t, P>, MfaStoreError> {
+        no_email_codes_support::second_factor_in(&self.flows, &self.mfa, pending, input, budget)
+            .await
+    }
 }
 
 impl std::ops::Deref for Stores {
@@ -490,6 +584,7 @@ async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Sto
     let keys = keys();
     Stores {
         mfa: MfaStore::connect_with(&ready, keys.clone()).expect("store"),
+        flows: flows_on(db, clock.clone(), keys.clone()).await,
         accounts: AccountStore::connect_with(
             &system,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
@@ -499,6 +594,18 @@ async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Sto
         sessions: pending::sessions_on(&system, Arc::new(aster_forge_utils::time::SystemClock))
             .await,
     }
+}
+
+/// The test product's account flows over `db`, with the tables their stores need migrated.
+async fn flows_on(
+    db: &DatabaseConnection,
+    clock: Arc<dyn TimeSource>,
+    keys: MfaSecretKeys,
+) -> Arc<aster_forge_auth::flows::AccountFlows<no_email_codes_support::NoEmailCodes>> {
+    let ready = migrate_mfa(db, clock.clone())
+        .await
+        .expect("migrate the flows' tables");
+    Arc::new(no_email_codes_support::flows(&ready, keys, &MasterKey::generate(), clock).await)
 }
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {

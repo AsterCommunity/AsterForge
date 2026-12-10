@@ -5,8 +5,9 @@
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
@@ -62,9 +63,9 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 /// The `aster_forge_auth_verification_tokens` table (feature `verification`): one-time
 /// links and codes, one per purpose and subject.
 ///
-/// - **Secrets are never stored.** A link's secret is derived under the [`LinkKey`] from the
+/// - **Secrets are never stored.** A link's secret is derived under the link key ([`TokenKeys`]) from the
 ///   purpose, the subject and the issue's random [`IssueId`] ([`LinkSecret`](crate::verification::LinkSecret)) and stored as its
-///   SHA-256; a code as HMAC-SHA-256 under the [`CodeHashKey`], bound to the purpose and subject.
+///   SHA-256; a code as HMAC-SHA-256 under the code key, bound to the purpose and subject.
 /// - **A live link is mailed again.** [`Self::mail_link_in`] gives the same link while more than
 ///   half its lifetime is left and its target is unchanged, so a request for mail never ends the
 ///   link already in the mailbox; otherwise it issues a new one.
@@ -233,6 +234,10 @@ async fn write_issue(
         .target
         .and_then(VerificationTarget::binding)
         .map(str::to_owned);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     token::Entity::update_many()
         .col_expr(token::Column::Kind, Expr::value(issue.kind))
         .col_expr(token::Column::TokenHash, Expr::value(token_hash))

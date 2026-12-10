@@ -31,6 +31,11 @@ pub(crate) const DELETED_AT: &str = "deleted_at";
 pub(crate) const CREATED_AT: &str = "created_at";
 /// Last change.
 pub(crate) const UPDATED_AT: &str = "updated_at";
+/// When an account a registration created awaiting activation is removed if it is still not
+/// activated (the registration window's end); `NULL` for every other account.
+pub(crate) const REGISTRATION_EXPIRES_AT: &str = "registration_expires_at";
+/// Whether a password reset made the account's access review due.
+pub(crate) const ACCESS_REVIEW_DUE: &str = "access_review_due";
 /// One account per public id.
 pub(crate) const PUBLIC_ID_INDEX: &str = "idx_aster_forge_auth_accounts_public_id";
 /// One account, live or deleted, per username.
@@ -118,3 +123,10 @@ pub(crate) const HOLD_USERNAME: &str = "username";
 pub(crate) const HELD_UNTIL: &str = "held_until";
 /// Upkeep of expired holds.
 pub(crate) const HELD_UNTIL_INDEX: &str = "idx_aster_forge_auth_username_holds_held_until";
+
+/// The table whose one row says an account was created or imported here once.
+pub(crate) const FIRST_ACCOUNT_TABLE: &str = "aster_forge_auth_first_account";
+/// Its key, always 1.
+pub(crate) const FIRST_ACCOUNT_ID: &str = "id";
+/// When the first account was created.
+pub(crate) const FIRST_ACCOUNT_CREATED_AT: &str = "created_at";

@@ -4,8 +4,9 @@ use aster_forge_api::CursorSlice;
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Inserted, Locked, LockedOne, StampError};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
@@ -576,6 +577,10 @@ impl SystemConfigStore {
         if value == existing.value {
             return Ok(false);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one row by id after lock_key_in's lock: confirm, then an exempt helper"
+        )]
         Entity::update_many()
             .col_expr(Column::Value, Expr::value(value))
             .filter(Column::Id.eq(existing.id))
@@ -839,6 +844,10 @@ async fn ensure_defaults_in(
     let mut deprecated_deleted = 0;
     let mut deleted_keys = Vec::new();
     for &key in config.deprecated_keys {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: a deprecated key's row by its unique key, not the primary key"
+        )]
         let deleted = Entity::delete_many()
             .filter(Column::Key.eq(key))
             .exec(txn)

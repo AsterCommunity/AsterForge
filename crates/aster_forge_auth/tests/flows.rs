@@ -12,6 +12,8 @@
 //!   one entry per waiting address, a full queue answered alike with one WARN per episode.
 //! - **The request path** (`SQLite`): malformed input refused; no store call before queueing (the
 //!   database is closed), and no difference between a known and an unknown address beyond noise.
+//! - **Registration and activation**: a taken address answered and held like a free one, the
+//!   mail after the commit, the activation with the password.
 
 #[expect(
     dead_code,
@@ -29,27 +31,44 @@ mod account_support;
 mod database_support;
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use account_support::hold;
-use aster_forge_auth::accounts::{Account, AccountStore};
-use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, DeferredMailWorker, FlowPolicy, FlowStores, LinkMail, MailFlow,
-    MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
+use aster_forge_audit::AuditLogCreate;
+use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, DeletedAccount};
+use aster_forge_auth::credentials::{
+    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
+    PasswordHashRuntime,
 };
-use aster_forge_auth::stage::{Account as AccountStage, Token};
+use aster_forge_auth::flows::{
+    AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, AuditedAccount,
+    DeferredMailWorker, DeliveryDeadline, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
+    FlowStores, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
+    SecondFactors,
+};
+use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
+use aster_forge_auth::stage::Account as AccountStage;
 use aster_forge_auth::verification::{
-    Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, CooldownStore,
-    CooldownSubject, Lifetime, TokenKeys, TokenTtl, VerificationSubject,
+    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
+    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenKeys, TokenTtl,
+    VerificationSubject,
 };
 use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
+use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
+use aster_forge_crypto::{
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+};
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_mail::{MailOutboxCreate, MailSupersede, MailTemplateCode};
+use aster_forge_tasks::TaskWakeup;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource};
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, lock};
@@ -66,37 +85,83 @@ fn at(seconds: i64) -> DateTime<Utc> {
 
 // --- Hooks --------------------------------------------------------------------------------------
 
-/// A mail the hooks were asked to send.
+/// A mail in the outbox: a link, or the taken-address notice.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     flow: MailFlow,
     to: String,
+    /// The link's secret; empty for the taken-address notice.
     link: String,
+    /// When the link stops working; `None` for the notice.
+    expires_at: Option<DateTime<Utc>>,
     repeat: bool,
+    /// Whether a newer mail of the flow to the address replaced it before it was sent (#149):
+    /// its payload is cleared, so `link` and `expires_at` are empty and `repeat` false.
+    superseded: bool,
 }
 
 /// What the product's hooks do, and what they saw.
 #[derive(Default)]
 struct Record {
-    mails: Mutex<Vec<Sent>>,
-    audits: Mutex<Vec<(MailFlow, AccountId, &'static str)>>,
     no_profile: Mutex<HashSet<AccountId>>,
     not_admitted: Mutex<HashSet<AccountId>>,
-    /// `send_mail_in` fails, retryably, this many more times.
+    /// `flow_mail` fails, retryably, this many more times.
     failing_mails: AtomicU32,
     mail_attempts: AtomicU32,
     panic_for: Mutex<Option<AccountId>>,
     profile_locks: AtomicU32,
     /// When set, `lock_profile_in` waits for a permit: holds deliveries.
     gate: Mutex<Option<Arc<Semaphore>>>,
-    /// When set, `send_mail_in` waits for a permit: holds a delivery whose allowance and link are
-    /// written but not committed.
-    mail_gate: Mutex<Option<Arc<Semaphore>>>,
-    mails_entered: AtomicU32,
+    /// When set, `admits_in` waits for a permit: holds a delivery under the account's lock.
+    admission_gate: Mutex<Option<Arc<Semaphore>>>,
+    admissions_entered: AtomicU32,
+    /// `lock_profile_in` locks the product's profile row (`product_profiles`, by account id):
+    /// a hook that waits on the database.
+    profile_row_lock: std::sync::atomic::AtomicBool,
+    /// `lock_profile_in` sleeps this long first: a hook that waits on the network.
+    profile_sleep: Mutex<Option<std::time::Duration>>,
+    /// `flow_audit` fails, not retryably, this many more times.
+    failing_audits: AtomicU32,
+    /// `flow_mail` composes another address and a key of its own (a product bug).
+    stray_row: std::sync::atomic::AtomicBool,
+    /// The product's audit scope declines every entry (audit off): `flow_audit` returns `None`.
+    audit_off: std::sync::atomic::AtomicBool,
+    /// Accounts the product removed its rows of, as `remove_unactivated_in` was asked.
+    removed: Mutex<Vec<AccountId>>,
+    /// Accounts `remove_unactivated_in` keeps.
+    keep: Mutex<HashSet<AccountId>>,
+    /// Accounts `remove_unactivated_in` fails for.
+    fail_removal: Mutex<HashSet<AccountId>>,
+    /// Accounts whose credentials the product removed, as `remove_credentials_in` was asked.
+    credentials_removed: Mutex<Vec<AccountId>>,
+    /// Accounts the product ran its step 1 of a deletion for, as `account_deleted_in` was asked.
+    deleted: Mutex<Vec<AccountId>>,
+    /// `account_deleted_in` records the purge task in `product_purge_tasks`.
+    purge_table: std::sync::atomic::AtomicBool,
+    /// `account_deleted_in` fails after recording the purge task.
+    fail_deletion: std::sync::atomic::AtomicBool,
+    /// The account each administrative audit named while live, with its status, for the
+    /// deletion's audit.
+    audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
+    /// `email_code_factor_in` says email codes are a second factor of these accounts.
+    email_codes: Mutex<HashSet<AccountId>>,
+    /// `admits_new_address_in` refuses every address.
+    refuse_address: std::sync::atomic::AtomicBool,
+    /// What `account_recovered_in` was told: the account, and whether its credentials went.
+    recovered: Mutex<Vec<(AccountId, bool)>>,
+    /// `may_administer_in` refuses every change.
+    refuse_admin: std::sync::atomic::AtomicBool,
+    /// `may_administer_in` refuses renames.
+    refuse_rename: std::sync::atomic::AtomicBool,
+    /// What `may_administer_in` was asked: the actor and the action.
+    admin_asked: Mutex<Vec<(Option<AccountId>, AdminAction)>>,
 }
 
+/// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
 #[derive(Debug)]
-struct HookFailed;
+struct HookFailed {
+    retryable: bool,
+}
 
 impl std::fmt::Display for HookFailed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,105 +174,56 @@ impl std::error::Error for HookFailed {}
 #[derive(Clone, Default)]
 struct Hooks(Arc<Record>);
 
-impl AccountHooks for Hooks {
-    type Error = HookFailed;
-    type Profile = ();
-    type Context = &'static str;
+/// The template of `flow`'s mail.
+/// The template of the "password changed" notice a reset queues.
+const PASSWORD_CHANGED: MailTemplateCode = MailTemplateCode::new("password_changed");
+/// The template of the notice that an administrator removed the second factors.
+const SECOND_FACTOR_REMOVED: MailTemplateCode = MailTemplateCode::new("second_factor_removed");
 
-    async fn lock_profile_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        account: &Account,
-    ) -> Result<Option<()>, HookFailed> {
-        self.0.profile_locks.fetch_add(1, Ordering::SeqCst);
-        let gate = self.0.gate.lock().expect("gate").clone();
-        if let Some(gate) = gate {
-            let _permit = gate.acquire().await.expect("gate");
-        }
-        let panics = *self.0.panic_for.lock().expect("panic") == Some(account.id());
-        assert!(!panics, "the product's hook panicked");
-        let missing = self
-            .0
-            .no_profile
-            .lock()
-            .expect("profiles")
-            .contains(&account.id());
-        Ok((!missing).then_some(()))
-    }
-
-    fn admits_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        account: &Account,
-        _profile: &(),
-        _flow: MailFlow,
-    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
-        let refused = self
-            .0
-            .not_admitted
-            .lock()
-            .expect("admission")
-            .contains(&account.id());
-        std::future::ready(Ok(!refused))
-    }
-
-    fn send_mail_in(
-        &self,
-        _txn: &AuthTxn<'_, Token>,
-        mail: LinkMail<'_>,
-    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
-        let sent = Sent {
-            flow: mail.flow(),
-            to: mail.account().email().to_owned(),
-            link: mail.link().expose().to_owned(),
-            repeat: mail.is_repeat(),
-        };
-        let record = Arc::clone(&self.0);
-        let gate = record.mail_gate.lock().expect("gate").clone();
-        async move {
-            record.mails_entered.fetch_add(1, Ordering::SeqCst);
-            if let Some(gate) = gate {
-                let _permit = gate.acquire().await.expect("gate");
-            }
-            record.mail_attempts.fetch_add(1, Ordering::SeqCst);
-            let failing = record.failing_mails.load(Ordering::SeqCst);
-            if failing > 0 {
-                record.failing_mails.store(failing - 1, Ordering::SeqCst);
-                return Err(HookFailed);
-            }
-            record.mails.lock().expect("mails").push(sent);
-            Ok(())
-        }
-    }
-
-    fn record_in(
-        &self,
-        _txn: &AuthTxn<'_, Token>,
-        account: &Account,
-        flow: MailFlow,
-        context: &&'static str,
-    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
-        self.0
-            .audits
-            .lock()
-            .expect("audits")
-            .push((flow, account.id(), *context));
-        std::future::ready(Ok(()))
-    }
-
-    fn is_retryable(&self, _error: &HookFailed) -> bool {
-        true
+const fn template(flow: MailFlow) -> MailTemplateCode {
+    match flow {
+        MailFlow::PasswordReset => MailTemplateCode::new("password_reset"),
+        MailFlow::Activation => MailTemplateCode::new("activation"),
+        MailFlow::AddressTaken => MailTemplateCode::new("address_taken"),
+        MailFlow::EmailChange => MailTemplateCode::new("email_change"),
     }
 }
 
-impl Hooks {
-    fn mails(&self) -> Vec<Sent> {
-        self.0.mails.lock().expect("mails").clone()
-    }
+const FLOWS: [MailFlow; 4] = [
+    MailFlow::PasswordReset,
+    MailFlow::Activation,
+    MailFlow::AddressTaken,
+    MailFlow::EmailChange,
+];
 
-    fn audits(&self) -> Vec<(MailFlow, AccountId, &'static str)> {
-        self.0.audits.lock().expect("audits").clone()
-    }
+const EVENTS: [AccountEvent; 15] = [
+    AccountEvent::ResetMailed,
+    AccountEvent::ActivationMailed,
+    AccountEvent::AddressTakenNoticed,
+    AccountEvent::Activated,
+    AccountEvent::ActivationFailed,
+    AccountEvent::ActivationRefused,
+    AccountEvent::PasswordReset,
+    AccountEvent::CredentialsRemoved,
+    AccountEvent::ResetRefused,
+    AccountEvent::PasswordChanged,
+    AccountEvent::EmailChangeRequested,
+    AccountEvent::EmailChangeCancelled,
+    AccountEvent::EmailChanged,
+    AccountEvent::EmailChangeRefused,
+    AccountEvent::EmailCodeSent,
+];
+
+/// Every event, the administrative ones of each action included.
+fn every_event() -> impl Iterator<Item = AccountEvent> {
+    EVENTS
+        .into_iter()
+        .chain(AdminAction::ALL.into_iter().flat_map(|action| {
+            [
+                AccountEvent::Administered(action),
+                AccountEvent::AdministrationRefused(action),
+            ]
+        }))
 }
 
 // --- Accounts, stores, policy -------------------------------------------------------------------
@@ -277,7 +293,48 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
         password_sign_in,
         mail(),
         mail(),
+        mail(),
+        email_codes(),
+        allowance(&[(1, 3600), (3, 86_400)]),
     )
+}
+
+/// Six-digit email codes of three attempts for ten minutes, one a minute per account and address.
+fn email_codes() -> EmailCodePolicy {
+    EmailCodePolicy::new(
+        CodePolicy::new(
+            CodeDigits::new::<6>(),
+            CodeAttempts::new::<3>(),
+            Lifetime::new(TokenTtl::secs::<600>()),
+        ),
+        allowance(&[(1, 60)]),
+    )
+}
+
+/// The passwords' hasher, cheap for tests.
+fn hasher() -> PasswordHashRuntime {
+    PasswordHashRuntime::with_policy(
+        PasswordHashConcurrency::new::<1>(),
+        PasswordHashPolicy::new(
+            PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
+            PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),
+        )
+        .expect("policy"),
+    )
+}
+
+/// The product's verifier: the default backoff (three failures, then a wait) on a memory cache,
+/// reading `clock`.
+async fn verifier(clock: &Arc<ManualClock>) -> CredentialVerifier<UsernamePolicy> {
+    let backoff = LoginBackoff::new(
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
+        LoginBackoffPolicy::default(),
+        clock.clone() as Arc<dyn TimeSource>,
+    );
+    CredentialVerifier::new(hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)
+        .await
+        .expect("verifier")
 }
 
 fn master() -> MasterKey {
@@ -290,7 +347,10 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
         db,
         ForgeMigrations::new()
             .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::verification::migrations()),
+            .extend(aster_forge_auth::verification::migrations())
+            .extend(aster_forge_auth::mfa::migrations())
+            .extend(aster_forge_mail::migrations())
+            .extend(aster_forge_audit::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock.clone() as Arc<dyn TimeSource>),
     )
@@ -305,6 +365,10 @@ fn flow_stores(ready: &ForgeReady) -> FlowStores {
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
+        aster_forge_utils::id::RuntimeId::generate(),
+        SecondFactors::Mfa(
+            MfaStore::connect_with(ready, MfaSecretKeys::new(master())).expect("mfa store"),
+        ),
     )
     .expect("stores")
 }
@@ -313,15 +377,19 @@ struct World {
     db: DatabaseConnection,
     clock: Arc<ManualClock>,
     ready: ForgeReady,
+    credentials: CredentialVerifier<UsernamePolicy>,
     accounts: AccountStore,
     cooldowns: CooldownStore,
     hooks: Hooks,
+    /// The outbox consumer's wakeup the flows notify.
+    mail_wakeup: TaskWakeup,
 }
 
 async fn world(db: DatabaseConnection) -> World {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready_on(&db, &clock).await;
     World {
+        credentials: verifier(&clock).await,
         accounts: AccountStore::connect_with(
             &ready,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
@@ -333,16 +401,116 @@ async fn world(db: DatabaseConnection) -> World {
         clock,
         ready,
         hooks: Hooks::default(),
+        mail_wakeup: TaskWakeup::default(),
     }
 }
 
 impl World {
+    /// The mails in the outbox, oldest first.
+    async fn mails(&self) -> Vec<Sent> {
+        self.db
+            .query_all_raw(Statement::from_string(
+                self.db.get_database_backend(),
+                "SELECT template_code, to_address, payload_json, status \
+                 FROM aster_forge_mail_outbox \
+                 WHERE template_code NOT IN ('password_changed', 'second_factor_removed', \
+                 'address_in_use', 'email_changed', 'email_code') \
+                 ORDER BY id",
+            ))
+            .await
+            .expect("outbox rows")
+            .into_iter()
+            .map(|row| {
+                let text = |index| row.try_get_by_index::<String>(index).expect("text");
+                let template_code = text(0);
+                let payload: serde_json::Value =
+                    serde_json::from_str(&text(2)).expect("payload JSON");
+                Sent {
+                    flow: FLOWS
+                        .into_iter()
+                        .find(|flow| template(*flow).as_str() == template_code)
+                        .expect("a flow's template"),
+                    to: text(1),
+                    link: payload["link"].as_str().unwrap_or_default().to_owned(),
+                    expires_at: payload["expires_at"]
+                        .as_i64()
+                        .map(|seconds| DateTime::from_timestamp(seconds, 0).expect("time")),
+                    repeat: payload["repeat"].as_bool().unwrap_or_default(),
+                    superseded: text(3) == "superseded",
+                }
+            })
+            .collect()
+    }
+
+    /// The audit entries (event, account, request context), oldest first.
+    async fn audits(&self) -> Vec<(AccountEvent, AccountId, String)> {
+        self.db
+            .query_all_raw(Statement::from_string(
+                self.db.get_database_backend(),
+                "SELECT action, user_id, user_agent FROM aster_forge_audit_logs ORDER BY id",
+            ))
+            .await
+            .expect("audit rows")
+            .into_iter()
+            .map(|row| {
+                let action_name = row.try_get_by_index::<String>(0).expect("action");
+                (
+                    every_event()
+                        .find(|event| event.as_str() == action_name)
+                        .expect("an account event"),
+                    AccountId::new(row.try_get_by_index::<i64>(1).expect("user")),
+                    row.try_get_by_index::<String>(2).expect("context"),
+                )
+            })
+            .collect()
+    }
+
     fn flows(&self) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
         self.flows_with(policy(PasswordSignIn::Enabled))
     }
 
     fn flows_with(&self, policy: FlowPolicy) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
-        AccountFlows::new(flow_stores(&self.ready), self.hooks.clone(), policy)
+        AccountFlows::new(
+            flow_stores(&self.ready),
+            self.credentials.clone(),
+            self.hooks.clone(),
+            policy,
+            self.mail_wakeup.clone(),
+        )
+    }
+
+    /// The verification link rows.
+    async fn links(&self) -> i64 {
+        self.db
+            .query_one_raw(Statement::from_string(
+                self.db.get_database_backend(),
+                "SELECT COUNT(*) FROM aster_forge_auth_verification_tokens",
+            ))
+            .await
+            .expect("count")
+            .expect("a row")
+            .try_get_by_index::<i64>(0)
+            .expect("count")
+    }
+
+    /// The idempotency keys of the outbox rows and of the audit rows, paired oldest first.
+    async fn delivery_keys(&self) -> Vec<(String, String)> {
+        let keys = |table: &'static str| async move {
+            self.db
+                .query_all_raw(Statement::from_string(
+                    self.db.get_database_backend(),
+                    format!("SELECT idempotency_key FROM {table} ORDER BY id"),
+                ))
+                .await
+                .expect("keys")
+                .into_iter()
+                .map(|row| row.try_get_by_index::<String>(0).expect("key"))
+                .collect::<Vec<_>>()
+        };
+        let outbox = keys("aster_forge_mail_outbox").await;
+        let audit = keys("aster_forge_audit_logs").await;
+        assert_eq!(outbox.len(), audit.len(), "an audit row per outbox row");
+        outbox.into_iter().zip(audit).collect()
     }
 
     /// The slots `account`'s password reset allowance holds.
@@ -393,6 +561,8 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
         let queued = match flow {
             MailFlow::PasswordReset => flows.request_password_reset(identifier, "request"),
             MailFlow::Activation => flows.request_activation(identifier, "request"),
+            MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
+            MailFlow::EmailChange => panic!("an email change is asked for in a session"),
         };
         queued.expect("queued");
     }
@@ -409,6 +579,113 @@ async fn contract(backend: Backend) {
     losses::a_panicking_request_is_dropped_and_the_worker_goes_on(backend).await;
     losses::a_request_retried_once_mails_and_audits_once(backend).await;
     losses::a_dropped_worker_rolls_its_delivery_back(backend).await;
+    losses::a_failing_audit_rolls_the_mail_back(backend).await;
+    losses::a_mailed_link_writes_its_outbox_and_audit_rows(backend).await;
+    losses::a_declined_audit_still_mails(backend).await;
+    losses::forge_owns_the_key_and_the_recipient(backend).await;
+    losses::a_second_reset_supersedes_the_unsent_first(backend).await;
+    losses::a_delivered_mail_wakes_the_outbox_consumer(backend).await;
+    registration::registration_mails_the_link_after_the_commit(backend).await;
+    registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
+    registration::an_assumed_account_has_no_activation_mail(backend).await;
+    registration::a_taken_address_answers_as_a_free_one(backend).await;
+    registration::taken_address_notices_have_their_own_allowance(backend).await;
+    Box::pin(holds::a_hold_answers_as_an_account_would(backend)).await;
+    activation::the_activation_needs_the_password(backend).await;
+    activation::the_activation_clears_the_allowance(backend).await;
+    activation::a_live_link_is_refused_for_a_changed_account(backend).await;
+    activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
+    activation::a_dead_link_checks_no_password(backend).await;
+    activation::an_unparseable_username_cannot_activate(backend).await;
+    reset::a_reset_sets_the_password(backend).await;
+    Box::pin(reset::each_password_change_keeps_its_notice(backend)).await;
+    reset::an_unproven_reset_removes_credentials(backend).await;
+    reset::a_refused_reset_writes_only_its_audit(backend).await;
+    reset::links_issued_before_a_reset_die_with_it(backend).await;
+    reset::password_sign_in_off_refuses_the_reset(backend).await;
+    reset::a_reset_proves_an_account_awaiting_activation(backend).await;
+    Box::pin(admin::a_required_password_change_signs_out_everywhere(
+        backend,
+    ))
+    .await;
+    Box::pin(admin::a_temporary_password_ends_the_reset_links(backend)).await;
+    Box::pin(admin::disabling_ends_the_reset_links(backend)).await;
+    Box::pin(admin::activation_by_an_administrator_ends_the_window(
+        backend,
+    ))
+    .await;
+    Box::pin(admin::removing_second_factors_ends_sessions(backend)).await;
+    Box::pin(admin::a_rename_claims_the_name(backend)).await;
+    Box::pin(admin::the_product_decides_and_the_actor_is_audited(backend)).await;
+    Box::pin(admin::an_over_long_temporary_password_is_refused(backend)).await;
+    Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
+    Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
+    Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
+    Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
+    Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
+    Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
+    Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
+    Box::pin(deletion::ids_are_never_reused(backend)).await;
+    Box::pin(password::a_change_keeps_this_session_and_ends_the_rest(
+        backend,
+    ))
+    .await;
+    Box::pin(password::a_restricted_session_goes_on_unrestricted(backend)).await;
+    Box::pin(password::a_refused_change_writes_nothing(backend)).await;
+    Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
+    Box::pin(password_others::a_change_ends_every_other_way_in(backend)).await;
+    Box::pin(password_others::a_stale_session_spends_no_backoff(backend)).await;
+    reset::a_reset_past_the_window_is_refused(backend).await;
+    Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
+    Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
+    Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
+    Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
+    Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;
+    Box::pin(unactivated::an_imported_account_is_never_removed(backend)).await;
+    Box::pin(unactivated::a_store_error_ends_the_run(backend)).await;
+    Box::pin(unactivated::the_last_removal_keeps_setup_closed(backend)).await;
+    Box::pin(unactivated::a_name_is_freed_alike_behind_a_backlog(backend)).await;
+    Box::pin(unactivated::a_hold_taken_while_placeholders_go_survives(
+        backend,
+    ))
+    .await;
+}
+
+/// The address flows' part of the contract: the email change and email codes. Called beside
+/// [`contract`], not from it: one more level of nested polls overflows the test thread's stack
+/// on `MySQL` in a debug build.
+async fn email_contract(backend: Backend) {
+    Box::pin(email_change::a_change_is_confirmed_in_the_accounts_session(
+        backend,
+    ))
+    .await;
+    Box::pin(email_change::a_taken_address_answers_alike(backend)).await;
+    Box::pin(email_change::a_new_address_needs_a_recent_sign_in(backend)).await;
+    Box::pin(email_change::only_the_accounts_session_confirms(backend)).await;
+    Box::pin(email_change::an_address_taken_meanwhile_spends_the_link(
+        backend,
+    ))
+    .await;
+    Box::pin(email_change_more::the_policy_and_the_allowance_decide(
+        backend,
+    ))
+    .await;
+    Box::pin(email_change_more::a_reset_ends_a_pending_change(backend)).await;
+    Box::pin(email_change_more::an_administrator_changes_the_address(
+        backend,
+    ))
+    .await;
+    Box::pin(email_codes::a_code_signs_in_and_proves_an_assumed_address(
+        backend,
+    ))
+    .await;
+    Box::pin(email_codes::codes_go_only_to_vouched_addresses(backend)).await;
+    Box::pin(email_codes::the_allowances_and_attempts_hold(backend)).await;
+    Box::pin(email_codes::a_code_to_a_former_address_is_refused(backend)).await;
+    Box::pin(email_codes::email_codes_answers_belong_to_their_sign_in(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -416,6 +693,7 @@ async fn sqlite_flows() {
     // First: every later case delivers by draining the worker on shutdown.
     worker::the_worker_drains_on_shutdown().await;
     contract(Backend::Sqlite).await;
+    email_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
     worker::a_full_queue_answers_alike_and_warns_once().await;
@@ -424,28 +702,132 @@ async fn sqlite_flows() {
     worker::password_sign_in_off_refuses_resets_at_once().await;
     worker::a_queued_reset_is_dropped_once_password_sign_in_is_off().await;
     worker::refusals_log_once_per_episode().await;
+    losses::a_delivery_past_the_deadline_is_rolled_back().await;
+    Box::pin(unactivated::a_refusing_trigger_is_skipped()).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_flows() {
     contract(Backend::Postgres).await;
+    email_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
+    races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
+    activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
+    activation::a_link_spent_meanwhile_rolls_back(Backend::Postgres).await;
+    activation::two_confirmations_of_one_link_activate_once(Backend::Postgres).await;
+    Box::pin(holds::a_concurrent_create_of_a_held_name_waits(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(holds::registrations_with_one_taken_address_do_not_deadlock(
+        Backend::Postgres,
+    ))
+    .await;
+    reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
+    reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
+    reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
+    Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(
+        email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::Postgres),
+    )
+    .await;
+    Box::pin(email_change::a_held_owner_row_does_not_delay_a_request(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
+        .await;
+    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
+        Backend::Postgres,
+    ))
+    .await;
+    Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_flows() {
     contract(Backend::MySql).await;
+    email_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
+    races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
+    activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
+    activation::a_link_spent_meanwhile_rolls_back(Backend::MySql).await;
+    activation::two_confirmations_of_one_link_activate_once(Backend::MySql).await;
+    Box::pin(holds::a_concurrent_create_of_a_held_name_waits(
+        Backend::MySql,
+    ))
+    .await;
+    Box::pin(holds::registrations_with_one_taken_address_do_not_deadlock(
+        Backend::MySql,
+    ))
+    .await;
+    reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
+    reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
+    reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
+    Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
+        Backend::MySql,
+    ))
+    .await;
+    Box::pin(
+        email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::MySql),
+    )
+    .await;
+    Box::pin(email_change::a_held_owner_row_does_not_delay_a_request(
+        Backend::MySql,
+    ))
+    .await;
+    Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
+    Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
+    Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
+        Backend::MySql,
+    ))
+    .await;
 }
 
+#[path = "flows/activation.rs"]
+mod activation;
+#[path = "flows/admin.rs"]
+mod admin;
+#[path = "flows/admin_batch.rs"]
+mod admin_batch;
+#[path = "flows/deletion.rs"]
+mod deletion;
+#[path = "flows/deletion_tables.rs"]
+mod deletion_tables;
+#[path = "flows/email_change.rs"]
+mod email_change;
+#[path = "flows/email_change_more.rs"]
+mod email_change_more;
+#[path = "flows/email_codes.rs"]
+mod email_codes;
+#[path = "flows/holds.rs"]
+mod holds;
 #[path = "flows/losses.rs"]
 mod losses;
+#[path = "flows/password.rs"]
+mod password;
+#[path = "flows/password_others.rs"]
+mod password_others;
+#[path = "flows/product_hooks.rs"]
+mod product_hooks;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
+#[path = "flows/registration.rs"]
+mod registration;
+#[path = "flows/reset.rs"]
+mod reset;
 #[path = "flows/rows.rs"]
 mod rows;
+#[path = "flows/unactivated.rs"]
+mod unactivated;
 #[path = "flows/worker.rs"]
 mod worker;

@@ -8,6 +8,7 @@ mod account_support;
     reason = "the shared support module serves the other store targets too"
 )]
 mod database_support;
+mod no_email_codes_support;
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
@@ -18,22 +19,24 @@ use aster_forge_auth::mfa::{
     ImportedTotp, MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome, TotpImport,
     TotpImportSecret,
 };
-use aster_forge_auth::stage::{Cooldown, Mfa, Token};
+use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
+use aster_forge_auth::stage::{Cooldown, Token};
 use aster_forge_auth::verification::{
-    Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict,
-    CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, LinkKey, TokenKeys,
-    TokenTtl, VerificationPurpose, VerificationSubject, VerificationTokenStore,
+    Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodePolicy, CodeVerdict, CooldownKey,
+    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenKeys, TokenTtl,
+    VerificationPurpose, VerificationSubject, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns};
+use aster_forge_db::schema::{ForgeReady, ForgeStore};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 use database_support::{Backend, NoProduct, lock};
@@ -60,10 +63,11 @@ fn master() -> MasterKey {
 async fn ready(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> ForgeReady {
     let ready = run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::verification::migrations())
-            .extend(aster_forge_auth::mfa::migrations()),
+        no_email_codes_support::with_flow_tables(
+            ForgeMigrations::new()
+                .extend(aster_forge_auth::accounts::migrations())
+                .extend(aster_forge_auth::mfa::migrations()),
+        ),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -111,10 +115,7 @@ async fn issue_code_and_link(
 
 /// The token store under fixed keys.
 fn token_store(ready: &ForgeReady) -> VerificationTokenStore {
-    let keys = TokenKeys::new(
-        CodeHashKey::new(&[0x42; 32]).expect("key"),
-        LinkKey::new(&[0x24; 32]).expect("link key"),
-    );
+    let keys = TokenKeys::derive(&master());
     VerificationTokenStore::connect_with(ready, keys).expect("store")
 }
 
@@ -287,6 +288,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     .expect("account store");
     let keys = MfaSecretKeys::new(MasterKey::generate());
     let store = MfaStore::connect_with(&ready, keys.clone()).expect("store");
+    let flows = no_email_codes_support::flows(&ready, keys.clone(), &master(), clock.clone()).await;
     let totp_import = TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock.clone()));
     let limiter = GcraLimiter::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
@@ -322,18 +324,33 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
             .await
             .expect("import");
         for expected in [SecondFactorOutcome::Rejected.as_str(), "limited"] {
-            let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-                store
-                    .verify_totp_in(
-                        hold(&accounts, auth, ALICE).await.advance::<Mfa>().auth(),
-                        &budget,
-                        "canary",
-                    )
+            let account = accounts
+                .find_in(&db, ALICE)
+                .await
+                .expect("find")
+                .expect("seeded");
+            let first = FirstFactor::passkey(&account, PasskeyVerification::PresenceOnly);
+            let decided = with_transaction(&AuthConnection::new(&db), async |auth| {
+                let SignInLock::Pending(pending) = accounts
+                    .lock_first_factor(auth, &first)
                     .await
+                    .expect("lock")
+                else {
+                    panic!("the account may sign in");
+                };
+                no_email_codes_support::second_factor_in(
+                    &flows,
+                    &store,
+                    pending.advance::<aster_forge_auth::stage::Flow>(),
+                    SecondFactorInput::Totp("canary"),
+                    &budget,
+                )
+                .await
+                .map(|decision| decision.as_str())
             })
             .await
             .expect("verify");
-            assert_eq!(outcome.as_str(), expected);
+            assert_eq!(decided, expected);
         }
     })
     .await;

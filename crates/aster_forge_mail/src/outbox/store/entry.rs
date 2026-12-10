@@ -74,7 +74,7 @@ impl From<Model> for MailOutboxEntry {
     }
 }
 
-/// The listed and claimed rows `dispatch_due` works with: the model, so the claim can match the
+/// The listed and claimed rows the dispatcher works with: the model, so the claim can match the
 /// `state_version` the listing read. Delivery receives it as a [`MailOutboxEntry`].
 impl MailOutboxDispatchRow for Model {
     fn idempotency_key(&self) -> &IdempotencyKey {

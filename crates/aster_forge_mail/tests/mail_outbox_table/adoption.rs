@@ -76,7 +76,7 @@ impl MigratorTrait for Adopted {
 
 async fn adopt(
     db: &DatabaseConnection,
-) -> Result<aster_forge_db::ForgeReady, ForgeMigrationsError> {
+) -> Result<aster_forge_db::schema::ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<Adopted>(
         db,
         ForgeMigrations::new().extend(migrations()),
@@ -122,6 +122,7 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
         to_address: "legacy3@example.com".to_owned(),
         to_name: None,
         payload_json: StoredMailPayload::from("{}".to_owned()),
+        supersede: MailSupersede::Never,
     };
     assert_eq!(
         enqueue(store, db, legacy_request.clone())

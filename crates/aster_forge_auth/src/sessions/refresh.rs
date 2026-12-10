@@ -169,6 +169,10 @@ impl Sessions {
                 }))
             }
             Step::Reused => {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+                )]
                 session::Entity::update_many()
                     .col_expr(Column::RevokedAt, Expr::value(Some(now)))
                     .filter(Column::Id.eq(row.id.as_str()))
@@ -206,6 +210,10 @@ impl Sessions {
             .signer
             .sign_pair(&pair.claims(next.clone(), issued_at, access, refresh))
             .map_err(AccountStoreError::Signing)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         session::Entity::update_many()
             .col_expr(
                 Column::PreviousRefreshJti,
@@ -261,14 +269,14 @@ fn judge(
 }
 
 /// What every pair of one session carries.
-struct PairOf<'a> {
-    account: &'a crate::accounts::Account,
-    session: &'a crate::SessionId,
-    restriction: crate::tokens::Restriction,
+pub(super) struct PairOf<'a> {
+    pub(super) account: &'a crate::accounts::Account,
+    pub(super) session: &'a crate::SessionId,
+    pub(super) restriction: crate::tokens::Restriction,
 }
 
 impl PairOf<'_> {
-    fn claims(
+    pub(super) fn claims(
         &self,
         refresh_jti: RefreshJti,
         issued_at: DateTime<Utc>,

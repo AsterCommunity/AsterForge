@@ -35,6 +35,8 @@ struct Case {
     vary: Vary,
     custom: bool,
     outcome: Outcome,
+    /// The request's `Host` (also sent as `X-Forwarded-Host`): never what makes it same-origin.
+    host: &'static str,
 }
 
 fn cases() -> Vec<Case> {
@@ -47,6 +49,7 @@ fn cases() -> Vec<Case> {
         vary: Vary::Multiple,
         custom: true,
         outcome: Outcome::Rejected(CorsRejection::OriginNotAllowed),
+        host: "api.test",
     };
     let preflight = Case {
         method: "OPTIONS",
@@ -66,7 +69,7 @@ fn cases() -> Vec<Case> {
         outcome: Outcome::Rejected(CorsRejection::HeadersNotAllowed),
         ..preflight
     };
-    vec![
+    let mut cases = vec![
         actual,
         Case {
             origin: actual.origin,
@@ -112,11 +115,6 @@ fn cases() -> Vec<Case> {
             ..actual
         },
         Case {
-            origin: Some("http://api.test"),
-            outcome: Outcome::Handler,
-            ..actual
-        },
-        Case {
             origin: None,
             outcome: Outcome::Handler,
             ..actual
@@ -137,6 +135,25 @@ fn cases() -> Vec<Case> {
             ..actual
         },
         preflight,
+    ];
+    cases.extend(same_origin_cases(actual));
+    cases
+}
+
+/// Same-origin is the product-trusted origin only (`request_origin`), never the request's own
+/// `Host` or `X-Forwarded-Host`: the same on both stacks (#615 follow-up).
+fn same_origin_cases(actual: Case) -> [Case; 2] {
+    [
+        Case {
+            origin: Some("http://api.test"),
+            outcome: Outcome::Handler,
+            ..actual
+        },
+        Case {
+            origin: Some("http://spoofed.test"),
+            host: "spoofed.test",
+            ..actual
+        },
     ]
 }
 
@@ -358,7 +375,8 @@ async fn axum_wire(case: Case) -> Wire {
     let mut request = http::Request::builder()
         .method(case.method)
         .uri(case.path)
-        .header("host", "api.test");
+        .header("host", case.host)
+        .header("x-forwarded-host", case.host);
     for (name, value) in [
         ("origin", case.origin),
         ("access-control-request-method", case.requested_method),
@@ -403,6 +421,8 @@ async fn actix_wire(case: Case) -> Wire {
             }
         },
     )
+    // The same product-trusted origin as the Axum stack: never the request's Host (#615).
+    .request_origin(|_| Ok(Some("http://api.test".into())))
     .allowed_methods(["GET", "POST"])
     .allowed_headers(["content-type"]);
     if case.custom {
@@ -429,7 +449,8 @@ async fn actix_wire(case: Case) -> Wire {
     let mut request = test::TestRequest::default()
         .method(case.method.parse().unwrap())
         .uri(case.path)
-        .insert_header(("host", "api.test"));
+        .insert_header(("host", case.host))
+        .insert_header(("x-forwarded-host", case.host));
     for (name, value) in [
         ("origin", case.origin),
         ("access-control-request-method", case.requested_method),

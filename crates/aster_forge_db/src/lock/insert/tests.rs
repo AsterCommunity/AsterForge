@@ -293,6 +293,10 @@ async fn ensure_inserts_the_placeholder_or_keeps_the_row() {
     let now = crate::transaction::with_transaction(&db, async |txn| {
         let ensured = ensure_locked(txn, counted_row("n", 0), [counted::Column::Name]).await?;
         let first = clock.now(&ensured);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test fixture: changes the one row the transaction already holds"
+        )]
         counted::Entity::update_many()
             .col_expr(counted::Column::Hits, sea_orm::sea_query::Expr::value(5))
             .exec(txn)

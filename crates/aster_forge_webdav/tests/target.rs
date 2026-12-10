@@ -5,6 +5,7 @@
 //! statements of a path walk, and stamps each target with the number of the resolution that made
 //! it. The lock reads then show which resolution they were given.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -12,20 +13,18 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
-    methods::lock::{
-        enforce_parent_unlocked, enforce_unlocked, member_locks, refresh_lock, unlock,
-    },
+    methods::lock::{enforce_parent_unlocked, enforce_unlocked, lock, member_locks, unlock},
     methods::resource::{DavParentCollectionError, enforce_parent_collection, resolve_parent},
     methods::traversal::{
         DavDirectoryPageLimits, DavDirectoryPageState, DavNeverCancelled, read_next_directory_page,
     },
     path::DavPath,
     ports::backend::{
-        DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
-        DavDirectoryPageRequest, DavFileSystem, DavLock, DavLockAcquireRequest,
-        DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveFuture,
-        DavTarget, DavWriteError, FsError, FsFuture, LsFuture,
+        DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
+        DavDirectoryPage, DavDirectoryPageRequest, DavFileSystem, DavLock, DavLockAcquireRequest,
+        DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal, DavLockScope,
+        DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveError, DavTarget,
+        DavWriteError,
     },
     ports::credential::{
         DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
@@ -62,24 +61,20 @@ struct Meta {
 }
 
 impl DavMetaData for Meta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, FsError> {
-        Ok(NOW)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(NOW)
     }
 
     fn is_dir(&self) -> bool {
         self.is_dir
     }
 
-    fn etag(&self) -> Option<String> {
-        (!self.is_dir).then(|| "v1".to_owned())
-    }
-
-    fn created(&self) -> Result<SystemTime, FsError> {
-        Ok(NOW)
+    fn etag(&self) -> Option<DavEntityTag> {
+        (!self.is_dir).then(|| DavEntityTag::new("v1").expect("entity tag"))
     }
 }
 
@@ -132,65 +127,71 @@ impl Namespace {
 impl DavResolve for Namespace {
     type Target = Counted;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, Counted> {
-        // Walks from the root as an id-keyed backend does, and stops at the first missing
-        // collection with an unmapped target.
-        let mut ancestors = Vec::new();
-        let mut ancestor = path.parent();
-        while let Some(collection) = ancestor {
-            ancestor = collection.parent();
-            ancestors.push(collection);
-        }
-        let mapped = ancestors.iter().rev().all(|collection| {
-            *collection == DavPath::root() || self.collections.contains(collection.as_str())
-        }) && (*path == DavPath::root()
-            || self.collections.contains(path.as_str())
-            || self.files.contains(path.as_str()));
-        let mut resolved = self.resolved.lock().unwrap();
-        resolved.push(path.as_str().to_owned());
-        let target = Counted {
-            path: path.clone(),
-            resolution: resolved.len() - 1,
-            mapped,
-        };
-        Box::pin(async move { Ok(target) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<Counted, DavResolveError>> + Send {
+        std::future::ready({
+            // Walks from the root as an id-keyed backend does, and stops at the first missing
+            // collection with an unmapped target.
+            let mut ancestors = Vec::new();
+            let mut ancestor = path.parent();
+            while let Some(collection) = ancestor {
+                ancestor = collection.parent();
+                ancestors.push(collection);
+            }
+            let mapped = ancestors.iter().rev().all(|collection| {
+                *collection == DavPath::root() || self.collections.contains(collection.as_str())
+            }) && (*path == DavPath::root()
+                || self.collections.contains(path.as_str())
+                || self.files.contains(path.as_str()));
+            let mut resolved = self.resolved.lock().unwrap();
+            resolved.push(path.as_str().to_owned());
+            let target = Counted {
+                path: path.clone(),
+                resolution: resolved.len() - 1,
+                mapped,
+            };
+            Ok(target)
+        })
     }
 }
 
 impl DavFileSystem for Namespace {
-    fn metadata<'a>(&'a self, target: &'a Counted) -> FsFuture<'a, Box<dyn DavMetaData>> {
-        self.metadata_reads.lock().unwrap().push(target.resolution);
-        let path = target.path.as_str();
-        let found = if !target.mapped {
-            Err(FsError::NotFound)
-        } else if self.collections.contains(path) {
-            Ok(Box::new(Meta { is_dir: true }) as Box<dyn DavMetaData>)
-        } else if self.files.contains(path) {
-            Ok(Box::new(Meta { is_dir: false }) as Box<dyn DavMetaData>)
-        } else {
-            Err(FsError::NotFound)
-        };
-        Box::pin(async move { found })
+    type Metadata = Meta;
+
+    fn metadata(
+        &self,
+        target: &Counted,
+    ) -> impl Future<Output = Result<Meta, DavBackendError>> + Send {
+        std::future::ready({
+            self.metadata_reads.lock().unwrap().push(target.resolution);
+            let path = target.path.as_str();
+            if !target.mapped {
+                Err(DavBackendError::new(DavBackendErrorKind::NotFound))
+            } else if self.collections.contains(path) {
+                Ok(Meta { is_dir: true })
+            } else if self.files.contains(path) {
+                Ok(Meta { is_dir: false })
+            } else {
+                Err(DavBackendError::new(DavBackendErrorKind::NotFound))
+            }
+        })
     }
 
-    fn create_dir<'a>(
-        &'a self,
-        _path: &'a DavPath,
+    fn create_dir(
+        &self,
+        _target: &Counted,
         _credentials: DavMutationCredentials,
-    ) -> LsFuture<'a, Result<(), DavWriteError>> {
-        Box::pin(async { Ok(()) })
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 
 /// A listing of a resolved collection: each page starts from the target, never from a path.
 impl DavDirectoryEnumerator for Namespace {
-    type Collection = Counted;
     type Cursor = usize;
     type Entry = Member;
-
-    async fn collection_at(&self, path: &DavPath) -> Result<Counted, DavBackendError> {
-        Ok(self.resolve(path).await?)
-    }
 
     fn read_directory_page<'a>(
         &'a self,
@@ -230,7 +231,6 @@ enum LockRead {
     Conflicts(usize, DavTreeDepth),
     Remove(usize),
     Renew(usize),
-    Prepare(usize),
     Acquire(usize),
 }
 
@@ -277,84 +277,72 @@ impl<T: DavTarget> DavLockSystem for Locks<T> {
         Ok(NOW)
     }
 
-    fn prepare_lock<'a>(
-        &'a self,
-        target: &'a T,
-    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
-        self.record(target, LockRead::Prepare);
-        Box::pin(async { Ok(()) })
-    }
-
-    fn lock<'a>(
-        &'a self,
-        request: DavLockAcquireRequest<'a, T>,
-    ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>> {
-        self.record(request.target(), LockRead::Acquire);
-        let lock = DavLock {
-            token: TOKEN.to_owned(),
-            path: Box::new(request.target().path().clone()),
-            creator: Some(request.creator().clone()),
-            owner: None,
-            timeout_at: None,
-            timeout: request.timeout,
-            scope: request.scope,
-            depth: request.depth,
-        };
-        Box::pin(async move {
+    fn lock(
+        &self,
+        request: DavLockAcquireRequest<'_, T>,
+    ) -> impl Future<Output = Result<DavLockAcquireResult, DavLockError>> + Send {
+        std::future::ready({
+            self.record(request.target(), LockRead::Acquire);
             // The fake counts reads and doesn't model existence; no assertion here reads this.
             Ok(DavLockAcquireResult {
-                lock,
+                lock: DavLock {
+                    token: TOKEN.to_owned(),
+                    path: request.target().path().clone(),
+                    creator: Some(request.creator().clone()),
+                    owner: None,
+                    timeout_at: None,
+                    scope: request.scope(),
+                    depth: request.depth(),
+                },
                 resource_existed: true,
             })
         })
     }
 
-    fn unlock<'a>(
-        &'a self,
-        removal: DavLockRemoval<'a, T>,
-    ) -> LsFuture<'a, Result<(), DavLockError>> {
-        self.record(removal.target(), LockRead::Remove);
-        Box::pin(async { Ok(()) })
+    fn unlock(
+        &self,
+        removal: DavLockRemoval<'_, T>,
+    ) -> impl Future<Output = Result<(), DavLockError>> + Send {
+        std::future::ready({
+            self.record(removal.target(), LockRead::Remove);
+            Ok(())
+        })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        renewal: DavLockRenewal<'a, T>,
-        _timeout: Option<Duration>,
-    ) -> LsFuture<'a, Result<DavLock, DavLockError>> {
-        self.record(renewal.target(), LockRead::Renew);
-        let lock = self
-            .held
-            .iter()
-            .find(|lock| lock.token == renewal.token())
-            .cloned()
-            .ok_or(DavLockError::TokenMismatch);
-        Box::pin(async move { lock })
+    fn refresh(
+        &self,
+        renewal: DavLockRenewal<'_, T>,
+    ) -> impl Future<Output = Result<DavLock, DavLockError>> + Send {
+        std::future::ready({
+            self.record(renewal.target(), LockRead::Renew);
+            self.held
+                .iter()
+                .find(|lock| lock.token == renewal.token())
+                .cloned()
+                .ok_or(DavLockError::TokenMismatch)
+        })
     }
 
-    fn discover<'a>(
-        &'a self,
-        target: &'a T,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.record(target, LockRead::Discover);
-        Box::pin(async move { Ok(locks) })
+    fn discover(
+        &self,
+        target: &T,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(Ok(self.record(target, LockRead::Discover)))
     }
 
-    fn discover_members<'a>(
-        &'a self,
-        collection: &'a T,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.record(collection, LockRead::Members);
-        Box::pin(async move { Ok(locks) })
+    fn discover_members(
+        &self,
+        collection: &T,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(Ok(self.record(collection, LockRead::Members)))
     }
 
-    fn conflicting_locks<'a>(
-        &'a self,
-        target: &'a T,
+    fn conflicting_locks(
+        &self,
+        target: &T,
         depth: DavTreeDepth,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.record(target, |id| LockRead::Conflicts(id, depth));
-        Box::pin(async move { Ok(locks) })
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(Ok(self.record(target, |id| LockRead::Conflicts(id, depth))))
     }
 }
 
@@ -373,11 +361,10 @@ fn alice() -> DavPrincipal {
 fn alices_lock(root: &str) -> DavLock {
     DavLock {
         token: TOKEN.to_owned(),
-        path: Box::new(path(root)),
+        path: path(root),
         creator: Some(DavPrincipalId::new("alice").expect("principal id")),
         owner: None,
         timeout_at: None,
-        timeout: None,
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }
@@ -389,10 +376,9 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
         headers.insert("If", HeaderValue::from_str(value).expect("If value"));
         parse_if_header(&headers).expect("If grammar")
     });
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{target}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())
@@ -407,7 +393,8 @@ fn resolve_request<'h>(
     files: &Namespace,
     request: &'h DavRequestHead,
 ) -> DavRequestResource<'h, Counted> {
-    block_on(DavRequestResource::resolve(files, request)).expect("the request's resolution")
+    let target = block_on(files.resolve(request.target())).expect("the request's resolution");
+    DavRequestResource::bind(request, target).expect("the request's own path")
 }
 
 /// Evaluates the request's `If` header against its own resource.
@@ -605,38 +592,71 @@ fn a_move_preflight_resolves_each_of_its_four_resources_once() {
     );
 }
 
+/// A request to `target` with exactly `headers`, parsed as a transport does.
+fn request_with_headers(
+    method: DavMethod,
+    target: &str,
+    headers: &[(&str, &str)],
+) -> DavRequestHead {
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
+    let uri: http::Uri = format!("{PREFIX}{target}").parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        map.insert(
+            http::header::HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+            HeaderValue::from_str(value).expect("header value"),
+        );
+    }
+    DavRequestHead::parse_known_method(method, &target, &map).expect("request head")
+}
+
+const LOCKINFO: &str = r#"<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
+
 /// UNLOCK and a LOCK refresh find the lock through the request's target and hand the same target
 /// to the backend.
 #[test]
 fn unlock_and_refresh_read_the_request_target() {
     let files = Namespace::new(&["/locked/"], &[]);
     let locks = counted_locks(vec![alices_lock("/locked/")]);
-    let refreshing = request(DavMethod::Lock, "/locked/", Some(&format!("(<{TOKEN}>)")));
-    let resource = resolve_request(&files, &refreshing);
-    let target = resource.target();
-    let credentials = DavMutationCredentials::without_tokens(alice());
 
-    block_on(unlock(&locks, target, TOKEN, &credentials)).expect("alice removes her lock");
-    let credentials = block_on(resolve_mutation_credentials(
-        alice(),
+    let unlocking = request_with_headers(
+        DavMethod::Unlock,
+        "/locked/",
+        &[("Lock-Token", &format!("<{TOKEN}>"))],
+    );
+    let resource = resolve_request(&files, &unlocking);
+    let response = block_on(unlock(&files, &locks, &resource, alice(), PREFIX));
+    assert_eq!(response.status, http::StatusCode::NO_CONTENT);
+
+    let refreshing = request_with_headers(
+        DavMethod::Lock,
+        "/locked/",
+        &[("If", &format!("(<{TOKEN}>)"))],
+    );
+    let resource = resolve_request(&files, &refreshing);
+    let response = block_on(lock(
         &files,
         &locks,
         &resource,
+        alice(),
+        b"",
+        Duration::from_mins(1),
         PREFIX,
-    ))
-    .expect("If is true");
-    block_on(refresh_lock(&locks, target, TOKEN, None, &credentials))
-        .expect("alice refreshes her lock");
+    ));
+    assert_eq!(response.status, http::StatusCode::OK);
 
-    assert_eq!(files.resolved(), ["/locked/"]);
+    assert_eq!(files.resolved(), ["/locked/", "/locked/"]);
     let reads = [
         // UNLOCK finds the lock, then removes it.
         LockRead::Discover(0),
         LockRead::Remove(0),
         // The refresh's `If` header, then the refresh.
-        LockRead::Discover(0),
-        LockRead::Discover(0),
-        LockRead::Renew(0),
+        LockRead::Discover(1),
+        LockRead::Discover(1),
+        LockRead::Renew(1),
     ];
     assert_eq!(
         locks.reads(),
@@ -644,48 +664,32 @@ fn unlock_and_refresh_read_the_request_target() {
     );
 }
 
-/// A LOCK that creates a lock: the preflight, the parent check and the acquisition all read the
-/// request's one resolution, and the backend gets that resolution to start its transaction from.
+/// A LOCK that creates a lock: the parent check and the acquisition read the request's one
+/// resolution, and the backend gets that resolution to start its transaction from.
 #[test]
 fn a_lock_acquisition_reads_the_request_resource_once() {
     let files = Namespace::new(&["/folder/"], &[]);
     let locks = counted_locks(Vec::new());
-    let request = request(DavMethod::Lock, "/folder/new.txt", None);
+    let request = request_with_headers(DavMethod::Lock, "/folder/new.txt", &[("Depth", "0")]);
     let resource = resolve_request(&files, &request);
 
-    let acquired = block_on(async {
-        locks
-            .prepare_lock(resource.target())
-            .await
-            .expect("room for a lock");
-        let credentials = resolve_mutation_credentials(alice(), &files, &locks, &resource, PREFIX)
-            .await
-            .expect("no If header");
-        // A lock on an unmapped URL creates a resource, which changes the parent.
-        let parent = resolve_parent(&files, resource.target())
-            .await
-            .expect("parent");
-        enforce_parent_unlocked(&locks, &parent, &credentials)
-            .await
-            .expect("nothing locks the parent");
-        let acquire = DavLockAcquireRequest::new(
-            &resource,
-            None,
-            None,
-            DavLockScope::Exclusive,
-            DavTreeDepth::Zero,
-            credentials,
-        )
-        .expect("alice may lock");
-        locks.lock(acquire).await.expect("lock acquired")
-    });
+    let response = block_on(lock(
+        &files,
+        &locks,
+        &resource,
+        alice(),
+        LOCKINFO.as_bytes(),
+        Duration::from_mins(1),
+        PREFIX,
+    ));
 
-    assert_eq!(acquired.lock.path.as_str(), "/folder/new.txt");
+    assert_eq!(response.status, http::StatusCode::OK);
     assert_eq!(files.resolved(), ["/folder/new.txt", "/folder/"]);
+    // Whether the URL is mapped decides whether the parent's locks apply.
+    assert_eq!(*files.metadata_reads.lock().unwrap(), [0]);
     assert_eq!(
         locks.reads(),
         [
-            ("/folder/new.txt".to_owned(), LockRead::Prepare(0)),
             (
                 "/folder/".to_owned(),
                 LockRead::Conflicts(1, DavTreeDepth::Zero)
@@ -759,4 +763,35 @@ fn a_listing_resolves_its_collection_once_however_many_members_it_has() {
     // Every page lists the request's own resolution.
     assert_eq!(few_pages, [0]);
     assert_eq!(many_pages, [0, 0, 0]);
+}
+
+/// The product resolves the request's path once, before the method's headers are parsed (its
+/// capability snapshot needs the target), and binds that one resolution to the parsed head. A
+/// target resolved from another path is refused, so no check of the request reads another
+/// resource.
+#[test]
+fn one_resolution_before_the_head_serves_the_request() {
+    let files = Namespace::new(&[], &["/doc.txt", "/other.txt"]);
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
+    let uri: http::Uri = format!("{PREFIX}/doc.txt").parse().expect("request URI");
+    let request_target =
+        DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
+    // Before the head: the capability gate reads this target.
+    let target = block_on(files.resolve(request_target.target())).expect("resolution");
+    let head =
+        DavRequestHead::parse_known_method(DavMethod::Put, &request_target, &HeaderMap::new())
+            .expect("request head");
+    let resource = DavRequestResource::bind(&head, target).expect("the request's own target");
+    let locks = counted_locks(Vec::new());
+    assert_eq!(evaluate_if(&files, &locks, &resource), Ok(()));
+    assert_eq!(files.resolved(), ["/doc.txt"]);
+
+    let other = block_on(files.resolve(&path("/other.txt"))).expect("resolution");
+    let Err(mismatch) = DavRequestResource::bind(&head, other) else {
+        panic!("another path's target binds to no request");
+    };
+    assert_eq!(mismatch.request.as_str(), "/doc.txt");
+    assert_eq!(mismatch.target.as_str(), "/other.txt");
 }

@@ -51,6 +51,9 @@ pub enum DavErrorCondition {
     CannotRenameVersion,
     /// RFC 3253 optional immutable version delete precondition.
     NoVersionDelete,
+    /// RFC 4331 `quota-not-exceeded` precondition: "the request MUST NOT cause the allocated quota
+    /// to be exceeded" ([§6](https://www.rfc-editor.org/rfc/rfc4331#section-6)).
+    QuotaNotExceeded,
 }
 
 /// One `<D:response>` entry in a multistatus response.
@@ -97,21 +100,23 @@ impl DavMultiStatusItem {
     }
 }
 
-/// Protocol-visible lock values used to render `lockdiscovery`.
+/// One `DAV:activelock`, built only by
+/// [`active_lock`](crate::methods::lock::active_lock) from a stored lock and the lock port's
+/// clock, so every rendering of a lock agrees.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DavLockXml {
+pub(crate) struct DavLockXml {
     /// Raw lock token; the XML writer percent-encodes it for the href.
-    pub token: String,
+    pub(crate) token: String,
     /// The stored `DAV:owner` element.
-    pub owner: Option<DavXmlFragment>,
-    /// Negotiated timeout, or `None` for `Infinite`.
-    pub timeout: Option<Duration>,
+    pub(crate) owner: Option<DavXmlFragment>,
+    /// Time remaining, or `None` for `Infinite`.
+    pub(crate) timeout: Option<Duration>,
     /// Exclusive or shared.
-    pub scope: DavLockScope,
+    pub(crate) scope: DavLockScope,
     /// `0` or `infinity`.
-    pub depth: DavTreeDepth,
+    pub(crate) depth: DavTreeDepth,
     /// Encoded href of the lock root.
-    pub root_href: String,
+    pub(crate) root_href: String,
 }
 
 /// Creates a `DAV:` element using the conventional `D` prefix.
@@ -185,8 +190,7 @@ pub fn dav_supported_lock_element() -> DavXmlElement {
 }
 
 /// Creates the RFC 4918 `lockdiscovery` property value.
-#[must_use]
-pub fn dav_lock_discovery_element(locks: &[DavLockXml]) -> DavXmlElement {
+pub(crate) fn dav_lock_discovery_element(locks: &[DavLockXml]) -> DavXmlElement {
     let mut discovery = dav_element("lockdiscovery");
     discovery.children.extend(
         locks
@@ -198,13 +202,23 @@ pub fn dav_lock_discovery_element(locks: &[DavLockXml]) -> DavXmlElement {
 }
 
 /// Creates a complete LOCK response `<D:prop>` document.
-#[must_use]
-pub fn dav_lock_response_element(locks: &[DavLockXml]) -> DavXmlElement {
+pub(crate) fn dav_lock_response_element(locks: &[DavLockXml]) -> DavXmlElement {
     let mut prop = dav_element("prop");
     declare_dav_namespace(&mut prop);
     prop.children
         .push(DavXmlNode::Element(dav_lock_discovery_element(locks)));
     prop
+}
+
+/// `Second-N` of a remaining time ([RFC 4918 §10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)):
+/// rounded up, so a lock that still holds never shows `Second-0`, and at most `2^32-1` ("MUST NOT
+/// be greater than 2^32-1"), whatever expiry the product stored.
+fn timeout_seconds(remaining: Duration) -> String {
+    let seconds = remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() > 0))
+        .min(u64::from(u32::MAX));
+    format!("Second-{seconds}")
 }
 
 fn active_lock_element(lock: &DavLockXml) -> DavXmlElement {
@@ -236,10 +250,8 @@ fn active_lock_element(lock: &DavLockXml) -> DavXmlElement {
     }
     active.children.push(DavXmlNode::Element(dav_text_element(
         "timeout",
-        lock.timeout.map_or_else(
-            || "Infinite".to_owned(),
-            |timeout| format!("Second-{}", timeout.as_secs()),
-        ),
+        lock.timeout
+            .map_or_else(|| "Infinite".to_owned(), timeout_seconds),
     )));
 
     let mut token = dav_element("locktoken");
@@ -289,6 +301,7 @@ pub(crate) fn error_condition_parts(condition: &DavErrorCondition) -> (&'static 
         DavErrorCondition::CannotModifyVersion => ("cannot-modify-version", None),
         DavErrorCondition::CannotRenameVersion => ("cannot-rename-version", None),
         DavErrorCondition::NoVersionDelete => ("no-version-delete", None),
+        DavErrorCondition::QuotaNotExceeded => ("quota-not-exceeded", None),
     }
 }
 
