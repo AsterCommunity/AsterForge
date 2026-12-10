@@ -122,11 +122,12 @@ fn test_suite() -> &'static TestContainerSuite {
 
 /// Opens the writer only, as these tests need a bare connection.
 async fn pool(url: &str) -> DatabaseConnection {
-    aster_forge_db::Database::connect(&DatabaseConfig {
+    (DatabaseConfig {
         url: url.into(),
         pool_size: 4,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .map(|handles| handles.writer().clone())
@@ -325,11 +326,12 @@ async fn assert_the_check_is_one_query(url: &str) {
     use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
 
     let log = std::sync::Arc::new(StatementLog::default());
-    let handles = aster_forge_db::Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: url.into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .metrics(log.clone())
     .open()
     .await

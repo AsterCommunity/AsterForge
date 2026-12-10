@@ -32,8 +32,12 @@ pub trait TransactionEffects {
     fn finish(self, outcome: TransactionOutcome) -> impl Future<Output = ()> + Send;
 }
 
-/// Runs a transaction whose callback records side effects in `effects`, then
-/// applies them through [`TransactionEffects::finish`] with the outcome.
+/// Runs `operation` in one write transaction, as [`super::with_transaction`] does, and then
+/// applies the side effects outside the database it recorded in `effects` through
+/// [`TransactionEffects::finish`], exactly once, with the [`TransactionOutcome`]. Use it when
+/// a transaction also invalidates caches or deletes objects: an unknown commit outcome still
+/// runs the invalidation, and a rollback never deletes. It runs once on a connection only (never
+/// nested); to run it again after a deadlock use [`super::with_effects_retry`].
 ///
 /// The collector lives outside the transaction closure, so effects recorded
 /// before a failing statement or a failed commit are still applied for the
@@ -71,7 +75,7 @@ where
     S: TransactionSource<Connection: RootConnection>,
     X: TransactionEffects,
     F: for<'txn> AsyncFnOnce(S::Handle<'txn>, &mut X) -> std::result::Result<T, E>,
-    E: From<DbError> + std::fmt::Display,
+    E: From<DbError>,
 {
     let span = boundary_span(BoundaryKind::Transaction, Location::caller());
     async move {

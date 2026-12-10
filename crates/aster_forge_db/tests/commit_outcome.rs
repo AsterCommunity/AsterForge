@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::testing::commit_failure::fail_commit;
 use aster_forge_db::testing::interleave::Scenario;
-use aster_forge_db::transaction::test_support::fail_commit;
 use aster_forge_db::transaction::{
     Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
     with_transaction,
@@ -26,11 +26,12 @@ fn suite() -> &'static TestContainerSuite {
 }
 
 async fn pool(url: &str) -> DatabaseConnection {
-    aster_forge_db::Database::connect(&DatabaseConfig {
+    (DatabaseConfig {
         url: url.into(),
         pool_size: 4,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .expect("test database should connect")

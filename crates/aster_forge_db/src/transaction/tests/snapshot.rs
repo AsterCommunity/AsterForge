@@ -6,7 +6,7 @@ use super::super::{begin_read_snapshot, rollback, with_read_snapshot};
 use super::ProductError;
 use crate::DbError;
 use crate::ExecuteSql as _;
-use crate::connection::{Database, DatabaseConfig, DbHandles};
+use crate::connection::{DatabaseConfig, DbHandles};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 
@@ -18,7 +18,8 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = Database::connect(&cfg)
+    let mut handles = cfg
+        .opener()
         .open()
         .await
         .expect("sqlite writer should connect");

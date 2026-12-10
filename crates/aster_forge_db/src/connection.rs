@@ -112,7 +112,7 @@ pub const DEFAULT_POOL_SIZE: u32 = 10;
 /// The default [`DatabaseConfig::retry_count`] and [`DatabaseConfigInput::retry_count`].
 pub const DEFAULT_RETRY_COUNT: u32 = 3;
 
-/// Database connection configuration: what [`Database::connect`] opens. The URL is always set;
+/// Database connection configuration: what [`DatabaseConfig::opener`] opens. The URL is always set;
 /// a product's `[database]` section is a [`DatabaseConfigInput`] that
 /// [`DatabaseConfigInput::resolve`] turns into this.
 #[derive(Clone, Debug)]
@@ -126,16 +126,7 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// A config for `url` with [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
-    pub fn new(url: impl Into<String>) -> Self {
-        Self {
-            url: DatabaseUrl::Url(url.into()),
-            pool_size: DEFAULT_POOL_SIZE,
-            retry_count: DEFAULT_RETRY_COUNT,
-        }
-    }
-
-    /// Checks the configuration without connecting. [`Database::connect`]'s `open` runs this
+    /// Checks the configuration without connecting. [`DatabaseConfig::opener`]'s `open` runs this
     /// first, so a bad configuration fails before any retry loop.
     ///
     /// # Errors
@@ -148,20 +139,6 @@ impl DatabaseConfig {
     pub fn validate(&self) -> Result<()> {
         validate_url(&self.url)?;
         validate_pool_size(self.pool_size)
-    }
-
-    /// A config from a base URL and raw credentials, with [`DEFAULT_POOL_SIZE`] and
-    /// [`DEFAULT_RETRY_COUNT`].
-    pub fn with_credentials(
-        base_url: impl Into<String>,
-        username: Option<String>,
-        password: Option<String>,
-    ) -> Self {
-        Self {
-            url: DatabaseUrl::credentials(base_url, username, password),
-            pool_size: DEFAULT_POOL_SIZE,
-            retry_count: DEFAULT_RETRY_COUNT,
-        }
     }
 }
 
@@ -341,10 +318,8 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
     Ok(())
 }
 
-/// Entry point for opening database handles.
-///
-/// Opening wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
-/// and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
+/// Opening database handles ([`DatabaseConfig::opener`]) wraps `SeaORM` connection creation with
+/// retry behavior, optional metrics callbacks, and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
 /// serialization is explicit, while read-only handles can still be split out when the URL supports
 /// it.
 ///
@@ -353,7 +328,8 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 /// #     config: &aster_forge_db::DatabaseConfig,
 /// #     recorder: aster_forge_db::SharedDbMetricsRecorder,
 /// # ) -> aster_forge_db::Result<()> {
-/// let mut db = aster_forge_db::Database::connect(config)
+/// let mut db = config
+///     .opener()
 ///     .metrics(recorder)
 ///     .open()
 ///     .await?;
@@ -363,22 +339,20 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone, Copy)]
-pub struct Database;
-
-impl Database {
-    /// Starts opening a database from `config`. Without [`DatabaseOpen::metrics`] the handles
-    /// record no database metrics.
+impl DatabaseConfig {
+    /// The builder that opens a database from this configuration: `.metrics(..)` optionally,
+    /// then `.open().await`. Without [`DatabaseOpen::metrics`] the handles record no database
+    /// metrics.
     #[must_use = "call .open().await to connect"]
-    pub fn connect(config: &DatabaseConfig) -> DatabaseOpen {
+    pub fn opener(&self) -> DatabaseOpen {
         DatabaseOpen {
-            config: config.clone(),
+            config: self.clone(),
             metrics: None,
         }
     }
 }
 
-/// Builder returned by [`Database::connect`].
+/// Builder returned by [`DatabaseConfig::opener`].
 #[derive(Clone)]
 #[must_use = "call .open().await to connect"]
 pub struct DatabaseOpen {
@@ -657,17 +631,6 @@ async fn connect_split_reader(handles: &DbHandles) -> Result<Option<DatabaseConn
     };
     aster_forge_logging::debug!(split = false, reason, "database read/write split decided");
     Ok(None)
-}
-
-/// Pings `db`, the primitive behind the standard database health check
-/// (`aster_forge_runtime`'s `db` feature registers it as a runtime component).
-///
-/// # Errors
-///
-/// Returns an error when the database operation fails.
-pub async fn ping_database(db: &DatabaseConnection) -> Result<()> {
-    aster_forge_logging::trace!("pinging database health check");
-    db.ping().await.map_err(DbError::from)
 }
 
 /// Returns the first close failure after both pools have been asked to close.

@@ -7,7 +7,7 @@
 //! pagination, never `OFFSET`), so each page costs one bounded query however deep it is.
 
 use aster_forge_api::SortOrder;
-use aster_forge_db::sort::{order_by_column_with_id, order_by_id};
+use aster_forge_db::sort::{order_by_column, order_by_column_with_id};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, Select};
 
@@ -159,7 +159,7 @@ pub(crate) fn keyset(
 /// `query` in `order`: the key (nullable keys `NULL` last), then `id`, in one direction.
 fn ordered(mut query: Select<Entity>, order: AuditLogOrder) -> Select<Entity> {
     let column = match order.key {
-        AuditLogSortKey::Id => return order_by_id(query, Column::Id, order.direction),
+        AuditLogSortKey::Id => return order_by_column(query, Column::Id, order.direction),
         AuditLogSortKey::CreatedAt => Column::CreatedAt,
         AuditLogSortKey::UserId => Column::UserId,
         AuditLogSortKey::Action => Column::Action,

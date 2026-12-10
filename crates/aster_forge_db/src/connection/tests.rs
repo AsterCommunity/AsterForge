@@ -68,8 +68,16 @@ fn a_url_requiring_tls_needs_a_backend() {
 #[test]
 fn defaults_are_shared() {
     let configs = [
-        DatabaseConfig::new("sqlite::memory:"),
-        DatabaseConfig::with_credentials("postgres://db.example/app", None, None),
+        DatabaseConfig {
+            url: "sqlite::memory:".into(),
+            pool_size: crate::DEFAULT_POOL_SIZE,
+            retry_count: crate::DEFAULT_RETRY_COUNT,
+        },
+        DatabaseConfig {
+            url: DatabaseUrl::credentials("postgres://db.example/app", None, None),
+            pool_size: crate::DEFAULT_POOL_SIZE,
+            retry_count: crate::DEFAULT_RETRY_COUNT,
+        },
         DatabaseConfigInput::default()
             .resolve("sqlite::memory:")
             .unwrap(),
@@ -204,7 +212,13 @@ fn supported_schemes_of_compiled_backends_pass_validation() {
         .into_iter()
         .filter(|(.., compiled)| *compiled)
     {
-        DatabaseConfig::new(url).validate().unwrap_or_else(|error| {
+        DatabaseConfig {
+            url: url.into(),
+            pool_size: crate::DEFAULT_POOL_SIZE,
+            retry_count: crate::DEFAULT_RETRY_COUNT,
+        }
+        .validate()
+        .unwrap_or_else(|error| {
             panic!("{url}: {error}");
         });
     }
@@ -239,11 +253,12 @@ async fn uncompiled_backends_are_refused_before_connecting() {
         let error = input.resolve("unused").unwrap_err();
         assert!(expected(&error), "{url}: {error:?}");
         let config = DatabaseConfig {
+            url: url.into(),
+            pool_size: crate::DEFAULT_POOL_SIZE,
             retry_count: 10,
-            ..DatabaseConfig::new(url)
         };
         let started = std::time::Instant::now();
-        let error = super::Database::connect(&config).open().await.unwrap_err();
+        let error = config.opener().open().await.unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert!(expected(&error), "{url}: {error:?}");
         assert!(!error.is_retryable());
@@ -316,7 +331,7 @@ async fn unsupported_schemes_are_rejected_before_connecting() {
             retry_count: 10,
         };
         let started = std::time::Instant::now();
-        let error = super::Database::connect(&config).open().await.unwrap_err();
+        let error = config.opener().open().await.unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert!(expected(&error), "{url:?}: {error:?}");
         assert!(!error.is_retryable());
@@ -387,14 +402,18 @@ fn credentialed_database_url_deserializes_without_serializing_secrets() {
 #[tokio::test]
 async fn invalid_credentialed_database_url_is_a_typed_configuration_error() {
     let raw_password = "raw#database-secret";
-    let mut config = DatabaseConfig::with_credentials(
-        "postgres://existing@db.example/app",
-        Some("replacement".to_string()),
-        Some(raw_password.to_string()),
-    );
+    let mut config = DatabaseConfig {
+        url: DatabaseUrl::credentials(
+            "postgres://existing@db.example/app",
+            Some("replacement".to_string()),
+            Some(raw_password.to_string()),
+        ),
+        pool_size: crate::DEFAULT_POOL_SIZE,
+        retry_count: crate::DEFAULT_RETRY_COUNT,
+    };
     config.retry_count = 10;
 
-    let error = super::Database::connect(&config).open().await.unwrap_err();
+    let error = config.opener().open().await.unwrap_err();
     assert!(
         matches!(
             error,
@@ -631,11 +650,12 @@ async fn sqlite_connector_accepts_windows_style_urls() {
         "sqlite://windows\\sqlite-url-{}?mode=memory&cache=shared",
         uuid::Uuid::new_v4()
     );
-    let handles = super::Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: url.into(),
         pool_size: 10,
         retry_count: 3,
     })
+    .opener()
     .open()
     .await
     .expect("sqlite connection should succeed for Windows-style URL");
@@ -655,7 +675,8 @@ async fn sqlite_memory_handles_use_single_connection() {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = super::Database::connect(&cfg)
+    let mut handles = cfg
+        .opener()
         .open()
         .await
         .expect("sqlite memory writer should connect");
@@ -689,7 +710,8 @@ async fn sqlite_reader_pool_is_query_only() {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = super::Database::connect(&cfg)
+    let mut handles = cfg
+        .opener()
         .open()
         .await
         .expect("sqlite writer should connect");
@@ -730,7 +752,8 @@ async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = super::Database::connect(&cfg)
+    let mut handles = cfg
+        .opener()
         .open()
         .await
         .expect("sqlite writer should connect");
@@ -801,11 +824,12 @@ fn the_busy_timeout_pragma_sets_the_logged_timeout() {
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_and_single_handles_have_no_dedicated_connection() {
-    let handles = crate::Database::connect(&crate::DatabaseConfig {
+    let handles = (crate::DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .unwrap();

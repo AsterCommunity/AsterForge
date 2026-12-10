@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 
 use aster_forge_api::SortOrder;
 use aster_forge_db::bind_limit::items_per_statement;
-use aster_forge_db::sort::{order_by_column_with_id, order_by_id};
+use aster_forge_db::sort::{order_by_column, order_by_column_with_id};
 use sea_orm::ExprTrait as _;
 use sea_orm::sea_query::{Expr, IntoColumnRef, LikeExpr, NullOrdering, Order, Query};
 use sea_orm::{
@@ -177,7 +177,7 @@ fn keyset(
         Some(cursor) => query.filter(after(cursor)),
     };
     let column = match order.key {
-        AccountSortKey::Id => return order_by_id(query, Column::Id, order.direction),
+        AccountSortKey::Id => return order_by_column(query, Column::Id, order.direction),
         AccountSortKey::Username => Column::Username,
         AccountSortKey::Email => {
             // A row without an address sorts after every address, on every database.
@@ -186,7 +186,7 @@ fn keyset(
                 SortOrder::Desc => (Order::Desc, NullOrdering::First),
             };
             let query = query.order_by_with_nulls(Column::Email, direction, nulls);
-            return order_by_id(query, Column::Id, order.direction);
+            return order_by_column(query, Column::Id, order.direction);
         }
         AccountSortKey::Status => Column::Status,
         AccountSortKey::CreatedAt => Column::CreatedAt,
