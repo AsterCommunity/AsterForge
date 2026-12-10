@@ -1818,8 +1818,8 @@ cutover: stop old instances before the new one migrates. (#139)
     a stored value cannot forge a line), at most 100, then how many more. `NameKeyColumnsError`
     reports through it; its text is unchanged. `aster_forge_auth`'s account import checks its
     configured names with `is_plain_identifier` (lowercase on top), and the account and TOTP
-    imports write their refusal reports through `RefusalReport`: the same text, with control
-    characters in a refused value now escaped.
+    imports write their refusal reports through `RefusalReport`, with the same text (their values
+    were already written escaped; the report's own escaping is a second guard).
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
