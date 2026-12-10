@@ -290,12 +290,17 @@ async fn lock_rows(
 async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
     let mut removed = 0;
     for key in keys {
-        removed += cooldown::Entity::delete_many()
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: one allowance slot by its full primary key, under the lock the caller holds"
+        )]
+        let deleted = cooldown::Entity::delete_many()
             .filter(row_of(key))
             .exec(db)
             .await
             .map_err(database)?
             .rows_affected;
+        removed += deleted;
     }
     Ok(removed)
 }
@@ -355,6 +360,10 @@ impl CooldownStore {
         let digest = self
             .key
             .digest(&VerificationSubject::encoded_account(txn.account()));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let removed = cooldown::Entity::delete_many()
             .filter(cooldown::Column::SubjectDigest.eq(digest))
             .exec(&txn.transaction())

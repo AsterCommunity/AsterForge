@@ -95,6 +95,10 @@ impl CooldownStore {
         for window in &windows {
             let free_again = storable(now + TimeDelta::seconds(i64::from(window.period_secs)))
                 .map_err(|_| CooldownStoreError::Clock)?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+            )]
             cooldown::Entity::update_many()
                 .col_expr(cooldown::Column::AvailableAt, Expr::value(free_again))
                 .filter(slot_row(purpose, window.key))
