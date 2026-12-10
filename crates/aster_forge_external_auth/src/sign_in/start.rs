@@ -1,0 +1,208 @@
+//! Starting a sign-in through a provider and taking its callback: [`ExternalFlows::start_login`],
+//! [`ExternalFlows::begin_callback`].
+
+use aster_forge_auth::AuthConnection;
+use aster_forge_auth::stage::Flow;
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use chrono::{DateTime, Utc};
+use rand::RngExt as _;
+
+use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
+use crate::flow::ExternalAuthCallback;
+use crate::provider::{ExternalAuthProviderConfig, ExternalAuthProviderDriver};
+use crate::store::ProviderId;
+use crate::store::flows::{BrowserBinding, FlowLifetime, LoginFlow, NewLoginFlow, StateHash};
+
+/// How long a login flow waits for its callback: 10 minutes.
+const LOGIN_FLOW_SECS: u32 = 600;
+
+/// The most browser cookies a callback is checked against: a browser with several sign-ins
+/// started keeps one cookie each, so the product names each sign-in's cookie apart (a suffix per
+/// flow); with one fixed name, a second start overwrites the first, whose callback is then
+/// refused.
+pub const MAX_BROWSER_PROOFS: usize = 8;
+
+/// A started sign-in: send the browser to `authorization_url`, with `browser_secret` in a new
+/// `HttpOnly`, `SameSite=Lax`, `__Host-` cookie. On plain HTTP the cookie can't carry the
+/// `__Host-` prefix, and loses its guarantee (no subdomain or other path can set it): a
+/// development setup only. `Debug` hides the secret.
+pub struct LoginStart {
+    /// Where to send the browser.
+    pub authorization_url: String,
+    /// The cookie's value: only this browser continues the sign-in.
+    pub browser_secret: String,
+    /// When the sign-in stops waiting for its callback: the cookie's expiry.
+    pub expires_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for LoginStart {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoginStart")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The browser's sign-in cookie values, at most [`MAX_BROWSER_PROOFS`] (the rest are ignored).
+#[derive(Clone, Copy)]
+pub struct BrowserProofs<'a>(&'a [&'a str]);
+
+impl<'a> BrowserProofs<'a> {
+    /// The cookie values the request carried.
+    #[must_use]
+    pub const fn new(values: &'a [&'a str]) -> Self {
+        Self(values)
+    }
+
+    fn bindings(self) -> impl Iterator<Item = BrowserBinding> + 'a {
+        self.0
+            .iter()
+            .take(MAX_BROWSER_PROOFS)
+            .map(|value| BrowserBinding::of(value))
+    }
+}
+
+impl std::fmt::Debug for BrowserProofs<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrowserProofs")
+            .field("count", &self.0.len())
+            .finish()
+    }
+}
+
+/// A callback whose login flow was consumed in the browser that started it: exchange its code with
+/// the driver ([`Self::exchange`]), with no transaction open, then
+/// [`ExternalFlows::finish_callback`].
+#[derive(Debug)]
+pub struct LoginCallback {
+    pub(super) flow: LoginFlow,
+}
+
+impl LoginCallback {
+    /// The provider the sign-in started with.
+    #[must_use]
+    pub const fn provider(&self) -> ProviderId {
+        self.flow.provider()
+    }
+
+    /// Where the browser goes after the sign-in.
+    #[must_use]
+    pub fn return_path(&self) -> &str {
+        self.flow.return_path()
+    }
+
+    /// The driver's callback for the provider's `code`.
+    #[must_use]
+    pub fn exchange(&self, code: String) -> ExternalAuthCallback {
+        ExternalAuthCallback {
+            code,
+            nonce: self.flow.nonce().map(str::to_owned),
+            pkce_verifier: self.flow.pkce_verifier().map(str::to_owned),
+            redirect_uri: self.flow.redirect_uri().to_owned(),
+        }
+    }
+}
+
+impl<H: ExternalHooks> ExternalFlows<H> {
+    /// Starts a sign-in through `provider` with `driver`: the authorization URL for
+    /// `redirect_uri`, and the login flow (the state's hash, the browser's binding, the nonce and
+    /// PKCE verifier, `return_path`, already normalized by the product) for 10 minutes.
+    ///
+    /// # Errors
+    ///
+    /// [`ExternalFlowError::Driver`] when the driver failed, a store's error.
+    pub async fn start_login(
+        &self,
+        provider: &ExternalAuthProviderConfig,
+        driver: &dyn ExternalAuthProviderDriver,
+        redirect_uri: &str,
+        return_path: &str,
+    ) -> Result<LoginStart, ExternalFlowError<H::Error>> {
+        let started = driver.start_authorization(provider, redirect_uri).await?;
+        let browser_secret = random_token();
+        let (state, binding) = (
+            StateHash::of(&started.state),
+            BrowserBinding::of(&browser_secret),
+        );
+        let lifetime = FlowLifetime::from_secs(LOGIN_FLOW_SECS)?;
+        let flows = &self.stores.flows;
+        let expires_at = with_transaction_retrying(
+            &AuthConnection::new(&self.stores.db),
+            &self.retry,
+            |Attempt { txn, .. }| {
+                let new = NewLoginFlow {
+                    state: &state,
+                    binding: &binding,
+                    provider: ProviderId::new(provider.id),
+                    nonce: started.nonce.as_deref(),
+                    pkce_verifier: started.pkce_verifier.as_deref(),
+                    redirect_uri,
+                    return_path,
+                };
+                Box::pin(async move {
+                    flows
+                        .insert_login_in(&txn.advance::<Flow>(), new, lifetime)
+                        .await
+                        .map_err(ExternalFlowError::Store)
+                })
+            },
+            |error: &ExternalFlowError<H::Error>| error.is_retryable(|_| false),
+        )
+        .await?;
+        Ok(LoginStart {
+            authorization_url: started.authorization_url,
+            browser_secret,
+            expires_at,
+        })
+    }
+
+    /// Takes the callback of `state` in the browser that started it (one of `browser`'s
+    /// cookies): consumes its login flow, once. `None` for an unknown, used or expired flow, or
+    /// another browser's: "start again".
+    ///
+    /// # Errors
+    ///
+    /// A store's error.
+    pub async fn begin_callback(
+        &self,
+        state: &str,
+        browser: BrowserProofs<'_>,
+    ) -> Result<Option<LoginCallback>, ExternalFlowError<H::Error>> {
+        let state = StateHash::of(state);
+        let flows = &self.stores.flows;
+        let found = with_transaction_retrying(
+            &AuthConnection::new(&self.stores.db),
+            &self.retry,
+            |Attempt { txn, .. }| {
+                let state = &state;
+                Box::pin(async move {
+                    let txn = txn.advance::<Flow>();
+                    for binding in browser.bindings() {
+                        if let Some(flow) = flows.consume_login_in(&txn, state, &binding).await? {
+                            return Ok(Some(flow));
+                        }
+                    }
+                    Ok::<_, ExternalFlowError<H::Error>>(None)
+                })
+            },
+            |error: &ExternalFlowError<H::Error>| error.is_retryable(|_| false),
+        )
+        .await?;
+        Ok(found.map(|flow| LoginCallback { flow }))
+    }
+}
+
+/// A random 256-bit token, as lowercase hex: a browser secret or a pending flow's token.
+pub(super) fn random_token() -> String {
+    let mut bytes = [0_u8; 32];
+    rand::rng().fill(&mut bytes);
+    bytes
+        .iter()
+        .fold(String::with_capacity(64), |mut token, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(token, "{byte:02x}");
+            token
+        })
+}

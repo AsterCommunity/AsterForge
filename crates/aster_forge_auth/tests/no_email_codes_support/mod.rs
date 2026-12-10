@@ -122,6 +122,16 @@ impl AccountHooks for NoEmailCodes {
         std::future::ready(Ok(false))
     }
 
+    fn account_created_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        _account: &Account,
+        _display_name: Option<&str>,
+        _context: &(),
+    ) -> impl Future<Output = Result<(), Never>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn account_recovered_in(
         &self,
         _txn: &AuthTxn<'_, Identity>,

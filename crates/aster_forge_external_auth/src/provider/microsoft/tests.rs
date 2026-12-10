@@ -41,6 +41,8 @@ fn microsoft_profile_overrides_force_email_unverified() {
         email_verified: true,
         display_name: Some("User".to_string()),
         preferred_username: None,
+        tenant: None,
+        domain_owner_verified: false,
     };
 
     apply_microsoft_profile_overrides(&mut profile);
@@ -307,4 +309,147 @@ fn microsoft_issuer_validation_rejects_mismatches() {
             "{configured} should reject {token}: {error:?}"
         );
     }
+}
+
+fn single_tenant(tenant: &str) -> ExternalAuthProviderConfig {
+    let mut provider = provider();
+    provider.options.microsoft = Some(crate::provider::MicrosoftExternalAuthProviderOptions::new(
+        tenant,
+    ));
+    provider
+}
+
+/// A trusted tenant (m5, O45): only a Microsoft provider configured with that one tenant; a
+/// multi-tenant alias, another kind and another tenant are refused with the reason.
+#[test]
+fn a_trusted_tenant_is_the_configured_single_tenant() {
+    let refused = |provider: &ExternalAuthProviderConfig, tenant: &str| match trusted_tenant(
+        provider, tenant,
+    ) {
+        Err(ExternalAuthError::InvalidInput {
+            field: "trusted_tenant",
+            problem,
+        }) => problem,
+        other => panic!("refused, not {other:?}"),
+    };
+    let trusted = trusted_tenant(&single_tenant(TENANT_ID), &TENANT_ID.to_ascii_uppercase())
+        .expect("the configured tenant");
+    assert_eq!(trusted.as_str(), TENANT_ID);
+    for alias in ["common", "organizations", "consumers", "not-a-tenant"] {
+        assert_eq!(
+            refused(&single_tenant(TENANT_ID), alias),
+            ExternalAuthFieldProblem::NotSingleTenant,
+            "{alias}"
+        );
+    }
+    assert_eq!(
+        refused(&single_tenant(OTHER_TENANT_ID), TENANT_ID),
+        ExternalAuthFieldProblem::NotConfiguredTenant
+    );
+    for alias in ["common", "organizations"] {
+        assert_eq!(
+            refused(&single_tenant(alias), TENANT_ID),
+            ExternalAuthFieldProblem::NotConfiguredTenant,
+            "a multi-tenant provider: {alias}"
+        );
+    }
+    let mut google = single_tenant(TENANT_ID);
+    google.provider_kind = ExternalAuthProviderKind::Google;
+    assert_eq!(
+        refused(&google, TENANT_ID),
+        ExternalAuthFieldProblem::NotSupported
+    );
+}
+
+/// The tenant `token_tenant` reads from the compact `token`.
+fn tenant_of(token: &str, issuer: &str) -> Option<MicrosoftTenantId> {
+    verified_payload(token)
+        .as_ref()
+        .and_then(|payload| token_tenant(payload, issuer))
+}
+
+/// The tenant a verified token reports: its `tid`, only when its issuer is that tenant's.
+#[test]
+fn a_token_reports_the_tenant_that_issued_it() {
+    use base64::Engine as _;
+    let token = |claims: serde_json::Value| {
+        let encode = |value: &serde_json::Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+        };
+        format!(
+            "{}.{}.c2lnbmF0dXJl",
+            encode(&serde_json::json!({ "alg": "RS256" })),
+            encode(&claims)
+        )
+    };
+    let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
+    assert_eq!(
+        tenant_of(&token(serde_json::json!({ "tid": TENANT_ID })), &issuer)
+            .map(|tenant| tenant.as_str().to_owned()),
+        Some(TENANT_ID.to_owned())
+    );
+    assert_eq!(
+        tenant_of(
+            &token(serde_json::json!({ "tid": TENANT_ID.to_ascii_uppercase() })),
+            &issuer
+        )
+        .map(|tenant| tenant.as_str().to_owned()),
+        Some(TENANT_ID.to_owned()),
+        "case"
+    );
+    assert_eq!(
+        tenant_of(
+            &token(serde_json::json!({ "tid": OTHER_TENANT_ID })),
+            &issuer
+        ),
+        None,
+        "another tenant's tid"
+    );
+    assert_eq!(
+        tenant_of(&token(serde_json::json!({ "tid": "common" })), &issuer),
+        None
+    );
+    assert_eq!(tenant_of(&token(serde_json::json!({})), &issuer), None);
+    assert_eq!(
+        tenant_of(
+            &token(serde_json::json!({ "tid": TENANT_ID })),
+            "https://login.microsoftonline.com/common/v2.0"
+        ),
+        None,
+        "an issuer of no tenant"
+    );
+}
+
+/// Only the tenant's own member with a domain the tenant verified vouches for the address: a B2B
+/// guest (`idp` of another issuer, or `acct` 1) and a token without `xms_edov` `true` don't.
+#[test]
+fn only_a_member_with_a_verified_domain_vouches() {
+    let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
+    let vouches = |claims: serde_json::Value| member_with_verified_domain(&claims, &issuer);
+    assert!(vouches(serde_json::json!({ "xms_edov": true })), "a member");
+    assert!(
+        vouches(serde_json::json!({ "xms_edov": true, "acct": 0, "idp": issuer })),
+        "a member, the claims explicit"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": true, "idp": "https://sts.windows.net/other/" })),
+        "a guest homed in another tenant"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": true, "idp": "live.com" })),
+        "a guest with a personal account"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": true, "acct": 1 })),
+        "acct 1: a guest"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": false })),
+        "not verified"
+    );
+    assert!(!vouches(serde_json::json!({})), "no xms_edov: fails closed");
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": "true" })),
+        "only the boolean"
+    );
 }

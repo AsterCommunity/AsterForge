@@ -1,0 +1,220 @@
+//! First callbacks at once (`PostgreSQL`, `MySQL`), each on its own connection: two of one
+//! identity create one account, the other answers "sign in to link"; an identity linked while a
+//! creation was under way signs in through the link. Never an error.
+
+use std::sync::Arc;
+
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
+use aster_forge_validation::identity::username::UsernamePolicy;
+
+use aster_forge_auth::accounts::AccountLock;
+use aster_forge_auth::stage::Identity;
+use aster_forge_auth::{AccountId, AuthConnection};
+use aster_forge_db::transaction::with_transaction;
+
+use super::{
+    ExternalSignIn, SignedInHow, World, callback, flows_on, links_of, migrate_all, profile, scalar,
+    world_on,
+};
+use crate::sign_in::ExternalFlows;
+use crate::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
+use crate::store::{IdentityNamespace, IdentitySubject};
+use crate::testing::{Backend, racing_connections};
+use aster_forge_test::database::TestDatabase;
+
+/// The external flows of `world`'s product on a connection of their own, and its session.
+async fn second_flows(
+    database: &TestDatabase,
+    world: &World,
+) -> (
+    ExternalFlows<super::Product>,
+    Session,
+    sea_orm::DatabaseConnection,
+) {
+    let connection = racing_connections(database, &world.db, 1)
+        .await
+        .pop()
+        .expect("a connection");
+    let session = Session::of(&connection)
+        .await
+        .expect("the session")
+        .expect("a server session");
+    let ready = migrate_all(&connection).await;
+    let flows = flows_on(
+        &connection,
+        &ready,
+        &world.product,
+        UsernamePolicy::ASCII_4_TO_16,
+    )
+    .await;
+    (flows, session, connection)
+}
+
+/// An account created through the flows: the first-account row is written once, so racing
+/// creations below wait on the keys under test, not on that row.
+async fn first_account(world: &World) {
+    let _created = super::finish(world, &profile("warm", Some("warm@mail.example"), true)).await;
+    world.product.0.created.lock().expect("created").clear();
+}
+
+/// The first holds its new account, uncommitted, in the profile hook. The second (another
+/// username) judges the identity new, creates its account and waits on the first's uncommitted
+/// address, which the probe sees; once the first commits, the second finds the address taken,
+/// judges the address again, and answers "sign in to link".
+pub(super) async fn two_first_callbacks_create_one_account(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    first_account(&world).await;
+    let (flows, session, connection) = second_flows(&database, &world).await;
+    let (reached, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    *world.product.0.pause.lock().expect("pause") = Some((reached.clone(), release.clone()));
+    let claims = profile("race", Some("racer@mail.example"), true);
+    let mut other_name = claims.clone();
+    other_name.preferred_username = Some("racer".to_owned());
+    let first_callback = callback(&world, super::PROVIDER).await;
+    let second_callback = callback(&world, super::PROVIDER).await;
+    let first = tokio::spawn({
+        let world = world.clone();
+        async move {
+            world
+                .flows
+                .finish_callback(first_callback, &claims, &"first")
+                .await
+        }
+    });
+    reached.notified().await;
+    let mut second = tokio::spawn(async move {
+        let answer = flows
+            .finish_callback(second_callback, &other_name, &"second")
+            .await;
+        connection.close().await.expect("close");
+        answer
+    });
+    wait_for_lock_waiter(
+        &world.db,
+        &[session],
+        &mut second,
+        "the second creation waits on the first's uncommitted address",
+    )
+    .await;
+    release.notify_one();
+    let first = first
+        .await
+        .expect("first")
+        .expect("an answer, not an error");
+    let second = second
+        .await
+        .expect("second")
+        .expect("an answer, not an error");
+    assert!(matches!(
+        first,
+        ExternalSignIn::SignedIn {
+            how: SignedInHow::Created,
+            ..
+        }
+    ));
+    assert!(
+        matches!(second, ExternalSignIn::SignInToLink { .. }),
+        "the second: {second:?}"
+    );
+    assert_eq!(world.product.0.created.lock().expect("created").len(), 1);
+    assert_eq!(links_of(&world, "race").await, 1);
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The creation holds its new account, its identity not linked yet, when the identity is linked
+/// to another account (`user2`); the creation then finds the identity taken, rolls back, and
+/// signs in through the link (O53).
+pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    first_account(&world).await;
+    let (reached, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    *world.product.0.pause.lock().expect("pause") = Some((reached.clone(), release.clone()));
+    let callback = callback(&world, super::PROVIDER).await;
+    let claims = profile("twice", Some("fay@mail.example"), true);
+    let create = tokio::spawn({
+        let (world, claims) = (world.clone(), claims.clone());
+        async move {
+            world
+                .flows
+                .finish_callback(callback, &claims, &"create")
+                .await
+        }
+    });
+    reached.notified().await;
+    let namespace = IdentityNamespace::new(claims.identity_namespace.clone()).expect("namespace");
+    let subject = IdentitySubject::new(claims.subject.clone()).expect("subject");
+    let other = AccountId::new(2);
+    let linked = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let AccountLock::Held(held) = world.accounts.lock(auth, other).await? else {
+            panic!("user2 is live");
+        };
+        let held = held.advance::<Identity>();
+        world
+            .flows
+            .stores
+            .identities
+            .link_in(
+                held.auth(),
+                NewIdentity {
+                    provider: super::PROVIDER,
+                    namespace: &namespace,
+                    subject: &subject,
+                    profile: ProfileSnapshot {
+                        email: None,
+                        display_name: None,
+                    },
+                },
+            )
+            .await
+            .map_err(crate::sign_in::ExternalFlowError::<super::Failed>::from)
+    })
+    .await
+    .expect("linked meanwhile");
+    assert!(matches!(linked, LinkOutcome::Linked(_)));
+    release.notify_one();
+    let answer = create
+        .await
+        .expect("create")
+        .expect("an answer, not an error");
+    assert!(
+        matches!(
+            answer,
+            ExternalSignIn::SignedIn {
+                how: SignedInHow::Linked,
+                ..
+            }
+        ),
+        "{answer:?}"
+    );
+    let linked_to: i64 = scalar(
+        &world,
+        "SELECT account_id FROM aster_forge_external_auth_identities WHERE subject = 'twice'"
+            .to_owned(),
+    )
+    .await;
+    assert_eq!(linked_to, other.get(), "the link made meanwhile stands");
+    assert!(
+        world
+            .accounts
+            .find_by_email_in(
+                &world.db,
+                &aster_forge_validation::email::NormalizedEmail::parse("fay@mail.example")
+                    .expect("email"),
+            )
+            .await
+            .expect("find")
+            .is_none(),
+        "the creation rolled back"
+    );
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}

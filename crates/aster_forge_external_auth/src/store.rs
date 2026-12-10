@@ -27,9 +27,9 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use crate::ExternalAuthFieldProblem;
 
 mod entity;
-mod flows;
+pub(crate) mod flows;
 mod identifiers;
-mod identities;
+pub(crate) mod identities;
 #[cfg(feature = "migrations")]
 mod migrations;
 
@@ -44,7 +44,7 @@ pub use identities::{
 pub use migrations::{legacy, migrations};
 
 pub(crate) use entity::{identity, login_flow, pending_flow};
-#[cfg(feature = "migrations")]
+#[cfg(any(feature = "flows", feature = "migrations"))]
 pub(crate) use flows::ExternalAuthFlowStore;
 
 /// The external auth domain: the name of its migration set, the prefix of its migration entries

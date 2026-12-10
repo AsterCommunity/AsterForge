@@ -18,7 +18,7 @@ pub use driver::{
 };
 pub use kind::{
     EXTERNAL_AUTH_TYPE_STORAGE_LEN, ExternalAuthProtocol, ExternalAuthProviderKind,
-    ExternalAuthProviderOptions, MicrosoftExternalAuthProviderOptions,
+    ExternalAuthProviderOptions, MicrosoftExternalAuthProviderOptions, MicrosoftTenantId,
     parse_external_auth_provider_options, serialize_external_auth_provider_options,
 };
 #[cfg(all(test, any(feature = "oauth2", feature = "oidc")))]

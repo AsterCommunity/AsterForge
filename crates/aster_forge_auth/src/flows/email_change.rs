@@ -638,7 +638,7 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// Audits `event` of `account`, caused by its owner, under its own key.
-    async fn audit_owner_in<S>(
+    pub(super) async fn audit_owner_in<S>(
         &self,
         auth: &AuthTxn<'_, S>,
         event: AccountEvent,

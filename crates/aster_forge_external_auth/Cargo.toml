@@ -40,6 +40,21 @@ no-default-features = true
 features = ["store"]
 checks = ["clippy", "doc"]
 
+# The sign-in kernel (`sign_in::ExternalFlows`) and its tests on SQLite.
+[[package.metadata.aster-forge.test]]
+name = "sign-in"
+no-default-features = true
+features = ["flows", "migrations"]
+tests = ["lib"]
+checks = ["test", "doctest", "clippy", "doc"]
+
+# The kernel builds without the migration crate.
+[[package.metadata.aster-forge.test]]
+name = "sign-in-runtime"
+no-default-features = true
+features = ["flows"]
+checks = ["clippy", "doc"]
+
 # `store` builds without the migration crate, sea-orm-migration or a database TLS backend (the
 # script checks every domain crate's `store`; it runs here so external-auth changes trigger it).
 [[package.metadata.aster-forge.test]]
@@ -51,7 +66,8 @@ toolchain = "msrv"
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
-features = ["database-container-tests"]
+# `flows` too: the sign-in kernel's tests, its creation race among them, run on the containers.
+features = ["database-container-tests", "flows"]
 services = ["postgres", "mysql"]
 tests = ["lib"]
 checks = ["test"]
@@ -124,7 +140,7 @@ oauth2 = [
 ]
 github = ["oauth2"]
 google = ["oidc"]
-microsoft = ["oidc"]
+microsoft = ["oidc", "dep:base64"]
 qq = ["oauth2"]
 # The `aster_forge_external_auth_*` tables (domain `com.astercosm.forge.external_auth`): the public
 # `ExternalIdentityStore` (reads and deletes) and the crate-private link, sign-in and flow stores
@@ -141,6 +157,15 @@ store = [
 # The domain's Forge migration set (`store::migrations()`) and the legacy imports
 # (`store::legacy`), for the component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# The external sign-in kernel (`sign_in::ExternalFlows`): the login start, the callback, accounts a
+# provider creates, the provider's lock in the callback's transaction. Over the store and
+# aster_forge_auth's account flows.
+flows = [
+    "store",
+    "aster_forge_auth/flows",
+    "dep:aster_forge_validation",
+    "dep:rand",
+]
 # Test-only: the store tests on PostgreSQL and MySQL containers (needs Docker).
 database-container-tests = ["migrations"]
 
@@ -176,7 +201,13 @@ url.workspace = true
 
 [dev-dependencies]
 # The account table the identities reference, and the account lock the tests take first.
-aster_forge_auth = { workspace = true, features = ["accounts", "migrations"] }
+aster_forge_auth = { workspace = true, features = ["accounts", "migrations", "flows", "mfa"] }
+# The account flows' outbox, audit and task wakeup, and the verifier's memory cache, for the sign-in
+# kernel's tests.
+aster_forge_audit = { workspace = true, features = ["migrations"] }
+aster_forge_mail = { workspace = true, features = ["migrations"] }
+aster_forge_tasks.workspace = true
+aster_forge_cache = { workspace = true, features = ["memory"] }
 # `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
 actix-web = { workspace = true, features = ["macros"] }
 # Tests connect in plaintext (SQLite and the test containers): no database TLS backend.

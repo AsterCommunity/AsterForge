@@ -249,6 +249,12 @@ pub enum AccountEvent {
     EmailChangeCancelled,
     /// The account's address changed by its owner's confirmation: the new address is proven.
     EmailChanged,
+    /// An external provider created the account (`aster_forge_external_auth`'s flows), without a
+    /// password: proven when the provider is authoritative for the address, else assumed.
+    CreatedThroughProvider,
+    /// A sign-in through a provider authoritative for the account's address, reporting it in this
+    /// sign-in's claims, proved it.
+    ProvenThroughProvider,
     /// A sign-in's email code was mailed
     /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
     EmailCodeSent,
@@ -284,6 +290,8 @@ impl AccountEvent {
             Self::EmailChanged => "email_changed",
             Self::EmailChangeRefused => "email_change_refused",
             Self::EmailCodeSent => "email_code_sent",
+            Self::CreatedThroughProvider => "created_through_provider",
+            Self::ProvenThroughProvider => "proven_through_provider",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }
@@ -624,6 +632,17 @@ pub trait AccountHooks: Send + Sync + 'static {
         txn: &AuthTxn<'_, crate::stage::Flow>,
         account: &Account,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+
+    /// An external provider created `account` (`aster_forge_external_auth`'s flows), held: write
+    /// the product's profile row for it (its role, say), in the creating transaction, with the
+    /// provider's `display_name` if it reported one. Called before the identity is linked.
+    fn account_created_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+        display_name: Option<&str>,
+        context: &Self::Context,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Whether `actor` may delete `target`
     /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), as

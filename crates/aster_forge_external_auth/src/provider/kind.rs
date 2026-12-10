@@ -198,6 +198,20 @@ impl MicrosoftExternalAuthProviderOptions {
     }
 }
 
+/// A Microsoft Entra tenant ID: a UUID, lowercase, never `common`, `organizations` or
+/// `consumers`. Built only by the Microsoft driver: from a verified token (the tenant that issued
+/// it) and by `microsoft::trusted_tenant`, against the provider's configuration.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MicrosoftTenantId(pub(crate) String);
+
+impl MicrosoftTenantId {
+    /// The tenant ID, lowercase.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Parses stored provider options JSON. An empty value means no options.
 ///
 /// # Errors

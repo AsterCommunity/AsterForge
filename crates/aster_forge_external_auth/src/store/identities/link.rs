@@ -1,10 +1,10 @@
 //! Linking an identity and signing in through one: crate-private, for the sign-in kernel only
 //! (linking never happens outside it).
 #![cfg_attr(
-    not(all(test, feature = "migrations")),
+    not(any(feature = "flows", all(test, feature = "migrations"))),
     expect(
         dead_code,
-        reason = "the sign-in kernel calls these from P12/P13 on; TODO(P13): remove"
+        reason = "only the sign-in kernel (feature `flows`) and the store's tests call these"
     )
 )]
 

@@ -295,6 +295,25 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **External sign-in kernel (#230, #153)** — `aster_forge_external_auth` feature `flows`:
+  `sign_in::ExternalFlows` with `start_login`, `begin_callback` and `finish_callback`, and
+  `ExternalHooks: AccountHooks` (`lock_provider_in`, read at the new `Provider` stage of the auth
+  lock order). A linked identity signs in under the account, provider and identity locks, with
+  the provider fence and the silent proof; a new identity is judged under the provider's lock: no
+  vouched address goes to the mail step, an address an account has asks its owner to sign in and
+  link (never linked by address), a free one creates the account (proven or assumed, no password)
+  when registration is open and creation immediate. In `aster_forge_auth`: `stage::Provider`,
+  `FirstFactor::provider`, `AccountStore::find_by_email_in`,
+  `AccountFlows::create_from_provider_in` / `prove_through_provider_in`, the
+  `account_created_in` hook, `AccountEvent::{CreatedThroughProvider, ProvenThroughProvider}`.
+  A trusted Microsoft tenant (`ProviderPolicy::trusted_tenant: Option<MicrosoftTenantId>`, only
+  from `provider::microsoft::trusted_tenant`, which refuses another kind, `common`,
+  `organizations`, `consumers` and a tenant the provider isn't configured with) vouches for the
+  authoritative domains only in tokens it issued to its own members whose domain it verified (`ExternalAuthProfile::tenant()`, `domain_owner_verified()`: no foreign `idp`, `acct` absent or 0, `xms_edov` true; products enable the `xms_edov` optional claim), nOAuth and B2B guests.
+  **Breaking for the unreleased API:** the new required hook; products drop
+  `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`;
+  `ExternalAuthProfile` gains crate-private `tenant` and `domain_owner_verified` (build one with
+  `ExternalAuthProfile::new`); `ExternalAuthFieldProblem::{NotSingleTenant, NotConfiguredTenant}`.
 - **Email codes as a second factor (#230, #153)** — `AccountFlows::email_codes_in` decides,
   under the account's lock, whether email codes are a second factor of a sign-in's account: a
   new session or a continued sign-in (not a confirmation in place), an assumed or proven address,

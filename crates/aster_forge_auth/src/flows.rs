@@ -186,6 +186,7 @@ mod error;
 mod hooks;
 mod password;
 mod policy;
+mod provider;
 mod queue;
 mod registration;
 mod reset;
@@ -209,6 +210,7 @@ pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, EMAIL_CHANGE, EMAIL_CODE,
     EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
+pub use provider::{ProviderAccount, ProviderCreated, ProviderEvidence};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
 pub use reset::{PasswordReset, ResetDone, ResetPreview};
