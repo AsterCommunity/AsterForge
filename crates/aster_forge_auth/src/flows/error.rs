@@ -98,8 +98,9 @@ pub enum FlowError<E> {
 
 impl<E> FlowError<E> {
     /// Whether running the transaction again may succeed: a retryable database error, or a hook
-    /// error the hooks call retryable.
-    pub(super) fn is_retryable(&self, hook: impl FnOnce(&E) -> bool) -> bool {
+    /// error `hook` (the hooks' judgement) calls retryable. For a retrying boundary that runs
+    /// account flows inside a larger transaction (the external flows).
+    pub fn is_retryable(&self, hook: impl FnOnce(&E) -> bool) -> bool {
         match self {
             Self::Accounts(error) => error.is_retryable(),
             Self::Tokens(VerificationStoreError::Database(error))

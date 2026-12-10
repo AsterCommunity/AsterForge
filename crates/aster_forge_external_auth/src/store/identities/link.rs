@@ -1,10 +1,10 @@
 //! Linking an identity and signing in through one: crate-private, for the sign-in kernel only
 //! (linking never happens outside it).
 #![cfg_attr(
-    not(all(test, feature = "migrations")),
+    not(any(feature = "flows", all(test, feature = "migrations"))),
     expect(
         dead_code,
-        reason = "the sign-in kernel calls these from P12/P13 on; TODO(P13): remove"
+        reason = "only the sign-in kernel (feature `flows`) and the store's tests call these"
     )
 )]
 
@@ -206,7 +206,8 @@ impl ExternalIdentityStore {
     /// Signs in through `found` (from [`ExternalIdentityStore::find`]) for the callback of
     /// `provider`: locks the identity's row by its id, checks it is still there and that
     /// `provider` is the one it was linked through (the provider fence), reads the clock and
-    /// records the sign-in and the snapshots `profile` has (absent ones stay).
+    /// records the sign-in, the email snapshot `profile` has (`NULL` when the provider reports
+    /// none) and its display name (an absent one stays).
     ///
     /// # Errors
     ///
@@ -253,10 +254,11 @@ impl ExternalIdentityStore {
                 .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
                 .col_expr(identity::Column::UpdatedAt, Expr::value(now));
             let mut identity = ExternalIdentity::from(row);
-            if let Some(email) = profile.email {
-                update = update.col_expr(identity::Column::EmailSnapshot, Expr::value(email));
-                identity.email_snapshot = Some(email.to_owned());
-            }
+            // The email snapshot follows the provider: whatever address it reports now, `NULL`
+            // when it reports none. Shown only; nothing compares it or finds an account by it.
+            let email = profile.email.map(str::to_owned);
+            update = update.col_expr(identity::Column::EmailSnapshot, Expr::value(email.clone()));
+            identity.email_snapshot = email;
             if let Some(name) = profile.display_name {
                 update = update.col_expr(identity::Column::DisplayNameSnapshot, Expr::value(name));
                 identity.display_name_snapshot = Some(name.to_owned());

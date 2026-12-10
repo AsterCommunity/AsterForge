@@ -1,18 +1,19 @@
 //! The login and pending flow tables and their store: crate-private, used only by the sign-in
 //! kernel.
 #![cfg_attr(
-    not(all(test, feature = "migrations")),
+    not(any(feature = "flows", all(test, feature = "migrations"))),
     expect(
         dead_code,
-        reason = "the sign-in kernel calls these from P12/P13 on; TODO(P13): remove"
+        reason = "only the sign-in kernel (feature `flows`) and the store's tests call these"
     )
 )]
 
 use std::num::NonZeroU32;
 
+use aster_forge_auth::AuthTxn;
 use aster_forge_auth::stage::Flow;
-use aster_forge_auth::{AccountId, AuthTxn};
-use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -21,9 +22,9 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, QueryFilter as _,
-    QueryOrder as _, QuerySelect as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, QueryFilter as _, Set,
 };
+use sea_orm::{QueryOrder as _, QuerySelect as _};
 
 use super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::identities::link::SNAPSHOT_MAX_BYTES;
@@ -65,9 +66,6 @@ fn log_pending(operation: &'static str, flow: Option<&PendingFlow>, found: &'sta
     );
 }
 
-const OFFER_CONFIRMED_EMAIL: &str = "confirmed_email";
-const OFFER_PASSWORD: &str = "password";
-
 /// A sign-in to start: what the callback needs from the redirect.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NewLoginFlow<'a> {
@@ -92,16 +90,9 @@ pub(crate) struct LoginFlow {
     pkce_verifier: Option<String>,
     redirect_uri: String,
     return_path: String,
-    created_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
 }
 
 impl LoginFlow {
-    /// The browser that started the sign-in.
-    pub(crate) const fn binding(&self) -> &BrowserBinding {
-        &self.binding
-    }
-
     pub(crate) const fn provider(&self) -> ProviderId {
         self.provider
     }
@@ -121,14 +112,6 @@ impl LoginFlow {
     pub(crate) fn return_path(&self) -> &str {
         &self.return_path
     }
-
-    pub(crate) const fn created_at(&self) -> DateTime<Utc> {
-        self.created_at
-    }
-
-    pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
-        self.expires_at
-    }
 }
 
 /// The identity a callback reported, kept by a pending flow until it is linked.
@@ -136,19 +119,11 @@ impl LoginFlow {
 pub(crate) struct PendingIdentity<'a> {
     pub(crate) namespace: &'a IdentityNamespace,
     pub(crate) subject: &'a IdentitySubject,
-    /// The email the provider asserted as verified.
+    /// The address the provider vouches for, as judged under its lock (verified, or
+    /// authoritative): never one only its raw verified flag reported.
     pub(crate) provider_email: Option<&'a str>,
     pub(crate) display_name: Option<&'a str>,
     pub(crate) preferred_username: Option<&'a str>,
-}
-
-/// Why a pending flow's identity may be linked to an account.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LinkOffer {
-    /// The account holds the confirmed email `email`, which the completion checks again.
-    ConfirmedEmail { account: AccountId, email: String },
-    /// The account's password was verified.
-    Password { account: AccountId },
 }
 
 /// A live pending flow.
@@ -163,10 +138,6 @@ pub(crate) struct PendingFlow {
     pub(crate) display_name: Option<String>,
     pub(crate) preferred_username: Option<String>,
     pub(crate) return_path: String,
-    /// `None` until offered. A stored offer of a shape this store does not write (an unknown
-    /// basis, a confirmed-email offer without a valid email, a password offer with one) reads as
-    /// `None`: no offer, no link.
-    pub(crate) offer: Option<LinkOffer>,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) expires_at: DateTime<Utc>,
 }
@@ -394,15 +365,18 @@ impl ExternalAuthFlowStore {
             pkce_verifier: row.pkce_verifier,
             redirect_uri: row.redirect_uri,
             return_path: row.return_path,
-            created_at: row.created_at,
-            expires_at: row.expires_at,
         }))
     }
 
     /// Creates the pending flow `flow` for the identity a callback reported, from the login flow
     /// `origin` that callback consumed: it copies the provider, the browser binding and the
     /// return path, so the flow continues only in the browser that started the sign-in. It
-    /// expires `lifetime` after the insert.
+    /// expires `lifetime` after the insert. At any stage, as the transaction's last write: the
+    /// row's key is a fresh 256-bit hash, but on `MySQL` the insert lands in ranges others lock
+    /// (the epoch placeholder `expires_at` inside the expiry sweep's next-key locks, a gap of the
+    /// primary key that a lookup of an unknown hash locks). Those lockers never wait on the
+    /// provider, a username claim or an account, so writing it last, after the provider's lock,
+    /// forms no cycle; at worst it waits behind one sweep batch.
     ///
     /// # Errors
     ///
@@ -412,9 +386,9 @@ impl ExternalAuthFlowStore {
     /// [`super::ExternalAuthStoreError::AfterInsert`] after the row was written: the caller's
     /// transaction must roll back (its boundary does on `Err`), and a row committed
     /// anyway keeps its placeholder epoch times, so it is already expired.
-    pub(crate) async fn insert_pending_in<H>(
+    pub(crate) async fn insert_pending_in<S, H>(
         &self,
-        txn: &AuthTxn<'_, Flow, H>,
+        txn: &AuthTxn<'_, S, H>,
         origin: &LoginFlow,
         flow: &FlowHash,
         identity: PendingIdentity<'_>,
@@ -445,9 +419,6 @@ impl ExternalAuthFlowStore {
             display_name: identity.display_name.map(str::to_owned),
             preferred_username: identity.preferred_username.map(str::to_owned),
             return_path: origin.return_path.clone(),
-            offer_account_id: None,
-            offer_basis: None,
-            offer_email: None,
             created_at: UNSTAMPED,
             expires_at: UNSTAMPED,
             consumed_at: None,
@@ -491,58 +462,68 @@ impl ExternalAuthFlowStore {
         Ok(flow)
     }
 
-    /// Records `offer` on the live pending flow `flow` of the browser `binding`, replacing an
-    /// earlier offer, and returns the flow with it. `None` (the flow is closed) for an unknown,
+    /// Moves the live pending flow `flow` of the browser `binding` to expire `lifetime` from now,
+    /// never later than `cap` after its creation and never earlier than it already does (asking
+    /// for mail keeps the flow alive for its link). The new expiry; `None` for an unknown,
     /// consumed or expired flow and for another browser's, with nothing written.
     ///
     /// # Errors
     ///
-    /// [`super::ExternalAuthStoreError::InvalidEntry`] for an offer email its column cannot hold;
     /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
-    pub(crate) async fn offer_in<H>(
+    pub(crate) async fn extend_pending_in<H>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
         flow: &FlowHash,
         binding: &BrowserBinding,
-        offer: LinkOffer,
-    ) -> Result<Option<PendingFlow>> {
-        let (account, basis, email) = match &offer {
-            LinkOffer::ConfirmedEmail { account, email } => {
-                check_text(ExternalAuthField::Email, email, SNAPSHOT_MAX_BYTES, false)?;
-                (*account, OFFER_CONFIRMED_EMAIL, Some(email.clone()))
-            }
-            LinkOffer::Password { account } => (*account, OFFER_PASSWORD, None),
-        };
+        lifetime: FlowLifetime,
+        cap: FlowLifetime,
+    ) -> Result<Option<DateTime<Utc>>> {
         let db = &txn.transaction();
-        let Some((mut row, _)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
-            log_pending("offer", None, "offered");
+        let Some((row, now)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
             return Ok(None);
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one pending flow by its flow hash"
-        )]
-        pending_flow::Entity::update_many()
-            .col_expr(
-                pending_flow::Column::OfferAccountId,
-                Expr::value(Some(account.get())),
-            )
-            .col_expr(pending_flow::Column::OfferBasis, Expr::value(Some(basis)))
-            .col_expr(pending_flow::Column::OfferEmail, Expr::value(email.clone()))
-            .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
-            .exec(db)
-            .await
-            .map_err(database)?;
-        row.offer_account_id = Some(account.get());
-        row.offer_basis = Some(basis.to_owned());
-        row.offer_email = email;
-        let flow = pending(row);
-        log_pending("offer", Some(&flow), "offered");
-        Ok(Some(flow))
+        let wanted = now + TimeDelta::seconds(i64::from(lifetime.as_secs()));
+        let capped = row.created_at + TimeDelta::seconds(i64::from(cap.as_secs()));
+        let expires_at = wanted.min(capped).max(row.expires_at);
+        if expires_at != row.expires_at {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "pending #543 PR3: one pending flow by its flow hash, fenced on consumed_at"
+            )]
+            pending_flow::Entity::update_many()
+                .col_expr(pending_flow::Column::ExpiresAt, Expr::value(expires_at))
+                .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
+                .filter(pending_flow::Column::ConsumedAt.is_null())
+                .exec(db)
+                .await
+                .map_err(database)?;
+        }
+        Ok(Some(expires_at))
     }
 
-    /// Consumes the live pending flow `flow` of the browser `binding` and returns it as it was
-    /// (with its offer, if any). `None` for an unknown, consumed or expired flow and for another
+    #[cfg(feature = "flows")]
+    /// The pending flow `flow` of the browser `binding` as stored, live or not, read without a
+    /// lock: for an answer to a step repeated after it consumed the flow (G2). `None` for an
+    /// unknown flow or another browser's.
+    ///
+    /// # Errors
+    ///
+    /// [`super::ExternalAuthStoreError::Database`].
+    pub(crate) async fn find_pending(
+        &self,
+        flow: &FlowHash,
+        binding: &BrowserBinding,
+    ) -> Result<Option<PendingFlow>> {
+        let row = pending_flow::Entity::find()
+            .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
+            .filter(pending_flow::Column::BrowserBindingHash.eq(binding.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        Ok(row.map(pending))
+    }
+
+    /// Consumes the live pending flow `flow` of the browser `binding` and returns it as it was. `None` for an unknown, consumed or expired flow and for another
     /// browser's, with nothing written. Of concurrent consumers, exactly one gets the flow.
     ///
     /// # Errors
@@ -592,9 +573,9 @@ impl ExternalAuthFlowStore {
     /// with no shared snapshot, and the delete may run after such a wait, so it removes only rows
     /// the condition holds for when it runs, instead of trusting the keys an earlier statement
     /// returned. It needs no fence beyond that: rows are insert-once under a fresh 256-bit key (a
-    /// taken key fails, never upserts) and later writes only set `consumed_at` or the offer
-    /// columns, never `expires_at`, so a row selected as expired cannot be live again by the
-    /// delete.
+    /// taken key fails, never upserts) and later writes only set `consumed_at` or move
+    /// `expires_at` of a live row ([`Self::extend_pending_in`]), never of an expired one, so a row
+    /// selected as expired cannot be live again by the delete.
     /// Run it periodically: the tables are bounded only by the sign-ins started within the
     /// lifetimes plus what this has not removed yet.
     ///
@@ -706,26 +687,6 @@ async fn lock_live_pending(
 }
 
 fn pending(row: pending_flow::Model) -> PendingFlow {
-    let offer = match (
-        row.offer_account_id,
-        row.offer_basis.as_deref(),
-        row.offer_email,
-    ) {
-        // Exactly the shapes `offer_in` writes: a confirmed email it would accept, or no email
-        // with a password offer.
-        (Some(account), Some(OFFER_CONFIRMED_EMAIL), Some(email))
-            if check_text(ExternalAuthField::Email, &email, SNAPSHOT_MAX_BYTES, false).is_ok() =>
-        {
-            Some(LinkOffer::ConfirmedEmail {
-                account: AccountId::new(account),
-                email,
-            })
-        }
-        (Some(account), Some(OFFER_PASSWORD), None) => Some(LinkOffer::Password {
-            account: AccountId::new(account),
-        }),
-        _ => None,
-    };
     PendingFlow {
         flow: FlowHash::stored(row.flow_hash),
         binding: BrowserBinding::stored(row.browser_binding_hash),
@@ -736,7 +697,6 @@ fn pending(row: pending_flow::Model) -> PendingFlow {
         display_name: row.display_name,
         preferred_username: row.preferred_username,
         return_path: row.return_path,
-        offer,
         created_at: row.created_at,
         expires_at: row.expires_at,
     }

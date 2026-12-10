@@ -36,6 +36,11 @@ pub mod stage {
     /// Verification token rows.
     #[derive(Debug)]
     pub struct Token;
+    /// The product's external auth provider row, locked and re-read just before the identity rows
+    /// it governs (`aster_forge_external_auth`'s flows): a sign-in and a change to the provider
+    /// can't miss each other.
+    #[derive(Debug)]
+    pub struct Provider;
     /// External identity rows.
     #[derive(Debug)]
     pub struct Identity;
@@ -56,7 +61,9 @@ pub mod stage {
     impl Holder for AccountHeld {}
 }
 
-use stage::{Account, AccountHeld, Cooldown, Flow, Identity, Mfa, NoAccount, Open, Token};
+use stage::{
+    Account, AccountHeld, Cooldown, Flow, Identity, Mfa, NoAccount, Open, Provider, Token,
+};
 
 /// `Self` comes before `Next` in the lock order, so a transaction at `Self` may advance to
 /// `Next`. Implemented exactly for the forward pairs; sealed. ([`Account`] is entered only
@@ -90,6 +97,7 @@ mod sealed {
     impl Stage for super::Mfa {}
     impl Stage for super::Cooldown {}
     impl Stage for super::Token {}
+    impl Stage for super::Provider {}
     impl Stage for super::Identity {}
 }
 
@@ -112,6 +120,13 @@ impl Precedes<Identity> for Mfa {}
 impl Precedes<Token> for Cooldown {}
 impl Precedes<Identity> for Cooldown {}
 impl Precedes<Identity> for Token {}
+impl Precedes<Provider> for Open {}
+impl Precedes<Provider> for Account {}
+impl Precedes<Provider> for Flow {}
+impl Precedes<Provider> for Mfa {}
+impl Precedes<Provider> for Cooldown {}
+impl Precedes<Provider> for Token {}
+impl Precedes<Identity> for Provider {}
 
 /// The transaction of one boundary over an [`AuthConnection`] at stage `S` of the global lock
 /// order of auth writes (open → account → flow → mfa → cooldown → token → identity), with

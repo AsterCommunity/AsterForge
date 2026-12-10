@@ -3,7 +3,8 @@
 
 use sea_orm::entity::prelude::*;
 
-/// A pending sign-in and, once offered, the account its identity may be linked to.
+/// A pending sign-in: the identity a callback reported, kept while the user confirms an address
+/// by mail or signs in to link it.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "aster_forge_external_auth_pending_flows")]
 pub(crate) struct Model {
@@ -37,14 +38,6 @@ pub(crate) struct Model {
     /// Where the browser returns, copied from the login flow.
     #[sea_orm(column_type = "String(StringLen::N(2048))")]
     pub(crate) return_path: String,
-    /// The account the identity may be linked to, once offered.
-    pub(crate) offer_account_id: Option<i64>,
-    /// Why: `confirmed_email` or `password`.
-    #[sea_orm(column_type = "String(StringLen::N(16))")]
-    pub(crate) offer_basis: Option<String>,
-    /// The confirmed email an offer rests on.
-    #[sea_orm(column_type = "String(StringLen::N(255))")]
-    pub(crate) offer_email: Option<String>,
     /// When it was created (microsecond precision).
     pub(crate) created_at: DateTimeUtc,
     /// When it stops being accepted (microsecond precision).

@@ -367,7 +367,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     let Insert::Inserted(first, _) = insert(
         &txn,
         &clock,
-        new_account(&alice, &alice_at, &password),
+        new_account(&alice, &alice_at, &password).into(),
         None,
     )
     .await
@@ -379,7 +379,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     let collided = insert_with_ids(
         &txn,
         &clock,
-        new_account(&bobby, &bob_at, &password),
+        new_account(&bobby, &bob_at, &password).into(),
         None,
         || taken,
     )
@@ -393,7 +393,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     let Insert::Inserted(second, _) = insert_with_ids(
         &txn,
         &clock,
-        new_account(&bobby, &bob_at, &password),
+        new_account(&bobby, &bob_at, &password).into(),
         None,
         || ids.next().expect("two ids"),
     )
@@ -408,7 +408,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
             insert_with_ids(
                 &txn,
                 &clock,
-                new_account(&bobby, &alice_at, &password),
+                new_account(&bobby, &alice_at, &password).into(),
                 None,
                 || taken
             )
@@ -422,7 +422,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
             insert_with_ids(
                 &txn,
                 &clock,
-                new_account(&policy.parse("carol").expect("name"), &bob_at, &password),
+                new_account(&policy.parse("carol").expect("name"), &bob_at, &password).into(),
                 None,
                 || { taken }
             )

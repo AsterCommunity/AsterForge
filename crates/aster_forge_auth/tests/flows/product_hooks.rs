@@ -84,7 +84,12 @@ impl AccountHooks for Hooks {
             | FlowMail::PasswordChanged(_)
             | FlowMail::SecondFactorRemoved(_)
             | FlowMail::AddressInUse(_)
-            | FlowMail::EmailChanged(_) => serde_json::json!({}),
+            | FlowMail::EmailChanged(_)
+            | FlowMail::SignInMethodAdded(_) => serde_json::json!({}),
+            FlowMail::ExternalMailStep(step) => serde_json::json!({
+                "link": step.link().expose(),
+                "expires_at": step.expires_at().timestamp(),
+            }),
             FlowMail::EmailCode(code) => serde_json::json!({
                 "code": code.code(),
                 "expires_at": code.expires_at().timestamp(),
@@ -98,6 +103,8 @@ impl AccountHooks for Hooks {
             FlowMail::AddressInUse(_) => MailTemplateCode::new("address_in_use"),
             FlowMail::EmailChanged(_) => MailTemplateCode::new("email_changed"),
             FlowMail::EmailCode(_) => MailTemplateCode::new("email_code"),
+            FlowMail::ExternalMailStep(_) => MailTemplateCode::new("external_mail_step"),
+            FlowMail::SignInMethodAdded(_) => MailTemplateCode::new("sign_in_method_added"),
         };
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {
@@ -110,7 +117,7 @@ impl AccountHooks for Hooks {
             to_address: if stray {
                 "attacker@example.com".to_owned()
             } else {
-                mail.account().email().to_owned()
+                mail.recipient().to_owned()
             },
             to_name: None,
             payload_json: payload.to_string().into(),
@@ -226,6 +233,22 @@ impl AccountHooks for Hooks {
             .lock()
             .expect("email codes")
             .contains(&account.id())))
+    }
+
+    /// Records the account a provider created, with the display name it reported.
+    fn account_created_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+        display_name: Option<&str>,
+        _context: &&'static str,
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
+        self.0
+            .created
+            .lock()
+            .expect("created")
+            .push((account.id(), display_name.map(str::to_owned)));
+        std::future::ready(Ok(()))
     }
 
     /// Records the recovered account.
