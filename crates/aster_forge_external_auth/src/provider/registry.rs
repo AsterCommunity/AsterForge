@@ -29,28 +29,15 @@ use crate::{ExternalAuthError, Result};
 /// know how providers are stored in a product database; applications adapt their own rows into
 /// [`ExternalAuthProviderConfig`] immediately before using this type.
 ///
-/// The default registry registers only drivers compiled into the crate through Cargo features.
-/// Applications can create their own registry and call [`Self::add`] to
-/// append product or plugin-provided drivers without replacing built-ins. Tests and advanced
-/// application code can still call [`Self::register`] when intentional
-/// replacement is required.
+/// A registry holds the drivers compiled into the crate through Cargo features
+/// ([`Self::new`], or the process-wide [`default_registry`]). The provider kinds are a closed
+/// set, so there is no extension point for new kinds; [`Self::register`] replaces the driver of a
+/// kind, which is how a product's tests substitute a fake driver (#615).
 pub struct ExternalAuthProviderRegistry {
     drivers: HashMap<ExternalAuthProviderKind, Arc<dyn ExternalAuthProviderDriver>>,
 }
 
 impl ExternalAuthProviderRegistry {
-    /// Creates an empty registry with no built-in provider drivers.
-    ///
-    /// This is useful for applications that want a fully explicit provider list, tests that need
-    /// deterministic registration behavior across Cargo feature sets, or plugin hosts that build a
-    /// registry from externally supplied drivers.
-    #[must_use]
-    pub fn empty() -> Self {
-        Self {
-            drivers: HashMap::new(),
-        }
-    }
-
     /// Creates a registry populated with all feature-enabled built-in drivers.
     #[must_use]
     pub fn new() -> Self {
@@ -62,7 +49,9 @@ impl ExternalAuthProviderRegistry {
             feature = "microsoft",
             feature = "qq"
         )))]
-        let registry = Self::empty();
+        let registry = Self {
+            drivers: HashMap::new(),
+        };
         #[cfg(any(
             feature = "oidc",
             feature = "oauth2",
@@ -71,7 +60,9 @@ impl ExternalAuthProviderRegistry {
             feature = "microsoft",
             feature = "qq"
         ))]
-        let mut registry = Self::empty();
+        let mut registry = Self {
+            drivers: HashMap::new(),
+        };
         #[cfg(feature = "oidc")]
         registry.register_builtin(OidcProviderDriver::new());
         #[cfg(feature = "oauth2")]
@@ -87,81 +78,21 @@ impl ExternalAuthProviderRegistry {
         registry
     }
 
-    /// Creates a built-in registry and lets an external system append registrations.
-    ///
-    /// This is the intended integration point for application-level extension systems: the caller
-    /// receives a mutable registry, calls [`ExternalAuthProviderRegistry::add`] for each external
-    /// driver it wants to expose, and returns any setup error. Built-in drivers are registered
-    /// before the callback runs, so external systems cannot accidentally replace them through the
-    /// non-replacing add API.
+    /// Registers `driver` for its provider kind, replacing the driver registered for it: how a
+    /// product's tests substitute a fake driver. The driver must report a descriptor for the
+    /// kind it registers.
     ///
     /// # Errors
     ///
-    /// Returns [`ExternalAuthError`] when an external registration callback fails.
-    pub fn with_external_registrations<F>(configure: F) -> Result<Self>
-    where
-        F: FnOnce(&mut Self) -> Result<()>,
-    {
-        let mut registry = Self::new();
-        configure(&mut registry)?;
-        Ok(registry)
-    }
-
-    /// Adds a driver if its provider kind is not already registered.
-    ///
-    /// Use this for product-specific or plugin-provided drivers. Duplicate provider kinds return a
-    /// configuration error instead of replacing the existing driver, which keeps built-in behavior
-    /// stable when external systems are enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExternalAuthError`] when the provider kind is already present in the builder.
-    pub fn add<D>(&mut self, driver: D) -> Result<()>
-    where
-        D: ExternalAuthProviderDriver + 'static,
-    {
-        self.add_arc(Arc::new(driver))
-    }
-
-    /// Adds an already shared driver if its provider kind is not already registered.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExternalAuthError`] when the provider kind is already present in the builder.
-    pub fn add_arc(&mut self, driver: Arc<dyn ExternalAuthProviderDriver>) -> Result<()> {
-        let kind = driver.kind();
-        Self::validate_driver_descriptor(kind, &driver.descriptor())?;
-        if self.drivers.contains_key(&kind) {
-            return Err(ExternalAuthError::DriverAlreadyRegistered { kind });
-        }
-        self.drivers.insert(kind, driver);
-        Ok(())
-    }
-
-    /// Registers or replaces a driver for its provider kind.
-    ///
-    /// Use this only when replacement is intentional, such as tests or product-level overrides.
-    /// The driver must still report a descriptor for the same provider kind that it registers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExternalAuthError`] when the provider kind is already registered.
+    /// Returns [`ExternalAuthError::DriverDescriptorMismatch`] when the driver's descriptor names
+    /// another kind; the registry is unchanged.
     pub fn register<D>(&mut self, driver: D) -> Result<()>
     where
         D: ExternalAuthProviderDriver + 'static,
     {
-        self.register_arc(Arc::new(driver))
-    }
-
-    /// Registers or replaces an already shared driver for its provider kind.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExternalAuthError`] when the provider kind is already registered.
-    pub fn register_arc(&mut self, driver: Arc<dyn ExternalAuthProviderDriver>) -> Result<()> {
         let kind = driver.kind();
         Self::validate_driver_descriptor(kind, &driver.descriptor())?;
-        self.drivers.insert(kind, driver);
+        self.drivers.insert(kind, Arc::new(driver));
         Ok(())
     }
 
@@ -198,21 +129,6 @@ impl ExternalAuthProviderRegistry {
         kind: ExternalAuthProviderKind,
     ) -> Result<ExternalAuthProviderDescriptor> {
         Ok(self.get_driver(kind)?.descriptor())
-    }
-
-    /// Ensures that a provider kind is enabled in this registry.
-    ///
-    /// This is useful for service-layer guards that need to reject disabled provider kinds without
-    /// constructing a login flow or exposing the underlying driver.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExternalAuthError`] when the provider kind is not available.
-    pub fn ensure_provider_supported(&self, kind: ExternalAuthProviderKind) -> Result<()> {
-        if self.contains(kind) {
-            return Ok(());
-        }
-        Err(ExternalAuthError::DriverNotRegistered { kind })
     }
 
     /// Validates that a product-owned provider config matches a registered driver descriptor.
@@ -274,15 +190,6 @@ impl ExternalAuthProviderRegistry {
             .get(&kind)
             .cloned()
             .ok_or(ExternalAuthError::DriverNotRegistered { kind })
-    }
-
-    /// Returns the OIDC driver from this registry.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExternalAuthError`] when the OIDC driver is not enabled or registered.
-    pub fn oidc(&self) -> Result<Arc<dyn ExternalAuthProviderDriver>> {
-        self.get_driver(ExternalAuthProviderKind::Oidc)
     }
 
     fn validate_driver_descriptor(

@@ -252,14 +252,12 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 
 ## 自定义 provider
 
-外部系统如果要注册自定义连接器，产品可以创建自己的 `ExternalAuthProviderRegistry`：
+registry 的入口（#615）：`ExternalAuthProviderRegistry::new()`（本次构建编译进来的全部内置 driver）或进程级的 `default_registry()`；查找用 `get_driver`、`descriptor_for`、`descriptors`、`supported_kinds`、`contains`、`validate_provider_config`、`driver_for_provider`。provider kind 是封闭的六个值，没有给新 kind 的扩展点，所以原来的 `empty()`、`with_external_registrations`、`add`/`add_arc`、`register_arc`、`ensure_provider_supported`、`oidc()` 和错误 `DriverAlreadyRegistered` 已删除。`register(driver)` 替换某个 kind 的 driver，是产品测试换成假 driver 的方式：
 
 ```rust
 let mut registry = aster_forge_external_auth::provider::ExternalAuthProviderRegistry::new();
-registry.register(driver)?;
+registry.register(fake_oidc_driver)?; // 描述符的 kind 必须与 driver 的 kind 一致
 ```
-
-不要修改 Forge 的 `default_registry()` 来塞产品私有 provider。默认 registry 只放通用或明确共享的连接器。
 
 ## 错误边界
 
@@ -268,7 +266,7 @@ registry.register(driver)?;
 | 变体 | 含义 | 建议映射 |
 | --- | --- | --- |
 | `InvalidInput { field, problem }` | provider 设置或提交值（`return_path`、`flow_token`）被拒绝 | 提交值（`return_path`、`flow_token`）被拒绝是请求的校验错误，客户端改正后重新提交；provider 设置被拒绝时，管理端保存、测试中是校验错误，登录中说明已存的 provider 配置不可用，是配置错误 |
-| `DriverNotRegistered`、`DriverAlreadyRegistered`、`DriverDescriptorMismatch` | 产品的 registry 装配问题 | 配置错误 |
+| `DriverNotRegistered`、`DriverDescriptorMismatch` | 产品的 registry 装配问题 | 配置错误 |
 | `ProtocolMismatch` | provider 行的协议与 driver 不符 | 校验错误 |
 | `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | 按 `class()` 映射，见下表 |
 | `InvalidStored { field, problem }` | 产品存的流程状态（`nonce`、`pkce_verifier`、`redirect_uri`）、provider `options` 或 `allowed_domains` 缺失或损坏 | 内部 / 存储错误 |

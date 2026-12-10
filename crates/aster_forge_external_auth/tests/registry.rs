@@ -221,9 +221,6 @@ fn builtin_registry_covers_feature_enabled_provider_descriptors() {
     assert_eq!(descriptors.len(), expected_kinds.len());
     for kind in expected_kinds {
         assert!(registry.contains(kind), "missing provider kind {kind:?}");
-        registry
-            .ensure_provider_supported(kind)
-            .expect("feature-enabled provider should be supported");
         let descriptor = registry
             .descriptor_for(kind)
             .expect("feature-enabled descriptor should resolve");
@@ -239,8 +236,9 @@ fn builtin_registry_covers_feature_enabled_provider_descriptors() {
     for kind in ExternalAuthProviderKind::ALL {
         if !registry.contains(kind) {
             let error = registry
-                .ensure_provider_supported(kind)
-                .expect_err("disabled provider kind should be rejected");
+                .get_driver(kind)
+                .err()
+                .expect("disabled provider kind should be rejected");
             assert!(
                 matches!(error, ExternalAuthError::DriverNotRegistered { kind: found } if found == kind),
                 "{error:?}"
@@ -385,14 +383,14 @@ fn builtin_descriptors_match_drive_provider_kind_contract() {
     );
 }
 
+/// A substituted driver (how a product's tests fake a provider) replaces the built-in one for
+/// its kind and goes through the same config checks.
 #[test]
-fn empty_registry_allows_external_driver_and_validates_provider_configs() {
-    let mut registry = ExternalAuthProviderRegistry::empty();
-    assert!(registry.descriptors().is_empty());
-
+fn a_substituted_driver_validates_provider_configs() {
+    let mut registry = ExternalAuthProviderRegistry::new();
     registry
-        .add(StaticProviderDriver::oidc())
-        .expect("external OIDC driver should register");
+        .register(StaticProviderDriver::oidc())
+        .expect("a substitute OIDC driver should register");
 
     let mut provider = provider_config(ExternalAuthProviderKind::Oidc, ExternalAuthProtocol::Oidc);
     // Loopback http endpoints: this checks the registry, not the TLS backend (an https endpoint
@@ -432,64 +430,35 @@ fn empty_registry_allows_external_driver_and_validates_provider_configs() {
         "external auth provider oidc is configured with protocol oauth2 but its driver uses oidc"
     );
 
-    let unsupported = provider_config(
-        ExternalAuthProviderKind::GenericOAuth2,
-        ExternalAuthProtocol::OAuth2,
-    );
-    let error = registry
-        .driver_for_provider(&unsupported)
-        .err()
-        .expect("unsupported provider kind should be rejected");
-    assert!(
-        matches!(
-            error,
-            ExternalAuthError::DriverNotRegistered {
-                kind: ExternalAuthProviderKind::GenericOAuth2
-            }
-        ),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn external_registration_hook_does_not_silently_replace_existing_provider() {
-    let duplicate = ExternalAuthProviderRegistry::with_external_registrations(|registry| {
-        registry.add(StaticProviderDriver::oidc())
-    });
-
-    #[cfg(feature = "oidc")]
+    // A kind this build compiled no driver for (none when every provider feature is on).
+    if let Some(missing) = ExternalAuthProviderKind::ALL
+        .into_iter()
+        .find(|kind| !registry.contains(*kind))
     {
-        let error = duplicate
+        let unsupported = provider_config(missing, missing.default_protocol());
+        let error = registry
+            .driver_for_provider(&unsupported)
             .err()
-            .expect("external OIDC driver should not replace built-in OIDC");
+            .expect("unsupported provider kind should be rejected");
         assert!(
-            matches!(
-                error,
-                ExternalAuthError::DriverAlreadyRegistered {
-                    kind: ExternalAuthProviderKind::Oidc
-                }
-            ),
+            matches!(error, ExternalAuthError::DriverNotRegistered { kind } if kind == missing),
             "{error:?}"
         );
     }
-
-    #[cfg(not(feature = "oidc"))]
-    {
-        let registry =
-            duplicate.expect("external OIDC driver should register without built-in OIDC");
-        assert!(registry.contains(ExternalAuthProviderKind::Oidc));
-    }
 }
 
+/// A driver whose descriptor names another kind is refused and leaves the registry unchanged.
 #[test]
-fn external_registration_rejects_descriptor_kind_mismatch() {
-    let mut registry = ExternalAuthProviderRegistry::empty();
-
-    let add_error = registry
-        .add(StaticProviderDriver::mismatched())
-        .expect_err("add should reject mismatched descriptor metadata");
-    assert!(is_descriptor_mismatch(&add_error), "{add_error:?}");
-    assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
+fn register_rejects_descriptor_kind_mismatch() {
+    let mut registry = ExternalAuthProviderRegistry::new();
+    let listing = |registry: &ExternalAuthProviderRegistry| {
+        registry
+            .descriptors()
+            .into_iter()
+            .map(|descriptor| (descriptor.kind, descriptor.display_name))
+            .collect::<Vec<_>>()
+    };
+    let before = listing(&registry);
 
     let register_error = registry
         .register(StaticProviderDriver::mismatched())
@@ -498,7 +467,7 @@ fn external_registration_rejects_descriptor_kind_mismatch() {
         is_descriptor_mismatch(&register_error),
         "{register_error:?}"
     );
-    assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
+    assert_eq!(listing(&registry), before, "the registry is unchanged");
 }
 
 fn is_descriptor_mismatch(error: &ExternalAuthError) -> bool {
