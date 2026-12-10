@@ -359,9 +359,9 @@ impl<H: AccountHooks> Inner<H> {
 
     /// Writes the audit row of `event` for `account`, composed by the product
     /// ([`AccountHooks::flow_audit`]), in `txn` under the event's own key.
-    async fn record_event_in(
+    pub(super) async fn record_event_in<S>(
         &self,
-        txn: &AuthTxn<'_, Token>,
+        txn: &AuthTxn<'_, S>,
         account: &Account,
         event: AccountEvent,
         context: &H::Context,

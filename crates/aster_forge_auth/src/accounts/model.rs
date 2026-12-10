@@ -143,6 +143,7 @@ pub struct Account {
     pub(crate) session_version: SessionVersion,
     pub(super) created_at: DateTime<Utc>,
     pub(super) registration_expires_at: Option<DateTime<Utc>>,
+    pub(super) access_review_due: bool,
 }
 
 impl Account {
@@ -222,6 +223,14 @@ impl Account {
     #[must_use]
     pub const fn registration_expires_at(&self) -> Option<DateTime<Utc>> {
         self.registration_expires_at
+    }
+
+    /// Whether the account's access review is due: a password reset made it due, and its new
+    /// sessions are restricted to `Restriction::ReviewAccess` (after a due password change)
+    /// until the product finishes the review (`AccountStore::finish_access_review_in`).
+    #[must_use]
+    pub const fn access_review_due(&self) -> bool {
+        self.access_review_due
     }
 }
 

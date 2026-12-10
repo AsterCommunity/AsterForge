@@ -7,6 +7,7 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
 -- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
+-- entry com.astercosm.forge.auth.accounts/m20261211_000001_access_review
 -- current schema
 item PRIMARY KEY (`id`)
 item `created_at` datetime(6) NOT NULL

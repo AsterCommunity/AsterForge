@@ -7,6 +7,7 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
 -- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
+-- entry com.astercosm.forge.auth.accounts/m20261211_000001_access_review
 -- current schema
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "id" "integer" NOT NULL PRIMARY KEY

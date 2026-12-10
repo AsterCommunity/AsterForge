@@ -19,7 +19,7 @@ use crate::accounts::ACCOUNTS_DOMAIN;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
     m20261209_000003_username_holds, m20261210_000001_registration_expiry,
-    m20261210_000002_first_account, migrations, names,
+    m20261210_000002_first_account, m20261211_000001_access_review, migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use crate::accounts::{first_account, holds};
@@ -44,6 +44,7 @@ const COLUMNS: &[&str] = &[
     names::CREATED_AT,
     names::UPDATED_AT,
     names::REGISTRATION_EXPIRES_AT,
+    names::ACCESS_REVIEW_DUE,
 ];
 
 /// The entity carries its names as literals; the frozen entry uses [`names`]. They agree.
@@ -141,6 +142,10 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
         m20261210_000002_first_account::TABLE.table(),
         names::FIRST_ACCOUNT_TABLE
     );
+    assert_eq!(
+        m20261211_000001_access_review::NAME,
+        "m20261211_000001_access_review"
+    );
 }
 
 /// The registration expiry is an expand step: a nullable column, so an old
@@ -150,12 +155,20 @@ fn the_registration_expiry_only_expands() {
     assert_expand_only(&m20261210_000001_registration_expiry::ENTRY);
 }
 
+/// The access review flag is an expand step too: `NOT NULL` with a constant default, so an old
+/// binary's insert (no review due) keeps working during a rolling deploy.
+#[test]
+fn the_access_review_only_expands() {
+    assert_expand_only(&m20261211_000001_access_review::ENTRY);
+}
+
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
     assert_forge_identifiers(&m20261210_000001_registration_expiry::ENTRY);
     assert_forge_identifiers(&m20261210_000002_first_account::TABLE);
+    assert_forge_identifiers(&m20261211_000001_access_review::ENTRY);
     assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
     assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
 }
@@ -494,6 +507,7 @@ fn earlier_row(
         created_at: Set(created_at),
         updated_at: Set(created_at),
         registration_expires_at: Set(None),
+        // Not a column yet: added by a later entry.
         ..Default::default()
     }
 }
@@ -503,13 +517,18 @@ fn earlier_row(
 /// one included, so `any_ever_in` reads true after the upgrade and first-run setup stays closed.
 async fn accounts_from_before_the_entry_are_recorded(database: TestDatabase) {
     use aster_forge_db_migration::ForgeMigrationSet;
-    use sea_orm::{ActiveModelTrait as _, ConnectionTrait as _, Statement};
+    use sea_orm::{ConnectionTrait as _, Statement};
 
     let db = database.connect().await;
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
         aster_forge_utils::time::SystemClock,
     ));
-    let mut tables = super::tables();
+    // The account table's columns are checked by the full run only: its entity has columns
+    // added by later entries.
+    let mut tables: Vec<_> = super::tables()
+        .into_iter()
+        .filter(|table| table.table() != names::TABLE)
+        .collect();
     tables.extend(holds::tables());
     let before = ForgeMigrationSet::new(ACCOUNTS_DOMAIN, tables)
         .entry(m20261208_000001_accounts::ENTRY)
@@ -533,7 +552,11 @@ async fn accounts_from_before_the_entry_are_recorded(database: TestDatabase) {
         earlier_row("bobby", later, false),
         earlier_row("alice", earliest, true),
     ] {
-        row.insert(&db).await.expect("an earlier account");
+        // Without reading the row back: the entity has columns the table doesn't have yet.
+        <Entity as sea_orm::EntityTrait>::insert(row)
+            .exec_without_returning(&db)
+            .await
+            .expect("an earlier account");
     }
 
     let ready = run_product_migrations::<NoProduct>(

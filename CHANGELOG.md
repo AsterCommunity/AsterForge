@@ -238,6 +238,31 @@ cutover: stop old instances before the new one migrates. (#139)
   queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a
   full queue, a request dropped after its retries or past the deadline, a killed process) wrote
   nothing and took no allowance; the user asks again.
+- **The password reset's confirmation, and the access review after it (#230, #153)** —
+  `AccountFlows::preview_password_reset` (reads only: `ResetPreview::{KeepsCredentials,
+  RemovesCredentials, LinkNotValid}`, for the reset page before its form) and
+  `AccountFlows::confirm_password_reset(link, new_password, ctx)`, the one way a reset link sets a
+  password (`PasswordReset::{Reset(ResetDone), PasswordTooLong, LinkNotValid}`). A dead link, or
+  one the account no longer takes (disabled, awaiting a claim, another address, past its
+  registration window, password sign-in off), is refused before any hash; the new password is
+  hashed once outside the lock with the verifier's runtime; under the account's lock, within the
+  `DeliveryDeadline`, the account is checked again, `PasswordSignIn` read from the policy now (a
+  link mailed before it was switched off stops working, and works again once it is back on), and
+  the product's profile and admission asked. Then the password is set, a due password change
+  cleared, the address proven (an account awaiting activation inside its window leaves it, so the
+  removal leaves it alone), the access review made due, the session version bumped, the reset
+  allowance cleared and the link consumed; an unproven account loses what gives access without a
+  sign-in through the new required hook `AccountHooks::remove_credentials_in` (at the `Identity`
+  stage; second factors stay); the "password changed" notice (`FlowMail::PasswordChanged`) and the
+  audit (`AccountEvent::{PasswordReset, CredentialsRemoved, ResetRefused}`) are written with it.
+  `ResetDone::first_factor` signs the user in as a password would. The account table gains
+  `access_review_due` (entry `m20261211_000001_access_review`, `NOT NULL DEFAULT FALSE`): while it
+  is set, new sessions are restricted to `Restriction::ReviewAccess` (after `MustChangePassword`),
+  `Sessions::issue_bearer_in` refuses a bearer session (`BearerIssue::Restricted`), and
+  `AccountStore::finish_access_review_in` clears it.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
+  `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
+  `LinkMail::flow`).
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a

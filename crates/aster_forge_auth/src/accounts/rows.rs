@@ -7,7 +7,7 @@
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{
-    Inserted, LockedOne, LockingSelect as _, insert_locked, supports_row_locks,
+    Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked, supports_row_locks,
 };
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
@@ -281,6 +281,7 @@ fn new_row(
         created_at: Set(DateTime::UNIX_EPOCH),
         updated_at: Set(DateTime::UNIX_EPOCH),
         registration_expires_at: Set(registration_ends),
+        access_review_due: Set(false),
         ..Default::default()
     }
 }
@@ -338,6 +339,7 @@ async fn stamp_new(
         session_version: SessionVersion::new(1),
         created_at,
         registration_expires_at: registration_ends,
+        access_review_due: false,
     };
     Ok(Insert::Inserted(account, created_at))
 }
@@ -387,6 +389,54 @@ pub(super) async fn set_proven(
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::Id.eq(id.get()))
         .exec(txn)
+        .await?;
+    Ok(())
+}
+
+/// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
+/// password change due, the address proven (an account awaiting activation leaves its window),
+/// and the access review due. The session version is the caller's (`bump_session_version`).
+#[cfg(feature = "flows")]
+pub(super) async fn set_reset_password(
+    txn: &impl InTransaction,
+    id: AccountId,
+    hash: &PasswordHash,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let hash = hash.as_str().to_owned();
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .update(txn, |update| {
+            update
+                .col_expr(Column::PasswordHash, Expr::value(hash.clone()))
+                .col_expr(Column::MustChangePassword, Expr::value(false))
+                .col_expr(
+                    Column::EmailStanding,
+                    Expr::value(super::list::StandingKind::Proven.as_str()),
+                )
+                .col_expr(Column::EmailProvenAt, Expr::value(now))
+                .col_expr(
+                    Column::RegistrationExpiresAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::AccessReviewDue, Expr::value(true))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+        })
+        .await?;
+    Ok(())
+}
+
+/// Clears the access review of an account the transaction holds, at `now`.
+pub(super) async fn clear_access_review(
+    txn: &impl InTransaction,
+    id: AccountId,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .update(txn, |update| {
+            update
+                .col_expr(Column::AccessReviewDue, Expr::value(false))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+        })
         .await?;
     Ok(())
 }
@@ -452,6 +502,7 @@ impl TryFrom<Model> for Account {
                 .ok_or_else(|| corrupt("session_version"))?,
             created_at: row.created_at,
             registration_expires_at: row.registration_expires_at,
+            access_review_due: row.access_review_due,
         })
     }
 }

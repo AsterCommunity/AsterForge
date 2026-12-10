@@ -7,12 +7,14 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
 -- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
+-- entry com.astercosm.forge.auth.accounts/m20261211_000001_access_review
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_accounts_created" ON "aster_forge_auth_accounts" ( "deleted_at" , "created_at" , "id" )
 index CREATE INDEX "idx_aster_forge_auth_accounts_status" ON "aster_forge_auth_accounts" ( "deleted_at" , "status" , "created_at" , "id" )
 index CREATE UNIQUE INDEX "idx_aster_forge_auth_accounts_email" ON "aster_forge_auth_accounts" ( "email" )
 index CREATE UNIQUE INDEX "idx_aster_forge_auth_accounts_public_id" ON "aster_forge_auth_accounts" ( "public_id" )
 index CREATE UNIQUE INDEX "idx_aster_forge_auth_accounts_username" ON "aster_forge_auth_accounts" ( "username" )
+table def "access_review_due" "boolean" NOT NULL DEFAULT FALSE
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "deleted_at" "timestamp_with_timezone_text"
 table def "email" "varchar" ( 254 )

@@ -65,5 +65,6 @@ fn row(account: &ImportedAccount) -> ActiveModel {
         // user who never proved the address keeps it until an activation, a reset or an
         // administrator opens it.
         registration_expires_at: Set(None),
+        access_review_due: Set(false),
     }
 }

@@ -47,6 +47,10 @@ pub(super) struct Model {
     /// When the account is removed if it is still awaiting activation: set by a registration,
     /// `None` for every other account (imported ones included).
     pub(super) registration_expires_at: Option<DateTimeUtc>,
+    /// Whether the account's access review is due: set by a password reset, cleared by the
+    /// product once its review page is done.
+    #[sea_orm(default_value = false)]
+    pub(super) access_review_due: bool,
 }
 
 /// No relations.
