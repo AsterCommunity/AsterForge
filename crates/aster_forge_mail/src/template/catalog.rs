@@ -1,9 +1,7 @@
-//! The template catalog: variable metadata, template definitions, the registry and the
-//! catalog products build from registrars, and their validation.
+//! The template catalog: variable metadata, template definitions, and the catalog products
+//! build from registrars, validated when it is built.
 
 use std::collections::HashSet;
-use std::error::Error;
-use std::fmt;
 
 use crate::MailTemplateCode;
 
@@ -110,52 +108,9 @@ impl MailTemplateDefinition {
     }
 }
 
-/// A product-owned template registry.
-#[derive(Debug, Clone, Copy)]
-pub struct MailTemplateRegistry {
-    definitions: &'static [MailTemplateDefinition],
-}
-
-impl MailTemplateRegistry {
-    /// Creates a registry from static product definitions.
-    #[must_use]
-    pub const fn new(definitions: &'static [MailTemplateDefinition]) -> Self {
-        Self { definitions }
-    }
-
-    /// Returns registered definitions in product order.
-    #[must_use]
-    pub const fn definitions(&self) -> &'static [MailTemplateDefinition] {
-        self.definitions
-    }
-
-    /// Returns variable groups in product registration order.
-    pub fn variable_groups(&self) -> Vec<TemplateVariableGroup> {
-        self.definitions
-            .iter()
-            .map(MailTemplateDefinition::variable_group)
-            .collect()
-    }
-
-    /// Looks up a template definition by code.
-    #[must_use]
-    pub fn get(&self, code: &str) -> Option<&'static MailTemplateDefinition> {
-        self.definitions
-            .iter()
-            .find(|definition| definition.code.as_str() == code)
-    }
-
-    /// Validates that this static registry has unique template codes and variable keys.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MailTemplateRegistryError`] when template codes or variable definitions are invalid.
-    pub fn validate(&self) -> Result<(), MailTemplateRegistryError> {
-        validate_definitions(self.definitions.iter())
-    }
-}
-
-/// Runtime-composed template registry built from product and subsystem registrations.
+/// The product's mail templates, built from its subsystems' registrars and validated when built
+/// (one code per template, one key per variable): the one template registry (#615). Build it
+/// once at startup, so an invalid registration refuses to start.
 ///
 /// Products still own template codes, default subject/body content, runtime configuration keys,
 /// payload types, URLs, and localization. This crate only provides the shared mechanics around a
@@ -170,13 +125,7 @@ pub struct MailTemplateCatalog {
 pub type MailTemplateRegistrar = fn(&mut MailTemplateCatalogBuilder);
 
 impl MailTemplateCatalog {
-    /// Creates an empty catalog builder.
-    #[must_use]
-    pub fn builder() -> MailTemplateCatalogBuilder {
-        MailTemplateCatalogBuilder::new()
-    }
-
-    /// Builds a catalog from subsystem registrar functions.
+    /// Builds the catalog from subsystem registrar functions, in order.
     ///
     /// Each registrar receives the same builder and can add one or more static template
     /// definitions. This keeps product bootstrapping declarative without forcing subsystems to
@@ -184,15 +133,21 @@ impl MailTemplateCatalog {
     ///
     /// # Errors
     ///
-    /// Returns [`MailTemplateRegistryError`] when any registrar adds an invalid or duplicate template.
+    /// Returns [`MailTemplateCatalogError`] when any registrar adds an invalid or duplicate
+    /// template.
     pub fn from_registrars(
         registrars: &[MailTemplateRegistrar],
-    ) -> Result<Self, MailTemplateRegistryError> {
-        let mut builder = Self::builder();
+    ) -> Result<Self, MailTemplateCatalogError> {
+        let mut builder = MailTemplateCatalogBuilder {
+            definitions: Vec::new(),
+        };
         for registrar in registrars {
             registrar(&mut builder);
         }
-        builder.build()
+        validate_definitions(builder.definitions.iter().copied())?;
+        Ok(Self {
+            definitions: builder.definitions,
+        })
     }
 
     /// Returns registered definitions in registration order.
@@ -220,58 +175,41 @@ impl MailTemplateCatalog {
     }
 }
 
-/// Builder used by products to assemble a mail template catalog from multiple subsystems.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What a [`MailTemplateRegistrar`] adds its templates to; only
+/// [`MailTemplateCatalog::from_registrars`] makes one.
+#[derive(Debug)]
 pub struct MailTemplateCatalogBuilder {
     definitions: Vec<&'static MailTemplateDefinition>,
 }
 
 impl MailTemplateCatalogBuilder {
-    /// Creates an empty builder.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers one template definition.
-    pub fn register(&mut self, definition: &'static MailTemplateDefinition) -> &mut Self {
-        self.definitions.push(definition);
-        self
-    }
-
-    /// Registers all definitions from a static slice.
+    /// Registers a subsystem's definitions, in order. A subsystem with one template registers a
+    /// one-element `static` array: a `MailTemplateDefinition` constant is not promoted to
+    /// `'static`, because its code may own a string.
     pub fn register_all(&mut self, definitions: &'static [MailTemplateDefinition]) -> &mut Self {
         self.definitions.extend(definitions.iter());
         self
     }
-
-    /// Builds a catalog after validating duplicate template codes and variable keys.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`MailTemplateRegistryError`] when the accumulated template catalog is invalid.
-    pub fn build(self) -> Result<MailTemplateCatalog, MailTemplateRegistryError> {
-        validate_definitions(self.definitions.iter().copied())?;
-        Ok(MailTemplateCatalog {
-            definitions: self.definitions,
-        })
-    }
 }
 
-/// Validation error returned when a template registry has ambiguous registrations.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MailTemplateRegistryError {
+/// Why [`MailTemplateCatalog::from_registrars`] refused the registrations. `Display` names the
+/// template code and variable key: both are the product's own constants.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MailTemplateCatalogError {
     /// The same template code was registered more than once.
+    #[error("mail template code `{code}` is registered more than once")]
     DuplicateTemplateCode {
         /// Duplicated template code.
         code: MailTemplateCode,
     },
     /// A variable key is empty for a template.
+    #[error("mail template `{template_code}` contains an empty variable key")]
     EmptyVariableKey {
         /// Template code containing the empty variable key.
         template_code: MailTemplateCode,
     },
     /// The same variable key was registered more than once for one template.
+    #[error("mail template `{template_code}` registers variable `{key}` more than once")]
     DuplicateVariableKey {
         /// Template code containing the duplicated variable key.
         template_code: MailTemplateCode,
@@ -280,30 +218,7 @@ pub enum MailTemplateRegistryError {
     },
 }
 
-impl fmt::Display for MailTemplateRegistryError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::DuplicateTemplateCode { code } => {
-                write!(
-                    formatter,
-                    "mail template code `{code}` is registered more than once"
-                )
-            }
-            Self::EmptyVariableKey { template_code } => write!(
-                formatter,
-                "mail template `{template_code}` contains an empty variable key"
-            ),
-            Self::DuplicateVariableKey { template_code, key } => write!(
-                formatter,
-                "mail template `{template_code}` registers variable `{key}` more than once"
-            ),
-        }
-    }
-}
-
-impl Error for MailTemplateRegistryError {}
-
-fn validate_definitions<'a, I>(definitions: I) -> Result<(), MailTemplateRegistryError>
+fn validate_definitions<'a, I>(definitions: I) -> Result<(), MailTemplateCatalogError>
 where
     I: IntoIterator<Item = &'a MailTemplateDefinition>,
 {
@@ -311,7 +226,7 @@ where
 
     for definition in definitions {
         if !template_codes.insert(&definition.code) {
-            return Err(MailTemplateRegistryError::DuplicateTemplateCode {
+            return Err(MailTemplateCatalogError::DuplicateTemplateCode {
                 code: definition.code.clone(),
             });
         }
@@ -319,12 +234,12 @@ where
         let mut variable_keys = HashSet::new();
         for variable in definition.variables {
             if variable.key.is_empty() {
-                return Err(MailTemplateRegistryError::EmptyVariableKey {
+                return Err(MailTemplateCatalogError::EmptyVariableKey {
                     template_code: definition.code.clone(),
                 });
             }
             if !variable_keys.insert(variable.key) {
-                return Err(MailTemplateRegistryError::DuplicateVariableKey {
+                return Err(MailTemplateCatalogError::DuplicateVariableKey {
                     template_code: definition.code.clone(),
                     key: variable.key,
                 });

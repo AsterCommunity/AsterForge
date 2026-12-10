@@ -1,7 +1,6 @@
 //! Product-neutral mail sender implementations.
 
-use std::any::Any;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -82,7 +81,8 @@ pub type MailSendResult<T> = std::result::Result<T, MailDeliveryError>;
 
 /// Product-neutral mail sender trait.
 ///
-/// Forge's senders are [`SmtpMailSender`] and [`MemoryMailSender`]. Only Forge's SMTP sender
+/// Forge's production sender is [`SmtpMailSender`]; tests use
+/// `testing::MemoryMailSender` (feature `test-support`). Only Forge's SMTP sender
 /// produces [`MailDeliveryError::Smtp`], [`MailDeliveryError::InvalidAddress`] and
 /// [`MailDeliveryError::Message`] (their payloads have no public constructor). A test fake
 /// standing in for a server returns
@@ -104,20 +104,6 @@ pub trait MailSender: Send + Sync {
     /// delivery after it and derives its takeover window from it
     /// ([`crate::MailOutboxDispatchConfig::processing_stale`]).
     fn send_timeout(&self) -> MailSendTimeout;
-
-    /// Exposes concrete sender type for test downcasting.
-    fn as_any(&self) -> &dyn Any;
-}
-
-/// Creates an in-memory sender for tests and local service wiring.
-#[must_use]
-pub fn memory_sender() -> Arc<dyn MailSender> {
-    Arc::new(MemoryMailSender::default())
-}
-
-/// Downcasts a sender reference to [`MemoryMailSender`].
-pub fn memory_sender_ref(sender: &Arc<dyn MailSender>) -> Option<&MemoryMailSender> {
-    sender.as_ref().as_any().downcast_ref::<MemoryMailSender>()
 }
 
 /// Creates an SMTP sender backed by a runtime settings provider, whose sends are abandoned after
@@ -127,52 +113,6 @@ where
     F: Fn() -> MailRuntimeSettings + Send + Sync + 'static,
 {
     Arc::new(SmtpMailSender::new(settings_provider, timeout))
-}
-
-/// In-memory sender that stores sent messages. Its send timeout is [`MailSendTimeout::DEFAULT`].
-#[derive(Default)]
-pub struct MemoryMailSender {
-    outbox: Mutex<Vec<MailMessage>>,
-}
-
-impl MemoryMailSender {
-    /// Returns all messages captured by this sender.
-    pub fn messages(&self) -> Vec<MailMessage> {
-        let Ok(outbox) = self.outbox.lock() else {
-            aster_forge_logging::error!("memory mail sender lock poisoned");
-            return Vec::new();
-        };
-        outbox.clone()
-    }
-
-    /// Returns the last captured message.
-    pub fn last_message(&self) -> Option<MailMessage> {
-        let Ok(outbox) = self.outbox.lock() else {
-            aster_forge_logging::error!("memory mail sender lock poisoned");
-            return None;
-        };
-        outbox.last().cloned()
-    }
-}
-
-#[async_trait]
-impl MailSender for MemoryMailSender {
-    async fn send(&self, message: MailMessage) -> MailSendResult<()> {
-        // Nothing panics while the lock is held, so a poisoned list is still consistent.
-        self.outbox
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(message);
-        Ok(())
-    }
-
-    fn send_timeout(&self) -> MailSendTimeout {
-        MailSendTimeout::DEFAULT
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
 }
 
 /// SMTP sender that reads runtime settings immediately before each delivery.
@@ -253,10 +193,6 @@ where
 
     fn send_timeout(&self) -> MailSendTimeout {
         self.timeout
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }
 

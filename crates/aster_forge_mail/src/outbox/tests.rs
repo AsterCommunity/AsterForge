@@ -347,7 +347,7 @@ async fn dispatch_mail_outbox_does_not_require_cloning_rows() {
 
     let stats = dispatch(
         &config(),
-        &crate::memory_sender(),
+        &crate::testing::MemoryMailSender::default().sender(),
         |_batch_size| async {
             Ok::<_, ProductError>(vec![NonCloneDispatchRow {
                 id: 7,
@@ -452,7 +452,7 @@ async fn fenced_pass(
     let (seen_ref, sent_marks) = (&seen, &sent_marks);
     let stats = dispatch(
         &config,
-        &crate::memory_sender(),
+        &crate::testing::MemoryMailSender::default().sender(),
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
         |listed: NonCloneDispatchRow, window| async move {
             assert_eq!(listed.attempt_count, 0, "the claim receives the listed row");
@@ -602,7 +602,7 @@ async fn a_row_that_is_not_claimed_is_skipped() {
     let delivered_ref = &delivered;
     let stats = dispatch(
         &config(),
-        &crate::memory_sender(),
+        &crate::testing::MemoryMailSender::default().sender(),
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0), row(0)]) },
         |_listed: NonCloneDispatchRow, _window| async {
             Ok::<Option<MailOutboxClaim<NonCloneDispatchRow, ()>>, ProductError>(None)

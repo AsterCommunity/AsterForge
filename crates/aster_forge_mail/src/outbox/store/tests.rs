@@ -25,7 +25,7 @@ use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailOutboxDispatchConfig,
     MailOutboxDispatchContext, MailOutboxRetryPolicy, MailOutboxStatus, MailRuntimeSettings,
-    MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload,
+    MailTemplateCode, RenderedMail, StoredMailPayload,
 };
 
 /// A product without migrations of its own.
@@ -730,7 +730,8 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
         .expect("mail outbox row should insert")
         .created();
     let config = dispatch_config();
-    let sender = crate::memory_sender();
+    let mailbox = crate::testing::MemoryMailSender::default();
+    let sender = mailbox.sender();
     let delivered_payload_len = Arc::new(AtomicUsize::new(0));
     let delivered_payload_len_for_deliver = delivered_payload_len.clone();
     let sent_context = Arc::new(Mutex::new(None::<(MailOutboxDispatchContext, String)>));
@@ -778,9 +779,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     assert_eq!(context.id, row.id);
     assert_eq!(context.to_name.as_deref(), Some("Operator"));
     assert_eq!(subject, "Sent subject", "on_sent receives the sent subject");
-    let message = crate::memory_sender_ref(&sender)
-        .and_then(MemoryMailSender::last_message)
-        .expect("the delivery sent a message");
+    let message = mailbox.last_message().expect("the delivery sent a message");
     assert_eq!(message.to.address, row.to_address);
     assert_eq!(message.to.display_name.as_deref(), Some("Operator"));
 
@@ -810,7 +809,7 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
         .at(now)
         .dispatch_due(
             &config,
-            &crate::memory_sender(),
+            &crate::testing::MemoryMailSender::default().sender(),
             |_delivery| async {
                 Err::<(), DispatchError>(
                     DbError::from(sea_orm::DbErr::Custom("smtp down".to_owned())).into(),
