@@ -7,7 +7,10 @@ use crate::{
         DavTraversalError, DavTraversalErrorKind, read_next_directory_page,
     },
     path::{DavPath, DavPathError},
-    ports::backend::{DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator, DavMetaData},
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
+        DavMetaData,
+    },
 };
 
 use super::executor::propagate_frame_failure;
@@ -25,7 +28,12 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
     if cancellation.is_cancelled() {
         return Err(DavDirectoryReadError::Cancelled);
     }
-    let collection = enumerator.collection_at(path).await?;
+    // The walk knows only the paths below the request's resource: each collection it lists is
+    // resolved once, through the one resolution port, never once per page.
+    let collection = enumerator
+        .resolve(path)
+        .await
+        .map_err(DavBackendError::from)?;
     let mut state = DavDirectoryPageState::new();
     let mut children = Vec::new();
     while let Some(page) = read_next_directory_page(

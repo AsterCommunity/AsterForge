@@ -6,20 +6,18 @@ use std::marker::PhantomData;
 use aster_forge_webdav::{
     dav_capability_profile,
     discovery::capability::{
-        DavAutoVersion, DavCapabilityContext, DavCapabilityDeclaration,
-        DavCapabilityEvaluationError, DavCapabilityPlanError, DavCapabilityProfile,
-        DavCapabilityProvider, DavCapabilityTarget, DavCheckoutInPlaceSupport, DavClass1Profile,
-        DavClass1Support, DavClass2And3Profile, DavClass2Support, DavClass3Profile,
-        DavClass3Support, DavCollectionSyncExtension, DavCollectionSyncSupport,
-        DavLockingCapability, DavMethodGateError, DavNonDavProfile, DavPartialPutCapability,
-        DavPartialPutSupport, DavPreferExtension, DavPreferSupport,
-        DavPrivateUpdateRangeCapability, DavPrivateUpdateRangeSupport, DavQuotaExtension,
-        DavQuotaSupport, DavResourceState, DavSearchCapabilities, DavSearchExtension,
-        DavSearchGrammar, DavSearchSupport, DavVersionControlExtension, DavVersionControlSupport,
-        DavVersionHistorySupport, DavVersioningCapabilities, DavVersioningState, DavWithPartialPut,
+        DavAutoVersion, DavCapabilityDeclaration, DavCapabilityPlanError, DavCapabilityProfile,
+        DavCapabilityProvider, DavCheckoutInPlaceSupport, DavClass1Profile, DavClass1Support,
+        DavClass2And3Profile, DavClass2Support, DavClass3Profile, DavClass3Support,
+        DavCollectionSyncExtension, DavCollectionSyncSupport, DavLockingCapability,
+        DavMethodGateError, DavNonDavProfile, DavPartialPutCapability, DavPartialPutSupport,
+        DavPreferExtension, DavPreferSupport, DavPrivateUpdateRangeCapability,
+        DavPrivateUpdateRangeSupport, DavQuotaExtension, DavQuotaSupport, DavResourceState,
+        DavSearchCapabilities, DavSearchExtension, DavSearchGrammar, DavSearchSupport,
+        DavVersionControlExtension, DavVersionControlSupport, DavVersionHistorySupport,
+        DavVersioningCapabilities, DavVersioningState, DavWithPartialPut,
         DavWithPrivateUpdateRange, DavWorkspaceExtension, DavWorkspaceSupport,
-        DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
-        plan_capabilities_with_provider,
+        DavWriteCapabilities, DavWritePrecondition, plan_capabilities, validate_capabilities,
     },
     discovery::extension::{
         DavExtensionPackage, DavExtensionSet, DavLiveProperty, DavPreferenceSet, DavReportType,
@@ -29,10 +27,16 @@ use aster_forge_webdav::{
     ports::backend::{DavBackendError, DavBackendErrorKind},
     ports::event::DavOperation,
     wire::request::{DavBodyPolicy, DavMethod, DavMethodSet},
-    wire::response::{gate_method, method_not_allowed_response, options_response},
+    wire::response::{
+        capability_plan_error_response, gate_method, method_not_allowed_response, options_response,
+    },
 };
 use http::StatusCode;
 use http::header::{ALLOW, CACHE_CONTROL};
+
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
 
 static SEARCH_GRAMMARS: [DavSearchGrammar; 2] = [
     DavSearchGrammar::BASICSEARCH,

@@ -1,6 +1,7 @@
 //! RFC 4918 §6.4 and §7.5: a request may change what a lock protects only if its `If` header is
 //! true, it submitted the lock's token, and its authenticated principal created the lock.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -92,24 +93,20 @@ impl DavResolve for NoFiles {
 struct NoMeta;
 
 impl DavMetaData for NoMeta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(NOW)
     }
 
     fn is_dir(&self) -> bool {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
     }
 }
 
@@ -293,11 +290,10 @@ fn principal(value: &str) -> DavPrincipal {
 fn lock(root: &str, token: &str, creator: Option<&str>) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(path(root)),
+        path: path(root),
         creator: creator.map(id),
         owner: None,
         timeout_at: Some(NOW + Duration::from_secs(1)),
-        timeout: None,
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }

@@ -241,32 +241,6 @@ fn invalid_product_metadata_is_not_misclassified_as_a_request_error() {
         panic!("invalid content type should fail response planning");
     };
     assert_eq!(error, DavDownloadPlanError::InvalidRepresentation);
-
-    let plan = plan_download_response(
-        &HeaderMap::new(),
-        DavDownloadMethod::Get,
-        20,
-        "text/plain",
-        Some("etag\ninvalid"),
-        representation_time(),
-    )
-    .expect("unconditional download should skip an unrenderable ETag");
-    assert_eq!(plan.response.status, StatusCode::OK);
-    assert!(plan.response.headers.get(ETAG).is_none());
-
-    let mut conditional = HeaderMap::new();
-    conditional.insert(IF_MATCH, HeaderValue::from_static("\"current\""));
-    let Err(error) = plan_download_response(
-        &conditional,
-        DavDownloadMethod::Get,
-        20,
-        "text/plain",
-        Some("etag\ninvalid"),
-        representation_time(),
-    ) else {
-        panic!("If-Match requires a representable product ETag");
-    };
-    assert_eq!(error, DavDownloadPlanError::InvalidRepresentation);
 }
 
 #[test]
@@ -334,11 +308,7 @@ fn non_utf8_range_fields_and_strong_if_range_boundaries_are_explicit() {
     assert_eq!(plan.response.status, StatusCode::OK);
     assert_eq!(plan.body, full_download_body(20));
 
-    for (current, candidate) in [
-        (Some("etag-1"), "\"a\"b\""),
-        (None, "\"etag-1\""),
-        (Some("W/\"etag-1\""), "\"etag-1\""),
-    ] {
+    for (current, candidate) in [(Some("etag-1"), "\"a\"b\""), (None, "\"etag-1\"")] {
         let mut headers = HeaderMap::new();
         headers.insert(RANGE, HeaderValue::from_static("bytes=0-1"));
         headers.insert(

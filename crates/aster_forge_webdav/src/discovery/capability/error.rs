@@ -1,7 +1,6 @@
 //! Failures raised while planning, evaluating, and gating capabilities.
 
 use crate::discovery::extension::DavExtensionPackage;
-use crate::ports::backend::DavBackendError;
 use crate::wire::request::DavMethod;
 
 use super::DavResourceState;
@@ -171,17 +170,6 @@ pub enum DavCapabilityPlanError {
     /// A capability value cannot be rendered into its HTTP header representation.
     #[error("capability header representation is invalid")]
     InvalidHeaderRepresentation,
-}
-
-/// Failure raised while evaluating a product capability declaration.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DavCapabilityEvaluationError {
-    /// The product capability provider failed.
-    #[error(transparent)]
-    Backend(#[from] DavBackendError),
-    /// The declaration violated the protocol model during planning.
-    #[error(transparent)]
-    Plan(#[from] DavCapabilityPlanError),
 }
 
 /// Failure raised when the capability snapshot gates a method.

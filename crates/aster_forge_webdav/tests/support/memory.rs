@@ -4,6 +4,7 @@
 //! It implements only the ports, the way a product does, and records every call, so a test can
 //! show both the response and what Forge asked the backend to do.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -44,24 +45,22 @@ pub struct Meta {
 }
 
 impl DavMetaData for Meta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         self.len
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(NOW)
     }
 
     fn is_dir(&self) -> bool {
         self.is_dir
     }
 
-    fn etag(&self) -> Option<String> {
-        self.etag.clone()
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.etag
+            .clone()
+            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
     }
 }
 
@@ -75,11 +74,10 @@ pub fn held(
 ) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(DavPath::new(root).expect("lock root")),
+        path: DavPath::new(root).expect("lock root"),
         creator: DavPrincipalId::new(creator),
         owner: None,
         timeout_at: Some(NOW + Duration::from_hours(1)),
-        timeout: Some(Duration::from_hours(1)),
         scope,
         depth,
     }
@@ -127,6 +125,16 @@ pub enum Call {
     Abort,
 }
 
+/// When [`Memory`]'s clock fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockFailure {
+    /// Every reading.
+    Always,
+    /// Every reading after a lock or a refresh committed: a request that reads the clock once
+    /// the lock exists fails after the commit.
+    AfterCommit,
+}
+
 /// Resources by path (a collection without its trailing slash), and the locks on them.
 pub struct Memory {
     collections: Mutex<BTreeSet<String>>,
@@ -143,6 +151,8 @@ pub struct Memory {
     pub failure: Option<DavBackendErrorKind>,
     /// A failure `lock` returns after it recorded its call, as a backend's transaction would.
     pub lock_failure: Option<DavLockError>,
+    /// When the lock port's clock fails.
+    pub clock_failure: Option<ClockFailure>,
     /// A failure `create_dir` returns after it recorded its call, as its transaction would.
     pub create_failure: Option<DavWriteError>,
     /// A failure `finish` returns, as the transaction that commits a write would.
@@ -193,6 +203,7 @@ impl Memory {
             lock_administrators: Vec::new(),
             failure: None,
             lock_failure: None,
+            clock_failure: None,
             create_failure: None,
             finish_failure: None,
             concurrent_commit: None,
@@ -381,7 +392,7 @@ impl Memory {
             })
         {
             return Err(DavLockError::Conflict {
-                lock_root: (*conflict.path).clone(),
+                lock_root: conflict.path.clone(),
             });
         }
         if self.locks.lock().expect("locks").len() >= self.lock_limit {
@@ -400,11 +411,10 @@ impl Memory {
         };
         let lock = DavLock {
             token,
-            path: Box::new(path),
+            path,
             creator: Some(request.creator().clone()),
             owner: request.owner().cloned(),
             timeout_at: Some(NOW + request.timeout()),
-            timeout: Some(request.timeout()),
             scope: request.scope(),
             depth: request.depth(),
         };
@@ -442,7 +452,6 @@ impl Memory {
             .find(|lock| lock.token == renewal.token())
             .ok_or(DavLockError::TokenMismatch)?;
         lock.timeout_at = Some(NOW + renewal.timeout());
-        lock.timeout = Some(renewal.timeout());
         Ok(lock.clone())
     }
 
@@ -730,7 +739,18 @@ impl DavLockSystem for Memory {
     type Target = PathTarget;
 
     fn now(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+        let committed = || {
+            self.calls()
+                .iter()
+                .any(|call| matches!(call, Call::Lock { .. } | Call::Refresh { .. }))
+        };
+        match self.clock_failure {
+            Some(ClockFailure::Always) => Err(DavBackendError::new(DavBackendErrorKind::Internal)),
+            Some(ClockFailure::AfterCommit) if committed() => {
+                Err(DavBackendError::new(DavBackendErrorKind::Internal))
+            }
+            _ => Ok(NOW),
+        }
     }
 
     fn lock(

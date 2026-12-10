@@ -208,12 +208,10 @@ impl DavCapabilitySnapshot {
     }
 }
 
-/// Builds and validates a capability snapshot from product-owned runtime facts.
-///
-/// # Errors
-///
-/// Returns [`DavCapabilityPlanError`] when the declaration violates capability rules.
-pub fn plan_capabilities(
+/// Validates a declaration against the capability rules and builds its snapshot. Not checked
+/// against a provider's profile: the public entry is [`super::plan_capabilities`], which checks
+/// the profile and then calls this.
+pub(crate) fn plan_declaration(
     mut declaration: DavCapabilityDeclaration,
 ) -> Result<DavCapabilitySnapshot, DavCapabilityPlanError> {
     validate_base_methods(&mut declaration)?;
