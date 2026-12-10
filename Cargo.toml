@@ -88,6 +88,7 @@ aster_forge_crypto = { path = "crates/aster_forge_crypto", version = "=0.1.0-bet
 aster_forge_db = { path = "crates/aster_forge_db", version = "=0.1.0-beta.1", default-features = false }
 aster_forge_db_migration = { path = "crates/aster_forge_db_migration", version = "=0.1.0-beta.1", default-features = false }
 aster_forge_events = { path = "crates/aster_forge_events", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_external_auth = { path = "crates/aster_forge_external_auth", version = "=0.1.0-beta.1", default-features = false }
 # No TLS through the workspace: only a product (or a test that acts as one) chooses a backend.
 aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-beta.1", default-features = false }
 # No output through the workspace: only a product selects logging outputs (#295).

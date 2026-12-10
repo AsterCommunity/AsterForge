@@ -7,8 +7,8 @@ use aster_forge_db::ExecuteSql as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use aster_forge_auth::AuthConnection;
-use aster_forge_auth::stage::Flow;
+use crate::AuthConnection;
+use crate::stage::Flow;
 use aster_forge_db::lock::StampError;
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{
@@ -27,14 +27,14 @@ use super::super::flows::{
     PendingFlow, PendingIdentity, StateHash,
 };
 use super::super::{login_flow, pending_flow};
-use crate::testing::{Backend, SecondsClock, independent_connections, racing_connections, stores};
-use crate::{
-    ExternalAuthFieldProblem,
-    store::{
-        ExternalAuthField, ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
-    },
+use crate::external::store::{
+    ExternalAuthField, ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
+};
+use crate::external::testing::{
+    Backend, SecondsClock, independent_connections, racing_connections, stores,
 };
 use aster_forge_db::testing::clock::LockAwareClock;
+use aster_forge_external_auth::ExternalAuthFieldProblem;
 
 const LOGIN_TABLE: &str = "aster_forge_external_auth_login_flows";
 pub(super) const PENDING_TABLE: &str = "aster_forge_external_auth_pending_flows";

@@ -1,19 +1,20 @@
 //! Deciding a callback with the profile the driver returned: [`ExternalFlows::finish_callback`].
 
-use aster_forge_auth::accounts::AccountLock;
-use aster_forge_auth::sign_in::FirstFactor;
-use aster_forge_auth::stage::{Holder, Identity, NoAccount, Open, Provider};
-use aster_forge_auth::{AuthConnection, AuthTxn};
+use crate::accounts::AccountLock;
+use crate::sign_in::FirstFactor;
+use crate::stage::{Holder, Identity, NoAccount, Open, Provider};
+use crate::{AuthConnection, AuthTxn};
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::email::NormalizedEmail;
 
-use super::policy::{AccountCreation, Evidence, ProviderLock, ProviderPolicy};
+use super::policy::{AccountCreation, ProviderLock, ProviderPolicy};
 use super::start::{LoginCallback, random_token};
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
-use crate::flow::ExternalAuthProfile;
-use crate::store::flows::{FlowHash, FlowLifetime, LoginFlow, PendingIdentity};
-use crate::store::identities::link::{ProfileSnapshot, SignIn};
-use crate::store::{ExternalIdentity, IdentityNamespace, IdentitySubject};
+use crate::external::store::flows::{FlowHash, FlowLifetime, LoginFlow, PendingIdentity};
+use crate::external::store::identities::link::{ProfileSnapshot, SignIn};
+use crate::external::store::{ExternalIdentity, IdentityNamespace, IdentitySubject};
+use aster_forge_external_auth::flow::Evidence;
+use aster_forge_external_auth::flow::ExternalAuthProfile;
 
 /// How long a pending flow (linking, the mail step) waits: 15 minutes.
 const PENDING_FLOW_SECS: u32 = 900;
@@ -179,9 +180,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         {
             return self.linked(flow, &identity, &claims, context).await;
         }
-        let hooks = &self.hooks;
+        let hooks = self.accounts.hooks();
         let judged = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.judge_in(txn, flow, &claims)),
             |error: &ExternalFlowError<H::Error>| {
@@ -203,9 +204,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         claims: &Claims<'_>,
         context: &H::Context,
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
-        let hooks = &self.hooks;
+        let hooks = self.accounts.hooks();
         with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.linked_in(txn, flow, identity, claims, context)),
             |error: &ExternalFlowError<H::Error>| {
@@ -224,7 +225,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         claims: &Claims<'_>,
         context: &H::Context,
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
-        let AccountLock::Held(held) = self.stores.accounts.lock(auth, identity.account).await?
+        let AccountLock::Held(held) = self
+            .accounts
+            .account_store()
+            .lock(auth, identity.account)
+            .await?
         else {
             return Ok(ExternalSignIn::Rejected(
                 ExternalRejection::AccountUnavailable,
@@ -311,8 +316,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         // After the provider's lock: an account with the address asks its owner to sign in and
         // link.
         if self
-            .stores
             .accounts
+            .account_store()
             .find_by_email_in(&auth.transaction(), email)
             .await?
             .is_some()
@@ -369,7 +374,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         flow: &LoginFlow,
     ) -> Result<Option<ProviderPolicy>, ExternalFlowError<H::Error>> {
         let policy = self
-            .hooks
+            .accounts
+            .hooks()
             .lock_provider_in(auth, flow.provider(), ProviderLock::Shared)
             .await
             .map_err(ExternalFlowError::Hook)?;

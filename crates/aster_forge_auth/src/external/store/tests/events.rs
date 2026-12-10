@@ -4,8 +4,8 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::stage::{Flow, Identity};
-use aster_forge_auth::{AccountId, AuthConnection};
+use crate::stage::{Flow, Identity};
+use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
@@ -14,8 +14,10 @@ use super::super::flows::{
     BrowserBinding, FlowHash, FlowLifetime, NewLoginFlow, PendingIdentity, StateHash,
 };
 use super::super::identities::link::{NewIdentity, ProfileSnapshot};
-use crate::store::{ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId};
-use crate::testing::{Backend, SecondsClock, accounts_of, hold, stores};
+use crate::external::store::{
+    ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
+};
+use crate::external::testing::{Backend, SecondsClock, accounts_of, hold, stores};
 
 const T0: i64 = 1_800_000_000;
 const GITHUB: ProviderId = ProviderId::new(1);

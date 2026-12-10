@@ -4,25 +4,23 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{
-    Account, AccountStore, DeletedAccount, EmailStanding, RegistrationWindow,
-};
-use aster_forge_auth::credentials::{
+use crate::accounts::{Account, AccountStore, DeletedAccount, EmailStanding, RegistrationWindow};
+use crate::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
 };
-use aster_forge_auth::flows::{
+use crate::flows::{
     AccountFlows, AccountHooks, AdminChange, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
     FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
-use aster_forge_auth::sign_in::NoSecondFactors;
-use aster_forge_auth::stage::{Account as AccountStage, Flow, Holder, Identity};
-use aster_forge_auth::verification::{
+use crate::sign_in::NoSecondFactors;
+use crate::stage::{Account as AccountStage, Flow, Holder, Identity};
+use crate::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
-    CooldownPeriod, CooldownStore, Lifetime, TokenKeys, TokenTtl, VerificationTokenStore,
+    CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
-use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
+use crate::{AccountId, AuthConnection, AuthTxn};
+use aster_forge_audit::AuditLogCreate;
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::{
     MasterKey, PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
@@ -42,11 +40,11 @@ use super::{
     AccountCreation, BrowserProofs, ExternalFlows, ExternalHooks, ExternalRejection,
     ExternalSignIn, ExternalStores, LoginCallback, ProviderLock, ProviderPolicy, SignedInHow,
 };
-use crate::flow::ExternalAuthProfile;
-use crate::provider::ExternalAuthProviderKind;
-use crate::store::ProviderId;
-use crate::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
-use crate::testing::{Backend, NoProduct, lock, seed_accounts};
+use crate::external::store::ProviderId;
+use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
+use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
+use aster_forge_external_auth::flow::ExternalAuthProfile;
+use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
 mod judged;
 mod link;
@@ -274,7 +272,7 @@ impl ExternalHooks for Product {
     /// row is the state).
     fn lock_provider_in<H: Holder>(
         &self,
-        _txn: &AuthTxn<'_, aster_forge_auth::stage::Provider, H>,
+        _txn: &AuthTxn<'_, crate::stage::Provider, H>,
         _provider: ProviderId,
         _mode: ProviderLock,
     ) -> impl Future<Output = Result<Option<ProviderPolicy>, Failed>> + Send {
@@ -314,11 +312,11 @@ async fn migrate_at(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Forg
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::verification::migrations())
+            .extend(crate::accounts::migrations())
+            .extend(crate::verification::migrations())
             .extend(aster_forge_mail::migrations())
             .extend(aster_forge_audit::migrations())
-            .extend(crate::store::migrations()),
+            .extend(crate::external::store::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -334,7 +332,7 @@ fn allowance() -> Allowance {
     .expect("allowance")
 }
 
-fn flow_policy() -> FlowPolicy {
+fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
@@ -343,7 +341,7 @@ fn flow_policy() -> FlowPolicy {
         )
     };
     FlowPolicy::new(
-        UsernamePolicy::ASCII_4_TO_16,
+        usernames,
         PasswordSignIn::Enabled,
         mail(),
         mail(),
@@ -405,16 +403,11 @@ async fn flows_on(
     usernames: UsernamePolicy,
     token_clock: Arc<dyn TimeSource>,
 ) -> ExternalFlows<Product> {
+    // The account flows' stores read `token_clock` (the links' expiry, a pending flow's cap).
     let token_ready = migrate_at(db, token_clock).await;
     let master = MasterKey::generate();
-    let accounts =
-        AccountStore::connect(ready, RegistrationWindow::secs::<3600>()).expect("account store");
-    let tokens = VerificationTokenStore::connect(&token_ready, TokenKeys::derive(&master))
-        .expect("token store");
-    let cooldowns =
-        CooldownStore::connect(ready, CooldownKey::derive(&master)).expect("cooldown store");
     let stores = FlowStores::connect(
-        ready,
+        &token_ready,
         RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master),
         CooldownKey::derive(&master),
@@ -443,22 +436,12 @@ async fn flows_on(
         stores,
         verifier,
         product.clone(),
-        flow_policy(),
+        flow_policy(usernames),
         TaskWakeup::default(),
     );
     ExternalFlows::new(
-        ExternalStores::connect(
-            db,
-            ready,
-            accounts,
-            tokens,
-            cooldowns,
-            TaskWakeup::default(),
-        )
-        .expect("external stores"),
+        ExternalStores::connect(ready).expect("external stores"),
         account_flows,
-        Arc::new(product.clone()),
-        usernames,
     )
 }
 
@@ -496,16 +479,13 @@ async fn callback(world: &World, provider: ProviderId) -> LoginCallback {
 }
 
 fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
-    ExternalAuthProfile {
-        identity_namespace: "https://idp.example".to_owned(),
-        subject: subject.to_owned(),
-        email: email.map(str::to_owned),
-        email_verified: verified,
-        display_name: Some("Alice Example".to_owned()),
-        preferred_username: Some("alice".to_owned()),
-        tenant: None,
-        domain_owner_verified: false,
-    }
+    let mut profile =
+        ExternalAuthProfile::new("https://idp.example".to_owned(), subject.to_owned());
+    profile.email = email.map(str::to_owned);
+    profile.email_verified = verified;
+    profile.display_name = Some("Alice Example".to_owned());
+    profile.preferred_username = Some("alice".to_owned());
+    profile
 }
 
 async fn finish(world: &World, profile: &ExternalAuthProfile) -> ExternalSignIn {

@@ -4,7 +4,7 @@
 //! Products extend [`migrations()`] into their `ForgeMigrations` and start through
 //! `run_product_migrations`, which records the entries as
 //! `com.astercosm.forge.external_auth/<entry>` in `aster_forge_migrations` and verifies the tables
-//! before it returns the `ForgeReady` the [`crate::store::ExternalIdentityStore`] is connected from.
+//! before it returns the `ForgeReady` the [`crate::external::store::ExternalIdentityStore`] is connected from.
 //!
 //! Entries are history: each one is a frozen module (`m<date>_<seq>_<table>`, the sequence
 //! counting from `000001` within the domain). A schema change is an entity change plus a new
@@ -23,16 +23,16 @@ pub(crate) mod names;
 /// flow and pending flow tables, for `ForgeMigrations::extend`.
 ///
 /// ```ignore
-/// let forge = ForgeMigrations::new().extend(aster_forge_external_auth::store::migrations());
+/// let forge = ForgeMigrations::new().extend(aster_forge_auth::external::store::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 /// let identities = ExternalIdentityStore::connect(&ready, ())?;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {
-    let mut tables = crate::store::ExternalIdentityStore::tables();
-    tables.extend(crate::store::ExternalAuthFlowStore::tables());
-    ForgeMigrationSet::new(crate::store::DOMAIN, tables)
-        .requires(aster_forge_auth::accounts::ACCOUNTS_DOMAIN)
+    let mut tables = crate::external::store::ExternalIdentityStore::tables();
+    tables.extend(crate::external::store::ExternalAuthFlowStore::tables());
+    ForgeMigrationSet::new(crate::external::store::DOMAIN, tables)
+        .requires(crate::accounts::ACCOUNTS_DOMAIN)
         .entry(m20261203_000001_external_auth_identities::ENTRY)
         .entry(m20261203_000002_external_auth_login_flows::ENTRY)
         .entry(m20261203_000003_external_auth_pending_flows::ENTRY)

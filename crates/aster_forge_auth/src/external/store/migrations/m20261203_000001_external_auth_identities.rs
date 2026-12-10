@@ -44,7 +44,7 @@ pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
 const ACCOUNT_KEY: ForgeForeignKey = ForgeForeignKey::new(
     names::ACCOUNT_KEY,
     names::ACCOUNT_ID,
-    ForgeTableName::new(aster_forge_auth::ACCOUNTS_TABLE),
+    ForgeTableName::new(crate::ACCOUNTS_TABLE),
     "id",
 );
 

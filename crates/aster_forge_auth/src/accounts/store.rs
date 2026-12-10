@@ -3,6 +3,7 @@
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_utils::reverse_dns::ReverseDns;
+#[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -361,7 +362,8 @@ impl AccountStore {
     /// # Errors
     ///
     /// As [`Self::find_in`].
-    pub async fn find_by_email_in(
+    #[cfg(feature = "external")]
+    pub(crate) async fn find_by_email_in(
         &self,
         conn: &impl ConnectionTrait,
         email: &NormalizedEmail,
@@ -551,8 +553,11 @@ pub(crate) enum CreatedRow<'t> {
     Held(NewlyCreated<'t>),
     UsernameTaken(
         #[cfg_attr(
-            not(feature = "flows"),
-            expect(dead_code, reason = "only the account flows claim another name in it")
+            not(feature = "external"),
+            expect(
+                dead_code,
+                reason = "only the external sign-in claims another name in it"
+            )
         )]
         AuthTxn<'t, Open, NoAccount>,
     ),

@@ -109,7 +109,7 @@ pub enum AccountImportOutcome {
 /// }
 /// // m…_000002_import_identities, its own migration
 /// async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-///     aster_forge_external_auth::store::legacy::identities().run(manager).await?;
+///     aster_forge_auth::external::store::legacy::identities().run(manager).await?;
 ///     Ok(())
 /// }
 /// ```

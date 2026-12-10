@@ -4,15 +4,15 @@
 
 use std::time::Duration;
 
-use aster_forge_auth::flows::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
-use aster_forge_auth::sign_in::FirstFactor;
-use aster_forge_auth::stage::{Cooldown, Flow, Identity, NoAccount, Open, Provider, Token};
-use aster_forge_auth::verification::{
+use crate::flows::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
+use crate::sign_in::FirstFactor;
+use crate::stage::{Cooldown, Flow, Identity, NoAccount, Open, Provider, Token};
+use crate::verification::{
     Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownPeriod, CooldownSubject,
     FoundLink, Lifetime, LinkSecret, TokenTtl, VerificationFieldProblem, VerificationPurpose,
     VerificationStoreError, VerificationSubject, VerificationTarget,
 };
-use aster_forge_auth::{AuthConnection, AuthTxn};
+use crate::{AuthConnection, AuthTxn};
 use aster_forge_crypto::Sha256Hasher;
 use aster_forge_db::transaction::{Attempt, with_transaction, with_transaction_retrying};
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -23,8 +23,8 @@ use super::callback::PendingLink;
 use super::create::usernames;
 use super::start::BrowserProofs;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
-use crate::store::flows::{FlowHash, FlowLifetime, PendingFlow};
-use crate::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
+use crate::external::store::flows::{FlowHash, FlowLifetime, PendingFlow};
+use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
 
 /// The purpose of the mail step's links and its allowances.
 pub const EXTERNAL_MAIL_STEP: VerificationPurpose = VerificationPurpose::new(ReverseDns::new(
@@ -112,26 +112,26 @@ impl<E> From<ExternalFlowError<E>> for Abort<E> {
     }
 }
 
-impl<E> From<aster_forge_auth::flows::FlowError<E>> for Abort<E> {
-    fn from(error: aster_forge_auth::flows::FlowError<E>) -> Self {
+impl<E> From<crate::flows::FlowError<E>> for Abort<E> {
+    fn from(error: crate::flows::FlowError<E>) -> Self {
         Self::Failed(ExternalFlowError::Flow(error))
     }
 }
 
-impl<E> From<crate::store::ExternalAuthStoreError> for Abort<E> {
-    fn from(error: crate::store::ExternalAuthStoreError) -> Self {
+impl<E> From<crate::external::store::ExternalAuthStoreError> for Abort<E> {
+    fn from(error: crate::external::store::ExternalAuthStoreError) -> Self {
         Self::Failed(ExternalFlowError::Store(error))
     }
 }
 
-impl<E> From<aster_forge_auth::verification::VerificationStoreError> for Abort<E> {
-    fn from(error: aster_forge_auth::verification::VerificationStoreError) -> Self {
+impl<E> From<crate::verification::VerificationStoreError> for Abort<E> {
+    fn from(error: crate::verification::VerificationStoreError) -> Self {
         Self::Failed(ExternalFlowError::Tokens(error))
     }
 }
 
-impl<E> From<aster_forge_auth::verification::CooldownStoreError> for Abort<E> {
-    fn from(error: aster_forge_auth::verification::CooldownStoreError) -> Self {
+impl<E> From<crate::verification::CooldownStoreError> for Abort<E> {
+    fn from(error: crate::verification::CooldownStoreError) -> Self {
         Self::Failed(ExternalFlowError::Cooldowns(error))
     }
 }
@@ -161,7 +161,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     /// up: [`MailStepRequest::Sent`], nothing mailed), the link (target: the address, bound to the
     /// flow; the same one while half its lifetime is left; it ends with the flow), the provider
     /// locked and re-read (off, the address outside its list: refused, nothing written), and the
-    /// mail ([`FlowMail::ExternalMailStep`](aster_forge_auth::flows::FlowMail::ExternalMailStep),
+    /// mail ([`FlowMail::ExternalMailStep`](crate::flows::FlowMail::ExternalMailStep),
     /// naming the provider and the external account). Not audited: nobody is signed in; one INFO
     /// event names the provider and the outcome, never the address.
     ///
@@ -178,9 +178,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let Ok(address) = NormalizedEmail::parse(email) else {
             return Ok(MailStepRequest::InvalidAddress);
         };
-        let hooks = &self.hooks;
+        let hooks = self.accounts.hooks();
         let asked = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.ask_in(txn, link, browser, &address, context)),
             |abort: &Abort<H::Error>| match abort {
@@ -192,7 +192,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let (answer, provider) = match asked {
             Ok((mailed, provider)) => {
                 if mailed {
-                    self.stores.mail_wakeup.notify();
+                    self.accounts.mail_wakeup().notify();
                 }
                 (MailStepRequest::Sent, Some(provider))
             }
@@ -202,7 +202,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Err(Abort::Failed(error)) => return Err(error),
         };
         aster_forge_logging::info!(
-            provider = provider.map(crate::store::ProviderId::get),
+            provider = provider.map(crate::external::store::ProviderId::get),
             outcome = mail_step_outcome(answer),
             "external mail step asked"
         );
@@ -217,7 +217,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         browser: BrowserProofs<'_>,
         address: &NormalizedEmail,
         context: &H::Context,
-    ) -> Result<(bool, crate::store::ProviderId), Abort<H::Error>> {
+    ) -> Result<(bool, crate::external::store::ProviderId), Abort<H::Error>> {
         let auth = auth.advance::<Flow>();
         let flow_hash = FlowHash::of(link.as_str());
         let (flow, expires_at) = self.extend_in(&auth, &flow_hash, browser).await?;
@@ -226,8 +226,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let auth = auth.advance::<Cooldown>();
         let windows = step_allowance()?;
         if let AllowanceDecision::UsedUp { retry_after } = self
-            .stores
-            .cooldowns
+            .accounts
+            .cooldowns()
             .try_take_in(
                 &auth,
                 &EXTERNAL_MAIL_STEP,
@@ -239,8 +239,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Err(Abort::Limited(retry_after));
         }
         let address_open = matches!(
-            self.stores
-                .cooldowns
+            self.accounts
+                .cooldowns()
                 .try_take_in(
                     &auth,
                     &EXTERNAL_MAIL_STEP,
@@ -255,7 +255,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let mailed = if address_open {
             let target =
                 VerificationTarget::new(address.as_str())?.with_binding(flow_hash.as_str())?;
-            let tokens = &self.stores.tokens;
+            let tokens = self.accounts.tokens();
             let plan = tokens
                 .plan_link_in(&auth, &EXTERNAL_MAIL_STEP, &flow_subject, Some(&target))
                 .await?;
@@ -298,7 +298,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
 
     /// The live flow of `flow_hash` in one of `browser`'s cookies, kept alive for the step, and
     /// its new expiry.
-    async fn extend_in<S: aster_forge_auth::stage::Holder>(
+    async fn extend_in<S: crate::stage::Holder>(
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,
@@ -367,9 +367,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             ));
         }
         if self
-            .stores
             .accounts
-            .find_by_email_in(&self.stores.db, &address)
+            .account_store()
+            .find_by_email_in(self.accounts.db(), &address)
             .await?
             .is_some()
         {
@@ -377,9 +377,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 return_path: flow.return_path,
             });
         }
-        let hooks = &self.hooks;
+        let hooks = self.accounts.hooks();
         let created = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| {
                 Box::pin(self.create_confirmed_in(txn, &found, &flow, &address, browser, context))
@@ -410,8 +410,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Ok(None);
         };
         let found = self
-            .stores
-            .tokens
+            .accounts
+            .tokens()
             .find_link(&EXTERNAL_MAIL_STEP, &secret)
             .await
             .map_err(ExternalFlowError::Tokens)?;
@@ -437,7 +437,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Ok(None);
         };
         // Live: a flow declined, linked or expired confirms nothing, whatever its link.
-        let flow = with_transaction(&AuthConnection::new(&self.stores.db), async |auth| {
+        let flow = with_transaction(&AuthConnection::new(self.accounts.db()), async |auth| {
             self.live_flow_in(&auth.advance::<Flow>(), flow_hash, browser)
                 .await
         })
@@ -464,7 +464,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .split_once('@')
                 .map(|(local, _)| local.to_owned()),
         ];
-        let mut names = usernames(&self.usernames, hints);
+        let mut names = usernames(self.accounts.usernames(), hints);
         let mut auth = auth;
         let held = loop {
             let Some(username) = names.next() else {
@@ -501,8 +501,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         }
         let held = held.advance::<Token>();
         if self
-            .stores
-            .tokens
+            .accounts
+            .tokens()
             .consume_link_in(held.auth(), found.clone())
             .await?
             .is_none()
@@ -540,7 +540,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     }
 
     /// Consumes the live flow `flow_hash` in one of `browser`'s cookies: whether one was.
-    pub(super) async fn consume_flow_in<S: aster_forge_auth::stage::Holder>(
+    pub(super) async fn consume_flow_in<S: crate::stage::Holder>(
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,
@@ -561,13 +561,14 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     }
 
     /// The product's provider `provider`, locked shared and read again; `None` when gone or off.
-    pub(super) async fn policy_of<S: aster_forge_auth::stage::Holder>(
+    pub(super) async fn policy_of<S: crate::stage::Holder>(
         &self,
         auth: &AuthTxn<'_, Provider, S>,
-        provider: crate::store::ProviderId,
+        provider: crate::external::store::ProviderId,
     ) -> Result<Option<super::ProviderPolicy>, ExternalFlowError<H::Error>> {
         let policy = self
-            .hooks
+            .accounts
+            .hooks()
             .lock_provider_in(auth, provider, super::ProviderLock::Shared)
             .await
             .map_err(ExternalFlowError::Hook)?;

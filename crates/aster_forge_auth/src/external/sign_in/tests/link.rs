@@ -1,17 +1,15 @@
 //! The link page (K8): a signed-in account links the identity of a pending sign-in started in the
 //! same browser; the email snapshot follows the provider and links nothing.
 
-use aster_forge_auth::sessions::{SessionProof, SessionTokens, Sessions};
-use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
-use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::tokens::{
-    JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes,
-};
+use crate::sessions::{SessionProof, SessionTokens, Sessions};
+use crate::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
+use crate::stage::Mfa;
+use crate::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes};
 use aster_forge_utils::time::ManualClock;
 
 use super::mail_step::{browser, mails, pending};
 use super::*;
-use crate::sign_in::{LinkCompletion, NotLinked, PendingLink};
+use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -48,7 +46,7 @@ async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof 
             .await?
             .expect("signed in");
         let (_, issued) = sessions.issue_in(signed_in, lifetimes).await?;
-        Ok::<_, aster_forge_auth::accounts::AccountStoreError>(issued)
+        Ok::<_, crate::accounts::AccountStoreError>(issued)
     })
     .await
     .expect("issue");

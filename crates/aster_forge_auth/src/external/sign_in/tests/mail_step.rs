@@ -2,7 +2,9 @@
 //! started the sign-in.
 
 use super::*;
-use crate::sign_in::{MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink};
+use crate::external::sign_in::{
+    MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
+};
 
 /// The browser that started every sign-in of these tests, with a stray cookie beside it.
 pub(super) fn browser() -> BrowserProofs<'static> {
@@ -47,7 +49,7 @@ pub(super) async fn flow_times(world: &World, link: &PendingLink) -> (i64, i64) 
             format!(
                 "SELECT created_at, expires_at FROM aster_forge_external_auth_pending_flows \
                  WHERE flow_hash = '{}'",
-                crate::store::flows::FlowHash::of(link.as_str()).as_str()
+                crate::external::store::flows::FlowHash::of(link.as_str()).as_str()
             ),
         ))
         .await

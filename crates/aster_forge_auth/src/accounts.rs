@@ -87,11 +87,11 @@ pub use list::{
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-#[cfg(feature = "flows")]
+#[cfg(feature = "external")]
 pub(crate) use model::NewRow;
 pub use model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
-#[cfg(feature = "flows")]
+#[cfg(feature = "external")]
 pub(crate) use store::CreatedRow;
 pub use store::{ACCOUNTS_DOMAIN, AccountStore};

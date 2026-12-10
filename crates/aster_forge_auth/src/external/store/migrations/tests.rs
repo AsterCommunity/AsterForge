@@ -19,9 +19,9 @@ use super::{
     m20261203_000002_external_auth_login_flows as login_entry,
     m20261203_000003_external_auth_pending_flows as pending_entry, migrations,
 };
-use crate::store::ExternalIdentityStore;
-use crate::store::{identity, login_flow, pending_flow};
-use crate::testing::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
+use crate::external::store::ExternalIdentityStore;
+use crate::external::store::{identity, login_flow, pending_flow};
+use crate::external::testing::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
 
 /// The entities carry their names as literals; the frozen entries use [`super::names`].
 #[test]
@@ -53,14 +53,14 @@ fn the_entities_use_the_migration_names() {
 #[test]
 fn the_set_is_the_external_auth_domain_with_its_entries() {
     let set = migrations();
-    assert_eq!(set.domain(), &crate::store::DOMAIN);
+    assert_eq!(set.domain(), &crate::external::store::DOMAIN);
     assert_eq!(
         set.domain().to_string(),
         "com.astercosm.forge.external_auth"
     );
     assert_eq!(
         <ExternalIdentityStore as aster_forge_db::schema::ForgeStore>::DOMAIN,
-        crate::store::DOMAIN
+        crate::external::store::DOMAIN
     );
     for (entry, name, table) in [
         (
@@ -85,7 +85,7 @@ fn the_set_is_the_external_auth_domain_with_its_entries() {
     }
     let mut declared: Vec<_> = ExternalIdentityStore::tables()
         .into_iter()
-        .chain(crate::store::ExternalAuthFlowStore::tables())
+        .chain(crate::external::store::ExternalAuthFlowStore::tables())
         .map(|spec| spec.table().to_owned())
         .collect();
     declared.sort();
@@ -116,7 +116,7 @@ fn entity_tables() -> [EntityTable; 3] {
             .foreign_key(ForgeForeignKey::new(
                 i::ACCOUNT_KEY,
                 i::ACCOUNT_ID,
-                ForgeTableName::new(aster_forge_auth::ACCOUNTS_TABLE),
+                ForgeTableName::new(crate::ACCOUNTS_TABLE),
                 "id",
             )),
         EntityTable::of::<login_flow::Entity>()
@@ -135,7 +135,7 @@ fn entity_tables() -> [EntityTable; 3] {
 
 /// The sets the external auth domain's set requires: the account table its identities reference.
 fn required() -> ForgeMigrations {
-    ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations())
+    ForgeMigrations::new().extend(crate::accounts::migrations())
 }
 
 async fn migrate(db: &DatabaseConnection) {
@@ -162,17 +162,25 @@ async fn schema_equals_entity(backend: Backend) {
     expected.cleanup().await;
 }
 
-/// The release schema snapshots (`schema/<backend>/<table>.sql`): they match what the set
-/// creates, and released entries never change. Regenerate with
+/// The release schema snapshots of every table of the crate (`schema/<backend>/<table>.sql`,
+/// #169): they match what the crate's migration sets create, and released entries never change.
+/// The check takes all of the crate's sets at once (a snapshot without its table is a removed
+/// table), so it runs where every set is compiled. Regenerate with
 /// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
+#[cfg(feature = "mfa")]
 async fn schema_snapshot(backend: Backend) {
     let (current, current_db) = backend.open().await;
     let (released, released_db) = backend.open().await;
     aster_forge_db_migration::testing::assert_schema_snapshot(
         &current_db,
         &released_db,
-        required(),
-        [migrations()],
+        ForgeMigrations::new(),
+        [
+            crate::accounts::migrations(),
+            crate::mfa::migrations(),
+            crate::verification::migrations(),
+            migrations(),
+        ],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
@@ -194,6 +202,7 @@ use adoption::{
 async fn contract(backend: Backend) {
     identities_reference_accounts(backend).await;
     schema_equals_entity(backend).await;
+    #[cfg(feature = "mfa")]
     schema_snapshot(backend).await;
     adoption_moves_identities(backend).await;
     adoption_refuses_conflicts_and_resumes(backend).await;

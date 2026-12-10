@@ -1,17 +1,10 @@
 //! The login and pending flow tables and their store: crate-private, used only by the sign-in
 //! kernel.
-#![cfg_attr(
-    not(any(feature = "flows", all(test, feature = "migrations"))),
-    expect(
-        dead_code,
-        reason = "only the sign-in kernel (feature `flows`) and the store's tests call these"
-    )
-)]
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::AuthTxn;
-use aster_forge_auth::stage::Flow;
+use crate::AuthTxn;
+use crate::stage::Flow;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
@@ -501,7 +494,6 @@ impl ExternalAuthFlowStore {
         Ok(Some(expires_at))
     }
 
-    #[cfg(feature = "flows")]
     /// The pending flow `flow` of the browser `binding` as stored, live or not, read without a
     /// lock: for an answer to a step repeated after it consumed the flow (G2). `None` for an
     /// unknown flow or another browser's.

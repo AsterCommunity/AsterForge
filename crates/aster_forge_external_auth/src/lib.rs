@@ -12,23 +12,12 @@
 //!
 //! The public paths are the domain modules: [`provider`] (kinds, options, the driver trait, the
 //! registry, the normalization of settings, and the built-in drivers as its feature-gated
-//! submodules `provider::{oidc, oauth2, github, google, microsoft, qq}`), [`flow`] (the values a
-//! sign-in passes to and from a driver) and `store` (the tables, feature `store`).
-//! The root keeps only the crate-wide error types.
+//! submodules `provider::{oidc, oauth2, github, google, microsoft, qq}`) and [`flow`] (the values a
+//! sign-in passes to and from a driver, and how much its claims vouch for an address). The root
+//! keeps only the crate-wide error types.
 //!
-//! Features for the external auth tables (RFC 0001), owned by this crate under the domain
-//! `com.astercosm.forge.external_auth`:
-//!
-//! - `store`: `store::ExternalIdentityStore` over `aster_forge_external_auth_identities` (which
-//!   product account each external identity is linked to; reads and deletes), plus the
-//!   crate-private login and pending flow tables of the sign-in kernel. Writes take
-//!   `aster_forge_auth`'s `AuthTxn` lock-order witness. Runtime-only consumers enable this
-//!   alone.
-//! - `migrations` (implies `store`): the domain's Forge migration set `store::migrations()` and
-//!   the legacy-table imports (`store::legacy`), for the component that runs the migrations.
-//!
-//! Neither feature selects a database TLS backend: the product selects it once on
-//! `aster_forge_db`.
+//! Protocol only: no tables and no sign-in decisions. `aster_forge_auth`'s `external` feature
+//! holds the sign-in kernel and the tables it keeps, over these drivers.
 #![cfg_attr(
     not(test),
     deny(
@@ -44,12 +33,6 @@
 mod error;
 pub mod flow;
 pub mod provider;
-#[cfg(feature = "flows")]
-pub mod sign_in;
-#[cfg(feature = "store")]
-pub mod store;
-#[cfg(all(test, feature = "migrations"))]
-mod testing;
 
 pub use error::{
     ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure,

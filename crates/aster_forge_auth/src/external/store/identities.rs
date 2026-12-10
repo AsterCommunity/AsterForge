@@ -3,8 +3,8 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::stage::Identity;
-use aster_forge_auth::{AccountId, AuthTxn};
+use crate::stage::Identity;
+use crate::{AccountId, AuthTxn};
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -139,7 +139,7 @@ pub struct IdentityPage {
 /// the kernel refuses every step of a flow whose provider the product no longer resolves.
 ///
 /// It is a `ForgeStore` of the external auth domain: built only from a `ForgeReady` whose verified
-/// set contains its table (`aster_forge_external_auth::store::migrations()` extended). Every `*_in` call
+/// set contains its table (`aster_forge_auth::external::store::migrations()` extended). Every `*_in` call
 /// must get an [`AuthTxn`] from a transaction on that same database: the writes go to the
 /// transaction's database while the reads use the verified one.
 ///
@@ -147,8 +147,8 @@ pub struct IdentityPage {
 /// them; earlier stages don't compile:
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::{AuthTxn, stage::Flow};
-/// # use aster_forge_external_auth::store::{ExternalIdentityStore, IdentityId};
+/// # use crate::{AuthTxn, stage::Flow};
+/// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
 /// # async fn wrong_stage(store: &ExternalIdentityStore, flow: AuthTxn<'_, Flow>) {
 /// let _ = store.unlink_in(&flow, IdentityId::new(1)).await;
 /// # }
@@ -158,8 +158,8 @@ pub struct IdentityPage {
 /// product locked:
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::{AuthTxn, stage::{Identity, NoAccount}};
-/// # use aster_forge_external_auth::store::ExternalIdentityStore;
+/// # use crate::{AuthTxn, stage::{Identity, NoAccount}};
+/// # use aster_forge_auth::external::store::ExternalIdentityStore;
 /// # async fn anonymous(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity, NoAccount>) {
 /// let _ = store.delete_account_in(&identity).await;
 /// # }

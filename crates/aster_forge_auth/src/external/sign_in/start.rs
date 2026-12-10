@@ -1,17 +1,19 @@
 //! Starting a sign-in through a provider and taking its callback: [`ExternalFlows::start_login`],
 //! [`ExternalFlows::begin_callback`].
 
-use aster_forge_auth::AuthConnection;
-use aster_forge_auth::stage::Flow;
+use crate::AuthConnection;
+use crate::stage::Flow;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use chrono::{DateTime, Utc};
 use rand::RngExt as _;
 
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
-use crate::flow::ExternalAuthCallback;
-use crate::provider::{ExternalAuthProviderConfig, ExternalAuthProviderDriver};
-use crate::store::ProviderId;
-use crate::store::flows::{BrowserBinding, FlowLifetime, LoginFlow, NewLoginFlow, StateHash};
+use crate::external::store::ProviderId;
+use crate::external::store::flows::{
+    BrowserBinding, FlowLifetime, LoginFlow, NewLoginFlow, StateHash,
+};
+use aster_forge_external_auth::flow::ExternalAuthCallback;
+use aster_forge_external_auth::provider::{ExternalAuthProviderConfig, ExternalAuthProviderDriver};
 
 /// How long a login flow waits for its callback: 10 minutes.
 const LOGIN_FLOW_SECS: u32 = 600;
@@ -129,7 +131,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let lifetime = FlowLifetime::from_secs(LOGIN_FLOW_SECS)?;
         let flows = &self.stores.flows;
         let expires_at = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| {
                 let new = NewLoginFlow {
@@ -173,7 +175,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let state = StateHash::of(state);
         let flows = &self.stores.flows;
         let found = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| {
                 let state = &state;

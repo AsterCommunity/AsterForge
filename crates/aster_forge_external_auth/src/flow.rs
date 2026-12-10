@@ -6,6 +6,10 @@ use std::fmt;
 
 use crate::provider::MicrosoftTenantId;
 
+mod evidence;
+
+pub use evidence::{Authority, Evidence};
+
 /// What a redacting `Debug` shows in place of a hidden value.
 pub(crate) const REDACTED: &str = "<redacted>";
 

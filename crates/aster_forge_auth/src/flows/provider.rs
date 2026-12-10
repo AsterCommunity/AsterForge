@@ -1,7 +1,6 @@
-//! Accounts an external provider vouches for, for `aster_forge_external_auth`'s flows:
-//! [`AccountFlows::create_from_provider_in`] and [`AccountFlows::prove_through_provider_in`].
-//! Like `FirstFactor::provider`, both take the external flows' word: only
-//! `ExternalFlows::finish_callback` should call them, under the provider's lock.
+//! Accounts an external provider vouches for, for the external sign-in (`crate::external`):
+//! [`AccountFlows::create_from_provider_in`] and [`AccountFlows::prove_through_provider_in`],
+//! crate-private, so only the kernel, which judged the provider under its lock, calls them.
 
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
@@ -18,7 +17,7 @@ use chrono::{DateTime, Utc};
 
 /// How much a provider vouches for the address of an account it creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProviderEvidence {
+pub(crate) enum ProviderEvidence {
     /// The provider is authoritative for the address's domain: the account starts proven.
     Authoritative,
     /// The provider reports the address verified: the account starts assumed (R10).
@@ -27,21 +26,21 @@ pub enum ProviderEvidence {
 
 /// An account to create for an identity a provider reported, without a password.
 #[derive(Clone, Copy, Debug)]
-pub struct ProviderAccount<'a> {
+pub(crate) struct ProviderAccount<'a> {
     /// The username, from the provider's claims.
-    pub username: &'a Username,
+    pub(crate) username: &'a Username,
     /// The address the provider reported.
-    pub email: &'a NormalizedEmail,
+    pub(crate) email: &'a NormalizedEmail,
     /// How much the provider vouches for it.
-    pub evidence: ProviderEvidence,
+    pub(crate) evidence: ProviderEvidence,
     /// The provider's display name for the profile, if it reported one.
-    pub display_name: Option<&'a str>,
+    pub(crate) display_name: Option<&'a str>,
 }
 
 /// What [`AccountFlows::create_from_provider_in`] did.
 #[derive(Debug)]
 #[must_use]
-pub enum ProviderCreated<'t> {
+pub(crate) enum ProviderCreated<'t> {
     /// The new account, locked: proven or assumed, its profile written by
     /// [`AccountHooks::account_created_in`], the creation audited.
     Held(Held<'t>),
@@ -57,14 +56,13 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// external flows' transaction: assumed, then proven at once for
     /// [`ProviderEvidence::Authoritative`]; the product's profile row
     /// ([`AccountHooks::account_created_in`]); the audit
-    /// ([`AccountEvent::CreatedThroughProvider`]). **Only `ExternalFlows::finish_callback`
-    /// should call it**, which judged the evidence under the provider's lock: this is the
-    /// external flows' word, and the product owns that guarantee, as for `FirstFactor::provider`.
+    /// ([`AccountEvent::CreatedThroughProvider`]). The external sign-in calls it, having judged
+    /// the evidence under the provider's lock.
     ///
     /// # Errors
     ///
     /// A store's or the hook's error; return it so the transaction rolls back.
-    pub async fn create_from_provider_in<'t>(
+    pub(crate) async fn create_from_provider_in<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
         new: ProviderAccount<'_>,
@@ -108,13 +106,12 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// Proves the held account's address because a provider authoritative for it reported it in
     /// this sign-in's claims, equal to the address as read under the lock (the silent proof):
     /// proven now, audited ([`AccountEvent::ProvenThroughProvider`]). Nothing when it is proven
-    /// already. **Only `ExternalFlows::finish_callback` should call it**, as for
-    /// [`Self::create_from_provider_in`].
+    /// already.
     ///
     /// # Errors
     ///
     /// A store's or the hook's error; return it so the transaction rolls back.
-    pub async fn prove_through_provider_in<S>(
+    pub(crate) async fn prove_through_provider_in<S>(
         &self,
         held: &mut Held<'_, S>,
         context: &H::Context,
@@ -138,32 +135,31 @@ impl<H: AccountHooks> AccountFlows<H> {
 
 /// The external mail step's link to mail, for [`AccountFlows::mail_external_step_in`].
 #[derive(Clone, Copy, Debug)]
-pub struct ExternalStep<'a> {
+pub(crate) struct ExternalStep<'a> {
     /// The address it goes to and confirms.
-    pub to: &'a NormalizedEmail,
+    pub(crate) to: &'a NormalizedEmail,
     /// The link's secret.
-    pub link: &'a LinkSecret,
+    pub(crate) link: &'a LinkSecret,
     /// When it stops working.
-    pub expires_at: DateTime<Utc>,
+    pub(crate) expires_at: DateTime<Utc>,
     /// The provider's name, as the product labels it.
-    pub provider: &'a str,
+    pub(crate) provider: &'a str,
     /// The external account (its login, or its id).
-    pub external_account: &'a str,
+    pub(crate) external_account: &'a str,
     /// The pending sign-in's public id, for the link's URL.
-    pub pending: &'a str,
+    pub(crate) pending: &'a str,
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// Mails the external mail step's link (`step`) in the external flows' transaction, which
     /// holds no account: the product composes it ([`FlowMail::ExternalMailStep`]), Forge writes
     /// it to the outbox under its own key, replacing an unsent one. No audit: nobody is signed
-    /// in. **Only `ExternalFlows::request_email_verification` should call it**, as for
-    /// [`Self::create_from_provider_in`]. After the commit, wake the outbox's consumer.
+    /// in. After the commit, wake the outbox's consumer.
     ///
     /// # Errors
     ///
     /// The hook's or the outbox's error; return it so the transaction rolls back.
-    pub async fn mail_external_step_in<S, W>(
+    pub(crate) async fn mail_external_step_in<S, W>(
         &self,
         txn: &AuthTxn<'_, S, W>,
         step: ExternalStep<'_>,
@@ -184,13 +180,12 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// The held account just got an external provider's identity, on the link page: its notice
     /// ([`FlowMail::SignInMethodAdded`], a new way to sign in) and its audit
-    /// ([`AccountEvent::IdentityLinked`]). **Only `ExternalFlows::complete_link` should call
-    /// it.** After the commit, wake the outbox's consumer.
+    /// ([`AccountEvent::IdentityLinked`]). After the commit, wake the outbox's consumer.
     ///
     /// # Errors
     ///
     /// The hook's or the outbox's error; return it so the transaction rolls back.
-    pub async fn identity_linked_in<S>(
+    pub(crate) async fn identity_linked_in<S>(
         &self,
         held: &Held<'_, S>,
         provider: &str,

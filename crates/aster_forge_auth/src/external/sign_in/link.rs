@@ -2,19 +2,19 @@
 //! started in the same browser. [`ExternalFlows::describe_link`],
 //! [`ExternalFlows::complete_link`], [`ExternalFlows::decline_link`].
 
-use aster_forge_auth::accounts::Held;
-use aster_forge_auth::sessions::{Recency, SessionLock, SessionProof};
-use aster_forge_auth::stage::{Flow, Identity, NoAccount, Open, Provider};
-use aster_forge_auth::{AuthConnection, AuthTxn};
+use crate::accounts::Held;
+use crate::sessions::{Recency, SessionLock, SessionProof};
+use crate::stage::{Flow, Identity, NoAccount, Open, Provider};
+use crate::{AuthConnection, AuthTxn};
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::callback::PendingLink;
 use super::start::BrowserProofs;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
-use crate::store::ProviderId;
-use crate::store::flows::{FlowHash, PendingFlow};
-use crate::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
+use crate::external::store::ProviderId;
+use crate::external::store::flows::{FlowHash, PendingFlow};
+use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
 
 /// What the link page shows: nothing preselected (m18, m19).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,20 +74,20 @@ impl<E> From<ExternalFlowError<E>> for Abort<E> {
     }
 }
 
-impl<E> From<aster_forge_auth::flows::FlowError<E>> for Abort<E> {
-    fn from(error: aster_forge_auth::flows::FlowError<E>) -> Self {
+impl<E> From<crate::flows::FlowError<E>> for Abort<E> {
+    fn from(error: crate::flows::FlowError<E>) -> Self {
         Self::Failed(ExternalFlowError::Flow(error))
     }
 }
 
-impl<E> From<crate::store::ExternalAuthStoreError> for Abort<E> {
-    fn from(error: crate::store::ExternalAuthStoreError) -> Self {
+impl<E> From<crate::external::store::ExternalAuthStoreError> for Abort<E> {
+    fn from(error: crate::external::store::ExternalAuthStoreError) -> Self {
         Self::Failed(ExternalFlowError::Store(error))
     }
 }
 
-impl<E> From<aster_forge_auth::accounts::AccountStoreError> for Abort<E> {
-    fn from(error: aster_forge_auth::accounts::AccountStoreError) -> Self {
+impl<E> From<crate::accounts::AccountStoreError> for Abort<E> {
+    fn from(error: crate::accounts::AccountStoreError) -> Self {
         Self::Failed(ExternalFlowError::Accounts(error))
     }
 }
@@ -122,10 +122,10 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         browser: BrowserProofs<'_>,
     ) -> Result<Option<LinkDescription>, ExternalFlowError<H::Error>> {
         let flow_hash = FlowHash::of(link.as_str());
-        let accounts = &self.stores.accounts;
-        let hooks = &self.hooks;
+        let accounts = self.accounts.account_store();
+        let hooks = self.accounts.hooks();
         let found = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| {
                 let flow_hash = &flow_hash;
@@ -155,7 +155,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             .and_then(|email| NormalizedEmail::parse(email).ok())
         {
             Some(email) if email.as_str() != own => accounts
-                .find_by_email_in(&self.stores.db, &email)
+                .find_by_email_in(self.accounts.db(), &email)
                 .await?
                 .is_some(),
             _ => false,
@@ -188,9 +188,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         context: &H::Context,
     ) -> Result<LinkCompletion, ExternalFlowError<H::Error>> {
         let flow_hash = FlowHash::of(link.as_str());
-        let hooks = &self.hooks;
+        let hooks = self.accounts.hooks();
         let linked = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.link_in(txn, by, &flow_hash, browser, context)),
             |abort: &Abort<H::Error>| match abort {
@@ -201,7 +201,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         .await;
         match linked {
             Ok(LinkCompletion::Linked) => {
-                self.stores.mail_wakeup.notify();
+                self.accounts.mail_wakeup().notify();
                 Ok(LinkCompletion::Linked)
             }
             Ok(answer) => Ok(answer),
@@ -223,8 +223,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         context: &H::Context,
     ) -> Result<LinkCompletion, Abort<H::Error>> {
         let SessionLock::Held(held) = self
-            .stores
             .accounts
+            .account_store()
             .lock_session(auth, by, Recency::Recent)
             .await?
         else {
@@ -334,9 +334,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         browser: BrowserProofs<'_>,
     ) -> Result<(), ExternalFlowError<H::Error>> {
         let flow_hash = FlowHash::of(link.as_str());
-        let hooks = &self.hooks;
+        let hooks = self.accounts.hooks();
         with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| {
                 let flow_hash = &flow_hash;
@@ -354,7 +354,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     }
 
     /// The live flow `flow_hash` in one of `browser`'s cookies, locked.
-    pub(super) async fn live_flow_in<S: aster_forge_auth::stage::Holder>(
+    pub(super) async fn live_flow_in<S: crate::stage::Holder>(
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,

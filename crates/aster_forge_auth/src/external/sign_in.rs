@@ -15,19 +15,15 @@
 //! reports verified (assumed); never from one it does not vouch for (the mail step, K8). A
 //! provider address never links to an existing account: its owner signs in and links.
 
-use aster_forge_auth::AuthTxn;
-use aster_forge_auth::accounts::{AccountStore, AccountStoreError};
-use aster_forge_auth::flows::{AccountFlows, AccountHooks, FlowError};
-use aster_forge_auth::stage::Provider;
-use aster_forge_auth::verification::{CooldownStore, VerificationTokenStore};
+use crate::AuthTxn;
+use crate::accounts::AccountStoreError;
+use crate::flows::{AccountFlows, AccountHooks, FlowError};
+use crate::stage::Provider;
 use aster_forge_db::DbError;
 use aster_forge_db::retry::RetryConfig;
-use aster_forge_tasks::TaskWakeup;
-use aster_forge_validation::identity::username::UsernamePolicy;
-use sea_orm::DatabaseConnection;
 use std::future::Future;
 
-use crate::store::{
+use crate::external::store::{
     ExternalAuthFlowStore, ExternalAuthStoreError, ExternalIdentityStore, ProviderId,
 };
 
@@ -53,7 +49,7 @@ pub trait ExternalHooks: AccountHooks {
     /// just before the identity rows: a sign-in and a change to the provider can't miss each
     /// other (G1). `None` when it is gone. Return its current policy, whatever the callback's
     /// redirect saw.
-    fn lock_provider_in<H: aster_forge_auth::stage::Holder>(
+    fn lock_provider_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Provider, H>,
         provider: ProviderId,
@@ -61,43 +57,28 @@ pub trait ExternalHooks: AccountHooks {
     ) -> impl Future<Output = Result<Option<ProviderPolicy>, Self::Error>> + Send;
 }
 
-/// The stores the external flows use, from one `ForgeReady`.
-#[derive(Clone, Debug)]
+/// The external sign-in's own stores: linked identities and the login and pending flows. The
+/// account, link and allowance stores and the outbox wakeup are the account flows'.
+#[derive(Clone)]
 pub struct ExternalStores {
-    db: DatabaseConnection,
-    accounts: AccountStore,
     identities: ExternalIdentityStore,
     flows: ExternalAuthFlowStore,
-    tokens: VerificationTokenStore,
-    cooldowns: CooldownStore,
-    mail_wakeup: TaskWakeup,
 }
 
 impl ExternalStores {
-    /// The stores of `ready`, which verified the account, verification and external auth tables
-    /// on `db`, with the product's `accounts`, `tokens` and `cooldowns` stores (the mail step's
-    /// link and allowances) and the outbox consumer's `mail_wakeup`.
+    /// The stores of `ready`, which verified the external auth tables
+    /// ([`super::store::migrations`]).
     ///
     /// # Errors
     ///
     /// `StoreNotReady` when `ready` lacks a store's tables.
     pub fn connect(
-        db: &DatabaseConnection,
         ready: &aster_forge_db::schema::ForgeReady,
-        accounts: AccountStore,
-        tokens: VerificationTokenStore,
-        cooldowns: CooldownStore,
-        mail_wakeup: TaskWakeup,
     ) -> Result<Self, aster_forge_db::schema::StoreNotReady> {
         use aster_forge_db::schema::ForgeStore as _;
         Ok(Self {
-            db: db.clone(),
-            accounts,
             identities: ExternalIdentityStore::connect(ready, ())?,
             flows: ExternalAuthFlowStore::connect(ready, ())?,
-            tokens,
-            cooldowns,
-            mail_wakeup,
         })
     }
 
@@ -115,12 +96,11 @@ impl ExternalStores {
     }
 }
 
-/// The external sign-in flows. Cheap to clone.
+/// The external sign-in flows, over the product's one [`AccountFlows`]: its hooks (which are
+/// also the [`ExternalHooks`]), stores, username policy and mail wakeup. Cheap to clone.
 pub struct ExternalFlows<H: ExternalHooks> {
     stores: ExternalStores,
     accounts: AccountFlows<H>,
-    hooks: std::sync::Arc<H>,
-    usernames: UsernamePolicy,
     retry: RetryConfig,
 }
 
@@ -129,29 +109,19 @@ impl<H: ExternalHooks> Clone for ExternalFlows<H> {
         Self {
             stores: self.stores.clone(),
             accounts: self.accounts.clone(),
-            hooks: self.hooks.clone(),
-            usernames: self.usernames,
             retry: self.retry,
         }
     }
 }
 
 impl<H: ExternalHooks> ExternalFlows<H> {
-    /// The flows over `stores`, creating accounts through `accounts` (the product's account
-    /// flows, whose hooks write the profile) with usernames of `usernames`, and asking `hooks`
-    /// (the same implementation) for the provider.
+    /// The flows over `stores`, with the product's `accounts` flows: their hooks answer for the
+    /// provider and write the profile, their policy names the accounts it creates.
     #[must_use]
-    pub fn new(
-        stores: ExternalStores,
-        accounts: AccountFlows<H>,
-        hooks: std::sync::Arc<H>,
-        usernames: UsernamePolicy,
-    ) -> Self {
+    pub fn new(stores: ExternalStores, accounts: AccountFlows<H>) -> Self {
         Self {
             stores,
             accounts,
-            hooks,
-            usernames,
             retry: RetryConfig::deadlock(),
         }
     }
@@ -178,13 +148,13 @@ pub enum ExternalFlowError<E> {
     Database(#[from] DbError),
     /// The verification token store failed (the mail step's link).
     #[error("the verification token store failed")]
-    Tokens(#[from] aster_forge_auth::verification::VerificationStoreError),
+    Tokens(#[from] crate::verification::VerificationStoreError),
     /// The cooldown store failed (the mail step's allowances).
     #[error("the cooldown store failed")]
-    Cooldowns(#[from] aster_forge_auth::verification::CooldownStoreError),
+    Cooldowns(#[from] crate::verification::CooldownStoreError),
     /// The driver failed (starting the authorization).
     #[error("the provider's driver failed")]
-    Driver(#[from] crate::ExternalAuthError),
+    Driver(#[from] aster_forge_external_auth::ExternalAuthError),
 }
 
 impl<E: std::error::Error> ExternalFlowError<E> {
@@ -192,18 +162,15 @@ impl<E: std::error::Error> ExternalFlowError<E> {
     /// `hook` judging the product's errors.
     pub(crate) fn is_retryable(&self, hook: impl Fn(&E) -> bool) -> bool {
         match self {
-            Self::Store(ExternalAuthStoreError::Database(error)) | Self::Database(error) => {
+            Self::Store(ExternalAuthStoreError::Database(error))
+            | Self::Database(error)
+            | Self::Tokens(crate::verification::VerificationStoreError::Database(error))
+            | Self::Cooldowns(crate::verification::CooldownStoreError::Database(error)) => {
                 error.is_retryable()
             }
             Self::Accounts(error) => error.is_retryable(),
             Self::Flow(error) => error.is_retryable(&hook),
             Self::Hook(error) => hook(error),
-            Self::Tokens(aster_forge_auth::verification::VerificationStoreError::Database(
-                error,
-            ))
-            | Self::Cooldowns(aster_forge_auth::verification::CooldownStoreError::Database(
-                error,
-            )) => error.is_retryable(),
             Self::Store(_) | Self::Driver(_) | Self::Tokens(_) | Self::Cooldowns(_) => false,
         }
     }

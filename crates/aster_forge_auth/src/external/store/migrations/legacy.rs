@@ -19,7 +19,7 @@
 //!
 //! The legacy tables had foreign keys to the product's `users` and `external_auth_providers`. The
 //! Forge identity table references the account table instead (`ON DELETE RESTRICT`), so the
-//! product's account import (`aster_forge_auth::accounts::import`) runs **before**
+//! product's account import (`crate::accounts::import`) runs **before**
 //! [`identities()`]: an identity whose account is not in the account table is refused before
 //! anything changes, listing the missing account ids
 //! (`LegacyImportError::MissingParents`). Account rows are never deleted, so the key never blocks a deletion: the product
@@ -81,7 +81,7 @@ pub fn identities() -> LegacyImport {
     ])
     .parents(&[ParentKey {
         column: identities::ACCOUNT_ID,
-        table: aster_forge_auth::ACCOUNTS_TABLE,
+        table: crate::ACCOUNTS_TABLE,
         parent_column: "id",
     }])
     .serial(identities::ID)

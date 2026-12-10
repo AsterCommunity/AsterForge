@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use aster_forge_auth::accounts::{AccountLock, AccountStore, Held};
-use aster_forge_auth::stage::{NoAccount, Open};
-use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
+use crate::accounts::{AccountLock, AccountStore, Held};
+use crate::stage::{NoAccount, Open};
+use crate::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
@@ -22,8 +22,8 @@ use sea_orm::{
 };
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
-use crate::store::ExternalAuthFlowStore;
-use crate::store::ExternalIdentityStore;
+use crate::external::store::ExternalAuthFlowStore;
+use crate::external::store::ExternalIdentityStore;
 
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,8 +123,8 @@ pub(crate) async fn migrate(
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(crate::store::migrations()),
+            .extend(crate::accounts::migrations())
+            .extend(crate::external::store::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -192,11 +192,8 @@ pub(crate) async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("account store")
+    AccountStore::connect(&ready, crate::accounts::RegistrationWindow::secs::<3600>())
+        .expect("account store")
 }
 
 /// `account`, locked through the account store as the first statement of the transaction: the

@@ -1,10 +1,10 @@
 //! Creating the account of a new identity: [`ExternalFlows::create`], with a username from the
 //! provider's claims.
 
-use aster_forge_auth::flows::{ProviderAccount, ProviderCreated, ProviderEvidence};
-use aster_forge_auth::sign_in::FirstFactor;
-use aster_forge_auth::stage::{Identity, NoAccount, Open, Provider};
-use aster_forge_auth::{AuthConnection, AuthTxn};
+use crate::flows::{ProviderAccount, ProviderCreated, ProviderEvidence};
+use crate::sign_in::FirstFactor;
+use crate::stage::{Identity, NoAccount, Open, Provider};
+use crate::{AuthConnection, AuthTxn};
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::identity::username::Username;
 use rand::RngExt as _;
@@ -12,10 +12,11 @@ use rand::RngExt as _;
 use super::callback::{
     Claims, ExternalRejection, ExternalSignIn, Pending, SignedInHow, Verdict, vouched,
 };
-use super::policy::{AccountCreation, Evidence};
+use super::policy::AccountCreation;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
-use crate::store::flows::LoginFlow;
-use crate::store::identities::link::{LinkOutcome, NewIdentity};
+use crate::external::store::flows::LoginFlow;
+use crate::external::store::identities::link::{LinkOutcome, NewIdentity};
+use aster_forge_external_auth::flow::Evidence;
 
 /// How many usernames a creation tries: the claims' own, then four with a random suffix.
 const USERNAME_TRIES: usize = 5;
@@ -35,14 +36,14 @@ impl<E> From<ExternalFlowError<E>> for Abort<E> {
     }
 }
 
-impl<E> From<aster_forge_auth::flows::FlowError<E>> for Abort<E> {
-    fn from(error: aster_forge_auth::flows::FlowError<E>) -> Self {
+impl<E> From<crate::flows::FlowError<E>> for Abort<E> {
+    fn from(error: crate::flows::FlowError<E>) -> Self {
         Self::Failed(ExternalFlowError::Flow(error))
     }
 }
 
-impl<E> From<crate::store::ExternalAuthStoreError> for Abort<E> {
-    fn from(error: crate::store::ExternalAuthStoreError) -> Self {
+impl<E> From<crate::external::store::ExternalAuthStoreError> for Abort<E> {
+    fn from(error: crate::external::store::ExternalAuthStoreError) -> Self {
         Self::Failed(ExternalFlowError::Store(error))
     }
 }
@@ -78,9 +79,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
         // Between the judgement and the creation (two transactions).
         aster_forge_db::pause_point!("external_auth.create.judged");
-        let hooks = &self.hooks;
+        let hooks = self.accounts.hooks();
         let created = with_transaction_retrying(
-            &AuthConnection::new(&self.stores.db),
+            &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.create_in(txn, flow, claims, evidence, context)),
             |abort: &Abort<H::Error>| match abort {
@@ -123,7 +124,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Err(Abort::ProviderChanged);
         };
         let mut auth = auth;
-        let mut names = usernames(&self.usernames, claim_hints(claims));
+        let mut names = usernames(self.accounts.usernames(), claim_hints(claims));
         let held = loop {
             let Some(username) = names.next() else {
                 return Ok(ExternalSignIn::Rejected(ExternalRejection::TryAgain));
@@ -207,9 +208,9 @@ const fn evidence_of(evidence: ProviderEvidence) -> Evidence {
 /// (the claims' preferred username, display name, the address's local part), else "user", then
 /// that one with a random four-digit suffix.
 pub(super) fn usernames(
-    policy: &aster_forge_validation::identity::username::UsernamePolicy,
+    policy: aster_forge_validation::identity::username::UsernamePolicy,
     hints: impl IntoIterator<Item = Option<String>>,
-) -> impl Iterator<Item = Username> + '_ {
+) -> impl Iterator<Item = Username> {
     let base = hints
         .into_iter()
         .flatten()

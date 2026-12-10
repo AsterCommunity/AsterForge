@@ -1993,6 +1993,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **The external sign-in kernel moves into `aster_forge_auth`; `aster_forge_external_auth` is
+  protocol only (#230)** — the kernel (`sign_in`) and its tables (`store`) are now
+  `aster_forge_auth::external::{sign_in, store}`, feature `external` of `aster_forge_auth`
+  (table names, the domain `com.astercosm.forge.external_auth` and its entries unchanged; the
+  schema snapshots move to `aster_forge_auth/schema/`). `aster_forge_external_auth` keeps the
+  provider drivers, the claims → `ExternalAuthProfile` mapping and the evidence
+  (`flow::{Evidence, Authority}`, `ExternalAuthProfile::evidence`), depends on no auth crate, and
+  moves to L1 (RFC 0001). `ExternalFlows::new(stores, account_flows)` takes the hooks, the account,
+  link and allowance stores, the username policy and the outbox wakeup from the product's one
+  `AccountFlows`; `ExternalStores::connect(&ready)` connects only the external tables.
+  `FirstFactor::provider`, `AccountFlows::{create_from_provider_in, prove_through_provider_in,
+  mail_external_step_in, identity_linked_in}`, `AccountStore::find_by_email_in` and
+  `ProviderAccount`/`ProviderCreated`/`ProviderEvidence`/`ExternalStep` are crate-private.
+  **Breaking for the unreleased API:** `aster_forge_external_auth::{sign_in, store}` and its
+  features `store`, `migrations` and `flows` are gone (use `aster_forge_auth` with `external`);
+  `ExternalFlows::new` and `ExternalStores::connect` take fewer arguments.
+
 - **No awaiting-claim standing until prepared accounts exist (#230)** — `EmailStanding` and
   `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
   aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a

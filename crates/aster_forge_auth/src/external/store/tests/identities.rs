@@ -7,8 +7,8 @@ use aster_forge_db::ExecuteSql as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use aster_forge_auth::stage::{Identity, NoAccount};
-use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
+use crate::stage::{Identity, NoAccount};
+use crate::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
@@ -18,19 +18,17 @@ use chrono::DateTime;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, SignIn};
-use crate::testing::{
+use crate::accounts::AccountStore;
+use crate::external::store::{
+    ExternalAuthField, ExternalAuthStoreError, ExternalIdentity, ExternalIdentityStore, IdentityId,
+    IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
+};
+use crate::external::testing::{
     Backend, NoProduct, SecondsClock, accounts_of, hold, lock, racing_connections, seed_accounts,
     stores,
 };
-use crate::{
-    ExternalAuthFieldProblem,
-    store::{
-        ExternalAuthField, ExternalAuthStoreError, ExternalIdentity, ExternalIdentityStore,
-        IdentityId, IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
-    },
-};
-use aster_forge_auth::accounts::AccountStore;
 use aster_forge_db::testing::clock::LockAwareClock;
+use aster_forge_external_auth::ExternalAuthFieldProblem;
 
 const TABLE: &str = "aster_forge_external_auth_identities";
 /// 2027-01-15T08:00:00Z.

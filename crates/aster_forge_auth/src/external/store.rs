@@ -10,7 +10,7 @@
 //! With feature `migrations`, the tables' Forge migration set is `migrations()` and the imports of
 //! the products' legacy tables are in `legacy`.
 //!
-//! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
+//! Every write takes auth's [`AuthTxn`](crate::AuthTxn) witness at its stage of the
 //! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
 //! The stores hold the product's clock as an [`aster_forge_db::clock::Clock`], which reads
@@ -24,7 +24,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::lock::StampError;
 use aster_forge_utils::reverse_dns::ReverseDns;
 
-use crate::ExternalAuthFieldProblem;
+use aster_forge_external_auth::ExternalAuthFieldProblem;
 
 mod entity;
 pub(crate) mod flows;
@@ -44,7 +44,6 @@ pub use identities::{
 pub use migrations::{legacy, migrations};
 
 pub(crate) use entity::{identity, login_flow, pending_flow};
-#[cfg(any(feature = "flows", feature = "migrations"))]
 pub(crate) use flows::ExternalAuthFlowStore;
 
 /// The external auth domain: the name of its migration set, the prefix of its migration entries

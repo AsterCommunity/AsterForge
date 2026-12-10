@@ -416,13 +416,13 @@ pub(super) async fn adoption_moves_identities(backend: Backend) {
     let store = ExternalIdentityStore::connect(&ready, ()).expect("store");
     let alice = store
         .find(
-            &crate::store::IdentityNamespace::new(issuer).expect("namespace"),
-            &crate::store::IdentitySubject::new("AbC").expect("subject"),
+            &crate::external::store::IdentityNamespace::new(issuer).expect("namespace"),
+            &crate::external::store::IdentitySubject::new("AbC").expect("subject"),
         )
         .await
         .expect("find")
         .expect("imported");
-    assert_eq!(alice.account, aster_forge_auth::AccountId::new(1));
+    assert_eq!(alice.account, crate::AccountId::new(1));
     assert_eq!(alice.email_snapshot.as_deref(), Some("a@example.com"));
     assert_eq!(alice.display_name_snapshot.as_deref(), Some("Alice"));
     assert_eq!(alice.created_at, time("2026-05-01T10:00:00Z"));
@@ -681,10 +681,7 @@ pub(super) async fn identities_reference_accounts(backend: Backend) {
         db.execute(&orphan).await.is_err(),
         "no identity without its account"
     );
-    let delete = format!(
-        "DELETE FROM {} WHERE id = 1",
-        aster_forge_auth::ACCOUNTS_TABLE
-    );
+    let delete = format!("DELETE FROM {} WHERE id = 1", crate::ACCOUNTS_TABLE);
     assert!(
         db.execute_sql(&delete).await.is_err(),
         "an account with an identity is never deleted"

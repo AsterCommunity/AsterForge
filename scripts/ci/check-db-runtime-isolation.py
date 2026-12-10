@@ -28,11 +28,14 @@ DOMAIN_CRATES = {
     "aster_forge_audit": {"capabilities": [""], "backend": ""},
     "aster_forge_config": {"capabilities": [""], "backend": ""},
     # Its store feature is `accounts` (the account table and the lock-order witness), alone, with
-    # the MFA tables of the `mfa` capability, and with the verification token and cooldown tables
-    # of the `verification` capability.
-    "aster_forge_auth": {"store": "accounts", "capabilities": ["", "mfa", "verification"], "backend": ""},
-    # The identity and flow tables; no provider driver (they need an HTTP client).
-    "aster_forge_external_auth": {"capabilities": [""], "backend": ""},
+    # the MFA tables of the `mfa` capability, with the verification token and cooldown tables of
+    # the `verification` capability, and with the external sign-in's identity and flow tables of
+    # the `external` capability (no provider driver: they need an HTTP client).
+    "aster_forge_auth": {
+        "store": "accounts",
+        "capabilities": ["", "mfa", "verification", "external"],
+        "backend": "",
+    },
     # Builds without an SMTP TLS backend (#163), so its store alone reaches no TLS at all.
     "aster_forge_mail": {"capabilities": [""], "backend": ""},
     "aster_forge_runtime": {"capabilities": [""], "backend": ""},

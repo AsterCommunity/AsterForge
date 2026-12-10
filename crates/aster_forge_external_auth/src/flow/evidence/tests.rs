@@ -5,16 +5,31 @@ use super::*;
 const TENANT_ID: &str = "11111111-2222-3333-4444-555555555555";
 const OTHER_TENANT_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
-fn policy(kind: ExternalAuthProviderKind) -> ProviderPolicy {
-    ProviderPolicy {
-        enabled: true,
+/// The test provider's row: `kind`, authoritative for `corp.example`, trusting `tenant`.
+struct Policy {
+    kind: ExternalAuthProviderKind,
+    authoritative_domains: Vec<String>,
+    trusted_tenant: Option<MicrosoftTenantId>,
+}
+
+impl Policy {
+    fn evidence(&self, profile: &ExternalAuthProfile, email: &str) -> Evidence {
+        profile.evidence(
+            Authority {
+                kind: self.kind,
+                authoritative_domains: &self.authoritative_domains,
+                trusted_tenant: self.trusted_tenant.as_ref(),
+            },
+            email,
+        )
+    }
+}
+
+fn policy(kind: ExternalAuthProviderKind) -> Policy {
+    Policy {
         kind,
-        account_creation: AccountCreation::Immediate,
-        registration_open: true,
-        allowed_domains: None,
         authoritative_domains: vec!["corp.example".to_owned()],
         trusted_tenant: None,
-        display_name: "Provider".to_owned(),
     }
 }
 
@@ -38,8 +53,8 @@ fn member(
     profile
 }
 
-fn email(address: &str) -> NormalizedEmail {
-    NormalizedEmail::parse(address).expect("an address")
+fn email(address: &str) -> &str {
+    address
 }
 
 /// A provider that reports the address verified: authoritative in its domains, verified
@@ -50,26 +65,26 @@ fn a_verified_flag_counts_only_where_it_means_something() {
     let mail = email("ann@mail.example");
     let oidc = policy(ExternalAuthProviderKind::Oidc);
     assert_eq!(
-        oidc.evidence(&profile(true, None), &corp),
+        oidc.evidence(&profile(true, None), corp),
         Evidence::Authoritative
     );
     assert_eq!(
-        oidc.evidence(&profile(true, None), &mail),
+        oidc.evidence(&profile(true, None), mail),
         Evidence::Verified
     );
-    assert_eq!(oidc.evidence(&profile(false, None), &corp), Evidence::None);
+    assert_eq!(oidc.evidence(&profile(false, None), corp), Evidence::None);
     for kind in [
         ExternalAuthProviderKind::Microsoft,
         ExternalAuthProviderKind::Qq,
     ] {
         let policy = policy(kind);
         assert_eq!(
-            policy.evidence(&profile(true, None), &corp),
+            policy.evidence(&profile(true, None), corp),
             Evidence::None,
             "{kind:?}"
         );
         assert_eq!(
-            policy.evidence(&profile(true, None), &mail),
+            policy.evidence(&profile(true, None), mail),
             Evidence::None,
             "{kind:?}"
         );
@@ -85,33 +100,37 @@ fn a_trusted_tenant_vouches_only_for_its_own_tokens() {
     let mut microsoft = policy(ExternalAuthProviderKind::Microsoft);
     microsoft.trusted_tenant = Some(MicrosoftTenantId(TENANT_ID.to_owned()));
     assert_eq!(
-        microsoft.evidence(&profile(false, Some(TENANT_ID)), &corp),
+        microsoft.evidence(&profile(false, Some(TENANT_ID)), corp),
         Evidence::Authoritative
     );
     assert_eq!(
-        microsoft.evidence(&profile(false, Some(OTHER_TENANT_ID)), &corp),
+        microsoft.evidence(&profile(false, Some(OTHER_TENANT_ID)), corp),
         Evidence::None,
         "another tenant's token"
     );
     assert_eq!(
-        microsoft.evidence(&profile(false, None), &corp),
+        microsoft.evidence(&profile(false, None), corp),
         Evidence::None,
         "no tenant"
     );
     assert_eq!(
-        microsoft.evidence(&member(false, Some(TENANT_ID), false), &corp),
+        microsoft.evidence(&member(false, Some(TENANT_ID), false), corp),
         Evidence::None,
         "the tenant's token for a guest, or without xms_edov"
     );
     assert_eq!(
-        microsoft.evidence(&profile(false, Some(TENANT_ID)), &email("ann@mail.example")),
+        microsoft.evidence(&profile(false, Some(TENANT_ID)), email("ann@mail.example")),
         Evidence::None,
         "outside the authoritative domains"
     );
-    let mut qq = microsoft.clone();
+    let mut qq = Policy {
+        kind: microsoft.kind,
+        authoritative_domains: microsoft.authoritative_domains.clone(),
+        trusted_tenant: microsoft.trusted_tenant.clone(),
+    };
     qq.kind = ExternalAuthProviderKind::Qq;
     assert_eq!(
-        qq.evidence(&profile(true, Some(TENANT_ID)), &corp),
+        qq.evidence(&profile(true, Some(TENANT_ID)), corp),
         Evidence::None,
         "QQ never vouches"
     );

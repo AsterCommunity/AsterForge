@@ -13,64 +13,15 @@ categories = ["authentication", "api-bindings"]
 publish = true
 
 [package.metadata.aster-forge]
-layer = "L2"
-# `AccountId` and the `AuthTxn` lock-order witness (`store`), with `default-features = false`.
-same-layer-deps = ["aster_forge_auth"]
+# Protocol only: the provider drivers over L0 crates, no tables. `aster_forge_auth`'s `external`
+# feature holds the sign-in kernel and its tables.
+layer = "L1"
 
 # An isolated downstream consumer keeps reqwest and aster_forge_crypto to the features it needs.
 [[package.metadata.aster-forge.test]]
 name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
-
-# The identity and flow tables, their migrations and the legacy import on SQLite. No provider
-# driver: the store builds without `oidc` and `oauth2`.
-[[package.metadata.aster-forge.test]]
-name = "store-migrations"
-no-default-features = true
-features = ["migrations"]
-tests = ["lib"]
-checks = ["test", "doctest", "clippy", "doc"]
-
-# What a runtime-only consumer builds: `store` alone, linted and documented (rustdoc with
-# `-D warnings` catches links to items that exist only with `migrations`).
-[[package.metadata.aster-forge.test]]
-name = "store"
-no-default-features = true
-features = ["store"]
-checks = ["clippy", "doc"]
-
-# The sign-in kernel (`sign_in::ExternalFlows`) and its tests on SQLite.
-[[package.metadata.aster-forge.test]]
-name = "sign-in"
-no-default-features = true
-features = ["flows", "migrations"]
-tests = ["lib"]
-checks = ["test", "doctest", "clippy", "doc"]
-
-# The kernel builds without the migration crate.
-[[package.metadata.aster-forge.test]]
-name = "sign-in-runtime"
-no-default-features = true
-features = ["flows"]
-checks = ["clippy", "doc"]
-
-# `store` builds without the migration crate, sea-orm-migration or a database TLS backend (the
-# script checks every domain crate's `store`; it runs here so external-auth changes trigger it).
-[[package.metadata.aster-forge.test]]
-name = "runtime-isolation"
-script = "scripts/ci/check-db-runtime-isolation.py"
-toolchain = "msrv"
-
-# The same contract, the lock waits and the legacy import on PostgreSQL and MySQL.
-[[package.metadata.aster-forge.test]]
-name = "containers"
-no-default-features = true
-# `flows` too: the sign-in kernel's tests, its creation race among them, run on the containers.
-features = ["database-container-tests", "flows"]
-services = ["postgres", "mysql"]
-tests = ["lib"]
-checks = ["test"]
 
 # The dedicated providers' tests (GitHub, Google, Microsoft and QQ replies and their rules): the
 # generic set builds the default features, which have none of them.
@@ -121,9 +72,8 @@ checks = ["clippy"]
 # Both HTTP TLS backends compiled in: fallback clients are a configuration error and injected
 # clients are used as given (#166).
 [package.metadata.docs.rs]
-# No TLS backend: the product chooses one on `aster_forge_http` and `aster_forge_db`.
-# `database-container-tests` is test-only.
-features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm", "store", "migrations"]
+# No TLS backend: the product chooses one on `aster_forge_http`.
+features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm"]
 
 [features]
 default = ["oidc", "oauth2"]
@@ -142,43 +92,9 @@ github = ["oauth2"]
 google = ["oidc"]
 microsoft = ["oidc", "dep:base64"]
 qq = ["oauth2"]
-# The `aster_forge_external_auth_*` tables (domain `com.astercosm.forge.external_auth`): the public
-# `ExternalIdentityStore` (reads and deletes) and the crate-private link, sign-in and flow stores
-# the sign-in kernel uses, all on auth's `AuthTxn` lock-order witness. Runtime-only consumers
-# enable this alone; it selects no database TLS backend.
-store = [
-    "dep:aster_forge_auth",
-    "aster_forge_auth/accounts",
-    "dep:aster_forge_crypto",
-    "dep:aster_forge_db",
-    "dep:chrono",
-    "dep:sea-orm",
-]
-# The domain's Forge migration set (`store::migrations()`) and the legacy imports
-# (`store::legacy`), for the component that runs the migrations.
-migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
-# The external sign-in kernel (`sign_in::ExternalFlows`): the login start, the callback, accounts a
-# provider creates, the provider's lock in the callback's transaction. Over the store and
-# aster_forge_auth's account flows.
-flows = [
-    "store",
-    "aster_forge_auth/flows",
-    "dep:aster_forge_tasks",
-    "dep:aster_forge_validation",
-    "dep:rand",
-]
-# Test-only: the store tests on PostgreSQL and MySQL containers (needs Docker).
-database-container-tests = ["migrations"]
 
 [dependencies]
-# Same layer (RFC 0001): `AccountId`, `AuthTxn` and the account lock its writes take
-# (`accounts`).
-aster_forge_auth = { workspace = true, optional = true }
-aster_forge_tasks = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, features = ["sha256"], optional = true }
-# Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
-aster_forge_db = { workspace = true, optional = true }
-aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_http = { workspace = true, features = ["json"], optional = true }
 # Decision events at DEBUG (#294); no output selected.
 aster_forge_logging.workspace = true
@@ -188,13 +104,11 @@ aster_forge_utils = { workspace = true }
 aster_forge_validation = { workspace = true, optional = true }
 async-trait.workspace = true
 base64 = { workspace = true, optional = true }
-chrono = { workspace = true, optional = true }
 openidconnect = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 # Deliberately no TLS feature here: the product selects the backend on aster_forge_http.
 reqwest = { workspace = true, default-features = false, features = ["json"], optional = true }
 sea-orm = { workspace = true, optional = true }
-sea-orm-migration = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -202,27 +116,14 @@ utoipa = { workspace = true, optional = true }
 url.workspace = true
 
 [dev-dependencies]
-# The account table the identities reference, and the account lock the tests take first.
-aster_forge_auth = { workspace = true, features = ["accounts", "migrations", "flows", "mfa"] }
-# The account flows' outbox, audit and task wakeup, and the verifier's memory cache, for the sign-in
-# kernel's tests.
-aster_forge_audit = { workspace = true, features = ["migrations"] }
-aster_forge_mail = { workspace = true, features = ["migrations"] }
-aster_forge_tasks.workspace = true
-aster_forge_cache = { workspace = true, features = ["memory"] }
 # `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
 actix-web = { workspace = true, features = ["macros"] }
-# Tests connect in plaintext (SQLite and the test containers): no database TLS backend.
-# `test-support` arms pause points.
+# The token-reply tests' clock.
 aster_forge_db = { workspace = true, features = ["test-support"] }
-# The backends the tests run on, selected as a product does (#293).
-aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
-aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 # `CapturedLogs`, for the decision events.
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 tokio.workspace = true
-uuid.workspace = true
 
 [lints]
 workspace = true

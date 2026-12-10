@@ -1,15 +1,8 @@
 //! Linking an identity and signing in through one: crate-private, for the sign-in kernel only
 //! (linking never happens outside it).
-#![cfg_attr(
-    not(any(feature = "flows", all(test, feature = "migrations"))),
-    expect(
-        dead_code,
-        reason = "only the sign-in kernel (feature `flows`) and the store's tests call these"
-    )
-)]
 
-use aster_forge_auth::AuthTxn;
-use aster_forge_auth::stage::Identity;
+use crate::AuthTxn;
+use crate::stage::Identity;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};

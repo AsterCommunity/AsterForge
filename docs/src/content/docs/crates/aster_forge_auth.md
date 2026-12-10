@@ -401,7 +401,7 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
 }
 // m…_000002_import_identities：单独的 migration
 async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-    aster_forge_external_auth::store::legacy::identities().run(manager).await?;
+    aster_forge_auth::external::store::legacy::identities().run(manager).await?;
     Ok(())
 }
 ```
@@ -712,6 +712,78 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **寄验证码**：`AccountFlows::send_email_code_in(PendingSignIn<Flow, Continued>, ctx) -> EmailCodeSend::{Sent { expires_at }, Limited { retry_after }, NotOffered, SignInAgain}`，在产品的事务里，只接受继续的登录：客户端要带着待完成登录的 token（`__Host-` cookie），新的第一因子本身不会触发寄验证码。账号和它的地址的额度（`EmailCodePolicy`，同一次判断，任何一个用完都什么不写），一条新的验证码（目标是这个地址和这次待完成登录，替换旧的，且和旧的不同；同一次登录重寄时沿用旧验证码剩下的尝试次数，用完回答 `SignInAgain`，不寄，这次请求的额度槽照样占用），邮件 `FlowMail::EmailCode(CodeMail)`（`supersede: Unsent`，替换还没寄出的旧验证码邮件），记 `EmailCodeSent` 审计。提交后产品唤醒发信（同 `administer_in`）。
 - **锁顺序**：验证码在 `Mfa` 阶段检查，然后在同一阶段完成登录（`SignedIn` 持有 `Held<Mfa>`）。账号主体的令牌行只会在持有这个账号锁时被锁（每个 store 都检查持有者），所以它在锁顺序里的位置不会让两个事务死锁。
 - **配置**：`FlowPolicy::new` 多一个 `EmailCodePolicy::new(CodePolicy, Allowance)`（位数、尝试次数、有效期；每分钟一条，账号和地址各算）。
+
+## 外部登录（`external`，#230）
+
+`external` feature（包含 `flows`）在 `aster_forge_external_auth` 的 provider driver 之上做外部登录：内核在 `external::sign_in`，表在 `external::store`。它不启用任何 driver，产品在 `aster_forge_external_auth` 上选自己用的。`aster_forge_external_auth` 只做协议，不依赖本 crate。
+
+### 外部身份表和登录流程表（`external`）
+
+`external` feature 按 RFC 0001 拥有三张表（表名保持 `aster_forge_external_auth_*`），领域是 `com.astercosm.forge.external_auth`，迁移集是 `external::store::migrations()`：快照和本 crate 其他表一起在 `schema/<backend>/`：
+
+| 表 | 内容 | 可见性 |
+| --- | --- | --- |
+| `aster_forge_external_auth_identities` | 外部身份（namespace + subject）关联到哪个产品账号（`account_id`）、经由哪个 provider（`provider_id`） | `ExternalIdentityStore`：读和删除公开，关联和登录只在 crate 内（内核用） |
+| `aster_forge_external_auth_login_flows` | 已开始的登录：`state` 的哈希、浏览器绑定、PKCE、nonce、回跳地址 | crate 内（登录 kernel 专用） |
+| `aster_forge_external_auth_pending_flows` | 回调后还需要一步（邮件步骤、登录后关联）的身份；不指向任何账号 | crate 内（登录 kernel 专用） |
+
+- 身份按 (namespace, subject) 唯一，也按 (provider, subject) 唯一，每个账号每个 provider 最多一个身份。三个键在 MySQL 上都按字节比较（`utf8mb4_0900_bin`），大小写和尾部空格都区分。
+- provider 栅栏：身份只能经由关联它的 provider 登录。同 issuer 的第二个 provider 配置不能冒用它。
+- 所有写操作都接收 `AuthTxn` 加锁顺序见证（流程在 `Flow` 阶段，身份在 `Identity` 阶段），先锁行再读时钟。新建流程时先插入行（拿到键上的锁，等完挡住插入的锁），再读时钟写入创建与到期时间，等锁不会吃掉流程的有效期。插入之后的失败是 `AfterInsert(StampError)`（时钟读数不可存、到期时间超出 `LATEST_STORABLE` 即 9999-12-31T23:59:59.499999，或更新时间失败）：行已经写入，调用方的事务必须回滚（事务边界遇到 `Err` 会回滚）；若仍被提交，这行的时间停在 epoch，已经过期。`InvalidEntry` 和插入本身的 `Database` 错误保证什么都没写；`Clock` 只来自加锁读之后的读数，那一步什么都没写。时钟是 store 构造时从 `ForgeReady` 得到的 `Clock`（#286），只能凭锁见证读（`Locked` 行、`Inserted::stamp`），方法不接收时钟参数；读数和由它推出的到期时间都经过共享校验，存储的时间精确到微秒，与 Forge 其他表一致。
+- `ExternalStores::delete_expired_flows(limit)`（产品定期调用）先删过期的登录流程并提交，再用这一批剩下的额度读待关联流程；读待关联表失败时返回错误，但已删除的登录流程不会恢复。
+- 没有指向产品账号表和 provider 表的外键。产品删除账号时在同一个事务里调用 `delete_account_in`（待定流程不指向任何账号，没有要删的），删除 provider 时调用 `delete_for_provider_in`，替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
+- 产品通过 `list_for_account`（按关联时间和 id 的游标分页）、`find` 和 `unlink_in` 实现"已关联账号"页面。至少保留一种登录方式由产品自己判断。
+
+接入：
+
+```rust
+// 身份表的 `account_id` 对账号表有 `ON DELETE RESTRICT` 外键，集合 `requires` 账号的 domain。
+let forge = ForgeMigrations::new()
+    .extend(aster_forge_auth::accounts::migrations())
+    .extend(aster_forge_auth::external::store::migrations());
+let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
+let identities = ExternalIdentityStore::connect(&ready, ())?;
+
+// 删除账号：在锁住账号行的同一个 auth 事务里删除它的外部身份。
+with_transaction(&AuthConnection::new(&db), async |auth| {
+    let AccountLock::Held(held) = accounts.lock(auth, account).await? else { return Ok(()) };
+    let identity = held.advance::<Identity>();
+    identities.delete_account_in(identity.auth()).await?;
+    delete_profile_row(&identity.auth().transaction(), account).await
+})
+.await?;
+```
+
+旧表迁移（产品追加一个普通迁移，排在 Forge 迁移之后）：
+
+- 身份引用账号，所以产品的迁移先导入账号，再导入身份。顺序反了的话，PostgreSQL 和 MySQL 在插入第一条找不到账号的身份时就拒绝，迁移失败；SQLite 在产品迁移结束时检查外键，同样失败。
+- `external::store::legacy::identities().run(manager)` 把 `external_auth_identities` 的行带 id 复制过来（`user_id` 变成 `account_id`，PostgreSQL 的序列跟着前移），然后删除旧表。目标表里已有不同的行占用了同一个唯一键时，在任何修改之前拒绝。
+- `external::store::legacy::login_flows().discard(manager)` 和 `external::store::legacy::pending_flows().discard(manager)` 直接删除短期流程表，升级时进行中的登录需要重新开始。
+
+### 外部登录内核（`external`，K7）
+
+`external::sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`ExternalFlows::new(ExternalStores::connect(&ready)?, account_flows)` 建在产品唯一的 `AccountFlows` 上：hook、账号/链接/额度 store、用户名策略和发信唤醒都用它的，不再传第二遍。`lock_provider_in(txn, provider, ProviderLock)` 在 `Provider` 阶段锁住并重读产品的 provider 行，返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、受信任的 Microsoft 租户 `trusted_tenant: Option<MicrosoftTenantId>`）。受信任租户只来自 `aster_forge_external_auth::provider::microsoft::trusted_tenant(&config, tenant)`：只给 Microsoft provider，租户必须是 UUID 并等于 provider 配置的单租户（`common`、`organizations`、`consumers`、别的 kind、不一致都拒绝，错误说明怎么改）；产品在保存 provider 时调用它拒绝错误的设置，建 `ProviderPolicy` 时再调用一次。回调时只有这个租户签发的 token（driver 从已验签的 token 读 `tid`，要求等于 issuer 的租户，放进 `ExternalAuthProfile::tenant()`）才让权威域名里的地址算权威，而且只对这个租户自己的成员（没有别的 `idp`，`acct` 不存在或为 0：B2B 访客不算）、`xms_edov` 为 `true` 的 token（`ExternalAuthProfile::domain_owner_verified()`）。**产品必须在 Entra 应用注册里开启 `xms_edov` 可选声明**，否则没有地址算权威（fail closed）。运行时建 policy 时 `trusted_tenant` 报错（provider 行在保存检查之外被改了）：当作不受信任（`None`）并记一条警告，登录照常、只是没有权威。
+
+- **开始**：`start_login(config, driver, redirect_uri, return_path) -> LoginStart`：驱动给出授权 URL，Forge 存登录流程（state 的哈希、浏览器绑定、nonce、PKCE、10 分钟），`browser_secret` 放进 `HttpOnly`、`SameSite=Lax`、`__Host-` cookie，每个登录一个 cookie 名字（固定名字时第二次开始覆盖第一次）；纯 HTTP 上不能带 `__Host-` 前缀，只用于开发。
+- **回调**：`begin_callback(state, BrowserProofs) -> Option<LoginCallback>`：在发起的浏览器里（最多比对 8 个 cookie）消费一次；产品在没有事务的情况下用 `LoginCallback::exchange(code)` 和驱动交换。
+- **决定**：`finish_callback(callback, profile, ctx) -> ExternalSignIn::{SignedIn { first_factor, how: Linked | Created, return_path }, SignInToLink, VerificationRequired, Rejected(ExternalRejection)}`。先在事务外按 (namespace, subject) 找身份。
+  - **已关联**：锁账号 → 锁并重读 provider（关闭、地址不在域名列表里：拒绝；没有地址：照常登录，m9）→ 身份行的 provider 栅栏（经别的 provider：拒绝）、刷新快照 → 这次声明里 provider 权威、且等于锁下账号地址的地址被证明（静默证明）。已删除、停用、待激活：`AccountUnavailable`。
+  - **新身份**：在 provider 锁下判断。没有地址或 provider 不担保（Microsoft、QQ 的"已核实"不算）：邮件步骤（K8）；地址已有账号（任何状态，在 provider 锁之后读）：登录再关联，什么都不关联；待定流程只记 provider 担保的地址；地址空闲：注册开放并且 `Immediate` 时建账号（provider 权威：已证明，否则已假定；没有密码；用户名从声明来，最多 5 个；产品的 `account_created_in` 写 profile），否则邮件步骤。建账号的事务再锁一次 provider 并重新判断；地址这时已被占用，用同一个判断重新回答（主人登录再关联）；两个首次回调同时到，一个建账号，另一个回答登录再关联；身份在建账号期间被关联了，回滚并经那个关联登录。
+- `SignedIn` 的 `first_factor`（只有内核能造，`FirstFactor::provider` 是 crate 内的），产品接着走 `lock_first_factor` 和第二因子，和其他登录一样。
+- 待定流程（登录再关联、邮件步骤）写一行（15 分钟），返回 `PendingLink`，它的值是放进 URL 的公开 id，本身不授权任何东西：每一步都同时比对发起浏览器的 cookie。
+
+### 邮件步骤、关联页、邮箱快照（`external`，K8）
+
+邮件步骤的链接和额度用 `AccountFlows` 的 `VerificationTokenStore`、`CooldownStore`，提交后唤醒它的发信 consumer。`PendingLink::parse(value)` 读回浏览器带回来的 id。
+
+- **请求邮件**：`request_email_verification(link, BrowserProofs, email, ctx) -> MailStepRequest::{Sent, Limited { retry_after }, StartAgain, InvalidAddress, Refused(MailStepRejection)}`。**不读账号**。一个事务里：待定流程（这个浏览器的、存活的）延长到现在 + 15 分钟，最多到回调后 60 分钟，从不缩短；身份的额度（每分钟 1 次、每天 3 次，用完 `Limited`，什么都不写）；地址的额度（同样的窗口，用完照样回答 `Sent`，不铸链接、不寄信）；一条链接（目的 `EXTERNAL_MAIL_STEP`，主体是待定流程，目标是地址并绑定流程，寿命不超过流程）；锁并重读 provider（关闭、地址不在域名列表里：拒绝，什么都不写）；`FlowMail::ExternalMailStep`（写着 provider 名字和外部账号、待定流程 id）寄到这个地址。不记审计（没有人登录）；一条 INFO 日志写 provider 和结果，从不写地址。
+- **确认**：`confirm_email_verification(secret, link, BrowserProofs, ctx) -> MailStepConfirmation::{SignedIn { first_factor, return_path }, SignInToLink { return_path }, PasteInStartingWindow, Rejected(MailStepRejection)}`。链接必须是为这个流程寄的、流程在这个浏览器里存活；别处打开（另一个浏览器、邮件扫描器）、流程已拒绝或已过期：`PasteInStartingWindow`，什么都不写。地址没有账号：注册开放时（不管 `AccountCreation` 是哪个）建账号（已证明：邮箱确认了它；没有密码）、关联身份、消费链接和流程，provider 在建账号的事务里再锁一次并重新判断（关闭、注册关闭、不在域名列表里：回滚）；地址已有账号：`SignInToLink`，链接不消费，**邮箱从不关联**；身份在这期间被关联：`SignInWithProviderAgain`。
+- **关联页**：`describe_link(&SessionProof, link, BrowserProofs) -> Option<LinkDescription>`（provider、外部账号、provider 核实过的地址、这个地址是否属于另一个账号；什么都不预选）。`complete_link(&SessionProof, link, BrowserProofs, ctx) -> LinkCompletion::{Linked, AlreadyLinked, SignInAgain, NotLinked(NotLinked)}`：会话要在 10 分钟内登录过（否则 `SignInAgain`，产品让用户 reverify）；账号要能登录（停用、待激活的会话锁不住，也回答 `SignInAgain`：与登录同一准入）；流程在这个浏览器里存活；锁并重读 provider（关闭、provider 的地址或账号自己的地址不在域名列表里：拒绝）；写身份（已被别的账号关联、账号已有这个 provider 的身份：拒绝）；消费流程；（crate 内的）`AccountFlows::identity_linked_in` 寄"新的登录方式"通知（`FlowMail::SignInMethodAdded`）并记 `IdentityLinked` 审计。丢了响应后重复请求回答 `AlreadyLinked`，不再写、不再寄（G2）。`decline_link(link, BrowserProofs)` 消费流程，以后什么都关联不了。完成和拒绝在产品里只接 POST（带 CSRF token），查看可以是 GET。
+- **邮箱快照**：已关联身份每次登录把快照刷新成 provider 这次报告的地址，没有报告就是 `NULL`。快照只用于显示，从不比较、从不按它找账号或关联。
+
+**产品要删掉的**：`link_with_password`（Drive `services/auth/external/password_link.rs:22`、Ygg `password_link.rs:24` 和它们的路由）：关联只在登录后的关联页做；关联页的准入就是登录的准入，两个产品今天都没有专门针对关联的规则。
+
+**产品要删掉的配置**：`auto_link_verified_email_enabled`（Drive、Ygg 的 provider 表）删除，不再按地址自动关联；`auto_provision_enabled` 改名为 `account_creation`（`true` → `Immediate`，`false` → `AfterMailConfirmation`）；`require_email_verified` 不再需要（是否担保由 Forge 按声明和权威域名判断）。
 
 ## 威胁模型
 

@@ -7,19 +7,19 @@ use std::sync::Arc;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_validation::identity::username::UsernamePolicy;
 
-use aster_forge_auth::accounts::AccountLock;
-use aster_forge_auth::stage::Identity;
-use aster_forge_auth::{AccountId, AuthConnection};
+use crate::accounts::AccountLock;
+use crate::stage::Identity;
+use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 
 use super::{
     ExternalSignIn, SignedInHow, World, callback, flows_on, links_of, migrate_all, profile, scalar,
     world_on,
 };
-use crate::sign_in::ExternalFlows;
-use crate::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
-use crate::store::{IdentityNamespace, IdentitySubject};
-use crate::testing::{Backend, racing_connections};
+use crate::external::sign_in::ExternalFlows;
+use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
+use crate::external::store::{IdentityNamespace, IdentitySubject};
+use crate::external::testing::{Backend, racing_connections};
 use aster_forge_test::database::TestDatabase;
 
 /// The external flows of `world`'s product on a connection of their own, and its session.
@@ -176,7 +176,7 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
                 },
             )
             .await
-            .map_err(crate::sign_in::ExternalFlowError::<super::Failed>::from)
+            .map_err(crate::external::sign_in::ExternalFlowError::<super::Failed>::from)
     })
     .await
     .expect("linked meanwhile");

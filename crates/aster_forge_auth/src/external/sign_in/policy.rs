@@ -1,10 +1,9 @@
-//! What the product's provider row says, as the external flows read it under its lock, and how
-//! much a sign-in's claims vouch for an address.
+//! What the product's provider row says, as the external flows read it under its lock.
 
 use aster_forge_validation::email::NormalizedEmail;
 
-use crate::flow::ExternalAuthProfile;
-use crate::provider::{ExternalAuthProviderKind, MicrosoftTenantId};
+use aster_forge_external_auth::flow::{Authority, Evidence, ExternalAuthProfile};
+use aster_forge_external_auth::provider::{ExternalAuthProviderKind, MicrosoftTenantId};
 
 /// How the product's provider row is locked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,17 +54,6 @@ pub struct ProviderPolicy {
     pub trusted_tenant: Option<MicrosoftTenantId>,
 }
 
-/// How much a sign-in's claims vouch for the address they report.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Evidence {
-    /// The provider is authoritative for the address's domain.
-    Authoritative,
-    /// The provider reports it verified.
-    Verified,
-    /// Neither, or no address.
-    None,
-}
-
 impl ProviderPolicy {
     /// Whether `email` may sign in through the provider (its domain list).
     pub(crate) fn admits(&self, email: &NormalizedEmail) -> bool {
@@ -74,34 +62,21 @@ impl ProviderPolicy {
             .is_none_or(|domains| domains.iter().any(|domain| domain == domain_of(email)))
     }
 
-    /// How much `profile`'s claims vouch for `email` (the address they report).
+    /// How much `profile`'s claims vouch for `email` (the address they report), with what this
+    /// row says about addresses.
     pub(crate) fn evidence(
         &self,
         profile: &ExternalAuthProfile,
         email: &NormalizedEmail,
     ) -> Evidence {
-        let reports_verified = profile.email_verified
-            && !matches!(
-                self.kind,
-                ExternalAuthProviderKind::Microsoft | ExternalAuthProviderKind::Qq
-            );
-        let authoritative_domain = self
-            .authoritative_domains
-            .iter()
-            .any(|domain| domain == domain_of(email));
-        let from_trusted_tenant = self.kind == ExternalAuthProviderKind::Microsoft
-            && self
-                .trusted_tenant
-                .as_ref()
-                .is_some_and(|tenant| profile.tenant() == Some(tenant))
-            && profile.domain_owner_verified();
-        if authoritative_domain && (reports_verified || from_trusted_tenant) {
-            Evidence::Authoritative
-        } else if reports_verified {
-            Evidence::Verified
-        } else {
-            Evidence::None
-        }
+        profile.evidence(
+            Authority {
+                kind: self.kind,
+                authoritative_domains: &self.authoritative_domains,
+                trusted_tenant: self.trusted_tenant.as_ref(),
+            },
+            email.as_str(),
+        )
     }
 }
 
@@ -112,6 +87,3 @@ fn domain_of(email: &NormalizedEmail) -> &str {
         .rsplit_once('@')
         .map_or("", |(_, domain)| domain)
 }
-
-#[cfg(test)]
-mod tests;
