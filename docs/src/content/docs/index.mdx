@@ -45,7 +45,7 @@ AsterForge 是 Aster 项目的共享 Rust crate workspace 和产品无关运行�
 aster_forge_runtime::AsterRuntime::builder()
     .component(http_component(...))
     .component(database_component(...))
-    .component(background_task_component(...))
+    .component(BackgroundTaskComponent::new(..).spawn(..).consumer(..))
     .component(mail_outbox_component(...))
     .component(audit_component(...))
     .run()

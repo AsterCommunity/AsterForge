@@ -6,7 +6,7 @@ use std::time::Duration;
 /// readiness status.
 pub(super) struct ObservedLeaseStore<S> {
     pub(super) inner: S,
-    pub(super) status: Option<crate::TaskRuntimeStatus>,
+    pub(super) status: crate::TaskRuntimeStatus,
 }
 
 /// Marks the scheduler unavailable when a renewal future is dropped before it
@@ -31,9 +31,7 @@ impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeas
         claim: aster_forge_runtime::RuntimeLeaseClaim<'_>,
     ) -> Result<aster_forge_runtime::RuntimeLeaseAcquire, Self::Error> {
         let result = self.inner.try_acquire(claim).await;
-        if let Some(status) = &self.status {
-            status.observe_available(result.is_ok());
-        }
+        self.status.observe_available(result.is_ok());
         result
     }
     async fn renew(
@@ -41,12 +39,10 @@ impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeas
         fence: &aster_forge_runtime::RuntimeLeaseFence,
         ttl: Duration,
     ) -> Result<bool, Self::Error> {
-        let mut unsettled = UnsettledRenewal(self.status.as_ref());
+        let mut unsettled = UnsettledRenewal(Some(&self.status));
         let result = self.inner.renew(fence, ttl).await;
         unsettled.0 = None;
-        if let Some(status) = &self.status {
-            status.observe_available(matches!(result, Ok(true)));
-        }
+        self.status.observe_available(matches!(result, Ok(true)));
         result
     }
     async fn release(
