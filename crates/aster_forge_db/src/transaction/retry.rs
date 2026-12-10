@@ -1,4 +1,5 @@
-//! The runners that repeat a transaction: [`with_transaction_retrying`] and [`with_transaction_effects_retrying`].
+//! The runners that repeat a transaction: [`with_transaction_retrying`] and
+//! [`with_transaction_effects_retrying`].
 
 use super::deadline::{self, CANCEL_GRACE, Cut};
 use super::sealed::Sealed as _;
@@ -57,8 +58,8 @@ pub type AttemptFuture<'t, T> = Pin<Box<dyn Future<Output = T> + Send + 't>>;
 /// Runs `operation` in a write transaction, and again in a new one while each attempt is known to
 /// have rolled back (a deadlock, a serialization failure), the budget of `config` lasts, and
 /// `should_retry` selects the error. Use it for database-only work that is correct to run again;
-/// with work outside the database use [`with_transaction_effects_retrying`]. A commit that may have succeeded is
-/// never run again.
+/// with work outside the database use [`with_transaction_effects_retrying`]. A commit that may have
+/// succeeded is never run again.
 ///
 /// The callback is rerun only after rollback or a commit failure known to have rolled back the
 /// transaction. Any commit error with an uncertain server-side outcome is returned as
@@ -100,8 +101,8 @@ where
     .instrument(span)
 }
 
-/// [`super::with_transaction_effects`] with the bounded retries of [`with_transaction_retrying`]: each attempt
-/// runs in its own transaction with its own effects.
+/// [`super::with_transaction_effects`] with the bounded retries of [`with_transaction_retrying`]:
+/// each attempt runs in its own transaction with its own effects.
 ///
 /// Every attempt gets a fresh collector from `make_effects` and its own
 /// `finish` with that attempt's outcome, so effects recorded by an attempt

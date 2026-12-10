@@ -15,9 +15,10 @@
 //! commits, or its input is consumed by the first attempt) and for work that only reads; a
 //! deadlock there is returned as the error.
 //!
-//! The names say what each does: every boundary is a `with_transaction*`, `_effects` adds work
-//! outside the database, `_retrying` reruns it after a known rollback, and [`begin_write`] says it
-//! takes the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
+//! The names say what each does: every write boundary is a `with_transaction*` (the read-only
+//! [`with_read_snapshot`] is the one other boundary), `_effects` adds work outside the database,
+//! `_retrying` reruns the transaction after a known rollback, and [`begin_write`] says it takes
+//! the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
 //!
 //! | Entry point | Use it when | Runs the callback | Guarantees |
 //! | --- | --- | --- | --- |
@@ -87,13 +88,12 @@ pub use source::{Fresh, TransactionSource};
 
 /// A connection that starts **top-level** transactions.
 ///
-/// Beginning on an existing `DatabaseTransaction` opens a savepoint: its
-/// "commit" persists nothing until the outer transaction commits, and its
-/// reads see the outer transaction's uncommitted writes. Boundaries whose
-/// guarantees depend on a real commit, a complete rollback or a committed snapshot
-/// ([`with_transaction_effects`], [`with_transaction_retrying`], [`with_transaction_effects_retrying`],
-/// [`with_read_snapshot`]) therefore begin only on a root connection. Code that
-/// takes part in a caller's transaction composes through `*_on(txn, effects)`
+/// Beginning on an existing `DatabaseTransaction` opens a savepoint: its "commit" persists nothing
+/// until the outer transaction commits, and its reads see the outer transaction's uncommitted
+/// writes. Boundaries whose guarantees depend on a real commit, a complete rollback or a committed
+/// snapshot ([`with_transaction_effects`], [`with_transaction_retrying`],
+/// [`with_transaction_effects_retrying`], [`with_read_snapshot`]) therefore begin only on a root
+/// connection. Code that takes part in a caller's transaction composes through `*_on(txn, effects)`
 /// functions instead of opening a nested boundary.
 ///
 /// Sealed: implemented for `sea_orm::DatabaseConnection` only.
@@ -567,10 +567,11 @@ fn commit_outcome_known_rolled_back(
 
 /// Runs `operation` in one write transaction: commits when it returns `Ok`, rolls back when it
 /// returns `Err`, and returns a deadlock as the error without running it again. Writes default to
-/// [`with_transaction_retrying`] with [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock)
-/// (see the [module documentation](self)); this is for work that must not run twice or that only
-/// reads. With work outside the database use [`with_transaction_effects`]. Called on a transaction instead of
-/// a connection, it opens a savepoint inside it.
+/// [`with_transaction_retrying`] with
+/// [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock) (see the [module
+/// documentation](self)); this is for work that must not run twice or that only reads. With work
+/// outside the database use [`with_transaction_effects`]. Called on a transaction instead of a
+/// connection, it opens a savepoint inside it.
 ///
 /// `db` decides what the callback receives ([`TransactionSource`]): a connection gives
 /// `&DatabaseTransaction`.

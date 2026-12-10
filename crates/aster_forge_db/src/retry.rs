@@ -1,11 +1,11 @@
 //! The retry budget of the transaction runners.
 //!
 //! [`RetryConfig`] bounds [`crate::transaction::with_transaction_retrying`] and
-//! [`crate::transaction::with_transaction_effects_retrying`], which run the whole transaction again after a
-//! failure known to have rolled back, and never after an unknown commit outcome. A transaction
-//! is the only unit Forge retries: re-running single statements of a transaction that a deadlock
-//! rolled back would run them in autocommit mode, a partial write. Connection setup at startup
-//! retries inside this crate.
+//! [`crate::transaction::with_transaction_effects_retrying`], which run the whole transaction again
+//! after a failure known to have rolled back, and never after an unknown commit outcome. A
+//! transaction is the only unit Forge retries: re-running single statements of a transaction that a
+//! deadlock rolled back would run them in autocommit mode, a partial write. Connection setup at
+//! startup retries inside this crate.
 //!
 //! Every retryability decision derives from [`crate::database_error_kind`] and driver-native
 //! error codes; error message text is never inspected. Non-retryable errors return

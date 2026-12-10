@@ -1988,9 +1988,10 @@ cutover: stop old instances before the new one migrates. (#139)
   | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
   | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
-- **Transaction entry points named for what they do (breaking, #611)** — every boundary is a
-  `with_transaction*`, `_effects` adds work outside the database, `_retrying` reruns it after a
-  known rollback, and `begin_write` says it takes the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
+- **Transaction entry points named for what they do (breaking, #611)** — every write boundary is
+  a `with_transaction*` (the read-only `with_read_snapshot` is the one other boundary), `_effects`
+  adds work outside the database, `_retrying` reruns the transaction after a known rollback, and
+  `begin_write` says it takes the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
   Pure renames in `aster_forge_db::transaction`, no aliases:
 
   | Before | After |
