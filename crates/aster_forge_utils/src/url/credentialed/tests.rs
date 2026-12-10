@@ -137,6 +137,12 @@ fn serde_reads_both_forms_and_never_writes_credentials() {
 #[cfg(feature = "serde")]
 #[test]
 fn an_unknown_credentials_key_is_refused_naming_the_key() {
+    #[derive(serde::Deserialize, Debug)]
+    struct Section {
+        #[expect(dead_code, reason = "only the error matters")]
+        url: CredentialedUrl,
+    }
+
     let error = serde_json::from_str::<CredentialedUrl>(
         r#"{"base_url":"postgres://db.internal/app","username":"app","pasword":"hunter2"}"#,
     )
@@ -147,12 +153,7 @@ fn an_unknown_credentials_key_is_refused_naming_the_key() {
     assert!(!error.contains("hunter2"), "{error}");
     assert!(!error.contains("did not match any variant"), "{error}");
 
-    // Inside a configuration section, the error also names the section's key.
-    #[derive(serde::Deserialize, Debug)]
-    struct Section {
-        #[expect(dead_code, reason = "only the error matters")]
-        url: CredentialedUrl,
-    }
+    // Inside a configuration section the same refusal applies.
     let error = serde_json::from_str::<Section>(
         r#"{"url":{"base_url":"postgres://db/app","pasword":"hunter2"}}"#,
     )
