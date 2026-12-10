@@ -153,11 +153,7 @@ async fn with_transaction_reports_a_deferred_key_failure_as_a_rollback() {
     .await
     .expect_err("the deferred constraint must fail the commit");
 
-    assert_ne!(
-        error.kind(),
-        crate::DbErrorKind::OutcomeUnknown,
-        "{error:?}"
-    );
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
     assert!(matches!(error, DbError::Driver(_)), "{error:?}");
     assert_eq!(
         error.database_error_kind(),
@@ -192,11 +188,7 @@ async fn manual_commit_reports_a_deferred_key_failure_as_a_rollback() {
     let error = commit(txn)
         .await
         .expect_err("the deferred constraint must fail the commit");
-    assert_ne!(
-        error.kind(),
-        crate::DbErrorKind::OutcomeUnknown,
-        "{error:?}"
-    );
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
     assert_eq!(
         error.database_error_kind(),
         Some(DatabaseErrorKind::ForeignKeyConstraint)
@@ -211,7 +203,7 @@ async fn commit_failure_injection_refuses_sqlite() {
         .await
         .expect_err("injection is PostgreSQL only");
     assert!(error.to_string().contains("not supported"), "{error}");
-    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack);
 }
 
 async fn parents(db: &DatabaseConnection) -> Vec<i64> {
@@ -256,7 +248,7 @@ async fn boundary_outcome_matches_each_way_a_transaction_ends() {
             .map_err(DbError::from)
     })
     .await;
-    assert!(result.is_err_and(|error| error.kind() != crate::DbErrorKind::OutcomeUnknown));
+    assert!(result.is_err_and(|error| error.kind() == crate::DbErrorKind::RolledBack));
     assert_eq!(outcome, TransactionOutcome::RolledBack);
 
     // An unclassified commit failure (connection lost) is unknown too.
@@ -268,6 +260,6 @@ async fn boundary_outcome_matches_each_way_a_transaction_ends() {
     // Begin failure never started a transaction.
     db.close_by_ref().await.expect("pool should close");
     let (result, outcome) = run_transaction(&db, 0, async |_txn| Ok::<_, DbError>(())).await;
-    assert!(result.is_err_and(|error| error.kind() != crate::DbErrorKind::OutcomeUnknown));
+    assert!(result.is_err_and(|error| error.kind() == crate::DbErrorKind::Unavailable));
     assert_eq!(outcome, TransactionOutcome::RolledBack);
 }

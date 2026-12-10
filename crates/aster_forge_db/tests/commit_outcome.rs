@@ -117,9 +117,9 @@ async fn deferred_constraints_are_known_rollbacks(db: &DatabaseConnection) {
         })
         .await
         .expect_err("the deferred constraint fails the commit");
-        assert_ne!(
+        assert_eq!(
             error.kind(),
-            aster_forge_db::DbErrorKind::OutcomeUnknown,
+            aster_forge_db::DbErrorKind::RolledBack,
             "{kind:?}: {error:?}"
         );
         assert!(matches!(error, DbError::Driver(_)), "{kind:?}: {error:?}");

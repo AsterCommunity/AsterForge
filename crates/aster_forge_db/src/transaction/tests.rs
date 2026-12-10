@@ -590,11 +590,7 @@ async fn retry_replays_a_deferred_key_failure_at_commit() {
     )
     .await;
     let error = result.expect_err("every attempt fails at commit");
-    assert_ne!(
-        error.kind(),
-        crate::DbErrorKind::OutcomeUnknown,
-        "{error:?}"
-    );
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
     assert_eq!(
         callbacks.load(Ordering::SeqCst),
         3,

@@ -418,15 +418,16 @@ pub enum DbErrorKind {
     /// The work wrote nothing that stays, on evidence: the server refused a statement with an
     /// error of its own (a constraint, a deadlock, a statement timeout, `KILL QUERY`) or it
     /// affected no row, a store inferred a conflict, a lost `BEGIN` or `ROLLBACK` left no
-    /// transaction, `PostgreSQL`'s probe found a `COMMIT` was never sent, or a pool failed to
-    /// close after the work. Return the error so the transaction rolls back; running the work
-    /// again is safe when [`DbError::is_retryable`] says the cause is transient.
+    /// transaction, or `PostgreSQL`'s probe found a `COMMIT` was never sent. Return the error so
+    /// the transaction rolls back; running the work again is safe when [`DbError::is_retryable`]
+    /// says the cause is transient.
     RolledBack,
     /// The work may have been applied: the `COMMIT` failed or a deadline cut it without evidence
     /// of a rollback, or a statement failed without a server answer (an I/O, TLS or protocol
     /// failure, a lost connection, a crashed driver worker, a row that did not decode after a
     /// `RETURNING` write), so an autocommit write may have applied. Read back (reconcile) instead
-    /// of repeating it.
+    /// of repeating it. A failed pool close is here too: it proves nothing about the work before
+    /// it.
     ///
     /// A connection lost inside a transaction is reported here too, although the server aborts
     /// the uncommitted transaction: where a driver error becomes a [`DbError`], nothing tells
@@ -475,11 +476,13 @@ pub enum DbOpenError {
 /// What a [`DbOpenError`] means for the operator, from [`DbOpenError::kind`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum DbOpenErrorKind {
-    /// The configuration is wrong (URL, credentials, pool size, a backend or TLS this build does
-    /// not compile): fix the configuration or the build.
+    /// Forge refused the configuration before connecting (an empty or unusable URL, a pool size
+    /// of zero, a scheme, backend or TLS this build does not compile): fix the configuration or
+    /// the build.
     Misconfigured,
-    /// The server could not be reached or the session could not be set up: check the server, the
-    /// network and the credentials.
+    /// The connection failed: the server could not be reached, refused the credentials, or the
+    /// driver refused the URL's options, or the session could not be set up. Check the server,
+    /// the network, the credentials and the URL.
     Unreachable,
     /// The server answered and is one Forge does not support: upgrade or replace it.
     UnsupportedServer,
@@ -650,14 +653,15 @@ impl DbError {
                 DriverStage::Connect => DbErrorKind::Unavailable,
                 // A statement failed: `RolledBack` only on evidence that it applied nothing.
                 DriverStage::Operation if statement_refused(driver) => DbErrorKind::RolledBack,
-                DriverStage::Operation => DbErrorKind::OutcomeUnknown,
+                // Any other statement failure may have followed an applied write, and a failed
+                // pool close is no evidence about the work before it.
+                DriverStage::Operation | DriverStage::Close => DbErrorKind::OutcomeUnknown,
                 // A lost `BEGIN` or `ROLLBACK` leaves no transaction; a `Driver` error at `COMMIT`
                 // is one known not to have committed (`PostgreSQL`'s probe found the session gone
-                // before `COMMIT` was sent); a failed close comes after the work.
-                DriverStage::Begin
-                | DriverStage::Rollback
-                | DriverStage::Commit
-                | DriverStage::Close => DbErrorKind::RolledBack,
+                // before `COMMIT` was sent).
+                DriverStage::Begin | DriverStage::Rollback | DriverStage::Commit => {
+                    DbErrorKind::RolledBack
+                }
             },
             Self::CommitOutcomeUnknown(_)
             | Self::PastDeadline {

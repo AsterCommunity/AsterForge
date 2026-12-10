@@ -160,9 +160,9 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     let commit = transaction::commit(txn)
         .await
         .expect_err("nothing to commit");
-    assert_ne!(
+    assert_eq!(
         commit.kind(),
-        aster_forge_db::DbErrorKind::OutcomeUnknown,
+        aster_forge_db::DbErrorKind::RolledBack,
         "{commit:?}"
     );
     assert_eq!(

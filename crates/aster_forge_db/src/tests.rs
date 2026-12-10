@@ -482,7 +482,6 @@ fn kind_says_whether_the_work_may_have_been_applied() {
         DriverStage::Begin,
         DriverStage::Rollback,
         DriverStage::Commit,
-        DriverStage::Close,
     ] {
         let error = driver(stage, lost());
         assert_eq!(
@@ -491,6 +490,28 @@ fn kind_says_whether_the_work_may_have_been_applied() {
             "{stage:?}: {error:?}"
         );
     }
+    // A failed pool close says nothing about the work before it.
+    let error = driver(DriverStage::Close, lost());
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
+    // A store's inferred conflict, and a deadline that cancelled the work before its COMMIT,
+    // wrote nothing.
+    for error in [
+        DbError::Inferred {
+            kind: DatabaseErrorKind::UniqueConstraint,
+            what: "a key taken by another row",
+        },
+        DbError::PastDeadline {
+            deadline: std::time::Duration::from_millis(5),
+            commit_in_flight: false,
+        },
+    ] {
+        assert_eq!(error.kind(), DbErrorKind::RolledBack, "{error:?}");
+    }
+    let error = DbError::PastDeadline {
+        deadline: std::time::Duration::from_millis(5),
+        commit_in_flight: true,
+    };
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
     // A statement failure the server did not answer may have followed an applied write.
     let sqlx = |error: sea_orm::sqlx::Error| DbErr::Exec(RuntimeErr::SqlxError(Arc::new(error)));
     for error in [

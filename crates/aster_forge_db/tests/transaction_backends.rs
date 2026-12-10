@@ -129,9 +129,9 @@ async fn assert_snapshot_rejects_writes(db: &DatabaseConnection) {
     })
     .await
     .expect_err("a read-only snapshot must reject writes");
-    assert_ne!(
+    assert_eq!(
         error.kind(),
-        aster_forge_db::DbErrorKind::OutcomeUnknown,
+        aster_forge_db::DbErrorKind::RolledBack,
         "{error:?}"
     );
     assert_eq!(count(db).await.expect("count"), 3);
@@ -401,9 +401,9 @@ async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConne
     )
     .await
     .expect_err("an aborted transaction did not commit");
-    assert_ne!(
+    assert_eq!(
         error.kind(),
-        aster_forge_db::DbErrorKind::OutcomeUnknown,
+        aster_forge_db::DbErrorKind::RolledBack,
         "{error:?}"
     );
     assert_eq!(
@@ -446,7 +446,7 @@ async fn assert_commit_failure_injection_is_unsupported(db: &DatabaseConnection)
         .await
         .expect_err("injection must refuse on MySQL");
     assert!(error.to_string().contains("not supported"), "{error}");
-    assert_ne!(error.kind(), aster_forge_db::DbErrorKind::OutcomeUnknown);
+    assert_eq!(error.kind(), aster_forge_db::DbErrorKind::RolledBack);
 }
 
 /// Effects that record their outcome and signal when they ran.
@@ -545,7 +545,7 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
         "{error:?}"
     );
     assert!(
-        (error.kind() != aster_forge_db::DbErrorKind::OutcomeUnknown),
+        (error.kind() == aster_forge_db::DbErrorKind::RolledBack),
         "a serialization failure proves the rollback: {error:?}"
     );
     assert_eq!(second_outcome, Some(TransactionOutcome::RolledBack));

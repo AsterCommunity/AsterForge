@@ -69,6 +69,8 @@ pub async fn prepare_database_handles(
             // The operator needs the migration's own message to act; it goes to stderr only.
             // The returned error keeps its redacted text and ends the process non-zero.
             report_migration_failure(&error, &mut std::io::stderr());
+            // Startup stops here: close the writer's pool rather than drop it open.
+            let _closed = writer.close().await;
             return Err(crate::errors::AppError::Database(crate::errors::chain(
                 &error,
             )));

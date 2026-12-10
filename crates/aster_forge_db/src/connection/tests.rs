@@ -697,6 +697,63 @@ async fn sqlite_memory_handles_use_single_connection() {
         .expect("single sqlite handles should close");
 }
 
+/// A writer that cannot connect once its retries are spent is `DbOpenError::Connect`, which
+/// `kind()` reports as `Unreachable` (#611).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_writer_that_cannot_connect_is_unreachable() {
+    let directory = aster_forge_test::temp::TestTempDir::new("open-unreachable");
+    let url = aster_forge_test::temp::sqlite_database_url(directory.join("missing/app.db"));
+    let error = DatabaseConfig {
+        url: url.into(),
+        pool_size: 1,
+        retry_count: 0,
+    }
+    .opener()
+    .open()
+    .await
+    .expect_err("the directory does not exist");
+    assert!(matches!(error, crate::DbOpenError::Connect(_)), "{error:?}");
+    assert_eq!(error.kind(), crate::DbOpenErrorKind::Unreachable);
+}
+
+/// A reader that cannot connect fails `attach_reader` with `DbOpenError::Connect` and closes the
+/// writer, so startup keeps no pool (#611).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_reader_that_cannot_connect_closes_the_writer() {
+    let database = SqliteTestDatabase::new("attach-unreachable");
+    let writer = DatabaseConfig {
+        url: database.url().into(),
+        pool_size: 2,
+        retry_count: 0,
+    }
+    .opener()
+    .open()
+    .await
+    .expect("the writer connects");
+    let pool = writer.writer().clone();
+    pool.execute_sql("SELECT 1")
+        .await
+        .expect("the writer works");
+    // The read-only reader cannot open a file that is gone; the open writer connection keeps it.
+    std::fs::remove_file(database.path()).expect("remove the database file");
+    let error = writer
+        .attach_reader()
+        .await
+        .expect_err("the reader cannot open a missing file read-only");
+    assert!(matches!(error, crate::DbOpenError::Connect(_)), "{error:?}");
+    assert_eq!(error.kind(), crate::DbOpenErrorKind::Unreachable);
+    let closed = pool
+        .execute_sql("SELECT 1")
+        .await
+        .expect_err("the writer's pool is closed");
+    assert_eq!(
+        crate::DbError::from(closed).kind(),
+        crate::DbErrorKind::Unavailable
+    );
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_reader_pool_is_query_only() {

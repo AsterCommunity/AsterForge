@@ -93,7 +93,7 @@ async fn a_second_writer_contends_at_begin_before_its_callback_runs() {
         Some(DatabaseErrorKind::LockTimeout),
         "{error}"
     );
-    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack);
     assert_eq!(
         callbacks.load(Ordering::SeqCst),
         0,
@@ -307,7 +307,7 @@ async fn a_write_transaction_on_the_reader_fails_at_begin() {
     })
     .await
     .expect_err("the reader is read-only");
-    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack);
     assert_eq!(callbacks.load(Ordering::SeqCst), 0);
     assert_eq!(
         with_read_snapshot(handles.reader(), async |txn| value(txn).await)

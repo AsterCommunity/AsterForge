@@ -346,7 +346,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 
 | `DbError` 变体 | 含义 | `kind()` | `is_retryable()` |
 | --- | --- | --- | --- |
-| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段只有确知什么也没应用时才是 `RolledBack`（服务器自己返回的数据库错误，例如约束、死锁、`statement_timeout`、`KILL QUERY`，但不含结束会话的那几个码；sea-orm 报零行；sea-orm 在发送前拒绝），其余（IO、TLS、协议错误、驱动 worker 崩溃、`RETURNING` 写入后行解码失败、会话被结束）都是 `OutcomeUnknown`；`BEGIN`/`ROLLBACK`/已知没发出的 `COMMIT`/关池失败是 `RolledBack` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
+| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段只有确知什么也没应用时才是 `RolledBack`（服务器自己返回的数据库错误，例如约束、死锁、`statement_timeout`、`KILL QUERY`，但不含结束会话的那几个码；sea-orm 报零行；sea-orm 在发送前拒绝），其余（IO、TLS、协议错误、驱动 worker 崩溃、`RETURNING` 写入后行解码失败、会话被结束）都是 `OutcomeUnknown`；`BEGIN`/`ROLLBACK`/已知没发出的 `COMMIT` 失败是 `RolledBack`；关池失败是 `OutcomeUnknown`（它对之前的工作不提供任何证据） | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
 | `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | `OutcomeUnknown` | 否 |
 | `PastDeadline { deadline, commit_in_flight }` | 事务超过 `RetryConfig::within` 的截止时间 | `commit_in_flight` 时 `OutcomeUnknown`，否则 `RolledBack` | 否 |
 | `Inferred { kind, what }` | store 推断出的冲突（例如 MySQL 上 `ensure_locked` 的占位行撞了别的唯一键） | `RolledBack` | `kind` 是瞬时锁冲突时为真 |
@@ -362,7 +362,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 | `DbOpenError` 变体 | 含义 | `kind()` |
 | --- | --- | --- |
 | `Config(DbConfigProblem)` | 连接前拒绝的配置：`EmptyUrl`、`BaseUrl`、`ZeroPoolSize`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }`、`TlsNotCompiled` | `Misconfigured` |
-| `Connect(DriverError)` | 重试用完仍连不上，或会话设置（SQLite PRAGMA）失败；`attach_reader` 连不上 reader 也是它 | `Unreachable` |
+| `Connect(DriverError)` | 重试用完仍连不上（服务器不可达、拒绝凭据、驱动拒绝 URL 里的选项），或会话设置（SQLite PRAGMA、MySQL 读 `VERSION()`）失败；`attach_reader` 连不上 reader 也是它（这时 writer 已关闭） | `Unreachable` |
 | `Server(ServerProblem)` | `open` 连上后拒绝的 MySQL 服务器（#536）：`TooOld`、`Unsupported`、`VersionUnreadable` | `UnsupportedServer` |
 
 启动错误都不重试（连接重试在 `open` 内部已经做完），所以 `DbOpenError` 没有 `is_retryable()`。

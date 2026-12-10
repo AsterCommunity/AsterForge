@@ -126,7 +126,7 @@ async fn the_reader_pool_rejects_writes_inside_a_snapshot() {
     .await
     .expect_err("query_only reader must reject writes");
 
-    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack);
     assert_eq!(count(handles.writer()).await.expect("count"), 1);
 }
 
