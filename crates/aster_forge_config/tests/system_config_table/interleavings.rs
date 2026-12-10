@@ -7,8 +7,8 @@
 use std::future::Future;
 
 use aster_forge_config::system::{
-    ConfigKey, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
-    SystemConfigStoreConfig, SystemConfigUpsert,
+    ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore, SystemConfigStoreConfig,
+    SystemConfigUpsert,
 };
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
