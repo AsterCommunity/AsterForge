@@ -189,59 +189,12 @@ fn registry_register_rejects_driver_descriptor_kind_mismatch() {
 }
 
 #[test]
-fn registry_add_rejects_duplicate_kind_without_replacing_existing_driver() {
-    let mut registry = ExternalAuthProviderRegistry {
-        drivers: HashMap::new(),
-    };
-    registry
-        .add(TestOidcDriver)
-        .expect("initial add should work");
-
-    let error = registry
-        .add(TestOidcDriver)
-        .expect_err("duplicate add should fail");
-
-    assert!(
-        matches!(
-            error,
-            ExternalAuthError::DriverAlreadyRegistered {
-                kind: ExternalAuthProviderKind::Oidc
-            }
-        ),
-        "{error:?}"
-    );
-}
-
-#[test]
-fn registry_add_rejects_driver_descriptor_kind_mismatch() {
-    let mut registry = ExternalAuthProviderRegistry {
-        drivers: HashMap::new(),
-    };
-
-    let error = registry
-        .add(MismatchedDescriptorDriver)
-        .expect_err("mismatched descriptor should fail");
-
-    assert!(
-        matches!(
-            error,
-            ExternalAuthError::DriverDescriptorMismatch {
-                kind: ExternalAuthProviderKind::Oidc,
-                described: ExternalAuthProviderKind::GenericOAuth2,
-            }
-        ),
-        "{error:?}"
-    );
-    assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
-}
-
-#[test]
 fn registry_descriptor_for_returns_registered_descriptor() {
     let mut registry = ExternalAuthProviderRegistry {
         drivers: HashMap::new(),
     };
     registry
-        .add(TestOidcDriver)
+        .register(TestOidcDriver)
         .expect("test driver should register");
 
     let descriptor = registry
@@ -261,7 +214,7 @@ fn registry_validate_provider_config_rejects_protocol_mismatch() {
         drivers: HashMap::new(),
     };
     registry
-        .add(TestOidcDriver)
+        .register(TestOidcDriver)
         .expect("test driver should register");
     let mut provider = oidc_provider_config();
     provider.protocol = crate::provider::ExternalAuthProtocol::OAuth2;
@@ -291,7 +244,7 @@ fn registry_driver_for_provider_returns_validated_driver() {
         drivers: HashMap::new(),
     };
     registry
-        .add(TestOidcDriver)
+        .register(TestOidcDriver)
         .expect("test driver should register");
     let provider = oidc_provider_config();
 
@@ -322,7 +275,7 @@ fn registry_validate_provider_config_requires_tls_for_https_endpoints() {
         drivers: HashMap::new(),
     };
     registry
-        .add(TestOidcDriver)
+        .register(TestOidcDriver)
         .expect("test driver should register");
     let mut provider = oidc_provider_config();
     provider.issuer_url = Some("HTTPS://issuer.example.com".to_string());
@@ -340,20 +293,6 @@ fn registry_validate_provider_config_requires_tls_for_https_endpoints() {
     }
     provider.issuer_url = Some("http://127.0.0.1:8080".to_string());
     assert!(registry.validate_provider_config(&provider).is_ok());
-}
-
-#[test]
-fn registry_with_external_registrations_exposes_configure_hook() {
-    let registry = ExternalAuthProviderRegistry::with_external_registrations(|registry| {
-        if registry.contains(ExternalAuthProviderKind::Oidc) {
-            Ok(())
-        } else {
-            registry.add(TestOidcDriver)
-        }
-    })
-    .expect("external registration hook should add driver");
-
-    assert!(registry.contains(ExternalAuthProviderKind::Oidc));
 }
 
 #[test]

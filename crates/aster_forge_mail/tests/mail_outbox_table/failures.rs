@@ -140,10 +140,6 @@ impl MailSender for RefusingSender {
     fn send_timeout(&self) -> MailSendTimeout {
         MailSendTimeout::DEFAULT
     }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }
 
 /// The outbox decides on a test refusal as on a server's: a permanent refusal (550) fails the

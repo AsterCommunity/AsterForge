@@ -286,29 +286,6 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
             limiter.retain_recent();
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn process_for_tests(&self) -> &SweepingKeyedLimiter<K, C> {
-        match &self.mode {
-            Mode::Process(limiter) => limiter,
-            Mode::Shared { .. } => panic!("the tier runs on a shared cache"),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tracked_keys(&self) -> usize {
-        self.process_for_tests().tracked_keys()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sweeps(&self) -> u64 {
-        self.process_for_tests().sweeps()
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn is_shared(&self) -> bool {
-        matches!(self.mode, Mode::Shared { .. })
-    }
 }
 
 /// The shared cache's bucket for `key` in tier `id`: the tier id, then the SHA-256 of the key's

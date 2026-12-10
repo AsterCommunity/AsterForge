@@ -24,7 +24,8 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
     let marked_sent = Mutex::new(Vec::new());
     let retried = Mutex::new(Vec::new());
     let on_sent = Mutex::new(Vec::new());
-    let sender = crate::memory_sender();
+    let mailbox = crate::testing::MemoryMailSender::default();
+    let sender = mailbox.sender();
     let stats = dispatch(
         &config(),
         &sender,
@@ -81,13 +82,7 @@ async fn a_delivery_that_returns_ok_without_sending_is_retried() {
         *on_sent.lock().expect("on_sent"),
         [(7, "Subject".to_owned())]
     );
-    assert_eq!(
-        crate::memory_sender_ref(&sender)
-            .map(|memory| memory.messages().len())
-            .expect("a memory sender"),
-        1,
-        "one mail went out"
-    );
+    assert_eq!(mailbox.messages().len(), 1, "one mail went out");
 }
 
 /// A `deliver` that stashes the first row's delivery unsent and sends it while delivering the
@@ -104,7 +99,8 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
     let rows = Mutex::new(Some(vec![row(0), second]));
     let stash = Mutex::new(None::<MailOutboxDelivery<NonCloneDispatchRow>>);
     let retried = Mutex::new(Vec::new());
-    let sender = crate::memory_sender();
+    let mailbox = crate::testing::MemoryMailSender::default();
+    let sender = mailbox.sender();
     let stash_ref = &stash;
     let stats = dispatch(
         &config(),
@@ -158,8 +154,6 @@ async fn a_stashed_delivery_sent_for_another_row_marks_neither_sent() {
             (8, crate::MailDeliveryError::NotSent.to_string()),
         ]
     );
-    let messages = crate::memory_sender_ref(&sender)
-        .map(crate::MemoryMailSender::messages)
-        .expect("a memory sender");
+    let messages = mailbox.messages();
     assert!(messages.is_empty(), "the stashed delivery sent nothing");
 }

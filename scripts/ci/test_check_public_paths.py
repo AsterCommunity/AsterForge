@@ -270,11 +270,10 @@ FROZEN_REEXPORTS = {
     ("crates/aster_forge_db/src/sort.rs", "SortOrder"),
     ("crates/aster_forge_db_migration/src/lib.rs", "ForgeReady"),
     ("crates/aster_forge_redis/src/lib.rs", "ConnectionManager"),
-    ("crates/aster_forge_middleware/src/rate_limit.rs", "GcraLimitConfig"),
 }
 
 
 def test_the_pending_tables_only_shrink():
     assert set(guard.PENDING_REEXPORTS) <= FROZEN_REEXPORTS
-    assert set(guard.PENDING_REEXPORTS.values()) <= {611, 615}
+    assert set(guard.PENDING_REEXPORTS.values()) <= {611}
     assert set(guard.PENDING.items()) <= set(FROZEN_PENDING.items())

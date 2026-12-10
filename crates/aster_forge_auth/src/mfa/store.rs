@@ -257,11 +257,19 @@ impl MfaStore {
             }
             LockedOne::Absent => false,
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         totp_factor::Entity::delete_many()
             .filter(totp_factor::Column::AccountId.eq(account.get()))
             .exec(db)
             .await
             .map_err(database)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let codes = recovery_code::Entity::delete_many()
             .filter(recovery_code::Column::AccountId.eq(account.get()))
             .exec(db)

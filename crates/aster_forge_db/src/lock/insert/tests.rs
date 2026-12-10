@@ -299,6 +299,10 @@ async fn ensure_inserts_the_placeholder_or_keeps_the_row() {
     let now = crate::transaction::with_transaction(&db, async |txn| {
         let ensured = ensure_locked(txn, placeholder()).await?;
         let first = clock.now(&ensured);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test fixture: changes the one row the transaction already holds"
+        )]
         keyed::Entity::update_many()
             .col_expr(
                 keyed::Column::ExpiresAt,

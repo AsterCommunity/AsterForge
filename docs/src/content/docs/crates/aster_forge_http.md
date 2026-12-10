@@ -148,8 +148,8 @@ DNS 地址固定强制禁用代理，不受 builder 调用顺序影响。
 请求级 total timeout 覆盖 builder 的 total timeout，既可缩短也可延长，并涵盖响应体消费；
 它不覆盖 connect timeout 或 idle-read timeout。需要长请求时必须同时考虑这两个独立限制。
 请求 override 不会修改共享默认值，也不会污染下一账户；不要把首个账户的 UA、凭据或 deadline 放进池初始化闭包。
-本契约针对 Forge builder 构造的 client；`From<reqwest::Client>` / `observed` 接收的外部 client 仍由调用方保证
-默认 header、cookie 或其他自定义状态的隔离，Forge 不会清除外部配置。
+`HttpClient` 只能由 builder 构造（#615）：没有 `From<reqwest::Client>`，也没有接收外部 reqwest client 的 `observed`，
+所以每个 client 都带着 builder 的保证（不跟随重定向、不自动重试），本契约对所有 `HttpClient` 成立。
 
 ### 批量 CLI 与惰性服务
 

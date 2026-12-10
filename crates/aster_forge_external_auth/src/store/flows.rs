@@ -371,6 +371,10 @@ impl ExternalAuthFlowStore {
             );
             return Ok(None);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one login flow by its key, fenced on consumed_at"
+        )]
         login_flow::Entity::update_many()
             .col_expr(login_flow::Column::ConsumedAt, Expr::value(Some(now)))
             .filter(key)
@@ -514,6 +518,10 @@ impl ExternalAuthFlowStore {
             log_pending("offer", None, "offered");
             return Ok(None);
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one pending flow by its flow hash"
+        )]
         pending_flow::Entity::update_many()
             .col_expr(
                 pending_flow::Column::OfferAccountId,
@@ -551,6 +559,10 @@ impl ExternalAuthFlowStore {
             log_pending("consume_pending", None, "consumed");
             return Ok(None);
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one pending flow by its flow hash, fenced on consumed_at"
+        )]
         pending_flow::Entity::update_many()
             .col_expr(pending_flow::Column::ConsumedAt, Expr::value(Some(now)))
             .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
@@ -615,6 +627,10 @@ impl ExternalAuthFlowStore {
                 .map_err(database)?;
             let mut found = keys.len();
             if !keys.is_empty() {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "pending #543 PR3: several rows: an expired batch by a key list"
+                )]
                 let removed = login_flow::Entity::delete_many()
                     .filter(login_flow::Column::StateHash.is_in(keys))
                     .filter(login_flow::Column::ExpiresAt.lte(now))
@@ -637,6 +653,10 @@ impl ExternalAuthFlowStore {
                     .map_err(database)?;
                 found += pending_keys.len();
                 if !pending_keys.is_empty() {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "pending #543 PR3: several rows: an expired batch by a key list"
+                    )]
                     let removed = pending_flow::Entity::delete_many()
                         .filter(pending_flow::Column::FlowHash.is_in(pending_keys))
                         .filter(pending_flow::Column::ExpiresAt.lte(now))

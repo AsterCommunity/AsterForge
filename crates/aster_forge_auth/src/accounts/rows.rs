@@ -164,6 +164,10 @@ pub(in crate::accounts) async fn live_id_named(
 /// activated, which holds its lock and judged it under the lock. Whether it deleted the row.
 #[cfg(feature = "flows")]
 pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<bool> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: auth store, #585: the never-activated account's row by id under its account lock"
+    )]
     let removed = Entity::delete_many()
         .filter(Column::Id.eq(id.get()))
         .filter(Column::DeletedAt.is_null())
@@ -345,6 +349,10 @@ pub(crate) async fn set_session_version(
     version: i64,
     now: DateTime<Utc>,
 ) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     Entity::update_many()
         .col_expr(Column::SessionVersion, Expr::value(version))
         .col_expr(Column::UpdatedAt, Expr::value(now))
@@ -362,6 +370,10 @@ pub(super) async fn set_proven(
     id: AccountId,
     now: DateTime<Utc>,
 ) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: auth store, #585: the held account's row by id, its address marked proven"
+    )]
     Entity::update_many()
         .col_expr(
             Column::EmailStanding,
@@ -386,6 +398,10 @@ pub(super) async fn replace_hash(
     old: &str,
     new: &PasswordHash,
 ) -> Result<bool> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     let updated = Entity::update_many()
         .col_expr(Column::PasswordHash, Expr::value(new.as_str()))
         .filter(Column::Id.eq(id.get()))

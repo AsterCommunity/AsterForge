@@ -161,6 +161,10 @@ impl<E: EntityTrait> Inserted<'_, E> {
                 .and_then(storable)
                 .map_err(StampError::Clock)?;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "one row by its full primary key: the row the Inserted witness holds"
+        )]
         let mut update = E::update_many();
         for ((column, _), value) in columns.into_iter().zip(values) {
             update = update.col_expr(column, Expr::value(value));
