@@ -673,7 +673,7 @@ impl<C: BeginTransaction> OpenBoundary<C> {
                         (Ok(value), TransactionOutcome::Committed)
                     }
                     Err(error) => {
-                        let outcome = if error.commit_outcome_is_unknown() {
+                        let outcome = if error.kind() == crate::DbErrorKind::OutcomeUnknown {
                             observation.finish(BoundaryEnd::CommitErrorOutcomeUnknown);
                             TransactionOutcome::CommitOutcomeUnknown
                         } else {

@@ -157,7 +157,10 @@ impl std::fmt::Debug for ErrorClass<'_> {
                 .debug_struct("Database")
                 .field("kind", &error.database_error_kind())
                 .field("retryable", &error.is_retryable())
-                .field("commit_outcome_unknown", &error.commit_outcome_is_unknown())
+                .field(
+                    "commit_outcome_unknown",
+                    &(error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown),
+                )
                 .finish_non_exhaustive(),
         }
     }

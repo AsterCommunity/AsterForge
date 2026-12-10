@@ -18,7 +18,7 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = cfg
+    let handles = cfg
         .connect()
         .open()
         .await
@@ -31,7 +31,7 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         )
         .await
         .expect("fixture should be created");
-    handles
+    let handles = handles
         .attach_reader()
         .await
         .expect("sqlite reader pool should connect");
@@ -126,7 +126,7 @@ async fn the_reader_pool_rejects_writes_inside_a_snapshot() {
     .await
     .expect_err("query_only reader must reject writes");
 
-    assert!(!error.commit_outcome_is_unknown());
+    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(count(handles.writer()).await.expect("count"), 1);
 }
 

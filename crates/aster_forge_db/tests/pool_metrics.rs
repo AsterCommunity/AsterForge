@@ -58,6 +58,9 @@ async fn open_with(url: &str, pool_size: u32, recorder: &Arc<Capture>) -> DbHand
         .open()
         .await
         .unwrap()
+        .attach_reader()
+        .await
+        .expect("attach the reader")
 }
 
 #[tokio::test]
@@ -76,7 +79,14 @@ async fn independent_handle_groups_keep_distinct_names_on_one_recorder() {
 async fn handles_without_a_recorder_record_nothing() {
     let recorder = Arc::new(Capture::default());
     let with = open_with("sqlite::memory:", 1, &recorder).await;
-    let without = config("sqlite::memory:", 1).connect().open().await.unwrap();
+    let without = config("sqlite::memory:", 1)
+        .connect()
+        .open()
+        .await
+        .unwrap()
+        .attach_reader()
+        .await
+        .expect("attach the reader");
     let wrapped = DbHandles::single(with.writer().clone());
     without.record_pool_metrics("without");
     wrapped.record_pool_metrics("wrapped");
@@ -88,15 +98,11 @@ async fn handles_without_a_recorder_record_nothing() {
 }
 
 #[tokio::test]
-async fn the_reader_pool_is_sampled_only_once_attached() {
+async fn an_attached_split_reader_pool_is_sampled_with_the_writer() {
     let database = SqliteTestDatabase::new("metrics-attach-pools");
     let recorder = Arc::new(Capture::default());
-    let mut handles = open_with(database.url(), 3, &recorder).await;
-    handles.record_pool_metrics("main");
-    assert_eq!(recorder.names(), vec!["main.writer"]);
-
-    handles.attach_reader().await.unwrap();
-    recorder.samples.lock().unwrap().clear();
+    // Only attached handles sample pools (#611): there is no reader to sample before.
+    let handles = open_with(database.url(), 3, &recorder).await;
     handles.record_pool_metrics("main");
     assert_eq!(recorder.names(), vec!["main.writer", "main.reader"]);
     handles.close().await.unwrap();
@@ -110,8 +116,7 @@ async fn the_reader_pool_is_sampled_only_once_attached() {
 async fn split_sqlite_pools_report_held_writer_and_independent_reader_limits() {
     let database = SqliteTestDatabase::new("metrics-split-pools");
     let recorder = Arc::new(Capture::default());
-    let mut handles = open_with(database.url(), 3, &recorder).await;
-    handles.attach_reader().await.unwrap();
+    let handles = open_with(database.url(), 3, &recorder).await;
     assert!(handles.sqlite_read_write_split());
     let transaction = handles.writer().begin().await.unwrap();
     // SQLx may return from pool construction while a background connection is still being

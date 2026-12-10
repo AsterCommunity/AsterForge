@@ -199,7 +199,7 @@ impl DriverError {
 // Display and Debug: "database operation failed (unique violation)"; source() is None.
 ```
 
-**R5. Branching uses structured kinds or methods, and each crate has one classifier.** Methods state facts (`is_transient`, `commit_outcome_is_unknown`). Whether a retry is safe is the caller's decision, because only the caller knows whether its operation is idempotent. Why: two classifiers in one crate disagree (`aster_forge_db` retried a lost connection or not depending on the helper, #305). Enforced by review and the message-classification guard.
+**R5. Branching uses structured kinds or methods, and each crate has one classifier.** Methods state facts (`is_transient`, `DbError::kind`). Whether a retry is safe is the caller's decision, because only the caller knows whether its operation is idempotent. Why: two classifiers in one crate disagree (`aster_forge_db` retried a lost connection or not depending on the helper, #305). Enforced by review and the message-classification guard.
 
 ```rust
 if error.is_transient() && write_is_idempotent { /* retry */ } // the caller decides

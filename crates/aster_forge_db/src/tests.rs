@@ -375,10 +375,6 @@ fn db_errors_display_fixed_text() {
         "the row holding the key disappeared (classified as serialization failure)"
     );
     assert_eq!(
-        DbError::ReaderAlreadyAttached.to_string(),
-        "the database reader is already attached"
-    );
-    assert_eq!(
         DbError::CommitOutcomeUnknown(crate::DriverError::new(
             crate::DriverStage::Commit,
             sea_orm::DbErr::Custom("lost".to_owned()),
@@ -416,7 +412,6 @@ fn retryable_classification_matches_error_kind() {
             "{kind:?} should not be retryable"
         );
     }
-    assert!(!DbError::ReaderAlreadyAttached.is_retryable());
     // A lost connection is classified, but not a transient locking conflict.
     let lost = inferred(DatabaseErrorKind::ConnectionLost);
     assert!(!DatabaseErrorKind::ConnectionLost.is_transient_locking());
@@ -433,7 +428,7 @@ fn commit_outcome_unknown_is_marked_and_not_retryable() {
         crate::DriverStage::Commit,
         sea_orm::DbErr::Custom("connection lost after COMMIT".to_owned()),
     ));
-    assert!(error.commit_outcome_is_unknown());
+    assert_eq!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(error.database_error_kind(), None);
     assert!(!error.is_retryable());
 }

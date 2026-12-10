@@ -157,7 +157,11 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     let commit = transaction::commit(txn)
         .await
         .expect_err("nothing to commit");
-    assert!(!commit.commit_outcome_is_unknown(), "{commit:?}");
+    assert_ne!(
+        commit.kind(),
+        aster_forge_db::DbErrorKind::OutcomeUnknown,
+        "{commit:?}"
+    );
     assert_eq!(
         commit.database_error_kind(),
         Some(DatabaseErrorKind::ConnectionLost),

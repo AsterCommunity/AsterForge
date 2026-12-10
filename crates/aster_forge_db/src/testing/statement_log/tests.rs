@@ -15,7 +15,10 @@ async fn logged() -> (DbHandles, Arc<StatementLog>) {
     .metrics(log.clone())
     .open()
     .await
-    .expect("open");
+    .expect("open")
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     db.writer()
         .execute_sql("CREATE TABLE items (id integer primary key)")
         .await

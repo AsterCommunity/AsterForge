@@ -813,7 +813,7 @@ let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
     testing::commit_failure::fail_commit(txn).await
 })
 .await;
-if let Err(error) = &claimed && error.commit_outcome_is_unknown() {
+if let Err(error) = &claimed && error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown {
     aster_forge_db::pause_point!("claim.before_reconcile");
     // 重新读取并按 token 对账
 }

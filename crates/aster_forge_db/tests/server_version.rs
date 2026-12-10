@@ -7,7 +7,9 @@
 use std::time::{Duration, Instant};
 
 use aster_forge_db::UnsupportedServer;
-use aster_forge_db::{DatabaseConfig, DbError, ExecuteSql as _, ServerVersion};
+use aster_forge_db::{
+    DatabaseConfig, DbOpenError, DbOpenErrorKind, ExecuteSql as _, ServerProblem, ServerVersion,
+};
 use aster_forge_test::reap::reap_orphaned_containers;
 use aster_forge_test::suite::TestContainerSuite;
 use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -78,13 +80,13 @@ async fn mysql_below_the_minimum_is_refused_at_open() {
     .expect_err("MySQL 8.0.18 is refused");
     assert!(
         matches!(
-            refused,
-            DbError::ServerTooOld { found, minimum }
-                if found == ServerVersion::new(8, 0, 18) && minimum == ServerVersion::new(8, 0, 19)
+            &refused,
+            DbOpenError::Server(ServerProblem::TooOld { found, minimum })
+                if *found == ServerVersion::new(8, 0, 18) && *minimum == ServerVersion::new(8, 0, 19)
         ),
         "{refused:?}"
     );
-    assert!(!refused.is_retryable());
+    assert_eq!(refused.kind(), DbOpenErrorKind::UnsupportedServer);
 }
 
 #[tokio::test]
@@ -144,13 +146,13 @@ async fn mariadb_without_its_suffix_is_refused_at_open() {
     .expect_err("MariaDB is refused");
     assert!(
         matches!(
-            refused,
-            DbError::ServerUnsupported {
+            &refused,
+            DbOpenError::Server(ServerProblem::Unsupported {
                 server: UnsupportedServer::MariaDb,
                 minimum,
-            } if minimum == ServerVersion::new(8, 0, 19)
+            }) if *minimum == ServerVersion::new(8, 0, 19)
         ),
         "{refused:?}"
     );
-    assert!(!refused.is_retryable());
+    assert_eq!(refused.kind(), DbOpenErrorKind::UnsupportedServer);
 }

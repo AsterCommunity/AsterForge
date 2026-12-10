@@ -148,7 +148,11 @@ async fn deferred_key_failure_at_commit_finishes_effects_as_rolled_back() {
     .await
     .expect_err("deferred constraint must fail the commit");
 
-    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_ne!(
+        error.kind(),
+        crate::DbErrorKind::OutcomeUnknown,
+        "{error:?}"
+    );
     assert_eq!(
         finished(&sink),
         vec![Finished {
@@ -168,7 +172,7 @@ async fn unclassified_commit_failure_is_reported_to_effects_as_unknown() {
     .await
     .expect_err("scripted commit failure should propagate");
 
-    assert!(error.commit_outcome_is_unknown());
+    assert_eq!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(
         finished(&sink),
         vec![Finished {
@@ -194,7 +198,7 @@ async fn begin_failure_reports_rollback_without_running_the_callback() {
     .expect_err("begin on a closed pool should fail");
 
     assert!(!ran, "callback must not run without a transaction");
-    assert!(!error.commit_outcome_is_unknown());
+    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(
         finished(&sink),
         vec![Finished {
@@ -238,7 +242,7 @@ async fn composed_steps_share_one_transaction_and_one_collector() {
     })
     .await
     .expect_err("duplicate key should fail the third step");
-    assert!(!error.commit_outcome_is_unknown());
+    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(count_rows(&db).await, 0);
     assert_eq!(
         finished(&sink),

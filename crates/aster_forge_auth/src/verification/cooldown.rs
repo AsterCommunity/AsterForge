@@ -13,7 +13,7 @@ use chrono::{DateTime, TimeDelta};
 use sea_orm::sea_query::{LockBehavior, LockType};
 use sea_orm::{
     ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
-    QuerySelect as _, Set,
+    QuerySelect as _,
 };
 
 use super::{
@@ -206,25 +206,16 @@ async fn ensure_locked<'t>(
     purpose: &VerificationPurpose,
     key: SlotKey<'_>,
 ) -> Result<Locked<'t, cooldown::Model>> {
-    let placeholder = cooldown::ActiveModel {
-        subject_digest: Set(key.digest.to_owned()),
-        purpose: Set(purpose.as_str().to_owned()),
-        period_secs: Set(key.period_secs),
-        slot: Set(key.slot),
-        available_at: Set(DateTime::UNIX_EPOCH),
+    let placeholder = cooldown::Model {
+        subject_digest: key.digest.to_owned(),
+        purpose: purpose.as_str().to_owned(),
+        period_secs: key.period_secs,
+        slot: key.slot,
+        available_at: DateTime::UNIX_EPOCH,
     };
-    let ensured = lock::ensure_locked(
-        db,
-        placeholder,
-        [
-            cooldown::Column::SubjectDigest,
-            cooldown::Column::Purpose,
-            cooldown::Column::PeriodSecs,
-            cooldown::Column::Slot,
-        ],
-    )
-    .await
-    .map_err(database)?;
+    let ensured = lock::ensure_locked(db, placeholder)
+        .await
+        .map_err(CooldownStoreError::Database)?;
     aster_forge_db::pause_point!("verification_cooldowns.locked");
     Ok(ensured)
 }

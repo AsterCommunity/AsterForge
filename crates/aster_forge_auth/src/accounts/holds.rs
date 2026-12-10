@@ -27,7 +27,7 @@ use aster_forge_db::lock;
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, Set};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::error::{AccountStoreError, Result};
 
@@ -35,7 +35,7 @@ mod entity;
 #[cfg(feature = "flows")]
 pub(super) mod upkeep;
 
-use entity::{ActiveModel, Column, Entity};
+use entity::{Column, Entity, Model};
 
 /// The hold table, for the accounts domain's verified set.
 pub(super) fn tables() -> Vec<TableSpec> {
@@ -70,11 +70,13 @@ pub(super) async fn claim(
     clock: &Clock,
     username: &str,
 ) -> Result<Claim> {
-    let placeholder = ActiveModel {
-        username: Set(username.to_owned()),
-        held_until: Set(DateTime::UNIX_EPOCH),
+    let placeholder = Model {
+        username: username.to_owned(),
+        held_until: DateTime::UNIX_EPOCH,
     };
-    let locked = lock::ensure_locked(txn, placeholder, [Column::Username]).await?;
+    let locked = lock::ensure_locked(txn, placeholder)
+        .await
+        .map_err(AccountStoreError::Database)?;
     aster_forge_db::pause_point!("username_holds.claimed");
     let now = clock.now(&locked).map_err(AccountStoreError::Clock)?;
     Ok(if locked.into_row().held_until == DateTime::UNIX_EPOCH {

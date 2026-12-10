@@ -129,7 +129,10 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     .metrics(log.clone())
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     waits_for_a_connection(&handles, &rules, &log).await;
     waits_for_an_unanswered_attempt(db, &handles, &rules).await;
     closes_a_connection_without_an_answer(db, &handles, &rules).await;
@@ -411,7 +414,10 @@ async fn locked_table(db: &DatabaseConnection, url: &str) {
     .connect()
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     let writer = new_writer(&handles).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
@@ -472,7 +478,10 @@ async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
     .connect()
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     let writer = AuditWriter::with_config(
         store(handles.writer()).await,
         &handles,

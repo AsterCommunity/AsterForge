@@ -10,7 +10,9 @@ use aster_forge_test::{
 use url::Url;
 
 /// Opens the writer only, as these tests need a bare connection.
-async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
+async fn connect(
+    config: &DatabaseConfig,
+) -> Result<sea_orm::DatabaseConnection, aster_forge_db::DbOpenError> {
     config
         .connect()
         .open()

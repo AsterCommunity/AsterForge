@@ -27,7 +27,7 @@ async fn run(
     max_retries: u32,
     failures: usize,
     error: impl Fn() -> DbError,
-) -> (Result<&'static str>, usize) {
+) -> (Result<&'static str, DbError>, usize) {
     let attempts = AtomicUsize::new(0);
     let result = with_connect_retry("test", &zero_delay_config(max_retries), || {
         let attempt = attempts.fetch_add(1, Ordering::SeqCst);
