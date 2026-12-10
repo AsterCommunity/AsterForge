@@ -248,6 +248,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+    #![cfg_attr(
+        all(debug_assertions, feature = "openapi"),
+        expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "test code: a panic fails the test"
+        )
+    )]
+
     use super::*;
     use serde_json::{Value, json};
 
