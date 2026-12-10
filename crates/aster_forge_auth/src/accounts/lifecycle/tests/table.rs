@@ -20,7 +20,11 @@ pub(super) fn check(changes: &[AdminChange<'_>]) {
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/src/content/docs/crates/aster_forge_auth.md"
     ));
-    let page = std::fs::read_to_string(path).expect("the documentation page");
+    // LF whatever the checkout made of the page (`.gitattributes` asks for LF; a local
+    // `core.autocrlf` may not).
+    let page = std::fs::read_to_string(path)
+        .expect("the documentation page")
+        .replace("\r\n", "\n");
     let (Some(start), Some(end)) = (page.find(START), page.find(END)) else {
         panic!("{} has no {START} … {END} section", path.display());
     };
