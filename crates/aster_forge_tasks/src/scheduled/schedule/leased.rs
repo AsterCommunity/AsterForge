@@ -71,7 +71,7 @@ impl<Name, Outcome, State, PanicFn, RecordFn>
             Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut,
         RecordFut: Future<Output = ()> + Send + 'static,
     {
-        let lease_health = RuntimeLeaseHealth::new();
+        let lease_health = RuntimeLeaseHealth::default();
         Self {
             status: crate::TaskRuntimeStatus::observing_lease(lease_health.clone()),
             lease_health,

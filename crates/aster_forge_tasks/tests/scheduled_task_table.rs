@@ -188,6 +188,10 @@ async fn contract(backend: Backend) {
     adoption_refuses_unplaceable_rows(backend).await;
     adoption_refuses_bad_renames(backend).await;
     adoption_resumes_after_the_rename(backend).await;
+    leased::the_leader_runs_its_workers_and_releases_the_lease(backend).await;
+    leased::a_healthy_standby_is_ready_and_a_failing_store_is_not(backend).await;
+    leased::a_leader_whose_store_fails_stops_and_is_not_ready(backend).await;
+    leased::a_leader_taken_over_stops_and_stands_by(backend).await;
 }
 
 #[tokio::test]
@@ -273,6 +277,8 @@ mod claim_races;
 mod claims;
 #[path = "scheduled_task_table/ensure.rs"]
 mod ensure;
+#[path = "scheduled_task_table/leased.rs"]
+mod leased;
 #[path = "scheduled_task_table/snapshot.rs"]
 mod snapshot;
 #[path = "scheduled_task_table/startup.rs"]

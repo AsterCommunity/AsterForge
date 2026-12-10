@@ -172,6 +172,3 @@ mod tests;
 
 #[cfg(test)]
 mod logging_tests;
-// The leased group over the real stores, on `SQLite` (#640).
-#[cfg(all(test, feature = "migrations"))]
-mod leased_tests;

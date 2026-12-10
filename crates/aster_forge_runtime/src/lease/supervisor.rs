@@ -424,7 +424,7 @@ pub(crate) async fn supervise<Store, StartFn, Workload, StopFn, StopFut>(
 }
 
 /// Whether a runtime lease's store answers, as its supervisor last saw it: the readiness of a
-/// singleton group (#640). The caller makes one, hands it to `run_runtime_lease_supervisor` (feature `store`),
+/// singleton group (#640). The caller makes one (`RuntimeLeaseHealth::default()`), hands it to `run_runtime_lease_supervisor` (feature `store`),
 /// and reads it; only the supervisor updates it. Clones share the state.
 ///
 /// [`Self::available`] holds after an acquisition attempt that reached the store (acquired or
@@ -441,12 +441,6 @@ struct LeaseHealthState {
 }
 
 impl RuntimeLeaseHealth {
-    /// A handle the supervisor has not updated yet: not observed, not available.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Whether the supervisor reached the store at least once (an attempt that failed counts).
     #[must_use]
     pub fn observed(&self) -> bool {
@@ -461,6 +455,9 @@ impl RuntimeLeaseHealth {
     }
 
     #[cfg(any(feature = "store", test))]
+    /// Records one outcome. `available` is stored before `observed`: a reader that sees
+    /// `observed` also sees this outcome, and `ready` needs both, so no reader takes a stale
+    /// `available` for a first observation.
     fn observe(&self, available: bool) {
         self.0
             .available

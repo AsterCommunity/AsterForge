@@ -30,7 +30,9 @@ pub fn task_token_temp_dir(temp_root: &str, lease: TaskLease) -> String {
 
 /// Prepares the token-scoped temporary directory for one claimed task lease under `temp_root`:
 /// removes what an earlier attempt with the same token left, then creates the directory and
-/// returns its path.
+/// returns its path. The removal is best effort ([`cleanup_task_temp_dir_for_lease`]): when it
+/// fails (logged at WARN), the directory is created over what is left, so the task may find an
+/// earlier attempt's files there.
 ///
 /// # Errors
 ///

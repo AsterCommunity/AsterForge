@@ -48,7 +48,7 @@ const LEASE: ReverseDns = ReverseDns::new("com.example.scheduler");
 /// the next acquisition reaches the store.
 #[tokio::test]
 async fn the_health_follows_every_acquisition_and_renewal() {
-    let health = RuntimeLeaseHealth::new();
+    let health = RuntimeLeaseHealth::default();
     assert!(!health.observed());
     assert!(!health.available());
     let store = ObservedStore {
