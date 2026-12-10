@@ -61,11 +61,22 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .boolean()
                 .not_null(),
         )
+        // An access review is due after a password reset, until the account confirms its ways
+        // in (`AccountStore::finish_access_review_in`).
+        .col(
+            ColumnDef::new(Alias::new(names::ACCESS_REVIEW_DUE))
+                .boolean()
+                .not_null()
+                .default(false),
+        )
         .col(
             ColumnDef::new(Alias::new(names::SESSION_VERSION))
                 .big_integer()
                 .not_null(),
         )
+        // The end of an account's registration window while it awaits activation; `NULL` for
+        // every other account (imports included).
+        .col(timestamp(backend, names::REGISTRATION_EXPIRES_AT).null())
         .col(timestamp(backend, names::DELETED_AT).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())

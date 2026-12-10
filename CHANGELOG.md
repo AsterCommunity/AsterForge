@@ -15,8 +15,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
-  unique byte-wise `idempotency_key` and the `request_digest` (#232), and the operators' column
-  `claimed_by` (#239).
+  unique byte-wise `idempotency_key` and the `request_digest` (#232), the operators' column
+  `claimed_by` (#239), and the nullable `supersede_key` with its index on
+  (`supersede_key`, `status`) (#149).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`, including the unique byte-wise `idempotency_key` and the
@@ -62,6 +63,36 @@ Products adopting it add one import migration per legacy table (see
 cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
+
+- **A mail can supersede the unsent mails of its purpose to its recipient (#149)** —
+  `MailOutboxCreate` has a new required field `supersede: MailSupersede { Never, Unsent }`. With
+  `Unsent`, `create_in` marks the unsent rows (pending or retry) with the same template code and
+  recipient as the new status `MailOutboxStatus::Superseded`, in the enqueue's transaction: their
+  payload is cleared, their state version moves (a claim listed before is fenced out), they are
+  never claimed and `count_active` doesn't count them. The recipient is compared normalized
+  (`aster_forge_validation::email::NormalizedEmail`, so case and Unicode spellings agree):
+  Forge stores the SHA-256 of the template code and the normalized address
+  (`com.astercosm.forge.mail/outbox-supersede/v1`, pinned by a test) in `supersede_key`; the
+  product never writes it. A mail a dispatcher already claimed is not recalled, a mail enqueued
+  with `Never` is never superseded, and a retry of a create (`AlreadyPresent`) supersedes nothing.
+  "Only the newest survives" is exact when the caller serializes its enqueues for a recipient, as
+  the account flows do under the account lock (on MySQL, that lock must also come before the
+  transaction's first plain read). A recipient that doesn't normalize is refused for
+  `Unsent` with `InvalidEntry { field: RecipientAddress, problem:
+  MailOutboxFieldProblem::NotAnEmailAddress }`. A supersede is logged at DEBUG with the new row's
+  id and the count, never the address. Migration: add `supersede: MailSupersede::Never` to every
+  `MailOutboxCreate`, or `Unsent` for a link or code mailed again (verification, password reset,
+  email change, external-auth verification); match `Superseded` where statuses are matched
+  exhaustively.
+  `aster_forge_auth`'s account flows set `Unsent` on every mail they queue, whatever the
+  product's `flow_mail` hook composes, as they set its key and recipient: a second reset or
+  activation link replaces the unsent first one.
+- **`MailOutboxDispatchContext::idempotency_key` (#158)** — `on_sent` and `on_failed` receive the
+  key the row was created with, the same on every attempt. It is the correlation between the
+  request that enqueued a mail and the mail's own audit entries: derive the key from the
+  request-side audit entry (for example `password-reset:<audit entry id>`) and record it on the
+  "mail sent" and "delivery failed" entries. The outbox stores no IP, user agent or actor; a mail
+  that supersedes another has its own key; an imported legacy row has `legacy:<id>`.
 
 - **`lock::KeyOrdered`: writes to several rows in primary-key order (#543)** —
   `KeyOrdered::rows(select)[.skip_locked()][.recheck(condition)]` then `.delete(txn)` or
@@ -144,7 +175,7 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Accounts that never activated are removed (#230)** — feature `flows`.
   `AccountStore::create` gives an account created awaiting activation a window end, the claim
   plus the `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
-  `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`),
+  `registration_expires_at` in the unreleased `m20261208_000001_accounts` entry),
   and holds its name until the same end, exactly as `hold_in` holds the name of a registration
   with a taken address. Every other account, imported ones included, has no window and is never
   removed this way (47, 2026-12-10). The end only makes an account eligible: the next run of
@@ -173,8 +204,7 @@ cutover: stop old instances before the new one migrates. (#139)
     new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
     transaction of the first account's `create` or import and never deleted, instead of the
     account rows, so removing the last account, one that never activated, does not offer
-    first-run setup again. The entry writes the row from the earliest account on a database
-    that already has account rows.
+    first-run setup again.
 
 - **Registration that doesn't reveal a taken address, and the activation with the password
   (#230)** — feature `flows`. Both registrations have the same shape and answer alike:
@@ -238,6 +268,33 @@ cutover: stop old instances before the new one migrates. (#139)
   queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a
   full queue, a request dropped after its retries or past the deadline, a killed process) wrote
   nothing and took no allowance; the user asks again.
+- **The password reset's confirmation, and the access review after it (#230, #153)** —
+  `AccountFlows::preview_password_reset` (reads only: `ResetPreview::{KeepsCredentials,
+  RemovesCredentials, LinkNotValid}`, for the reset page before its form) and
+  `AccountFlows::confirm_password_reset(link, new_password, ctx)`, the one way a reset link sets a
+  password (`PasswordReset::{Reset(ResetDone), PasswordTooLong, LinkNotValid}`). A dead link, or
+  one the account no longer takes (disabled, awaiting a claim, another address, past its
+  registration window, password sign-in off), is refused before any hash; the new password is
+  hashed once outside the lock with the verifier's runtime; under the account's lock, within the
+  `DeliveryDeadline`, the account is checked again, `PasswordSignIn` read from the policy now (a
+  link mailed before it was switched off stops working, and works again once it is back on), and
+  the product's profile and admission asked. Then the password is set, a due password change
+  cleared, the address proven (an account awaiting activation inside its window leaves it, so the
+  removal leaves it alone), the access review made due, the session version bumped, the reset
+  allowance cleared and the link consumed, and every other link and code of the account deleted
+  with the pending address (nothing issued before the reset works after it); an unproven account
+  loses what gives access without a sign-in through the new required hook
+  `AccountHooks::remove_credentials_in` (at the `Identity`
+  stage; second factors stay); the "password changed" notice (`FlowMail::PasswordChanged`) and the
+  audit (`AccountEvent::{PasswordReset, CredentialsRemoved, ResetRefused}`) are written with it.
+  `ResetDone::first_factor` signs the user in as a password would. The account table gains
+  `access_review_due` (in the unreleased `m20261208_000001_accounts` entry, `NOT NULL DEFAULT FALSE`): while it
+  is set, new sessions are restricted to `Restriction::ReviewAccess` (after `MustChangePassword`),
+  `Sessions::issue_bearer_in` refuses a bearer session (`BearerIssue::Restricted`), and
+  `AccountStore::finish_access_review_in` clears it.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
+  `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
+  `LinkMail::flow`).
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
@@ -1827,6 +1884,213 @@ cutover: stop old instances before the new one migrates. (#139)
     Gate `src/config/loader.rs:102` `as_url_mut()` becomes `if let CredentialedUrl::Url(url) =
     &mut config.database.url`; Drive `src/services/events/storage_change/transport.rs:29` becomes
     `RedisEventBus::open(&config.endpoint, "config_sync.endpoint", topic)`.
+- **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
+  its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
+  four port shapes had two ways to say one thing, and one of them bypassed a check.
+  - `plan_capabilities::<Provider>(declaration)` is the one entry: it checks the declaration
+    against `Provider::Profile` (compliance classes, RFC packages, partial updates and their
+    range write), then the protocol rules. The unchecked `plan_capabilities(declaration)` was
+    public and was the path a product used for PROPFIND children, so a declaration could
+    advertise past the compile-time profile. `DavCapabilityProvider` keeps only `type Profile`:
+    `capabilities(target, context)`, `DavCapabilityTarget`, `DavCapabilityContext`,
+    `plan_capabilities_with_provider`, `DavCapabilityEvaluationError`,
+    `transport::actix::capability_snapshot` and `capability_evaluation_error_response` are
+    gone. Fail fast: new `validate_capabilities::<Provider>(declarations)` plans every
+    declaration a product can produce; call it at startup and on every configuration reload. A
+    refused declaration a request meets anyway answers 500 through
+    `capability_plan_error_response`, which logs the first refusal of a run at ERROR with the rule
+    it broke.
+  - `DavMetaData` is the one metadata model. `DavLivePropertyValueSnapshot` returns
+    `metadata() -> Option<&Self::Metadata>` and `display_name()`, and
+    `DavLivePropertyMetadata` is gone. `etag()` returns a `DavEntityTag`: the bare opaque value
+    of a strong tag ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3)
+    `etagc`, visible ASCII except `"`), so a quoted, weak or `obs-text` tag is refused where the
+    backend makes it. Forge renders it the same way for the `ETag` header, `DAV:getetag`
+    ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the same)
+    and the `If-Match`, `If-None-Match` and `If` comparisons; `DavConditionalResource::etag` and
+    `DavIfResourceState::etag` carry the same type.
+    `len` is `content_length`; `modified()` and `created()` return `Option<SystemTime>` (reading
+    fetched metadata does not fail; `created` defaults to `None`); `content_language()` is new;
+    `is_empty` and `is_file` are gone. `DavDownloadPlanError::Backend` is gone with the fallible
+    read.
+  - `DavLock` drops `timeout` and stores `path: DavPath` instead of `Box<DavPath>`.
+    `DAV:timeout` is "the number of seconds remaining before a lock expires"
+    ([RFC 4918 §14.29](https://www.rfc-editor.org/rfc/rfc4918#section-14.29)): Forge computes it
+    from `timeout_at` and the lock port's `now()`, saturating at zero, rounded up so a live lock
+    never reads `Second-0`, and at most 2^32-1
+    ([§10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)). LOCK reads the clock before
+    the lock commits, so nothing fails once it has. There is one way to render an `activelock`:
+    `DavLivePropertyValueSnapshot::active_locks` returns `DavActiveLocks::new(&locks, now,
+    prefix)` over `DavLock` values, and `DavLockXml` (now crate-private),
+    `lock_discovery_element`, `dav_lock_discovery_element` and `dav_lock_response_element` are no
+    longer public.
+  - `DavDirectoryEnumerator: DavResolve` pages a resolved `Self::Target`. `type Collection` and
+    `collection_at(&DavPath)` were a second resolution entry; the recursive executor resolves
+    each collection it lists once through `DavResolve::resolve`.
+
+  | Before | After |
+  | --- | --- |
+  | `plan_capabilities(declaration)` / `plan_capabilities_with_provider(&p, &target, &context)` | `plan_capabilities::<P>(declaration)` |
+  | `impl DavCapabilityProvider for P { type Profile = ..; async fn capabilities(..) }` | `impl DavCapabilityProvider for P { type Profile = ..; }`; the declaration is the product's own method |
+  | `fn metadata(&self) -> DavLivePropertyMetadata<'_>` with a quoted etag | `type Metadata = M; fn metadata(&self) -> Option<&M>` + `fn display_name(&self)` |
+  | `fn len / modified -> Result / created -> Result / is_empty / is_file` | `fn content_length / modified -> Option / created -> Option` |
+  | `DavLock { path: Box::new(p), timeout: Some(d), timeout_at, .. }` | `DavLock { path: p, timeout_at, .. }` |
+  | `fn active_locks(&self) -> &[DavLockXml]` built by the product | `fn active_locks(&self) -> DavActiveLocks<'_>`: `DavActiveLocks::new(&locks, now, prefix)` |
+  | `fn etag(&self) -> Option<String>` (bare, quoted or weak) | `fn etag(&self) -> Option<DavEntityTag>` (`DavEntityTag::new(bare)?`) |
+  | runtime-only refusal of a declaration | `validate_capabilities::<P>(every declaration)` at startup and on reload |
+  | `type Collection = C; fn collection_at(&path)` | `DavDirectoryEnumerator: DavResolve`; pages take `&Self::Target` |
+
+- **`aster_forge_webdav`: partial updates run in Forge through one range write; `X-Update-Range`
+  moves to PATCH as sabre/dav defines it (breaking, #618)** — the random-write port had no caller
+  in Forge: a declared partial update was planned and handed to the product, and
+  `X-Update-Range` was a PUT header that no specification defines.
+  - A `Content-Range` PUT ([RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5),
+    grammar [§14.4](https://www.rfc-editor.org/rfc/rfc9110#section-14.4)) now runs in
+    `methods::put::put`: when the product declares `DavPartialPutCapability::ContentRangeBytes`,
+    the content replaces the named range of the existing representation and the answer is 204;
+    otherwise 400, as §14.5 asks; a missing target is 409. A body that does not fill its range
+    exactly is 400 and changes nothing.
+  - New `methods::patch::patch(filesystem, lock_system, &request, principal, &snapshot, body,
+    prefix) -> DavResponse` runs the sabre/dav partial update: PATCH
+    ([RFC 5789](https://www.rfc-editor.org/rfc/rfc5789)) with `Content-Type:
+    application/x-sabredav-partialupdate` and `X-Update-Range`. **Not an RFC**: its only
+    specification is the sabre/dav documentation, "HTTP PATCH support"
+    (<https://sabre.io/dav/http-patch/>), which Forge follows: `bytes=S-E`, `bytes=S-`, `bytes=-N`,
+    `append`; 400, 411, 415 (with the snapshot's `Accept-Patch`; a `Content-Type` with
+    parameters is another type, as sabre/dav compares it), 416; 404 for a missing target
+    ([RFC 5789 §2.2](https://www.rfc-editor.org/rfc/rfc5789#section-2.2), "Resource not found");
+    gaps read as zero bytes; 204.
+    `DavPrivateUpdateRangeCapability::XUpdateRange` now declares it: it requires PATCH among the
+    methods (`DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` replaces `…WithoutPut`), adds
+    the media type to `Accept-Patch` and `sabredav-partialupdate` to `DAV`. A PUT with
+    `X-Update-Range` is 400 instead of a planned private update. New constant
+    `methods::patch::SABREDAV_PARTIAL_UPDATE`.
+  - Both run in the order of RFC 9110 §13.2.1 (405, the request's own 400/411/415/416, 409, 428
+    for a required strong `If-Match`, 423, 412) and bind a conditional update to the evaluated
+    representation with `DavWriteMode::ReplaceUnchanged`, checked where it commits.
+  - `DavRandomWriteSystem` is folded into `DavWriteSystem`: `type RangeHandle:
+    DavRandomWriteHandle` and `open_range_write(target, mode, options)`. A backend without
+    partial updates writes `type RangeHandle = DavNoRangeWrite;`. `DavRandomWriteHandle` gains
+    `current_length()` and `const IMPLEMENTED` (false only for `DavNoRangeWrite`), and
+    `write_at` beyond the end leaves a gap of zero bytes.
+  - Fail fast: `DavPartialPutSupport` and `DavPrivateUpdateRangeSupport` name the write port
+    that runs the update (`type Writes: DavWriteSystem`), and a snapshot that declares a partial
+    update whose port has `RangeHandle = DavNoRangeWrite` refuses to build
+    (`DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`, naming `open_range_write`), a
+    static check instead of a 405 or 500 on every request.
+  - PATCH has one entry, `methods::patch::patch`, and product-declared RFC 5789 formats are
+    gone until their port: `plan_patch_request`, `DavPatchPlan`, `DavPatchPlanError`,
+    `patch_plan_error_response`, `DavPatchCapability`, `DavPatchFormat`, `DavPatchBodyPolicy`,
+    `DavWriteCapabilities::patch`, `DavPatchSupport`, `DavWithPatch`,
+    `DavCapabilityProfile::PATCH` and the plan errors `PatchFormatsWithoutMethod`,
+    `InvalidPatchMediaType`, `DuplicatePatchMediaType` and `PatchExceedsProfile`. No port applies
+    a product's patch document yet, and Forge leaves no PATCH for a product to run itself. The
+    `DavPatchSystem` port adds the declaration back with a real format (AsterForge #631,
+    0.1.0-beta.2).
+  - `DavPutWritePlan::PrivateUpdateRange` and the 501 for declared partial updates are gone.
+
+  | Before | After |
+  | --- | --- |
+  | `impl DavRandomWriteSystem for Fs { type Handle = H; fn open_random_write(&path, options) }` | in `impl DavWriteSystem for Fs`: `type RangeHandle = H; fn open_range_write(&target, mode, options)` |
+  | `impl DavWriteSystem for Fs { type Handle = H; .. }` without partial updates | add `type RangeHandle = DavNoRangeWrite;` |
+  | `PUT` + `X-Update-Range`, product-interpreted | `PATCH` + `Content-Type: application/x-sabredav-partialupdate` + `X-Update-Range`, run by `methods::patch::patch` |
+  | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPut` | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` |
+  | `impl DavPartialPutSupport for P {}` / `impl DavPrivateUpdateRangeSupport for P {}` | `impl DavPartialPutSupport for P { type Writes = Fs; }` (same for the other) |
+  | `DavPatchCapability::Formats(..)`, `plan_patch_request(..)` + product PATCH, `DavWithPatch` | none in beta.1; `DavPatchSystem` (#631) |
+
+- **`aster_forge_webdav`: PUT and MKCOL run in Forge; one resolution serves the whole request; a
+  refused COPY or MOVE step names its side from its lock (breaking, #618)** — a product resolved
+  the request's path for its capability snapshot and again for the request resource, and ran the
+  PUT and MKCOL sequences (preconditions, parent, `If`, locks, write, status) in its own handlers.
+  - New `methods::put::put(filesystem, lock_system, &request, principal, &snapshot, body, prefix)
+    -> DavResponse` runs a PUT ([RFC 9110 §9.3.4](https://www.rfc-editor.org/rfc/rfc9110#section-9.3.4),
+    [RFC 4918 §9.7](https://www.rfc-editor.org/rfc/rfc4918#section-9.7)) in the order of
+    RFC 9110 §13.2.1: 405 for an undeclared PUT before any backend read, 409 without a parent
+    collection (§9.7.1), 405 for a collection (§9.7.2), 423 for the resource's or the parent's
+    locks, then the preconditions (`If`, `If-Match`, `If-None-Match`, `If-Unmodified-Since`: 412),
+    then `open_write`, every chunk of `body`, and `finish`; 201 with `Content-Location` or 204. A body that fails to read aborts the write (400). A declared partial
+    update answers 501 until its runner follows. `plan_put_request`, `DavPutPlan`,
+    `DavPutWritePlan`, `DavPartialPutPlan`, `DavPutResourceState`, `DavPutPlanError`,
+    `put_plan_error_response` and `put_success_response` are crate-private.
+  - New `methods::resource::mkcol(filesystem, lock_system, &request, principal, prefix) ->
+    DavResponse` runs a MKCOL ([RFC 4918 §9.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.3)):
+    405 for a mapped URL or the mount root, 409 without a parent collection, 423 for the parent's
+    locks, 412 for `If` and for the RFC 9110 preconditions against the unmapped target (any
+    `If-Match` is false, §13.1.1), then `create_dir`; 201 with `Content-Location`, every response
+    `no-store`. A LOCK that creates a resource now checks the parent's locks (423) before its `If`
+    header (412) too.
+    `validate_collection_create_target` and `collection_created_response` are crate-private.
+  - `DavWriteSystem: DavFileSystem` and `DavRandomWriteSystem: DavFileSystem`; `open_write`,
+    `open_random_write` and `DavFileSystem::create_dir` take the resolved target instead of a path.
+    `DavWriteOptions::checksum` (never read) is removed. `DavWriteMode<'a, M>` is the state the
+    preconditions were evaluated against: `CreateOrReplace`, `CreateOnly`, `ReplaceOnly` (`If-Match:
+    *` alone), or `ReplaceUnchanged(&metadata)`, the metadata Forge read and evaluated `If-Match`,
+    `If-None-Match`, `If-Unmodified-Since` or an untagged `If` entity tag against. The backend
+    commits only if it still holds, else `DavWriteError::PreconditionFailed` (412, RFC 9110
+    §13.1.1), so a write landing between the evaluation and the commit is not lost.
+  - `DavRequestResource::resolve(resolver, &head)` is replaced by
+    `DavRequestResource::bind(&head, target) -> Result<_, DavTargetMismatch>`: the product resolves
+    the request's path once, from `DavRequestTarget::target()`, before the head exists (its
+    capability snapshot needs it), and binds that one target to the parsed head.
+  - `DavMutationStepError::Locked(DavLockRefusal)` no longer takes a side: Forge reads it from the
+    resource whose check the lock refused (RFC 4918 §9.8.5, §9.9.4): a COPY's is the destination's;
+    a MOVE's is the source's when it is the source or its parent (§7.4), else the destination's.
+    `DavMutationStepError::locked(role, refusal)` is removed. `DavLockRefusal`'s variants carry
+    `checked`, the resource whose check the lock refused, which
+    `DavBlockingLock::refusal(&lock_root, &checked)` fills in; Forge reads the side from it, so a
+    shared lock cleared at the source and refusing at the destination is reported under the
+    destination.
+  - New `transport::actix::body_stream(&mut payload)` and `transport::axum::body_stream(body)`: the
+    request content as the stream `put` writes. `transport::actix::parent_collection_error_response`
+    is replaced by `methods::resource::parent_collection_error_response`.
+
+  | Before | After |
+  | --- | --- |
+  | the product's PUT handler (metadata, `plan_put_request`, `resolve_mutation_credentials`, locks, `open_write_with_precondition`, chunk loop, `put_success_response`) | `methods::put::put(&fs, &locks, &resource, principal, &snapshot, transport::actix::body_stream(&mut payload), prefix)` |
+  | the product's MKCOL handler | `methods::resource::mkcol(&fs, &locks, &resource, principal, prefix)` |
+  | `open_write(&path, mode, options)` / `create_dir(&path, credentials)` | `open_write(&target, mode, options)` / `create_dir(&target, credentials)` |
+  | `DavWriteOptions { checksum: None, .. }` | `DavWriteOptions { expected_length, credentials }` |
+  | `DavWriteMode::ReplaceOnly` for any `If-Match` | `DavWriteMode::ReplaceUnchanged(&metadata)` unless `If-Match: *` alone |
+  | `DavRequestResource::resolve(&fs, &head)` | `DavRequestResource::bind(&head, target)` with the target resolved before the head |
+  | `DavMutationStepError::locked(role, refusal)` | `DavMutationStepError::Locked(refusal)` |
+  | `DavLockRefusal::TokenNotSubmitted { lock_root }`, `blocking.refusal(&lock_root)` | `DavLockRefusal::TokenNotSubmitted { lock_root, checked }`, `blocking.refusal(&lock_root, &checked)` |
+
+- **The Actix and Axum middleware adapters behave alike (breaking, `aster_forge_middleware`,
+  follow-up of #615)** — the behaviour lives in the framework-neutral core and both adapters only
+  translate request parts and responses; a shared test suite (`contract_tests::parity`,
+  `tests/cors_rejection_contract.rs`) runs the same requests through both.
+  - **Trust is explicit on both.** Actix no longer derives the request origin from
+    `connection_info()`, which trusted the request's `Host`, `Forwarded` and `X-Forwarded-*`
+    headers. CORS: `cors::actix::RuntimeCorsConfig::request_origin(resolver)` (default `None`,
+    no same-origin bypass), as on Axum. CSRF: `csrf::actix::ensure_request_source_allowed(
+    &HttpRequest, &RequestSourcePolicy)`, as on Axum (whose function now takes the request, not
+    its headers); `RequestSourcePolicy { own_origin, public_site_origins, mode }` moves to `csrf`.
+    `OwnOrigin::Configured { scheme, host }` is the product's configured public origin;
+    `OwnOrigin::RequestHost` is the `Host` the request arrived with (never `Forwarded` /
+    `X-Forwarded-*`), for a product without a configured public origin yet, so a fresh install
+    can still log in and save its public URL. AsterDrive `src/api/middleware/auth.rs:80` and
+    `src/api/routes/auth/{external_auth,mfa}.rs`, and AsterYggdrasil
+    `src/api/middleware/csrf/mod.rs:108-128`, build the policy from their runtime public site URL
+    (`Configured`) or, while it is empty (the default), `RequestHost`; their `RuntimeCorsConfig`
+    (Drive `src/api/middleware/cors/mod.rs:19`, Ygg `:52`) adds a `.request_origin(..)` that
+    returns the configured origin, or the request's `Origin` when its host equals the `Host`.
+    Before, any client could claim a same origin by sending `X-Forwarded-Host`.
+  - **The IP rate limit's rejection is the same value.** The Actix rejection factory and
+    `RateLimitKeyExtractor::exceed_rate_limit_response` receive the `RateLimitRejection` (wait and
+    reason: `QuotaExhausted` / `NoDecision`) instead of the seconds, like the Axum mapper; the
+    builder already carries `Retry-After`. AsterDrive and AsterYggdrasil
+    `build_ip_rate_limit_config_with_rejection_response(.., |retry_after, response| ..)` become
+    `|rejection, response| ..` with `rejection.retry_after_seconds()`.
+  - **Client IP:** `client_ip::actix::{direct_peer, client_ip}` join `real_ip_from_headers`, as on
+    Axum, over one core resolution; a request without a peer (a Unix socket) has no client IP and
+    shares the `client_ip::MISSING_PEER_KEY` rate-limit bucket on both.
+  - **One `RequestId`:** `request_id::RequestId` (private field, `as_str()`) replaces
+    `request_id::actix::RequestId(pub String)` and `request_id::axum::RequestId(pub String)`.
+  - Axum resolvers return `Result<_, Response>` (no `Box<Response>`).
+  - `TrustedProxyIpKeyExtractor::is_trusted` and `::real_ip` are removed: twins of
+    `TrustedProxies::contains` and `client_ip::actix::real_ip_from_headers`, unused by the
+    extractor itself and by every product.
+
 - **`aster_forge_webdav`: LOCK and UNLOCK run in Forge; the ports have one error type and one future
   style (breaking, #618)** — a product implemented the lock port and then wrote the whole LOCK
   sequence again in its handler (parse, `If`, the parent's locks of a lock that creates a resource,

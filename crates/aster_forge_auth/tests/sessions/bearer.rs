@@ -2,6 +2,7 @@
 //! with a fence, capped per account, revoked apart from browser sessions, and never acting as a
 //! signed-in user.
 
+use aster_forge_auth::sessions::AccessReviewProof;
 use aster_forge_auth::sessions::BearerSessions;
 use aster_forge_auth::sessions::{Actor, AdminLock};
 use aster_forge_auth::sessions::{BearerIssue, IssuedBearer, SessionCredential};
@@ -347,33 +348,73 @@ pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
     close(database, db).await;
 }
 
-/// An account that must change its password gets no bearer session: a launcher can't act on the
-/// restriction. Nothing is written.
+/// An account that must change its password, or whose access review is due (after a password
+/// reset), gets no bearer session: a launcher can't act on either restriction, and a due
+/// password change comes first. Nothing is written. Its browser session is restricted to the
+/// review, which an `AccessReviewProof` accepts and a `SessionProof` refuses; once the review is
+/// finished under that session's lock, the launcher gets its session.
 pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
+    let refused = async |db: &DatabaseConnection, restriction: Restriction, why: &str| {
+        let restricted = locked(db, &store, alice.id()).await.expect("live");
+        assert_eq!(
+            issue_bearer(db, &restricted, T0, KEEP).await.err(),
+            Some(restriction),
+            "{why}: refused as restricted"
+        );
+        assert!(
+            sessions_at(db, T0)
+                .await
+                .list_in(db, alice.id())
+                .await
+                .expect("list")
+                .is_empty(),
+            "{why}: nothing written"
+        );
+    };
     execute(
         &db,
         &format!(
-            "UPDATE {TABLE} SET must_change_password = TRUE WHERE id = {}",
+            "UPDATE {TABLE} SET must_change_password = TRUE, access_review_due = TRUE \
+             WHERE id = {}",
             alice.id()
         ),
     )
     .await;
-    let restricted = locked(&db, &store, alice.id()).await.expect("live");
-    assert_eq!(
-        issue_bearer(&db, &restricted, T0, KEEP).await.err(),
-        Some(Restriction::MustChangePassword),
-        "refused as restricted"
-    );
+    refused(&db, Restriction::MustChangePassword, "both due").await;
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET must_change_password = FALSE WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
+    refused(&db, Restriction::ReviewAccess, "the review due").await;
+
+    let reviewing = locked(&db, &store, alice.id()).await.expect("live");
+    let (_, live) = live_session(&db, &reviewing, T0).await;
+    assert_eq!(live.restriction(), Restriction::ReviewAccess);
+    assert!(SessionProof::new(&live).is_err(), "not a full session");
+    let proof = AccessReviewProof::new(&live).expect("the review's session");
+    with_transaction(&AuthConnection::new(&db), async |auth| {
+        let SessionLock::Held(session) = store.lock_session(auth, &proof, Recency::Any).await?
+        else {
+            panic!("the review's session is live");
+        };
+        let mut held = session.into_held();
+        store.finish_access_review_in(&mut held).await?;
+        assert!(!held.account().access_review_due());
+        Ok::<_, AccountStoreError>(())
+    })
+    .await
+    .expect("the review finished");
+    let reviewed = locked(&db, &store, alice.id()).await.expect("live");
+    assert!(!reviewed.access_review_due(), "stored");
     assert!(
-        sessions_at(&db, T0)
-            .await
-            .list_in(&db, alice.id())
-            .await
-            .expect("list")
-            .is_empty(),
-        "nothing written"
+        issue_bearer(&db, &reviewed, T0, KEEP).await.is_ok(),
+        "the launcher signs in after the review"
     );
     close(database, db).await;
 }

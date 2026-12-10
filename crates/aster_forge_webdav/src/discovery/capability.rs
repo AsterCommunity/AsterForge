@@ -1,7 +1,6 @@
 //! Resource-aware `WebDAV` capability declarations and validated discovery snapshots.
 
 use crate::discovery::extension::DavExtensionSet;
-use crate::path::DavPath;
 use crate::wire::request::DavMethodSet;
 
 mod error;
@@ -9,7 +8,7 @@ mod profile;
 mod snapshot;
 mod validate;
 
-pub use error::{DavCapabilityEvaluationError, DavCapabilityPlanError, DavMethodGateError};
+pub use error::{DavCapabilityPlanError, DavMethodGateError};
 pub use profile::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,
     DavAddMemberExtension, DavAddMemberSupport, DavBaselineExtension, DavBaselineSupport,
@@ -20,17 +19,16 @@ pub use profile::{
     DavCurrentPrincipalSupport, DavExtendedMkcolExtension, DavExtendedMkcolSupport,
     DavExtensionMarker, DavLabelExtension, DavLabelSupport, DavMergeExtension, DavMergeSupport,
     DavNonDavProfile, DavOrderedCollectionsExtension, DavOrderedCollectionsSupport,
-    DavPartialPutSupport, DavPatchSupport, DavPreferExtension, DavPreferSupport,
-    DavPrivateUpdateRangeSupport, DavQuotaExtension, DavQuotaSupport,
-    DavRedirectReferencesExtension, DavRedirectReferencesSupport, DavSearchExtension,
-    DavSearchSupport, DavUpdateExtension, DavUpdateSupport, DavVersionControlExtension,
-    DavVersionControlSupport, DavVersionControlledCollectionExtension,
-    DavVersionControlledCollectionSupport, DavVersionHistoryExtension, DavVersionHistorySupport,
-    DavWithExtension, DavWithPartialPut, DavWithPatch, DavWithPrivateUpdateRange,
-    DavWorkingResourceExtension, DavWorkingResourceSupport, DavWorkspaceExtension,
-    DavWorkspaceSupport, plan_capabilities_with_provider,
+    DavPartialPutSupport, DavPreferExtension, DavPreferSupport, DavPrivateUpdateRangeSupport,
+    DavQuotaExtension, DavQuotaSupport, DavRedirectReferencesExtension,
+    DavRedirectReferencesSupport, DavSearchExtension, DavSearchSupport, DavUpdateExtension,
+    DavUpdateSupport, DavVersionControlExtension, DavVersionControlSupport,
+    DavVersionControlledCollectionExtension, DavVersionControlledCollectionSupport,
+    DavVersionHistoryExtension, DavVersionHistorySupport, DavWithExtension, DavWithPartialPut,
+    DavWithPrivateUpdateRange, DavWorkingResourceExtension, DavWorkingResourceSupport,
+    DavWorkspaceExtension, DavWorkspaceSupport, plan_capabilities, validate_capabilities,
 };
-pub use snapshot::{DavCapabilitySnapshot, plan_capabilities};
+pub use snapshot::DavCapabilitySnapshot;
 
 /// Resource state visible to the capability planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -98,33 +96,6 @@ pub struct DavVersioningCapabilities {
     pub allow_version_delete: bool,
 }
 
-/// Request target supplied to a capability provider.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DavCapabilityTarget {
-    /// Mount-relative canonical path of the request target.
-    pub path: DavPath,
-    /// Whether the target is the mount root rather than a resource below it.
-    pub is_mount_root: bool,
-}
-
-impl DavCapabilityTarget {
-    /// Creates a target from its canonical path and mount-root flag.
-    #[must_use]
-    pub fn new(path: DavPath, is_mount_root: bool) -> Self {
-        Self {
-            path,
-            is_mount_root,
-        }
-    }
-}
-
-/// Request context that can affect a product's capability projection.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct DavCapabilityContext {
-    /// Authenticated principal name, when the product has resolved one.
-    pub principal: Option<String>,
-}
-
 /// Locking compliance advertised for a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavLockingCapability {
@@ -163,46 +134,18 @@ pub enum DavPartialPutCapability {
     },
 }
 
-/// Body handling selected by one RFC 5789 patch document format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DavPatchBodyPolicy {
-    /// Buffer the patch document up to a static byte maximum before parsing.
-    Bounded {
-        /// Maximum accepted patch document size in bytes.
-        maximum: usize,
-    },
-    /// Stream the patch document to its parser without buffering a complete body.
-    Stream,
-}
-
-/// One statically declared RFC 5789 patch document format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DavPatchFormat {
-    /// Complete media type. Parameters participate in exact matching and duplicate detection.
-    pub media_type: &'static str,
-    /// Body handling applied when a request selects this format.
-    pub body_policy: DavPatchBodyPolicy,
-    /// Precondition policy enforced before the patch is applied.
-    pub precondition: DavWritePrecondition,
-}
-
-/// RFC 5789 PATCH capability for one resource.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DavPatchCapability {
-    /// RFC 5789 PATCH is not supported for this resource.
-    #[default]
-    Disabled,
-    /// PATCH is supported with the listed static document formats.
-    Formats(&'static [DavPatchFormat]),
-}
-
-/// Explicitly named private range-update compatibility surface.
+/// The sabre/dav partial update: PATCH with `Content-Type: application/x-sabredav-partialupdate`
+/// and an `X-Update-Range` header, run by [`crate::methods::patch::patch`].
+///
+/// Not an RFC: its only specification is the sabre/dav documentation, "HTTP PATCH support"
+/// (<https://sabre.io/dav/http-patch/>). Declaring it requires PATCH among the methods; the
+/// snapshot then lists the media type in `Accept-Patch` and `sabredav-partialupdate` in `DAV`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DavPrivateUpdateRangeCapability {
     /// Private range updates are not accepted.
     #[default]
     Disabled,
-    /// Non-standard `X-Update-Range` range updates.
+    /// `X-Update-Range` partial updates, as sabre/dav defines them.
     XUpdateRange {
         /// Precondition policy enforced before a range is applied.
         precondition: DavWritePrecondition,
@@ -214,8 +157,7 @@ pub enum DavPrivateUpdateRangeCapability {
 pub struct DavWriteCapabilities {
     /// Negotiated byte-range partial PUT policy.
     pub partial_put: DavPartialPutCapability,
-    /// Negotiated RFC 5789 PATCH document formats.
-    pub patch: DavPatchCapability,
+
     /// Negotiated private range-update surface.
     pub private_update_range: DavPrivateUpdateRangeCapability,
 }
@@ -320,7 +262,7 @@ impl DavCapabilityDeclaration {
             },
             writes: DavWriteCapabilities {
                 partial_put: DavPartialPutCapability::Disabled,
-                patch: DavPatchCapability::Disabled,
+
                 private_update_range: DavPrivateUpdateRangeCapability::Disabled,
             },
             compliance: DavComplianceClasses {

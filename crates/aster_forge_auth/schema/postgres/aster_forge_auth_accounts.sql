@@ -5,9 +5,9 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
--- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
 -- current schema
+column access_review_due boolean NOT NULL DEFAULT false
 column created_at timestamp with time zone NOT NULL
 column deleted_at timestamp with time zone
 column email character varying(254) COLLATE "C"
