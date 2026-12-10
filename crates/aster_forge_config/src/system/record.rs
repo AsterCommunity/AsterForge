@@ -4,8 +4,10 @@ use chrono::{DateTime, Utc};
 
 use crate::{
     ConfigCoreError,
-    system::{ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, present_config_value},
+    system::{ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility},
 };
+
+use super::value::present_config_value;
 
 /// One stored system configuration row: what `SystemConfigStore` (feature `store`) reads and
 /// writes, what the runtime caches hold, and what admin APIs present. Products build it directly

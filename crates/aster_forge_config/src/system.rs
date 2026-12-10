@@ -63,6 +63,5 @@ pub use store::{
 };
 pub use value::{
     ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
-    parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,
-    validate_storage_value,
+    parse_single_string_enum_selection, parse_string_enum_set_selection, validate_storage_value,
 };

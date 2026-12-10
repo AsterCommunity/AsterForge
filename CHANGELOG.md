@@ -1843,6 +1843,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `trim().is_empty()`, so `" "` compiled and refused startup. The runtime check is gone with
     `ConfigRegistry::validate_unique_keys`, and `ConfigDefinitionProblem::{EmptyKey,
     DuplicateKey}` with it.
+  - One way to present a value and one audit string: `SystemConfigEntry::present` and
+    `config_value_audit_string`. `present_config_value`, `ConfigValue::from_storage_lossy` and
+    `ConfigValue::to_audit_string` are no longer public (AsterYggdrasil's one
+    `to_audit_string()` in `services/ops/config/system.rs` becomes `config_value_audit_string`).
   - `GeneratedSecret::generate` is a `fn() -> String` and `SectionTransform::transform` (the
     `TransformFn` type) a `fn(&mut dyn TableLike) -> Result<(), TransformRefusal>`: a declaration
     is a constant whose function captures nothing. Pass the function or a non-capturing closure

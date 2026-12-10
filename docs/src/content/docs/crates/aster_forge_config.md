@@ -269,7 +269,7 @@ if let Some(collision) = environment.collisions().next() {
 - `StringList`：JSON string array 设置；产品在它之上做 URL、域名、枚举等业务规范化。
 - `ConfigSource`：`system` / `custom` 来源。
 - `ConfigVisibility`：`private` / `public` / `authenticated` 可见性。
-- `present_config_value()`：API 展示用脱敏和 lossy 读取 helper。
+- `SystemConfigEntry::present()`：API 展示一行配置（脱敏、lossy 读取），唯一的展示入口（#613）。
 - `config_value_audit_string()`：审计详情用脱敏和 lossy 字符串 helper。
 - `SystemConfigEntry`：一条系统配置记录，`SystemConfigStore` 读写的、runtime 快照缓存的、管理 API 展示（`present()`）的都是它；测试 fixture 直接构造。
 - `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
@@ -597,18 +597,15 @@ let value = CONFIG_REGISTRY.value_to_storage_for_key(
 
 如果产品正在实现更底层的 repository 或迁移逻辑，也可以单独使用 `ConfigValue::to_storage_for_type()`。
 
-读取和列表展示路径可以使用 `present_config_value()`：
+读取和列表展示路径用 `SystemConfigEntry::present()`，它是展示一个值的唯一方式（#613；原来的 `present_config_value()` 和 `ConfigValue::from_storage_lossy()` 已改为 crate 私有）：
 
 ```rust
-let value = aster_forge_config::system::present_config_value(
-    value_type,
-    stored_value,
-    is_sensitive,
-    |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"),
-);
+let presented = entry.present(|error| {
+    aster_forge_logging::warn!(error = error as &dyn std::error::Error, "invalid stored config value");
+});
 ```
 
-这个 helper 的边界很明确：
+`present()` 的边界很明确：
 
 - `is_sensitive=true` 时统一返回 `ConfigValue::String("***REDACTED***")`；
 - 非敏感值按 `ConfigValueType` 从存储字符串解析；
@@ -749,7 +746,7 @@ impl std::str::FromStr for PublicBaseUrls {
 
 Forge 只保证输入必须是 JSON string array。数组项是否允许为空、是否去重、是否要求 HTTPS、是否支持 wildcard，都应该继续由产品类型决定。
 
-解析失败的错误（`ConfigValueProblem`）只描述结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身；key 由读取或检查它的 `ConfigKey` 加上。`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()` / `from_storage_lossy()`（读取、展示与审计路径，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
+解析失败的错误（`ConfigValueProblem`）只描述结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身；key 由读取或检查它的 `ConfigKey` 加上。`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()`（以及展示与审计路径内部的 lossy 读取，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
 
 ## Runtime Config
 
