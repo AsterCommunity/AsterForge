@@ -8,7 +8,8 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::{
     ports::backend::{
-        DavBackendError, DavFileSystem, DavIfStateResolver, DavLockSystem, DavRequestResource,
+        DavBackendError, DavEntityTag, DavFileSystem, DavIfStateResolver, DavLockSystem,
+        DavRequestResource,
     },
     wire::headers::{
         DavIfEvaluationError, DavProtocolError, enforce_if_header, enforce_if_header_with_backends,
@@ -21,8 +22,8 @@ use crate::{
 pub struct DavConditionalResource<'a> {
     /// Whether the request target currently maps to a representation.
     pub exists: bool,
-    /// Current entity tag, either as an opaque backend value or a complete entity-tag.
-    pub etag: Option<&'a str>,
+    /// Current strong entity tag.
+    pub etag: Option<&'a DavEntityTag>,
     /// Current modification time when the product can provide one authoritatively.
     pub last_modified: Option<SystemTime>,
 }
@@ -129,9 +130,11 @@ pub fn plan_http_conditionals(
 ) -> Result<DavConditionalPlan, DavConditionalPlanError> {
     let validator_headers = validator_headers(resource);
 
-    let Ok(if_match) =
-        http_validators::if_match_headers_match(headers, resource.exists, resource.etag)
-    else {
+    let Ok(if_match) = http_validators::if_match_headers_match(
+        headers,
+        resource.exists,
+        resource.etag.map(DavEntityTag::as_str),
+    ) else {
         if http_validators::if_match_headers_match(headers, resource.exists, None).is_err() {
             return Err(DavProtocolError::bad_request("Invalid If-Match header").into());
         }
@@ -163,9 +166,11 @@ pub fn plan_http_conditionals(
         }
     }
 
-    let Ok(if_none_match) =
-        http_validators::if_none_match_headers_match(headers, resource.exists, resource.etag)
-    else {
+    let Ok(if_none_match) = http_validators::if_none_match_headers_match(
+        headers,
+        resource.exists,
+        resource.etag.map(DavEntityTag::as_str),
+    ) else {
         if http_validators::if_none_match_headers_match(headers, resource.exists, None).is_err() {
             return Err(DavProtocolError::bad_request("Invalid If-None-Match header").into());
         }
@@ -299,17 +304,11 @@ fn validator_headers(resource: DavConditionalResource<'_>) -> HeaderMap {
         headers.insert(LAST_MODIFIED, value);
     }
     if let Some(etag) = resource.etag
-        && let Ok(value) = entity_tag_header_value(etag)
+        && let Ok(value) = HeaderValue::from_str(&etag.quoted())
     {
         headers.insert(ETAG, value);
     }
     headers
-}
-
-fn entity_tag_header_value(etag: &str) -> Result<HeaderValue, DavConditionalPlanError> {
-    let rendered = http_validators::try_format_entity_tag(etag)
-        .map_err(|_| DavConditionalPlanError::InvalidRepresentation)?;
-    HeaderValue::from_str(&rendered).map_err(|_| DavConditionalPlanError::InvalidRepresentation)
 }
 
 fn optional_http_date(headers: &HeaderMap, name: HeaderName) -> Option<SystemTime> {

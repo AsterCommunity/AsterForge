@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    methods::lock::{lock, lock_discovery_element, unlock, write_error_response},
+    methods::lock::{lock, unlock, write_error_response},
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavLockError, DavLockRefusal, DavLockScope,
@@ -868,22 +868,65 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
     assert_eq!(failed.status, StatusCode::INSUFFICIENT_STORAGE);
 }
 
-/// RFC 4918 §15.8: `DAV:lockdiscovery` lists each lock with its token and root.
+/// The LOCK response's remaining time is measured from a clock read before the lock commits: a
+/// clock that fails once the lock exists cannot turn a granted lock into a 500 without its token,
+/// and a clock that fails before leaves no lock.
 #[test]
-fn rfc4918_15_8_lockdiscovery_lists_each_lock_with_its_root() {
-    let lock = held(
-        "urn:uuid:lock",
-        "/a.txt",
-        "alice",
-        DavLockScope::Exclusive,
-        DavTreeDepth::Zero,
-    );
-    let discovery = lock_discovery_element(&[lock], PREFIX)
-        .to_bytes()
-        .expect("lockdiscovery XML");
-    let discovery = String::from_utf8(discovery).expect("UTF-8 lockdiscovery XML");
-    assert!(discovery.contains("/webdav/a.txt"));
-    assert!(discovery.contains("urn:uuid:lock"));
+fn a_clock_failure_never_follows_a_committed_lock() {
+    for create in [true, false] {
+        let fresh = |clock_failure| {
+            let mut memory = Memory::new(&[], &["/a.txt"]);
+            memory.clock_failure = Some(clock_failure);
+            if !create {
+                memory.hold(held(
+                    "urn:uuid:alice",
+                    "/a.txt",
+                    "alice",
+                    DavLockScope::Exclusive,
+                    DavTreeDepth::Zero,
+                ));
+            }
+            memory
+        };
+        let send = |memory: &Memory| {
+            if create {
+                send_lock(memory, alice(), "/a.txt", &[], &lockinfo("exclusive"))
+            } else {
+                send_lock(
+                    memory,
+                    alice(),
+                    "/a.txt",
+                    &[("If", "(<urn:uuid:alice>)"), ("Timeout", "Second-120")],
+                    "",
+                )
+            }
+        };
+
+        let after_commit = fresh(memory::ClockFailure::AfterCommit);
+        let response = send(&after_commit);
+        assert_eq!(response.status, StatusCode::OK, "create: {create}");
+        assert!(body(&response).contains("Second-"), "create: {create}");
+
+        let broken = fresh(memory::ClockFailure::Always);
+        let response = send(&broken);
+        assert_eq!(
+            response.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "create: {create}"
+        );
+        assert_eq!(
+            broken.locks().len(),
+            usize::from(!create),
+            "create: {create}"
+        );
+        assert!(
+            broken
+                .calls()
+                .iter()
+                .all(|call| !matches!(call, Call::Lock { .. } | Call::Refresh { .. })),
+            "create: {create}"
+        );
+    }
 }
 
 /// RFC 4918 §6.1 and §7.4: a lock covers its root, and a depth-infinity lock every descendant.

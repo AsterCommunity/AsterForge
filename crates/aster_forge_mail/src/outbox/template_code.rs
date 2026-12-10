@@ -151,6 +151,8 @@ const fn template_code_rule(problem: MailOutboxFieldProblem) -> &'static str {
         MailOutboxFieldProblem::InvalidCharacter => {
             "a mail template code may contain only a-z, 0-9 and '_'"
         }
+        // Not a rule of template codes; `validate_template_code` never returns it.
+        MailOutboxFieldProblem::NotAnEmailAddress => "a mail template code is malformed",
     }
 }
 

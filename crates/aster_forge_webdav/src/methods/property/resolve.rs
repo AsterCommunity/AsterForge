@@ -5,7 +5,7 @@ use crate::{
     discovery::capability::{DavCapabilitySnapshot, DavResourceState},
     discovery::extension::{DavExtensionPackage, DavLiveProperty},
     path::DavPath,
-    ports::backend::DavProp,
+    ports::backend::{DavMetaData, DavProp},
     wire::xml::response::{
         DavMultiStatusItem, DavPropStat, dav_element, dav_lock_discovery_element,
         dav_property_name_element, dav_property_text_element, dav_supported_lock_element,
@@ -21,9 +21,9 @@ use super::elements::{
     supported_query_grammar_set, supported_report_set,
 };
 use super::{
-    DavLivePropertyError, DavLivePropertyEvaluationError, DavLivePropertyMetadata,
-    DavLivePropertyProvider, DavLivePropertyRequirements, DavLivePropertyValueSnapshot,
-    DavPropertyMaterializationLimits, DavQuotaSnapshot, format_creation_date, propstat_groups,
+    DavLivePropertyError, DavLivePropertyEvaluationError, DavLivePropertyProvider,
+    DavLivePropertyRequirements, DavLivePropertyValueSnapshot, DavPropertyMaterializationLimits,
+    DavQuotaSnapshot, LiveMetadata, format_creation_date, propstat_groups,
 };
 
 /// Computes the value groups required by one PROPFIND selection without allocating.
@@ -111,7 +111,10 @@ pub fn build_live_propfind_item<V: DavLivePropertyValueSnapshot>(
     if budget.bytes == 0 || budget.properties == 0 {
         return Err(DavLivePropertyError::LimitExceeded);
     }
-    let metadata = values.metadata();
+    let stored = values.metadata();
+    let etag = stored.and_then(DavMetaData::etag);
+    let metadata = LiveMetadata::read(stored, values.display_name(), etag.as_ref());
+
     let groups = match request {
         DavPropfindRequest::AllProp { include } => {
             let mut ok = Vec::new();
@@ -186,7 +189,7 @@ pub fn build_live_propfind_item<V: DavLivePropertyValueSnapshot>(
 fn property_names<V: DavLivePropertyValueSnapshot>(
     snapshot: &DavCapabilitySnapshot,
     values: &V,
-    metadata: DavLivePropertyMetadata<'_>,
+    metadata: LiveMetadata<'_>,
     budget: &mut PropertyBudget,
 ) -> Result<Vec<DavPropStat>, DavLivePropertyError> {
     let mut names = Vec::new();
@@ -366,7 +369,7 @@ enum NameSource {
     Snapshot(bool),
     /// Keeps `metadata`: a content or validator property is defined only when the product has
     /// its value, so `getcontentlanguage` is absent for a resource without a language.
-    Metadata(fn(&DavLivePropertyMetadata<'_>) -> bool),
+    Metadata(fn(&LiveMetadata<'_>) -> bool),
     /// Keeps `quota`: RFC 4331 §2 omits a quota name "in the case of infinite limits", so
     /// `quota-available-bytes` is listed only when the quota snapshot has a finite limit.
     Quota(fn(Option<DavQuotaSnapshot>) -> bool),
@@ -433,7 +436,7 @@ fn name_source(snapshot: &DavCapabilitySnapshot, property: DavLiveProperty) -> N
 fn property_is_defined<V: DavLivePropertyValueSnapshot>(
     snapshot: &DavCapabilitySnapshot,
     values: &V,
-    metadata: DavLivePropertyMetadata<'_>,
+    metadata: LiveMetadata<'_>,
     property: DavLiveProperty,
 ) -> bool {
     match name_source(snapshot, property) {
@@ -447,7 +450,7 @@ fn property_is_defined<V: DavLivePropertyValueSnapshot>(
 fn resolve_requested_property<V: DavLivePropertyValueSnapshot>(
     snapshot: &DavCapabilitySnapshot,
     values: &V,
-    metadata: DavLivePropertyMetadata<'_>,
+    metadata: LiveMetadata<'_>,
     requested: &DavRequestedProperty,
     remaining_bytes: usize,
 ) -> Result<Option<DavPropertyElement>, DavLivePropertyError> {
@@ -491,7 +494,7 @@ fn resolve_requested_property<V: DavLivePropertyValueSnapshot>(
 
 fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
     values: &V,
-    metadata: DavLivePropertyMetadata<'_>,
+    metadata: LiveMetadata<'_>,
     property: DavLiveProperty,
     remaining_bytes: usize,
 ) -> Result<(), DavLivePropertyError> {
@@ -499,7 +502,8 @@ fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
         DavLiveProperty::DisplayName => metadata.display_name.map_or(0, str::len),
         DavLiveProperty::GetContentLanguage => metadata.content_language.map_or(0, str::len),
         DavLiveProperty::GetContentType => metadata.content_type.map_or(0, str::len),
-        DavLiveProperty::GetEtag => metadata.etag.map_or(0, str::len),
+        // Rendering adds the two quotes of an opaque-tag (RFC 9110 §8.8.3).
+        DavLiveProperty::GetEtag => metadata.etag.map_or(0, |value| value.as_str().len() + 2),
         DavLiveProperty::SyncToken => values.sync_token().map_or(0, str::len),
         DavLiveProperty::AddMember => values.add_member_href().map_or(0, str::len),
         _ => 0,
@@ -519,7 +523,7 @@ fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
 fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
     snapshot: &DavCapabilitySnapshot,
     values: &V,
-    metadata: DavLivePropertyMetadata<'_>,
+    metadata: LiveMetadata<'_>,
     property: DavLiveProperty,
     requested: &DavRequestedProperty,
     remaining_bytes: usize,
@@ -541,9 +545,11 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
         DavLiveProperty::GetContentType => metadata
             .content_type
             .map(|value| dav_property_text_element(requested, value)),
+        // RFC 4918 §15.6: getetag "MUST" be the `ETag` header's value, so both render the
+        // same bare value the same way (RFC 9110 §8.8.3).
         DavLiveProperty::GetEtag => metadata
             .etag
-            .map(|value| dav_property_text_element(requested, value)),
+            .map(|value| dav_property_text_element(requested, value.quoted())),
         DavLiveProperty::GetLastModified => match metadata.last_modified {
             Some(value) => Some(dav_property_text_element(
                 requested,
@@ -564,7 +570,7 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
             Some(relexicalize(element, requested))
         }
         DavLiveProperty::LockDiscovery => Some(relexicalize(
-            dav_lock_discovery_element(values.active_locks()),
+            dav_lock_discovery_element(&values.active_locks().render()),
             requested,
         )),
         DavLiveProperty::SupportedMethodSet => Some(supported_method_set(snapshot, requested)),

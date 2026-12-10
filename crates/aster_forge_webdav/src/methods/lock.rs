@@ -6,7 +6,7 @@
 //! decide who may use a lock, call the product's [`DavLockSystem`], and answer every outcome with
 //! the status RFC 4918 gives it. The product implements the lock port and nothing else.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
@@ -36,10 +36,9 @@ use crate::{
     },
     wire::response::DavResponse,
     wire::xml::response::{
-        DavErrorCondition, DavLockXml, dav_error_element, dav_lock_discovery_element,
-        dav_lock_response_element,
+        DavErrorCondition, DavLockXml, dav_error_element, dav_lock_response_element,
     },
-    wire::xml::{DavXmlElement, DavXmlError, DavXmlFragment, parse_lock_request},
+    wire::xml::{DavXmlError, DavXmlFragment, parse_lock_request},
 };
 
 /// Runs a LOCK request ([RFC 4918 §9.10](https://www.rfc-editor.org/rfc/rfc4918#section-9.10))
@@ -141,8 +140,14 @@ where
                     return if_evaluation_error_response(&error);
                 }
             };
+            // The response's remaining time is measured from a clock read before the refresh
+            // commits, so nothing can fail once it has.
+            let now = match lock_system.now() {
+                Ok(now) => now,
+                Err(error) => return backend_error_response(&error),
+            };
             return match refresh_lock(lock_system, target, &token, timeout, &credentials).await {
-                Ok(lock) => lock_success_response(&lock, StatusCode::OK, prefix, false),
+                Ok(lock) => lock_success_response(&lock, now, StatusCode::OK, prefix, false),
                 Err(DavLockError::TokenMismatch) => lock_condition_response(
                     StatusCode::PRECONDITION_FAILED,
                     &DavErrorCondition::LockTokenMatchesRequestUri,
@@ -180,9 +185,16 @@ where
     else {
         return lock_error_response(prefix, &DavLockError::Forbidden);
     };
+    // As for a refresh: read the clock before the lock commits, so a clock failure leaves no lock
+    // behind a 500 that carries no token.
+    let now = match lock_system.now() {
+        Ok(now) => now,
+        Err(error) => return backend_error_response(&error),
+    };
     match lock_system.lock(lock_request).await {
         Ok(result) => lock_success_response(
             &result.lock,
+            now,
             if result.resource_existed {
                 StatusCode::OK
             } else {
@@ -570,21 +582,23 @@ pub(crate) fn active_locks<L: DavLockSystem>(
     Ok(locks)
 }
 
-/// Builds the `DAV:lockdiscovery` property from backend lock values.
-#[must_use]
-pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement {
-    let locks = locks
-        .iter()
-        .map(|lock| DavLockXml {
-            token: lock.token.clone(),
-            owner: lock.owner.clone(),
-            timeout: lock.timeout,
-            scope: lock.scope,
-            depth: lock.depth,
-            root_href: href_for_dav_path(prefix, &lock.path),
-        })
-        .collect::<Vec<_>>();
-    dav_lock_discovery_element(&locks)
+/// Renders one lock as a `DAV:activelock`.
+///
+/// Its `DAV:timeout` is "the number of seconds remaining before a lock expires"
+/// ([RFC 4918 §14.29](https://www.rfc-editor.org/rfc/rfc4918#section-14.29)): the time from `now`
+/// (the lock port's [`DavLockSystem::now`]) to [`DavLock::timeout_at`], zero once it has passed,
+/// and `Infinite` for a lock without one.
+pub(crate) fn active_lock(lock: &DavLock, now: SystemTime, prefix: &str) -> DavLockXml {
+    DavLockXml {
+        token: lock.token.clone(),
+        owner: lock.owner.clone(),
+        timeout: lock
+            .timeout_at
+            .map(|at| at.duration_since(now).unwrap_or(Duration::ZERO)),
+        scope: lock.scope,
+        depth: lock.depth,
+        root_href: href_for_dav_path(prefix, &lock.path),
+    }
 }
 
 /// Builds the response to a change of one resource that a lock, a precondition or the backend
@@ -616,19 +630,12 @@ pub fn write_error_response(prefix: &str, error: &DavWriteError) -> DavResponse 
 
 fn lock_success_response(
     lock: &DavLock,
+    now: SystemTime,
     status: StatusCode,
     prefix: &str,
     include_lock_token_header: bool,
 ) -> DavResponse {
-    let Ok(body) = dav_lock_response_element(&[DavLockXml {
-        token: lock.token.clone(),
-        owner: lock.owner.clone(),
-        timeout: lock.timeout,
-        scope: lock.scope,
-        depth: lock.depth,
-        root_href: href_for_dav_path(prefix, &lock.path),
-    }])
-    .to_bytes() else {
+    let Ok(body) = dav_lock_response_element(&[active_lock(lock, now, prefix)]).to_bytes() else {
         return no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let mut response = DavResponse::bytes(status, body);
@@ -664,3 +671,6 @@ fn lock_condition_response(status: StatusCode, condition: &DavErrorCondition) ->
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
+
+#[cfg(test)]
+mod tests;

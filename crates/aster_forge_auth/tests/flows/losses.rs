@@ -253,6 +253,47 @@ pub(super) async fn forge_owns_the_key_and_the_recipient(backend: Backend) {
     database.cleanup().await;
 }
 
+/// Forge sets the supersede of a flow's mail too (#149): the product composes `Never`, yet a
+/// second reset link to the account supersedes the unsent first one, which is never sent and
+/// whose payload (the link) is cleared. Another account's mail of the same flow stays.
+pub(super) async fn a_second_reset_supersedes_the_unsent_first(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "assumed", "active").await;
+    seed(&world.db, 2, "assumed", "active").await;
+    deliver(
+        &world,
+        &[
+            (MailFlow::PasswordReset, "user1@example.com"),
+            (MailFlow::PasswordReset, "user2@example.com"),
+        ],
+    )
+    .await;
+    world.clock.set(at(T0 + 60));
+    deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+    let mails = world.mails().await;
+    // The first batch is delivered in either order: compare by recipient, then age.
+    let mut rows: Vec<_> = mails
+        .iter()
+        .enumerate()
+        .map(|(age, sent)| (sent.to.as_str(), age, sent.superseded, sent.link.is_empty()))
+        .collect();
+    rows.sort_by_key(|(to, age, ..)| (*to, *age));
+    assert_eq!(
+        rows.iter()
+            .map(|(to, _, superseded, cleared)| (*to, *superseded, *cleared))
+            .collect::<Vec<_>>(),
+        [
+            ("user1@example.com", true, true),
+            ("user1@example.com", false, false),
+            ("user2@example.com", false, false),
+        ],
+        "user1's first mail is superseded and cleared; the newest and user2's stay"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A delivery whose hook waits past its deadline (a product's profile lock that waits
 /// on the network, say) is rolled back and dropped, with one WARN naming the stage, and not
 /// retried: the account is free again, and no slot, link, outbox row or audit row is left. The

@@ -3,6 +3,7 @@
 //! This file holds the shared fixtures (entries, enumerator, port, limits); each submodule covers
 //! one method or one rule across methods.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -20,7 +21,8 @@ use aster_forge_webdav::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
-        DavDirectoryPage, DavDirectoryPageRequest, DavLockRefusal, DavMetaData, DavResourceKind,
+        DavDirectoryPage, DavDirectoryPageRequest, DavLockRefusal, DavMetaData, DavResolve,
+        DavResolveError, DavResourceKind, DavTarget,
     },
     wire::headers::{DavOverwrite, DavTreeDepth},
     wire::multistatus::DavMultiStatusLimits,
@@ -34,24 +36,20 @@ struct Meta {
 }
 
 impl DavMetaData for Meta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH)
     }
 
     fn is_dir(&self) -> bool {
         self.collection
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
     }
 }
 
@@ -138,15 +136,20 @@ impl Enumerator {
     }
 }
 
-impl DavDirectoryEnumerator for Enumerator {
-    type Collection = Listed;
-    type Cursor = usize;
-    type Entry = Entry;
+impl DavTarget for Listed {
+    fn path(&self) -> &DavPath {
+        &self.path
+    }
+}
 
-    fn collection_at<'a>(
+/// The walk resolves each collection it lists once; `named` records the resolutions.
+impl DavResolve for Enumerator {
+    type Target = Listed;
+
+    fn resolve<'a>(
         &'a self,
         path: &'a DavPath,
-    ) -> impl Future<Output = Result<Listed, DavBackendError>> + Send + 'a {
+    ) -> impl Future<Output = Result<Listed, DavResolveError>> + Send + 'a {
         let mut named = self.named.lock().unwrap();
         named.push(path.as_str().to_owned());
         let listed = Listed {
@@ -155,10 +158,15 @@ impl DavDirectoryEnumerator for Enumerator {
         };
         std::future::ready(Ok(listed))
     }
+}
+
+impl DavDirectoryEnumerator for Enumerator {
+    type Cursor = usize;
+    type Entry = Entry;
 
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Target, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     {
         self.pages.lock().unwrap().push(request.collection.naming);

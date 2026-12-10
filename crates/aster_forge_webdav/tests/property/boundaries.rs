@@ -69,7 +69,7 @@ fn standard_live_properties_are_protected_but_unknown_dead_properties_are_not() 
     );
     acl.compliance.class1 = true;
     acl.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::AccessControl]);
-    let acl = plan_capabilities(acl).expect("ACL snapshot");
+    let acl = plan_capabilities::<Unlimited>(acl).expect("ACL snapshot");
     for product_selectable in ["group-member-set", "owner", "group"] {
         assert!(
             !is_protected_live_property(&acl, &dav_property(product_selectable)),
@@ -120,26 +120,32 @@ fn atomic_proppatch_and_response_helpers_preserve_existing_error_boundaries() {
 
 #[test]
 fn system_time_boundary_for_last_modified_is_reported_only_when_requested() {
-    struct ExtremeTime;
+    struct ExtremeTime(Meta);
     impl DavLivePropertyValueSnapshot for ExtremeTime {
-        fn metadata(&self) -> DavLivePropertyMetadata<'_> {
-            DavLivePropertyMetadata {
-                display_name: Some("safe"),
-                last_modified: Some(
-                    SystemTime::UNIX_EPOCH
-                        .checked_sub(Duration::from_secs(1))
-                        .expect("one second before the Unix epoch is representable"),
-                ),
-                ..DavLivePropertyMetadata::default()
-            }
+        type Metadata = Meta;
+
+        fn metadata(&self) -> Option<&Meta> {
+            Some(&self.0)
+        }
+
+        fn display_name(&self) -> Option<&str> {
+            Some("safe")
         }
     }
+    let extreme_time = ExtremeTime(Meta {
+        modified: Some(
+            SystemTime::UNIX_EPOCH
+                .checked_sub(Duration::from_secs(1))
+                .expect("one second before the Unix epoch is representable"),
+        ),
+        ..Meta::default()
+    });
     let snapshot = live_snapshot();
     build_live_propfind_item(
         "/documents/".to_owned(),
         &snapshot,
         &DavPropfindRequest::Prop(vec![dav_property("displayname")]),
-        &ExtremeTime,
+        &extreme_time,
         aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("unrequested invalid date must not fail");
@@ -148,7 +154,7 @@ fn system_time_boundary_for_last_modified_is_reported_only_when_requested() {
             "/documents/".to_owned(),
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("getlastmodified")]),
-            &ExtremeTime,
+            &extreme_time,
             aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::InvalidRepresentation {

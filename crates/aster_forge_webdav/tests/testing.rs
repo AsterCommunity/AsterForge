@@ -54,7 +54,10 @@ fn a_lock_port_is_tested_with_the_testing_constructors() {
         Duration::from_mins(2),
     )))
     .expect("the refresh");
-    assert_eq!(refreshed.timeout, Some(Duration::from_mins(2)));
+    assert_eq!(
+        refreshed.timeout_at,
+        Some(memory::NOW + Duration::from_mins(2))
+    );
 
     block_on(memory.unlock(testing::lock_removal(&target, &token))).expect("the removal");
     assert_eq!(memory.locks().len(), 0);
