@@ -42,6 +42,8 @@
 //! [`AccountStore::page_in`]: crate::accounts::AccountStore::page_in
 //! [`AccountStore::find_many_in`]: crate::accounts::AccountStore::find_many_in
 
+#[cfg(feature = "flows")]
+mod admin;
 pub(crate) mod entity;
 mod error;
 mod first_account;
@@ -58,6 +60,8 @@ mod store;
 #[cfg(feature = "flows")]
 mod unactivated;
 
+#[cfg(feature = "flows")]
+pub(crate) use admin::Renamed;
 #[cfg(feature = "flows")]
 pub(crate) use holds::upkeep::ExpiredHold;
 #[cfg(all(feature = "mfa", feature = "migrations"))]

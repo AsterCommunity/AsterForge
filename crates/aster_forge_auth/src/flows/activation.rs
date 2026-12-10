@@ -370,6 +370,7 @@ impl<H: AccountHooks> Inner<H> {
             &FlowAudit {
                 event,
                 account,
+                actor: None,
                 repeat: false,
                 key: &key,
             },

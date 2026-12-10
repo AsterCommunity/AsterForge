@@ -198,14 +198,14 @@ impl<H: AccountHooks> AccountFlows<H> {
         let Some((found, _)) = inner.reset_link(secret).await? else {
             return Ok(PasswordReset::LinkNotValid);
         };
-        let Some(hash) = inner.credentials.hash_new_password(new_password).await? else {
+        let Some(new) = inner.credentials.hash_new_password(new_password).await? else {
             return Ok(PasswordReset::PasswordTooLong);
         };
         let retry = inner.policy().delivery_retry();
         let steps = with_transaction_retry(
             &AuthConnection::new(inner.db()),
             &retry,
-            |Attempt { txn, .. }| Box::pin(inner.reset_in(txn, &found, &hash, context)),
+            |Attempt { txn, .. }| Box::pin(inner.reset_in(txn, &found, new.hash(), context)),
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
                 Abort::LinkGone => false,
@@ -374,6 +374,7 @@ impl<H: AccountHooks> Inner<H> {
             &FlowAudit {
                 event: AccountEvent::PasswordReset,
                 account,
+                actor: None,
                 repeat: false,
                 key: &key,
             },

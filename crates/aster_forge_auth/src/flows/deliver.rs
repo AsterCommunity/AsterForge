@@ -508,6 +508,7 @@ impl<H: AccountHooks> Inner<H> {
             &FlowAudit {
                 event,
                 account: mail.account(),
+                actor: None,
                 repeat,
                 key: mail.idempotency_key(),
             },
