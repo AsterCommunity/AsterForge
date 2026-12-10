@@ -359,17 +359,13 @@ Forge 只负责后端机制，不负责产品可用性策略。
 如果产品使用 `aster_forge_runtime::RuntimeComponentRegistry`，可以直接注册标准 cache diagnostics：
 
 ```rust
-// 第二个参数是构造 cache 时传给 `create_cache` 的同一个 failure policy。
-registry.register_bundle(aster_forge_cache::cache_health_component(
-    cache.clone(),
-    CacheBackendFailurePolicy::FallbackToMemory,
-));
+registry.register_bundle(aster_forge_cache::cache_health_component(cache.clone()));
 ```
 
 这个检查注册在 `cache` component 下，只进入 diagnostics scope，并且是 optional health check。由 backend 自己的 `health_check()` 决定（不再比较配置字符串，#614：构造出来的永远是配置的 backend）：
 
 - 成功时返回 healthy。
-- Redis 不可用（`CacheError::is_unavailable()`：circuit 打开、探测超时或失败）时看 failure policy：`FallbackToMemory`（产品声明可以靠本地 fallback 运行）返回 degraded，detail `fallback = "local"`；`ReturnError`（多实例共享 Redis）和以前一样返回 unhealthy。
+- Redis 不可用（`CacheError::is_unavailable()`：circuit 打开、探测超时或失败）返回 degraded，detail `fallback = "local"`，两种 failure policy 都一样：请求仍由本地 fallback 服务（47 的决定，#614）。**`ReturnError` 下运行中断连以前是 unhealthy，现在是 degraded**：readiness 要对它做反应的部署要看 degraded。failure policy 只决定启动：启动时连不上 Redis，`ReturnError` 照旧拒绝启动。
 - Redis 应答但没通过推迟的 GCRA 检查（`CacheError::GcraChecksFailed`）返回 degraded，消息带原因，detail `gcra = "fallback"`。
 - 其他失败返回 unhealthy。
 - report detail 都包含 `active_backend`。

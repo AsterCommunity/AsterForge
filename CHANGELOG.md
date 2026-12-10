@@ -1819,18 +1819,21 @@ cutover: stop old instances before the new one migrates. (#139)
     (before, a startup without Redis ran every tier on the in-process limiter).
   - `CacheEvent::StartupFellBackToMemory` is `CacheEvent::StartedOnLocalFallback` (same metric,
     `aster.cache.startup.fallbacks`). The cache's scope stays `Shared` (it was `Process`).
-  - Health: `cache_health_component`, `CacheHealthComponent::new` and `check_cache_component`
-    take the `CacheBackendFailurePolicy` the cache was built under instead of the `CacheConfig`;
-    the configured-vs-active comparison is gone (the active backend is always the configured
-    one). An unavailable Redis (`CacheError::is_unavailable`) is degraded under
-    `FallbackToMemory`, detail `fallback = "local"` (the startup fallback was degraded before
-    too), and stays unhealthy under `ReturnError`; failed deferred GCRA checks are degraded with
-    the reason, detail `gcra = "fallback"`. AsterDrive `src/api/routes/health.rs:167`
+  - Health: `cache_health_component(cache)`, `CacheHealthComponent::new(cache)` and
+    `check_cache_component(cache)` no longer take the `CacheConfig`; the configured-vs-active
+    comparison is gone (the active backend is always the configured one). **An unavailable Redis
+    (`CacheError::is_unavailable`) is degraded under either failure policy**, detail
+    `fallback = "local"`: requests are still served from the local fallback. Under `ReturnError`
+    a Redis that drops while the process runs was unhealthy and is now degraded, so a readiness
+    probe that should react to it must look at degraded (47's decision). The policy still decides
+    startup only: an unreachable or unfit Redis at startup refuses where it did. Failed deferred
+    GCRA checks are degraded with the reason, detail `gcra = "fallback"`. AsterDrive
+    `src/api/routes/health.rs:167`
     `check_cache_component(&state.config().cache, state.cache().as_ref())` and
     `src/services/ops/health.rs:137`
     `cache_health_component(state.config().cache.clone(), state.cache().clone())`, and the same
-    two calls in AsterYggdrasil `src/services/ops/health/mod.rs:31` and `:92`, pass the policy
-    they give `create_cache` in place of the configuration.
+    two calls in AsterYggdrasil `src/services/ops/health/mod.rs:31` and `:92`, drop the
+    configuration argument.
 - **`aster_forge_alloc::stats()` returns `AllocStats` (breaking, #614)** — the second value of
   the old `(f64, f64)` was the peak on the system allocator, the resident size with
   `jemalloc-stats` and `0` with `jemalloc` alone, so AsterDrive's health route reported RSS as

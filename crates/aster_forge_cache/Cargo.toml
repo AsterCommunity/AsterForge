@@ -21,7 +21,8 @@ same-layer-deps = ["aster_forge_config", "aster_forge_runtime"]
 # Redis that comes up after startup in `redis_startup_fallback`) run against a Redis container.
 [[package.metadata.aster-forge.test]]
 name = "redis"
-features = ["redis"]
+# `runtime-component` for the health classification of a Redis that drops at runtime.
+features = ["redis", "runtime-component"]
 # `lib` for construction with Redis compiled in: an unreachable Redis is the only fallback (#388).
 tests = ["lib", "cache", "redis_container", "redis_groups", "redis_startup_fallback"]
 services = ["redis"]
