@@ -98,10 +98,10 @@
 //! | Change | Writes | Ends | Mail |
 //! |---|---|---|---|
 //! | [`AdminChange::RequirePasswordChange`] | a password change due | every session; new ones restricted to the change | none |
-//! | [`AdminChange::TemporaryPassword`] | the hash, a change due; awaiting a claim → unchecked | every session, the reset links, with [`OtherWaysIn::Remove`] the product's credentials | "password changed" |
+//! | [`AdminChange::TemporaryPassword`] | the hash, a change due; awaiting a claim → assumed | every session, the reset links, with [`OtherWaysIn::Remove`] the product's credentials | "password changed" |
 //! | [`AdminChange::Status`] | the status | every session; disabling, the reset links | none |
 //! | [`AdminChange::EndSessions`] | nothing | every session | none |
-//! | [`AdminChange::Activate`] | awaiting activation → unchecked, the window ended | nothing | none |
+//! | [`AdminChange::Activate`] | awaiting activation → assumed, the window ended | nothing | none |
 //! | [`AdminChange::RemoveSecondFactor`] | the second factors ([`SecondFactors`]) | every session | "second factor removed" |
 //! | [`AdminChange::Rename`] | the username, claimed as a registration claims it | nothing | none |
 //!
