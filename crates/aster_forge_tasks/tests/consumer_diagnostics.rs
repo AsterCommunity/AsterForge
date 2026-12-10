@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_logging::test_support::CapturedLogs;
-use aster_forge_runtime::RuntimeComponentRegistry;
+use aster_forge_runtime::{AsterRuntime, RuntimeComponentKind, RuntimeServiceComponent};
 use aster_forge_tasks::{
     BackgroundTaskComponent, TaskConsumer, TaskConsumerConfig, TaskDispatchOutcome, TaskWakeup,
 };
@@ -70,19 +70,29 @@ async fn spawned_claims_keep_identity_trigger_timing_and_safe_error_classificati
     let component = BackgroundTaskComponent::new("consumers")
         .consumer(consumer.clone(), TaskConsumerConfig::default());
     let status = component.consumer_statuses().remove(0);
-    let report = logs
-        .capture_future(async {
-            let mut registry = RuntimeComponentRegistry::new();
-            registry.register_bundle(component);
-            consumer.claimed.notified().await;
-            // The claim's failure is recorded before the runner is stopped.
-            while status.ready() || !status.is_running() {
-                tokio::task::yield_now().await;
-            }
-            registry.shutdown().await
-        })
+    let claimed = Arc::clone(&consumer.claimed);
+    // The service ends once the claim's failure is recorded; the runtime then stops the runner.
+    let service = async move {
+        claimed.notified().await;
+        while status.ready() || !status.is_running() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let result = logs
+        .capture_future(
+            AsterRuntime::builder()
+                .component(RuntimeServiceComponent::new(
+                    "service",
+                    RuntimeComponentKind::Core,
+                    service,
+                    CancellationToken::new(),
+                    || async {},
+                ))
+                .component(component)
+                .run(),
+        )
         .await;
-    assert!(!report.has_failures());
+    assert!(result.is_ok(), "{result:?}");
     let text = logs.text();
     for field in [
         "consumer=fallback",

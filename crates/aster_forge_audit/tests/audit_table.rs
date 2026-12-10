@@ -134,7 +134,8 @@ async fn clocked(db: &DatabaseConnection) -> Clocked {
     .await
     .expect("migrate");
     Clocked {
-        store: AuditLogStore::connect(&ready, ()).expect("store"),
+        store: AuditLogStore::connect(&ready, aster_forge_db::DbHandles::single(db.clone()))
+            .expect("store"),
         clock,
     }
 }
@@ -157,7 +158,6 @@ async fn accepted(
         .expect("drop");
     let writer = AuditWriter::with_config(
         store.store.clone(),
-        &aster_forge_db::DbHandles::single(db.clone()),
         AuditLogBufferConfig::new(
             records.len() + 1,
             records.len() + 1,

@@ -112,6 +112,7 @@
 //!     TokenKeys::derive(&master_key),
 //!     CooldownKey::derive(&master_key),
 //!     runtime_id, // the process's, as the outbox dispatcher's
+//!     &audit_store, // the one the product's `AuditWriter` was built on
 //!     SecondFactors::Mfa(mfa_store), // or SecondFactors::None(NoSecondFactors::connect(&ready).await?)
 //! )?;
 //! // The wakeup the product's `MailOutboxConsumer` was built with.
@@ -246,21 +247,28 @@ pub struct FlowStores {
 }
 
 impl FlowStores {
-    /// The account, link, allowance, mail outbox and audit stores of `ready`, with the instance's
+    /// The account, link, allowance and mail outbox stores of `ready`, with the instance's
     /// registration window, the link keys and the allowance key ([`TokenKeys::derive`] and
     /// [`CooldownKey::derive`] from the master key, say) and the process's runtime id (the outbox
-    /// store's; the flows only insert rows), and the product's [`SecondFactors`].
+    /// store's; the flows only insert rows), the process's audit store, the one its
+    /// `AuditWriter` was built on, and the product's [`SecondFactors`]. The flows write their
+    /// audit rows in their own transactions on `ready`, so they connect that store's handles over
+    /// `ready`: the audit tables are checked here, and the rows land in `ready`'s database
+    /// whatever `audit` was connected from. Connect `audit` from this same `ready`
+    /// (`AuditLogStore::connect(&ready, db_handles)`), so the writer and the flows record
+    /// into one database.
     ///
     /// # Errors
     ///
-    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account, verification,
-    /// mail and audit migration sets.
+    /// [`StoreNotReady`] when `ready` lacks a store's tables, the audit tables included: extend
+    /// the account, verification, mail and audit migration sets.
     pub fn connect(
         ready: &ForgeReady,
         window: RegistrationWindow,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
         instance: RuntimeId,
+        audit: &AuditLogStore,
         second_factors: SecondFactors,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
@@ -268,7 +276,7 @@ impl FlowStores {
             tokens: VerificationTokenStore::connect(ready, token_keys)?,
             cooldowns: CooldownStore::connect(ready, cooldown_key)?,
             outbox: MailOutboxStore::connect(ready, instance)?,
-            audit: AuditLogStore::connect(ready, ())?,
+            audit: AuditLogStore::connect(ready, audit.handles().clone())?,
             second_factors,
         })
     }

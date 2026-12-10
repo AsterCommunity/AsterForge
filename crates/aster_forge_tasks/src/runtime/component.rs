@@ -10,9 +10,8 @@ use std::time::Duration;
 
 use aster_forge_logging::Instrument as _;
 use aster_forge_runtime::{
-    AsterRuntimeBuilder, AsterRuntimeComponent, PhaseError, RuntimeComponentBundle,
-    RuntimeComponentKind, RuntimeComponentRegistry, RuntimeTaskDescriptor,
-    StartupPhaseFailurePolicy,
+    PhaseError, RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry,
+    RuntimeTaskDescriptor, StartupPhaseFailurePolicy,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -218,7 +217,11 @@ struct SpawnedComponent {
 }
 
 impl RuntimeComponentBundle for SpawnedComponent {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
+    fn register(
+        self,
+        registry: &mut RuntimeComponentRegistry,
+        _: aster_forge_runtime::Registration,
+    ) {
         let Self {
             name,
             tasks,
@@ -253,29 +256,22 @@ impl RuntimeComponentBundle for SpawnedComponent {
     }
 }
 
-/// Registered on a runtime builder, the group stops with the runtime's shutdown token, unless it
-/// runs [`after_service`](BackgroundTaskComponent::after_service).
-impl<S> AsterRuntimeComponent<S> for BackgroundTaskComponent {
-    type Output = AsterRuntimeBuilder<S>;
-
-    fn apply(self, builder: AsterRuntimeBuilder<S>) -> Self::Output {
+/// The group's workers start when it is registered (for a runtime, when the runtime is built).
+/// They stop on the registry's [`shutdown_token`](RuntimeComponentRegistry::shutdown_token), the
+/// runtime's, unless the group runs [`after_service`](BackgroundTaskComponent::after_service);
+/// either way the shutdown phase stops and joins them.
+impl RuntimeComponentBundle for BackgroundTaskComponent {
+    fn register(
+        self,
+        registry: &mut RuntimeComponentRegistry,
+        _: aster_forge_runtime::Registration,
+    ) {
         let stop = if self.stop_on_signal {
-            builder.shutdown_token().clone()
+            registry.shutdown_token()
         } else {
             CancellationToken::new()
         };
-        builder.component(aster_forge_runtime::runtime_component(
-            self.spawn_with(&stop),
-        ))
-    }
-}
-
-/// Registered on a bare registry (a test of the component graph), there is no service: the group
-/// stops in its shutdown phase.
-impl RuntimeComponentBundle for BackgroundTaskComponent {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
-        self.spawn_with(&CancellationToken::new())
-            .register(registry);
+        registry.register_bundle(self.spawn_with(&stop));
     }
 }
 

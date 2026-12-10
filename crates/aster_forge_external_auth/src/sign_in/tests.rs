@@ -419,6 +419,11 @@ async fn flows_on(
         TokenKeys::derive(&master),
         CooldownKey::derive(&master),
         aster_forge_utils::id::RuntimeId::generate(),
+        &aster_forge_audit::AuditLogStore::connect(
+            ready,
+            aster_forge_db::DbHandles::single(db.clone()),
+        )
+        .expect("audit store"),
         SecondFactors::None(NoSecondFactors::connect(ready).await.expect("no mfa")),
     )
     .expect("flow stores");

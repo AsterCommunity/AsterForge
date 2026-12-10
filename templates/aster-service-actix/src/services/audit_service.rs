@@ -9,23 +9,26 @@ pub mod runtime {
     /// Creates the audit runtime component used by the product entrypoint.
     pub fn audit_runtime_component(
         state: &crate::runtime::AppState,
-    ) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
-        impl aster_forge_runtime::RuntimeComponentBundle + use<>,
-    > {
-        aster_forge_audit::audit_component_with_writer(
-            (),
+    ) -> aster_forge_audit::AuditComponent<()> {
+        aster_forge_audit::AuditComponent::new(
             state.audit_writer.clone(),
-            std::time::Duration::from_secs(5),
             // The shutdown record waits for the mail outbox to drain.
             &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
-            |()| async {
-                aster_forge_logging::info!("server start audit placeholder");
-                Ok(())
-            },
-            |()| async {
-                aster_forge_logging::info!("server shutdown audit placeholder");
-                Ok(())
-            },
+            (),
+            lifecycle_entry,
         )
+    }
+
+    /// The product's server start and shutdown entries: its own action codes and details.
+    /// `None` until the product defines them.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the signature is `aster_forge_audit::LifecycleRecord<()>`"
+    )]
+    fn lifecycle_entry(
+        (): &(),
+        _event: aster_forge_audit::ServerLifecycle,
+    ) -> Option<aster_forge_audit::AuditLogCreate> {
+        None
     }
 }

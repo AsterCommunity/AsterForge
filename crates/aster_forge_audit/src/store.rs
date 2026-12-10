@@ -12,11 +12,11 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_db::{DbError, DbHandles};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
@@ -168,7 +168,8 @@ impl AuditLogStoreError {
 type Result<T> = std::result::Result<T, AuditLogStoreError>;
 
 /// The audit log store, over the connection of the `ForgeReady` it was connected from. Build it
-/// once at startup with `AuditLogStore::connect(&ready, ())` and clone it (clones share the pool).
+/// once at startup with `AuditLogStore::connect(&ready, db_handles.clone())` (the handles
+/// its writer opens its connection from) and clone it (clones share the pool).
 ///
 /// Products record audit with one of two semantics (#272), each with one entry point (see the
 /// crate docs' "which entry point"): best-effort through [`crate::AuditWriter`], the default,
@@ -214,9 +215,12 @@ type Result<T> = std::result::Result<T, AuditLogStoreError>;
 ///     aster_forge_audit::AuditLogStore { db }
 /// }
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AuditLogStore {
     db: DatabaseConnection,
+    /// The handles the store was connected with: the writer opens its own connection from them
+    /// ([`DbHandles::open_dedicated`]).
+    handles: DbHandles,
     /// The store's clock (the one set on the `ForgeReady` it was connected from): it dates every
     /// row a create stores and every record the writer accepts.
     clock: Clock,
@@ -224,19 +228,31 @@ pub struct AuditLogStore {
     rows_per_statement: NonZeroUsize,
 }
 
+impl std::fmt::Debug for AuditLogStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuditLogStore")
+            .field("rows_per_statement", &self.rows_per_statement)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ForgeStore for AuditLogStore {
     const DOMAIN: ReverseDns = DOMAIN;
     const MIN_ALLOWED_PACKET: u64 = MIN_ALLOWED_PACKET;
-    type Config = ();
+    /// The handles `ready` was migrated over, from which [`crate::AuditWriter`] opens its own
+    /// connection.
+    type Config = DbHandles;
 
     fn tables() -> Vec<TableSpec> {
         vec![TableSpec::of::<Entity>()]
     }
 
-    fn assemble(proof: Verified<Self>, (): ()) -> Self {
+    fn assemble(proof: Verified<Self>, handles: DbHandles) -> Self {
         let max_allowed_packet = proof.max_allowed_packet();
         let (db, clock) = proof.into_parts();
         Self {
+            handles,
             rows_per_statement: rows_per_statement(db.get_database_backend(), max_allowed_packet),
             db,
             clock,
@@ -248,6 +264,12 @@ impl AuditLogStore {
     /// The verified connection, for the writer's transactions.
     pub(crate) const fn connection(&self) -> &DatabaseConnection {
         &self.db
+    }
+
+    /// The handles the store was connected with, from which its writer opens its own connection.
+    #[must_use]
+    pub const fn handles(&self) -> &DbHandles {
+        &self.handles
     }
 
     /// The rows one insert may have, the most the writer puts in a batch.

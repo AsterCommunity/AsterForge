@@ -1,15 +1,12 @@
 //! What startup and shutdown phases log (#294): every phase runs inside its own span, which
-//! frames the phase's events and Forge's lines about it; a required phase's failure is returned,
-//! and only the coordinator that folds it into a report logs it at ERROR.
+//! frames the phase's events and Forge's lines about it; a required phase's failure is logged
+//! once, at ERROR, where it is folded into the startup report.
 
 use std::time::Duration;
 
+use crate::{RuntimeComponentRegistry, StartupPhaseFailurePolicy};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
-use aster_forge_runtime::{
-    RuntimeComponentRegistry, ShutdownCoordinator, StartupCoordinator, run_optional_startup_phase,
-    run_required_startup_phase,
-};
 
 fn span_fields(event: &CapturedEvent, name: &str) -> Vec<(&'static str, String)> {
     let spans = event
@@ -38,14 +35,17 @@ fn find<'a>(events: &'a [CapturedEvent], message: &str) -> &'a CapturedEvent {
 #[tokio::test]
 async fn startup_phase_spans_frame_the_phase_and_its_lines() {
     let logs = CapturedLogs::new();
-    let mut coordinator = StartupCoordinator::new();
-    coordinator
-        .required("database", || async {
+    let mut registry = RuntimeComponentRegistry::new();
+    registry
+        .component("product")
+        .startup("database", StartupPhaseFailurePolicy::Required, || async {
             aster_forge_logging::debug!("product connected");
             Ok(())
         })
-        .optional("metrics", || async { Err("exporter unavailable".into()) });
-    let report = logs.capture_future(coordinator.run()).await;
+        .startup("metrics", StartupPhaseFailurePolicy::Optional, || async {
+            Err("exporter unavailable".into())
+        });
+    let report = logs.capture_future(registry.startup()).await;
     assert!(!report.aborted());
 
     let events = logs.events();
@@ -81,35 +81,15 @@ async fn startup_phase_spans_frame_the_phase_and_its_lines() {
 }
 
 #[tokio::test]
-async fn a_required_phase_failure_is_returned_and_logged_at_error_only_by_the_coordinator() {
+async fn a_required_phase_failure_is_logged_once_at_error() {
     let logs = CapturedLogs::new();
-    let returned = logs
-        .capture_future(run_required_startup_phase("state", || async {
-            Err::<(), _>(std::io::Error::other("database unavailable"))
-        }))
-        .await;
-    assert!(returned.is_err());
-    let events = logs.events();
-    assert!(
-        events
-            .iter()
-            .all(|event| matches!(event.level, Level::Debug | Level::Trace)),
-        "the caller reports a returned failure: {}",
-        logs.text()
+    let mut registry = RuntimeComponentRegistry::new();
+    registry.component("product").startup(
+        "database",
+        StartupPhaseFailurePolicy::Required,
+        || async { Err("database unavailable".into()) },
     );
-    let failed = find(
-        &events,
-        "required startup phase failed; returning the error",
-    );
-    assert_eq!(
-        span_fields(failed, "startup_phase"),
-        fields(&[("phase", "state"), ("policy", "required")])
-    );
-
-    let logs = CapturedLogs::new();
-    let mut coordinator = StartupCoordinator::new();
-    coordinator.required("database", || async { Err("database unavailable".into()) });
-    let report = logs.capture_future(coordinator.run()).await;
+    let report = logs.capture_future(registry.startup()).await;
     assert!(report.aborted());
     let errors = logs
         .events()
@@ -121,32 +101,17 @@ async fn a_required_phase_failure_is_returned_and_logged_at_error_only_by_the_co
 }
 
 #[tokio::test]
-async fn an_optional_phase_runs_in_its_span() {
-    let logs = CapturedLogs::new();
-    let report = logs
-        .capture_future(run_optional_startup_phase("warmup", || async {
-            aster_forge_logging::trace!("product warmed up");
-            Ok::<(), std::io::Error>(())
-        }))
-        .await;
-    assert!(report.status.is_success());
-    assert_eq!(
-        span_fields(find(&logs.events(), "product warmed up"), "startup_phase"),
-        fields(&[("phase", "warmup"), ("policy", "optional")])
-    );
-}
-
-#[tokio::test]
 async fn shutdown_phase_spans_carry_the_phase_and_its_timeout() {
     let logs = CapturedLogs::new();
-    let mut coordinator = ShutdownCoordinator::new();
-    coordinator
-        .phase("tasks", Some(Duration::from_secs(5)), || async {
+    let mut registry = RuntimeComponentRegistry::new();
+    registry
+        .component("product")
+        .shutdown("tasks", Some(Duration::from_secs(5)), || async {
             aster_forge_logging::debug!("product tasks stopped");
             Ok(())
         })
-        .phase("audit", None, || async { Err("flush failed".into()) });
-    let report = logs.capture_future(coordinator.run()).await;
+        .shutdown("audit", None, || async { Err("flush failed".into()) });
+    let report = logs.capture_future(registry.shutdown()).await;
     assert!(report.has_failures());
 
     let events = logs.events();

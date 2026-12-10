@@ -605,7 +605,7 @@ async fn flows_on(
     let ready = migrate_mfa(db, clock.clone())
         .await
         .expect("migrate the flows' tables");
-    Arc::new(no_email_codes_support::flows(&ready, keys, &MasterKey::generate(), clock).await)
+    Arc::new(no_email_codes_support::flows(&ready, db, keys, &MasterKey::generate(), clock).await)
 }
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {

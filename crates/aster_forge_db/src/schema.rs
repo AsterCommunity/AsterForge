@@ -642,7 +642,7 @@ async fn check(
 ///     .run()
 ///     .await?;
 /// let mail = MailOutboxStore::connect(&ready, RuntimeId::generate())?;
-/// let audit = AuditLogStore::connect(&ready, ())?;
+/// let audit = AuditLogStore::connect(&ready, db_handles.clone())?;
 /// ```
 #[must_use = "the check runs in `run`"]
 pub struct SchemaPreflight<'db> {

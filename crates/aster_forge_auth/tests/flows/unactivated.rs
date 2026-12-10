@@ -451,7 +451,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
 
     let ready = ready_on(&removal_db, &world.clock).await;
     let (removing, _worker) = AccountFlows::new(
-        flow_stores(&ready),
+        flow_stores(&ready, &removal_db),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),

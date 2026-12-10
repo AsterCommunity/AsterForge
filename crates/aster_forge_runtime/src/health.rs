@@ -3,9 +3,10 @@
 mod registry;
 mod report;
 
+pub(crate) use registry::HealthCheckRegistry;
 pub use registry::{
-    HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckRegistryBuilder,
-    HealthCheckRequirement, HealthCheckScope, HealthCheckScopes,
+    HealthCheckDescriptor, HealthCheckOptions, HealthCheckRequirement, HealthCheckScope,
+    HealthCheckScopes,
 };
 pub use report::{
     HealthComponentDetail, HealthComponentDetailValue, HealthComponentReport,

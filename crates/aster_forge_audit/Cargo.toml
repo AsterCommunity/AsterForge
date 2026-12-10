@@ -69,6 +69,7 @@ store = [
     "dep:aster_forge_crypto",
     "dep:aster_forge_db",
     "dep:aster_forge_logging",
+    "dep:aster_forge_runtime",
     "dep:aster_forge_utils",
     "dep:chrono",
     "dep:sea-orm",
@@ -94,7 +95,8 @@ aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 # The store's and the writer's decision events (#294).
 aster_forge_logging = { workspace = true, optional = true }
-aster_forge_runtime = { workspace = true }
+# The writer is a runtime buffered writer, and `AuditComponent` a runtime component.
+aster_forge_runtime = { workspace = true, optional = true }
 # The idempotency key of an audit entry (#232).
 aster_forge_utils = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
@@ -113,6 +115,8 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 aster_forge_logging = { workspace = true, features = ["test-support"] }
+# The real `DatabaseRuntimeComponent` in the shutdown-order tests.
+aster_forge_runtime = { workspace = true, features = ["db"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 # `ManualClock`, the store clock the tests set per create (#394).
 aster_forge_utils = { workspace = true, features = ["test-support"] }
@@ -122,6 +126,8 @@ csv.workspace = true
 # `net` and `io-util`: the proxies on the writer's database connection. `test-util`: passing an
 # attempt's time limit without waiting for it.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
+# The shutdown token of the test runtimes' service.
+tokio-util.workspace = true
 
 [[test]]
 name = "writer"

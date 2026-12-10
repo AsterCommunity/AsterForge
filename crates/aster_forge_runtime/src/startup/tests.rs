@@ -4,9 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::{
     RuntimeTempDirError, RuntimeTempScopeProblem, StartupCoordinator, StartupPhaseFailurePolicy,
     StartupPhaseStatus, create_runtime_temp_dir_guard, ensure_runtime_temp_dir,
-    run_optional_startup_phase, run_required_startup_phase,
 };
-use crate::{PhaseError, PhasePanicked};
+use crate::PhasePanicked;
 
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -87,14 +86,17 @@ async fn create_runtime_temp_dir_guard_rejects_path_like_scope() {
 
 #[tokio::test]
 async fn startup_coordinator_runs_required_phases_in_order() {
-    let mut coordinator = StartupCoordinator::new();
+    let mut coordinator = StartupCoordinator::default();
     coordinator
-        .required("database", || async { Ok(()) })
-        .required("cache", || async { Ok(()) });
+        .phase("database", StartupPhaseFailurePolicy::Required, || async {
+            Ok(())
+        })
+        .phase("cache", StartupPhaseFailurePolicy::Required, || async {
+            Ok(())
+        });
 
     let report = coordinator.run().await;
 
-    assert_eq!(coordinator.len(), 2);
     assert!(!report.has_failures());
     assert!(!report.aborted());
     assert_eq!(report.phases[0].name, "database");
@@ -116,13 +118,15 @@ fn connect_test_database() -> Result<(), TestDatabaseError> {
 
 #[tokio::test]
 async fn startup_coordinator_aborts_after_required_failure() {
-    let mut coordinator = StartupCoordinator::new();
+    let mut coordinator = StartupCoordinator::default();
     coordinator
-        .required("database", || async {
+        .phase("database", StartupPhaseFailurePolicy::Required, || async {
             connect_test_database()?;
             Ok(())
         })
-        .required("cache", || async { Ok(()) });
+        .phase("cache", StartupPhaseFailurePolicy::Required, || async {
+            Ok(())
+        });
 
     let report = coordinator.run().await;
 
@@ -146,10 +150,14 @@ async fn startup_coordinator_aborts_after_required_failure() {
 
 #[tokio::test]
 async fn startup_coordinator_continues_after_optional_failure() {
-    let mut coordinator = StartupCoordinator::new();
+    let mut coordinator = StartupCoordinator::default();
     coordinator
-        .optional("metrics", || async { Err("prometheus unavailable".into()) })
-        .required("database", || async { Ok(()) });
+        .phase("metrics", StartupPhaseFailurePolicy::Optional, || async {
+            Err("prometheus unavailable".into())
+        })
+        .phase("database", StartupPhaseFailurePolicy::Required, || async {
+            Ok(())
+        });
 
     let report = coordinator.run().await;
 
@@ -166,8 +174,10 @@ async fn startup_coordinator_continues_after_optional_failure() {
 
 #[tokio::test]
 async fn startup_coordinator_records_panics_as_typed_errors() {
-    let mut coordinator = StartupCoordinator::new();
-    coordinator.required("database", || async { panic!("startup hook failed") });
+    let mut coordinator = StartupCoordinator::default();
+    coordinator.phase("database", StartupPhaseFailurePolicy::Required, || async {
+        panic!("startup hook failed")
+    });
 
     let report = coordinator.run().await;
 
@@ -178,61 +188,4 @@ async fn startup_coordinator_records_panics_as_typed_errors() {
             .error()
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<PhasePanicked>)
     );
-}
-
-#[tokio::test]
-async fn run_required_startup_phase_returns_product_value() {
-    let outcome =
-        run_required_startup_phase("build_state", || async { Ok::<_, std::io::Error>("state") })
-            .await
-            .expect("phase should succeed");
-
-    assert_eq!(outcome.value, "state");
-    assert_eq!(outcome.report.name, "build_state");
-    assert!(outcome.report.status.is_success());
-    assert_eq!(
-        outcome.report.failure_policy,
-        StartupPhaseFailurePolicy::Required
-    );
-}
-
-#[tokio::test]
-async fn run_required_startup_phase_preserves_product_error() {
-    let error = run_required_startup_phase("build_state", || async {
-        Err::<(), _>(std::io::Error::other("database unavailable"))
-    })
-    .await
-    .expect_err("phase should return product error");
-
-    let error = error
-        .downcast::<std::io::Error>()
-        .expect("the product's own error type");
-    assert_eq!(error.to_string(), "database unavailable");
-}
-
-#[tokio::test]
-async fn run_required_startup_phase_accepts_a_phase_error() {
-    let error = run_required_startup_phase("build_state", || async {
-        Err::<(), PhaseError>(PhasePanicked.into())
-    })
-    .await
-    .expect_err("phase should return its error");
-
-    assert!(error.is::<PhasePanicked>());
-}
-
-#[tokio::test]
-async fn run_optional_startup_phase_reports_failure_without_returning_error() {
-    let report = run_optional_startup_phase("metrics", || async {
-        Err::<(), _>("prometheus unavailable")
-    })
-    .await;
-
-    assert_eq!(report.name, "metrics");
-    assert_eq!(report.failure_policy, StartupPhaseFailurePolicy::Optional);
-    assert!(matches!(
-        &report.status,
-        StartupPhaseStatus::SkippedAfterFailure(error)
-            if error.to_string() == "prometheus unavailable"
-    ));
 }

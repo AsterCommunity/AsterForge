@@ -53,26 +53,6 @@ impl RuntimeSignalTask {
     }
 }
 
-/// Runs one service future with shared Aster shutdown mechanics.
-///
-/// This lower-level helper exists for tests and uncommon one-off runners. New
-/// product entrypoints should prefer [`AsterRuntime::builder`] and register the
-/// main service through [`RuntimeServiceComponent`].
-pub struct ServiceLifecycle<S> {
-    server: S,
-    shutdown_token: CancellationToken,
-}
-
-impl<S> ServiceLifecycle<S> {
-    /// Creates a lifecycle runner for `server` and `shutdown_token`.
-    pub fn new(server: S, shutdown_token: CancellationToken) -> Self {
-        Self {
-            server,
-            shutdown_token,
-        }
-    }
-}
-
 /// Component that provides the main runtime service future.
 ///
 /// Exactly one runtime service component must be registered. HTTP products
@@ -139,50 +119,23 @@ pub trait AsterRuntimeComponent<S> {
     fn apply(self, builder: AsterRuntimeBuilder<S>) -> Self::Output;
 }
 
-/// Wrapper for components that only register runtime descriptors and hooks.
-pub struct RuntimeComponentBundleRegistration<B> {
-    bundle: B,
-}
-
-/// Component factory that receives the runtime's shared shutdown token.
-pub struct RuntimeComponentWithShutdown<C, F> {
-    build: F,
-    _component: PhantomData<fn() -> C>,
-}
-
-/// Fallible component factory that receives the runtime's shared shutdown token.
+/// A fallible service factory that receives the runtime's shared shutdown token: made by
+/// [`try_runtime_component_with_shutdown`].
 pub struct TryRuntimeComponentWithShutdown<C, F, E> {
     build: F,
     _component: PhantomData<fn() -> C>,
     _error: PhantomData<fn() -> E>,
 }
 
-/// Adapts a [`RuntimeComponentBundle`] for [`AsterRuntimeBuilder::component`].
-pub const fn runtime_component<B>(bundle: B) -> RuntimeComponentBundleRegistration<B> {
-    RuntimeComponentBundleRegistration { bundle }
-}
-
-/// Builds one runtime component from the runtime's shared shutdown token.
-///
-/// Use this when a product component needs the same token that `AsterRuntime`
-/// cancels on termination signals, for example an HTTP server, config reload
-/// subscription, or background worker group.
-pub fn runtime_component_with_shutdown<C, F>(build: F) -> RuntimeComponentWithShutdown<C, F>
-where
-    F: FnOnce(CancellationToken) -> C,
-{
-    RuntimeComponentWithShutdown {
-        build,
-        _component: PhantomData,
-    }
-}
-
-/// Fallible variant of [`runtime_component_with_shutdown`].
-pub fn try_runtime_component_with_shutdown<C, F, E>(
+/// Builds the runtime's service ([`RuntimeServiceComponent`]) from the runtime's shared shutdown
+/// token, when building it can fail (binding an HTTP listener): the builder's `.component(..)`
+/// then returns the error. Only a service: every other component takes the token from
+/// [`RuntimeComponentRegistry::shutdown_token`] when it registers (#608).
+pub fn try_runtime_component_with_shutdown<Service, F, E>(
     build: F,
-) -> TryRuntimeComponentWithShutdown<C, F, E>
+) -> TryRuntimeComponentWithShutdown<RuntimeServiceComponent<Service>, F, E>
 where
-    F: FnOnce(CancellationToken) -> Result<C, E>,
+    F: FnOnce(CancellationToken) -> Result<RuntimeServiceComponent<Service>, E>,
 {
     TryRuntimeComponentWithShutdown {
         build,
@@ -207,11 +160,15 @@ pub struct ShutdownResourceComponent<T> {
 }
 
 impl<T> ShutdownResourceComponent<T> {
-    /// Creates a shutdown-only resource component.
+    /// A shutdown-only resource component: `shutdown` consumes `resource` once, in the phase
+    /// `phase_name`, after every component in `after` has shut down. The list is always explicit
+    /// (`&[]` for none): which components may still use the resource is the point of the
+    /// component.
     pub fn new<F, Fut>(
         component_name: &'static str,
         kind: RuntimeComponentKind,
         phase_name: &'static str,
+        after: &'static [&'static str],
         resource: T,
         shutdown: F,
     ) -> Self
@@ -223,17 +180,10 @@ impl<T> ShutdownResourceComponent<T> {
             component_name,
             kind,
             phase_name,
-            dependencies: &[],
+            dependencies: after,
             resource,
             shutdown: Box::new(move |resource| Box::pin(shutdown(resource))),
         }
-    }
-
-    /// Declares components that must shut down before this resource.
-    #[must_use]
-    pub const fn depends_on_all(mut self, dependencies: &'static [&'static str]) -> Self {
-        self.dependencies = dependencies;
-        self
     }
 }
 
@@ -241,7 +191,7 @@ impl<T> RuntimeComponentBundle for ShutdownResourceComponent<T>
 where
     T: Send + 'static,
 {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: crate::Registration) {
         let Self {
             component_name,
             kind,
@@ -256,48 +206,6 @@ where
             .depends_on_all(dependencies)
             .shutdown_once(phase_name, None, resource, shutdown);
     }
-}
-
-/// Creates a shutdown-only resource component registration.
-pub fn shutdown_resource_component<T, F, Fut>(
-    component_name: &'static str,
-    kind: RuntimeComponentKind,
-    phase_name: &'static str,
-    resource: T,
-    shutdown: F,
-) -> RuntimeComponentBundleRegistration<ShutdownResourceComponent<T>>
-where
-    T: Send + 'static,
-    F: FnOnce(T) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    runtime_component(ShutdownResourceComponent::new(
-        component_name,
-        kind,
-        phase_name,
-        resource,
-        shutdown,
-    ))
-}
-
-/// Creates a shutdown-only resource component registration with dependencies.
-pub fn shutdown_resource_component_after<T, F, Fut>(
-    component_name: &'static str,
-    kind: RuntimeComponentKind,
-    phase_name: &'static str,
-    dependencies: &'static [&'static str],
-    resource: T,
-    shutdown: F,
-) -> RuntimeComponentBundleRegistration<ShutdownResourceComponent<T>>
-where
-    T: Send + 'static,
-    F: FnOnce(T) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    runtime_component(
-        ShutdownResourceComponent::new(component_name, kind, phase_name, resource, shutdown)
-            .depends_on_all(dependencies),
-    )
 }
 
 impl<S, Service> AsterRuntimeComponent<S> for RuntimeServiceComponent<Service> {
@@ -325,52 +233,34 @@ impl<S, Service> AsterRuntimeComponent<S> for RuntimeServiceComponent<Service> {
     }
 }
 
-impl<S, B> AsterRuntimeComponent<S> for RuntimeComponentBundleRegistration<B>
+/// Every [`RuntimeComponentBundle`] is a runtime component: Forge's component types and closures
+/// `|registry: &mut RuntimeComponentRegistry| { .. }` alike. It is registered when the runtime is
+/// built, into a registry whose [`shutdown_token`](RuntimeComponentRegistry::shutdown_token) is
+/// the runtime's.
+impl<S, B> AsterRuntimeComponent<S> for B
 where
     B: RuntimeComponentBundle + Send + 'static,
 {
     type Output = AsterRuntimeBuilder<S>;
 
     fn apply(self, mut builder: AsterRuntimeBuilder<S>) -> Self::Output {
-        builder
-            .components
-            .push(Box::new(move |registry| self.bundle.register(registry)));
+        builder.components.push(Box::new(move |registry| {
+            registry.register_bundle(self);
+        }));
         builder
     }
 }
 
-impl<S, C, F> AsterRuntimeComponent<S> for RuntimeComponentWithShutdown<C, F>
+impl<S, Service, F, E> AsterRuntimeComponent<S>
+    for TryRuntimeComponentWithShutdown<RuntimeServiceComponent<Service>, F, E>
 where
-    C: AsterRuntimeComponent<S>,
-    F: FnOnce(CancellationToken) -> C,
+    F: FnOnce(CancellationToken) -> Result<RuntimeServiceComponent<Service>, E>,
 {
-    type Output = C::Output;
-
-    fn apply(self, builder: AsterRuntimeBuilder<S>) -> Self::Output {
-        let component = (self.build)(builder.shutdown_token.clone());
-        component.apply(builder)
-    }
-}
-
-impl<S, C, F, E> AsterRuntimeComponent<S> for TryRuntimeComponentWithShutdown<C, F, E>
-where
-    C: AsterRuntimeComponent<S>,
-    F: FnOnce(CancellationToken) -> Result<C, E>,
-{
-    type Output = Result<C::Output, E>;
+    type Output = Result<AsterRuntimeBuilder<Service>, E>;
 
     fn apply(self, builder: AsterRuntimeBuilder<S>) -> Self::Output {
         let component = (self.build)(builder.shutdown_token.clone())?;
         Ok(component.apply(builder))
-    }
-}
-
-impl<B> RuntimeComponentBundle for RuntimeComponentBundleRegistration<B>
-where
-    B: RuntimeComponentBundle,
-{
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
-        self.bundle.register(registry);
     }
 }
 
@@ -670,7 +560,8 @@ impl<S> AsterRuntimeBuilder<S> {
             return Err(AsterRuntimeError::MissingService);
         };
 
-        let mut registry = RuntimeComponentRegistry::new();
+        let mut registry =
+            RuntimeComponentRegistry::with_shutdown_token(self.shutdown_token.clone());
         for component in self.components {
             component(&mut registry);
         }
@@ -707,63 +598,6 @@ where
     /// Returns assembly or startup/shutdown lifecycle errors.
     pub async fn run(self) -> Result<S::Output, AsterRuntimeError> {
         self.build()?.run().await
-    }
-}
-
-impl<S> ServiceLifecycle<S>
-where
-    S: Future,
-{
-    /// Runs the service future and product cleanup hooks.
-    /// Cancels and joins its signal listener before invoking `after_stop`; dropping this run
-    /// future also aborts the listener so it cannot retain resources of an abandoned service.
-    /// Cancellation is signalled before cleanup, including service panic and run cancellation.
-    ///
-    /// # Panics
-    /// Service panics are resumed with their original payload after `after_stop`. If only cleanup
-    /// panics, its panic is resumed; if both panic, the original service panic takes precedence.
-    /// Destruction of the completed service future is part of this boundary.
-    pub async fn run<Stop, StopFut, AfterStop, AfterStopFut>(
-        self,
-        stop_on_signal: Stop,
-        after_stop: AfterStop,
-    ) -> S::Output
-    where
-        Stop: FnOnce() -> StopFut + Send + 'static,
-        StopFut: Future<Output = ()> + Send + 'static,
-        AfterStop: FnOnce() -> AfterStopFut,
-        AfterStopFut: Future<Output = ()>,
-    {
-        let _shutdown_guard = self.shutdown_token.clone().drop_guard();
-        let signal_task = RuntimeSignalTask(spawn_termination_signal_handler(
-            self.shutdown_token.clone(),
-            stop_on_signal,
-        ));
-
-        #[expect(
-            clippy::redundant_async_block,
-            reason = "the owning async block drops the completed service future inside catch_unwind"
-        )]
-        let server_result = AssertUnwindSafe(async { self.server.await })
-            .catch_unwind()
-            .await;
-        self.shutdown_token.cancel();
-        signal_task.cancel_and_join().await;
-        aster_forge_logging::info!("server stopped");
-        // Catch construction as well as polling, and retain the primary panic on double failure.
-        let cleanup_result = AssertUnwindSafe(async { after_stop().await })
-            .catch_unwind()
-            .await;
-        match (server_result, cleanup_result) {
-            (Ok(output), Ok(())) => output,
-            (Err(payload), cleanup) => {
-                if cleanup.is_err() {
-                    aster_forge_logging::error!("service cleanup also panicked");
-                }
-                std::panic::resume_unwind(payload)
-            }
-            (Ok(_), Err(payload)) => std::panic::resume_unwind(payload),
-        }
     }
 }
 

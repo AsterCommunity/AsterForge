@@ -288,7 +288,8 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     .expect("account store");
     let keys = MfaSecretKeys::new(MasterKey::generate());
     let store = MfaStore::connect(&ready, keys.clone()).expect("store");
-    let flows = no_email_codes_support::flows(&ready, keys.clone(), &master(), clock.clone()).await;
+    let flows =
+        no_email_codes_support::flows(&ready, &db, keys.clone(), &master(), clock.clone()).await;
     let totp_import = TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock.clone()));
     let limiter = GcraLimiter::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
