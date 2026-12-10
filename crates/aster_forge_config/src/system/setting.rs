@@ -20,7 +20,7 @@
 //! impl CountBounds for RetentionDays {}
 //!
 //! define_config_registry! {
-//!     pub static REGISTRY: ConfigRegistry<Registry>;
+//!     pub static REGISTRY: ConfigRegistry<Product>;
 //!     pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
 //!         ("trash_retention_days", Bounded::new::<7>)
 //!             .i18n("trash_retention_label", "trash_retention_desc")
@@ -32,7 +32,7 @@
 //! }
 //!
 //! // Inside a `DerivedConfig` build function:
-//! fn trash_days(values: &SyncConfigSnapshot<Registry>) -> Result<u32, ConfigReadError> {
+//! fn trash_days(values: &SyncConfigSnapshot<Product>) -> Result<u32, ConfigReadError> {
 //!     Ok(TRASH_RETENTION_DAYS.read(values)?.get())
 //! }
 //! # assert_eq!(trash_days(&SyncConfigSnapshot::default()).unwrap(), 7);
@@ -140,7 +140,7 @@ impl SettingValue for EmailPolicyList {
 /// use aster_forge_config::system::{SealedSecret, SettingValue};
 ///
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Registry>;
+///     static REGISTRY: ConfigRegistry<Product>;
 ///     const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
 /// }
 /// let lookup = REGISTRY.lookup(std::collections::HashMap::<String, String>::new());

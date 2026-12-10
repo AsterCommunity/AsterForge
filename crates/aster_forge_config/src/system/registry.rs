@@ -147,7 +147,7 @@ pub type ConfigDependencyValidator<R> =
 /// # use aster_forge_config::system::ConfigVisibility;
 /// # use aster_forge_utils::setting::Switch;
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Registry>;
+///     static REGISTRY: ConfigRegistry<Product>;
 ///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
 ///         .i18n("signup_open_label", "signup_open_desc")
 ///         .in_category("auth")

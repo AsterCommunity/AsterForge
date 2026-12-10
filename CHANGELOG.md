@@ -1842,23 +1842,31 @@ cutover: stop old instances before the new one migrates. (#139)
     is a `DerivedConfig`. `SyncRuntimeConfig::snapshot` is `test-support` only (a production build
     cannot enable the feature); Drive's tests that read through `get_model`
     (`tests/storage/azure_cors.rs`, `obs_cors.rs`) read the setting's `ConfigKey`.
-  - A setting is declared only in `define_config_registry!`, with its registry's definition of it:
-    `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;` inside the macro
-    declares `pub const SITE_NAME: ConfigKey<String>`. `ConfigKey::new` is no longer public (the
-    macro's `__declare` and `ConfigKey::definition` are `#[doc(hidden)]`), so a key cannot be read
-    under another type, or without being declared, elsewhere (`ConfigKey::<String>::new("x", ..)`
-    next to a registry's `ConfigKey<Switch>` for `"x"` no longer compiles). The list form
-    (`static R = [A.definition(), ..];`) and the slice form (`static R = SLICE;`) are removed.
-    **Migration:** move each `const KEY: ConfigKey<T> = ConfigKey::new(key, default);` into the
-    registry's macro as `const KEY: T = (key, default)` followed by its definition's builder
-    calls, and read `REGISTRY.definitions()` where the slice was read. AsterDrive's
-    `CONFIG_REGISTRY = ALL_CONFIGS` (its `ConfigKey` adoption, AF #523, is still to come) is
-    written in this form when it adopts.
+  - A setting is declared only in `define_config_registry!`, and is bound to its registry:
+    `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
+    type `Product`, and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
+    declares `pub const SITE_NAME: ConfigKey<String, Product>`. A key reads only
+    `ConfigValueLookup<Product>`: `SyncRuntimeConfig<Product>`, `SyncConfigSnapshot<Product>` and
+    `CONFIG_REGISTRY.lookup(test_data)` (the `HashMap` / `BTreeMap` / closure lookups are gone),
+    so a key that another registry declares over the same stored key, with another type, does not
+    read this cache. `ConfigKey::new` is no longer public; the macro's `ConfigKey::__declare` and
+    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a marker value that only the declaring
+    module can make. Validators are `ConfigDependencyValidator<R>`; the definition's builder
+    methods (`in_category`, `validated_with`, ...) are on `ConfigDeclaration<R>`, and
+    `ConfigDefinition` holds the metadata; `ConfigRegistry::definitions()` is an iterator. The list
+    form (`static R = [A.definition(), ..];`) and the slice form (`static R = SLICE;`) are
+    removed. `ConfigCheck::cache` takes `&*arc` of the cache. **Migration:** declare the registry
+    as `ConfigRegistry<Product>`, alias the cache and the snapshot (`type RuntimeConfig =
+    SyncRuntimeConfig<Product>;`), move each `const KEY: ConfigKey<T> = ConfigKey::new(key,
+    default);` into the macro as `const KEY: T = (key, default)` with its builder calls, and wrap
+    test data in `CONFIG_REGISTRY.lookup(..)`. AsterDrive's `CONFIG_REGISTRY = ALL_CONFIGS` (its
+    `ConfigKey` adoption, AF #523, is still to come) is written in this form when it adopts.
+    `DerivedConfig<D>` and `SystemConfigStore` are unchanged.
   - `SyncRuntimeConfig` is the only runtime cache and holds `SystemConfigEntry`: removed
-    `AsyncRuntimeConfig`, `AsyncConfigSnapshot`, `RuntimeConfigRecord` and the type parameter of
-    `SyncRuntimeConfig`, `SyncConfigSnapshot`, `Loaded`, `RuntimeConfigChange` and `DerivedConfig`
-    (write `SyncRuntimeConfig`, not `SyncRuntimeConfig<SystemConfigEntry>`). `AsyncConfigStore`
-    stays, for `ConfigCheck`.
+    `AsyncRuntimeConfig`, `AsyncConfigSnapshot`, `RuntimeConfigRecord` and the row-type parameter
+    of `SyncRuntimeConfig`, `SyncConfigSnapshot`, `Loaded`, `RuntimeConfigChange` and
+    `DerivedConfig` (the cache's parameter is now its registry's marker, above, not
+    `SystemConfigEntry`). `AsyncConfigStore` stays, for `ConfigCheck`.
   - `SyncRuntimeConfig::new` and `Default` are removed: the cache is made only by
     `load_at_startup`. A test's empty cache is
     `SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()`.

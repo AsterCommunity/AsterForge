@@ -259,10 +259,10 @@ if let Some(collision) = environment.collisions().next() {
 
 主要 API 分组：
 
-- `ConfigKey<T>`：一个运行时设置的唯一声明：key、类型 `T` 和默认值（#512）。读取（`read`）和注册定义（`definition()`）都从它来，见[设置声明](#设置声明-configkey)。
+- `ConfigKey<T, R>`：一个运行时设置的唯一声明：key、类型 `T`、默认值（#512），`R` 是声明它的 registry 的标记类型（#613）。读取（`read`）只认同一个 `R` 的缓存和快照，见[设置声明](#设置声明-configkey)。
 - `SettingValue`：设置能持有的类型：`FromStr`（错误不含输入）、`Display`（存储形式）和 `VALUE_TYPE`。Forge 为 `Bounded<B>`、`FiniteF32`、`Switch`、`bool`、`String`、`MultilineText`、`StringList` 实现了它。
-- `ConfigDefinition`：一个系统配置项的注册定义，由 `ConfigKey::definition()` 构造，其余元数据用 builder 方法设置。
-- `ConfigRegistry`：配置定义注册表，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
+- `ConfigDefinition`：一个系统配置项的注册定义（元数据），由 `define_config_registry!` 里的声明构造；声明时的 builder 方法在 `ConfigDeclaration<R>` 上（它还带着读同一个 registry 的跨字段校验）。
+- `ConfigRegistry<R>`：配置定义注册表，`R` 是宏声明的标记类型，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
 - `ConfigValue`：API-facing 配置值，当前支持 scalar string 和 string array，并提供存储转换、展示脱敏和读取容错。
 - `ConfigValueType`：存储值类型，包括 `string`、`multiline`、`string_array`、`string_enum`、`string_enum_set`、`number`、`boolean`。`number` 的结构校验要求有限数值——`NaN`/`inf`/`-inf` 字面量虽然能被 f64 解析，但会被拒绝，防止非有限值传播进读取方的算术。
 - `parse_single_string_enum_selection()`：给产品单选类型的 `FromStr` 用，解析 `string_enum`，并兼容历史单元素 JSON array。
@@ -274,7 +274,7 @@ if let Some(collision) = environment.collisions().next() {
 - `config_value_audit_string()`：审计详情用脱敏和 lossy 字符串 helper。
 - `SystemConfigEntry`：一条系统配置记录，`SystemConfigStore` 读写的、runtime 快照缓存的、管理 API 展示（`present()`）的都是它；测试 fixture 直接构造。
 - `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
-- `SyncRuntimeConfig` / `SyncConfigSnapshot`：基于标准库 `RwLock` 的同步热读配置缓存，唯一的 runtime cache（#613）。
+- `SyncRuntimeConfig<R>` / `SyncConfigSnapshot<R>`：基于标准库 `RwLock` 的同步热读配置缓存，唯一的 runtime cache（#613）；`R` 是它所存 registry 的标记类型，产品用一个别名 `type RuntimeConfig = SyncRuntimeConfig<Product>;`。
 - `ConfigKey::read` / `ConfigReadError`：按类型读取运行时配置（#478、#512），见[类型化的运行时设置](#类型化的运行时设置)。
 - `ConfigChangeNotifier`：reload 通知抽象。
 - `ConfigReloadMessage`：跨进程 reload 信号载荷。
@@ -301,7 +301,7 @@ impl Bounds for RetentionDays {
 impl CountBounds for RetentionDays {}
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
 
     pub const SITE_NAME: String = ("site_name", || "Aster".to_owned())
         .i18n("settings_site_name_label", "settings_site_name_desc")
@@ -315,7 +315,13 @@ aster_forge_config::define_config_registry! {
 }
 ```
 
-每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`，宏声明 `pub const SITE_NAME: ConfigKey<String>` 和它在 registry 里的定义。`ConfigKey` 只能这样声明（#613）：它没有公开的构造函数（`ConfigKey::new` 是 crate 私有，宏用的 `__declare` 是 `#[doc(hidden)]`，和 `ConfigRegistry::__from_macro` 一样只给宏用），所以读一个设置的 key 一定在某个 registry 里、按同一个类型声明过，"读只有一条路"才成立。原来 `ConfigKey::<String>::new("site_name", ..)` 那种在别处再声明一次同名 key 的写法编译不过。
+每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`。`pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` 同时声明 registry 和它的标记类型 `Product`（零大小，字段只有声明它的模块能构造），宏再为每个设置声明 `pub const SITE_NAME: ConfigKey<String, Product>` 和它在 registry 里的定义。
+
+**key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。`ConfigKey::new` 是 crate 私有；宏用的 `ConfigKey::__declare` 和 `ConfigRegistry::__from_macro` 是 `#[doc(hidden)]`，而且都要一个标记类型的值，声明模块之外造不出来（各有一个 `compile_fail,E0423` doctest），所以别的模块既造不出这个 registry 的 key，也造不出带它 id 的 registry。
+
+剩下的缺口（如实写明）：
+- 在声明 registry 的模块（及其子模块）里，标记类型的值能构造，所以那里还能用 `__declare` 造 key；这是声明模块自己的代码。
+- 故意为影子 registry 另建一个 store、从同一张表加载一份 `SyncRuntimeConfig<Shadow>`，能读出原始值：存储的行不带类型。编译器保证的是“一个 key 读不了别的 registry 的缓存”，不是“表只有一种读法”。
 
 - key、值类型（`T::VALUE_TYPE`）、默认值（`T` 的 `Display`）和写入检查（解析成 `T`，存它的 `Display`）都来自 `ConfigKey`，`ConfigDefinition` 的字段是私有的，产品改不了它们。其余元数据用 builder 方法设置：`i18n(label, description)`（前端 i18n key）、`in_category`、`described`、`restart_required`、`sensitive`、`visible_to`、`validated_with`。没设置的默认是 private、系统所有、不需要重启、不敏感。
 - 有自己规则的设置（origin 列表、枚举选择、长度上限）是产品自己的类型：实现 `FromStr`（错误的 `Display` 不能包含输入）、`Display`（存储形式，`FromStr` 要能读回）和 `SettingValue`（`VALUE_TYPE`）。原来挂在定义上的 `normalize_fn` 和 `ConfigNormalizer` 已删除（#512）：同一个设置不能再有两份规则。
@@ -354,14 +360,14 @@ impl SettingValue for SiteName {
 }
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
     pub const SITE_NAME: SiteName = ("site_name", || SiteName("Aster".to_owned()));
 }
 ```
 
 产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
-registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复的、空的或只有空白的 key，并给 registry 一个 `RegistryId`：宏在 registry 的初始化块里声明一个私有标记类型，id 就是它的 `TypeId`。别处的代码叫不出这个类型，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），只剩上面的声明写法。`default_seed_records()` 入口仍做一次运行时校验。
+registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复的、空的或只有空白的 key，并给 registry 一个 `RegistryId`：标记类型的 `TypeId`。构造 registry 要一个标记类型的值，只有声明它的模块能造，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），只剩上面的声明写法。`default_seed_records()` 入口仍做一次运行时校验。
 
 需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
 
@@ -409,7 +415,7 @@ custom key 不在 registry 中，通常按产品策略固定为 string 类型，
 ```rust
 authorize_config_write(actor, key, visibility)?;
 // The cache is a lookup itself; `snapshot()` is test-support only (#613).
-let lookup: &aster_forge_config::system::SyncRuntimeConfig = &runtime_config;
+let lookup: &aster_forge_config::system::SyncRuntimeConfig<Product> = &runtime_config;
 let value: aster_forge_config::system::StorageValue = if is_sealed_secret(key) {
     // Product rules on the plaintext, then the seal; the registry checks the envelope.
     let envelope = seal_config_secret(key, &value)?;
@@ -572,7 +578,7 @@ fn map_store_error(error: aster_forge_config::system::SystemConfigStoreError) ->
 | `ensure_system_value_if_missing` | 同名，返回 `Seeded` |
 | `present_system_config(model, ..)` / `PresentedSystemConfig::from_model` | `entry.present(..)` |
 | `DbError::SystemConfig(SystemConfigError)`、`DbError::system_config_error()` | `SystemConfigStoreError` 的变体 |
-| `SyncRuntimeConfig<system_config::Model>` | `SyncRuntimeConfig`（固定存 `SystemConfigEntry`，没有类型参数，#613） |
+| `SyncRuntimeConfig<system_config::Model>` | `SyncRuntimeConfig<Product>`（固定存 `SystemConfigEntry`；类型参数是 registry 的标记类型，#613） |
 
 ## API 值和展示脱敏
 
@@ -648,7 +654,7 @@ impl aster_forge_config::system::SettingValue for TexturePreviewEngine {
 }
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
     /// The texture preview renderer.
     pub const TEXTURE_PREVIEW_ENGINE: TexturePreviewEngine =
         ("texture_preview_engine", || TexturePreviewEngine::Skin3d);
@@ -774,14 +780,14 @@ use aster_forge_auth::tokens::TokenLifetime;
 use aster_forge_config::system::{ConfigReadError, SyncConfigSnapshot};
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
     pub const AUTH_ACCESS_TOKEN_TTL_SECS: TokenLifetime =
         ("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
     pub const AUTH_REFRESH_TOKEN_TTL_SECS: TokenLifetime =
         ("auth_refresh_token_ttl_secs", || DEFAULT_REFRESH);
 }
 
-fn token_lifetimes(values: &SyncConfigSnapshot) -> Result<TokenLifetimes, ConfigReadError> {
+fn token_lifetimes(values: &SyncConfigSnapshot<Product>) -> Result<TokenLifetimes, ConfigReadError> {
     Ok(TokenLifetimes {
         access: AUTH_ACCESS_TOKEN_TTL_SECS.read(values)?,
         refresh: AUTH_REFRESH_TOKEN_TTL_SECS.read(values)?,
@@ -791,11 +797,11 @@ fn token_lifetimes(values: &SyncConfigSnapshot) -> Result<TokenLifetimes, Config
 
 ### 派生值 `DerivedConfig`
 
-每个请求都要用、又要从几个 key 解析出来的值（认证 policy、CORS policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建。构建函数是 `fn(&SyncConfigSnapshot) -> Result<D, ConfigReadError>`，用 `ConfigKey::read` 读设置；不会失败的构建直接返回 `Ok`。
+每个请求都要用、又要从几个 key 解析出来的值（认证 policy、CORS policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建。构建函数是 `fn(&SyncConfigSnapshot<R>) -> Result<D, ConfigReadError>`（`R` 是缓存的 registry；`DerivedConfig<D>` 本身没有 `R`），用 `ConfigKey::read` 读设置；不会失败的构建直接返回 `Ok`。
 
 ```rust
 struct RuntimeConfig {
-    values: Arc<SyncRuntimeConfig>,
+    values: Arc<SyncRuntimeConfig<Product>>,
     token_lifetimes: DerivedConfig<TokenLifetimes>,
 }
 
@@ -830,9 +836,9 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 
 `replace` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
-一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey::read` 接收 `ConfigValueLookup`：`SyncRuntimeConfig`、`SyncConfigSnapshot`，测试数据可以用 `HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包。跨字段校验（`ConfigDependencyValidator`）拿到的也是 `&dyn ConfigValueLookup`，读兄弟设置同样用 `ConfigKey::read`。
+一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey<T, R>::read` 接收同一个 registry 的 `ConfigValueLookup<R>`：`SyncRuntimeConfig<R>`、`SyncConfigSnapshot<R>`；测试数据（`HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包）要经 `REGISTRY.lookup(data)` 包一层，这样测试里也照样检查 registry。跨字段校验（`ConfigDependencyValidator<R>`）拿到的是 `&dyn ConfigValueLookup<R>`，读兄弟设置同样用 `ConfigKey::read`。
 
-`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（两个 `compile_fail` doctest 证明）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig`；“上一个有效值”用 `DerivedConfig`，不要自己写。
+`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（`compile_fail,E0603` doctest 证明 `Seal` 在 crate 外叫不出来）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig<Product>`；“上一个有效值”用 `DerivedConfig`，不要自己写。
 
 产品侧仍然保留：
 
@@ -979,7 +985,7 @@ runtime
     .reload_subscription(
         ConfigCheck {
             store: &system_config_store, // 连接 writer
-            cache: &runtime_values,      // 回调写入的 SyncRuntimeConfig
+            cache: &*runtime_values,     // 回调写入的 SyncRuntimeConfig<Product>（Arc 要解引用）
         },
         move || {
             let state = state.clone();

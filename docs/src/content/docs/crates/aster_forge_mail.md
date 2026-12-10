@@ -93,7 +93,7 @@ use aster_forge_mail::{MailTemplateSubject, SmtpHost};
 use aster_forge_utils::setting::Switch;
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
     pub const MAIL_SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     pub const MAIL_SECURITY: Switch = ("mail_security", || Switch::from(true));
     pub const PASSWORD_RESET_SUBJECT: MailTemplateSubject =

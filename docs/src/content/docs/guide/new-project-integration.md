@@ -341,7 +341,7 @@ Forge 承接：
 
 ```rust
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
     pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", DisplayText::default)
         .in_category("site.branding")
         .visible_to(ConfigVisibility::Public);
@@ -405,7 +405,7 @@ config_sync.publish_reload([saved.key.clone()]).await?;
 config_sync
     .reload_subscription(
         // 定期检查丢失的通知：连接 writer 的 store，和回调写入的 SyncRuntimeConfig
-        ConfigCheck { store: &system_config_store, cache: &runtime_values },
+        ConfigCheck { store: &system_config_store, cache: &*runtime_values },
         {
             let state = state.clone();
             move || {
