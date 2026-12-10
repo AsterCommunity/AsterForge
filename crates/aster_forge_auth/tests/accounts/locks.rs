@@ -102,19 +102,6 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
         None,
         "awaiting activation"
     );
-    execute(
-        &db,
-        &format!(
-            "UPDATE {TABLE} SET email_standing = 'awaiting_claim' WHERE id = {}",
-            pending.id()
-        ),
-    )
-    .await;
-    assert_eq!(
-        signed_in(&db, &store, &passkey_of(&pending)).await,
-        None,
-        "awaiting a claim"
-    );
     for (standing, proven_at) in [("unchecked", "NULL"), ("proven", "created_at")] {
         execute(
             &db,

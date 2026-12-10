@@ -273,7 +273,7 @@ cutover: stop old instances before the new one migrates. (#139)
   RemovesCredentials, LinkNotValid}`, for the reset page before its form) and
   `AccountFlows::confirm_password_reset(link, new_password, ctx)`, the one way a reset link sets a
   password (`PasswordReset::{Reset(ResetDone), PasswordTooLong, LinkNotValid}`). A dead link, or
-  one the account no longer takes (disabled, awaiting a claim, another address, past its
+  one the account no longer takes (disabled, another address, past its
   registration window, password sign-in off), is refused before any hash; the new password is
   hashed once outside the lock with the verifier's runtime; under the account's lock, within the
   `DeliveryDeadline`, the account is checked again, `PasswordSignIn` read from the policy now (a
@@ -372,8 +372,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `RequirePasswordChange` signs the account out everywhere; new sessions are restricted to the
     change and bearer sessions refused;
   - `TemporaryPassword(&NewPasswordHash, OtherWaysIn::{Keep, Remove})` sets it with a change due,
-    ends the sessions and the outstanding reset links, mails the "password changed" notice, turns
-    an account awaiting a claim assumed, and with `Remove` runs `remove_credentials_in`; a
+    ends the sessions and the outstanding reset links, mails the "password changed" notice, and
+    with `Remove` runs `remove_credentials_in`; a
     disabled account is refused. The hash comes from the new public
     `CredentialVerifier::hash_new_password`, within the sign-in's password limit: the one way to
     set an account's password (the reset uses it too);
@@ -484,7 +484,7 @@ cutover: stop old instances before the new one migrates. (#139)
     itself. The
     guarantee covers TOTP and recovery codes; an instance's email-code requirement stays the
     product's until Forge has email codes.
-  - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
+  - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`,
     `Unchecked`, `Assumed`, `Proven { at }`), `NewStanding` (only `AwaitingActivation` and
     `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`,
     `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
@@ -1953,6 +1953,13 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **No awaiting-claim standing until prepared accounts exist (#230)** — `EmailStanding` and
+  `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
+  aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a
+  `CorruptRow`, as any value the store doesn't write; a temporary password no longer changes the
+  standing; a reset is mailed to any active account the rows allow.
+  **Breaking for the unreleased API:** match arms on `AwaitingClaim` go.
 
 - **`aster_forge_webdav`: a PROPPATCH on a protected property answers 403 with
   `DAV:cannot-modify-protected-property` (breaking, #661)** — RFC 4918 §9.2.1 and §16, applied to
