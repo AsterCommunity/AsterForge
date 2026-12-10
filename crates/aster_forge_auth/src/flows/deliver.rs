@@ -528,11 +528,15 @@ impl<H: AccountHooks> Inner<H> {
             .hooks
             .flow_mail(mail, context)
             .map_err(FlowError::Hook)?;
-        // Forge's, whatever the product composed: the mail's own key, and the account's address
-        // as read under its lock.
+        // Forge's, whatever the product composed: the mail's own key, the account's address as
+        // read under its lock, and the supersede (#149): a link or an address-taken notice
+        // mailed again replaces the unsent one before it; a notice of a change never does (each
+        // reports its own change). Exact, as the flow holds the account's lock before it reads
+        // anything.
         let outbox_row = MailOutboxCreate {
             idempotency_key: mail.idempotency_key().clone(),
             to_address: mail.account().email().to_owned(),
+            supersede: mail.supersede(),
             ..outbox_row
         };
         // The key is this mail's own and new: a row already present is a fault.

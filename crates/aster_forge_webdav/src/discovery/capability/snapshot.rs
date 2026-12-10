@@ -11,11 +11,11 @@ use crate::wire::request::{DavBodyPolicy, DavMethod, DavMethodSet};
 use super::error::{DavCapabilityPlanError, DavMethodGateError};
 use super::validate::{
     extension_methods_for_declaration, header_value, render_dasl_header, render_dav_header,
-    render_patch_formats, validate_base_methods, validate_compliance, validate_extension_methods,
-    validate_extensions, validate_writes, versioning_live_property, versioning_report,
+    validate_base_methods, validate_compliance, validate_extension_methods, validate_extensions,
+    validate_writes, versioning_live_property, versioning_report,
 };
 use super::{
-    DavCapabilityDeclaration, DavPatchCapability, DavPatchFormat, DavResourceState,
+    DavCapabilityDeclaration, DavPrivateUpdateRangeCapability, DavResourceState,
     DavWriteCapabilities,
 };
 
@@ -126,7 +126,8 @@ impl DavCapabilitySnapshot {
         self.dasl.as_ref()
     }
 
-    /// Returns the rendered `Accept-Patch` header value, when patch formats are declared.
+    /// Returns the rendered `Accept-Patch` header value, when the sabre/dav partial update is
+    /// declared.
     #[must_use]
     pub fn accept_patch_header(&self) -> Option<&HeaderValue> {
         self.accept_patch.as_ref()
@@ -136,13 +137,6 @@ impl DavCapabilitySnapshot {
     #[must_use]
     pub const fn writes(&self) -> DavWriteCapabilities {
         self.declaration.writes
-    }
-
-    pub(crate) const fn patch_formats(&self) -> Option<&'static [DavPatchFormat]> {
-        match self.declaration.writes.patch {
-            DavPatchCapability::Disabled => None,
-            DavPatchCapability::Formats(formats) => Some(formats),
-        }
     }
 
     /// Returns whether `MS-Author-Via` may be advertised for compatibility.
@@ -236,10 +230,16 @@ pub fn plan_capabilities(
     let allow = header_value(&declaration.methods.render())?;
     let dav = render_dav_header(&declaration)?;
     let dasl = render_dasl_header(&declaration)?;
-    let accept_patch = match declaration.writes.patch {
-        DavPatchCapability::Disabled => None,
-        DavPatchCapability::Formats(formats) => Some(header_value(&render_patch_formats(formats))?),
-    };
+    // RFC 5789 §3.1: `Accept-Patch` lists the patch document formats the resource accepts: the
+    // sabre/dav partial update, the one Forge runs.
+    let accept_patch =
+        if declaration.writes.private_update_range == DavPrivateUpdateRangeCapability::Disabled {
+            None
+        } else {
+            Some(HeaderValue::from_static(
+                crate::methods::patch::SABREDAV_PARTIAL_UPDATE,
+            ))
+        };
     let mut live_properties = DavLivePropertySet::empty();
     let mut reports = DavReportSet::empty();
     let mut preferences = DavPreferenceSet::empty();

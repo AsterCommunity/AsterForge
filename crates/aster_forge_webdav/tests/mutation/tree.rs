@@ -153,10 +153,10 @@ fn no_step_runs_after_a_failed_tree_attempt() {
                     StatusCode::PRECONDITION_FAILED,
                 ),
                 (
-                    DavMutationStepError::locked(
-                        DavMutationTargetRole::Destination,
-                        DavLockRefusal::TokenNotSubmitted { lock_root },
-                    ),
+                    DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
+                        checked: lock_root.clone(),
+                        lock_root,
+                    }),
                     StatusCode::LOCKED,
                 ),
                 (
@@ -259,12 +259,10 @@ fn declined_tree_continues_node_by_node() {
     let lock_root = DavPath::new("/source/a.txt").unwrap();
     for (operation, _) in TRANSFERS {
         for request in [request(operation), replacement(operation)] {
-            let error = DavMutationStepError::locked(
-                DavMutationTargetRole::Source,
-                DavLockRefusal::TokenNotSubmitted {
-                    lock_root: lock_root.clone(),
-                },
-            );
+            let error = DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
+                lock_root: lock_root.clone(),
+                checked: lock_root.clone(),
+            });
             let port = TreePort {
                 steps: Port::default().failing("/destination/a.txt", error.clone()),
                 ..TreePort::answering(Ok(DavTreeTransferOutcome::Declined))
@@ -564,19 +562,21 @@ fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
         (
             DavLockRefusal::TokenNotSubmitted {
                 lock_root: lock_root(),
+                checked: DavPath::new("/destination/nested/b.txt").unwrap(),
             },
             true,
         ),
         (
             DavLockRefusal::NotUsable {
                 lock_root: lock_root(),
+                checked: DavPath::new("/destination/nested/b.txt").unwrap(),
             },
             false,
         ),
     ] {
         let port = Port::default().failing(
             "/destination/nested/b.txt",
-            DavMutationStepError::locked(DavMutationTargetRole::Destination, refusal),
+            DavMutationStepError::Locked(refusal),
         );
         let outcome = run(request(DavMutationOperation::Move), &port);
         let response =

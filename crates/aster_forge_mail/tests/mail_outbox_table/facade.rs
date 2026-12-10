@@ -20,6 +20,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
         to_address: address.clone(),
         to_name: Some(long("Name ", 255)),
         payload_json: StoredMailPayload::from(format!("{{\"text\":\"{}\"}}", long("p", 60_000))),
+        supersede: MailSupersede::Never,
     };
     let entry = enqueue(&store, &db, full.clone())
         .await

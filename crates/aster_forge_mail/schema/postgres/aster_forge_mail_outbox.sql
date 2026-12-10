@@ -17,6 +17,7 @@ column request_digest bytea NOT NULL
 column sent_at timestamp with time zone
 column state_version bigint NOT NULL DEFAULT 0
 column status character varying(16) NOT NULL
+column supersede_key bytea
 column template_code character varying(64) NOT NULL
 column to_address character varying(255) NOT NULL
 column to_name character varying(255)
@@ -25,6 +26,7 @@ constraint aster_forge_mail_outbox_pkey PRIMARY KEY (id)
 index CREATE INDEX idx_aster_forge_mail_outbox_due ON public.aster_forge_mail_outbox USING btree (status, next_attempt_at, created_at)
 index CREATE INDEX idx_aster_forge_mail_outbox_processing ON public.aster_forge_mail_outbox USING btree (status, claim_stale_at, created_at)
 index CREATE INDEX idx_aster_forge_mail_outbox_sent_at ON public.aster_forge_mail_outbox USING btree (sent_at)
+index CREATE INDEX idx_aster_forge_mail_outbox_supersede ON public.aster_forge_mail_outbox USING btree (supersede_key, status)
 index CREATE UNIQUE INDEX idx_aster_forge_mail_outbox_idempotency_key ON public.aster_forge_mail_outbox USING btree (idempotency_key)
 sequence id bigint start 1 increment 1 min 1 max 9223372036854775807 cache 1
 table r p 

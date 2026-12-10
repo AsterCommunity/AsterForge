@@ -3,7 +3,7 @@
 use std::future::Future;
 
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_mail::MailOutboxCreate;
+use aster_forge_mail::{MailOutboxCreate, MailSupersede};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
@@ -69,6 +69,18 @@ impl FlowMail<'_> {
         match self {
             Self::Link(mail) => mail.key,
             Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.key,
+        }
+    }
+
+    /// Whether the mail replaces the unsent mails of its purpose to the account (#149), as Forge
+    /// sets [`MailOutboxCreate::supersede`] whatever the hook wrote: a link or an address-taken
+    /// notice mailed again makes the unsent one obsolete; a notice of a change reports its own
+    /// change, so it replaces nothing.
+    #[must_use]
+    pub const fn supersede(&self) -> MailSupersede {
+        match self {
+            Self::Link(_) | Self::AddressTaken(_) => MailSupersede::Unsent,
+            Self::PasswordChanged(_) => MailSupersede::Never,
         }
     }
 }

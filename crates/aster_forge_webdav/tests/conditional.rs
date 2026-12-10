@@ -560,9 +560,11 @@ fn plan_request<R: DavIfStateResolver<Target = PathTarget>>(
     head.method = method;
     head.if_header = if_header.cloned();
     futures::executor::block_on(async {
-        let request = DavRequestResource::resolve(resolver, &head)
+        let target = resolver
+            .resolve(head.target())
             .await
             .expect("these resolvers resolve every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         plan_conditionals(resolver, &request, "/webdav", headers, resource).await
     })
 }

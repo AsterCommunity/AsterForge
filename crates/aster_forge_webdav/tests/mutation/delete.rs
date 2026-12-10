@@ -49,12 +49,10 @@ fn delete_prunes_failed_collection_and_continues_sibling() {
         let locked_path = DavPath::new("/source/failed/locked.txt").unwrap();
         let port = Port::default().failing(
             locked_path.as_str(),
-            DavMutationStepError::locked(
-                DavMutationTargetRole::Source,
-                DavLockRefusal::TokenNotSubmitted {
-                    lock_root: DavPath::new("/source/failed/").unwrap(),
-                },
-            ),
+            DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
+                lock_root: DavPath::new("/source/failed/").unwrap(),
+                checked: locked_path.clone(),
+            }),
         );
 
         let outcome = execute_recursive_mutation(

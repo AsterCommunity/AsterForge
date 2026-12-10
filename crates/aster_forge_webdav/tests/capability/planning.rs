@@ -428,7 +428,9 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
         DavResourceState::File,
         &[DavMethod::Options, DavMethod::Patch],
     );
-    patch.writes.patch = DavPatchCapability::Formats(&PATCH_FORMATS);
+    patch.writes.private_update_range = DavPrivateUpdateRangeCapability::XUpdateRange {
+        precondition: DavWritePrecondition::Optional,
+    };
     let patch = plan_capabilities(patch).expect("PATCH snapshot");
     assert_eq!(patch.body_policy(DavMethod::Patch, 128), Ok(None));
 }
