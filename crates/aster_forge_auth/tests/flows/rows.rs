@@ -47,8 +47,8 @@ pub(super) async fn password_reset_rows(backend: Backend) {
     deliver(&world, &requests).await;
 
     let mut mailed: Vec<String> = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .map(|sent| sent.to)
         .collect();
@@ -62,14 +62,14 @@ pub(super) async fn password_reset_rows(backend: Backend) {
     );
     assert!(
         world
-            .hooks
             .mails()
+            .await
             .iter()
             .all(|sent| sent.flow == MailFlow::PasswordReset && !sent.repeat)
     );
     let mut audited: Vec<i64> = world
-        .hooks
         .audits()
+        .await
         .iter()
         .map(|(_, id, _)| id.get())
         .collect();
@@ -109,8 +109,8 @@ pub(super) async fn activation_rows(backend: Backend) {
     )
     .await;
     let mut mailed: Vec<String> = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .map(|sent| sent.to)
         .collect();
@@ -122,8 +122,8 @@ pub(super) async fn activation_rows(backend: Backend) {
     );
     assert!(
         world
-            .hooks
             .mails()
+            .await
             .iter()
             .all(|sent| sent.flow == MailFlow::Activation)
     );
@@ -142,7 +142,7 @@ pub(super) async fn the_allowance_of_new_links_and_repeats(backend: Backend) {
         world.clock.set(at(T0 + 60 * minute));
         deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
     }
-    let mails = world.hooks.mails();
+    let mails = world.mails().await;
     assert_eq!(
         mails.len(),
         3,
