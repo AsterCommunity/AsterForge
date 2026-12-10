@@ -218,7 +218,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - claim 只在行仍可 claim、且自列出以来没被改过时成功，所以 `deliver` 和 hook 拿到的是 claim 之后的行（`Processing`、当前的 `attempt_count`），不是列出时的快照。列出之后被别的 dispatcher 处理过的行，这一轮直接跳过。
   - 标记（包括 `mark_sent` 的每次重试）只在行仍带着本次 claim 的版本时才写。claim 过期后被别的 dispatcher 接管时，旧 claim 的标记一行都不写，接管者的结果保留；把它计入 `DispatchStats::claims_lost`，不调用 `on_sent` / `on_failed`。
   - 选版本号而不是 `processing_started_at` 做 fence：整数比较在三种数据库上都精确，不依赖时钟单调或时间精度；同一个版本号还证明了 claim 到的行就是列出的那一行。
-- **接管窗口由 sender 的发送超时派生（#239）**：发送超时只有一个，归 sender 所有：`MailSender::send_timeout()` 返回 `MailSendTimeout`（`SmtpMailSender::new(settings_provider, timeout)` 构造时给定，`MemoryMailSender` 是 `MailSendTimeout::DEFAULT`）。`MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` 不再有时间参数，是不会失败的 `const fn`。dispatcher 给每次 `deliver`（渲染加 SMTP 发送）套上 sender 的发送超时，超时即放弃（future 被 drop），按一次失败的投递处理，错误为 `mail delivery timed out after <n> ms`。接管窗口 `processing_stale(send_timeout)` = 发送超时 + `mark_sent_retry_delays_ms` 之和 + `MAIL_OUTBOX_TAKEOVER_MARGIN`（60 秒，覆盖 claim/标记语句本身的耗时和 dispatcher 节点之间的时钟偏差）。到窗口结束时，第一个 dispatcher 要么已经标记了这一行，要么已经放弃投递，所以慢 SMTP 不会再造成接管时的重复投递。每次 claim 把自己的截止时间写进 `claim_stale_at`（claim 时间 + 认领者自己 sender 的接管窗口），processing 行在 `claim_stale_at <= now` 后才能被接管：决定窗口的是认领者，不是接管者，发送超时更短的实例不会抢走超时更长的实例还在发送的行。从旧表导入、仍是 processing 的行没有截止时间（它的 dispatcher 在硬切换前已停止），第一次 dispatch 立即可以 claim。dispatch 用的 sender 就是投递用的 sender（`MailOutboxDelivery::send` 只能经它发送），所以限定投递的超时和窗口用的超时是同一个值。`MailOutboxDelivery::send` 成功后，这次尝试就算已发送：之后 `deliver` 返回错误或超时，dispatcher 仍走 `mark_sent`，不会安排一次再发一遍的重试。
+- **接管窗口由 sender 的发送超时派生（#239）**：发送超时只有一个，归 sender 所有：`MailSender::send_timeout()` 返回 `MailSendTimeout`（`SmtpMailSender::new(settings_provider, timeout)` 构造时给定，测试用的 `testing::MemoryMailSender` 是 `MailSendTimeout::DEFAULT`）。`MailOutboxDispatchConfig::new(batch_size, drain_max_rounds, retry_policy)` 不再有时间参数，是不会失败的 `const fn`。dispatcher 给每次 `deliver`（渲染加 SMTP 发送）套上 sender 的发送超时，超时即放弃（future 被 drop），按一次失败的投递处理，错误为 `mail delivery timed out after <n> ms`。接管窗口 `processing_stale(send_timeout)` = 发送超时 + `mark_sent_retry_delays_ms` 之和 + `MAIL_OUTBOX_TAKEOVER_MARGIN`（60 秒，覆盖 claim/标记语句本身的耗时和 dispatcher 节点之间的时钟偏差）。到窗口结束时，第一个 dispatcher 要么已经标记了这一行，要么已经放弃投递，所以慢 SMTP 不会再造成接管时的重复投递。每次 claim 把自己的截止时间写进 `claim_stale_at`（claim 时间 + 认领者自己 sender 的接管窗口），processing 行在 `claim_stale_at <= now` 后才能被接管：决定窗口的是认领者，不是接管者，发送超时更短的实例不会抢走超时更长的实例还在发送的行。从旧表导入、仍是 processing 的行没有截止时间（它的 dispatcher 在硬切换前已停止），第一次 dispatch 立即可以 claim。dispatch 用的 sender 就是投递用的 sender（`MailOutboxDelivery::send` 只能经它发送），所以限定投递的超时和窗口用的超时是同一个值。`MailOutboxDelivery::send` 成功后，这次尝试就算已发送：之后 `deliver` 返回错误或超时，dispatcher 仍走 `mark_sent`，不会安排一次再发一遍的重试。
 - **至少一次投递**：SMTP 没有幂等，邮件流只能在“至少一次”和“至多一次”之间选；验证码和重置密码邮件不能丢，所以是至少一次，重复投递不需要崩溃也会发生：SMTP 服务器可能已经接受了邮件，而本地发送失败或超时（RFC 5321 §4.5.3.2.6），重试会再发一次；dispatcher 在写下 `sent` 之前崩溃（或 `mark_sent` 的重试全部失败）时，接管者也会再投递一次。每封 outbox 邮件带稳定的 `Message-ID`（见 Sender），按 `Message-ID` 去重的服务器和客户端可以把副本显示成同一封邮件；这不保证重复无害，不去重的客户端仍会显示两封。
 - **`claimed_by`（#239）**：每次 claim 在同一条 `UPDATE` 里写入当前进程的 runtime id，只给运维看（`MailOutboxEntry::claimed_by`，管理界面用来找出投递或失败的实例）。它从不参与 fence，也不出现在任何 `WHERE` 里：同一实例两次 claim（自己接管自己过期的 claim）靠版本号区分。sent/retry/failed 标记保留它，记录最后处理这一行的实例。runtime id 由产品在构造 store 时传入：`MailOutboxStore::connect_with(&ready, instance)`，`instance` 是进程启动时 `aster_forge_utils::id::RuntimeId::generate()` 生成一次的值，与 runtime lease 和 `LeasedScheduledRuntimeConfig` 用的是同一个（格式 `runtime-` 加 32 位小写十六进制）。
 
@@ -276,11 +276,11 @@ consumer.drain().await?;
 - `SmtpFailure`、`SmtpFailureKind`
 - `MailSendResult<T>`
 - `SmtpMailSender`
-- `MemoryMailSender`
 - `smtp_sender(settings_provider, timeout)`
-- `memory_sender()`
-- `memory_sender_ref(sender)`
 - `send_rendered_with(sender, settings, to, rendered)`
+- `testing::MemoryMailSender`（feature `test-support`，只放在 `[dev-dependencies]`）
+
+测试用的内存 sender 在 `testing` 模块（#615）。它是一个可以廉价 clone 的句柄，clone 共享同一个消息列表：测试留一份读 `messages()` / `last_message()`，把 `mailbox.sender()`（一个 `Arc<dyn MailSender>`）交给被测代码，不需要 downcast。`MailSender` 没有 `as_any`，生产实现也不用为测试提供任何钩子；原来生产构建里公开的 `memory_sender()`、`memory_sender_ref()` 和根路径的 `MemoryMailSender` 已删除。产品测试的迁移：`let mailbox = MemoryMailSender::default();` 把 `mailbox.sender()` 放进 state，原来 `memory_sender_ref(&state.mail_sender).unwrap().last_message()` 改成 `mailbox.last_message()`。
 
 `MailSender` 除了 `send` 还要求 `send_timeout()`：经这个 sender 的一次投递最长可以运行多久。outbox dispatcher 超过它就放弃投递，并从它派生接管窗口（#239）。`MailSendTimeout::new(duration)` 在构造时校验：为零返回 `MailSendTimeoutError::Zero`，超过 `MailSendTimeout::MAX`（1 小时）返回 `MailSendTimeoutError::TooLong { max_secs }`；启动时构造一次，非法值让启动失败。`MailSendTimeout::DEFAULT` 是 15 秒。
 
@@ -491,18 +491,17 @@ let message = MailMessage {
 
 产品侧仍然负责错误映射、审计、metrics、outbox 状态和业务投递策略。
 
-## Template Registry
+## Template Catalog
 
 源码：`src/template.rs`（`template/catalog.rs`、`template/render.rs`、`template/text.rs`）（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 
 - `MailTemplateDefinition`
-- `MailTemplateRegistry`
-- `MailTemplateCatalog`
-- `MailTemplateCatalogBuilder`
-- `MailTemplateRegistrar`
-- `MailTemplateRegistryError`
+- `MailTemplateCatalog::from_registrars(&[MailTemplateRegistrar])`：唯一的模板注册表，构造时校验
+- `MailTemplateCatalogBuilder::register_all(&'static [MailTemplateDefinition])`：registrar 拿到的参数
+- `MailTemplateRegistrar`（`fn(&mut MailTemplateCatalogBuilder)`）
+- `MailTemplateCatalogError`
 - `TemplateVariableSpec`
 - `TemplateVariableGroup`
 - `TemplateVariableItem`
@@ -512,11 +511,14 @@ let message = MailMessage {
 - `render_placeholders(template, values)`（单遍扫描替换：值里出现的 `{{key}}` 不会被二次展开，未知或未闭合的 token 保持字面）
 - `html_to_text(html)`（head/script/style/title 内容剔除，闭合标签弹到最近匹配项以容错误嵌套；HTML 实体单遍解码，`&amp;` 最后处理避免双重解码）
 
-Forge 不定义任何产品模板 code，也不解析产品 payload。产品侧把自己的模板注册成静态定义：
+模板注册表只有一个（#615）：`MailTemplateCatalog`，构造即校验。原来的 `MailTemplateRegistry`（静态 slice，构造时不校验，要另外调 `validate()`）、`MailTemplateCatalog::builder()`、`MailTemplateCatalogBuilder::new()`/`register()`/`build()` 已删除，`MailTemplateRegistryError` 改名为 `MailTemplateCatalogError`（thiserror）。
+
+Forge 不定义任何产品模板 code，也不解析产品 payload。每个子系统把自己的模板写成静态定义，导出一个 registrar；产品启动时构造一次 catalog，注册有误就拒绝启动：
 
 ```rust
 use aster_forge_mail::{
-    MailTemplateCode, MailTemplateDefinition, MailTemplateRegistry, TemplateVariableSpec,
+    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCode, MailTemplateDefinition,
+    TemplateVariableSpec,
 };
 
 const USERNAME: TemplateVariableSpec = TemplateVariableSpec::new(
@@ -524,74 +526,43 @@ const USERNAME: TemplateVariableSpec = TemplateVariableSpec::new(
     "settings_template_variable_username_label",
     "settings_template_variable_username_desc",
 );
-const SITE_NAME: TemplateVariableSpec = TemplateVariableSpec::new(
-    "site_name",
-    "settings_template_variable_site_name_label",
-    "settings_template_variable_site_name_desc",
-);
-const WELCOME_VARIABLES: &[TemplateVariableSpec] = &[USERNAME, SITE_NAME];
-const DEFINITIONS: &[MailTemplateDefinition] = &[MailTemplateDefinition::new(
+const WELCOME_VARIABLES: &[TemplateVariableSpec] = &[USERNAME];
+const ACCOUNT_TEMPLATES: &[MailTemplateDefinition] = &[MailTemplateDefinition::new(
     MailTemplateCode::new("welcome"),
     "mail_template",
     "settings_mail_template_group_welcome",
     WELCOME_VARIABLES,
 )];
-
-let registry = MailTemplateRegistry::new(DEFINITIONS);
-registry.validate()?;
-let groups = registry.variable_groups();
-```
-
-如果一个产品由多个子系统分别提供模板，可以用 `MailTemplateCatalogBuilder` 做组合注册。这样主程序只负责装配，子系统自己导出自己的静态 definitions：
-
-```rust
-use aster_forge_mail::{MailTemplateCatalog, MailTemplateCode, MailTemplateDefinition};
-
-// 单个定义用 `static`：code 里的 `Cow` 让 `const` 无法在 `register(&...)` 处提升为 `&'static`。
-static ACCOUNT_TEMPLATE: MailTemplateDefinition = MailTemplateDefinition::new(
-    MailTemplateCode::new("account_welcome"),
-    "mail_template",
-    "settings_mail_template_group_account_welcome",
-    &[],
-);
-
-static BILLING_TEMPLATE: MailTemplateDefinition = MailTemplateDefinition::new(
+// 只有一个定义的子系统用一个元素的 `static` 数组：code 里的 `Cow` 让单个 `const` 无法提升为 `&'static`。
+static BILLING_TEMPLATES: [MailTemplateDefinition; 1] = [MailTemplateDefinition::new(
     MailTemplateCode::new("billing_invoice"),
     "mail_template",
     "settings_mail_template_group_billing_invoice",
     &[],
-);
+)];
 
-let mut builder = MailTemplateCatalog::builder();
-builder.register(&ACCOUNT_TEMPLATE);
-builder.register(&BILLING_TEMPLATE);
-let catalog = builder.build()?;
-```
-
-如果子系统导出注册函数，可以让 Forge 统一执行这些 registrar：
-
-```rust
 fn register_account_templates(builder: &mut MailTemplateCatalogBuilder) {
-    builder.register(&ACCOUNT_TEMPLATE);
+    builder.register_all(ACCOUNT_TEMPLATES);
 }
 
 fn register_billing_templates(builder: &mut MailTemplateCatalogBuilder) {
-    builder.register(&BILLING_TEMPLATE);
+    builder.register_all(&BILLING_TEMPLATES);
 }
 
 let catalog = MailTemplateCatalog::from_registrars(&[
     register_account_templates,
     register_billing_templates,
 ])?;
+let groups = catalog.variable_groups();
 ```
 
-`build()` 会校验：
+`from_registrars` 按顺序运行 registrar，然后校验：
 
-- 模板 code 不能重复（code 本身的格式由 `MailTemplateCode` 在构造时保证）；
+- 模板 code 不能重复（code 本身的格式由 `MailTemplateCode` 在构造时保证），跨 registrar 也算；
 - 同一个模板里的变量 key 不能为空；
 - 同一个模板里的变量 key 不能重复。
 
-静态 `MailTemplateRegistry` 适合一个模块集中维护模板列表；`MailTemplateCatalogBuilder` 适合以后 Forge/Yggdrasil/Drive 这种多子系统注册模板的接入方式。
+产品调用点：Ygg `src/services/mail/template.rs` 已经是 `from_registrars(&[register_mail_templates])`，不变；Drive 原来的 `const MAIL_TEMPLATE_REGISTRY: MailTemplateRegistry = MailTemplateRegistry::new(MAIL_TEMPLATE_DEFINITIONS)` 加启动时 `validate_template_registry()`，改为一个 registrar `builder.register_all(MAIL_TEMPLATE_DEFINITIONS)`，启动时 `from_registrars` 一次并放进 state（或 `OnceLock`），查找改用 `catalog.get(code)`。
 
 产品侧仍然负责：
 

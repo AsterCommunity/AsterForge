@@ -435,6 +435,10 @@ impl MailOutboxStore {
             .map_err(MailOutboxStoreError::Clock)?;
         let claim_stale_at = claim_deadline(now, processing_stale);
         aster_forge_db::pause_point!("mail_outbox_claim.read");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one outbox row by id, fenced on its state version (the single-statement claim, #603)"
+        )]
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,
@@ -486,6 +490,10 @@ impl MailOutboxStore {
         fence: ClaimFence,
         sent_at: DateTime<Utc>,
     ) -> Result<MailOutboxMark> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one outbox row by its claim fence"
+        )]
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,
@@ -523,6 +531,10 @@ impl MailOutboxStore {
         next_attempt_at: DateTime<Utc>,
         last_error: &str,
     ) -> Result<MailOutboxMark> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one outbox row by its claim fence"
+        )]
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,
@@ -557,6 +569,10 @@ impl MailOutboxStore {
         failed_at: DateTime<Utc>,
         last_error: &str,
     ) -> Result<MailOutboxMark> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: one outbox row by its claim fence"
+        )]
         let result = Entity::update_many()
             .col_expr(
                 Column::Status,

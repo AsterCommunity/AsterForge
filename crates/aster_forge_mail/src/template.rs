@@ -5,8 +5,8 @@ mod render;
 mod text;
 
 pub use catalog::{
-    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,
-    MailTemplateRegistry, MailTemplateRegistryError, TemplateVariableGroup, TemplateVariableItem,
+    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCatalogError,
+    MailTemplateDefinition, MailTemplateRegistrar, TemplateVariableGroup, TemplateVariableItem,
     TemplateVariableSpec,
 };
 pub use render::{RenderedMail, TemplatePlaceholderSet, render_placeholders, render_template};

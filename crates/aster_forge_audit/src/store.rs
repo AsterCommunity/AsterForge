@@ -421,6 +421,10 @@ impl AuditLogStore {
         let Some(cutoff) = retention_cutoff(now, retention) else {
             return Ok(0);
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR3: several rows: the retention delete by created_at"
+        )]
         let result = Entity::delete_many()
             .filter(Column::CreatedAt.lt(cutoff))
             .exec(&self.db)

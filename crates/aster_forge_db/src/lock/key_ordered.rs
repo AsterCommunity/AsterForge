@@ -181,14 +181,8 @@ where
                     continue;
                 }
                 written += match &write {
-                    Write::Delete => E::delete_many().filter(row).exec(txn).await?.rows_affected,
-                    Write::Update(set) => {
-                        set(E::update_many())
-                            .filter(row)
-                            .exec(txn)
-                            .await?
-                            .rows_affected
-                    }
+                    Write::Delete => delete_row::<E>(txn, row).await?,
+                    Write::Update(set) => update_row(txn, set, row).await?,
                 };
             }
             Ok(written)
@@ -214,6 +208,38 @@ enum Write<S> {
 /// The primary-key columns of `E`, in key order.
 fn key_columns<E: EntityTrait>() -> impl Iterator<Item = E::Column> {
     E::PrimaryKey::iter().map(PrimaryKeyToColumn::into_column)
+}
+
+/// Deletes the one row `row` names (its full primary key and the recheck): whether it did, as a
+/// count.
+async fn delete_row<E: EntityTrait>(
+    txn: &impl InTransaction,
+    row: Condition,
+) -> Result<u64, DbErr> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the primitive itself: one statement per full primary key, in key order"
+    )]
+    let deleted = E::delete_many().filter(row).exec(txn).await?.rows_affected;
+    Ok(deleted)
+}
+
+/// Updates the one row `row` names (its full primary key and the recheck) with what `set` adds.
+async fn update_row<E: EntityTrait>(
+    txn: &impl InTransaction,
+    set: impl Fn(UpdateMany<E>) -> UpdateMany<E>,
+    row: Condition,
+) -> Result<u64, DbErr> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the primitive itself: one statement per full primary key, in key order"
+    )]
+    let updated = set(E::update_many())
+        .filter(row)
+        .exec(txn)
+        .await?
+        .rows_affected;
+    Ok(updated)
 }
 
 /// The row of `key`: each primary-key column equal to its value.
