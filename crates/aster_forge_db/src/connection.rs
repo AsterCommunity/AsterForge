@@ -3,6 +3,7 @@
 use crate::ExecuteSql as _;
 use crate::metrics::{DbMetricsRecorder, DbQueryMetric, SharedDbMetricsRecorder};
 use crate::{DbConfigProblem, DbError, DriverError, DriverStage, Result, retry};
+use aster_forge_utils::url::CredentialedUrl;
 use sea_orm::{ConnectOptions, DatabaseBackend, DatabaseConnection};
 
 // The split `SQLite` reader pool, which needs the `SQLite` driver.
@@ -16,96 +17,6 @@ mod writable;
 
 pub use server::{ServerVersion, UnsupportedServer};
 
-/// Database connection URL input.
-#[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum DatabaseUrl {
-    /// A complete database URL, credentials percent-encoded in it.
-    Url(String),
-    /// A base URL without userinfo plus raw credentials that Forge injects safely.
-    Credentials {
-        /// Absolute database URL without username or password.
-        base_url: String,
-        /// Raw username, without percent encoding.
-        #[serde(default, skip_serializing)]
-        username: Option<String>,
-        /// Raw password, without percent encoding.
-        #[serde(default, skip_serializing)]
-        password: Option<String>,
-    },
-}
-
-impl DatabaseUrl {
-    /// Creates a separated-credentials database URL input.
-    pub fn credentials(
-        base_url: impl Into<String>,
-        username: Option<String>,
-        password: Option<String>,
-    ) -> Self {
-        Self::Credentials {
-            base_url: base_url.into(),
-            username,
-            password,
-        }
-    }
-
-    /// Returns the complete URL when this input is one.
-    #[must_use]
-    pub fn as_url(&self) -> Option<&str> {
-        match self {
-            Self::Url(url) => Some(url),
-            Self::Credentials { .. } => None,
-        }
-    }
-
-    /// Returns the complete URL mutably when this input is one.
-    pub fn as_url_mut(&mut self) -> Option<&mut String> {
-        match self {
-            Self::Url(url) => Some(url),
-            Self::Credentials { .. } => None,
-        }
-    }
-
-    fn resolve(&self) -> Result<String> {
-        match self {
-            Self::Url(url) => Ok(url.clone()),
-            Self::Credentials {
-                base_url,
-                username,
-                password,
-            } => aster_forge_utils::url::url_with_credentials(
-                base_url,
-                username.as_deref(),
-                password.as_deref(),
-                "database base URL",
-            )
-            .map(std::convert::Into::into)
-            .map_err(|error| DbError::Config(DbConfigProblem::BaseUrl(error))),
-        }
-    }
-}
-
-impl std::fmt::Debug for DatabaseUrl {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Url(_) => formatter.write_str("DatabaseUrl::Url(<redacted>)"),
-            Self::Credentials { .. } => formatter.write_str("DatabaseUrl::Credentials(<redacted>)"),
-        }
-    }
-}
-
-impl From<String> for DatabaseUrl {
-    fn from(url: String) -> Self {
-        Self::Url(url)
-    }
-}
-
-impl From<&str> for DatabaseUrl {
-    fn from(url: &str) -> Self {
-        Self::Url(url.to_string())
-    }
-}
-
 /// The default [`DatabaseConfig::pool_size`] and [`DatabaseConfigInput::pool_size`].
 pub const DEFAULT_POOL_SIZE: u32 = 10;
 
@@ -117,8 +28,9 @@ pub const DEFAULT_RETRY_COUNT: u32 = 3;
 /// [`DatabaseConfigInput::resolve`] turns into this.
 #[derive(Clone, Debug)]
 pub struct DatabaseConfig {
-    /// Database URL understood by SeaORM/sqlx.
-    pub url: DatabaseUrl,
+    /// Database URL understood by SeaORM/sqlx: a complete URL, or a base URL plus raw
+    /// credentials.
+    pub url: CredentialedUrl,
     /// Maximum pool size for non-SQLite connections and `SQLite` reader pools.
     pub pool_size: u32,
     /// Number of retries for connection establishment.
@@ -126,10 +38,11 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// A config for `url` with [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
-    pub fn new(url: impl Into<String>) -> Self {
+    /// A config for `url` (a URL string, or [`CredentialedUrl::Credentials`] for a base URL plus
+    /// raw credentials) with [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
+    pub fn new(url: impl Into<CredentialedUrl>) -> Self {
         Self {
-            url: DatabaseUrl::Url(url.into()),
+            url: url.into(),
             pool_size: DEFAULT_POOL_SIZE,
             retry_count: DEFAULT_RETRY_COUNT,
         }
@@ -148,20 +61,6 @@ impl DatabaseConfig {
     pub fn validate(&self) -> Result<()> {
         validate_url(&self.url)?;
         validate_pool_size(self.pool_size)
-    }
-
-    /// A config from a base URL and raw credentials, with [`DEFAULT_POOL_SIZE`] and
-    /// [`DEFAULT_RETRY_COUNT`].
-    pub fn with_credentials(
-        base_url: impl Into<String>,
-        username: Option<String>,
-        password: Option<String>,
-    ) -> Self {
-        Self {
-            url: DatabaseUrl::credentials(base_url, username, password),
-            pool_size: DEFAULT_POOL_SIZE,
-            retry_count: DEFAULT_RETRY_COUNT,
-        }
     }
 }
 
@@ -183,7 +82,7 @@ impl DatabaseConfig {
 pub struct DatabaseConfigInput {
     /// The database URL; `None` takes the product's default in [`Self::resolve`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<DatabaseUrl>,
+    pub url: Option<CredentialedUrl>,
     /// Maximum pool size for non-SQLite connections and `SQLite` reader pools.
     pub pool_size: u32,
     /// Number of retries for connection establishment.
@@ -223,7 +122,7 @@ impl DatabaseConfigInput {
     /// # Errors
     ///
     /// The error of [`DatabaseConfig::validate`].
-    pub fn resolve(self, default_url: impl Into<DatabaseUrl>) -> Result<DatabaseConfig> {
+    pub fn resolve(self, default_url: impl Into<CredentialedUrl>) -> Result<DatabaseConfig> {
         let config = DatabaseConfig {
             url: self.url.unwrap_or_else(|| default_url.into()),
             pool_size: self.pool_size,
@@ -234,12 +133,22 @@ impl DatabaseConfigInput {
     }
 }
 
-fn validate_url(url: &DatabaseUrl) -> Result<()> {
-    let url = url.resolve()?;
-    if url.trim().is_empty() {
+/// The configuration key every database URL error names.
+const URL_FIELD: &str = "database.url";
+
+/// The URL to connect to: blank refused first ([`DbConfigProblem::EmptyUrl`]), then the
+/// credentials combined with the base URL ([`DbConfigProblem::BaseUrl`]). Carries the
+/// credentials: never logged.
+pub(super) fn resolve_url(url: &CredentialedUrl) -> Result<String> {
+    if url.is_blank() {
         return Err(DbError::Config(DbConfigProblem::EmptyUrl));
     }
-    require_supported_scheme(&url)
+    url.resolve(URL_FIELD)
+        .map_err(|error| DbError::Config(DbConfigProblem::BaseUrl(error)))
+}
+
+fn validate_url(url: &CredentialedUrl) -> Result<()> {
+    require_supported_scheme(&resolve_url(url)?)
 }
 
 /// A URL scheme Forge connects to, the backend it names and the feature that compiles that
@@ -410,7 +319,7 @@ impl DatabaseOpen {
     /// [`DbError::ServerVersionUnreadable`]. These refuse to start; none is retryable.
     pub async fn open(self) -> Result<DbHandles> {
         self.config.validate()?;
-        let url = self.config.url.resolve()?;
+        let url = resolve_url(&self.config.url)?;
         require_tls_backend(&url)?;
         let retry_config = retry::RetryConfig {
             max_retries: self.config.retry_count,
@@ -588,7 +497,7 @@ impl DbHandles {
             pool_size: 1,
             ..config.clone()
         };
-        let url = config.url.resolve()?;
+        let url = resolve_url(&config.url)?;
         connect_once(&config, &url, self.metrics.clone())
             .await
             .map(Some)

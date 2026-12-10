@@ -7,6 +7,7 @@
 use aster_forge_db::DatabaseConfig;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::temp::{SqliteTestDatabase, TestTempDir, sqlite_database_url};
+use aster_forge_utils::url::CredentialedUrl;
 use sea_orm::{Database, TransactionTrait};
 use tokio::time::{Duration, timeout};
 
@@ -115,14 +116,14 @@ async fn sqlite_url_preserves_spaces_in_native_temp_paths() {
 #[tokio::test]
 async fn unsupported_scheme_never_returns_credentials() {
     for url in [
-        aster_forge_db::DatabaseUrl::from(
+        CredentialedUrl::from(
             "unsupported://secret-user:secret-password@localhost/database".to_owned(),
         ),
-        aster_forge_db::DatabaseUrl::credentials(
-            "unsupported://localhost/database",
-            Some("secret-user".into()),
-            Some("secret-password".into()),
-        ),
+        CredentialedUrl::Credentials {
+            base_url: "unsupported://localhost/database".into(),
+            username: Some("secret-user".into()),
+            password: Some("secret-password".into()),
+        },
     ] {
         let config = DatabaseConfig {
             url,
@@ -151,11 +152,11 @@ async fn retry_diagnostics_redact_separated_credentials() {
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let config = DatabaseConfig {
         // Nothing listens on port 1, so every attempt fails as a retryable connection error.
-        url: aster_forge_db::DatabaseUrl::credentials(
-            "postgres://127.0.0.1:1/db",
-            Some("private-user".into()),
-            Some("private-password#".into()),
-        ),
+        url: CredentialedUrl::Credentials {
+            base_url: "postgres://127.0.0.1:1/db".into(),
+            username: Some("private-user".into()),
+            password: Some("private-password#".into()),
+        },
         pool_size: 1,
         retry_count: 1,
     };

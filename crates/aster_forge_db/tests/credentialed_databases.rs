@@ -7,6 +7,7 @@ use aster_forge_db::DatabaseConfig;
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
+use aster_forge_utils::url::CredentialedUrl;
 use url::Url;
 
 /// Opens the writer only, as these tests need a bare connection.
@@ -52,11 +53,11 @@ async fn postgres_connects_with_raw_reserved_password() {
         .await;
     let username = user.name().to_owned();
 
-    let mut config = DatabaseConfig::with_credentials(
-        base_url_without_userinfo(container.admin_url()),
-        Some(username.clone()),
-        Some(RAW_PASSWORD.to_string()),
-    );
+    let mut config = DatabaseConfig::new(CredentialedUrl::Credentials {
+        base_url: (base_url_without_userinfo(container.admin_url())).into(),
+        username: Some(username.clone()),
+        password: Some(RAW_PASSWORD.to_string()),
+    });
     config.retry_count = 0;
     let database = connect(&config)
         .await
@@ -71,11 +72,11 @@ async fn postgres_connects_with_raw_reserved_password() {
         .expect("PostgreSQL pool should close");
 
     let wrong_password = "wrong#postgres-secret";
-    let mut wrong_config = DatabaseConfig::with_credentials(
-        base_url_without_userinfo(container.admin_url()),
-        Some(username.clone()),
-        Some(wrong_password.to_string()),
-    );
+    let mut wrong_config = DatabaseConfig::new(CredentialedUrl::Credentials {
+        base_url: (base_url_without_userinfo(container.admin_url())).into(),
+        username: Some(username.clone()),
+        password: Some(wrong_password.to_string()),
+    });
     wrong_config.retry_count = 0;
     let error = connect(&wrong_config)
         .await
@@ -105,11 +106,12 @@ async fn mysql_connects_with_raw_reserved_password() {
     user.grant_all_on(&test_database).await;
     let username = user.name().to_owned();
 
-    let mut config = DatabaseConfig::with_credentials(
-        base_url_for_database_without_userinfo(container.root_url(), &database_name),
-        Some(username.clone()),
-        Some(RAW_PASSWORD.to_string()),
-    );
+    let mut config = DatabaseConfig::new(CredentialedUrl::Credentials {
+        base_url: (base_url_for_database_without_userinfo(container.root_url(), &database_name))
+            .into(),
+        username: Some(username.clone()),
+        password: Some(RAW_PASSWORD.to_string()),
+    });
     config.retry_count = 0;
     let database = connect(&config)
         .await
@@ -121,11 +123,12 @@ async fn mysql_connects_with_raw_reserved_password() {
     database.close().await.expect("MySQL pool should close");
 
     let wrong_password = "wrong#mysql-secret";
-    let mut wrong_config = DatabaseConfig::with_credentials(
-        base_url_for_database_without_userinfo(container.root_url(), &database_name),
-        Some(username.clone()),
-        Some(wrong_password.to_string()),
-    );
+    let mut wrong_config = DatabaseConfig::new(CredentialedUrl::Credentials {
+        base_url: (base_url_for_database_without_userinfo(container.root_url(), &database_name))
+            .into(),
+        username: Some(username.clone()),
+        password: Some(wrong_password.to_string()),
+    });
     wrong_config.retry_count = 0;
     let error = connect(&wrong_config)
         .await

@@ -8,7 +8,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_redis::{RedisClientError, RedisConnectionPolicy, RedisEndpoint};
+use aster_forge_redis::{RedisClientError, RedisConnectionPolicy};
+use aster_forge_utils::url::CredentialedUrl;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::rustls::ServerConfig;
@@ -24,7 +25,8 @@ const POLICY: RedisConnectionPolicy = RedisConnectionPolicy {
 
 /// The first connection's driver error for `url`.
 async fn first_connection_error(url: String) -> aster_forge_redis::RedisDriverError {
-    let client = aster_forge_redis::client(&RedisEndpoint::Url(url)).expect("client");
+    let client =
+        aster_forge_redis::client(&CredentialedUrl::Url(url), "redis.endpoint").expect("client");
     match aster_forge_redis::connection_manager(client, POLICY).await {
         Ok(_) => panic!("the connection must fail"),
         Err(RedisClientError::Connect(error)) => error,

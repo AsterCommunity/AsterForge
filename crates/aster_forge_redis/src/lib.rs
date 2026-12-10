@@ -18,8 +18,9 @@
 //!   `rustls::ClientConfig::builder()`, which uses rustls's process default, and rustls derives
 //!   that default from its features because `aster_forge_tls` guarantees exactly one provider.
 //!
-//! The crate also owns what those crates used to repeat: turning a [`RedisEndpoint`] (a complete
-//! URL, or a base URL plus raw credentials) into a [`redis::Client`], and building a
+//! The crate also owns what those crates used to repeat: turning an endpoint (an
+//! [`aster_forge_utils::url::CredentialedUrl`]: a complete URL, or a base URL plus raw
+//! credentials) into a [`redis::Client`], and building a
 //! [`ConnectionManager`] with explicit timeouts and reconnect limits ([`RedisConnectionPolicy`]).
 //! Errors never contain the URL or the credentials: a redis-rs error is kept as a
 //! [`RedisDriverError`], which prints only its kind and code and owns the one Redis
@@ -57,41 +58,13 @@ pub use redis::aio::ConnectionManager;
 /// Whether this build has a Redis TLS backend.
 const TLS_COMPILED: bool = cfg!(any(feature = "rustls-aws-lc-rs", feature = "native-tls"));
 
-/// Where to connect: a complete Redis URL, or a base URL plus raw credentials.
-#[derive(Clone, PartialEq, Eq)]
-pub enum RedisEndpoint {
-    /// A complete URL, credentials included and already percent-encoded.
-    Url(String),
-    /// A base URL without userinfo, plus the raw ACL username and password. `username = None`
-    /// with a password is the password-only form of deployments without ACL users.
-    Credentials {
-        /// Absolute Redis URL without username or password.
-        base_url: String,
-        /// Raw ACL username.
-        username: Option<String>,
-        /// Raw password.
-        password: Option<String>,
-    },
-}
-
-impl std::fmt::Debug for RedisEndpoint {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // URLs carry credentials; never print them.
-        match self {
-            Self::Url(_) => formatter.write_str("RedisEndpoint::Url([REDACTED])"),
-            Self::Credentials { .. } => {
-                formatter.write_str("RedisEndpoint::Credentials([REDACTED])")
-            }
-        }
-    }
-}
-
 /// Why a Redis client or connection could not be built. Neither `Display` nor `Debug` shows the
 /// URL or the credentials, and every source is safe to log.
 #[derive(Debug, thiserror::Error)]
 pub enum RedisClientError {
-    /// The base URL and credentials could not be combined (no host, userinfo already present,
-    /// or a scheme that takes no credentials). The source names the rule, not the values.
+    /// The endpoint is blank, or its base URL and credentials could not be combined (no host,
+    /// userinfo already present, or a scheme that takes no credentials). The source names the
+    /// configuration key and the rule, never the values.
     #[error("invalid Redis endpoint")]
     InvalidEndpoint(#[source] aster_forge_utils::UtilsError),
     /// redis-rs rejected the URL.
@@ -112,29 +85,21 @@ const TLS_SCHEMES: [(&str, &str); 2] = [
     ("valkeys", "a `valkeys://` Redis endpoint"),
 ];
 
-/// Builds a client for `endpoint`. No connection is opened.
+/// Builds a client for `endpoint`, the configuration key `field` (e.g. `"cache.endpoint"`). No
+/// connection is opened.
 ///
 /// # Errors
 ///
-/// [`RedisClientError::InvalidEndpoint`] when the base URL and credentials don't combine,
-/// [`RedisClientError::Tls`] for a TLS endpoint without a TLS backend, and
-/// [`RedisClientError::InvalidUrl`] when redis-rs rejects the URL.
-pub fn client(endpoint: &RedisEndpoint) -> Result<redis::Client, RedisClientError> {
-    let url = match endpoint {
-        RedisEndpoint::Url(url) => url.clone(),
-        RedisEndpoint::Credentials {
-            base_url,
-            username,
-            password,
-        } => aster_forge_utils::url::url_with_credentials(
-            base_url,
-            username.as_deref(),
-            password.as_deref(),
-            "Redis base URL",
-        )
-        .map_err(RedisClientError::InvalidEndpoint)?
-        .into(),
-    };
+/// [`RedisClientError::InvalidEndpoint`] naming `field` when the endpoint is blank or the base URL
+/// and credentials don't combine, [`RedisClientError::Tls`] for a TLS endpoint without a TLS
+/// backend, and [`RedisClientError::InvalidUrl`] when redis-rs rejects the URL.
+pub fn client(
+    endpoint: &aster_forge_utils::url::CredentialedUrl,
+    field: &'static str,
+) -> Result<redis::Client, RedisClientError> {
+    let url = endpoint
+        .resolve(field)
+        .map_err(RedisClientError::InvalidEndpoint)?;
     if !TLS_COMPILED && let Some(what) = tls_scheme(&url) {
         return Err(RedisClientError::Tls(TlsNotCompiled {
             krate: "aster_forge_redis",

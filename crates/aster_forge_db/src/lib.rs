@@ -48,7 +48,7 @@ pub mod transaction;
 
 pub use connection::{
     DEFAULT_POOL_SIZE, DEFAULT_RETRY_COUNT, Database, DatabaseConfig, DatabaseConfigInput,
-    DatabaseOpen, DatabaseUrl, DbHandles, ServerVersion, UnsupportedServer, ping_database,
+    DatabaseOpen, DbHandles, ServerVersion, UnsupportedServer, ping_database,
 };
 pub use driver::{DriverCode, DriverError, DriverStage, SqlState};
 pub use metrics::{
@@ -487,10 +487,11 @@ pub enum DbError {
 /// A database configuration [`DbError::Config`] refused before connecting.
 #[derive(Debug, thiserror::Error)]
 pub enum DbConfigProblem {
-    /// The database URL is empty or only whitespace.
-    #[error("invalid database configuration: the database URL is empty")]
+    /// The database URL (`database.url`) is empty or only whitespace: no database is configured.
+    #[error("invalid database configuration: the database URL (`database.url`) is empty")]
     EmptyUrl,
-    /// The base URL of [`connection::DatabaseUrl::Credentials`] cannot take the credentials: it
+    /// The base URL of [`aster_forge_utils::url::CredentialedUrl::Credentials`] cannot take the
+    /// credentials: it
     /// is not an absolute URL with a host, already has userinfo, or refuses a user name or
     /// password. The source says which; it names no part of the URL.
     #[error("invalid database configuration: the database base URL cannot take the credentials")]

@@ -1,9 +1,10 @@
 use super::{first_close_error, normalize_database_url};
 #[cfg(feature = "sqlite")]
 use crate::ExecuteSql as _;
-use crate::connection::{DatabaseConfig, DatabaseConfigInput, DatabaseUrl};
+use crate::connection::{DatabaseConfig, DatabaseConfigInput};
 #[cfg(feature = "sqlite")]
 use aster_forge_test::temp::SqliteTestDatabase;
+use aster_forge_utils::url::CredentialedUrl;
 use sea_orm::DbErr;
 #[cfg(feature = "sqlite")]
 use sea_orm::{ConnectionTrait, TransactionTrait};
@@ -69,7 +70,11 @@ fn a_url_requiring_tls_needs_a_backend() {
 fn defaults_are_shared() {
     let configs = [
         DatabaseConfig::new("sqlite::memory:"),
-        DatabaseConfig::with_credentials("postgres://db.example/app", None, None),
+        DatabaseConfig::new(CredentialedUrl::Credentials {
+            base_url: "postgres://db.example/app".into(),
+            username: None,
+            password: None,
+        }),
         DatabaseConfigInput::default()
             .resolve("sqlite::memory:")
             .unwrap(),
@@ -107,11 +112,11 @@ fn resolve_takes_the_section_url_or_the_default() {
     let config = input.resolve("sqlite::memory:").unwrap();
     assert_eq!(
         config.url,
-        DatabaseUrl::credentials(
-            "postgres://db.example/app",
-            Some("u".to_owned()),
-            Some("p".to_owned()),
-        )
+        CredentialedUrl::Credentials {
+            base_url: "postgres://db.example/app".into(),
+            username: Some("u".to_owned()),
+            password: Some("p".to_owned())
+        }
     );
     assert_eq!((config.pool_size, config.retry_count), (20, 3));
     let defaulted = serde_json::from_str::<DatabaseConfigInput>(r#"{"retry_count": 0}"#)
@@ -135,7 +140,7 @@ fn validation_of_the_input_and_the_resolved_config() {
 
     DatabaseConfigInput::default().validate().unwrap();
     let empty = DatabaseConfigInput {
-        url: Some(DatabaseUrl::Url(" ".to_owned())),
+        url: Some(CredentialedUrl::Url(" ".to_owned())),
         ..DatabaseConfigInput::default()
     };
     let empty_url = |error: DbError| {
@@ -218,7 +223,7 @@ fn supported_schemes_of_compiled_backends_pass_validation() {
 async fn uncompiled_backends_are_refused_before_connecting() {
     for (url, backend, feature, compiled) in SUPPORTED_URLS {
         let input = DatabaseConfigInput {
-            url: Some(DatabaseUrl::from(url)),
+            url: Some(CredentialedUrl::from(url)),
             ..DatabaseConfigInput::default()
         };
         if compiled {
@@ -273,17 +278,17 @@ async fn uncompiled_backends_are_refused_before_connecting() {
 #[tokio::test]
 async fn unsupported_schemes_are_rejected_before_connecting() {
     for (url, scheme) in [
-        DatabaseUrl::from("mariadb://user:secret@db.example/app"),
-        DatabaseUrl::from("MariaDB://db.example/app"),
-        DatabaseUrl::credentials(
-            "mariadb://db.example/app",
-            Some("user".to_owned()),
-            Some("secret".to_owned()),
-        ),
-        DatabaseUrl::from("mssql://db.example/app"),
-        DatabaseUrl::from("data.db"),
-        DatabaseUrl::from("user:secret@db.example/app"),
-        DatabaseUrl::from("user:secret@db.example/app?next=https://example.com"),
+        CredentialedUrl::from("mariadb://user:secret@db.example/app"),
+        CredentialedUrl::from("MariaDB://db.example/app"),
+        CredentialedUrl::Credentials {
+            base_url: "mariadb://db.example/app".into(),
+            username: Some("user".to_owned()),
+            password: Some("secret".to_owned()),
+        },
+        CredentialedUrl::from("mssql://db.example/app"),
+        CredentialedUrl::from("data.db"),
+        CredentialedUrl::from("user:secret@db.example/app"),
+        CredentialedUrl::from("user:secret@db.example/app?next=https://example.com"),
     ]
     .into_iter()
     .zip([
@@ -343,19 +348,19 @@ async fn unsupported_schemes_are_rejected_before_connecting() {
 #[test]
 fn credentialed_database_url_is_resolved_and_debug_is_redacted() {
     let raw_password = "db#[]{}^+=*@:/?%\u{5bc6}\u{7801}";
-    let input = DatabaseUrl::credentials(
-        "postgres://db.example:5432/app?sslmode=require",
-        Some("app-user".to_string()),
-        Some(raw_password.to_string()),
-    );
+    let input = CredentialedUrl::Credentials {
+        base_url: "postgres://db.example:5432/app?sslmode=require".into(),
+        username: Some("app-user".to_string()),
+        password: Some(raw_password.to_string()),
+    };
 
-    let resolved = input.resolve().unwrap();
+    let resolved = crate::connection::resolve_url(&input).unwrap();
     assert!(resolved.starts_with("postgres://app-user:"));
     assert!(resolved.ends_with("@db.example:5432/app?sslmode=require"));
     assert!(!resolved.contains(raw_password));
 
     let debug = format!("{input:?}");
-    assert_eq!(debug, "DatabaseUrl::Credentials(<redacted>)");
+    assert_eq!(debug, "CredentialedUrl::Credentials(<redacted>)");
     assert!(!debug.contains(raw_password));
 }
 
@@ -363,18 +368,18 @@ fn credentialed_database_url_is_resolved_and_debug_is_redacted() {
 fn credentialed_database_url_deserializes_without_serializing_secrets() {
     let raw_username = "app-user@example.com";
     let raw_password = "db#[]{}^+=*@:/?%secret";
-    let input: DatabaseUrl = serde_json::from_str(&format!(
+    let input: CredentialedUrl = serde_json::from_str(&format!(
             r#"{{"base_url":"postgres://db.example:5432/app","username":"{raw_username}","password":"{raw_password}"}}"#,
         ))
         .unwrap();
 
     assert_eq!(
         input,
-        DatabaseUrl::credentials(
-            "postgres://db.example:5432/app",
-            Some(raw_username.to_string()),
-            Some(raw_password.to_string()),
-        )
+        CredentialedUrl::Credentials {
+            base_url: "postgres://db.example:5432/app".into(),
+            username: Some(raw_username.to_string()),
+            password: Some(raw_password.to_string())
+        }
     );
 
     let serialized = serde_json::to_string(&input).unwrap();
@@ -387,11 +392,11 @@ fn credentialed_database_url_deserializes_without_serializing_secrets() {
 #[tokio::test]
 async fn invalid_credentialed_database_url_is_a_typed_configuration_error() {
     let raw_password = "raw#database-secret";
-    let mut config = DatabaseConfig::with_credentials(
-        "postgres://existing@db.example/app",
-        Some("replacement".to_string()),
-        Some(raw_password.to_string()),
-    );
+    let mut config = DatabaseConfig::new(CredentialedUrl::Credentials {
+        base_url: "postgres://existing@db.example/app".into(),
+        username: Some("replacement".to_string()),
+        password: Some(raw_password.to_string()),
+    });
     config.retry_count = 10;
 
     let error = super::Database::connect(&config).open().await.unwrap_err();

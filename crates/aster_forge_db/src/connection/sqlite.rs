@@ -18,7 +18,7 @@ pub(super) async fn connect_reader(
     config: &DatabaseConfig,
     metrics: Option<&SharedDbMetricsRecorder>,
 ) -> Result<Option<DatabaseConnection>> {
-    let url = normalize_database_url(&config.url.resolve()?);
+    let url = normalize_database_url(&super::resolve_url(&config.url)?);
     let split = ReaderPool::of(&url);
     aster_forge_logging::debug!(
         split = split == ReaderPool::Split,
