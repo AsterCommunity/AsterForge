@@ -1973,6 +1973,26 @@ cutover: stop old instances before the new one migrates. (#139)
   `cleanup_task_temp_dir_for_task` (were `.._in_root`) return nothing: they never failed (a
   failure is logged at WARN). `prepare_task_temp_dir` (was `prepare_task_temp_dir_in_root`) fails
   only when creating the directory fails.
+- **`aster_forge_webdav`: a PROPPATCH on a protected property answers 403 with
+  `DAV:cannot-modify-protected-property` (breaking, #661)** — RFC 4918 §9.2.1 and §16, applied to
+  the quota properties by RFC 4331 §3/§4. The reason travels typed from the plan to the
+  `propstat`; a 403 is never read back as "protected".
+  - New `DavProppatchOutcome { Protected, Status(StatusCode) }`. `plan_atomic_proppatch` returns
+    `DavProppatchAtomicPlan::outcomes` (was `statuses: Vec<StatusCode>`): a protected property is
+    `Protected`, the others `Status(424)`, or all `Status(200)`.
+  - `build_proppatch_item` takes `(DavProppatchOutcome, DavXmlElement)` (was `(u16, ..)`). Only
+    `Protected` writes `<D:error><D:cannot-modify-protected-property/></D:error>`, after the
+    `propstat`'s status (§14.22: `propstat (prop, status, error?, responsedescription?)`). A
+    product's own 403 (`Status(StatusCode::FORBIDDEN)`) stays bare, in a separate `propstat`.
+  - `DavPropStat` gains `error: Option<DavErrorCondition>`, written by the Multi-Status writer and
+    by DeltaV's nested responses. New `DavErrorCondition::CannotModifyProtectedProperty`.
+
+  | Before | After |
+  | --- | --- |
+  | `plan.statuses` | `plan.outcomes` |
+  | `build_proppatch_item(href, [(status.as_u16(), element)])` | `build_proppatch_item(href, [(outcome, element)])`; a product's own refusal is `DavProppatchOutcome::Status(status)` |
+  | `DavPropStat { status, properties }` | `DavPropStat { status, properties, error: None }` |
+
 - **`aster_forge_webdav`, `aster_forge_xml`: both WebDAV transports take the origin the same way,
   and XML refuses every DTD with no switch (breaking, #619)** — the Actix transport took the
   request's origin from `connection_info()`, which trusts `Forwarded` and `X-Forwarded-*`, while the

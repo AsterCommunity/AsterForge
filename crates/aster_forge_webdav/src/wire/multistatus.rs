@@ -530,6 +530,10 @@ fn write_propstat<W: Write>(
     }
     writer.end_element()?;
     write_status(writer, propstat.status)?;
+    // RFC 4918 §14.22: `propstat (prop, status, error?, responsedescription?)`.
+    if let Some(error) = &propstat.error {
+        write_error(writer, error)?;
+    }
     Ok(writer.end_element()?)
 }
 
