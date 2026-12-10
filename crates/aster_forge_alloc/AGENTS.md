@@ -11,7 +11,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 - This crate owns the system-allocator tracking wrapper and the unified `stats()` surface.
 - Products still own `#[global_allocator]` selection, platform allocator configuration, alert thresholds, metric names, and diagnostic APIs.
-- The distinction between `jemalloc` and `jemalloc-stats` is explicit. Do not silently change the zero-value degradation contract when only the former is enabled.
+- The distinction between `jemalloc` and `jemalloc-stats` is explicit. With only the former, `stats()` reports every field as `None`; keep it so. `AllocStats` fields are present per allocator, never relabelled: a field means the same quantity in every build.
 
 ## Change Constraints
 

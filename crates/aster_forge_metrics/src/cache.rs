@@ -24,7 +24,7 @@ crate::product_metrics! {
 /// | `RedisCircuitOpened { reason }` | `aster.cache.redis.circuit.transitions` | `state="opened"`, `reason="unavailable"` / `"timeout"` |
 /// | `RedisCircuitClosed` | `aster.cache.redis.circuit.transitions` | `state="closed"` |
 /// | `RedisCommandFailed { operation }` | `aster.cache.redis.command.failures` | `operation` |
-/// | `StartupFellBackToMemory` | `aster.cache.startup.fallbacks` | none |
+/// | `StartedOnLocalFallback` | `aster.cache.startup.fallbacks` | none |
 /// | `GroupDeletesCollapsed` | `aster.cache.group.delete.collapses` | none |
 /// | `Gcra(..)` | `aster.cache.gcra.events` | `event="redis_unavailable"` / `"fallback_used"` / `"capacity_exhausted"`, and `source="backend"` / `"local_fallback"` for a full bucket map |
 ///
@@ -74,11 +74,14 @@ impl CacheMetricsRecorder for CacheClientMetrics {
             CacheEvent::RedisCommandFailed { operation } => {
                 metrics.command_failures.inc(&[operation], 1);
             }
-            CacheEvent::StartupFellBackToMemory => metrics.startup_fallbacks.inc(&[], 1),
+            CacheEvent::StartedOnLocalFallback => metrics.startup_fallbacks.inc(&[], 1),
             CacheEvent::GroupDeletesCollapsed => metrics.group_delete_collapses.inc(&[], 1),
             CacheEvent::Gcra(event) => {
                 let (event, source) = match event {
                     GcraEvent::RedisUnavailable => ("redis_unavailable", ""),
+                    GcraEvent::RedisUnfit => ("redis_unfit", ""),
+                    GcraEvent::ChecksDeferred => ("checks_deferred", ""),
+                    GcraEvent::LateChecksFailed => ("late_checks_failed", ""),
                     GcraEvent::FallbackUsed => ("fallback_used", ""),
                     GcraEvent::CapacityExhausted { source } => (
                         "capacity_exhausted",

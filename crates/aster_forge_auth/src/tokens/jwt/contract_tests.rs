@@ -16,7 +16,7 @@ struct Clocked {
 
 fn clocked(key: JwtKey, domain: JwtDomain, at: i64, ids: Arc<dyn IdSource>) -> Clocked {
     Clocked {
-        signer: JwtSigner::new(key, domain, ids),
+        signer: JwtSigner::with_ids(key, domain, ids),
         at,
     }
 }

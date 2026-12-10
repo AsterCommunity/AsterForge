@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, CacheMetrics, MemoryCache};
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password_with_policy,
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
@@ -46,7 +45,7 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        "test:login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),
@@ -67,7 +66,7 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
 #[tokio::test]
 async fn every_outcome_is_one_debug_event_without_the_credential() {
     let verifier = verifier().await;
-    let hash = hash_password_with_policy(PASSWORD, &policy()).unwrap();
+    let hash = hash_password(PASSWORD, &policy()).unwrap();
     let source: IpAddr = "198.51.100.77".parse().unwrap();
     let attempt = |identifier, password| CredentialAttempt {
         identifier,
@@ -159,7 +158,7 @@ async fn every_outcome_is_one_debug_event_without_the_credential() {
 #[tokio::test]
 async fn a_verified_credential_hides_the_account_and_identifier_in_debug() {
     let verifier = verifier().await;
-    let hash = hash_password_with_policy(PASSWORD, &policy()).unwrap();
+    let hash = hash_password(PASSWORD, &policy()).unwrap();
     let outcome = verifier
         .verify(
             CredentialAttempt {
@@ -214,7 +213,7 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        "test:login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),
@@ -230,7 +229,7 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
     let verifier = CredentialVerifier::new(hasher, backoff, ExactAccounts)
         .await
         .unwrap();
-    let hash = hash_password_with_policy(PASSWORD, &policy()).unwrap();
+    let hash = hash_password(PASSWORD, &policy()).unwrap();
     let source: IpAddr = "198.51.100.77".parse().unwrap();
     let attempt = |identifier, password| CredentialAttempt {
         identifier,

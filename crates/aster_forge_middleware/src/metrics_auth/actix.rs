@@ -157,7 +157,7 @@ impl MetricsBasicAuth {
                     credentials.username().as_bytes(),
                     self.config.username.as_bytes(),
                 );
-                verification.is_valid && username_matches
+                verification.is_valid() && username_matches
             }
             Err(PasswordWorkError::Busy) => {
                 // Capacity, not a fault: a scrape burst saturates the budget by design.

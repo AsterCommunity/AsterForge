@@ -282,59 +282,59 @@ impl Default for PasswordHashPolicy {
     }
 }
 
-/// Detailed result of password verification.
+/// Detailed result of password verification: one of three outcomes, so a mismatch that "needs
+/// a rehash" cannot be expressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PasswordHashVerification {
+pub enum PasswordHashVerification {
+    /// The password does not match the stored hash.
+    Mismatch,
+    /// The password matches, and the hash uses the policy's work factor.
+    Match,
+    /// The password matches, and the hash should be replaced with one at the policy's work
+    /// factor.
+    MatchNeedsRehash,
+}
+
+impl PasswordHashVerification {
     /// Whether the password matched the stored hash.
-    pub is_valid: bool,
-    /// Whether a matching password should be hashed again with the current work factor.
-    pub needs_rehash: bool,
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        matches!(self, Self::Match | Self::MatchNeedsRehash)
+    }
+
+    /// Whether a matching password should be hashed again with the policy's work factor.
+    #[must_use]
+    pub const fn needs_rehash(self) -> bool {
+        matches!(self, Self::MatchNeedsRehash)
+    }
 }
 
-/// Hashes a password with the default RFC 9106 second recommended policy.
-///
-/// # Errors
-///
-/// Returns an error when the default Argon2 parameters cannot be constructed or hashing fails.
-pub fn hash_password(password: &str) -> Result<String> {
-    hash_password_with_policy(password, &PasswordHashPolicy::default())
-}
-
-/// Hashes a password with an explicit policy and a fresh random salt.
+/// Hashes a password with `policy` and a fresh random salt. [`PasswordHashPolicy::default`] is
+/// the RFC 9106 second recommended work factor.
 ///
 /// # Errors
 ///
 /// Returns an error when the policy's Argon2 parameters are invalid or the password-hash operation
 /// fails.
-pub fn hash_password_with_policy(password: &str, policy: &PasswordHashPolicy) -> Result<String> {
+pub fn hash_password(password: &str, policy: &PasswordHashPolicy) -> Result<String> {
     password_hasher(policy.work_factor)?
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
         .map_err(|error| CryptoError::PasswordHashing(error.into()))
 }
 
-/// Verifies a password with the default policy.
+/// Verifies a password against a stored hash under `policy`, and reports whether a matching hash
+/// needs to be hashed again with `policy`'s work factor ([`PasswordHashVerification::needs_rehash`]):
+/// a caller that stores the new hash on a match upgrades old hashes as users sign in.
 ///
 /// Malformed, unsupported, or over-budget hashes return an error. Only a genuine password
-/// mismatch returns `Ok(false)`.
-///
-/// # Errors
-///
-/// Returns an error when the stored PHC string is malformed, uses unsupported parameters, exceeds
-/// the default verification budget, or the Argon2 verifier fails for a reason other than password
-/// mismatch.
-pub fn verify_password(password: &str, hash: &str) -> Result<bool> {
-    verify_password_with_policy(password, hash, &PasswordHashPolicy::default())
-        .map(|verification| verification.is_valid)
-}
-
-/// Verifies a password with an explicit policy and reports whether a matching hash needs upgrade.
+/// mismatch returns [`PasswordHashVerification::Mismatch`].
 ///
 /// # Errors
 ///
 /// Returns an error when the stored PHC string is malformed, unsupported, outside `policy`'s
 /// verification limits, or the Argon2 verifier fails for a reason other than password mismatch.
-pub fn verify_password_with_policy(
+pub fn verify_password(
     password: &str,
     hash: &str,
     policy: &PasswordHashPolicy,
@@ -345,14 +345,9 @@ pub fn verify_password_with_policy(
     let needs_rehash = password_hash_needs_rehash(&parsed, &params, policy.work_factor)?;
 
     match password_hasher(policy.work_factor)?.verify_password(password.as_bytes(), &parsed) {
-        Ok(()) => Ok(PasswordHashVerification {
-            is_valid: true,
-            needs_rehash,
-        }),
-        Err(PasswordHashError::PasswordInvalid) => Ok(PasswordHashVerification {
-            is_valid: false,
-            needs_rehash: false,
-        }),
+        Ok(()) if needs_rehash => Ok(PasswordHashVerification::MatchNeedsRehash),
+        Ok(()) => Ok(PasswordHashVerification::Match),
+        Err(PasswordHashError::PasswordInvalid) => Ok(PasswordHashVerification::Mismatch),
         Err(error) => Err(CryptoError::PasswordHashing(error.into())),
     }
 }

@@ -1,5 +1,7 @@
 use aster_forge_validation::identity::login::LoginIdentifier;
 
+use aster_forge_utils::reverse_dns::ReverseDns;
+
 use super::*;
 use aster_forge_utils::setting::{Bounds, SettingError};
 
@@ -312,8 +314,6 @@ fn keys_are_the_canonical_identifier_and_bucket_sources() {
 /// identifiers.
 #[test]
 fn exact_keys_are_the_namespace_and_the_value_as_given() {
-    use aster_forge_utils::reverse_dns::ReverseDns;
-
     use crate::credentials::ExactIdentifier;
 
     const WEBDAV: ReverseDns = ReverseDns::new("com.example.drive.webdav");
@@ -393,12 +393,12 @@ async fn foreign_values_are_ignored() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
-        namespace: Arc::from("ns"),
+        namespace: ReverseDns::new("com.example.ns"),
         clock: Arc::clone(&clock),
     };
     let guard = LoginBackoff::new(
         Arc::clone(&store.cache),
-        "ns",
+        ReverseDns::new("com.example.ns"),
         LoginBackoffPolicy::default(),
         clock,
     );
@@ -462,11 +462,11 @@ fn key_debug_and_cache_keys_hide_identifier_and_source() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
-        namespace: Arc::from("ns"),
+        namespace: ReverseDns::new("com.example.ns"),
         clock: Arc::new(aster_forge_utils::time::SystemClock),
     };
     for cache_key in [store.counter_key(&key, 1), store.deadline_key(&key)] {
-        assert!(cache_key.starts_with("ns:"));
+        assert!(cache_key.starts_with("com.example.ns:"));
         assert!(!cache_key.contains("alice") && !cache_key.contains("198.51"));
     }
     assert_ne!(store.counter_key(&key, 1), store.counter_key(&key, 2));

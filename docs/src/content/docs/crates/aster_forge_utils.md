@@ -264,20 +264,6 @@ assert!(audit.is_within(&FORGE));
 
 `TempFileGuard` 和 `TempDirGuard` 用于测试或临时流程失败时自动清理。长期资源生命周期不要靠 RAII guard 偷偷控制，产品服务应该显式管理。
 
-### text
-
-主要 API：
-
-- `char_count(value)`
-- `truncate_utf8_to_max_bytes(value, max_bytes)`
-
-`char_count` 统计的是 Unicode scalar value，不是 grapheme cluster。它适合现有 Aster
-服务里“最多 N 个 `chars()`”这种规则；如果产品要按用户感知字符处理，需要在产品侧另设
-Unicode segmentation 策略。
-
-`truncate_utf8_to_max_bytes` 用于保守的字节限制，例如文件名、任务展示名、外部错误摘要等。
-它不会截断到非法 UTF-8 边界。
-
 ### time
 
 Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemClock`、测试的 `ManualClock`），不被直接读：Forge 和产品一律经 `aster_forge_db::clock::Clock` 读时间（#404）。`Clock` 只有两种读法：`now(&held)` 要求锁见证（锁之后读，D1），`now_unlocked(WaitBound)` 写明这次读数之前没有锁、之后的语句可能等什么。产品在启动时用 `Clock::new(time_source.clone())` 建一个句柄，克隆一份传给生成 `ForgeReady` 的调用（`run_product_migrations` 或 `SchemaPreflight::new`；没有默认时钟，#445；store 构造时经 `Verified::into_parts()` 拿到它），另一份留给自己读，整个进程读同一个来源。
@@ -295,10 +281,10 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
 let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-let backoff = LoginBackoff::new(cache.clone(), "auth:login-failure", policy, time_source.clone());
+let backoff = LoginBackoff::new(cache.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
 let limiter = GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?;
-let signer = JwtSigner::new(key.clone(), jwt_policy.clone(), time_source.clone(), Arc::new(RandomIdSource));
-let verifier = JwtVerifier::new(key, jwt_policy, time_source);
+let verifier = JwtVerifier::new(key, jwt_policy, JwtLeeway::secs::<0>(), time_source);
+let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's key and domain
 ```
 
 **直接读系统时钟和时间来源由 clippy 拒绝**（#273、#404）：共享 clippy 契约（aster-automation `contracts/clippy-disallowed-methods.json`）禁止 `chrono::Utc::now`、`chrono::Local::now`、`std::time::SystemTime::now`（门槛 `aster_forge_utils` `0.1.0-beta.1`）和 `aster_forge_utils::time::TimeSource::now`（门槛 `aster_forge_db` `0.1.0-beta.1`，产品没有豁免）。Forge 里只有 `SystemClock` 的实现（和对照它的测试）带 `#[expect(clippy::disallowed_methods, reason = "...")]`；`aster_forge_panic` 默认的崩溃报告时间戳也保留一个（给人看的文本，产品可用 `PanicHookConfig::with_timestamp` 换掉）。需要唯一名字的地方（临时文件、临时目录、multipart boundary）用随机 UUID，不用时间。产品锁到 `aster_forge_utils >= 0.1.0-beta.1` 后经同步收到同样的条目。

@@ -131,8 +131,8 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         .expect("queued");
     running.drain().await;
     let resent = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .rev()
         .find(|sent| sent.flow == MailFlow::Activation)
@@ -155,7 +155,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         ),
         "the link ended with the window"
     );
-    let mailed = mails_of(&world, MailFlow::Activation, "alice@example.com");
+    let mailed = mails_of(&world, MailFlow::Activation, "alice@example.com").await;
     let profile_locks = world.hooks.0.profile_locks.load(Ordering::SeqCst);
     // The resend policy's allowance takes another new link: only the window refuses it.
     let (resending, worker) = world.flows_with(FlowPolicy::new(
@@ -171,7 +171,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         .expect("queued");
     running.drain().await;
     assert_eq!(
-        mails_of(&world, MailFlow::Activation, "alice@example.com"),
+        mails_of(&world, MailFlow::Activation, "alice@example.com").await,
         mailed,
         "no link after the window: the account awaits its removal"
     );
@@ -308,8 +308,8 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
     assert!(find(&world, "user9").await.is_some());
     deliver(&world, &[(MailFlow::Activation, "user9")]).await;
     let mail = world
-        .hooks
         .mails()
+        .await
         .into_iter()
         .find(|sent| sent.flow == MailFlow::Activation && sent.to == "user9@example.com")
         .expect("the activation mail");
@@ -412,8 +412,9 @@ pub(super) async fn a_refusing_trigger_is_skipped() {
 }
 
 /// An account another transaction holds delays the release, never skips it (`PostgreSQL` and
-/// `MySQL`): with alice's account held, a resend for her after the window is refused without
-/// waiting for the lock, and the removal waits for it, then releases her name and carol's (a
+/// `MySQL`): with alice's account held, a resend for her, an activation with her link and a sign-in
+/// after the window all answer without waiting for the lock (none of the paths a registrant
+/// reaches holds it), and the removal waits for it, then releases her name and carol's (a
 /// taken address, the same position in the order) in the same run. Skipping would let alice's
 /// owner hold her name back past carol's, which tells a free address from a taken one.
 #[cfg(feature = "database-container-tests")]
@@ -442,14 +443,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
         ))
         .await
         .expect("hold alice");
-    let (resending, worker) = world.flows();
-    let running = start(worker);
-    resending
-        .request_activation("alice", "request")
-        .expect("queued");
-    tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
-        .await
-        .expect("a resend after the window does not wait for the account's lock");
+    registrant_paths_do_not_wait(&world).await;
 
     let ready = ready_on(&removal_db, &world.clock).await;
     let (removing, _worker) = AccountFlows::new(
@@ -457,6 +451,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
     );
     let session = Session::of(&removal_db).await.unwrap().expect("not SQLite");
     let mut task = tokio::spawn(async move { removing.delete_unactivated(limit()).await });
@@ -792,4 +787,133 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// The release's wait for a held account ends at the policy's delivery deadline (`PostgreSQL` and
+/// `MySQL`): the wait is cancelled on the server, the run ends with `PastDeadline`, and nothing of
+/// the release committed; the next run, once the holder is gone, removes the account.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_release_waits_no_longer_than_the_deadline(backend: Backend) {
+    use aster_forge_auth::flows::FlowError;
+    use aster_forge_db::DbError;
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    world.clock.set(at(T0 + 3600));
+    let holder = independent_connections(&database, 1)
+        .await
+        .pop()
+        .expect("holder");
+    let holding = aster_forge_db::transaction::begin(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET updated_at = updated_at WHERE username = 'alice'"
+        ))
+        .await
+        .expect("hold alice");
+    let (flows, _worker) = world.flows_with(
+        policy(PasswordSignIn::Enabled).with_delivery_deadline(DeliveryDeadline::secs::<1>()),
+    );
+    let ended = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        flows.delete_unactivated(limit()),
+    )
+    .await
+    .expect("the release's wait ends at the deadline");
+    assert!(
+        matches!(
+            ended,
+            Err(FlowError::Database(DbError::PastDeadline { .. }))
+        ),
+        "the run ends past the deadline: {ended:?}"
+    );
+    assert!(name_taken(&world, "alice").await, "nothing was released");
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit");
+    assert_eq!(
+        flows
+            .delete_unactivated(limit())
+            .await
+            .expect("upkeep")
+            .accounts,
+        1,
+        "the next run removes her"
+    );
+    holder.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A resend for alice, a reset of her address, an activation with her (ended) link and a sign-in,
+/// each answered without waiting for her account's lock, which another transaction holds: every
+/// flow's delivery refuses an account past its window before the lock, the link is refused before
+/// the lock, and sign-in never finds an account awaiting activation (a sign-in locks the account
+/// only after the verifier accepted the password, which it never does here).
+#[cfg(feature = "database-container-tests")]
+async fn registrant_paths_do_not_wait(world: &World) {
+    let (resending, worker) = world.flows();
+    let running = start(worker);
+    resending
+        .request_activation("alice", "request")
+        .expect("queued");
+    tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
+        .await
+        .expect("a resend after the window does not wait for the account's lock");
+    let (resetting, worker) = world.flows();
+    let running = start(worker);
+    resetting
+        .request_password_reset("alice@example.com", "request")
+        .expect("queued");
+    tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
+        .await
+        .expect("a reset after the window does not wait for the account's lock");
+    assert_eq!(
+        mails_of(world, MailFlow::PasswordReset, "alice@example.com").await,
+        0,
+        "no reset for an account awaiting its removal"
+    );
+    let link = super::activation::last_link(world, "alice@example.com").await;
+    assert!(
+        matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                confirm(&resending, &link, PASSWORD),
+            )
+            .await
+            .expect("an activation after the window does not wait for the account's lock"),
+            Activation::LinkNotValid
+        ),
+        "the link ended with the window"
+    );
+    let signed_in = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.credentials.verify(
+            aster_forge_auth::credentials::CredentialAttempt {
+                identifier: "alice",
+                password: PASSWORD,
+                source: "192.0.2.1".parse().expect("address"),
+            },
+            |identifier: &aster_forge_validation::identity::login::LoginIdentifier| {
+                let identifier = identifier.clone();
+                let accounts = world.accounts.clone();
+                let db = world.db.clone();
+                async move { accounts.find_login_in(&db, &identifier).await }
+            },
+        ),
+    )
+    .await
+    .expect("a sign-in after the window does not wait for the account's lock")
+    .expect("verified");
+    assert!(
+        !matches!(
+            signed_in,
+            aster_forge_auth::credentials::CredentialOutcome::Accepted(_)
+        ),
+        "an account awaiting activation does not sign in"
+    );
 }
