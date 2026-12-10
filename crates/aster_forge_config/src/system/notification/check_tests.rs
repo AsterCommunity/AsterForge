@@ -45,7 +45,7 @@ fn unavailable() -> ConfigCoreError {
 /// The stored table, this process's cache of it, and what the supervisor did with them.
 pub(super) struct Table {
     rows: Mutex<Vec<SystemConfigEntry>>,
-    cache: SyncRuntimeConfig,
+    cache: SyncRuntimeConfig<()>,
     reads: Mutex<usize>,
     failing_reads: Mutex<bool>,
     failing_reconciles: Mutex<bool>,
@@ -58,7 +58,7 @@ impl Default for Table {
     fn default() -> Self {
         Self {
             rows: Mutex::default(),
-            cache: SyncRuntimeConfig::new(),
+            cache: SyncRuntimeConfig::<()>::new(),
             reads: Mutex::default(),
             failing_reads: Mutex::default(),
             failing_reconciles: Mutex::default(),

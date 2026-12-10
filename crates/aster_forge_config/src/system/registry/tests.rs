@@ -4,8 +4,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use super::{
-    CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSeedRecord, ConfigValueLookup,
-    ConfigValueType, CustomValue, StorageValue,
+    CheckedValue, ConfigDeclaration, ConfigDefinition, ConfigRegistry, ConfigSeedRecord,
+    ConfigValueLookup, ConfigValueType, CustomValue, StorageValue,
 };
 use crate::{
     ConfigCoreError, ConfigValueProblem,
@@ -14,13 +14,15 @@ use crate::{
     },
 };
 
+/// The registry marker of these tests' declarations.
+struct Test;
+
 /// A registry built without the macro's compile-time key checks (duplicate and empty keys are the
-/// cases under test), with an id of its own: a marker type private to each expansion.
+/// cases under test).
 macro_rules! hand_built {
-    ($definitions:expr $(,)?) => {{
-        struct Marker;
-        ConfigRegistry::__from_macro::<Marker>($definitions)
-    }};
+    ($declarations:expr $(,)?) => {
+        ConfigRegistry::__from_macro(&Test, $declarations)
+    };
 }
 
 /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].
@@ -54,31 +56,35 @@ fn default_value() -> Trimmed {
     Trimmed("default".to_owned())
 }
 
-fn require_enabled(lookup: &dyn ConfigValueLookup, key: &str, _value: &str) -> crate::Result<()> {
+fn require_enabled(
+    lookup: &dyn ConfigValueLookup<Test>,
+    key: &str,
+    _value: &str,
+) -> crate::Result<()> {
     match super::stored(lookup, "enabled").as_deref() {
         Some("true") => Ok(()),
         _ => Err(ConfigCoreError::rejected_value(key, RequiresEnabled)),
     }
 }
 
-const PRIMARY_KEY: ConfigKey<Trimmed> = ConfigKey::new("primary", default_value);
-const ENABLED_KEY: ConfigKey<bool> = ConfigKey::new("enabled", || true);
-const DEPENDENT_KEY: ConfigKey<Trimmed> = ConfigKey::new("dependent", default_value);
+const PRIMARY_KEY: ConfigKey<Trimmed, Test> = ConfigKey::new("primary", default_value);
+const ENABLED_KEY: ConfigKey<bool, Test> = ConfigKey::new("enabled", || true);
+const DEPENDENT_KEY: ConfigKey<Trimmed, Test> = ConfigKey::new("dependent", default_value);
 
-const PRIMARY: ConfigDefinition = PRIMARY_KEY
-    .definition()
+const PRIMARY: ConfigDeclaration<Test> = PRIMARY_KEY
+    .declaration()
     .i18n("primary_label", "primary_desc")
     .in_category("general")
     .described("primary setting");
 
-const ENABLED: ConfigDefinition = ENABLED_KEY
-    .definition()
+const ENABLED: ConfigDeclaration<Test> = ENABLED_KEY
+    .declaration()
     .i18n("enabled_label", "enabled_desc")
     .in_category("general")
     .described("enabled flag");
 
-const DEPENDENT: ConfigDefinition = DEPENDENT_KEY
-    .definition()
+const DEPENDENT: ConfigDeclaration<Test> = DEPENDENT_KEY
+    .declaration()
     .i18n("dependent_label", "dependent_desc")
     .validated_with(require_enabled)
     .restart_required()
@@ -88,37 +94,49 @@ const DEPENDENT: ConfigDefinition = DEPENDENT_KEY
     .described("dependent setting");
 
 /// A definition under `key` for the key checks, whatever setting it stands for.
-const fn keyed(key: &'static str) -> ConfigDefinition {
-    ConfigDefinition::of(key, ConfigValueType::String, false, &PRIMARY_KEY).in_category("general")
+const fn keyed(key: &'static str) -> ConfigDeclaration<Test> {
+    ConfigDeclaration::of(ConfigDefinition::of(
+        key,
+        ConfigValueType::String,
+        false,
+        &PRIMARY_KEY,
+    ))
+    .in_category("general")
 }
 
-const DUPLICATE: ConfigDefinition = keyed("primary");
+const DUPLICATE: ConfigDeclaration<Test> = keyed("primary");
 
 #[test]
 fn definition_takes_key_type_and_default_from_the_setting() {
-    assert_eq!(PRIMARY.key(), "primary");
-    assert_eq!(PRIMARY.value_type(), ConfigValueType::String);
-    assert_eq!(PRIMARY.default_storage(), "default");
-    assert_eq!(ENABLED.value_type(), ConfigValueType::Boolean);
-    assert_eq!(ENABLED.default_storage(), "true");
+    assert_eq!(PRIMARY.definition().key(), "primary");
+    assert_eq!(PRIMARY.definition().value_type(), ConfigValueType::String);
+    assert_eq!(PRIMARY.definition().default_storage(), "default");
+    assert_eq!(ENABLED.definition().value_type(), ConfigValueType::Boolean);
+    assert_eq!(ENABLED.definition().default_storage(), "true");
 
     // Unset metadata: a private, system-owned setting without labels.
-    let bare = ENABLED_KEY.definition();
-    assert_eq!(bare.label_i18n_key(), "");
-    assert_eq!(bare.description_i18n_key(), "");
-    assert_eq!(bare.category(), "");
-    assert_eq!(bare.description(), "");
-    assert_eq!(bare.visibility(), ConfigVisibility::Private);
-    assert!(!bare.requires_restart());
-    assert!(!bare.is_sensitive());
+    let bare = ENABLED_KEY.declaration();
+    assert_eq!(bare.definition().label_i18n_key(), "");
+    assert_eq!(bare.definition().description_i18n_key(), "");
+    assert_eq!(bare.definition().category(), "");
+    assert_eq!(bare.definition().description(), "");
+    assert_eq!(bare.definition().visibility(), ConfigVisibility::Private);
+    assert!(!bare.definition().requires_restart());
+    assert!(!bare.definition().is_sensitive());
 
-    assert_eq!(DEPENDENT.label_i18n_key(), "dependent_label");
-    assert_eq!(DEPENDENT.description_i18n_key(), "dependent_desc");
-    assert_eq!(DEPENDENT.category(), "general");
-    assert_eq!(DEPENDENT.description(), "dependent setting");
-    assert_eq!(DEPENDENT.visibility(), ConfigVisibility::Authenticated);
-    assert!(DEPENDENT.requires_restart());
-    assert!(DEPENDENT.is_sensitive());
+    assert_eq!(DEPENDENT.definition().label_i18n_key(), "dependent_label");
+    assert_eq!(
+        DEPENDENT.definition().description_i18n_key(),
+        "dependent_desc"
+    );
+    assert_eq!(DEPENDENT.definition().category(), "general");
+    assert_eq!(DEPENDENT.definition().description(), "dependent setting");
+    assert_eq!(
+        DEPENDENT.definition().visibility(),
+        ConfigVisibility::Authenticated
+    );
+    assert!(DEPENDENT.definition().requires_restart());
+    assert!(DEPENDENT.definition().is_sensitive());
 
     let debug = format!("{DEPENDENT:?}");
     assert!(debug.contains("\"dependent\""), "{debug}");
@@ -137,15 +155,15 @@ fn registry_finds_definitions_by_key() {
 
 #[test]
 fn static_key_validation_accepts_empty_and_single_definition_lists() {
-    const _: () = crate::__assert_unique_config_definition_keys(&[]);
+    const _: () = crate::__assert_unique_config_definition_keys::<Test>(&[]);
     const _: () = crate::__assert_unique_config_definition_keys(&[PRIMARY]);
-    crate::__assert_unique_config_definition_keys(&[]);
+    crate::__assert_unique_config_definition_keys::<Test>(&[]);
     crate::__assert_unique_config_definition_keys(&[PRIMARY]);
 }
 
 #[test]
 fn static_key_validation_distinguishes_lengths_bytes_and_unicode() {
-    const DEFINITIONS: &[ConfigDefinition] = &[
+    const DEFINITIONS: &[ConfigDeclaration<Test>] = &[
         keyed("a"),
         keyed("ab"),
         keyed("ac"),
@@ -213,7 +231,7 @@ fn registry_rejects_unknown_categories() {
 #[test]
 fn registry_normalizes_and_validates_known_values() {
     let registry = hand_built!(&[ENABLED, DEPENDENT]);
-    let lookup = HashMap::from([("enabled".to_string(), "true".to_string())]);
+    let lookup = registry.lookup(HashMap::from([("enabled".to_string(), "true".to_string())]));
 
     assert_eq!(
         registry
@@ -245,7 +263,10 @@ fn registry_normalizes_and_validates_known_values() {
 #[test]
 fn registry_dependency_validation_uses_lookup() {
     let registry = hand_built!(&[ENABLED, DEPENDENT]);
-    let failing_lookup = HashMap::from([("enabled".to_string(), "false".to_string())]);
+    let failing_lookup = registry.lookup(HashMap::from([(
+        "enabled".to_string(),
+        "false".to_string(),
+    )]));
 
     let error = registry
         .normalize_value(&failing_lookup, "dependent", "value")
@@ -260,7 +281,8 @@ fn registry_dependency_validation_uses_lookup() {
 
 #[test]
 fn function_lookup_can_back_runtime_readers() {
-    let lookup = |key: &str| (key == "enabled").then_some("true".to_string());
+    let registry = hand_built!(&[ENABLED]);
+    let lookup = registry.lookup(|key: &str| (key == "enabled").then_some("true".to_string()));
 
     assert_eq!(super::stored(&lookup, "enabled"), Some("true".to_string()));
     assert_eq!(super::stored(&lookup, "missing"), None);
@@ -272,7 +294,11 @@ fn registry_converts_api_values_into_normalized_storage() {
 
     assert_eq!(
         registry
-            .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
+            .value_to_storage_for_key(
+                &registry.lookup(HashMap::<String, String>::new()),
+                "primary",
+                &ConfigValue::from("  x  ")
+            )
             .unwrap()
             .as_str(),
         "x"
@@ -285,7 +311,11 @@ fn registry_converts_registered_and_custom_values_for_storage() {
 
     assert_eq!(
         registry
-            .value_to_storage_for_key(&HashMap::new(), "primary", &ConfigValue::from("  x  "))
+            .value_to_storage_for_key(
+                &registry.lookup(HashMap::<String, String>::new()),
+                "primary",
+                &ConfigValue::from("  x  ")
+            )
             .unwrap(),
         StorageValue::Registered(CheckedValue::new(
             registry.id(),
@@ -297,7 +327,7 @@ fn registry_converts_registered_and_custom_values_for_storage() {
     assert_eq!(
         registry
             .value_to_storage_for_key(
-                &HashMap::new(),
+                &registry.lookup(HashMap::<String, String>::new()),
                 "custom.banner",
                 &ConfigValue::from("  x  ")
             )
@@ -309,7 +339,7 @@ fn registry_converts_registered_and_custom_values_for_storage() {
     );
     assert!(matches!(
         registry.value_to_storage_for_key(
-            &HashMap::new(),
+            &registry.lookup(HashMap::<String, String>::new()),
             "custom.list",
             &ConfigValue::StringArray(vec!["x".to_string()])
         ),
@@ -408,11 +438,11 @@ fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
     use crate::system::SealedSecret;
 
     crate::define_config_registry! {
-        static SEALED;
+        static SEALED: ConfigRegistry<Sealed>;
         const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
     }
     const ENVELOPE: &str = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw";
-    let lookup = HashMap::<String, String>::new();
+    let lookup = SEALED.lookup(HashMap::<String, String>::new());
     let definition = SEALED.require("signing_key").unwrap();
     assert!(definition.is_sealed() && definition.is_sensitive());
 

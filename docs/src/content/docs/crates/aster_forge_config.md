@@ -301,7 +301,7 @@ impl Bounds for RetentionDays {
 impl CountBounds for RetentionDays {}
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY;
+    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
 
     pub const SITE_NAME: String = ("site_name", || "Aster".to_owned())
         .i18n("settings_site_name_label", "settings_site_name_desc")
@@ -354,7 +354,7 @@ impl SettingValue for SiteName {
 }
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY;
+    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
     pub const SITE_NAME: SiteName = ("site_name", || SiteName("Aster".to_owned()));
 }
 ```
@@ -648,7 +648,7 @@ impl aster_forge_config::system::SettingValue for TexturePreviewEngine {
 }
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY;
+    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
     /// The texture preview renderer.
     pub const TEXTURE_PREVIEW_ENGINE: TexturePreviewEngine =
         ("texture_preview_engine", || TexturePreviewEngine::Skin3d);
@@ -774,7 +774,7 @@ use aster_forge_auth::tokens::TokenLifetime;
 use aster_forge_config::system::{ConfigReadError, SyncConfigSnapshot};
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY;
+    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
     pub const AUTH_ACCESS_TOKEN_TTL_SECS: TokenLifetime =
         ("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
     pub const AUTH_REFRESH_TOKEN_TTL_SECS: TokenLifetime =

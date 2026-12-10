@@ -341,7 +341,7 @@ Forge 承接：
 
 ```rust
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY;
+    pub static CONFIG_REGISTRY: ConfigRegistry<ConfigRegistry>;
     pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", DisplayText::default)
         .in_category("site.branding")
         .visible_to(ConfigVisibility::Public);

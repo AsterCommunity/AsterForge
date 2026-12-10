@@ -120,10 +120,14 @@ impl ConfigSyncRuntime {
     /// use aster_forge_config::{ConfigCoreError, Result};
     /// use tokio_util::sync::CancellationToken;
     ///
+    /// aster_forge_config::define_config_registry! {
+    ///     static REGISTRY: ConfigRegistry<Product>;
+    /// }
+    ///
     /// async fn sync(
     ///     runtime: &ConfigSyncRuntime,
     ///     store: &dyn AsyncConfigStore,
-    ///     cache: &SyncRuntimeConfig,
+    ///     cache: &SyncRuntimeConfig<Product>,
     ///     shutdown: CancellationToken,
     /// ) -> Result<()> {
     ///     // Loads every row into the cache; derived state follows what `replace` reports.

@@ -16,12 +16,12 @@ use sea_orm::{
 
 #[cfg(doc)]
 use crate::system::CustomValue;
-use crate::system::registry::ConfigSeedRecord;
+use crate::system::registry::{ConfigSeedRecord, StoreRegistry};
 use crate::{
     ConfigCoreError,
     system::{
         CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType,
-        ConfigVisibility, StorageValue, SyncConfigSnapshot, SystemConfigEntry,
+        ConfigVisibility, StorageValue, SystemConfigEntry,
     },
 };
 
@@ -184,7 +184,7 @@ pub enum Seeded {
 /// declares.
 #[derive(Clone, Copy, Debug)]
 pub struct SystemConfigStoreConfig {
-    registry: &'static ConfigRegistry,
+    registry: &'static dyn StoreRegistry,
     deprecated_keys: &'static [&'static str],
 }
 
@@ -192,8 +192,8 @@ impl SystemConfigStoreConfig {
     /// The product's registry and the deprecated system keys [`SystemConfigStore::ensure_defaults`]
     /// deletes.
     #[must_use]
-    pub const fn new(
-        registry: &'static ConfigRegistry,
+    pub const fn new<R: 'static>(
+        registry: &'static ConfigRegistry<R>,
         deprecated_keys: &'static [&'static str],
     ) -> Self {
         Self {
@@ -277,7 +277,7 @@ impl SystemConfigStoreConfig {
 /// # use aster_forge_config::system::{
 /// #     ConfigRegistry, StorageValue, SyncConfigSnapshot, SystemConfigStore, SystemConfigUpsert,
 /// # };
-/// async fn checked(registry: &ConfigRegistry, store: &SystemConfigStore) {
+/// async fn checked<R>(registry: &ConfigRegistry<R>, store: &SystemConfigStore) {
 ///     let snapshot = SyncConfigSnapshot::from_configs(store.list_all().await.unwrap());
 ///     let value: StorageValue = registry.storage_value(&snapshot, "signup_open", "true").unwrap();
 ///     let _ = store
@@ -553,7 +553,7 @@ impl SystemConfigStore {
         rewrite: impl FnOnce(&str) -> Option<String>,
     ) -> Result<bool> {
         let registry = self.config.registry;
-        if !registry.contains_key(key) {
+        if registry.get(key).is_none() {
             return Err(SystemConfigStoreError::UnregisteredSystemKey {
                 key: key.to_owned(),
             });
@@ -662,17 +662,17 @@ impl SystemConfigStore {
 /// the setting has a dependency validator, which reads them, and against no rows otherwise.
 async fn check_in(
     txn: &impl InTransaction,
-    registry: &ConfigRegistry,
+    registry: &dyn StoreRegistry,
     key: &str,
     value: &str,
 ) -> Result<CheckedValue> {
-    let lookup = if registry.has_dependency_validator(key) {
-        SyncConfigSnapshot::from_configs(list_entries(txn).await?)
+    let rows = if registry.has_dependency_validator(key) {
+        list_entries(txn).await?
     } else {
-        SyncConfigSnapshot::default()
+        Vec::new()
     };
     registry
-        .normalize_value(&lookup, key, value)
+        .check(rows, key, value)
         .map_err(SystemConfigStoreError::RefusedValue)
 }
 
@@ -753,13 +753,13 @@ async fn stamp(clock: &Clock, inserted: Inserted<'_, Entity>) -> Result<()> {
 /// same [`RegistryId`](crate::system::RegistryId)); [`SystemConfigStoreError::ForeignCheckedValue`]
 /// when another registry did, whatever the key.
 fn own_definition(
-    registry: &'static ConfigRegistry,
+    registry: &'static dyn StoreRegistry,
     value: &CheckedValue,
 ) -> Result<&'static ConfigDefinition> {
     // Same registry id, so the same definitions: the index finds the definition the value was
     // checked against.
     (value.registry() == registry.id())
-        .then(|| registry.definitions().get(value.index()))
+        .then(|| registry.definition_at(value.index()))
         .flatten()
         .filter(|definition| definition.key() == value.key())
         .ok_or_else(|| SystemConfigStoreError::ForeignCheckedValue {
@@ -770,7 +770,7 @@ fn own_definition(
 async fn upsert_row(
     txn: &impl InTransaction,
     clock: &Clock,
-    registry: &'static ConfigRegistry,
+    registry: &'static dyn StoreRegistry,
     request: SystemConfigUpsert,
 ) -> Result<SystemConfigEntry> {
     // A placeholder: an inserted row gets its time from `stamp`, after the insert.

@@ -28,7 +28,7 @@ const ARRAY_KEY: &str = "array_key";
 const DEPRECATED_KEY: &str = "deprecated_key";
 
 crate::define_config_registry! {
-    static REGISTRY;
+    static REGISTRY: ConfigRegistry<Registry>;
     const PRIMARY_SETTING: String = (PRIMARY_KEY, || "primary default".to_owned())
         .in_category("site.branding")
         .described("Primary config");
@@ -42,14 +42,14 @@ crate::define_config_registry! {
 crate::define_config_registry! {
     /// Another product's registry: the same `primary_key` (another definition of it, a
     /// boolean) and keys the store's registry does not declare.
-    static OTHER_REGISTRY;
+    static OTHER_REGISTRY: ConfigRegistry<OtherRegistry>;
     const OTHER_PRIMARY: bool = (PRIMARY_KEY, || false);
     const OTHER_UNKNOWN: String = ("unknown_config_key", String::new);
     const OTHER_BANNER: String = ("custom.banner", String::new);
 }
 /// A dependency validator that refuses every value, the default included.
 fn refuse_everything(
-    _: &dyn crate::system::ConfigValueLookup,
+    _: &dyn crate::system::ConfigValueLookup<RefusingRegistry>,
     key: &str,
     _: &str,
 ) -> crate::Result<()> {
@@ -60,7 +60,7 @@ fn refuse_everything(
 }
 crate::define_config_registry! {
     /// A registry whose default its own validator refuses.
-    static REFUSING_REGISTRY;
+    static REFUSING_REGISTRY: ConfigRegistry<RefusingRegistry>;
     const REFUSED: String = ("refused", String::new).validated_with(refuse_everything);
 }
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
@@ -105,14 +105,22 @@ async fn sqlite_store() -> SystemConfigStore {
 /// What the registry makes of `stored` for a registered key: its checked value.
 fn checked(key: &str, stored: &str) -> CheckedValue {
     REGISTRY
-        .normalize_value(&HashMap::<String, String>::new(), key, stored)
+        .normalize_value(
+            &REGISTRY.lookup(HashMap::<String, String>::new()),
+            key,
+            stored,
+        )
         .expect("the write check takes the value")
 }
 
 /// What another registry makes of `stored` for a key it declares.
 fn foreign(key: &str, stored: &str) -> CheckedValue {
     OTHER_REGISTRY
-        .normalize_value(&HashMap::<String, String>::new(), key, stored)
+        .normalize_value(
+            &OTHER_REGISTRY.lookup(HashMap::<String, String>::new()),
+            key,
+            stored,
+        )
         .expect("the other registry's check takes the value")
 }
 
@@ -556,22 +564,26 @@ async fn a_value_another_registry_made_is_refused() {
 /// its own registry only.
 #[tokio::test]
 async fn two_registries_of_one_key_are_two_registries() {
+    /// What `registry` makes of the same text under the same key.
+    fn from<R: 'static>(registry: &ConfigRegistry<R>) -> CheckedValue {
+        registry
+            .normalize_value(
+                &registry.lookup(HashMap::<String, String>::new()),
+                PRIMARY_KEY,
+                "value",
+            )
+            .expect("the check takes the value")
+    }
     crate::define_config_registry! {
-        static FIRST;
+        static FIRST: ConfigRegistry<First>;
         const FIRST_PRIMARY: String = (PRIMARY_KEY, String::new);
     }
     crate::define_config_registry! {
-        static SECOND;
+        static SECOND: ConfigRegistry<Second>;
         const SECOND_PRIMARY: String = (PRIMARY_KEY, String::new);
     }
     assert_ne!(FIRST.id(), SECOND.id());
     assert_eq!(FIRST.id(), FIRST.id(), "an id is stable");
-    let lookup = HashMap::<String, String>::new();
-    let from = |registry: &ConfigRegistry| {
-        registry
-            .normalize_value(&lookup, PRIMARY_KEY, "value")
-            .expect("the check takes the value")
-    };
     assert_ne!(from(&FIRST), from(&SECOND), "same text, another registry");
 
     let store = store_on(

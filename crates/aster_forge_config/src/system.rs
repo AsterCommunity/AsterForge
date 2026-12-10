@@ -49,8 +49,8 @@ pub use notification::{
 };
 pub use record::{PresentedSystemConfig, SystemConfigEntry};
 pub use registry::{
-    CheckedValue, ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
-    ConfigValueLookup, CustomValue, RegistryId, StorageValue,
+    CheckedValue, ConfigDeclaration, ConfigDefinition, ConfigDependencyValidator, ConfigRegistry,
+    ConfigSeedRecord, ConfigValueLookup, CustomValue, RegistryId, RegistryLookup, StorageValue,
 };
 pub use runtime::{
     AsyncConfigStore, ConfigReadError, DerivedConfig, Loaded, RuntimeConfigChange,

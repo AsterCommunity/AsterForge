@@ -9,7 +9,7 @@ use tokio::time::Instant as CheckInstant;
 
 use crate::{
     Result,
-    system::{AsyncConfigStore, SyncRuntimeConfig},
+    system::{AsyncConfigStore, runtime::CheckedCache},
 };
 
 use super::message::{ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig};
@@ -29,8 +29,9 @@ pub const CONFIG_CHECK_INTERVAL: Duration = Duration::from_mins(3);
 /// What the periodic check of a config-sync subscription compares: the stored rows and the cache
 /// this process reads its configuration from.
 ///
-/// A key counts as changed when [`SyncRuntimeConfig::replace`] with the stored rows would report
-/// it. So a change that waits for a restart does not count, and neither does a row where only
+/// A key counts as changed when
+/// [`SyncRuntimeConfig::replace`](crate::system::SyncRuntimeConfig::replace) with the stored rows
+/// would report it. So a change that waits for a restart does not count, and neither does a row where only
 /// `updated_at` or `updated_by` moved.
 #[derive(Clone, Copy)]
 pub struct ConfigCheck<'a> {
@@ -38,8 +39,10 @@ pub struct ConfigCheck<'a> {
     /// committed change.
     pub store: &'a dyn AsyncConfigStore,
     /// The cache the callbacks load into, with every stored row as it is. A cache that leaves rows
-    /// out or changes them differs at every check, and is reloaded each time.
-    pub cache: &'a SyncRuntimeConfig,
+    /// out or changes them differs at every check, and is reloaded each time. Any registry's
+    /// [`SyncRuntimeConfig`](crate::system::SyncRuntimeConfig): the check compares rows and reads
+    /// no setting.
+    pub cache: &'a dyn CheckedCache,
 }
 
 /// When the next check runs. It keeps no rows: each check compares the table with the cache as it

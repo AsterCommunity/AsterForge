@@ -30,8 +30,9 @@ pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemCo
 /// A replace reports the keys it changed, and the cache is a lookup for typed reads.
 #[test]
 fn sync_runtime_config_supports_hot_reads_and_diffs() {
-    const ENABLED: ConfigKey<Switch> = ConfigKey::new("enabled", || Switch::from(false));
-    let runtime_config = SyncRuntimeConfig::new();
+    const ENABLED: ConfigKey<Switch, WriteRegistry> =
+        ConfigKey::new("enabled", || Switch::from(false));
+    let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
 
     let changes = runtime_config.replace(vec![config("enabled", "yes", false)]);
 
@@ -62,7 +63,7 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
 
 #[test]
 fn sync_runtime_config_ignores_restart_required_hot_update() {
-    let runtime_config = SyncRuntimeConfig::new();
+    let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
     runtime_config.apply(config("static_key", "old", false));
 
     let change = runtime_config.apply(config("static_key", "new", true));
@@ -73,7 +74,7 @@ fn sync_runtime_config_ignores_restart_required_hot_update() {
 
 #[test]
 fn sync_replace_preserves_restart_required_existing_values() {
-    let runtime_config = SyncRuntimeConfig::new();
+    let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
     // First load inserts restart-only keys normally: nothing to preserve yet.
     runtime_config.replace(vec![
         config("static_key", "old", true),
@@ -119,21 +120,28 @@ impl Bounds for Supersampling {
 }
 impl CountBounds for Supersampling {}
 
-const POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("positive", Bounded::new::<1>);
-const MISSING: ConfigKey<Bounded<Positive>> = ConfigKey::new("missing", Bounded::new::<1>);
-const ZERO: ConfigKey<Bounded<NonNegative>> = ConfigKey::new("zero", Bounded::new::<9>);
-const ZERO_POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("zero", Bounded::new::<1>);
-const SWITCH_STRICT: ConfigKey<bool> = ConfigKey::new("switch", || false);
-const FINITE: ConfigKey<FiniteF32> = ConfigKey::new("finite", || FiniteF32::try_from(1.0).unwrap());
-const POSITIVE_TEXT: ConfigKey<String> = ConfigKey::new("positive", String::new);
-const BOUNDED: ConfigKey<Bounded<Supersampling>> = ConfigKey::new("bounded", Bounded::new::<2>);
-const TOO_LARGE: ConfigKey<Bounded<Supersampling>> = ConfigKey::new("too_large", Bounded::new::<2>);
+const POSITIVE: ConfigKey<Bounded<Positive>, WriteRegistry> =
+    ConfigKey::new("positive", Bounded::new::<1>);
+const MISSING: ConfigKey<Bounded<Positive>, WriteRegistry> =
+    ConfigKey::new("missing", Bounded::new::<1>);
+const ZERO: ConfigKey<Bounded<NonNegative>, WriteRegistry> =
+    ConfigKey::new("zero", Bounded::new::<9>);
+const ZERO_POSITIVE: ConfigKey<Bounded<Positive>, WriteRegistry> =
+    ConfigKey::new("zero", Bounded::new::<1>);
+const SWITCH_STRICT: ConfigKey<bool, WriteRegistry> = ConfigKey::new("switch", || false);
+const FINITE: ConfigKey<FiniteF32, WriteRegistry> =
+    ConfigKey::new("finite", || FiniteF32::try_from(1.0).unwrap());
+const POSITIVE_TEXT: ConfigKey<String, WriteRegistry> = ConfigKey::new("positive", String::new);
+const BOUNDED: ConfigKey<Bounded<Supersampling>, WriteRegistry> =
+    ConfigKey::new("bounded", Bounded::new::<2>);
+const TOO_LARGE: ConfigKey<Bounded<Supersampling>, WriteRegistry> =
+    ConfigKey::new("too_large", Bounded::new::<2>);
 
 /// A stored value is parsed into its type; a missing key is the default; an invalid value is an
 /// error naming the key, with the type's rule as its source and never the stored text.
 #[test]
 fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
-    let lookup = std::collections::HashMap::from([
+    let lookup = WRITE_REGISTRY.lookup(std::collections::HashMap::from([
         ("positive".to_owned(), " 5 ".to_owned()),
         ("zero".to_owned(), "0".to_owned()),
         ("switch".to_owned(), "on".to_owned()),
@@ -141,7 +149,7 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
         ("finite".to_owned(), "2.5".to_owned()),
         ("bounded".to_owned(), "secret-text".to_owned()),
         ("too_large".to_owned(), "9".to_owned()),
-    ]);
+    ]));
     assert_eq!(POSITIVE.read(&lookup).map(u64::from).ok(), Some(5));
     assert_eq!(MISSING.read(&lookup).map(u64::from).ok(), Some(1));
     assert_eq!(ZERO.read(&lookup).map(u64::from).ok(), Some(0));
@@ -178,7 +186,7 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
 }
 
 crate::define_config_registry! {
-    static WRITE_REGISTRY;
+    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry>;
     const SWITCH: Switch = ("switch", || Switch::from(false));
     const STRICT: bool = ("strict", || false);
     const INTERVAL: Bounded<Positive> = ("interval", Bounded::new::<1>);
@@ -190,7 +198,7 @@ crate::define_config_registry! {
 /// the rule, never the value.
 #[test]
 fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
-    let lookup = std::collections::HashMap::<String, String>::new();
+    let lookup = WRITE_REGISTRY.lookup(std::collections::HashMap::<String, String>::new());
     let normalize = |key: &str, value: &str| {
         WRITE_REGISTRY
             .normalize_value(&lookup, key, value)

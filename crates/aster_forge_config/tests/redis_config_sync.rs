@@ -37,11 +37,11 @@ impl AsyncConfigStore for NoRows {
 
 /// A periodic check that never finds a change: these tests are about the transport.
 fn no_rows() -> ConfigCheck<'static> {
-    static CACHE: LazyLock<std::sync::Arc<SyncRuntimeConfig>> =
+    static CACHE: LazyLock<std::sync::Arc<SyncRuntimeConfig<()>>> =
         LazyLock::new(|| SyncRuntimeConfig::load_at_startup(Vec::new()).into_config());
     ConfigCheck {
         store: &NoRows,
-        cache: &CACHE,
+        cache: &**CACHE,
     }
 }
 

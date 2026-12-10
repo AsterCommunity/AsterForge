@@ -97,7 +97,10 @@ enum WriteError {
 /// What the write registry makes of `value` under `key` through the one write entry, with
 /// `enabled` on for the dependency validator.
 fn write_value(key: &str, value: &str) -> StorageValue {
-    let enabled = std::collections::HashMap::from([("enabled".to_owned(), "true".to_owned())]);
+    let enabled = WRITE_REGISTRY.lookup(std::collections::HashMap::from([(
+        "enabled".to_owned(),
+        "true".to_owned(),
+    )]));
     WRITE_REGISTRY
         .value_to_storage_for_key(&enabled, key, &ConfigValue::from(value))
         .expect("the write registry takes the value")
@@ -123,7 +126,7 @@ fn writer() -> aster_forge_utils::id::RuntimeId {
 struct WriteFixture<'a> {
     db: &'a DatabaseConnection,
     store: &'a SystemConfigStore,
-    runtime: std::sync::Arc<SyncRuntimeConfig>,
+    runtime: std::sync::Arc<SyncRuntimeConfig<WriteRegistry>>,
 }
 
 impl<'a> WriteFixture<'a> {
@@ -244,7 +247,7 @@ impl<'a> WriteFixture<'a> {
     async fn assert_unchanged(
         &self,
         rows: &[SystemConfigEntry],
-        snapshot: &aster_forge_config::system::SyncConfigSnapshot,
+        snapshot: &aster_forge_config::system::SyncConfigSnapshot<WriteRegistry>,
         subscription: &mut PublishedReloads,
     ) {
         assert_eq!(self.store.list_all().await.expect("list"), rows);
@@ -269,7 +272,7 @@ pub(super) async fn writes_are_verbatim(db: &DatabaseConnection, store: &SystemC
     for value in ["not-a-number", "61", "secret:v1:opaque-envelope", ""] {
         assert!(
             WRITE_REGISTRY
-                .normalize_value(&|_: &str| None, "ttl", value)
+                .normalize_value(&WRITE_REGISTRY.lookup(|_: &str| None), "ttl", value)
                 .is_err()
         );
     }
@@ -398,7 +401,7 @@ pub(super) async fn audit_redaction_follows_the_saved_row(
     store: &SystemConfigStore,
 ) {
     aster_forge_config::define_config_registry! {
-        static TAKEOVER;
+        static TAKEOVER: ConfigRegistry<Takeover>;
         const LABEL: String = ("custom.label", || "default label".to_owned());
     }
     let fixture = WriteFixture::new(db, store).await;

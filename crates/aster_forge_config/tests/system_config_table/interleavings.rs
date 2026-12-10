@@ -33,7 +33,7 @@ pub(super) async fn interleavings(backend: Backend) {
 /// key to a system row.
 fn promoting_config() -> SystemConfigStoreConfig {
     aster_forge_config::define_config_registry! {
-        static PROMOTING;
+        static PROMOTING: ConfigRegistry<Promoting>;
         const LIMIT: String = (LOCKED_KEY, || "4".to_owned());
     }
     SystemConfigStoreConfig::new(&PROMOTING, &[])

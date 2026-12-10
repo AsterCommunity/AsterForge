@@ -169,7 +169,7 @@ async fn a_refused_rewrite_is_an_error_and_writes_nothing() {
 /// A dependency validator that reads another setting: `checked` takes `true` only while `plain`
 /// is `on`.
 fn requires_plain_on(
-    lookup: &dyn crate::system::ConfigValueLookup,
+    lookup: &dyn crate::system::ConfigValueLookup<ValidatedRegistry>,
     key: &str,
     value: &str,
 ) -> crate::Result<()> {
@@ -184,7 +184,7 @@ fn requires_plain_on(
 
 crate::define_config_registry! {
     /// One setting a dependency validator checks against another one, and one without.
-    static VALIDATED_REGISTRY;
+    static VALIDATED_REGISTRY: ConfigRegistry<ValidatedRegistry>;
     const PLAIN: String = ("plain", String::new);
     const CHECKED: bool = ("checked", || false).validated_with(requires_plain_on);
 }
@@ -322,7 +322,7 @@ async fn a_rewrite_is_checked_against_the_rows_of_its_transaction() {
 
 /// Stores `plain = value` through the store's own write entry.
 async fn set_plain(store: &SystemConfigStore, value: &str) {
-    let lookup = HashMap::<String, String>::new();
+    let lookup = VALIDATED_REGISTRY.lookup(HashMap::<String, String>::new());
     store
         .upsert(SystemConfigUpsert {
             value: VALIDATED_REGISTRY

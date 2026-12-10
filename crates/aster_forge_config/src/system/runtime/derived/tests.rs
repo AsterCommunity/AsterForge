@@ -10,20 +10,24 @@ use super::super::tests::config;
 use super::DerivedConfig;
 use crate::system::{ConfigKey, ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig};
 
-const CORS_ENABLED: ConfigKey<Switch> = ConfigKey::new("cors_enabled", || Switch::from(false));
-const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
+/// The registry marker of these tests' keys and cache.
+struct Test;
+
+const CORS_ENABLED: ConfigKey<Switch, Test> =
+    ConfigKey::new("cors_enabled", || Switch::from(false));
+const SIGNUP_OPEN: ConfigKey<Switch, Test> = ConfigKey::new("signup_open", || Switch::from(false));
 
 /// The stored `origins`.
 #[expect(
     clippy::unnecessary_wraps,
     reason = "a DerivedConfig build function, which can refuse"
 )]
-fn origins(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
+fn origins(values: &SyncConfigSnapshot<Test>) -> Result<Option<String>, ConfigReadError> {
     Ok(values.get("origins").map(str::to_owned))
 }
 
 /// `cors_enabled`, an on/off setting: refused when it is not one.
-fn cors_enabled(values: &SyncConfigSnapshot) -> Result<bool, ConfigReadError> {
+fn cors_enabled(values: &SyncConfigSnapshot<Test>) -> Result<bool, ConfigReadError> {
     Ok(CORS_ENABLED.read(values)?.get())
 }
 
@@ -42,12 +46,12 @@ fn at(logs: &CapturedLogs, level: Level) -> Vec<String> {
 fn every_change_rebuilds_once_and_nothing_else_does() {
     // Build functions are plain functions: each test counts in its own static.
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
-    fn counted(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
+    fn counted(values: &SyncConfigSnapshot<Test>) -> Result<Option<String>, ConfigReadError> {
         BUILDS.fetch_add(1, Ordering::SeqCst);
         origins(values)
     }
 
-    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(Vec::new());
     let derived = DerivedConfig::new(&loaded, counted).unwrap();
     let values = loaded.into_config();
     assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built at creation");
@@ -86,7 +90,7 @@ fn every_change_rebuilds_once_and_nothing_else_does() {
 fn a_change_during_the_build_is_built_again() {
     /// Only the build after it is armed stops.
     static PAUSE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
-    fn paused(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
+    fn paused(values: &SyncConfigSnapshot<Test>) -> Result<Option<String>, ConfigReadError> {
         let armed = PAUSE.lock().expect("pause").take();
         if let Some((started, resume)) = armed {
             started.send(()).expect("the test waits");
@@ -95,7 +99,7 @@ fn a_change_during_the_build_is_built_again() {
         origins(values)
     }
 
-    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(Vec::new());
     let derived = DerivedConfig::new(&loaded, paused).unwrap();
     let values = loaded.into_config();
     values.apply(config("origins", "old", false));
@@ -125,7 +129,7 @@ fn readers_that_meet_a_change_share_one_build() {
     const READERS: usize = 8;
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
     static READING: AtomicUsize = AtomicUsize::new(READERS);
-    fn slow(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
+    fn slow(values: &SyncConfigSnapshot<Test>) -> Result<Option<String>, ConfigReadError> {
         BUILDS.fetch_add(1, Ordering::SeqCst);
         aster_forge_logging::warn!("built");
         while READING.load(Ordering::SeqCst) < READERS {
@@ -136,7 +140,7 @@ fn readers_that_meet_a_change_share_one_build() {
         origins(values)
     }
 
-    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(Vec::new());
     // `READING` starts full, so the build at creation does not wait for readers.
     let derived = DerivedConfig::new(&loaded, slow).unwrap();
     let values = loaded.into_config();
@@ -163,8 +167,11 @@ fn readers_that_meet_a_change_share_one_build() {
 /// logs nothing; a valid one is the first value.
 #[test]
 fn an_invalid_loaded_value_refuses_startup() {
-    let loaded =
-        SyncRuntimeConfig::load_at_startup(vec![config("cors_enabled", "secret-text", false)]);
+    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(vec![config(
+        "cors_enabled",
+        "secret-text",
+        false,
+    )]);
     let logs = CapturedLogs::new();
     let Err(refused) = logs.capture(|| DerivedConfig::new(&loaded, cors_enabled)) else {
         panic!("startup is refused");
@@ -176,7 +183,8 @@ fn an_invalid_loaded_value_refuses_startup() {
     );
     assert_eq!(logs.text(), "", "a returned refusal is not logged");
 
-    let loaded = SyncRuntimeConfig::load_at_startup(vec![config("cors_enabled", "on", false)]);
+    let loaded =
+        SyncRuntimeConfig::<Test>::load_at_startup(vec![config("cors_enabled", "on", false)]);
     let derived = DerivedConfig::new(&loaded, cors_enabled).unwrap();
     assert!(*derived.get());
 }
@@ -185,11 +193,11 @@ fn an_invalid_loaded_value_refuses_startup() {
 /// with the last good value: one INFO per such change names the refused key.
 #[test]
 fn a_change_held_back_by_a_refused_value_is_reported() {
-    fn both(values: &SyncConfigSnapshot) -> Result<(bool, bool), ConfigReadError> {
+    fn both(values: &SyncConfigSnapshot<Test>) -> Result<(bool, bool), ConfigReadError> {
         Ok((cors_enabled(values)?, SIGNUP_OPEN.read(values)?.get()))
     }
 
-    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(Vec::new());
     let derived = DerivedConfig::new(&loaded, both).unwrap();
     let values = loaded.into_config();
     let logs = CapturedLogs::new();
@@ -228,7 +236,8 @@ fn a_change_held_back_by_a_refused_value_is_reported() {
 #[test]
 fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
     const READERS: usize = 8;
-    let loaded = SyncRuntimeConfig::load_at_startup(vec![config("cors_enabled", "yes", false)]);
+    let loaded =
+        SyncRuntimeConfig::<Test>::load_at_startup(vec![config("cors_enabled", "yes", false)]);
     let derived = DerivedConfig::new(&loaded, cors_enabled).unwrap();
     let values = loaded.into_config();
     let logs = CapturedLogs::new();
@@ -296,7 +305,7 @@ fn a_panicking_build_is_tried_again() {
         clippy::unnecessary_wraps,
         reason = "a DerivedConfig build function, which can refuse"
     )]
-    fn panics_once(_: &SyncConfigSnapshot) -> Result<Bounded<Positive>, ConfigReadError> {
+    fn panics_once(_: &SyncConfigSnapshot<Test>) -> Result<Bounded<Positive>, ConfigReadError> {
         assert_ne!(
             BUILDS.fetch_add(1, Ordering::SeqCst),
             1,
@@ -305,7 +314,7 @@ fn a_panicking_build_is_tried_again() {
         Ok(Bounded::new::<7>())
     }
 
-    let loaded = SyncRuntimeConfig::load_at_startup(Vec::new());
+    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(Vec::new());
     let derived = DerivedConfig::new(&loaded, panics_once).unwrap();
     let values = loaded.into_config();
     values.apply(config("any", "x", false));

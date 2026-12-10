@@ -85,7 +85,7 @@ impl DurationBounds for TtlBounds {}
 struct RequiresEnabled;
 
 fn require_enabled(
-    lookup: &dyn ConfigValueLookup,
+    lookup: &dyn ConfigValueLookup<WriteRegistry>,
     key: &str,
     _: &str,
 ) -> aster_forge_config::Result<()> {
@@ -96,7 +96,7 @@ fn require_enabled(
 }
 
 aster_forge_config::define_config_registry! {
-    static WRITE_REGISTRY;
+    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry>;
     /// A sensitive bounded number with a dependency on `enabled`: the write boundary's subject.
     /// Its rows are written by the tests, never seeded.
     const TTL_SETTING: Bounded<TtlBounds> = ("ttl", Bounded::secs::<5>)
@@ -117,7 +117,7 @@ fn site_name() -> String {
 
 aster_forge_config::define_config_registry! {
     /// Plain seeded definitions, and a deprecated key the seeding deletes.
-    static SEED_REGISTRY;
+    static SEED_REGISTRY: ConfigRegistry<SeedRegistry>;
     const SITE_NAME_SETTING: String = ("site_name", site_name)
         .in_category("site")
         .described("The site name")
@@ -137,7 +137,7 @@ const SEED_CONFIG: SystemConfigStoreConfig =
 fn seed_value(key: &str, value: &str) -> StorageValue {
     SEED_REGISTRY
         .value_to_storage_for_key(
-            &std::collections::HashMap::<String, String>::new(),
+            &SEED_REGISTRY.lookup(std::collections::HashMap::<String, String>::new()),
             key,
             &ConfigValue::from(value),
         )

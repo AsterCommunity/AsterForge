@@ -151,11 +151,11 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
     use aster_forge_config::ConfigCoreError;
 
     aster_forge_config::define_config_registry! {
-        static REGISTRY;
+        static REGISTRY: ConfigRegistry<Registry>;
         const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     }
 
-    let lookup = std::collections::HashMap::<String, String>::new();
+    let lookup = REGISTRY.lookup(std::collections::HashMap::<String, String>::new());
     let saved = REGISTRY
         .normalize_value(&lookup, "mail_smtp_host", " SMTP.Example.COM ")
         .unwrap();
@@ -173,8 +173,10 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
             .map(|error| error.field),
         Some(MailConfigField::SmtpHost)
     );
-    let stored =
-        std::collections::HashMap::from([("mail_smtp_host".to_owned(), saved.as_str().to_owned())]);
+    let stored = REGISTRY.lookup(std::collections::HashMap::from([(
+        "mail_smtp_host".to_owned(),
+        saved.as_str().to_owned(),
+    )]));
     assert_eq!(HOST.read(&stored).unwrap().as_str(), "smtp.example.com");
 }
 
@@ -187,7 +189,7 @@ fn mail_setting_types_store_what_they_read() {
     use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, SmtpPort};
 
     aster_forge_config::define_config_registry! {
-        static MAIL_SETTINGS;
+        static MAIL_SETTINGS: ConfigRegistry<MailSettings>;
         const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
         const PORT: SmtpPort = ("mail_smtp_port", || DEFAULT_MAIL_SMTP_PORT);
         const SECURITY: Switch = ("mail_security", || Switch::from(DEFAULT_MAIL_SECURITY));
@@ -197,10 +199,17 @@ fn mail_setting_types_store_what_they_read() {
         const BODY: MailTemplateBody = ("mail_body", || "<p>Hi</p>".parse().unwrap());
     }
 
+    // The registry's write check stores what the type's round trip stores.
     assert_eq!(
-        MAIL_SETTINGS.definitions().len(),
-        7,
-        "every mail setting type"
+        MAIL_SETTINGS
+            .normalize_value(
+                &MAIL_SETTINGS.lookup(std::collections::HashMap::<String, String>::new()),
+                "mail_smtp_port",
+                " 465 ",
+            )
+            .unwrap()
+            .as_str(),
+        "465"
     );
     assert_setting_round_trips(&HOST, &["", " SMTP.Example.COM "]);
     assert_setting_round_trips(&PORT, &["587", " 465 ", "65535"]);

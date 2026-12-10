@@ -6,6 +6,7 @@
 //! a [`DerivedConfig`] build function.
 
 use std::collections::{BTreeSet, HashMap};
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{
     RwLock as StdRwLock, RwLockReadGuard as StdRwLockReadGuard,
@@ -32,14 +33,50 @@ pub trait AsyncConfigStore: Send + Sync {
     async fn load_all(&self) -> Result<Vec<SystemConfigEntry>>;
 }
 
-/// Immutable generic snapshot used by synchronous runtime caches. Typed values are read with
-/// [`ConfigKey::read`](crate::system::ConfigKey::read).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SyncConfigSnapshot {
+/// Immutable snapshot of the stored rows of the registry `R` (its marker type, #613), used by
+/// synchronous runtime caches. Typed values are read with the registry's keys
+/// ([`ConfigKey::read`](crate::system::ConfigKey::read)).
+pub struct SyncConfigSnapshot<R> {
     values: HashMap<String, SystemConfigEntry>,
+    registry: PhantomData<fn() -> R>,
 }
 
-impl SyncConfigSnapshot {
+impl<R> Clone for SyncConfigSnapshot<R> {
+    fn clone(&self) -> Self {
+        Self {
+            values: self.values.clone(),
+            registry: PhantomData,
+        }
+    }
+}
+
+impl<R> Default for SyncConfigSnapshot<R> {
+    fn default() -> Self {
+        Self {
+            values: HashMap::new(),
+            registry: PhantomData,
+        }
+    }
+}
+
+impl<R> PartialEq for SyncConfigSnapshot<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.values == other.values
+    }
+}
+
+impl<R> Eq for SyncConfigSnapshot<R> {}
+
+impl<R> std::fmt::Debug for SyncConfigSnapshot<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SyncConfigSnapshot")
+            .field("values", &self.values)
+            .finish()
+    }
+}
+
+impl<R> SyncConfigSnapshot<R> {
     /// Creates a snapshot from stored rows, keyed by config key.
     #[must_use]
     pub fn from_configs(configs: Vec<SystemConfigEntry>) -> Self {
@@ -48,6 +85,7 @@ impl SyncConfigSnapshot {
                 .into_iter()
                 .map(|config| (config.key.clone(), config))
                 .collect(),
+            registry: PhantomData,
         }
     }
 
@@ -57,7 +95,7 @@ impl SyncConfigSnapshot {
     }
 }
 
-impl ConfigValueLookup for SyncConfigSnapshot {
+impl<R> ConfigValueLookup<R> for SyncConfigSnapshot<R> {
     fn stored_value(&self, key: &str, _: Seal) -> Option<String> {
         self.get(key).map(ToOwned::to_owned)
     }
@@ -75,12 +113,12 @@ impl ConfigValueLookup for SyncConfigSnapshot {
 /// use aster_forge_utils::setting::Switch;
 ///
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY;
+///     static REGISTRY: ConfigRegistry<Product>;
 ///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
 /// }
 ///
 /// # fn rows() -> Vec<aster_forge_config::system::SystemConfigEntry> { Vec::new() }
-/// let loaded = SyncRuntimeConfig::load_at_startup(rows());
+/// let loaded = SyncRuntimeConfig::<Product>::load_at_startup(rows());
 /// let signup_open = DerivedConfig::new(&loaded, |values| {
 ///     Ok::<_, ConfigReadError>(SIGNUP_OPEN.read(values)?.get())
 /// })?;
@@ -93,24 +131,25 @@ impl ConfigValueLookup for SyncConfigSnapshot {
 /// It is made only by [`SyncRuntimeConfig::load_at_startup`]:
 ///
 /// ```compile_fail,E0451
-/// let config = aster_forge_config::system::SyncRuntimeConfig::load_at_startup(Vec::new()).into_config();
+/// let config =
+///     aster_forge_config::system::SyncRuntimeConfig::<()>::load_at_startup(Vec::new()).into_config();
 /// let loaded = aster_forge_config::system::Loaded { config };
 /// ```
 #[derive(Debug)]
-pub struct Loaded {
-    config: std::sync::Arc<SyncRuntimeConfig>,
+pub struct Loaded<R> {
+    config: std::sync::Arc<SyncRuntimeConfig<R>>,
 }
 
-impl Loaded {
+impl<R> Loaded<R> {
     /// The cache, for [`DerivedConfig::new`].
-    pub(crate) const fn config(&self) -> &std::sync::Arc<SyncRuntimeConfig> {
+    pub(crate) const fn config(&self) -> &std::sync::Arc<SyncRuntimeConfig<R>> {
         &self.config
     }
 
     /// The cache, to keep and to [`replace`](SyncRuntimeConfig::replace) on every later load,
     /// once the derived values are built.
     #[must_use]
-    pub fn into_config(self) -> std::sync::Arc<SyncRuntimeConfig> {
+    pub fn into_config(self) -> std::sync::Arc<SyncRuntimeConfig<R>> {
         self.config
     }
 }
@@ -136,14 +175,26 @@ pub enum RuntimeConfigChange {
 /// The only way to make one is [`Self::load_at_startup`], which a test uses with no rows
 /// (`SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()`): there is no empty cache
 /// that skipped the startup load.
-#[derive(Debug)]
-pub struct SyncRuntimeConfig {
-    snapshot: StdRwLock<SyncConfigSnapshot>,
+///
+/// `R` is the marker type of the registry whose rows it holds (#613): only that registry's keys
+/// read it. A product names its cache once, `type RuntimeConfig = SyncRuntimeConfig<Product>;`.
+pub struct SyncRuntimeConfig<R> {
+    snapshot: StdRwLock<SyncConfigSnapshot<R>>,
     /// Counts the changes; moved only while `snapshot` is locked for writing.
     revision: AtomicU64,
 }
 
-impl SyncRuntimeConfig {
+impl<R> std::fmt::Debug for SyncRuntimeConfig<R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SyncRuntimeConfig")
+            .field("snapshot", &self.snapshot)
+            .field("revision", &self.revision)
+            .finish()
+    }
+}
+
+impl<R> SyncRuntimeConfig<R> {
     /// An empty cache, for [`Self::load_at_startup`].
     pub(crate) fn new() -> Self {
         Self {
@@ -157,7 +208,7 @@ impl SyncRuntimeConfig {
     /// stored rows, where a stored value that does not parse refuses startup. Later loads are
     /// [`replace`](Self::replace) on [`Loaded::into_config`]'s cache, which need no proof.
     #[must_use]
-    pub fn load_at_startup(configs: Vec<SystemConfigEntry>) -> Loaded {
+    pub fn load_at_startup(configs: Vec<SystemConfigEntry>) -> Loaded<R> {
         let config = Self::new();
         config.replace(configs);
         Loaded {
@@ -191,22 +242,8 @@ impl SyncRuntimeConfig {
     /// snapshot from [`DerivedConfig`] (#613). A production build cannot reach it: the feature
     /// enables `aster_forge_db/test-support`, whose build script fails a release-profile build.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn snapshot(&self) -> SyncConfigSnapshot {
+    pub fn snapshot(&self) -> SyncConfigSnapshot<R> {
         self.read_snapshot().clone()
-    }
-
-    /// The keys [`Self::replace`] with `configs` would report, sorted. Changes nothing.
-    pub(crate) fn changed_keys(&self, configs: Vec<SystemConfigEntry>) -> Vec<String> {
-        let mut next = SyncConfigSnapshot::from_configs(configs);
-        let guard = self.read_snapshot();
-        preserve_restart_only_records(&guard.values, &mut next.values);
-        diff_sync_snapshots(&guard, &next)
-            .into_iter()
-            .map(|change| match change {
-                RuntimeConfigChange::Upserted(config) => config.key,
-                RuntimeConfigChange::Removed(key) => key,
-            })
-            .collect()
     }
 
     /// Applies one row to the snapshot.
@@ -253,19 +290,19 @@ impl SyncRuntimeConfig {
 
     /// A cloned snapshot and the revision it belongs to: the lock keeps a write from coming
     /// between the two.
-    fn versioned_snapshot(&self) -> (u64, SyncConfigSnapshot) {
+    fn versioned_snapshot(&self) -> (u64, SyncConfigSnapshot<R>) {
         let guard = self.read_snapshot();
         (self.revision(), guard.clone())
     }
 
-    fn read_snapshot(&self) -> StdRwLockReadGuard<'_, SyncConfigSnapshot> {
+    fn read_snapshot(&self) -> StdRwLockReadGuard<'_, SyncConfigSnapshot<R>> {
         match self.snapshot.read() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
     }
 
-    fn write_snapshot(&self) -> StdRwLockWriteGuard<'_, SyncConfigSnapshot> {
+    fn write_snapshot(&self) -> StdRwLockWriteGuard<'_, SyncConfigSnapshot<R>> {
         match self.snapshot.write() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -332,9 +369,9 @@ fn config_changed(previous: Option<&SystemConfigEntry>, next: &SystemConfigEntry
     })
 }
 
-fn diff_sync_snapshots(
-    previous: &SyncConfigSnapshot,
-    next: &SyncConfigSnapshot,
+fn diff_sync_snapshots<R>(
+    previous: &SyncConfigSnapshot<R>,
+    next: &SyncConfigSnapshot<R>,
 ) -> Vec<RuntimeConfigChange> {
     let mut keys = BTreeSet::new();
     keys.extend(previous.values.keys().map(String::as_str));
@@ -351,7 +388,33 @@ fn diff_sync_snapshots(
     changes
 }
 
-impl ConfigValueLookup for SyncRuntimeConfig {
+/// A cache a [`ConfigCheck`](crate::system::ConfigCheck) compares with the stored rows: a
+/// [`SyncRuntimeConfig`] of any registry, as the check reads no setting. Public in this private
+/// module, so it can be the check's field type, but no code outside this crate can name it or
+/// implement it.
+pub trait CheckedCache: Sync {
+    /// The keys [`SyncRuntimeConfig::replace`] with `configs` would report, sorted. Changes
+    /// nothing.
+    #[doc(hidden)]
+    fn changed_keys(&self, configs: Vec<SystemConfigEntry>) -> Vec<String>;
+}
+
+impl<R> CheckedCache for SyncRuntimeConfig<R> {
+    fn changed_keys(&self, configs: Vec<SystemConfigEntry>) -> Vec<String> {
+        let mut next = SyncConfigSnapshot::<R>::from_configs(configs);
+        let guard = self.read_snapshot();
+        preserve_restart_only_records(&guard.values, &mut next.values);
+        diff_sync_snapshots(&guard, &next)
+            .into_iter()
+            .map(|change| match change {
+                RuntimeConfigChange::Upserted(config) => config.key,
+                RuntimeConfigChange::Removed(key) => key,
+            })
+            .collect()
+    }
+}
+
+impl<R> ConfigValueLookup<R> for SyncRuntimeConfig<R> {
     fn stored_value(&self, key: &str, _: Seal) -> Option<String> {
         self.read_snapshot().get(key).map(ToOwned::to_owned)
     }
