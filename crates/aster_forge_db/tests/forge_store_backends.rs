@@ -122,11 +122,12 @@ fn test_suite() -> &'static TestContainerSuite {
 
 /// Opens the writer only, as these tests need a bare connection.
 async fn pool(url: &str) -> DatabaseConnection {
-    aster_forge_db::Database::connect(&DatabaseConfig {
+    (DatabaseConfig {
         url: url.into(),
         pool_size: 4,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .map(|handles| handles.writer().clone())
@@ -236,8 +237,8 @@ async fn assert_gaps_then_a_complete_schema(db: &DatabaseConnection) {
     .run()
     .await
     .expect("no gap left");
-    Tokens::connect(&ready).expect("tokens");
-    Cooldowns::connect(&ready).expect("cooldowns");
+    Tokens::connect(&ready, ()).expect("tokens");
+    Cooldowns::connect(&ready, ()).expect("cooldowns");
 }
 
 /// `ForgeReady::missing_tables` asks the database, whatever the proof verified (#530): a table
@@ -325,11 +326,12 @@ async fn assert_the_check_is_one_query(url: &str) {
     use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
 
     let log = std::sync::Arc::new(StatementLog::default());
-    let handles = aster_forge_db::Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: url.into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .metrics(log.clone())
     .open()
     .await
@@ -614,8 +616,8 @@ async fn assert_a_latin1_column_is_refused_mysql(db: &DatabaseConnection) {
     .await
     .expect("utf8mb4 again");
     // The check read the server's packet limit: only the store that needs more is refused.
-    Tokens::connect(&ready).expect("no minimum");
-    let refused = Wide::connect(&ready).expect_err("a minimum above the server's limit");
+    Tokens::connect(&ready, ()).expect("no minimum");
+    let refused = Wide::connect(&ready, ()).expect_err("a minimum above the server's limit");
     let packet = refused.packet_too_small().expect("the limit is the reason");
     assert!(packet.max_allowed_packet >= 1024, "{packet:?}");
     assert_eq!(packet.minimum, Wide::MIN_ALLOWED_PACKET);

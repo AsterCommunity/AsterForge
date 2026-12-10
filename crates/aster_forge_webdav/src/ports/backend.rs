@@ -89,8 +89,17 @@ pub enum DavBackendErrorKind {
     Conflict,
     /// Target resource name already exists.
     AlreadyExists,
-    /// Storage quota or space is exhausted.
-    InsufficientStorage,
+    /// The change would exceed the principal's storage quota: 507 with the
+    /// `DAV:quota-not-exceeded` precondition
+    /// ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)). There is no kind for
+    /// physical storage that is full: no backend reports it to `WebDAV` yet.
+    QuotaExceeded,
+    /// A server-side storage or resource limit that is neither the principal's quota nor a full
+    /// disk, such as a walk limit or a memory budget: a plain 507
+    /// ([RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5), "unable to store
+    /// the representation needed to successfully complete the request") with no RFC 4331
+    /// precondition, since neither `DAV:quota-not-exceeded` nor `DAV:sufficient-disk-space` holds.
+    StorageLimit,
     /// Payload exceeds an adapter or storage size limit.
     PayloadTooLarge,
     /// Request content is invalid for the adapter.

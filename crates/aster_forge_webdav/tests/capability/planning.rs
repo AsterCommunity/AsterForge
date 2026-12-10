@@ -432,5 +432,13 @@ fn snapshot_is_the_single_method_body_and_discovery_source() {
         precondition: DavWritePrecondition::Optional,
     };
     let patch = plan_capabilities::<Unlimited>(patch).expect("PATCH snapshot");
-    assert_eq!(patch.body_policy(DavMethod::Patch, 128), Ok(None));
+    // The sabre/dav partial update streams its content into the range write
+    // (https://sabre.io/dav/http-patch/), as a PUT does: the body policy says so, so a product
+    // hands the transport's stream to `patch` without knowing the method.
+    assert_eq!(
+        patch.body_policy(DavMethod::Patch, 128),
+        Ok(Some(
+            aster_forge_webdav::wire::request::DavBodyPolicy::Stream
+        ))
+    );
 }

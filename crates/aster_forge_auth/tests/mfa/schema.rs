@@ -5,9 +5,17 @@ use super::*;
 /// The MFA set creates both tables and the store connects from its `ForgeReady`.
 pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_mfa(&db, Arc::new(aster_forge_utils::time::SystemClock))
-        .await
-        .expect("migrate");
+    // The MFA set alone, without the account flows' tables a product's startup adds.
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::mfa::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -24,7 +32,7 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
             RECOVERY_TABLE
         ]
     );
-    let store = MfaStore::connect_with(&ready, keys()).expect("store");
+    let store = MfaStore::connect(&ready, keys()).expect("store");
     assert_eq!(
         store.status(ALICE).await.expect("status"),
         MfaStatus {
@@ -51,7 +59,7 @@ pub(super) async fn without_the_mfa_domain_the_store_names_both_tables(backend: 
     )
     .await
     .expect("no domain");
-    let error = MfaStore::connect_with(&ready, keys()).expect_err("mfa not extended");
+    let error = MfaStore::connect(&ready, keys()).expect_err("mfa not extended");
     assert_eq!(error.domain(), &MFA_DOMAIN);
     assert_eq!(
         error.unverified(),
@@ -147,7 +155,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     )
     .await
     .expect("both domains");
-    MfaStore::connect_with(&ready, keys()).expect("mfa store");
+    MfaStore::connect(&ready, keys()).expect("mfa store");
     let rows = db
         .query_all_raw(Statement::from_string(
             db.get_database_backend(),

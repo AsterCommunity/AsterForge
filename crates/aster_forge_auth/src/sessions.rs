@@ -48,6 +48,8 @@ use crate::{AccountId, AuthError, SessionId};
 
 mod admin;
 mod bearer;
+#[cfg(feature = "flows")]
+mod carry_over;
 mod catalog;
 mod cleanup;
 mod lock;
@@ -59,6 +61,8 @@ mod signed_in;
 mod version;
 
 pub use crate::shared::setting::{BearerSessions, BearerSessionsBounds};
+#[cfg(feature = "flows")]
+pub use admin::DeletedAdminLock;
 pub use admin::{Actor, AdminLock};
 pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
 pub(crate) use lock::live_row;
@@ -233,7 +237,7 @@ impl Sessions {
         tokens: SessionTokens,
     ) -> std::result::Result<Self, SessionsConnectError> {
         let catalog::Tables { db, clock } =
-            catalog::Tables::connect(ready).map_err(SessionsConnectError::NotReady)?;
+            catalog::Tables::connect(ready, ()).map_err(SessionsConnectError::NotReady)?;
         if let Some(key) = catalog::not_cascading(&db)
             .await
             .map_err(|error| SessionsConnectError::Catalog(error.into()))?

@@ -21,7 +21,7 @@ use super::*;
 /// The account store reading `clock`: it dates the pending rows and judges their expiry.
 async fn accounts_at(db: &DatabaseConnection, clock: Arc<TestClock>) -> AccountStore {
     let ready = migrate_mfa(db, clock).await.expect("migrate");
-    AccountStore::connect_with(
+    AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )
@@ -42,8 +42,11 @@ pub(super) async fn started(
             panic!("the account may sign in");
         };
         match store
-            .mfa
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
+                SecondFactorInput::None,
+                &budget,
+            )
             .await?
         {
             SignInDecision::SecondFactorNeeded(token) => Ok::<_, StepError>(token),
@@ -109,10 +112,7 @@ async fn continued_from(
         };
         assert_eq!(pending.pending_id(), id, "the token's own sign-in");
         assert_eq!(pending.account().id(), account, "the token's own account");
-        let decision = store
-            .mfa
-            .second_factor_in(pending.advance::<Mfa>(), input, &budget)
-            .await?;
+        let decision = store.step(pending, input, &budget).await?;
         Ok(decision.as_str())
     })
     .await
@@ -226,10 +226,7 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
             else {
                 panic!("the pending sign-in is current");
             };
-            let decision = store
-                .mfa
-                .second_factor_in(pending.advance::<Mfa>(), input, &one)
-                .await?;
+            let decision = store.step(pending, input, &one).await?;
             Ok::<_, StepError>(decision.as_str())
         })
         .await

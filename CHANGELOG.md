@@ -295,6 +295,103 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Email codes as a second factor (#230, #153)** — `AccountFlows::email_codes_in` decides,
+  under the account's lock, whether email codes are a second factor of a sign-in's account: a
+  new session or a continued sign-in (not a confirmation in place), an assumed or proven address,
+  and the product's new `AccountHooks::email_code_factor_in`. `MfaStore::second_factor_in` takes
+  the answer (`&EmailCodes`, which only `email_codes_in` makes: a product without email codes
+  returns `false` from the hook): a sign-in without TOTP then
+  needs a code, and `SecondFactorInput::EmailCode` passes with the live code mailed to the
+  account's current address (shared `SecondFactorBudget` first, the code's own attempts, a wrong
+  one committed), proving an assumed address. `AccountFlows::send_email_code_in` mails one for a
+  continued sign-in within the account's and the address's allowance (`EmailCodePolicy`,
+  `FlowMail::EmailCode`, superseding an unsent one); the code is bound to that pending sign-in,
+  and mailing it again keeps the attempts the sign-in spent (`EmailCodeSend::SignInAgain` once
+  they run out). An `EmailCodes` answer is bound to its account and sign-in: another's is
+  `EmailCodeError::AnotherSignIn`.
+  **Breaking for the unreleased API:** `MfaStore::second_factor_in`'s new argument,
+  `FlowPolicy::new`'s `EmailCodePolicy`, the new hook, and feature `mfa` now implies `flows`.
+- **Changing an account's address (#230, #153)** — `AccountFlows::request_email_change`,
+  `resend_email_change`, `cancel_email_change` and `confirm_email_change`, with a
+  `SessionProof`. A new address needs a recent sign-in. A free address and another account's
+  answer and write alike (pending address, link, allowances); the free one gets the link
+  (`MailFlow::EmailChange`), the taken one a notice to its owner (`FlowMail::AddressInUse`), never
+  the secret. Confirming needs a session of the link's account; the address is then proven, the
+  former address gets `FlowMail::EmailChanged`, the session version stays. An address taken
+  meanwhile answers "choose another". `AdminChange::Email` changes it as an administrator
+  (assumed, every session ended, links ended, the former address notified; another account's
+  address is `AdminOutcome::EmailTaken`). New required hooks: `admits_new_address_in` (the
+  product's address policy) and `account_recovered_in` (every reset, after Forge cleared the
+  pending address and every link). `FlowPolicy::new` takes the email change's `MailPolicy`;
+  `FlowMail::recipient()` is the address Forge mails.
+  **Breaking for the unreleased account flows:** the new hooks, `FlowPolicy::new`'s argument,
+  `LinkMail::to`.
+- **Changing your own password (#230, #153)** — `AccountFlows::change_password(&Sessions,
+  PasswordChangeRequest { proof, current, new, source }, lifetimes, ctx)`, the one entry, from a
+  full session or one restricted to a password change. The new password must differ, the current
+  one is checked by the product's verifier (its backoff, one hash), and the new one hashed by
+  `hash_new_password`, all before any lock. One transaction under the account's lock with a recent
+  sign-in (`Recency::Recent`) sets it and clears a due change, moves the session version (every
+  other session and pending sign-in ends; the changing session is carried over to the new version
+  with a new pair, returned in `PasswordChange::Changed`), ends the outstanding reset links by
+  purpose, mails the "password changed" notice and audits `AccountEvent::PasswordChanged`. Second
+  factors and passkeys stay.
+- **Deleting an account, step 1 of the two-step deletion (#230, #153)** —
+  `AccountFlows::delete_account_in(held, NameAfterDeletion::{Reserve, Release}, ctx)`, its own
+  entry under `lock_for_admin`'s `AdminHeld`, decided by the new required hook
+  `AccountHooks::may_delete_in` (a refusal only audited). In one transaction, in the lock order,
+  it deletes everything that reaches the account (its sessions and pending sign-ins, second
+  factors, allowance slots, links and codes) and runs the product's `remove_credentials_in`; the
+  new required hook `account_deleted_in(txn, account)` closes the product's public access and
+  inserts its purge task, so the task commits with the deletion or neither does. The row is
+  marked deleted (address, standing, hash and pending address cleared, status disabled) and kept
+  for the keys that point at it; the name is kept, or released to `~<id>`. The answer is
+  `AccountDeletion::Deleted(DeletedAccount)`: no live account's lock is handed back.
+  `AccountFlows::release_deleted_name_in` releases a kept name later, under the new
+  `AccountStore::lock_deleted_for_admin` (`DeletedAdminHeld`), decided by the new required hook
+  `may_release_name_in` and audited (`AdminAction::ReleaseName`). `FlowAudit::account()` returns
+  `AuditedAccount::{Live, Deleted}`. The product's purge task works in batches under
+  `lock_deleted` and deletes its profile row last. A test classifies every table of every crate's
+  schema snapshots by what a deletion does with it.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `may_delete_in`,
+  `may_release_name_in` and `account_deleted_in`; `FlowAudit::account` returns `AuditedAccount`.
+- **`ExternalIdentityStore::delete_account_in` also deletes the account's pending link offers
+  (#230)** — the pending sign-ins that offer to link to the deleted account (its id and the
+  address they show), key by key, skipping a row another sign-in holds.
+- **Administration of an account (#230, #153)** — `AccountFlows::administer_in(held, &changes,
+  ctx)`, under the `AdminHeld` that `AccountStore::lock_for_admin` gives, in the product's
+  transaction: the one way an administrator changes an account, a batch all or nothing (a
+  product's multi-field update is one call; 47, 2026-12-10). A batch naming one kind of change
+  twice, or disabling together with a temporary password, is refused up front
+  (`FlowError::ConflictingChanges`). The new required hook
+  `AccountHooks::may_administer_in(txn, actor, target, &change)` decides each change under the
+  locks; one `false` refuses the batch (each refused change audited,
+  `AccountEvent::AdministrationRefused`, nothing else written). Every check runs before any write,
+  in a fixed order, and the writes follow in that order with one session-version bump. Changes
+  (`AdminChange`):
+  - `RequirePasswordChange` signs the account out everywhere; new sessions are restricted to the
+    change and bearer sessions refused;
+  - `TemporaryPassword(&NewPasswordHash, OtherWaysIn::{Keep, Remove})` sets it with a change due,
+    ends the sessions and the outstanding reset links, mails the "password changed" notice, turns
+    an account awaiting a claim assumed, and with `Remove` runs `remove_credentials_in`; a
+    disabled account is refused. The hash comes from the new public
+    `CredentialVerifier::hash_new_password`, within the sign-in's password limit: the one way to
+    set an account's password (the reset uses it too);
+  - `Status` ends the sessions, disabling also the reset links;
+  - `EndSessions`;
+  - `Activate` (awaiting activation → assumed, out of its window: an administrator can waive
+    the proof of the address, not supply it);
+  - `RemoveSecondFactor` (through the new `SecondFactors` slot: `Mfa(MfaStore)` or
+    `None(NoSecondFactors)`), which ends the sessions and mails a notice
+    (`FlowMail::SecondFactorRemoved`);
+  - `Rename`, which claims the name as a registration does and reads other accounts' names with
+    a locking read (a held, live or deleted account's name is taken; an account awaiting
+    activation is not renamed unless activated in the same batch).
+  Returns `Administered` (the lock at the last stage, the batch's `AdminOutcome`, the changes
+  written, whether a notice was mailed). Each change is audited as
+  `AccountEvent::Administered(AdminAction)` with `FlowAudit::actor`.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `may_administer_in`;
+  `FlowStores::connect` takes `SecondFactors`.
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
@@ -1695,7 +1792,7 @@ cutover: stop old instances before the new one migrates. (#139)
   attempt, each finished with that attempt's outcome; an unknown commit
   outcome is never replayed.
 - **Commit failure injection** — The `test-support` feature exposes
-  `transaction::test_support::fail_commit`, which makes a real SQLite or
+  `testing::commit_failure::fail_commit`, which makes a real SQLite or
   PostgreSQL COMMIT fail through a deferred foreign key so products can test
   their effects and error handling for an unknown commit outcome without
   changing repository signatures.
@@ -1857,6 +1954,108 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`, `aster_forge_xml`: both WebDAV transports take the origin the same way,
+  and XML refuses every DTD with no switch (breaking, #619)** — the Actix transport took the
+  request's origin from `connection_info()`, which trusts `Forwarded` and `X-Forwarded-*`, while the
+  Axum transport read `X-Forwarded-Proto`; the two dropped or refused a response header they could
+  not carry differently; the XML DTD switch was never enabled or tested; and three WebDAV-only
+  error variants lived in the generic XML crate.
+  - `transport::{actix, axum}::{request_head, request_target}` take `origin:
+    Option<&DavRequestOrigin>`: the product's configured origin, else the request's own target
+    authority or its one `Host` ([RFC 9110 §7.2](https://www.rfc-editor.org/rfc/rfc9110#section-7.2);
+    none, two or an invalid one is 400 per [RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)).
+    `Forwarded` and `X-Forwarded-*` are never read
+    ([RFC 7239 §8](https://www.rfc-editor.org/rfc/rfc7239#section-8)). `DavRequestOrigin` is
+    parsed once from `"https://dav.example"` (`FromStr`, `DavRequestOriginError`); its fields are
+    private, and the absolute URIs of `Destination` (RFC 4918 §10.3) and `If` (§10.4) are compared
+    with it (scheme and host without case, default ports). `wire::headers::destination_relative_path`
+    takes `&DavRequestOrigin` instead of a scheme and host.
+  - Both adapters carry every response header line, repeated ones included, and answer 500 for a
+    header the framework cannot carry (Actix dropped it). One suite, `tests/transport.rs`, runs
+    each case through both.
+  - `aster_forge_xml`: `ParseOptions::allow_dtd`, `XmlSafetyPolicy::reject_doctype` and
+    `XmlStreamEvent::DocType` are gone; a document type declaration is always
+    `XmlSafetyError::ExternalEntity`, which WebDAV answers with `DAV:no-external-entities`
+    ([RFC 4918 §20.6](https://www.rfc-editor.org/rfc/rfc4918#section-20.6)).
+    `XmlDataProblem::{ConflictingNamespaceBinding, ConflictingDefaultNamespace, InvalidStatusCode}`
+    move into `aster_forge_webdav`, which alone produced them.
+
+  | Before | After |
+  | --- | --- |
+  | `transport::actix::request_target(&req, prefix)` (origin from `connection_info()`) | `transport::actix::request_target(&req, prefix, Some(&origin))` or `None` for the request's `Host` |
+  | `transport::axum::request_head(&req, prefix)` (scheme from `X-Forwarded-Proto`) | `transport::axum::request_head(&req, prefix, Some(&origin))` |
+  | `DavRequestOrigin { scheme, host }` | `"https://dav.example".parse::<DavRequestOrigin>()?` |
+  | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
+  | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
+
+- **Public API audit, part 4: startup and runtime database errors, and the reader typestate (breaking, #611)** —
+  - `DbError` is runtime-only: `Driver`, `CommitOutcomeUnknown`, `PastDeadline`, `Inferred`.
+    Opening a database fails with the new `DbOpenError`:
+    - `Config(DbConfigProblem)`: every configuration refusal. `UnsupportedUrlScheme`,
+      `BackendNotCompiled` and `Tls` (now `TlsNotCompiled`) moved into `DbConfigProblem`.
+    - `Connect(DriverError)`.
+    - `Server(ServerProblem)`: `TooOld`, `Unsupported`, `VersionUnreadable` (were `DbError::Server*`).
+
+    `DatabaseConfig::validate`, `DatabaseConfigInput::validate` and `resolve` return `DbConfigProblem`.
+  - Classification:
+    - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`:
+      `Unavailable` only when no connection was obtained, so the statement never reached the
+      server; a failed statement is `RolledBack` only on evidence: the server answered it with an
+      error of its own (a statement timeout included), it affected no row, or sea-orm refused it
+      for the backend before sending it; `OutcomeUnknown` otherwise (I/O, TLS or protocol
+      failures, a lost session, a disconnect inside a transaction included), since an autocommit
+      write may have applied) and
+      `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
+      as on `ForgeMigrationsError::kind()`. A URL option the driver refuses (sqlx's
+      `Error::Configuration`: an unknown `SQLite` option, an invalid `sslmode`) is
+      `DbOpenError::Connect` with `kind()` `Misconfigured`, and the connect retry no longer
+      repeats it.
+    - `DbError::commit_outcome_is_unknown()` is removed; use `kind() == DbErrorKind::OutcomeUnknown`.
+  - `DatabaseOpen::open` returns a `DbWriter` (the writer only, for the migrations).
+    `DbWriter::attach_reader(self)` returns the `DbHandles`, so the reader attaches exactly once
+    by type. `DbError::ReaderAlreadyAttached` is removed, and `DbHandles` has no `attach_reader`.
+    `DbWriter::close` closes the pool when startup stops before the reader.
+  - `DbHandles::single(db)` is behind the `test-support` feature: it skipped every check of
+    `open()`, so production handles come only from `DbWriter::attach_reader`. Enable
+    `aster_forge_db/test-support` in `[dev-dependencies]` for tests that wrap a connection.
+  - `lock::ensure_locked(txn, placeholder)` takes the placeholder as a whole `Model` and locks by
+    its primary key. The `ActiveModel` and the key-column array are gone, so a key column can no
+    longer be unset.
+    - It returns `DbError`. On `MySQL`, a placeholder that takes another unique key is
+      `DbError::Inferred { kind: UniqueConstraint }`, as `PostgreSQL` and `SQLite` report it,
+      instead of `DbErr::RecordNotFound`.
+- **Public API audit, part 3: helpers, test tools and the transaction docs (breaking, #611)** —
+  - Test tools are all under `aster_forge_db::testing`: `clock::LockAwareClock` (was
+    `aster_forge_db::clock::LockAwareClock`) and `commit_failure::fail_commit` (was
+    `transaction::test_support::fail_commit`), which now takes `&impl InTransaction`, so it can no
+    longer end an arbitrary pool session.
+  - Removed near-duplicates: `sort::order_by_id` (use `order_by_column`), `ping_database` (use
+    `db.ping().await.map_err(DbError::from)`), `DatabaseConfig::new` and
+    `DatabaseConfig::with_credentials` (build a `DatabaseConfig` with
+    `DatabaseConfigInput::resolve` or a literal, its `url` with `DatabaseUrl::credentials` or
+    `.into()`), and the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
+    `utc_date_time_column`).
+  - `SQLite` FTS5 search is `create_sqlite_fts(manager, &configs)` / `drop_sqlite_fts`, replacing
+    `sqlite_fts_up_statements` / `sqlite_fts_down_statements` + `execute_sqlite_statements(manager,
+    statements, context)` (now crate-private). `create_sqlite_fts` first checks with one query that
+    the `SQLite` has FTS5 and its `trigram` tokenizer (3.34.0) and refuses with a
+    `DbErr::Migration` naming what is missing; a failed statement is the driver's `DbErr`,
+    unchanged, instead of a `DbErr::Custom` string with the caller's context.
+  - The `Database` unit struct is removed: `DatabaseConfig::opener()` returns the `DatabaseOpen`
+    builder, so open with `config.opener().metrics(..).open().await`, not `Database::connect(&config)`,
+    which shared its name with `sea_orm::Database::connect` (and `connect` already means
+    `ForgeStore::connect`).
+  - The transaction boundaries no longer require `E: Display` of the product's error.
+  - The `transaction` module documents which boundary to use: writes default to
+    `with_transaction_retry(RetryConfig::deadlock(), ..)` (any `PostgreSQL`/`MySQL` write may be a
+    deadlock victim); plain `with_transaction` is for work that must not run twice or only reads.
+    A table of the six entry points says what each guarantees, and each boundary's
+    documentation starts with when to use it.
+- **One `ForgeStore::connect` (breaking, #611)** — `connect(&ready, config)` is the one way to
+  build a store; `connect_with` is gone, and a store without configuration (`Config = ()`) passes
+  `()`: `AuditLogStore::connect(&ready, ())`. Migration, for `ForgeStore` calls only (not sqlx's
+  `connect_with` or `NoSecondFactors::connect`): `Store::connect_with(&ready, config)` becomes
+  `Store::connect(&ready, config)`, and `Store::connect(&ready)` becomes `Store::connect(&ready, ())`.
 - **Every row lock goes through `LockingSelect` (breaking, #622)** —
   - `aster_forge_db::lock::LockingSelect` gains `one_for_update_skip_locked`,
     `all_for_update_skip_locked` (`FOR UPDATE SKIP LOCKED`; a held row is skipped without
@@ -1909,6 +2108,55 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
     `sqlite_fts_up_statements_with_rowid`.
+- **`aster_forge_webdav`: an exceeded quota answers 507 with `DAV:quota-not-exceeded`; the event
+  sink leaves the ports; a sabre PATCH's body policy is `Stream` (breaking, #618)** — the two gaps
+  left by #618's acceptance check, and the PATCH body policy.
+  - `DavBackendErrorKind::InsufficientStorage` splits into `QuotaExceeded` and `StorageLimit`.
+    `StorageLimit` is a server-side storage or resource limit that is neither quota nor disk (a
+    walk limit, a memory budget): a plain 507 (RFC 4918 §11.5) with no RFC 4331 precondition,
+    also in a COPY/MOVE/DELETE 207 entry. For `QuotaExceeded`, PUT, PATCH and MKCOL
+    answer it with 507 and `<D:error><D:quota-not-exceeded/></D:error>`
+    ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)). A COPY or MOVE step
+    reported through `DavMutationStepError::from_backend` becomes the new
+    `DavMutationStepError::QuotaExceeded { role }`, and then `DavMutationFailure::quota_exceeded`,
+    which carries the same precondition in its 207 entry or its direct 507; a quota refusal the
+    enumerator reports while a COPY/MOVE/DELETE lists a member keeps it too. New
+    `DavErrorCondition::QuotaNotExceeded`. A backend failure of a step goes through
+    `from_backend`, which keeps the quota precondition and gives `StorageLimit` a plain 507.
+    `DavMutationFailure::lock_path` is removed: the response composers read the failure's
+    precondition themselves, and nothing else called it. There is no kind for physical storage
+    that is full (`DAV:sufficient-disk-space`): no backend reports it to WebDAV yet (Drive's WebDAV
+    writes map every I/O error, a full disk included, to one internal failure). Forge's own walk
+    limit (more members than `maximum_directory_entries`) is a
+    `DavDirectoryReadError::PageLimitExceeded` instead of a backend error kind.
+  - The event sink is removed: Forge never published an event, so `DavEventSink`,
+    `publish_non_authoritative`, `NoopDavEventSink` and `DavObservationError` described a port
+    only the product called. The event values (`DavEvent`, `DavOperation`, `DavEventOutcome`,
+    `DavOperationObservations`, `DavStreamOutcome`, `DavProtocolFailureClass`) move from
+    `ports::event` to `observe`, as helpers a product uses with a sink of its own.
+  - `DavCapabilitySnapshot::body_policy(Patch)` is `Some(DavBodyPolicy::Stream)` when the sabre/dav
+    partial update is declared (it was `None`), so a product hands the transport's stream to
+    `patch` as it does to `put`.
+
+  | Before | After |
+  | --- | --- |
+  | `DavBackendErrorKind::InsufficientStorage` for a quota refusal | `DavBackendErrorKind::QuotaExceeded` (507 with `DAV:quota-not-exceeded`) |
+  | `DavBackendErrorKind::InsufficientStorage` for a traversal limit or a lock/metadata budget | `DavBackendErrorKind::StorageLimit` (plain 507; from the lock port it converts to `DavLockError::LimitExceeded`, the one representation there) |
+  | `DavBackendErrorKind::InsufficientStorage` for any other failure | `DavBackendErrorKind::Internal` (500) |
+  | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
+  | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |
+- **No test hook at the logging macros' callsites (`aster_forge_logging`, #490)** — every
+  `info!`/`span!`/`enabled!` expansion called `__private::prepare_callsite()`, which with
+  `test-support` compiled in registered the capture's peer dispatchers. The call and the
+  function are gone: the expansion is the same in every build. `CapturedLogs::new` registers the
+  peers, and every `capture` / `capture_future` call rebuilds the interest cache first, so a
+  callsite first hit before the capture, on any thread, macro or direct `tracing`, is still
+  captured (#375 stays fixed, with one documented residual window: narrower than before for
+  direct `tracing` callsites, slightly wider for the macros'; the rebuild per capture call did
+  not change the middleware test binary's run time, 0.51–0.53 s on both). The test-only
+  `Level::from_tracing` and `RotatedName::stem` /
+  `extension` accessors are gone too. No API change.
+
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.
@@ -2488,7 +2736,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `TransactionOutcome::RolledBack` on `PostgreSQL` (the server rolls back a failed `COMMIT`) and
   `SQLite` (the transaction stays open and its drop queues the `ROLLBACK` ahead of any later
   statement), instead of `CommitOutcomeUnknown`. `MySQL` has no deferred constraints and keeps
-  "unknown" for any such failure. `transaction::test_support::fail_commit` no longer uses a
+  "unknown" for any such failure. `testing::commit_failure::fail_commit` no longer uses a
   deferred key, which is now a known rollback: it adds a deferred constraint trigger that ends the
   session (`pg_terminate_backend(pg_backend_pid())`) during `COMMIT`, a real unknown outcome
   (`kind()` `ConnectionLost`), and it refuses `SQLite` as well as `MySQL`. Tests of an unknown
@@ -2788,7 +3036,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
   → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
   `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
-  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
+  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are
+  (#611 later moves the last two under `testing`).
   The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
   crate root they were already re-exported at (`aster_forge_db::connection::Database` →
   `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →

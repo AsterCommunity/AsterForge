@@ -1,0 +1,315 @@
+//! What the test product does inside a flow's transaction: its `AccountHooks`, recording what it
+//! saw in [`Record`].
+
+use super::*;
+
+impl AccountHooks for Hooks {
+    type Error = HookFailed;
+    type Profile = ();
+    type Context = &'static str;
+
+    async fn lock_profile_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+    ) -> Result<Option<()>, HookFailed> {
+        self.0.profile_locks.fetch_add(1, Ordering::SeqCst);
+        if self.0.profile_row_lock.load(Ordering::SeqCst) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "SELECT id FROM product_profiles WHERE id = {} FOR UPDATE",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+        }
+        let gate = self.0.gate.lock().expect("gate").clone();
+        if let Some(gate) = gate {
+            let _permit = gate.acquire().await.expect("gate");
+        }
+        let sleep = *self.0.profile_sleep.lock().expect("sleep");
+        if let Some(sleep) = sleep {
+            tokio::time::sleep(sleep).await;
+        }
+        let panics = *self.0.panic_for.lock().expect("panic") == Some(account.id());
+        assert!(!panics, "the product's hook panicked");
+        let missing = self
+            .0
+            .no_profile
+            .lock()
+            .expect("profiles")
+            .contains(&account.id());
+        Ok((!missing).then_some(()))
+    }
+
+    async fn admits_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+        _profile: &(),
+        _flow: MailFlow,
+    ) -> Result<bool, HookFailed> {
+        self.0.admissions_entered.fetch_add(1, Ordering::SeqCst);
+        let gate = self.0.admission_gate.lock().expect("gate").clone();
+        if let Some(gate) = gate {
+            let _permit = gate.acquire().await.expect("gate");
+        }
+        let refused = self
+            .0
+            .not_admitted
+            .lock()
+            .expect("admission")
+            .contains(&account.id());
+        Ok(!refused)
+    }
+
+    fn flow_mail(
+        &self,
+        mail: &FlowMail<'_>,
+        _context: &&'static str,
+    ) -> Result<MailOutboxCreate, HookFailed> {
+        self.0.mail_attempts.fetch_add(1, Ordering::SeqCst);
+        let failing = self.0.failing_mails.load(Ordering::SeqCst);
+        if failing > 0 {
+            self.0.failing_mails.store(failing - 1, Ordering::SeqCst);
+            return Err(HookFailed { retryable: true });
+        }
+        let payload = match mail {
+            FlowMail::Link(link) => serde_json::json!({
+                "link": link.link().expose(),
+                "expires_at": link.expires_at().timestamp(),
+                "repeat": link.is_repeat(),
+            }),
+            FlowMail::AddressTaken(_)
+            | FlowMail::PasswordChanged(_)
+            | FlowMail::SecondFactorRemoved(_)
+            | FlowMail::AddressInUse(_)
+            | FlowMail::EmailChanged(_) => serde_json::json!({}),
+            FlowMail::EmailCode(code) => serde_json::json!({
+                "code": code.code(),
+                "expires_at": code.expires_at().timestamp(),
+            }),
+        };
+        let template_code = match mail {
+            FlowMail::Link(link) => template(link.flow()),
+            FlowMail::AddressTaken(_) => template(MailFlow::AddressTaken),
+            FlowMail::PasswordChanged(_) => PASSWORD_CHANGED,
+            FlowMail::SecondFactorRemoved(_) => SECOND_FACTOR_REMOVED,
+            FlowMail::AddressInUse(_) => MailTemplateCode::new("address_in_use"),
+            FlowMail::EmailChanged(_) => MailTemplateCode::new("email_changed"),
+            FlowMail::EmailCode(_) => MailTemplateCode::new("email_code"),
+        };
+        let stray = self.0.stray_row.load(Ordering::SeqCst);
+        Ok(MailOutboxCreate {
+            idempotency_key: if stray {
+                IdempotencyKey::parse("product:password_reset").expect("key")
+            } else {
+                mail.idempotency_key().clone()
+            },
+            template_code,
+            to_address: if stray {
+                "attacker@example.com".to_owned()
+            } else {
+                mail.account().email().to_owned()
+            },
+            to_name: None,
+            payload_json: payload.to_string().into(),
+            // Forge decides the supersede of a flow's mail (#149): the hook's choice is overridden.
+            supersede: MailSupersede::Never,
+        })
+    }
+
+    fn flow_audit(
+        &self,
+        audit: &FlowAudit<'_>,
+        context: &&'static str,
+    ) -> Result<Option<AuditLogCreate>, HookFailed> {
+        let failing = self.0.failing_audits.load(Ordering::SeqCst);
+        if failing > 0 {
+            self.0.failing_audits.store(failing - 1, Ordering::SeqCst);
+            return Err(HookFailed { retryable: false });
+        }
+        if let (AccountEvent::Administered(action), AuditedAccount::Live(account)) =
+            (audit.event(), audit.account())
+        {
+            self.0
+                .audited_live
+                .lock()
+                .expect("audited")
+                .push((action, account.status()));
+        }
+        if self.0.audit_off.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        Ok(Some(AuditLogCreate {
+            idempotency_key: audit.idempotency_key().clone(),
+            // The administrator for an administrative change, else the account.
+            user_id: audit.actor().unwrap_or(audit.account().id()).get(),
+            action: audit.event().as_str().to_owned(),
+            entity_type: "user".to_owned(),
+            entity_id: Some(audit.account().id().get()),
+            entity_name: None,
+            details: None,
+            ip_address: None,
+            user_agent: Some((*context).to_owned()),
+        }))
+    }
+
+    /// Refuses while `refuse_admin` is set.
+    fn may_delete_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &Account,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, AdminAction::Delete));
+        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
+    }
+
+    /// Refuses while `refuse_admin` is set.
+    fn may_release_name_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &DeletedAccount,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, AdminAction::ReleaseName));
+        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
+    }
+
+    /// Records what it was asked; refuses everything while `refuse_admin` is set.
+    fn may_administer_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &Account,
+        change: &AdminChange<'_>,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, change.action()));
+        let refused = self.0.refuse_admin.load(Ordering::SeqCst)
+            || (matches!(change, AdminChange::Rename(_))
+                && self.0.refuse_rename.load(Ordering::SeqCst));
+        std::future::ready(Ok(!refused))
+    }
+
+    /// Refuses every new address while `refuse_address` is set.
+    fn admits_new_address_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        _account: &Account,
+        _address: &NormalizedEmail,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        std::future::ready(Ok(!self.0.refuse_address.load(Ordering::SeqCst)))
+    }
+
+    /// Whether the account is in `email_codes`.
+    fn email_code_factor_in(
+        &self,
+        _txn: &AuthTxn<'_, aster_forge_auth::stage::Flow>,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        std::future::ready(Ok(self
+            .0
+            .email_codes
+            .lock()
+            .expect("email codes")
+            .contains(&account.id())))
+    }
+
+    /// Records the recovered account.
+    fn account_recovered_in(
+        &self,
+        _txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        account: &Account,
+        credentials_removed: bool,
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
+        self.0
+            .recovered
+            .lock()
+            .expect("recovered")
+            .push((account.id(), credentials_removed));
+        std::future::ready(Ok(()))
+    }
+
+    /// Records the account: the test product has no credentials of its own.
+    fn remove_credentials_in(
+        &self,
+        _txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        account: &Account,
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
+        self.0
+            .credentials_removed
+            .lock()
+            .expect("removed")
+            .push(account.id());
+        std::future::ready(Ok(()))
+    }
+
+    async fn account_deleted_in(
+        &self,
+        txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        account: &Account,
+    ) -> Result<(), HookFailed> {
+        self.0.deleted.lock().expect("deleted").push(account.id());
+        if self.0.purge_table.load(Ordering::SeqCst) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "INSERT INTO product_purge_tasks (account_id) VALUES ({})",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+        }
+        if self.0.fail_deletion.load(Ordering::SeqCst) {
+            return Err(HookFailed { retryable: false });
+        }
+        Ok(())
+    }
+
+    /// Removes nothing of its own (the test product has no rows); a kept account first writes to
+    /// it, to show the rollback, and a failing one fails.
+    async fn remove_unactivated_in(
+        &self,
+        txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+    ) -> Result<bool, HookFailed> {
+        if self
+            .0
+            .fail_removal
+            .lock()
+            .expect("fail")
+            .contains(&account.id())
+        {
+            return Err(HookFailed { retryable: false });
+        }
+        if self.0.keep.lock().expect("keep").contains(&account.id()) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "UPDATE {ACCOUNTS_TABLE} SET must_change_password = NOT must_change_password \
+                     WHERE id = {}",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+            return Ok(false);
+        }
+        self.0.removed.lock().expect("removed").push(account.id());
+        Ok(true)
+    }
+
+    fn is_retryable(&self, error: &HookFailed) -> bool {
+        error.retryable
+    }
+}

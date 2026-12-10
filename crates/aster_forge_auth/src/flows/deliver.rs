@@ -17,7 +17,7 @@ use rand::RngExt as _;
 use super::Inner;
 use super::error::FlowError;
 use super::hooks::{
-    AccountEvent, AccountHooks, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
+    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
 };
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
@@ -182,6 +182,8 @@ pub(super) fn eligible(flow: MailFlow, account: &Account) -> bool {
             account.status() == AccountStatus::Active
                 && matches!(account.standing(), EmailStanding::AwaitingActivation)
         }
+        // Mailed in the request's own transaction, never queued.
+        MailFlow::EmailChange => false,
     }
 }
 
@@ -284,7 +286,7 @@ impl<H: AccountHooks> Inner<H> {
         // at `COMMIT`, or the deadline cutting it): wake the outbox's consumer so it sends it now,
         // not at its next poll. The outbox stays the truth.
         if matches!(&delivered, Ok(Outcome::Mailed { .. }))
-            || matches!(&delivered, Err(FlowError::Database(error)) if error.commit_outcome_is_unknown())
+            || matches!(&delivered, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             self.mail_wakeup.notify();
         }
@@ -472,6 +474,7 @@ impl<H: AccountHooks> Inner<H> {
         let mail = FlowMail::Link(LinkMail {
             flow,
             account: &account,
+            to: account.email(),
             link: link.secret(),
             expires_at: link.expires_at(),
             repeat,
@@ -507,7 +510,8 @@ impl<H: AccountHooks> Inner<H> {
             txn,
             &FlowAudit {
                 event,
-                account: mail.account(),
+                account: AuditedAccount::Live(mail.account()),
+                actor: None,
                 repeat,
                 key: mail.idempotency_key(),
             },
@@ -528,14 +532,15 @@ impl<H: AccountHooks> Inner<H> {
             .hooks
             .flow_mail(mail, context)
             .map_err(FlowError::Hook)?;
-        // Forge's, whatever the product composed: the mail's own key, the account's address as
-        // read under its lock, and the supersede (#149): a link or an address-taken notice
+        // Forge's, whatever the product composed: the mail's own key, its recipient (the
+        // account's address as read under its lock, or the address the mail names), and the
+        // supersede (#149): a link or an address-taken notice
         // mailed again replaces the unsent one before it; a notice of a change never does (each
         // reports its own change). Exact, as the flow holds the account's lock before it reads
         // anything.
         let outbox_row = MailOutboxCreate {
             idempotency_key: mail.idempotency_key().clone(),
-            to_address: mail.account().email().to_owned(),
+            to_address: mail.recipient().to_owned(),
             supersede: mail.supersede(),
             ..outbox_row
         };

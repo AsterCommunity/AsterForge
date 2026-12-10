@@ -26,8 +26,8 @@
 //!     .extend(aster_forge_auth::accounts::migrations())
 //!     .extend(aster_forge_auth::mfa::migrations());
 //! let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-//! let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<86400>())?;
-//! let store = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
+//! let accounts = AccountStore::connect(&ready, RegistrationWindow::secs::<86400>())?;
+//! let store = MfaStore::connect(&ready, MfaSecretKeys::new(master_key))?;
 //! // `source`: the process's one `Arc<dyn TimeSource>`, the one `Clock::new` wraps (#443).
 //! let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction, source.clone()).await?;
 //! let login_budget = SecondFactorBudget::new(
@@ -85,11 +85,12 @@ pub use import::{
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
 pub use recovery::{DEFAULT_RECOVERY_CODES, RECOVERY_CODE_CHARS, RecoveryCodes};
+pub use store::EmailCodeError;
 pub use store::{
     MAX_TOTP_LABEL_BYTES, MFA_DOMAIN, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys,
     MfaStatus, MfaStore, MfaStoreError, SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment,
 };
-pub(crate) use store::{Result, lock_factor};
+pub(crate) use store::{Result, admit, lock_factor};
 pub use totp::{
     MAX_TOTP_SECRET_BYTES, MIN_TOTP_SECRET_BYTES, TOTP_DIGITS, TOTP_SECRET_BYTES, TOTP_SKEW_STEPS,
     TOTP_STEP_SECONDS, TotpStep,

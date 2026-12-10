@@ -7,8 +7,7 @@ use super::*;
 pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("password_reset:42"),
         ..request("retry@example.com")
@@ -58,7 +57,7 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
 /// unchanged.
 pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -120,8 +119,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
 pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(10, 0));
-    let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:rebuilt"),
         ..request("rebuilt@example.com")
@@ -159,7 +157,7 @@ pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend
 /// `MySQL`, whose default collation would fold them together.
 pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -199,8 +197,7 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(40, 0));
-    let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("login_code:session-9"),
         ..request("lost@example.com")
@@ -252,8 +249,7 @@ pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(bac
 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(at(40, 0));
-    let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("login_code:session-10"),
         ..request("unstamped@example.com")
@@ -310,7 +306,7 @@ pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(bac
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -350,7 +346,7 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
 pub(super) async fn concurrent_creates_of_one_request_queue_one_row(backend: Backend) {
     const WRITERS: usize = 8;
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(

@@ -30,7 +30,7 @@ use crate::{
     },
 };
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::testing::clock::LockAwareClock;
 
 const TABLE: &str = "aster_forge_external_auth_identities";
 /// 2027-01-15T08:00:00Z.
@@ -183,7 +183,7 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
     )
     .await
     .expect("no domain");
-    let error = ExternalIdentityStore::connect(&bare).expect_err("not verified");
+    let error = ExternalIdentityStore::connect(&bare, ()).expect_err("not verified");
     assert!(error.to_string().contains(TABLE), "{error}");
     stores(&db, SecondsClock::at(T0)).await;
     stores(&db, SecondsClock::at(T0)).await;
@@ -320,8 +320,8 @@ use keys::{identity_keys_are_exact, key_lengths_are_limited};
 
 mod pages;
 use pages::{
-    an_oversized_page_is_clamped, database_errors_hide_driver_text, deletes_replace_the_cascades,
-    pages_are_stable,
+    a_held_offer_is_skipped, an_oversized_page_is_clamped, database_errors_hide_driver_text,
+    deletes_replace_the_cascades, pages_are_stable,
 };
 
 async fn contract(backend: Backend) {
@@ -342,6 +342,9 @@ async fn contract(backend: Backend) {
     pages_are_stable(backend).await;
     an_oversized_page_is_clamped(backend).await;
     deletes_replace_the_cascades(backend).await;
+    if backend != Backend::Sqlite {
+        a_held_offer_is_skipped(backend).await;
+    }
     database_errors_hide_driver_text(backend).await;
 }
 

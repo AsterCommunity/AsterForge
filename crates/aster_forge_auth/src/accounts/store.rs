@@ -39,7 +39,7 @@ pub const ACCOUNTS_DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
 ///
 /// It is a `ForgeStore` of [`ACCOUNTS_DOMAIN`]: built only from a `ForgeReady` whose verified set
 /// contains the tables (`accounts::migrations()` extended), with the instance's
-/// [`RegistrationWindow`] (`AccountStore::connect_with(&ready, window)`). Every transaction passed
+/// [`RegistrationWindow`] (`AccountStore::connect(&ready, window)`). Every transaction passed
 /// to it must be on that same database.
 #[derive(Clone)]
 pub struct AccountStore {
@@ -237,10 +237,10 @@ impl AccountStore {
     }
 
     /// Marks the held account's address as proven, at the time of its lock: the activation of an
-    /// account awaiting it (the account flows). The account may sign in from then on, its status
-    /// allowing.
+    /// account awaiting it (the account flows), or an accepted email code to an assumed address.
+    /// The account may sign in from then on, its status allowing.
     #[cfg(feature = "flows")]
-    pub(crate) async fn prove_address_in(&self, held: &mut Held<'_>) -> Result<()> {
+    pub(crate) async fn prove_address_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
         let (id, at) = (held.account().id(), held.locked_at());
         rows::set_proven(&held.auth().transaction(), id, at).await?;
         let account = held.account_mut();
@@ -267,6 +267,29 @@ impl AccountStore {
         account.standing = EmailStanding::Proven { at };
         account.registration_expires_at = None;
         account.access_review_due = true;
+        Ok(())
+    }
+
+    /// Sets the password the held account chose for itself (the account flows' password change),
+    /// with no change due: the hash only, in its transaction. The session version and the links
+    /// are the flow's.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn change_own_password_in<S>(
+        &self,
+        held: &mut Held<'_, S>,
+        hash: &PasswordHash,
+    ) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::flow_writes::write(
+            &held.auth().transaction(),
+            id,
+            &rows::flow_writes::RowWrite::OwnPassword(hash),
+            at,
+        )
+        .await?;
+        let account = held.account_mut();
+        account.has_password = true;
+        account.must_change_password = false;
         Ok(())
     }
 

@@ -184,15 +184,16 @@ where
     .map_err(|error| super::driver_error(crate::DriverStage::Begin, error))
 }
 
-/// Runs `operation` inside a read snapshot and releases it afterwards.
+/// Runs `operation` in a read-only snapshot of one committed state and always rolls it back. Use
+/// it when a response is assembled from several queries that must agree with each other, such as
+/// a selection and its projection; writes belong in [`super::with_transaction_retry`]. On `SQLite`
+/// it takes no writer lock, unlike a write transaction.
 ///
 /// The callback gets a [`ReadSnapshot`]: no locks, no `_in` writes, no nested boundary (#622).
 /// A raw write through `ConnectionTrait` still compiles, but never persists: `READ ONLY` refuses
 /// it on `PostgreSQL` and `MySQL`, and the closing rollback discards it on `SQLite`.
 ///
-/// Use it when a response is assembled from several queries that must agree
-/// with each other, such as a selection and its projection. The result is
-/// consistent with one committed state; it does not promise that the state is
+/// The result is consistent with one committed state; it does not promise that the state is
 /// still current when the response is sent.
 ///
 /// The transaction always ends with a rollback, so nothing the callback might
@@ -214,7 +215,7 @@ where
     F: for<'snapshot> AsyncFnOnce(
         &'snapshot ReadSnapshot<C::Transaction>,
     ) -> std::result::Result<T, E>,
-    E: From<DbError> + std::fmt::Display,
+    E: From<DbError>,
 {
     let span = boundary_span(BoundaryKind::ReadSnapshot, Location::caller());
     async move {

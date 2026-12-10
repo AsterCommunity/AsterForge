@@ -6,10 +6,10 @@
 // The SQLite case needs `sqlite`, the container cases `database-container-tests` (#293).
 #![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
 
-use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::lock::{ensure_locked, insert_locked};
 use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::{DatabaseErrorKind, DbError};
 use sea_orm::{DatabaseBackend, DatabaseConnection, EntityTrait, NotSet, Set};
 
 mod keyed {
@@ -54,6 +54,15 @@ fn keyed_row(key: &str, alias: &str) -> keyed::ActiveModel {
         key: Set(key.to_owned()),
         alias: Set(alias.to_owned()),
         hits: Set(0),
+    }
+}
+
+/// The whole row `ensure_locked` takes as its placeholder.
+fn keyed_model(key: &str, alias: &str) -> keyed::Model {
+    keyed::Model {
+        key: key.to_owned(),
+        alias: alias.to_owned(),
+        hits: 0,
     }
 }
 
@@ -142,13 +151,16 @@ async fn an_ensure_never_rewrites_another_row(db: &DatabaseConnection) {
     .await
     .expect("the owner row");
     let refused = with_transaction(db, async |txn| {
-        drop(ensure_locked(txn, keyed_row("other", "shared"), [keyed::Column::Key]).await?);
+        drop(ensure_locked(txn, keyed_model("other", "shared")).await?);
         Ok::<_, DbError>(())
     })
     .await;
-    assert!(
-        refused.is_err(),
-        "a placeholder taking another row's unique key is refused"
+    // The same refusal on every backend (#611): a unique-key conflict, inferred on MySQL.
+    let refused = refused.expect_err("a placeholder taking another row's unique key is refused");
+    assert_eq!(
+        refused.database_error_kind(),
+        Some(DatabaseErrorKind::UniqueConstraint),
+        "{refused:?}"
     );
     let rows: Vec<(String, String)> = keyed::Entity::find()
         .all(db)
@@ -204,10 +216,7 @@ mod containers {
                 }
                 match op {
                     "insert" => drop(insert_locked(txn, super::keyed_row("held", "held")).await?),
-                    "ensure" => drop(
-                        ensure_locked(txn, super::keyed_row("x", "x"), [super::keyed::Column::Key])
-                            .await?,
-                    ),
+                    "ensure" => drop(ensure_locked(txn, super::keyed_model("x", "x")).await?),
                     _ => drop(
                         super::keyed::Entity::find()
                             .filter(super::keyed::Column::Key.eq("x"))
@@ -242,13 +251,9 @@ mod containers {
         .await
         .expect("row x");
         let holder = transaction::begin(db).await.expect("begin");
-        let ensured = ensure_locked(
-            &holder,
-            super::keyed_row("x", "other"),
-            [super::keyed::Column::Key],
-        )
-        .await
-        .expect("ensure an existing row");
+        let ensured = ensure_locked(&holder, super::keyed_model("x", "other"))
+            .await
+            .expect("ensure an existing row");
         contend("ensure").await;
         contend("lock").await;
         drop(ensured);

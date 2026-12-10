@@ -7,7 +7,7 @@
 //! connection attempt. A missing URL passes here: the product's default fills it in
 //! [`DatabaseConfigInput::resolve`], which validates the resolved config as a whole. The rules
 //! live only in `aster_forge_db`. A refusal is [`ConfigCoreError::InvalidSection`] for the section
-//! `database`, with the database crate's error (`aster_forge_db::DbError`) as its source.
+//! `database`, with the database crate's error (`aster_forge_db::DbConfigProblem`) as its source.
 //!
 //! The input is the side validated at load because it is what the root config holds and what
 //! `load_config` sees; the resolved `DatabaseConfig` exists only after `resolve`, which already

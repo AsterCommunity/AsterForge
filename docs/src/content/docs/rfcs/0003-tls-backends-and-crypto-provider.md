@@ -157,7 +157,7 @@ use ring as _;              // 两个 `ring` 同时存在 → E0659（名称歧�
 
 ### 4. 不编任何后端：能构建，所有 URL 在启动时失败
 
-一个后端都不开也能编译：中间 crate、docs.rs 和 `cargo publish` 的校验构建都不带后端编译 `aster_forge_db`，所以没有 `compile_error!`。URL 写的后端没编进来时，`DatabaseConfig::validate()` 返回不重试的 `DbError::BackendNotCompiled { backend, feature }`，写明要开启的 feature。它在配置加载时执行（`aster_forge_config` 也会调用），`Database::open` 在连接前还会再执行一次。这是规则 4 在后端上的同一形态。
+一个后端都不开也能编译：中间 crate、docs.rs 和 `cargo publish` 的校验构建都不带后端编译 `aster_forge_db`，所以没有 `compile_error!`。URL 写的后端没编进来时，`DatabaseConfig::validate()` 返回 `DbConfigProblem::BackendNotCompiled { backend, feature }`（#611 前是 `DbError::BackendNotCompiled`），写明要开启的 feature。它在配置加载时执行（`aster_forge_config` 也会调用），`DatabaseOpen::open` 在连接前还会再执行一次。这是规则 4 在后端上的同一形态。
 
 ### 5. 已知上游限制：sea-orm-migration 的默认 feature
 

@@ -34,11 +34,12 @@ fn sql(backend: DatabaseBackend) -> String {
 }
 
 pub(crate) async fn sqlite(schema: &str) -> DatabaseConnection {
-    let db = crate::Database::connect(&crate::connection::DatabaseConfig {
+    let db = (crate::connection::DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .expect("sqlite memory database should connect")

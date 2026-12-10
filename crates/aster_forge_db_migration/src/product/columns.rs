@@ -26,7 +26,7 @@ where
 }
 
 /// Builds a UTC datetime column for an explicit database backend.
-pub fn utc_date_time_column_for_backend<T>(backend: DatabaseBackend, column: T) -> ColumnDef
+pub(crate) fn utc_date_time_column_for_backend<T>(backend: DatabaseBackend, column: T) -> ColumnDef
 where
     T: IntoIden,
 {

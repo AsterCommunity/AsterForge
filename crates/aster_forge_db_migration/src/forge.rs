@@ -541,7 +541,7 @@ where
 }
 
 /// [`run_product_migrations`], applying the product migrations `product` selects: all of them, or
-/// those up to a named one (`test_support::run_product_migrations_until`).
+/// those up to a named one (`testing::run_product_migrations_until`).
 pub(crate) async fn migrate<M>(
     db: &DatabaseConnection,
     forge: ForgeMigrations,

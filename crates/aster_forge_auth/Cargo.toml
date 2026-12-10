@@ -115,11 +115,12 @@ features = ["verification"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# The account flows on SQLite: the request path, the queue, the worker and every request row.
+# The account flows on SQLite: the request path, the queue, the worker, every request row, and
+# the administration (whose second factors need `mfa`).
 [[package.metadata.aster-forge.test]]
 name = "flows"
 no-default-features = true
-features = ["flows", "migrations", "test-support"]
+features = ["flows", "mfa", "migrations", "test-support"]
 tests = ["lib", "flows"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
@@ -225,11 +226,14 @@ migrations = [
     "dep:sea-orm-migration",
 ]
 # Second factors: TOTP and recovery codes in Forge-owned tables (domain
-# `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), and
+# `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), email codes, and
 # the second-factor attempt budget on the cache's `GcraLimiter`. The rows belong to accounts,
-# and every write takes an account the account store locked, so it implies `accounts`.
+# and every write takes an account the account store locked, so it implies `accounts`. Whether
+# email codes are a second factor of an account is the product's `AccountHooks` answer, which
+# the second-factor step needs every time, so it implies `flows`.
 mfa = [
     "accounts",
+    "flows",
     "dep:aster_forge_cache",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/hmac",
@@ -379,7 +383,7 @@ required-features = ["accounts", "mfa", "migrations"]
 [[test]]
 name = "flows"
 path = "tests/flows.rs"
-required-features = ["flows", "migrations", "test-support"]
+required-features = ["flows", "mfa", "migrations", "test-support"]
 
 [[test]]
 name = "verification"

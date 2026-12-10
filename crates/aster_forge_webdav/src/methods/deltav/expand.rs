@@ -18,7 +18,10 @@ use crate::{
     wire::xml::response::{
         DavMultiStatusItem, DavPropStat, dav_element, dav_property_name_element, dav_text_element,
     },
-    wire::xml::{DavPropertyElement, DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlNode},
+    wire::xml::{
+        DavComposeError, DavPropertyElement, DavRequestedProperty, DavXmlElement, DavXmlError,
+        DavXmlNode,
+    },
 };
 
 use super::{
@@ -270,7 +273,7 @@ async fn expand_selection<P: DavExpandPropertyProvider, C: DavCancellation>(
     let maximum_bytes = limits.multistatus.maximum_output_bytes;
     let value = match value {
         DavPropertyElement::Element(element) => {
-            fragment_of(&element, maximum_bytes).map_err(|error| value_error(&error))?
+            fragment_of(&element, maximum_bytes).map_err(|error| composed_value_error(&error))?
         }
         DavPropertyElement::Fragment(fragment) => fragment,
     };
@@ -283,7 +286,7 @@ async fn expand_selection<P: DavExpandPropertyProvider, C: DavCancellation>(
         expand_hrefs(provider, hrefs, nested, depth, limits, cancellation, state).await?;
     replace_dav_hrefs(&value, places.into_iter().zip(responses), maximum_bytes)
         .map(Into::into)
-        .map_err(|error| value_error(&error))
+        .map_err(|error| composed_value_error(&error))
 }
 
 /// Expands each href into the `DAV:response` that replaces it.
@@ -351,6 +354,14 @@ async fn expand_nested_href<P: DavExpandPropertyProvider, C: DavCancellation>(
 }
 
 /// A property value that cannot be written is a failure of the response that contains it.
+/// A value the server composed and could not write: the XML writer's error, or a `WebDAV` rule
+/// of the composed model.
+fn composed_value_error(error: &DavComposeError) -> DavExpandPropertyError {
+    error
+        .xml()
+        .map_or_else(|| response_error(DavMultiStatusErrorKind::Xml), value_error)
+}
+
 fn value_error(error: &XmlError) -> DavExpandPropertyError {
     response_error(match error {
         // Values nested in each other can exceed the limits of a response that has room for each.

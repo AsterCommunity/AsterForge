@@ -123,6 +123,8 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         PasswordSignIn::Enabled,
         links(),
         links(),
+        links(),
+        email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     ));
     let running = start(worker);
@@ -163,6 +165,8 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         PasswordSignIn::Enabled,
         links(),
         links(),
+        links(),
+        email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     ));
     let running = start(worker);
@@ -724,7 +728,7 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
         .await
         .pop()
         .expect("racing");
-    let racing_accounts = AccountStore::connect_with(
+    let racing_accounts = AccountStore::connect(
         &ready_on(&racing, &world.clock).await,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

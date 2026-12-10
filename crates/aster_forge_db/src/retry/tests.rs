@@ -27,7 +27,7 @@ async fn run(
     max_retries: u32,
     failures: usize,
     error: impl Fn() -> DbError,
-) -> (Result<&'static str>, usize) {
+) -> (Result<&'static str, DbError>, usize) {
     let attempts = AtomicUsize::new(0);
     let result = with_connect_retry("test", &zero_delay_config(max_retries), || {
         let attempt = attempts.fetch_add(1, Ordering::SeqCst);
@@ -87,6 +87,21 @@ async fn errors_without_retry_evidence_stop_immediately() {
     .await;
     assert!(matches!(result.unwrap_err(), DbError::Driver(_)));
     assert_eq!(attempts, 1, "message text never classifies");
+}
+
+/// A connect the driver refused for its configuration (sqlx's `Error::Configuration`) is
+/// returned at once: another attempt parses the same URL (#611).
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+#[tokio::test]
+async fn a_refused_configuration_is_not_retried() {
+    let (result, attempts) = run(3, 5, || {
+        DbError::from(DbErr::Conn(RuntimeErr::SqlxError(std::sync::Arc::new(
+            sea_orm::sqlx::Error::Configuration("unknown option".into()),
+        ))))
+    })
+    .await;
+    assert!(!result.unwrap_err().is_retryable());
+    assert_eq!(attempts, 1);
 }
 
 /// A lost connection as the driver reports it: a socket error on a statement.

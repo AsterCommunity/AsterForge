@@ -381,16 +381,32 @@ pub fn capability_plan_error_response(error: &DavCapabilityPlanError) -> DavResp
 #[must_use]
 pub fn backend_error_response(error: &DavBackendError) -> DavResponse {
     let status = match error.kind {
+        // RFC 4331 §6: a 507 for an exceeded quota "SHOULD include an XML error body ... with the
+        // appropriate precondition tag", here `DAV:quota-not-exceeded`.
+        DavBackendErrorKind::QuotaExceeded => {
+            return quota_exceeded_response();
+        }
         DavBackendErrorKind::NotFound => StatusCode::NOT_FOUND,
         DavBackendErrorKind::Forbidden => StatusCode::FORBIDDEN,
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
-        DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
+        // RFC 4918 §11.5 with no RFC 4331 precondition: a server limit, not quota or disk.
+        DavBackendErrorKind::StorageLimit => StatusCode::INSUFFICIENT_STORAGE,
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
         DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
     };
     no_store_empty_response(status)
+}
+
+/// 507 with `<D:error><D:quota-not-exceeded/></D:error>`
+/// ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)).
+pub(crate) fn quota_exceeded_response() -> DavResponse {
+    xml_document_response(
+        StatusCode::INSUFFICIENT_STORAGE,
+        &dav_error_element(&DavErrorCondition::QuotaNotExceeded),
+    )
+    .unwrap_or_else(|_| no_store_empty_response(StatusCode::INSUFFICIENT_STORAGE))
 }
 
 pub(crate) fn no_store_empty_response(status: StatusCode) -> DavResponse {

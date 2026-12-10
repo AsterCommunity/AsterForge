@@ -84,7 +84,13 @@ pub async fn ready(state: web::Data<crate::runtime::AppState>) -> HttpResponse {
 }
 
 async fn check_database(state: &crate::runtime::AppState) -> HealthComponentReport {
-    match aster_forge_db::ping_database(state.db_handles.reader()).await {
+    match state
+        .db_handles
+        .reader()
+        .ping()
+        .await
+        .map_err(aster_forge_db::DbError::from)
+    {
         Ok(()) => HealthComponentReport::healthy("database", "database ping succeeded"),
         Err(error) => {
             HealthComponentReport::unhealthy("database", format!("database ping failed: {error}"))
