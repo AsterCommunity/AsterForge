@@ -8,13 +8,13 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
 
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -26,7 +26,7 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
 
     let blocked = store
         .at(now + ChronoDuration::seconds(1))
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -37,7 +37,7 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
 
     let reclaimed = store
         .at(now + ChronoDuration::seconds(31))
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -54,13 +54,13 @@ async fn claim_due_blocks_duplicate_fresh_claim_from_same_owner() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
 
     let first = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -72,7 +72,7 @@ async fn claim_due_blocks_duplicate_fresh_claim_from_same_owner() {
 
     let duplicate = store
         .at(now + ChronoDuration::seconds(1))
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -88,13 +88,13 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now + ChronoDuration::minutes(5))
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
 
     let not_due = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -105,7 +105,7 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
 
     let zero_ttl = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::ZERO,
@@ -134,12 +134,12 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -153,7 +153,7 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     assert!(
         store
             .at(completed_at)
-            .complete_claim(ScheduledTaskCompletion {
+            .complete_scheduled_task(ScheduledTaskCompletion {
                 claim,
                 finished_at,
                 interval: std::time::Duration::from_hours(1),
@@ -183,7 +183,7 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     };
     let early = store
         .at(next_run_at - ChronoDuration::microseconds(1))
-        .claim_due(request)
+        .claim_scheduled_task(request)
         .await
         .expect("claim check should succeed");
     assert!(
@@ -192,7 +192,7 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     );
     let due = store
         .at(next_run_at)
-        .claim_due(request)
+        .claim_scheduled_task(request)
         .await
         .expect("claim check should succeed")
         .expect("due at the reading plus the interval");
@@ -207,12 +207,12 @@ async fn a_sub_microsecond_interval_rounds_up() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -224,7 +224,7 @@ async fn a_sub_microsecond_interval_rounds_up() {
     assert!(
         store
             .at(now)
-            .complete_claim(ScheduledTaskCompletion {
+            .complete_scheduled_task(ScheduledTaskCompletion {
                 claim,
                 finished_at: now,
                 interval: std::time::Duration::from_nanos(1_500),
@@ -244,12 +244,12 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -262,7 +262,7 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
     wrong_owner.owner_id = owner("runtime-b");
     assert!(
         !store
-            .complete_claim(ScheduledTaskCompletion {
+            .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: wrong_owner,
                 finished_at: now + ChronoDuration::seconds(5),
                 interval: std::time::Duration::from_hours(1),
@@ -275,7 +275,7 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
     assert!(
         !store
-            .complete_claim(ScheduledTaskCompletion {
+            .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: wrong_claim_time,
                 finished_at: now + ChronoDuration::seconds(5),
                 interval: std::time::Duration::from_hours(1),
@@ -294,12 +294,12 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -314,7 +314,7 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
         async move {
             store
                 .at(reading)
-                .complete_claim(ScheduledTaskCompletion {
+                .complete_scheduled_task(ScheduledTaskCompletion {
                     claim,
                     finished_at: now + ChronoDuration::seconds(5),
                     interval,
@@ -349,7 +349,7 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
 
     let error = store
         .at(now)
-        .complete_claim(ScheduledTaskCompletion {
+        .complete_scheduled_task(ScheduledTaskCompletion {
             claim,
             finished_at: now,
             interval: std::time::Duration::MAX,
@@ -370,12 +370,12 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -388,7 +388,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     assert!(
         store
             .at(now + ChronoDuration::seconds(25))
-            .renew_claim(ScheduledTaskClaimRenewal {
+            .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                 claim: &claim,
                 claim_ttl: std::time::Duration::from_secs(30),
             })
@@ -399,7 +399,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     // Past the original expiry, the renewed claim still blocks other runtimes.
     let blocked = store
         .at(now + ChronoDuration::seconds(40))
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -411,7 +411,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     // Past the renewed expiry, the firing is reclaimable again.
     let reclaimed = store
         .at(now + ChronoDuration::seconds(56))
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -428,7 +428,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let (runtime_a, runtime_b) = (owner("runtime-a"), owner("runtime-b"));
@@ -439,7 +439,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     };
     let claim = store
         .at(now)
-        .claim_due(request(&runtime_a))
+        .claim_scheduled_task(request(&runtime_a))
         .await
         .expect("claim should succeed")
         .expect("task should be due");
@@ -449,19 +449,31 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     let mut wrong_claim_time = claim.clone();
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
     for stale in [&wrong_owner, &wrong_claim_time] {
-        assert!(!store.at(now).release_claim(stale).await.expect("release"));
+        assert!(
+            !store
+                .at(now)
+                .release_scheduled_task_claim(stale)
+                .await
+                .expect("release")
+        );
     }
     assert!(
         store
             .at(now)
-            .claim_due(request(&runtime_b))
+            .claim_scheduled_task(request(&runtime_b))
             .await
             .expect("claim")
             .is_none(),
         "a stale release must not clear the live claim"
     );
 
-    assert!(store.at(now).release_claim(&claim).await.expect("release"));
+    assert!(
+        store
+            .at(now)
+            .release_scheduled_task_claim(&claim)
+            .await
+            .expect("release")
+    );
     let row = Entity::find_by_id(claim.key.id())
         .one(&store.db)
         .await
@@ -473,13 +485,19 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     // claim's 30s TTL would have expired.
     let taken = store
         .at(now + ChronoDuration::seconds(1))
-        .claim_due(request(&runtime_b))
+        .claim_scheduled_task(request(&runtime_b))
         .await
         .expect("claim")
         .expect("released firing is claimable");
     assert_eq!(taken.scheduled_at, claim.scheduled_at);
     // The old owner's late release cannot clear the new claim.
-    assert!(!store.at(now).release_claim(&claim).await.expect("release"));
+    assert!(
+        !store
+            .at(now)
+            .release_scheduled_task_claim(&claim)
+            .await
+            .expect("release")
+    );
 }
 
 /// Delegates to the DB store and cancels the runner's token during the

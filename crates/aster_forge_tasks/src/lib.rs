@@ -82,8 +82,8 @@ pub use runtime::loops::{
     run_periodic_task,
 };
 pub use runtime::temp::{
-    cleanup_task_temp_dir_for_lease_in_root, cleanup_task_temp_dir_for_task_in_root,
-    prepare_task_temp_dir_in_root, task_temp_dir, task_token_temp_dir,
+    cleanup_task_temp_dir_for_lease, cleanup_task_temp_dir_for_task, prepare_task_temp_dir,
+    task_temp_dir, task_token_temp_dir,
 };
 #[cfg(feature = "runtime")]
 pub use runtime::wakeup::TaskWakeup;
@@ -97,11 +97,12 @@ pub use scheduled::key::{
 pub use scheduled::metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, RuntimeTaskName};
 #[cfg(feature = "migrations")]
 pub use scheduled::migrations::{legacy, migrations};
+#[cfg(feature = "store")]
+pub use scheduled::schedule::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
 #[cfg(feature = "runtime")]
 pub use scheduled::schedule::{
-    LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup, ScheduledTaskCatalogEntry,
-    ScheduledTaskClaim, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskStore,
+    ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion,
 };
 #[cfg(feature = "test-support")]
 pub use scheduled::store::ScheduledTaskSnapshot;

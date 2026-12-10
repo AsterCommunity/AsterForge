@@ -37,9 +37,9 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 可选 feature：
 
 - `openapi`：给 step/status 等类型派生 OpenAPI schema。
-- `runtime`：启用 `TaskConsumer`、`BackgroundTasks`、periodic task 和 leased scheduled runtime（`LeasedScheduledRuntimeConfig`）。
+- `runtime`：启用 `TaskConsumer`、`BackgroundTasks` 和 periodic task。
 - `runtime-component`：启用 `BackgroundTaskComponent`（后台任务组和 `TaskConsumer` 作为一个 runtime component，#604、#607），并自动启用 `runtime`。
-- `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`，`ScheduledTaskStore` 的数据库实现）、`ScheduledTaskStoreError` 和 `DOMAIN`，自动启用 `runtime`。只读写表、不跑 migration 的运行时只开这个。
+- `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`）、`ScheduledTaskStoreError`、`DOMAIN`，以及跑在它和 runtime lease 表上的 leased scheduled runtime（`LeasedScheduledRuntimeConfig`），自动启用 `runtime` 和 `aster_forge_runtime/store`。只读写表、不跑 migration 的运行时只开这个。
 - `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
 - `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表；`TaskWakeup::observe()` 返回 `WakeObserver`，产品测试据此断言自己的代码唤醒了消费者（见下文 ensure_active_task）。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
@@ -65,7 +65,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 - `scheduled::dedupe`：`scheduled_task_dedupe_key(...)`，返回共享的 `aster_forge_utils::idempotency_key::IdempotencyKey`。
 - `scheduled::metadata`：`RuntimeTaskDefinition`、`RegisteredRuntimeTaskKind`、`RuntimeTaskName<K>` 和 `runtime_task_registry!`。
-- `scheduled::schedule`：`ScheduledTaskStore`、`LeasedScheduledRuntimeConfig`、`ScheduledRuntimeTaskGroup`。需要 `runtime` feature。
+- `scheduled::schedule`：`LeasedScheduledRuntimeConfig`、`ScheduledRuntimeTaskGroup`（feature `store`）。scheduled task 的存储 trait 是 crate 私有的（#640）：唯一的实现是 `ScheduledTaskDbStore`，它的 ensure / claim / renew / release / complete 都是自己的方法。
 - `scheduled::key`：`ScheduledTaskKey`、`ScheduledTaskName`。
 - `scheduled::store`、`scheduled::migrations`：见下文「Scheduled task 表」（feature `store`、`migrations`）。
 
@@ -75,8 +75,10 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `runtime::component`：`BackgroundTaskComponent`（`runtime-component` feature）。
 - `runtime::wakeup`：`TaskWakeup`（`runtime` feature）。
 - `runtime::temp`：任务临时目录布局和准备/清理：`task_temp_dir(temp_root, task_id)`（`<temp_root>/tasks/<task_id>`）、
-  `task_token_temp_dir(temp_root, lease)`（再加 `/<processing_token>`）、`prepare_task_temp_dir_in_root`、
-  `cleanup_task_temp_dir_for_lease_in_root`、`cleanup_task_temp_dir_for_task_in_root`。布局只在这里定义；
+  `task_token_temp_dir(temp_root, lease)`（再加 `/<processing_token>`）、`prepare_task_temp_dir(temp_root, lease)`
+  （只在创建目录失败时返回 `TaskCoreError::Io`）、`cleanup_task_temp_dir_for_lease(temp_root, lease)`、
+  `cleanup_task_temp_dir_for_task(temp_root, task_id)`（两个清理都是 best-effort，不返回错误：目录不存在不算错，
+  其他失败记 WARN，留给下次清理；#640 去掉了从不出错的 `Result` 和遗留的 `_in_root` 后缀）。布局只在这里定义；
   通用的 best-effort 清理（`cleanup_temp_dir`、`cleanup_runtime_temp_root`）直接用 `aster_forge_utils::fs`，
   本 crate 不再转发（#183）。
 
@@ -255,7 +257,7 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 | `TaskPermanentFailure`（不带时间） | 无 | `mark_task_failed`：一次读数决定 `finished_at`、`updated_at`、保留期 `expires_at` 和失败步骤的时间 |
 | `ClaimedTaskExecutionConfig::new(heartbeat_interval, lease_ttl, retry_delay_secs)` | 无时钟 | 内存续约超时由 `lease_ttl.renewal_timeout(heartbeat_interval)` 推出；心跳间隔为零、超过半个 lease，或不短于这个超时（第一次心跳在一个间隔之后，会让健康的任务超时）时返回 `TaskCoreError::HeartbeatTooSlow`：心跳至多每半个 lease 一次 |
 | `PeriodicTask.clock: Clock` | Forge 自己读 | 任务体的开始/结束时间（`now_unlocked(WaitBound::NoLock)`，交给 record hook）；读数不可存时跳过记录，按边沿记日志（第一次 WARN，持续 DEBUG，恢复 INFO）。scheduled task 缺开始时间只跳过记录，仍用结束时间完成这次 firing |
-| `ScheduledTaskStore::clock()`（`ScheduledTaskDbStore` 返回 `ForgeReady` 带来的那个） | Forge 自己读 | scheduled task 任务体的开始/结束时间，与 store 自己的时间同源；completion 的 `finished_at`（存为 `last_finished_at`），`next_run_at` 由 store 自己的读数加 `interval` 算出（#418）；`LeasedScheduledRuntimeConfig::new` 不再接收时钟 |
+| `ScheduledTaskDbStore` 的时钟（`ForgeReady` 带来的那个） | Forge 自己读 | scheduled task 任务体的开始/结束时间，与 store 自己的时间同源；completion 的 `finished_at`（存为 `last_finished_at`），`next_run_at` 由 store 自己的读数加 `interval` 算出（#418）；`LeasedScheduledRuntimeConfig::new` 不再接收时钟 |
 | `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `at: DateTime<Utc>`） | 纯函数 | 调用方用自己锁之后的那次读数 |
 
 `TaskClaimRequest::at`、`task_lease_expires_at`、`task_lease_renewal_timeout` 和 `ClaimedTaskExecutionStore::failed_steps_json`
@@ -264,7 +266,7 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 `const LEASE: LeaseTtl = LeaseTtl::secs::<300>();`；只在运行时才知道的值（反序列化得到的 `NonZeroU32` 配置）用
 `LeaseTtl::from_secs(NonZeroU32)`。没有接收 `u32` 并返回 `Option` 的构造函数。
 
-`ScheduledTaskStore` 的实现自己读时钟：`ScheduledTaskDbStore` 用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
+`ScheduledTaskDbStore` 自己读时钟：用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
 
 AsterDrive 常驻消费把 `TaskConsumer` 交给 `BackgroundTaskComponent::consumer`；测试里按轮推进队列用 `test-support` 的 `drain_dispatcher`。
 两者共享 `claim_due_for_lane`、`process_claimed_task`、Forge `TaskLease`/`TaskExecutionContext`。Drive 只保留 SeaORM store、
@@ -406,7 +408,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 取消和结果写入按事务提交顺序决定胜者：取消先提交，后续 retry/failure/release 不得覆盖；retry 先提交，则后续取消按产品的队列取消规则处理。runtime 的事前、事后检查不能替代 adapter 内部的原子条件。产品须用真实持久化测试验证取消先提交、结果先提交、旧 token 和正常更新，并检查未命中时没有业务副作用。
 取消保留已提交的产品变更，Forge 不提供回滚承诺。外部副作用仍是至少一次语义。
 产品需把 publication receipt/checkpoint 与文件、配额、版本或业务变更放在同一 fenced 事务内。
-执行尝试只能清理 `cleanup_task_temp_dir_for_lease_in_root` 对应的 token 目录；
+执行尝试只能清理 `cleanup_task_temp_dir_for_lease` 对应的 token 目录；
 整条 task 目录的删除属于终态保留期或显式清理。
 
 组件可 `.named("task_consumers")` / `.named("task_scheduler")` 分别挂载；
@@ -557,8 +559,8 @@ assert!(!runner.take());
 
 `LeasedScheduledRuntimeConfig` 里每个 `runtime.scheduled(...)` 任务由 Forge 的 scheduled runner（crate 私有）执行，是比普通 `run_periodic_task` 更适合多实例服务的周期任务入口。它会：
 
-- runner 启动时通过 `ScheduledTaskStore::ensure_scheduled_task` 确保 catalog row 存在（失败则下一 tick 重试），之后不再每个 tick 都确认（#449）。claim 没拿到时再确认一次：row 被删掉的话会重新插入，并在同一个 tick 里认领。
-- 用 `ScheduledTaskStore::claim_scheduled_task` 原子 claim 当前 due firing。
+- runner 启动时通过 `ScheduledTaskDbStore::ensure_scheduled_task` 确保 catalog row 存在（失败则下一 tick 重试），之后不再每个 tick 都确认（#449）。claim 没拿到时再确认一次：row 被删掉的话会重新插入，并在同一个 tick 里认领。
+- 用 `ScheduledTaskDbStore::claim_scheduled_task` 原子 claim 当前 due firing。
 - 只有 claim 成功的进程执行业务函数。
 - 业务函数执行期间，runner 按 claim TTL 的三分之一（下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
 - 记录结果后用 `complete_scheduled_task` 推进 `next_run_at`（store 完成时的读数加上任务的 interval）并释放 claim。
@@ -583,7 +585,7 @@ assert!(!runner.take());
 - scheduled task claim TTL；
 - task panic 映射；
 - task outcome record hook；
-- 失去 lease、本地 deadline 到达或进程 shutdown 时的整组 worker 关闭（`lease_safety_margin(...)` 调整 deadline 余量，默认 TTL 的 1/5）。
+- 失去 lease、本地 deadline 到达或进程 shutdown 时的整组 worker 关闭（`RuntimeLeaseConfig::safety_margin(...)` 调整 deadline 余量，默认 TTL 的 1/5）。
 
 产品侧只声明常驻 singleton worker 和 scheduled task 列表。namespace（scheduled task catalog 里所有 key 的 namespace）和 runtime lease id 都是 `ReverseDns` 常量，写错在编译期失败：
 
@@ -594,19 +596,19 @@ const BACKGROUND_TASKS_LEASE: ReverseDns =
 
 let config = aster_forge_tasks::LeasedScheduledRuntimeConfig::new(
     NAMESPACE,
-    BACKGROUND_TASKS_LEASE,
-    instance.clone(),
-    lease_store.clone(),
-    // Its `ScheduledTaskStore::clock()` dates each body's start and finish.
-    schedule_store.clone(),
+    // The one way to configure the lease (#640): its id, owner, TTL and intervals.
+    aster_forge_runtime::RuntimeLeaseConfig::new(BACKGROUND_TASKS_LEASE, instance.clone())
+        .ttl(Duration::from_secs(30))
+        .renew_interval(Duration::from_secs(10))
+        .standby_retry_interval(Duration::from_secs(5)),
+    lease_store.clone(), // RuntimeLeaseDbStore
+    // Its clock dates each body's start and finish.
+    schedule_store.clone(), // ScheduledTaskDbStore
     state,
     |panic_message| RuntimeTaskRunOutcome::failed(Some("Task panicked".to_string()), panic_message),
     record_scheduled_task_outcome,
 )
-.claim_ttl(Duration::from_secs(120))
-.lease_ttl(Duration::from_secs(30))
-.lease_renew_interval(Duration::from_secs(10))
-.lease_standby_retry_interval(Duration::from_secs(5));
+.claim_ttl(Duration::from_secs(120));
 // The group's runner status, for the product's role health (one per group, made by Forge).
 let scheduler_status = config.status();
 
@@ -656,7 +658,7 @@ scheduled runner 不再公开（`run_scheduled_periodic_task`、`ScheduledPeriod
 
 源码：`src/scheduled/store.rs`（feature `store`），migration：`aster_forge_tasks::migrations()`（feature `migrations`，源码 `src/scheduled/migrations.rs`）
 
-`ScheduledTaskDbStore` 是 `ScheduledTaskStore` 的数据库实现，用来协调多实例服务里的固定周期任务。名字保留 `Db` 后缀，因为 `ScheduledTaskStore` 是与后端无关的契约 trait；这个类型是它的数据库实现。表、crate 私有 entity、store、migration 条目和旧表导入都在这个 crate；它不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
+`ScheduledTaskDbStore` 是 scheduled task catalog 的数据库 store，用来协调多实例服务里的固定周期任务。表、crate 私有 entity、store、migration 条目和旧表导入都在这个 crate；它不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
 
 claim 生命周期有四个条件更新，分两类谓词：
 

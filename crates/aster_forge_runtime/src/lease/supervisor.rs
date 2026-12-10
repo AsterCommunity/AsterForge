@@ -1,13 +1,16 @@
 //! Runtime lease supervision for multi-instance services.
 
+#[cfg(any(feature = "store", test))]
 use std::future::Future;
 use std::time::Duration;
 
+#[cfg(any(feature = "store", test))]
 use aster_forge_logging::{FailureEdge, Instrument as _};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::LATEST_STORABLE;
 use chrono::{DateTime, Utc};
+#[cfg(any(feature = "store", test))]
 use tokio_util::sync::CancellationToken;
 
 /// Minimum lease TTL used when a caller provides a zero duration.
@@ -15,33 +18,38 @@ pub const DEFAULT_RUNTIME_LEASE_TTL: Duration = Duration::from_secs(30);
 /// Minimum retry interval used when a caller provides a zero duration.
 pub const DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 /// Divisor of the TTL used as the default local-deadline safety margin (one fifth).
+#[cfg(any(feature = "store", test))]
 const DEFAULT_SAFETY_MARGIN_DIVISOR: u32 = 5;
 
-/// Runtime lease settings for one singleton worker group.
+/// Runtime lease settings for one singleton worker group: built with [`Self::new`] and the
+/// chained setters, the one way to configure a lease (#640). A leased scheduled task group takes
+/// one too (`aster_forge_tasks::LeasedScheduledRuntimeConfig::new`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeLeaseConfig {
-    /// Stable lease key shared by all service instances: a reverse-DNS name under the product's
-    /// namespace (`com.astercosm.drive.background-tasks`). Renaming it changes which row the
-    /// instances contend for, so every instance must run the same release.
-    pub lease_id: ReverseDns,
-    /// This process's runtime id ([`RuntimeId::generate`], once at startup): a fresh value on
-    /// every start keeps an old stuck process and its restarted successor apart.
-    pub owner_id: RuntimeId,
+    /// Stable lease key shared by all service instances.
+    lease_id: ReverseDns,
+    /// This process's runtime id.
+    owner_id: RuntimeId,
     /// Time after which another owner may take over if renewals stop.
-    pub ttl: Duration,
+    ttl: Duration,
     /// Interval used by the current owner to renew the lease.
-    pub renew_interval: Duration,
+    renew_interval: Duration,
     /// Interval used by standby instances before attempting acquisition again.
-    pub standby_retry_interval: Duration,
-    /// Time subtracted from the TTL when computing the leader's local deadline.
-    ///
-    /// It should cover clock skew between hosts plus the time the workload
-    /// needs to stop starting work. Zero selects one fifth of the TTL.
-    pub safety_margin: Duration,
+    standby_retry_interval: Duration,
+    /// Time subtracted from the TTL for the leader's local deadline; `None` is one fifth of the
+    /// TTL.
+    safety_margin: Option<Duration>,
 }
 
 impl RuntimeLeaseConfig {
-    /// Creates runtime lease settings with conservative default intervals.
+    /// Runtime lease settings with conservative default intervals.
+    ///
+    /// `lease_id` is the stable lease key every service instance contends for: a reverse-DNS
+    /// name under the product's namespace (`com.astercosm.drive.background-tasks`). Renaming it
+    /// changes which row the instances contend for, so every instance must run the same
+    /// release. `owner_id` is this process's runtime id ([`RuntimeId::generate`], once at
+    /// startup): a fresh value on every start keeps an old stuck process and its restarted
+    /// successor apart.
     #[must_use]
     pub const fn new(lease_id: ReverseDns, owner_id: RuntimeId) -> Self {
         Self {
@@ -50,8 +58,20 @@ impl RuntimeLeaseConfig {
             ttl: DEFAULT_RUNTIME_LEASE_TTL,
             renew_interval: Duration::from_secs(10),
             standby_retry_interval: DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL,
-            safety_margin: Duration::ZERO,
+            safety_margin: None,
         }
+    }
+
+    /// The lease key.
+    #[must_use]
+    pub const fn lease_id(&self) -> &ReverseDns {
+        &self.lease_id
+    }
+
+    /// This process's runtime id, the lease's owner.
+    #[must_use]
+    pub const fn owner_id(&self) -> &RuntimeId {
+        &self.owner_id
     }
 
     /// Sets the lease TTL.
@@ -75,13 +95,16 @@ impl RuntimeLeaseConfig {
         self
     }
 
-    /// Sets the local-deadline safety margin.
+    /// Sets the time subtracted from the TTL for the leader's local deadline (default: one fifth
+    /// of the TTL). It should cover clock skew between hosts plus the time the workload needs to
+    /// stop starting work. It is capped at half of `TTL - renew interval`.
     #[must_use]
     pub const fn safety_margin(mut self, safety_margin: Duration) -> Self {
-        self.safety_margin = safety_margin;
+        self.safety_margin = Some(safety_margin);
         self
     }
 
+    #[cfg(any(feature = "store", test))]
     fn effective_ttl(&self) -> Duration {
         if self.ttl.is_zero() {
             DEFAULT_RUNTIME_LEASE_TTL
@@ -90,6 +113,7 @@ impl RuntimeLeaseConfig {
         }
     }
 
+    #[cfg(any(feature = "store", test))]
     /// Renewal tick. Zero selects a third of the TTL. An explicit interval
     /// above three quarters of the TTL (including one at or above the TTL)
     /// is replaced by half the TTL: the gap between renewal and expiry must
@@ -109,6 +133,7 @@ impl RuntimeLeaseConfig {
         self.renew_interval
     }
 
+    #[cfg(any(feature = "store", test))]
     fn effective_standby_retry_interval(&self) -> Duration {
         if self.standby_retry_interval.is_zero() {
             DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL
@@ -117,9 +142,10 @@ impl RuntimeLeaseConfig {
         }
     }
 
+    #[cfg(any(feature = "store", test))]
     /// Margin actually subtracted from the TTL for the local deadline.
     ///
-    /// Zero selects one fifth of the TTL. The margin is capped at half of
+    /// Unset, it is one fifth of the TTL. The margin is capped at half of
     /// `TTL - renew interval`, so a renewal sent on schedule has at least that
     /// half of the gap to complete before the deadline it must beat; a margin
     /// just below the gap would otherwise leave it almost no time. A renewal
@@ -127,15 +153,14 @@ impl RuntimeLeaseConfig {
     /// left until the old deadline.
     fn effective_safety_margin(&self) -> Duration {
         let ttl = self.effective_ttl();
-        let margin = if self.safety_margin.is_zero() {
-            ttl / DEFAULT_SAFETY_MARGIN_DIVISOR
-        } else {
-            self.safety_margin
-        };
+        let margin = self
+            .safety_margin
+            .unwrap_or(ttl / DEFAULT_SAFETY_MARGIN_DIVISOR);
         let renewal_gap = ttl.saturating_sub(self.effective_renew_interval());
         margin.min(renewal_gap / 2)
     }
 
+    #[cfg(any(feature = "store", test))]
     /// Local deadline for a lease whose acquire or renew request was sent at `sent_at`.
     ///
     /// `None` means the deadline is beyond the monotonic clock's range, which
@@ -153,7 +178,7 @@ impl RuntimeLeaseConfig {
 /// `now`, and held at [`LATEST_STORABLE`] when the sum would pass it (an absurd TTL is a lease
 /// that never expires in practice, never a panic or an unstorable time).
 ///
-/// Every [`RuntimeLeaseStore`] dates an acquisition and a renewal with it, from its own reading
+/// `RuntimeLeaseDbStore` dates an acquisition and a renewal with it, from its own reading
 /// of its clock (whole microseconds, so the expiry is too).
 #[must_use]
 pub fn runtime_lease_expires_at(now: DateTime<Utc>, ttl: Duration) -> DateTime<Utc> {
@@ -236,12 +261,14 @@ impl RuntimeLeaseAcquire {
     }
 }
 
-/// Store contract used by runtime lease supervisors.
+#[cfg(any(feature = "store", test))]
+/// The store the supervisor drives: `RuntimeLeaseDbStore` in production, doubles in this crate's
+/// tests (#640: crate-private, the public supervisor takes the database store).
 ///
 /// The store reads the current time from its own clock when it serves a call; callers pass no
 /// time. The supervisor itself reads no wall clock: its deadlines are monotonic.
 #[async_trait::async_trait]
-pub trait RuntimeLeaseStore: Send + Sync + 'static {
+pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
     /// Store error type.
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -271,8 +298,8 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
     /// fence has succeeded, every later `renew` with that fence must return
     /// `Ok(false)`, including a renewal that was sent before the release but
     /// reaches the store after it (dropping a renewal future does not recall
-    /// the request). Custom stores must uphold this as `RuntimeLeaseDbStore`
-    /// does with its release marker.
+    /// the request). `RuntimeLeaseDbStore` does this with its release marker,
+    /// and every double must too.
     async fn release(&self, fence: &RuntimeLeaseFence) -> Result<(), Self::Error>;
 }
 
@@ -297,9 +324,8 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
 /// while runtime leases decide which process is allowed to start a whole worker
 /// group.
 ///
-/// The storage backend is abstracted by [`RuntimeLeaseStore`]. Database-backed
-/// services use `RuntimeLeaseDbStore` (feature `store`); tests and other
-/// deployments can provide their own implementation. The supervisor remains
+/// The store is the product's `RuntimeLeaseDbStore` (feature `store`), and `health` reports
+/// whether it answers ([`RuntimeLeaseHealth`]). The supervisor remains
 /// conservative: if renewal fails or ownership is lost, it cancels the leased
 /// workload before trying to acquire the lease again.
 ///
@@ -337,7 +363,36 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
 /// an acquisition or renewal to expire at [`runtime_lease_expires_at`] of that reading. That
 /// reading follows the instant the request was sent, so the stored expiry is never earlier than
 /// the local deadline assumes.
-pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, StopFut>(
+#[cfg(feature = "store")]
+pub async fn run_runtime_lease_supervisor<StartFn, Workload, StopFn, StopFut>(
+    store: crate::RuntimeLeaseDbStore,
+    config: RuntimeLeaseConfig,
+    health: &RuntimeLeaseHealth,
+    shutdown_token: CancellationToken,
+    start_workload: StartFn,
+    stop_workload: StopFn,
+) where
+    StartFn: FnMut(CancellationToken, RuntimeLeaseFence) -> Workload + Send,
+    StopFn: FnMut(Workload) -> StopFut + Send,
+    StopFut: Future<Output = ()> + Send,
+{
+    supervise(
+        ObservedStore {
+            inner: store,
+            health: health.clone(),
+        },
+        config,
+        shutdown_token,
+        start_workload,
+        stop_workload,
+    )
+    .await;
+}
+
+#[cfg(any(feature = "store", test))]
+/// [`run_runtime_lease_supervisor`] over any store: the database store in production, doubles
+/// in this crate's tests.
+pub(crate) async fn supervise<Store, StartFn, Workload, StopFn, StopFut>(
     store: Store,
     config: RuntimeLeaseConfig,
     shutdown_token: CancellationToken,
@@ -368,6 +423,103 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
     .await;
 }
 
+/// Whether a runtime lease's store answers, as its supervisor last saw it: the readiness of a
+/// singleton group (#640). The caller makes one, hands it to `run_runtime_lease_supervisor` (feature `store`),
+/// and reads it; only the supervisor updates it. Clones share the state.
+///
+/// [`Self::available`] holds after an acquisition attempt that reached the store (acquired or
+/// standing by) and after a renewal that kept the lease. A failed acquisition, a failed or lost
+/// renewal, and a renewal abandoned at the lease's local deadline make it unavailable, until the
+/// next acquisition that reaches the store.
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeLeaseHealth(std::sync::Arc<LeaseHealthState>);
+
+#[derive(Debug, Default)]
+struct LeaseHealthState {
+    observed: std::sync::atomic::AtomicBool,
+    available: std::sync::atomic::AtomicBool,
+}
+
+impl RuntimeLeaseHealth {
+    /// A handle the supervisor has not updated yet: not observed, not available.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the supervisor reached the store at least once (an attempt that failed counts).
+    #[must_use]
+    pub fn observed(&self) -> bool {
+        self.0.observed.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Whether the store answered the supervisor's last acquisition or renewal, and a renewal
+    /// kept the lease. See the type's documentation.
+    #[must_use]
+    pub fn available(&self) -> bool {
+        self.0.available.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(any(feature = "store", test))]
+    fn observe(&self, available: bool) {
+        self.0
+            .available
+            .store(available, std::sync::atomic::Ordering::Release);
+        self.0
+            .observed
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[cfg(any(feature = "store", test))]
+/// A store that reports each acquisition and renewal outcome to a [`RuntimeLeaseHealth`].
+pub(crate) struct ObservedStore<S> {
+    pub(crate) inner: S,
+    pub(crate) health: RuntimeLeaseHealth,
+}
+
+#[cfg(any(feature = "store", test))]
+/// Marks the lease unavailable when a renewal future is dropped before it returns (the
+/// supervisor abandons a renewal at the lease's local deadline).
+struct UnsettledRenewal<'a>(Option<&'a RuntimeLeaseHealth>);
+
+#[cfg(any(feature = "store", test))]
+impl Drop for UnsettledRenewal<'_> {
+    fn drop(&mut self) {
+        if let Some(health) = self.0 {
+            health.observe(false);
+        }
+    }
+}
+
+#[cfg(any(feature = "store", test))]
+#[async_trait::async_trait]
+impl<S: RuntimeLeaseStore> RuntimeLeaseStore for ObservedStore<S> {
+    type Error = S::Error;
+
+    async fn try_acquire(
+        &self,
+        claim: RuntimeLeaseClaim<'_>,
+    ) -> Result<RuntimeLeaseAcquire, Self::Error> {
+        let result = self.inner.try_acquire(claim).await;
+        self.health.observe(result.is_ok());
+        result
+    }
+
+    async fn renew(&self, fence: &RuntimeLeaseFence, ttl: Duration) -> Result<bool, Self::Error> {
+        let mut unsettled = UnsettledRenewal(Some(&self.health));
+        let result = self.inner.renew(fence, ttl).await;
+        unsettled.0 = None;
+        self.health.observe(matches!(result, Ok(true)));
+        result
+    }
+
+    async fn release(&self, fence: &RuntimeLeaseFence) -> Result<(), Self::Error> {
+        self.inner.release(fence).await
+    }
+}
+
+#[cfg(any(feature = "store", test))]
 async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     store: Store,
     config: RuntimeLeaseConfig,
@@ -473,6 +625,7 @@ async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     }
 }
 
+#[cfg(any(feature = "store", test))]
 /// Logs one acquisition failure, edge-triggered (#294 P3): the first of a run at WARN, repeats
 /// at DEBUG.
 fn log_acquire_failure(acquire_failures: &FailureEdge, error: &(dyn std::error::Error + 'static)) {
@@ -489,6 +642,7 @@ fn log_acquire_failure(acquire_failures: &FailureEdge, error: &(dyn std::error::
     }
 }
 
+#[cfg(any(feature = "store", test))]
 /// Why an owned lease stopped.
 #[derive(Clone, Copy)]
 enum OwnedLeaseExit {
@@ -498,6 +652,7 @@ enum OwnedLeaseExit {
     RenewFailed,
 }
 
+#[cfg(any(feature = "store", test))]
 impl OwnedLeaseExit {
     const fn as_str(self) -> &'static str {
         match self {
@@ -509,6 +664,7 @@ impl OwnedLeaseExit {
     }
 }
 
+#[cfg(any(feature = "store", test))]
 async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     store: &Store,
     config: &RuntimeLeaseConfig,
@@ -548,6 +704,7 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     }
 }
 
+#[cfg(any(feature = "store", test))]
 async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &RuntimeLeaseFence) {
     if let Err(error) = store.release(fence).await {
         aster_forge_logging::warn!(
@@ -557,6 +714,7 @@ async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &Ru
     }
 }
 
+#[cfg(any(feature = "store", test))]
 /// Renews the lease until shutdown, loss, a renewal error, or the local deadline.
 ///
 /// The deadline races both the idle wait and the renewal call itself, so a
@@ -613,6 +771,7 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
     }
 }
 
+#[cfg(any(feature = "store", test))]
 async fn sleep_until_or_forever(instant: Option<tokio::time::Instant>) {
     match instant {
         Some(instant) => tokio::time::sleep_until(instant).await,
@@ -620,6 +779,7 @@ async fn sleep_until_or_forever(instant: Option<tokio::time::Instant>) {
     }
 }
 
+#[cfg(any(feature = "store", test))]
 async fn sleep_or_shutdown(duration: Duration, shutdown_token: &CancellationToken) {
     tokio::select! {
         biased;
@@ -628,10 +788,12 @@ async fn sleep_or_shutdown(duration: Duration, shutdown_token: &CancellationToke
     }
 }
 
+#[cfg(any(feature = "store", test))]
 fn duration_half(duration: Duration) -> Duration {
     Duration::from_secs_f64(duration.as_secs_f64() / 2.0)
 }
 
+#[cfg(any(feature = "store", test))]
 fn duration_third(duration: Duration) -> Duration {
     Duration::from_secs_f64(duration.as_secs_f64() / 3.0)
 }

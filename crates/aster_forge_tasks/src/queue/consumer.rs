@@ -14,7 +14,7 @@ use crate::TaskDispatchOutcome;
 
 /// Product adapter for one independently consumable task lane.
 ///
-/// Run consumers with [`BackgroundTaskComponent::consumer`](crate::BackgroundTaskComponent::consumer):
+/// Run consumers with `BackgroundTaskComponent::consumer` (feature `runtime-component`):
 /// Forge owns the runner, its shutdown and its [`TaskRuntimeStatus`].
 pub trait TaskConsumer: Clone + Send + Sync + 'static {
     /// A durably claimed task, including its processing-token lease.
@@ -102,23 +102,36 @@ struct ConsumerStatusInner {
     draining: AtomicBool,
     claim_failed: AtomicBool,
     active: AtomicUsize,
+    /// A leased scheduled group's lease: its supervisor reports whether the lease store answers
+    /// (#640), in place of the claim outcomes a consumer reports.
+    #[cfg(feature = "store")]
+    lease: Option<aster_forge_runtime::RuntimeLeaseHealth>,
 }
 
 /// One runner's liveness and readiness, read by the product's role health. An empty queue is
 /// healthy.
 ///
 /// Only Forge makes one, for the runner it belongs to: each consumer of a
-/// [`BackgroundTaskComponent`](crate::BackgroundTaskComponent)
-/// ([`consumer_statuses`](crate::BackgroundTaskComponent::consumer_statuses)) and each
-/// [`LeasedScheduledRuntimeConfig`](crate::LeasedScheduledRuntimeConfig)
-/// ([`status`](crate::LeasedScheduledRuntimeConfig::status)). A clone reads the same runner.
+/// `BackgroundTaskComponent` (`consumer_statuses`, feature `runtime-component`) and each
+/// `LeasedScheduledRuntimeConfig` (`status`, feature `store`). A clone reads the same runner.
 #[derive(Clone)]
 pub struct TaskRuntimeStatus(Arc<ConsumerStatusInner>);
 
 impl TaskRuntimeStatus {
     /// The status of a runner about to be made: not running, not ready.
+    #[cfg(any(feature = "runtime-component", feature = "test-support"))]
     pub(crate) fn new() -> Self {
         Self(Arc::default())
+    }
+
+    /// The status of a leased scheduled group, ready while its lease's store answers (a healthy
+    /// standby included).
+    #[cfg(feature = "store")]
+    pub(crate) fn observing_lease(lease: aster_forge_runtime::RuntimeLeaseHealth) -> Self {
+        Self(Arc::new(ConsumerStatusInner {
+            lease: Some(lease),
+            ..ConsumerStatusInner::default()
+        }))
     }
 
     /// Test support (feature `test-support`, `[dev-dependencies]` only): the status of a runner
@@ -134,10 +147,12 @@ impl TaskRuntimeStatus {
     pub fn is_running(&self) -> bool {
         self.0.running.load(Ordering::Acquire)
     }
+    #[cfg(any(feature = "runtime-component", feature = "store"))]
     pub(crate) fn start(&self) -> RunningGuard {
         self.0.running.store(true, Ordering::Release);
         RunningGuard(self.clone())
     }
+    #[cfg(feature = "runtime-component")]
     pub(crate) fn observe_available(&self, available: bool) {
         self.0.initialized.store(true, Ordering::Release);
         self.0.claim_failed.store(!available, Ordering::Release);
@@ -147,6 +162,13 @@ impl TaskRuntimeStatus {
     /// and without an observed claim failure.
     #[must_use]
     pub fn ready(&self) -> bool {
+        #[cfg(feature = "store")]
+        if let Some(lease) = &self.0.lease {
+            return self.0.running.load(Ordering::Acquire)
+                && lease.observed()
+                && lease.available()
+                && !self.0.draining.load(Ordering::Acquire);
+        }
         self.0.running.load(Ordering::Acquire)
             && self.0.initialized.load(Ordering::Acquire)
             && !self.0.draining.load(Ordering::Acquire)
@@ -160,7 +182,9 @@ impl TaskRuntimeStatus {
     }
 }
 
+#[cfg(any(feature = "runtime-component", feature = "store"))]
 pub(crate) struct RunningGuard(TaskRuntimeStatus);
+#[cfg(any(feature = "runtime-component", feature = "store"))]
 impl Drop for RunningGuard {
     fn drop(&mut self) {
         self.0.0.running.store(false, Ordering::Release);

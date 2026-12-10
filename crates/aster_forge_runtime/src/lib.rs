@@ -10,9 +10,9 @@
 //! Features:
 //!
 //! - `store`: the `aster_forge_runtime_leases` table, owned by this crate (RFC 0001):
-//!   `RuntimeLeaseDbStore`, a `ForgeStore` built from a `ForgeReady` and the database
-//!   implementation of [`RuntimeLeaseStore`], with its fence check
-//!   (`RuntimeLeaseDbStore::check_fence_in`) and `current_holder`.
+//!   `RuntimeLeaseDbStore`, a `ForgeStore` built from a `ForgeReady`, with acquisition,
+//!   renewal, release, its fence check (`RuntimeLeaseDbStore::check_fence_in`) and
+//!   `current_holder`, and `run_runtime_lease_supervisor` over it.
 //!   Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and
 //!   the legacy-table import (`legacy`), for the component that runs the migrations.
@@ -77,10 +77,12 @@ pub use lease::store::RuntimeLeaseSnapshot;
 pub use lease::store::{
     DOMAIN, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
 };
+#[cfg(feature = "store")]
+pub use lease::supervisor::run_runtime_lease_supervisor;
 pub use lease::supervisor::{
     DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL, DEFAULT_RUNTIME_LEASE_TTL, RuntimeLeaseAcquire,
-    RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence, RuntimeLeaseOwner, RuntimeLeaseStore,
-    run_runtime_lease_supervisor, runtime_lease_expires_at,
+    RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence, RuntimeLeaseHealth,
+    RuntimeLeaseOwner, runtime_lease_expires_at,
 };
 pub use lifecycle::{
     AsterRuntime, AsterRuntimeBuilder, AsterRuntimeComponent, AsterRuntimeError,
