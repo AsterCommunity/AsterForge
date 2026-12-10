@@ -1781,6 +1781,69 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **No test code in the middleware's rate limiter (`aster_forge_middleware`, #615)** — the
+  in-process limiter had a `#[cfg(test)]` sweep counter incremented in its production sweep, and
+  the tier had `#[cfg(test)]` accessors. Both are gone; every sweep (on the interval, or by
+  `retain_recent`) now logs one TRACE event `rate limit buckets swept` with `trigger`
+  (`interval`/`explicit`) and `tracked_keys`, the limiter's memory, which tests and operators read
+  alike. No key is ever in the event.
+- **`GcraLimitConfig` is imported from `aster_forge_cache` only (breaking,
+  `aster_forge_middleware`, #615)** — `aster_forge_middleware::rate_limit::GcraLimitConfig` was a
+  re-export of another Forge crate's item (RFC 0004). AsterYggdrasil already imports
+  `aster_forge_cache::GcraLimitConfig`; AsterDrive (`src/api/middleware/rate_limit.rs:8`) already
+  does too.
+- **One CSRF check per operation (breaking, `aster_forge_middleware`, #615)** —
+  `csrf::actix::ensure_double_submit_token(&HttpRequest, &CsrfTokenNames)` and
+  `csrf::actix::ensure_request_source_allowed(&HttpRequest, origins, mode)` are the Actix entry
+  points; a `ServiceRequest` caller passes `req.request()`, a caller of the default names passes
+  `&CsrfTokenNames::default()`. Removed: `ensure_double_submit_token_with_names`, the
+  `ensure_service_*` forwarders, `csrf::actix::CsrfTokenNames` (use `csrf::CsrfTokenNames`, which
+  has `header_name_str()`), `csrf::actix::default_csrf_token_names` and
+  `csrf::default_csrf_token_names`, and `csrf::actix::is_unsafe_method`:
+  `csrf::is_unsafe_method` takes any `AsRef<str>` method, Actix's and Axum's alike. Axum's
+  `csrf::axum::ensure_double_submit_token(&HeaderMap, &CsrfTokenNames)` replaces the two Axum
+  forms. AsterDrive `src/api/middleware/auth.rs:79-86`
+  `csrf::ensure_service_request_source_allowed(&req, …)` /
+  `csrf::ensure_service_double_submit_token(&req)` become
+  `csrf::actix::ensure_request_source_allowed(req.request(), …)` /
+  `csrf::actix::ensure_double_submit_token(req.request(), &CsrfTokenNames::default())`;
+  AsterYggdrasil `src/api/middleware/csrf/mod.rs:91-98` passes `req.request()` with its stored
+  names.
+- **Test mail sender behind `test-support` (breaking, `aster_forge_mail`, #615)** —
+  `MailSender::as_any`, a test hook every implementor had to provide, is removed, and so are
+  `memory_sender()`, `memory_sender_ref()` and the root `MemoryMailSender`, which production
+  builds exposed. `aster_forge_mail::testing::MemoryMailSender` (feature `test-support`, in
+  `[dev-dependencies]`) is a cheap clonable handle: keep one clone to read `messages()` /
+  `last_message()`, give `mailbox.sender()` (an `Arc<dyn MailSender>`) to the code under test.
+  Product tests: `let mailbox = MemoryMailSender::default();`, put `mailbox.sender()` in the
+  state, and read `mailbox.last_message()` where they called
+  `memory_sender_ref(&state.mail_sender).unwrap().last_message()` (AsterDrive about 100 sites,
+  AsterYggdrasil about 47, all in tests). A product's own sender drops its `as_any`.
+- **One mail template registry (breaking, `aster_forge_mail`, #615)** — `MailTemplateCatalog`,
+  built only by `MailTemplateCatalog::from_registrars(&[registrar])` and validated then, is the
+  registry. `MailTemplateRegistry` (a static slice validated only when the product remembered to
+  call `validate()`), `MailTemplateCatalog::builder()`, `MailTemplateCatalogBuilder::new`,
+  `register` and `build` are removed; a registrar calls `builder.register_all(DEFINITIONS)` (one
+  template: a one-element `static` array). `MailTemplateRegistryError` is
+  `MailTemplateCatalogError` (thiserror). AsterYggdrasil already uses `from_registrars`. AsterDrive
+  `src/services/mail/template.rs:480` `const MAIL_TEMPLATE_REGISTRY: MailTemplateRegistry` and
+  `validate_template_registry()` become a registrar plus one `from_registrars` at startup, stored
+  in its state.
+- **The external auth provider registry keeps one way in (breaking,
+  `aster_forge_external_auth`, #615)** — `ExternalAuthProviderRegistry::new()` (the built-in
+  drivers compiled in) and `default_registry()`, the lookups, and `register(driver)`, which
+  replaces the driver of a kind (how a product's tests substitute a fake one). The provider kinds
+  are a closed set, so the extension point the other entries promised did not exist: `empty()`,
+  `with_external_registrations`, `add`, `add_arc`, `register_arc`, `ensure_provider_supported`,
+  `oidc()` and `ExternalAuthError::DriverAlreadyRegistered` are removed. AsterDrive
+  `tests/auth/provider_boundary.rs:50` (`default()` + `register`) and AsterYggdrasil
+  (`default_registry().get_driver(..)`) need no change.
+- **The `HttpClient` builder is the only construction point (breaking, `aster_forge_http`,
+  #615)** — `impl From<reqwest::Client> for HttpClient` and `HttpClient::observed(reqwest::Client,
+  observer)` let any reqwest client, which may follow redirects or retry, become an
+  `HttpClient`. Both are removed (no caller outside the builder); `HttpClientBuilder::build` is the
+  only way.
+
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
