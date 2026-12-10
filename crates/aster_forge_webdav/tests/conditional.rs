@@ -527,10 +527,9 @@ fn plan_request<R: DavIfStateResolver<Target = PathTarget>>(
     headers: &HeaderMap,
     resource: DavConditionalResource<'_>,
 ) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("/webdav{}", target.path().as_str())
         .parse()
         .expect("request URI");

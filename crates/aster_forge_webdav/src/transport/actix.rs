@@ -44,16 +44,23 @@ impl DavPreparedBody {
     }
 }
 
-/// Parses an Actix request into the transport-neutral request head.
+/// Parses an Actix request into the transport-neutral request head, as
+/// [`crate::transport::axum::request_head`] does for Axum.
+///
+/// `origin` is the product's configured origin, if it has one; without it the request's own
+/// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
+/// ([`DavRequestOrigin`]).
 ///
 /// # Errors
 ///
-/// Returns [`DavProtocolError`] when the URI, mount path, origin, or headers are invalid.
+/// Returns [`DavProtocolError`] when the URI, the `Host`, the mount path or the headers are
+/// invalid.
 pub fn request_head(
     request: &HttpRequest,
     mount_path: &str,
+    origin: Option<&DavRequestOrigin>,
 ) -> Result<Option<DavRequestHead>, DavProtocolError> {
-    let request_target = request_target(request, mount_path)?;
+    let request_target = request_target(request, mount_path, origin)?;
     let Some(method) = DavMethod::from_name(request.method().as_str()) else {
         return Ok(None);
     };
@@ -63,23 +70,32 @@ pub fn request_head(
 
 /// Parses the request target before resolving whether the HTTP method is known to Forge.
 ///
+/// `origin` is the product's configured origin, if it has one; without it the request's own
+/// target authority or `Host` gives it. `Forwarded` and `X-Forwarded-*` are never read
+/// ([`DavRequestOrigin`]).
+///
 /// # Errors
 ///
-/// Returns [`DavProtocolError`] when the URI, origin, or mount-relative target is invalid.
+/// Returns [`DavProtocolError`] when the URI, the `Host` or the mount-relative target is invalid.
 pub fn request_target<'a>(
     request: &HttpRequest,
     mount_path: &'a str,
+    origin: Option<&DavRequestOrigin>,
 ) -> Result<DavRequestTarget<'a>, DavProtocolError> {
     let uri: Uri = request
         .uri()
         .to_string()
         .parse()
         .map_err(|_| DavProtocolError::bad_request("Invalid request URI"))?;
-    let connection = request.connection_info();
-    let origin = DavRequestOrigin {
-        scheme: connection.scheme().to_string(),
-        host: connection.host().to_string(),
-    };
+    let origin = crate::wire::request::request_origin(
+        origin,
+        &uri,
+        request
+            .headers()
+            .get_all(actix_web::http::header::HOST)
+            .map(actix_header::HeaderValue::as_bytes),
+        request.app_config().secure(),
+    )?;
     DavRequestHead::parse_target(&uri, mount_path, &origin)
 }
 
@@ -103,9 +119,12 @@ pub fn into_response(response: DavResponse) -> HttpResponse {
     for (name, value) in &response.headers {
         let name = actix_header::HeaderName::from_bytes(name.as_str().as_bytes());
         let value = actix_header::HeaderValue::from_bytes(value.as_bytes());
-        if let (Ok(name), Ok(value)) = (name, value) {
-            builder.insert_header((name, value));
-        }
+        let (Ok(name), Ok(value)) = (name, value) else {
+            // A header the framework cannot carry is a server error, as in the Axum adapter:
+            // dropping it (a `Lock-Token`, an `ETag`) would change what the response means.
+            return HttpResponse::InternalServerError().finish();
+        };
+        builder.append_header((name, value));
     }
     match response.body {
         DavResponseBody::Empty => builder.finish(),
