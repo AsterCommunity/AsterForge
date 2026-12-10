@@ -1,7 +1,8 @@
 //! What the import refuses, and the fixes that let the rows through.
 
 use aster_forge_auth::accounts::import::{
-    AccountFix, AccountFixError, AccountImportError, ImportField, ImportProblem, ImportRefusal,
+    AccountFix, AccountFixError, AccountImport, AccountImportError, ImportField, ImportProblem,
+    ImportRefusal,
 };
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_validation::ValidationErrorKind;
@@ -310,5 +311,35 @@ pub(super) async fn the_migration_error_lists_refusals_without_addresses(backend
     );
     assert!(!report.contains("dora.x.example"), "no address: {report}");
     assert!(!report.contains("CAROL@"), "no address: {report}");
+    close(database, db).await;
+}
+
+/// A name of 64 bytes, one over the limit.
+const NAME_64: &str = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu";
+
+/// Configured names follow `aster_forge_db_migration`'s one plain-identifier rule, lowercase on
+/// top: a leading digit, an uppercase letter, a quote and a name over 63 bytes are refused before
+/// any database access, and a lowercase name of 63 bytes is a name.
+pub(super) async fn configured_names_are_plain_lowercase_identifiers(backend: Backend) {
+    let (database, db) = open(backend, Shape::Drive).await;
+    let manager = SchemaManager::new(&db);
+    for name in ["1users", "Users", "users\"", NAME_64] {
+        assert!(
+            matches!(
+                AccountImport::new(name, POLICY).check(&manager).await,
+                Err(AccountImportError::InvalidName { name: refused }) if refused == name
+            ),
+            "{name:?} is refused"
+        );
+    }
+    assert!(
+        !matches!(
+            AccountImport::new(&NAME_64[1..], POLICY)
+                .check(&manager)
+                .await,
+            Err(AccountImportError::InvalidName { .. })
+        ),
+        "63 lowercase bytes are a name"
+    );
     close(database, db).await;
 }

@@ -20,8 +20,7 @@ use aster_forge_auth::sign_in::{
 };
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
-    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
-    TokenLifetimes,
+    JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes,
 };
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction::with_transaction;
@@ -64,10 +63,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let domain = JwtDomain::new("product", "local-web")?;
     let sessions = Sessions::connect(
         &ready,
-        SessionTokens::new(
-            JwtSigner::new(key.clone(), domain.clone(), Arc::new(RandomIdSource)),
-            JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source),
-        )?, // A signer and verifier that disagree refuse to start.
+        // Signed with the verifier's key and domain; a key too short for them refuses to start.
+        SessionTokens::new(JwtVerifier::new(
+            key,
+            domain,
+            JwtLeeway::secs::<0>(),
+            source,
+        ))?,
     )
     .await?;
     let no_second = NoSecondFactors::connect(&ready).await?;

@@ -33,14 +33,15 @@ fn test_suite() -> &'static TestContainerSuite {
 }
 
 /// The shared container keeps data across runs, so namespaces are unique per test process.
-fn unique_namespace() -> String {
+fn unique_namespace() -> aster_forge_utils::reverse_dns::ReverseDns {
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    format!(
-        "asterforge-auth-it:{}:{}:{}",
+    aster_forge_utils::reverse_dns::ReverseDns::parse(&format!(
+        "com.example.it.p{}.u{}.c{}",
         std::process::id(),
-        aster_forge_utils::id::new_uuid(),
+        aster_forge_utils::id::new_uuid().replace('-', ""),
         COUNTER.fetch_add(1, Ordering::SeqCst)
-    )
+    ))
+    .expect("a namespace")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

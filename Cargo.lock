@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_core"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_linux"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_cloud_files_core",
  "aster_forge_utils",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_macos_bridge"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_cloud_files_core",
  "async-trait",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_windows"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_cloud_files_core",
  "async-trait",

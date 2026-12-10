@@ -1893,6 +1893,33 @@ cutover: stop old instances before the new one migrates. (#139)
   `prometheus_router(provider).with_state(())` becomes
   `prometheus_router("/metrics").layer(axum::Extension(provider))`.
 
+- **`aster_forge_auth` public API audit, first part (#612)** — **Breaking.**
+  - `SessionTokens::new(verifier)` signs with the verifier's key and domain; `JwtSigner`,
+    `IdSource` and `RandomIdSource` are no longer public (a signer that couldn't sign, and an id
+    source a product could make predictable). `SessionTokensError` is now only "the key is too
+    short for the domain's algorithm"; `DomainMismatch` and `KeyMismatch` are gone, as the two can
+    no longer disagree. **Migration:** `SessionTokens::new(JwtVerifier::new(key, domain, leeway,
+    clock))?`, and drop the `JwtSigner::new(..)`.
+  - `LoginBackoff::new` takes its namespace as a `ReverseDns` (`com.example.product.login`), as
+    the crate's other namespaces do. Backoff counters are volatile: a changed prefix starts empty.
+  - The token keys are only derived from the master key, `TokenKeys::derive`: `CodeHashKey`,
+    `LinkKey` and their `derive` are no longer public, and `CodeHashKey::new`, `LinkKey::new`,
+    `TokenKeys::new`, `MIN_TOKEN_KEY_BYTES`, `MAX_TOKEN_KEY_BYTES` and
+    `VerificationField::{CodeHashKey, LinkKey}` are removed.
+  - `MfaStore::verify_totp_in` and `use_recovery_code_in` are crate-private: a code is checked
+    in the sign-in's (or reverify's) second-factor step, `MfaStore::second_factor_in`, the one
+    path that marks the sign-in. `confirm_totp_in` (enrolment) stays.
+  - `AccountStore::hold_in` is crate-private: `AccountFlows::hold_taken_address_in` (feature
+    `flows`) is the one way to hold a registration's name, with its password-sign-in check.
+  - `PasswordHashRuntime` has no test-only counter: the tests prove how often a path queues for
+    the hash budget from outside.
+
+- **`aster_forge_cloud_files_{core,linux,macos_bridge,windows}` stay on the alpha line** — their
+  version is `0.1.0-alpha.4` (crates.io has `0.1.0-alpha.3`), not `0.1.0-beta.1`: no product syncs
+  files through them yet, so their API is not part of the beta. The release tooling versions each
+  crate on its own (`forge-release prepare --auto` publishes every version crates.io lacks), so
+  the beta.1 batch publishes them as `0.1.0-alpha.4`. Depend on them with
+  `version = "=0.1.0-alpha.4"`.
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
@@ -1961,8 +1988,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - `RefusalReport` and `REFUSAL_REPORT_LINES` (new, public) write a refusal into
     `DbErr::Migration`: the summary, one line per refused item (control characters escaped, so
     a stored value cannot forge a line), at most 100, then how many more. `NameKeyColumnsError`
-    reports through it; its text is unchanged. `aster_forge_auth`'s account import moves onto
-    both in a follow-up.
+    reports through it; its text is unchanged. `aster_forge_auth`'s account import checks its
+    configured names with `is_plain_identifier` (lowercase on top), and the account and TOTP
+    imports write their refusal reports through `RefusalReport`. No visible change: their values
+    were already written escaped, so the report's escaping is defense in depth.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,

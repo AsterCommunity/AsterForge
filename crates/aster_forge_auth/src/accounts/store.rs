@@ -2,6 +2,7 @@
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+#[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -144,16 +145,17 @@ impl AccountStore {
     ///
     /// An account created awaiting activation gets a registration window: it ends one
     /// [`RegistrationWindow`] after the claim ([`Account::registration_expires_at`]), and the
-    /// claimed name is held until the same end, exactly as [`Self::hold_in`] holds the name of a
-    /// registration with a taken address. Both registrations then free their name in one way
+    /// claimed name is held until the same end, exactly as
+    /// `AccountFlows::hold_taken_address_in` (feature `flows`) holds the name of a registration
+    /// with a taken address. Both registrations then free their name in one way
     /// only: when `AccountFlows::delete_unactivated` deletes that hold, in the transaction that
     /// removes the account if it never activated. The first account created here also records
     /// that an account existed ([`Self::any_ever_in`]), in the same transaction.
     ///
     /// One `create` per transaction: a refusal consumes the witness, and the transaction still
     /// holds the claim and the row of the account that has the name or address. Only the
-    /// product's own SQL ([`TakenAddress::auth`]) and [`Self::hold_in`] can run in it after a
-    /// taken address, nothing after a taken name; end it promptly, and try another candidate in
+    /// product's own SQL ([`TakenAddress::auth`]) and `AccountFlows::hold_taken_address_in` can
+    /// run in it after a taken address, nothing after a taken name; end it promptly, and try another candidate in
     /// a new transaction.
     ///
     /// `create` is the one place that tells whether a name is taken: it also sees the holds,
@@ -198,8 +200,11 @@ impl AccountStore {
                 rows::Insert::UsernameTaken => Created::UsernameTaken,
                 rows::Insert::EmailTaken => Created::EmailTaken(TakenAddress {
                     auth,
+                    #[cfg(feature = "flows")]
                     username: new.username.as_str().to_owned(),
+                    #[cfg(feature = "flows")]
                     email: new.email.clone(),
+                    #[cfg(feature = "flows")]
                     held_until: window_end,
                 }),
             },
@@ -224,7 +229,8 @@ impl AccountStore {
     ///
     /// [`AccountStoreError::ClaimLost`] when the claimed row is not there to hold, and
     /// [`AccountStoreError::Database`]. Return it, so the transaction rolls back.
-    pub async fn hold_in(&self, taken: TakenAddress<'_>) -> Result<NormalizedEmail> {
+    #[cfg(feature = "flows")]
+    pub(crate) async fn hold_in(&self, taken: TakenAddress<'_>) -> Result<NormalizedEmail> {
         holds::hold(&taken.auth.transaction(), &taken.username, taken.held_until).await?;
         Ok(taken.email)
     }

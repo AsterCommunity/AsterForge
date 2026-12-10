@@ -96,19 +96,19 @@ async fn verify_stored(
         disabled: false,
         hash: Some(hash.into()),
     };
-    let taken = verifier.hasher.permits_taken_for_tests();
-    let outcome = verifier
-        .verify(
+    let (outcome, permits) = permits(
+        &verifier.hasher,
+        verifier.verify(
             CredentialAttempt {
                 identifier: "alice",
                 password,
                 source: SOURCE.parse().unwrap(),
             },
             |_: &LoginIdentifier| async move { Ok::<_, Infallible>(Some(account)) },
-        )
-        .await
-        .unwrap();
-    (outcome, verifier.hasher.permits_taken_for_tests() - taken)
+        ),
+    )
+    .await;
+    (outcome.unwrap(), permits)
 }
 
 /// Review finding D5: an unusable stored hash must queue for the hash budget
@@ -154,13 +154,13 @@ async fn an_unusable_stored_hash_takes_exactly_one_permit() {
     }
     // The same single permit as an unknown account and a wrong password.
     for (identifier, password) in [("nobody", "right horse"), ("alice", "wrong")] {
-        let taken = fixture.verifier.hasher.permits_taken_for_tests();
-        assert!(rejected(&fixture.verify(identifier, password).await).is_some());
-        assert_eq!(
-            fixture.verifier.hasher.permits_taken_for_tests() - taken,
-            1,
-            "{identifier}"
-        );
+        let (outcome, permits) = permits(
+            &fixture.verifier.hasher,
+            fixture.verify(identifier, password),
+        )
+        .await;
+        assert!(rejected(&outcome).is_some());
+        assert_eq!(permits, 1, "{identifier}");
     }
 }
 
@@ -212,7 +212,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<2>(), policy(8)),
         LoginBackoff::new(
             cache,
-            "test:login",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<3>(),
                 crate::credentials::BackoffSeconds::secs::<900>(),
@@ -303,7 +303,7 @@ async fn an_unparsable_identifier_touches_no_bucket() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8)),
         LoginBackoff::new(
             cache,
-            "test:login",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<1>(),
                 crate::credentials::BackoffSeconds::secs::<900>(),
@@ -318,7 +318,6 @@ async fn an_unparsable_identifier_touches_no_bucket() {
     .await
     .unwrap();
     let long = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get::<usize>() + 1);
-    let taken = fixture.verifier.hasher.permits_taken_for_tests();
     for (identifier, reason) in [
         ("bad!name", CredentialRejectionReason::MalformedIdentifier),
         ("abc", CredentialRejectionReason::MalformedIdentifier),
@@ -330,14 +329,15 @@ async fn an_unparsable_identifier_touches_no_bucket() {
         (long.as_str(), CredentialRejectionReason::InvalidInput),
     ] {
         for _ in 0..3 {
-            assert_eq!(
-                rejected(&fixture.verify(identifier, "right horse").await),
-                Some(reason),
-                "{identifier:?}"
-            );
+            let (outcome, permits) = permits(
+                &fixture.verifier.hasher,
+                fixture.verify(identifier, "right horse"),
+            )
+            .await;
+            assert_eq!(rejected(&outcome), Some(reason), "{identifier:?}");
+            assert_eq!(permits, 0, "{identifier:?}: no hash");
         }
     }
     assert!(read.try_recv().is_err(), "no backoff read or record");
     assert_eq!(fixture.lookups(), 0);
-    assert_eq!(fixture.verifier.hasher.permits_taken_for_tests(), taken);
 }

@@ -52,6 +52,42 @@ impl CredentialAccount for Account {
     }
 }
 
+/// How often `job` queues for `hasher`'s hash budget (one permit), seen from outside: 0 when it
+/// finishes while the permit is held elsewhere; else 1, once it is shown to finish ahead of a
+/// waiter queued behind it, which keeps the permit it gets. A job that queues a second time would
+/// wait behind that waiter forever: it panics after ten seconds.
+///
+/// It decides by wall-clock waits (200 ms for "finished while held", 50 ms for the waiter to
+/// queue). A machine slower than that can only make a path that takes no permit count 1, a
+/// failure to look into; it never makes a second queueing pass unseen.
+async fn permits<T>(hasher: &PasswordHashRuntime, job: impl Future<Output = T>) -> (T, usize) {
+    let budget = hasher.budget_for_tests();
+    assert_eq!(budget.available_permits(), 1, "a budget of one permit");
+    let held = Arc::clone(&budget).acquire_owned().await.unwrap();
+    let mut job = std::pin::pin!(job);
+    if let Ok(output) = tokio::time::timeout(Duration::from_millis(200), &mut job).await {
+        drop(held);
+        return (output, 0);
+    }
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let behind = tokio::spawn({
+        let budget = Arc::clone(&budget);
+        async move {
+            let _kept = budget.acquire_owned().await.unwrap();
+            let _ = released.await;
+        }
+    });
+    // The waiter queues behind the job (the semaphore is first in, first out).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(held);
+    let output = tokio::time::timeout(Duration::from_secs(10), job)
+        .await
+        .expect("the job queued for the budget a second time");
+    let _ = release.send(());
+    behind.await.unwrap();
+    (output, 1)
+}
+
 struct Fixture {
     verifier: CredentialVerifier<UsernamePolicy>,
     accounts: Vec<(&'static str, Account)>,
@@ -65,7 +101,7 @@ async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
     ));
     let backoff = LoginBackoff::new(
         cache,
-        "test:login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
             crate::credentials::BackoffSeconds::secs::<900>(),

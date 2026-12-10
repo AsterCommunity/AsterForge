@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 
 use aster_forge_auth::sessions::{
     ForeignKeyAction, REFRESH_REUSE_GRACE, Refresh, RefreshRefusal, SessionInfo,
-    SessionTokensError, SessionsConnectError,
+    SessionsConnectError,
 };
 #[cfg(feature = "test-support")]
 use aster_forge_db::testing::interleave::Scenario;
@@ -48,43 +48,25 @@ fn grace() -> i64 {
     <i64 as TryFrom<u64>>::try_from(REFRESH_REUSE_GRACE.as_secs()).expect("seconds")
 }
 
-/// A signer and a verifier that disagree on the domain or the key can't make a session store: the
-/// startup refuses them, naming which.
+/// The session tokens are signed with the verifier's key and domain, so the two can't disagree;
+/// a key too short for the domain's algorithm refuses to start.
 #[test]
-fn a_signer_and_a_verifier_that_disagree_are_refused() {
-    let signer = |key: &[u8], domain| {
-        JwtSigner::new(
-            JwtKey::hmac(key).expect("key"),
-            domain,
-            Arc::new(RandomIdSource),
-        )
-    };
-    let verifier = |key: &[u8], domain| {
+fn a_key_too_short_for_the_algorithm_is_refused() {
+    let verifier = |domain| {
         JwtVerifier::new(
-            JwtKey::hmac(key).expect("key"),
+            JwtKey::hmac([7; 32]).expect("key"),
             domain,
             JwtLeeway::secs::<0>(),
             Arc::new(ManualClock::new(at(T0))),
         )
     };
     assert!(
-        SessionTokens::new(signer(KEY, jwt_domain()), verifier(KEY, jwt_domain())).is_ok(),
-        "one key and domain"
-    );
-    let other_audience = JwtDomain::new("issuer", "other-web").expect("domain");
-    assert!(
-        matches!(
-            SessionTokens::new(signer(KEY, jwt_domain()), verifier(KEY, other_audience)),
-            Err(SessionTokensError::DomainMismatch)
-        ),
-        "another audience"
+        SessionTokens::new(verifier(jwt_domain())).is_ok(),
+        "a 32-byte key for HS256"
     );
     assert!(
-        matches!(
-            SessionTokens::new(signer(&[7; 32], jwt_domain()), verifier(KEY, jwt_domain())),
-            Err(SessionTokensError::KeyMismatch(_))
-        ),
-        "another key"
+        SessionTokens::new(verifier(jwt_domain().with_algorithm(JwtAlgorithm::Hs512))).is_err(),
+        "a 32-byte key for HS512"
     );
 }
 

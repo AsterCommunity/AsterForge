@@ -119,9 +119,9 @@ pub(super) async fn a_full_budget_map_is_not_admitted(backend: Backend) {
         SecondFactorOutcome::Rejected
     );
     execute(&db, &format!("DROP TABLE {TOTP_TABLE}")).await;
-    let error = in_txn!(store, &db, BOB, |auth| store
-        .verify_totp_in(auth, &budget, "000000"))
-    .expect_err("the map is full");
+    let error = check(&db, &store, BOB, &budget, SecondFactorInput::Totp("000000"))
+        .await
+        .expect_err("the map is full");
     assert!(
         matches!(
             error,
@@ -376,8 +376,14 @@ pub(super) async fn each_budget_fallback_applies_while_redis_is_down(backend: Ba
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
     let refusing = down(GcraFallback::Refuse).await;
-    let error = in_txn!(store, &db, ALICE, |auth| store
-        .verify_totp_in(auth, &refusing, &code))
+    let error = check(
+        &db,
+        &store,
+        ALICE,
+        &refusing,
+        SecondFactorInput::Totp(&code),
+    )
+    .await
     .expect_err("Refuse admits nothing while Redis is down");
     assert!(
         matches!(
