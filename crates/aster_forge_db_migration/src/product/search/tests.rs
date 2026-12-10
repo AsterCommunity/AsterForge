@@ -159,3 +159,62 @@ async fn create_sqlite_fts_creates_and_passes_driver_errors_through() {
         .await
         .expect("dropped");
 }
+
+/// The probe is wired in: on `SQLite`, `create_sqlite_fts` runs the FTS5 probe (a `SELECT`) before
+/// any statement that creates something, so an `SQLite` without FTS5 is refused before it
+/// changes anything (#611).
+#[cfg(all(feature = "sqlite", feature = "test-support"))]
+#[tokio::test]
+async fn create_sqlite_fts_probes_before_creating_anything() {
+    use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
+    use aster_forge_db::{DbQueryKind, ExecuteSql as _};
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let handles = aster_forge_db::DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
+    }
+    .opener()
+    .metrics(log.clone())
+    .open()
+    .await
+    .unwrap();
+    let db = handles.writer();
+    db.execute_sql("CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT)")
+        .await
+        .unwrap();
+    log.clear();
+    let columns = ["name"];
+    create_sqlite_fts(&SchemaManager::new(db), &[config(&columns)])
+        .await
+        .unwrap();
+    let statements = log.take();
+    assert_eq!(
+        statements.first(),
+        Some(&LoggedStatement::Succeeded(DbQueryKind::Select)),
+        "the probe runs first: {statements:?}"
+    );
+    assert!(
+        statements[1..]
+            .iter()
+            .all(|statement| *statement != LoggedStatement::Succeeded(DbQueryKind::Select)),
+        "one probe, then the creation: {statements:?}"
+    );
+}
+
+/// On another backend `create_sqlite_fts` refuses by type before the probe, not with the
+/// driver's "no such function".
+#[test]
+fn another_backend_is_refused_before_the_probe() {
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    assert!(require_sqlite(DatabaseBackend::Sqlite).is_ok());
+    for backend in [DatabaseBackend::Postgres, DatabaseBackend::MySql] {
+        let error = require_sqlite(backend).unwrap_err();
+        assert!(
+            matches!(&error, DbErr::Migration(text) if text.contains("needs an SQLite connection")),
+            "{error:?}"
+        );
+    }
+}

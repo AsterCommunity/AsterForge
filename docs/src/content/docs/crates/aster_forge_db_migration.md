@@ -524,12 +524,14 @@ aster_forge_db_migration::create_sqlite_fts(manager, &[config]).await?;
 // down: aster_forge_db_migration::drop_sqlite_fts(manager, &[config]).await?;
 ```
 
-`create_sqlite_fts` 先用一条查询（`sqlite_compileoption_used('ENABLE_FTS5')` 和 `sqlite_version()`）确认这个
+`create_sqlite_fts` 只接受 SQLite 连接（别的后端在探测之前按类型拒绝，返回 `DbErr::Migration`），先用一条查询（`sqlite_compileoption_used('ENABLE_FTS5')` 和 `sqlite_version()`）确认这个
 SQLite 有 FTS5 和它的 `trigram` 分词器（3.34.0 起），缺了就在执行任何语句之前返回 `DbErr::Migration`，写明缺什么、
 怎么办（#611）；然后建虚表、从源表回填、加同步 trigger，以源表的 `id` 列作为 FTS `rowid`（以其他列为键的版本没有产品在用，
 #611 删掉了，真有需要时再加）。`drop_sqlite_fts` 反过来删 trigger 和虚表。语句失败时返回驱动的原始 `DbErr`，带着分类，
 不改写成字符串，也不附加提示文本（原来的 `execute_sqlite_statements(manager, statements, context)` 和两个生成语句的函数
-不再公开）。
+不再公开）。探测读的是编译选项，所以有两个限制：FTS5 以可加载扩展或静态注册的方式提供、而不是编译时
+`SQLITE_ENABLE_FTS5` 的 SQLite 会被拒绝；用 `SQLITE_OMIT_COMPILEOPTION_DIAGS` 编译的 SQLite 在探测时返回驱动原样的
+“no such function” 错误。Forge 打包的 SQLite（`libsqlite3-sys` 的 `bundled`）带 `SQLITE_ENABLE_FTS5`。
 
 生成 raw SQL 的 builder 会拒绝空字段列表，以及不是 plain identifier 的名称（`is_plain_identifier`：ASCII 字母、数字和下划线，不以数字开头，1 到 63 字节），避免把不受约束的字符串直接拼入 migration SQL。
 
@@ -574,4 +576,4 @@ uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-link
 
 extension 名称作为单个双引号 PostgreSQL identifier 输出；索引名称按目标数据库转义内嵌引号，包含公开 PostgreSQL index builders。PostgreSQL helper 允许合法带引号、连字符或非 ASCII 的名称，不把名称当作 SQL 片段。`rename_mysql_index_if_exists` 的表名和新旧索引名则只接受 plain identifier，其他名称会被拒绝。
 
-名称检查和拒绝报告各只有一份实现（#514）：`is_plain_identifier` 是 `ByteExactColumns`、`NameKeyColumns`、索引和搜索 helper 共用的名称规则，领域 crate 自己的导入有额外规则（比如只收小写）时写成 `is_plain_identifier(name) && 额外规则`，不另写一份检查。`RefusalReport` 是拒绝写进 `DbErr::Migration` 的报告：错误的摘要，然后每个被拒绝的项一行，最多 `REFUSAL_REPORT_LINES` 行，再写还有多少；项里的换行等控制字符会被转义，存储的值伪造不了一行。产品继续拥有 migration 清单和名称来源；`execute_sqlite_statements` 明确执行调用方提供的 SQL，不是参数化查询入口。
+名称检查和拒绝报告各只有一份实现（#514）：`is_plain_identifier` 是 `ByteExactColumns`、`NameKeyColumns`、索引和搜索 helper 共用的名称规则，领域 crate 自己的导入有额外规则（比如只收小写）时写成 `is_plain_identifier(name) && 额外规则`，不另写一份检查。`RefusalReport` 是拒绝写进 `DbErr::Migration` 的报告：错误的摘要，然后每个被拒绝的项一行，最多 `REFUSAL_REPORT_LINES` 行，再写还有多少；项里的换行等控制字符会被转义，存储的值伪造不了一行。产品继续拥有 migration 清单和名称来源；`create_sqlite_fts` / `drop_sqlite_fts` 只执行自己从 `SqliteFtsConfig` 生成、名称已校验的 SQL，不执行调用方的 SQL。
