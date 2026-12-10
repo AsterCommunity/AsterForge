@@ -1,4 +1,4 @@
-//! Test support (feature `test-support`): an in-memory [`MailSender`](crate::MailSender).
+//! Test support (feature `test-support`): an in-memory [`MailSender`].
 
 use std::sync::{Arc, Mutex, PoisonError};
 
