@@ -324,8 +324,9 @@ impl<H> Clone for OutboxRunner<H> {
 }
 
 impl<H: MailOutboxHandler + 'static> MailOutboxConsumer<H> {
-    /// The dispatcher as a bare [`TaskConsumer`], so product and Forge tests can drive single
-    /// claims and executions. Production runs it only through `component`.
+    /// Test only (feature `test-support`): the dispatcher as a bare [`TaskConsumer`], so product
+    /// and Forge tests can drive single claims and executions. Production runs it only through
+    /// `component`.
     #[cfg(feature = "test-support")]
     #[must_use]
     pub fn task_consumer(

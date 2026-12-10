@@ -106,7 +106,7 @@ pub const PASSWORD_RESET_SUBJECT: ConfigKey<MailTemplateSubject> =
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认 feature 提供 sender、template、config normalizer 和产品无关 outbox dispatch 控制流。
+默认 feature 提供 sender、template 和 config normalizer。outbox 表在 `store` 下（入队和读取），dispatcher 在 `runtime-component` 下。
 
 **SMTP TLS 后端在编译期选定**，最多开一个，两个都开是这个 crate 的 `compile_error!`：
 
@@ -141,7 +141,15 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["runtime-component"] }
 ```
 
-`runtime-component`（隐含 `store`）是 dispatcher 本身：`MailOutboxConsumer`、`MailOutboxHandler`、`MailOutboxDelivery`、`MailOutboxComponent` 和 store 的 claim / 标记一侧都只在这个 feature 下存在（#605：dispatcher 只能作为组件运行，没有组件就没有能运行它的路径）。它会启用 `aster_forge_runtime` 和 `aster_forge_tasks/runtime-component`。只入队、只读的进程开 `store` 就够了。
+`runtime-component`（隐含 `store`）是 dispatcher 本身：`MailOutboxConsumer`、`MailOutboxHandler`、`MailOutboxDelivery`、`MailOutboxComponent` 和 store 的 claim / 标记一侧都只在这个 feature 下存在（#605：dispatcher 只能作为组件运行，没有组件就没有能运行它的路径）。dispatcher 的配置、上下文和结果类型（`MailOutboxDispatchConfig`、`MailOutboxDispatchContext`、`MailOutboxDispatchRow`、`DispatchStats`、`MailOutboxRetryPolicy` 和重试常量）也在这里。它会启用 `aster_forge_runtime` 和 `aster_forge_tasks/runtime-component`。只入队、只读的进程开 `store` 就够了。
+
+**能编译但邮件发不出去的组合。** consumer 可以合法地跑在别的进程里，所以下面这些都不是编译错误，部署时要自己保证：
+
+- 所有进程都只开 `store`，或开了 `runtime-component` 却没有一个进程注册 `consumer.component(..)`：行一直到期，没人发；
+- 某个角色不注册组件（只读 API 进程）：它入队的邮件要等运行 consumer 的进程下一次轮询（最多 `idle_max_interval`），唤醒不跨进程（#99）；
+- 给账号流程或入队路径传了自己造的 `TaskWakeup::default()`，而不是 `consumer.wakeup().clone()`：邮件照样发，只是等到下一次轮询。
+
+最早一条到期未发的邮件有多老，是一个可行的健康信号（一次带索引的 `MIN` 查询）；等有产品要用时再加，现在不提供。
 
 ## Mail outbox 表
 
@@ -350,19 +358,12 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
 
 主要类型和函数：
 
-- `DispatchStats`
-- `MailTemplateCode`
-- `MailOutboxStatus`
-- `StoredMailPayload`
-- `MailOutboxDispatchConfig`
-- `MailOutboxDispatchRow`
-- `MailOutboxDelivery<R>`（feature `store`）
-- `MailOutboxConsumer<H>`、`MailOutboxHandler`、`MailOutboxClaimed`（feature `store`，见上文）
-- `MailOutboxRetryPolicy`
-- `DEFAULT_ERROR_MAX_LEN`
-- `DEFAULT_MARK_SENT_RETRY_DELAYS_MS`
-- `retry_delay_secs(attempt_count)`
-- `truncate_error(error, max_len)`
+- `MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload`（默认；SeaORM 映射在 `store` 下）
+- dispatcher 一侧，feature `runtime-component`（见上文）：
+  - `MailOutboxConsumer<H>`、`MailOutboxHandler`、`MailOutboxClaimed`、`MailOutboxDelivery<R>`、`MailOutboxComponent<H>`
+  - `MailOutboxDispatchConfig`、`MailOutboxDispatchContext`、`MailOutboxDispatchRow`、`DispatchStats`
+  - `MailOutboxRetryPolicy`、`DEFAULT_ERROR_MAX_LEN`、`DEFAULT_MARK_SENT_RETRY_DELAYS_MS`、`MAIL_OUTBOX_TAKEOVER_MARGIN`
+  - `retry_delay_secs(attempt_count)`、`truncate_error(error, max_len)`
 
 `MailTemplateCode` 是产品自己的模板 code（#181）。Forge 不列举有哪些邮件：哪些 code 存在由产品决定（产品自己的 enum 或常量），Forge 只保证 code 能在三种数据库上原样存进 `template_code` 并读回：
 
