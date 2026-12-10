@@ -39,7 +39,7 @@ async fn preview(flows: &AccountFlows<Hooks>, link: &str) -> ResetPreview {
 }
 
 /// Mails a reset link to `to` and returns it.
-async fn reset_link(world: &World, to: &str) -> String {
+pub(super) async fn reset_link(world: &World, to: &str) -> String {
     deliver(world, &[(MailFlow::PasswordReset, to)]).await;
     let mail = world
         .mails()
@@ -53,7 +53,7 @@ async fn reset_link(world: &World, to: &str) -> String {
 }
 
 /// Whether `name` signs in with `password`, through the product's verifier.
-async fn signs_in(world: &World, name: &str, password: &str) -> bool {
+pub(super) async fn signs_in(world: &World, name: &str, password: &str) -> bool {
     let outcome = world
         .credentials
         .verify(

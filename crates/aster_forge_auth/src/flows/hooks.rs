@@ -136,6 +136,11 @@ pub enum AccountEvent {
     /// profile, the product does not admit it, or password sign-in is off). The link is not
     /// checked again before the refusal: it may have been spent or expired meanwhile.
     ResetRefused,
+    /// The account changed its own password in one of its sessions
+    /// ([`AccountFlows::change_password`](super::AccountFlows::change_password)): every other
+    /// session and the reset links ended. The owner acted: [`FlowAudit::actor`] is `None`, as for
+    /// every event the owner causes, and the audit's account is who.
+    PasswordChanged,
     /// An administrator changed the account ([`AccountFlows::administer_in`](super::AccountFlows::administer_in));
     /// [`FlowAudit::actor`] is who.
     Administered(AdminAction),
@@ -159,6 +164,7 @@ impl AccountEvent {
             Self::PasswordReset => "password_reset",
             Self::CredentialsRemoved => "credentials_removed",
             Self::ResetRefused => "reset_refused",
+            Self::PasswordChanged => "password_changed",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }

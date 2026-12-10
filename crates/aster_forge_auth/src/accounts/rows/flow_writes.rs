@@ -1,5 +1,6 @@
-//! The administrative writes of an account's row (the account flows' administration), each one
-//! row by its key, of an account the transaction holds.
+//! The account flows' writes of an account's row, each one row by its key, of an account the
+//! transaction holds: an administrator's changes, a deletion's mark, and a password the owner
+//! sets (the reset's write stays with the rows, as the reset proves the address too).
 
 use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::transaction::InTransaction;
@@ -14,7 +15,7 @@ use crate::accounts::list::StandingKind;
 use crate::accounts::model::AccountStatus;
 use crate::credentials::PasswordHash;
 
-/// What an administrative change writes to the account's row, besides `updated_at`.
+/// What a change by the account flows writes to the account's row, besides `updated_at`.
 pub(in crate::accounts) enum RowWrite<'a> {
     /// A password change is due.
     RequirePasswordChange,
@@ -30,6 +31,8 @@ pub(in crate::accounts) enum RowWrite<'a> {
     Activate,
     /// Another username.
     Rename(&'a str),
+    /// The account changed its own password: its hash, no change due.
+    OwnPassword(&'a PasswordHash),
 }
 
 /// Writes `write` to the row of the account `id`, which the transaction holds, at `now`.
@@ -74,6 +77,9 @@ pub(in crate::accounts) async fn write(
                 RowWrite::Rename(username) => {
                     update.col_expr(Column::Username, Expr::value(*username))
                 }
+                RowWrite::OwnPassword(hash) => update
+                    .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
+                    .col_expr(Column::MustChangePassword, Expr::value(false)),
             }
         })
         .await?;

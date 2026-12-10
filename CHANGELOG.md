@@ -295,6 +295,16 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Changing your own password (#230, #153)** — `AccountFlows::change_password(&Sessions,
+  PasswordChangeRequest { proof, current, new, source }, lifetimes, ctx)`, the one entry, from a
+  full session or one restricted to a password change. The new password must differ, the current
+  one is checked by the product's verifier (its backoff, one hash), and the new one hashed by
+  `hash_new_password`, all before any lock. One transaction under the account's lock with a recent
+  sign-in (`Recency::Recent`) sets it and clears a due change, moves the session version (every
+  other session and pending sign-in ends; the changing session is carried over to the new version
+  with a new pair, returned in `PasswordChange::Changed`), ends the outstanding reset links by
+  purpose, mails the "password changed" notice and audits `AccountEvent::PasswordChanged`. Second
+  factors and passkeys stay.
 - **Deleting an account, step 1 of the two-step deletion (#230, #153)** —
   `AccountFlows::delete_account_in(held, NameAfterDeletion::{Reserve, Release}, ctx)`, its own
   entry under `lock_for_admin`'s `AdminHeld`, decided by the new required hook

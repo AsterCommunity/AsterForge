@@ -544,7 +544,7 @@ impl TryFrom<Model> for DeletedAccount {
 }
 
 #[cfg(feature = "flows")]
-pub(in crate::accounts) mod admin;
+pub(in crate::accounts) mod flow_writes;
 mod list;
 
 #[cfg(feature = "migrations")]

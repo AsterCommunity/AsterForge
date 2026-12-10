@@ -12,6 +12,18 @@ use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
+
+/// How the product's verifier judged a password the account flows check.
+pub(super) enum PasswordCheck {
+    /// The account's password.
+    Verified(VerifiedCredential<LoginAccount, LoginIdentifier>),
+    /// Not it (counted by the backoff).
+    Wrong,
+    /// The verifier's username policy does not parse the account's stored username.
+    Unparsable,
+    /// The account's bucket backs off.
+    Backoff(Duration),
+}
 use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding, Held, LoginAccount};
 use crate::credentials::{
     CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejectionReason,
@@ -143,12 +155,20 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(Activation::LinkNotValid);
         };
         let verified = match inner.verify(&account, password, source).await? {
-            Ok(verified) => verified,
-            Err(Activation::WrongPassword) => {
+            PasswordCheck::Verified(verified) => verified,
+            PasswordCheck::Wrong => {
                 inner.record_failed(id, context, &retry).await?;
                 return Ok(Activation::WrongPassword);
             }
-            Err(answer) => return Ok(answer),
+            PasswordCheck::Unparsable => {
+                aster_forge_logging::warn!(
+                    account = id.get(),
+                    "activation refused: the verifier's username policy does not parse the \
+                     account's username"
+                );
+                return Ok(Activation::LinkNotValid);
+            }
+            PasswordCheck::Backoff(retry_after) => return Ok(Activation::Backoff { retry_after }),
         };
         if verified.account().account().id() != id {
             return Ok(Activation::LinkNotValid);
@@ -191,16 +211,14 @@ impl<H: AccountHooks> AccountFlows<H> {
 
 impl<H: AccountHooks> Inner<H> {
     /// Checks `password` for `account` with the product's verifier (its backoff, one hash), by
-    /// the account's username, as a sign-in would.
-    async fn verify(
+    /// the account's username, as a sign-in would: the activation's and the password change's
+    /// check.
+    pub(super) async fn verify(
         &self,
         account: &Account,
         password: &str,
         source: IpAddr,
-    ) -> Result<
-        Result<VerifiedCredential<LoginAccount, LoginIdentifier>, Activation>,
-        FlowError<H::Error>,
-    > {
+    ) -> Result<PasswordCheck, FlowError<H::Error>> {
         let attempt = CredentialAttempt {
             identifier: account.username(),
             password,
@@ -222,26 +240,19 @@ impl<H: AccountHooks> Inner<H> {
                 CredentialError::PasswordWork(error) => FlowError::PasswordWork(error),
             })?;
         Ok(match outcome {
-            CredentialOutcome::Accepted(verified) => Ok(verified),
+            CredentialOutcome::Accepted(verified) => PasswordCheck::Verified(verified),
             CredentialOutcome::Rejected(rejection)
                 if matches!(
                     rejection.reason(),
                     CredentialRejectionReason::MalformedIdentifier
                 ) =>
             {
-                aster_forge_logging::warn!(
-                    account = account.id().get(),
-                    "activation refused: the verifier's username policy does not parse the \
-                     account's username"
-                );
-                Err(Activation::LinkNotValid)
+                PasswordCheck::Unparsable
             }
-            CredentialOutcome::Rejected(_) => Err(Activation::WrongPassword),
+            CredentialOutcome::Rejected(_) => PasswordCheck::Wrong,
             CredentialOutcome::Backoff {
                 retry_after_seconds,
-            } => Err(Activation::Backoff {
-                retry_after: Duration::from_secs(retry_after_seconds),
-            }),
+            } => PasswordCheck::Backoff(Duration::from_secs(retry_after_seconds)),
         })
     }
 

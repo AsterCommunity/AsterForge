@@ -181,6 +181,7 @@ mod deletion;
 mod deliver;
 mod error;
 mod hooks;
+mod password;
 mod policy;
 mod queue;
 mod registration;
@@ -196,6 +197,7 @@ pub use error::{FlowError, RequestRefused};
 pub use hooks::{
     AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
 };
+pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, FlowPolicy, MailPolicy,
     PASSWORD_RESET, PasswordSignIn,
