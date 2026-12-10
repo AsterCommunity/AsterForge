@@ -164,7 +164,7 @@ let audit = AuditLogStore::connect(&ready, ())?;
 let db = writer.attach_reader().await?; // the handles the service reads and writes through
 ```
 
-领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。需要输入的 store（例如邮件 outbox）用 `connect(&ready, config)`。
+领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。第二个参数是 store 的配置：没有配置的传 `()`，邮件 outbox 传它的 `RuntimeId`。
 
 ### 从服务模板开始
 

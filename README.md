@@ -165,7 +165,7 @@ let audit = AuditLogStore::connect(&ready, ())?;
 let db = writer.attach_reader().await?; // the handles the service reads and writes through
 ```
 
-A store whose domain was not extended fails at `connect` with an error naming the migrations to add. Stores that need inputs, such as the mail outbox, use `connect(&ready, config)`.
+A store whose domain was not extended fails at `connect` with an error naming the migrations to add. The second argument is the store's configuration: `()` for a store without one, the `RuntimeId` for the mail outbox.
 
 ### Start from the service template
 
