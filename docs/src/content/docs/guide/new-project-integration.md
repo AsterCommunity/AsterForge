@@ -341,10 +341,13 @@ Forge 承接：
 
 ```rust
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY = [
-        BRANDING_TITLE,
-        PUBLIC_SITE_URL,
-    ];
+    pub static CONFIG_REGISTRY;
+    pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", DisplayText::default)
+        .in_category("site.branding")
+        .visible_to(ConfigVisibility::Public);
+    pub const PUBLIC_SITE_URL: PublicSiteOrigins = ("public_site_url", PublicSiteOrigins::default)
+        .in_category("site.public")
+        .visible_to(ConfigVisibility::Public);
 }
 
 use aster_forge_db::schema::ForgeStore;

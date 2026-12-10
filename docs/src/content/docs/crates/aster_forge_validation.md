@@ -146,8 +146,11 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 原来的 `normalize_email_policy_items` 和宽松读取 `from_items_lossy` 已删除（#512）：存储的列表有非法条目时按 #478 的规则拒绝启动，不再跳过。
 
 ```rust
-pub const AUTH_LOCAL_EMAIL_ALLOWLIST: aster_forge_config::system::ConfigKey<EmailPolicyList> =
-    aster_forge_config::system::ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY;
+    pub const AUTH_LOCAL_EMAIL_ALLOWLIST: EmailPolicyList =
+        ("auth_local_email_allowlist", EmailPolicyList::default);
+}
 ```
 
 ## Filename

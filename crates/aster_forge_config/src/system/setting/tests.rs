@@ -21,26 +21,15 @@ impl Bounds for RetentionDays {
 
 impl CountBounds for RetentionDays {}
 
-const RETENTION: ConfigKey<Bounded<RetentionDays>> =
-    ConfigKey::new("retention_days", Bounded::new::<7>);
-const SIGNUP: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
-const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || true);
-const RATIO: ConfigKey<FiniteF32> = ConfigKey::new("ratio", || FiniteF32::try_from(0.5).unwrap());
-const TITLE: ConfigKey<String> = ConfigKey::new("title", String::new);
-const FOOTER: ConfigKey<MultilineText> = ConfigKey::new("footer", MultilineText::default);
-const DOMAINS: ConfigKey<StringList> =
-    ConfigKey::new("domains", || StringList(vec!["example.com".to_owned()]));
-
 crate::define_config_registry! {
-    static REGISTRY = [
-        RETENTION.definition(),
-        SIGNUP.definition(),
-        STRICT.definition(),
-        RATIO.definition(),
-        TITLE.definition(),
-        FOOTER.definition(),
-        DOMAINS.definition(),
-    ];
+    static REGISTRY;
+    const RETENTION: Bounded<RetentionDays> = ("retention_days", Bounded::new::<7>);
+    const SIGNUP: Switch = ("signup_open", || Switch::from(false));
+    const STRICT: bool = ("strict", || true);
+    const RATIO: FiniteF32 = ("ratio", || FiniteF32::try_from(0.5).unwrap());
+    const TITLE: String = ("title", String::new);
+    const FOOTER: MultilineText = ("footer", MultilineText::default);
+    const DOMAINS: StringList = ("domains", || StringList(vec!["example.com".to_owned()]));
 }
 
 fn stored(key: &str, value: &str) -> HashMap<String, String> {
@@ -327,12 +316,10 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
     use aster_forge_utils::avatar::{DEFAULT_GRAVATAR_BASE_URL, GravatarBaseUrl};
     use aster_forge_utils::url::PublicSiteOrigins;
 
-    const GRAVATAR: ConfigKey<GravatarBaseUrl> =
-        ConfigKey::new("gravatar_base_url", GravatarBaseUrl::default);
-    const SITE: ConfigKey<PublicSiteOrigins> =
-        ConfigKey::new("public_site_url", PublicSiteOrigins::default);
     crate::define_config_registry! {
-        static FORGE_TEXT = [GRAVATAR.definition(), SITE.definition()];
+        static FORGE_TEXT;
+        const GRAVATAR: GravatarBaseUrl = ("gravatar_base_url", GravatarBaseUrl::default);
+        const SITE: PublicSiteOrigins = ("public_site_url", PublicSiteOrigins::default);
     }
 
     assert_eq!(GRAVATAR.definition().value_type(), ConfigValueType::String);
@@ -393,18 +380,11 @@ fn validation_text_settings_check_and_store_their_canonical_form() {
         const NAME: &'static str = "branding_title";
     }
 
-    const TITLE_TEXT: ConfigKey<DisplayText<Title>> =
-        ConfigKey::new("branding_title", DisplayText::default);
-    const FAVICON: ConfigKey<PublicAssetUrl<Title>> =
-        ConfigKey::new("branding_favicon_url", PublicAssetUrl::default);
-    const ALLOW: ConfigKey<EmailPolicyList> =
-        ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
     crate::define_config_registry! {
-        static VALIDATION_TEXT = [
-            TITLE_TEXT.definition(),
-            FAVICON.definition(),
-            ALLOW.definition(),
-        ];
+        static VALIDATION_TEXT;
+        const TITLE_TEXT: DisplayText<Title> = ("branding_title", DisplayText::default);
+        const FAVICON: PublicAssetUrl<Title> = ("branding_favicon_url", PublicAssetUrl::default);
+        const ALLOW: EmailPolicyList = ("auth_local_email_allowlist", EmailPolicyList::default);
     }
 
     assert_eq!(
@@ -550,10 +530,9 @@ fn a_str_enum_type_is_a_setting() {
 
     use crate::testing::assert_setting_round_trips;
 
-    const ENGINE: ConfigKey<PreviewEngine> =
-        ConfigKey::new("texture_preview_engine", || PreviewEngine::Skin3d);
     crate::define_config_registry! {
-        static ENGINE_REGISTRY = [ENGINE.definition()];
+        static ENGINE_REGISTRY;
+        const ENGINE: PreviewEngine = ("texture_preview_engine", || PreviewEngine::Skin3d);
     }
 
     let values: Vec<&str> = PreviewEngine::ALL

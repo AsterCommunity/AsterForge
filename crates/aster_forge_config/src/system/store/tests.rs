@@ -19,43 +19,33 @@ use super::{
     SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
 };
 use crate::system::{
-    CheckedValue, ConfigDefinition, ConfigKey, ConfigRegistry, ConfigSource, ConfigValue,
-    ConfigValueType, ConfigVisibility, CustomValue, StorageValue, StringList,
-    config_value_audit_string,
+    CheckedValue, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,
+    CustomValue, StorageValue, StringList, config_value_audit_string,
 };
 
 const PRIMARY_KEY: &str = "primary_key";
 const ARRAY_KEY: &str = "array_key";
 const DEPRECATED_KEY: &str = "deprecated_key";
 
-const PRIMARY_SETTING: ConfigKey<String> =
-    ConfigKey::new(PRIMARY_KEY, || "primary default".to_owned());
-const ARRAY_SETTING: ConfigKey<StringList> = ConfigKey::new(ARRAY_KEY, || {
-    StringList(vec!["https://example.com".to_owned()])
-});
-
-const PRIMARY: ConfigDefinition = PRIMARY_SETTING
-    .definition()
-    .in_category("site.branding")
-    .described("Primary config");
-
-const ARRAY: ConfigDefinition = ARRAY_SETTING
-    .definition()
+crate::define_config_registry! {
+    static REGISTRY;
+    const PRIMARY_SETTING: String = (PRIMARY_KEY, || "primary default".to_owned())
+        .in_category("site.branding")
+        .described("Primary config");
+    const ARRAY_SETTING: StringList = (ARRAY_KEY, || {
+        StringList(vec!["https://example.com".to_owned()])
+    })
     .in_category("site.public")
     .described("Array config")
     .visible_to(ConfigVisibility::Public);
-
-crate::define_config_registry! {
-    static REGISTRY = [PRIMARY, ARRAY];
 }
 crate::define_config_registry! {
     /// Another product's registry: the same `primary_key` (another definition of it, a
     /// boolean) and keys the store's registry does not declare.
-    static OTHER_REGISTRY = [
-        ConfigKey::<bool>::new(PRIMARY_KEY, || false).definition(),
-        ConfigKey::<String>::new("unknown_config_key", String::new).definition(),
-        ConfigKey::<String>::new("custom.banner", String::new).definition(),
-    ];
+    static OTHER_REGISTRY;
+    const OTHER_PRIMARY: bool = (PRIMARY_KEY, || false);
+    const OTHER_UNKNOWN: String = ("unknown_config_key", String::new);
+    const OTHER_BANNER: String = ("custom.banner", String::new);
 }
 /// A dependency validator that refuses every value, the default included.
 fn refuse_everything(
@@ -70,9 +60,8 @@ fn refuse_everything(
 }
 crate::define_config_registry! {
     /// A registry whose default its own validator refuses.
-    static REFUSING_REGISTRY = [ConfigKey::<String>::new("refused", String::new)
-        .definition()
-        .validated_with(refuse_everything)];
+    static REFUSING_REGISTRY;
+    const REFUSED: String = ("refused", String::new).validated_with(refuse_everything);
 }
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
 
@@ -563,16 +552,17 @@ async fn a_value_another_registry_made_is_refused() {
     );
 }
 
-/// One `const` definitions slice, wrapped by two registries: each has its own id, whatever the
-/// build makes of the slice's address, and a store takes the values of its own registry only.
+/// Two registries declaring the same key: each has its own id, and a store takes the values of
+/// its own registry only.
 #[tokio::test]
-async fn two_registries_over_one_const_slice_are_two_registries() {
-    const SHARED: &[ConfigDefinition] = &[PRIMARY, ARRAY];
+async fn two_registries_of_one_key_are_two_registries() {
     crate::define_config_registry! {
-        static FIRST = SHARED;
+        static FIRST;
+        const FIRST_PRIMARY: String = (PRIMARY_KEY, String::new);
     }
     crate::define_config_registry! {
-        static SECOND = SHARED;
+        static SECOND;
+        const SECOND_PRIMARY: String = (PRIMARY_KEY, String::new);
     }
     assert_ne!(FIRST.id(), SECOND.id());
     assert_eq!(FIRST.id(), FIRST.id(), "an id is stable");

@@ -38,9 +38,9 @@ use aster_forge_config::system::config_value_audit_string;
 use aster_forge_config::{
     ConfigCoreError, ConfigNotificationError,
     system::{
-        ConfigAudience, ConfigChangeNotifier, ConfigDefinition, ConfigKey, ConfigNotification,
-        ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup,
-        ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier, PublishedReloads,
+        ConfigAudience, ConfigChangeNotifier, ConfigNotification, ConfigReloadMessage,
+        ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
+        ConfigVisibility, DOMAIN, InMemoryConfigNotifier, PublishedReloads,
         SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, StorageValue, SyncConfigSnapshot,
         SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
         SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
@@ -89,32 +89,25 @@ fn require_enabled(
     key: &str,
     _: &str,
 ) -> aster_forge_config::Result<()> {
-    const ENABLED: ConfigKey<bool> = ConfigKey::new("enabled", || false);
     if !matches!(ENABLED.read(lookup), Ok(true)) {
         return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
     }
     Ok(())
 }
 
-const TTL_SETTING: ConfigKey<Bounded<TtlBounds>> = ConfigKey::new("ttl", Bounded::secs::<5>);
-const RESTART_TTL_SETTING: ConfigKey<Bounded<TtlBounds>> =
-    ConfigKey::new("restart_ttl", Bounded::secs::<5>);
-
-/// A sensitive bounded number with a dependency on the custom key `enabled`: the write
-/// boundary's subject. Its rows are written by the tests, never seeded.
-const TTL: ConfigDefinition = TTL_SETTING
-    .definition()
-    .sensitive()
-    .validated_with(require_enabled);
 aster_forge_config::define_config_registry! {
-    static WRITE_REGISTRY = [
-        TTL,
-        RESTART_TTL_SETTING
-            .definition()
-            .sensitive()
-            .validated_with(require_enabled)
-            .restart_required(),
-    ];
+    static WRITE_REGISTRY;
+    /// A sensitive bounded number with a dependency on `enabled`: the write boundary's subject.
+    /// Its rows are written by the tests, never seeded.
+    const TTL_SETTING: Bounded<TtlBounds> = ("ttl", Bounded::secs::<5>)
+        .sensitive()
+        .validated_with(require_enabled);
+    const RESTART_TTL_SETTING: Bounded<TtlBounds> = ("restart_ttl", Bounded::secs::<5>)
+        .sensitive()
+        .validated_with(require_enabled)
+        .restart_required();
+    /// The switch the dependency reads.
+    const ENABLED: bool = ("enabled", || false);
 }
 const WRITE_CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&WRITE_REGISTRY, &[]);
 
@@ -122,23 +115,17 @@ fn site_name() -> String {
     "Aster".to_owned()
 }
 
-const SITE_NAME_SETTING: ConfigKey<String> = ConfigKey::new("site_name", site_name);
-const SITE_SECRET_SETTING: ConfigKey<String> = ConfigKey::new("site_secret", site_name);
-
 aster_forge_config::define_config_registry! {
     /// Plain seeded definitions, and a deprecated key the seeding deletes.
-    static SEED_REGISTRY = [
-        SITE_NAME_SETTING
-            .definition()
-            .in_category("site")
-            .described("The site name")
-            .visible_to(ConfigVisibility::Public),
-        SITE_SECRET_SETTING
-            .definition()
-            .in_category("site")
-            .described("A secret")
-            .sensitive(),
-    ];
+    static SEED_REGISTRY;
+    const SITE_NAME_SETTING: String = ("site_name", site_name)
+        .in_category("site")
+        .described("The site name")
+        .visible_to(ConfigVisibility::Public);
+    const SITE_SECRET_SETTING: String = ("site_secret", site_name)
+        .in_category("site")
+        .described("A secret")
+        .sensitive();
 }
 const SEED_CONFIG: SystemConfigStoreConfig =
     SystemConfigStoreConfig::new(&SEED_REGISTRY, &["retired_key"]);

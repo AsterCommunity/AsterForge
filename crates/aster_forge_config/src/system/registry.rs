@@ -95,22 +95,24 @@ where
 pub type ConfigDependencyValidator =
     fn(lookup: &dyn ConfigValueLookup, key: &str, normalized_value: &str) -> Result<()>;
 
-/// The registry entry of one setting, built from its [`ConfigKey`](crate::system::ConfigKey) with
-/// [`ConfigKey::definition`](crate::system::ConfigKey::definition): its key, value type, default and write
-/// check come from the key's type, so they cannot disagree with how the setting is read. The rest
+/// The registry entry of one setting, which
+/// [`define_config_registry!`](crate::define_config_registry) builds from the setting's
+/// declaration: its key, value type, default and write check come from the key's type, so they cannot disagree with how the setting is read. The rest
 /// is metadata, set with the builder methods; by default a setting is private, system-owned,
 /// takes effect without a restart and is not sensitive.
 ///
 /// ```
-/// # use aster_forge_config::system::{ConfigKey, ConfigVisibility};
+/// # use aster_forge_config::system::ConfigVisibility;
 /// # use aster_forge_utils::setting::Switch;
-/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
-/// let definition = SIGNUP_OPEN
-///     .definition()
-///     .i18n("signup_open_label", "signup_open_desc")
-///     .in_category("auth")
-///     .described("Whether visitors can sign up")
-///     .visible_to(ConfigVisibility::Public);
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY;
+///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
+///         .i18n("signup_open_label", "signup_open_desc")
+///         .in_category("auth")
+///         .described("Whether visitors can sign up")
+///         .visible_to(ConfigVisibility::Public);
+/// }
+/// let definition = REGISTRY.get("signup_open").expect("declared");
 /// assert_eq!(definition.key(), "signup_open");
 /// assert_eq!(definition.default_storage(), "false");
 /// ```

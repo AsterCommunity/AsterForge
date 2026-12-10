@@ -123,9 +123,7 @@ const POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("positive", Bounde
 const MISSING: ConfigKey<Bounded<Positive>> = ConfigKey::new("missing", Bounded::new::<1>);
 const ZERO: ConfigKey<Bounded<NonNegative>> = ConfigKey::new("zero", Bounded::new::<9>);
 const ZERO_POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("zero", Bounded::new::<1>);
-const SWITCH: ConfigKey<Switch> = ConfigKey::new("switch", || Switch::from(false));
 const SWITCH_STRICT: ConfigKey<bool> = ConfigKey::new("switch", || false);
-const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
 const FINITE: ConfigKey<FiniteF32> = ConfigKey::new("finite", || FiniteF32::try_from(1.0).unwrap());
 const POSITIVE_TEXT: ConfigKey<String> = ConfigKey::new("positive", String::new);
 const BOUNDED: ConfigKey<Bounded<Supersampling>> = ConfigKey::new("bounded", Bounded::new::<2>);
@@ -179,19 +177,13 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
     assert!(SWITCH_STRICT.read(&lookup).is_err(), "bool is strict");
 }
 
-const INTERVAL: ConfigKey<Bounded<Positive>> = ConfigKey::new("interval", Bounded::new::<1>);
-const SUPERSAMPLING: ConfigKey<Bounded<Supersampling>> =
-    ConfigKey::new("supersampling", Bounded::new::<2>);
-const SCALE: ConfigKey<FiniteF32> = ConfigKey::new("scale", || FiniteF32::try_from(1.0).unwrap());
-
 crate::define_config_registry! {
-    static WRITE_REGISTRY = [
-        SWITCH.definition(),
-        STRICT.definition(),
-        INTERVAL.definition(),
-        SUPERSAMPLING.definition(),
-        SCALE.definition(),
-    ];
+    static WRITE_REGISTRY;
+    const SWITCH: Switch = ("switch", || Switch::from(false));
+    const STRICT: bool = ("strict", || false);
+    const INTERVAL: Bounded<Positive> = ("interval", Bounded::new::<1>);
+    const SUPERSAMPLING: Bounded<Supersampling> = ("supersampling", Bounded::new::<2>);
+    const SCALE: FiniteF32 = ("scale", || FiniteF32::try_from(1.0).unwrap());
 }
 
 /// The write path parses the value and stores it in its type's form; a refusal names the key and

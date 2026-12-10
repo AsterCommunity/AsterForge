@@ -407,10 +407,9 @@ fn registry_builds_normalized_default_seed_records() {
 fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
     use crate::system::SealedSecret;
 
-    const SIGNING_KEY: ConfigKey<SealedSecret> =
-        ConfigKey::new("signing_key", SealedSecret::default);
     crate::define_config_registry! {
-        static SEALED = [SIGNING_KEY.definition()];
+        static SEALED;
+        const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
     }
     const ENVELOPE: &str = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw";
     let lookup = HashMap::<String, String>::new();

@@ -7,8 +7,8 @@ use std::str::FromStr;
 use aster_forge_config::{
     ConfigCoreError, Result,
     system::{
-        ConfigDefinition, ConfigKey, ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue,
-        StorageValue, StringList, validate_storage_value,
+        ConfigValue, ConfigValueLookup, ConfigValueType, SettingValue, StorageValue, StringList,
+        validate_storage_value,
     },
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds, SettingError, Switch};
@@ -73,10 +73,6 @@ impl SettingValue for Ttl {
 #[error("requires enabled=true")]
 struct RequiresEnabled;
 
-/// Read by the validator only to record that it ran.
-const DEPENDENCY_CALLED: ConfigKey<String> = ConfigKey::new("dependency_called", String::new);
-const ENABLED: ConfigKey<bool> = ConfigKey::new("enabled", || false);
-
 fn validate_dependency(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Result<()> {
     let _ = DEPENDENCY_CALLED.read(lookup);
     assert!(matches!(value, "1" | "5" | "60"));
@@ -86,12 +82,14 @@ fn validate_dependency(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -
     Ok(())
 }
 
-const TTL_SETTING: ConfigKey<Ttl> = ConfigKey::new("ttl", || Ttl::Valid(Bounded::secs::<5>()));
-
-const TTL: ConfigDefinition = TTL_SETTING.definition().validated_with(validate_dependency);
-
 aster_forge_config::define_config_registry! {
-    static REGISTRY = [TTL];
+    static REGISTRY;
+    const TTL_SETTING: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()))
+        .validated_with(validate_dependency);
+    /// Read by the validator only to record that it ran.
+    const DEPENDENCY_CALLED: String = ("dependency_called", String::new);
+    /// The switch the dependency needs.
+    const ENABLED: bool = ("enabled", || false);
 }
 
 /// A lookup that records every key it is asked for and has `enabled` set to `enabled`.
@@ -285,7 +283,8 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
 #[test]
 fn a_definition_without_a_dependency_validator_still_checks_its_type() {
     aster_forge_config::define_config_registry! {
-        static WITHOUT_VALIDATOR = [TTL_SETTING.definition()];
+        static WITHOUT_VALIDATOR;
+        const UNVALIDATED_TTL: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()));
     }
     let lookup = recording_lookup(false);
     assert_eq!(
@@ -304,10 +303,10 @@ fn a_definition_without_a_dependency_validator_still_checks_its_type() {
 
 #[test]
 fn array_and_boolean_structure_boundaries_match_registered_types() {
-    const ARRAY: ConfigKey<StringList> = ConfigKey::new("array", StringList::default);
-    const BOOLEAN: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
     aster_forge_config::define_config_registry! {
-        static REGISTRY = [ARRAY.definition(), BOOLEAN.definition()];
+        static REGISTRY;
+        const ARRAY: StringList = ("array", StringList::default);
+        const BOOLEAN: Switch = ("boolean", || Switch::from(false));
     }
     for value in ["[]", r#"["", "https://example.com"]"#] {
         validate_storage_value(ConfigValueType::StringArray, value).unwrap();
@@ -333,17 +332,32 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
 /// reader takes what the write path accepted: a saved value never refuses the next start.
 #[test]
 fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
-    const SWITCH: ConfigKey<Switch> = ConfigKey::new("boolean", || Switch::from(false));
-    const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
     aster_forge_config::define_config_registry! {
-        static REGISTRY = [SWITCH.definition(), STRICT.definition()];
+        static REGISTRY;
+        const SWITCH: Switch = ("boolean", || Switch::from(false));
+        const STRICT: bool = ("strict", || false);
+    }
+    // The same keys read with the other boolean type, as a product that changed a setting's type
+    // would: each type takes the stored form.
+    aster_forge_config::define_config_registry! {
+        #[expect(dead_code, reason = "a registry only to declare the retyped keys")]
+        static RETYPED;
+        const SWITCH_AS_BOOL: bool = ("boolean", || false);
+        const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
     }
     let lookup = |_: &str| -> Option<String> { None };
-    for (key, input, stored, on) in [
-        ("boolean", " true", "true", true),
-        ("boolean", "false \n", "false", false),
+    for (key, input, stored, on, as_bool, as_switch) in [
+        ("boolean", " true", "true", true, SWITCH_AS_BOOL, SWITCH),
+        (
+            "boolean",
+            "false \n",
+            "false",
+            false,
+            SWITCH_AS_BOOL,
+            SWITCH,
+        ),
         // The input is trimmed before the setting's type parses it.
-        ("strict", " true ", "true", true),
+        ("strict", " true ", "true", true, STRICT, STRICT_AS_SWITCH),
     ] {
         let normalized = REGISTRY
             .normalize_value(&lookup, key, input)
@@ -352,8 +366,6 @@ fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
             .to_owned();
         assert_eq!(normalized, stored);
         let stored = std::collections::HashMap::from([(key.to_owned(), normalized)]);
-        let as_bool: ConfigKey<bool> = ConfigKey::new(key, || false);
-        let as_switch: ConfigKey<Switch> = ConfigKey::new(key, || Switch::from(false));
         assert_eq!(as_bool.read(&stored).ok(), Some(on));
         assert_eq!(as_switch.read(&stored).map(bool::from).ok(), Some(on));
     }

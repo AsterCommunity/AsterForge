@@ -32,9 +32,9 @@ pub(super) async fn interleavings(backend: Backend) {
 /// A store whose registry declares [`LOCKED_KEY`], so its seeding promotes a custom row of that
 /// key to a system row.
 fn promoting_config() -> SystemConfigStoreConfig {
-    const LIMIT: ConfigKey<String> = ConfigKey::new(LOCKED_KEY, || "4".to_owned());
     aster_forge_config::define_config_registry! {
-        static PROMOTING = [LIMIT.definition()];
+        static PROMOTING;
+        const LIMIT: String = (LOCKED_KEY, || "4".to_owned());
     }
     SystemConfigStoreConfig::new(&PROMOTING, &[])
 }

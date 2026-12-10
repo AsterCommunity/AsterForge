@@ -173,7 +173,6 @@ fn requires_plain_on(
     key: &str,
     value: &str,
 ) -> crate::Result<()> {
-    const PLAIN: ConfigKey<String> = ConfigKey::new("plain", String::new);
     if value == "true" && PLAIN.read(lookup).ok().as_deref() != Some("on") {
         return Err(crate::ConfigCoreError::rejected_value(
             key,
@@ -185,23 +184,15 @@ fn requires_plain_on(
 
 crate::define_config_registry! {
     /// One setting a dependency validator checks against another one, and one without.
-    static VALIDATED_REGISTRY = [
-        ConfigKey::<String>::new("plain", String::new).definition(),
-        ConfigKey::<bool>::new("checked", || false)
-            .definition()
-            .validated_with(requires_plain_on),
-    ];
+    static VALIDATED_REGISTRY;
+    const PLAIN: String = ("plain", String::new);
+    const CHECKED: bool = ("checked", || false).validated_with(requires_plain_on);
 }
 
-/// A single seed is checked in the store's transaction (#613), and reads the stored rows only
-/// when the setting has a dependency validator: a setting without one costs no read of the whole
-/// table, and one with one is checked against the rows as stored, the seed before it included.
-#[tokio::test]
-async fn a_seed_reads_the_rows_only_for_a_dependency_validator() {
-    use aster_forge_db::DbQueryKind::Select;
-    use aster_forge_db::testing::statement_log::{LoggedStatement::Succeeded, StatementLog};
-
-    let log = std::sync::Arc::new(StatementLog::default());
+/// A store of [`VALIDATED_REGISTRY`] whose statements `log` records.
+async fn recorded_store(
+    log: &std::sync::Arc<aster_forge_db::testing::statement_log::StatementLog>,
+) -> SystemConfigStore {
     let handles = aster_forge_db::Database::connect(&aster_forge_db::DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
@@ -211,28 +202,67 @@ async fn a_seed_reads_the_rows_only_for_a_dependency_validator() {
     .open()
     .await
     .expect("recorded connection");
-    let store = store_on(
+    store_on(
         handles.writer(),
         SystemConfigStoreConfig::new(&VALIDATED_REGISTRY, &[]),
     )
-    .await;
-    let selects = |log: &StatementLog| {
-        log.take()
-            .into_iter()
-            .filter(|statement| *statement == Succeeded(Select))
-            .count()
-    };
+    .await
+}
+
+/// A single seed is checked in the store's transaction (#613) and reads the stored rows only
+/// when the setting has a dependency validator: the validated seed runs exactly the plain seed's
+/// statements after one read of the rows, and its validator sees the rows as stored (a lookup
+/// without them would refuse `checked = true`).
+#[tokio::test]
+async fn a_seed_reads_the_rows_only_for_a_dependency_validator() {
+    use aster_forge_db::DbQueryKind::Select;
+    use aster_forge_db::testing::statement_log::{LoggedStatement::Succeeded, StatementLog};
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let store = recorded_store(&log).await;
 
     log.clear();
     assert_eq!(
         store
-            .ensure_system_value_if_missing("plain", "off")
+            .ensure_system_value_if_missing("plain", "on")
             .await
             .expect("seed"),
         Seeded::Inserted
     );
-    let plain_selects = selects(&log);
+    let plain = log.take();
 
+    assert_eq!(
+        store
+            .ensure_system_value_if_missing("checked", "true")
+            .await
+            .expect("plain is on in the stored rows"),
+        Seeded::Inserted
+    );
+    let checked = log.take();
+    let expected: Vec<_> = std::iter::once(Succeeded(Select)).chain(plain).collect();
+    assert_eq!(
+        checked, expected,
+        "one read of the rows, then the plain seed's statements"
+    );
+    assert_eq!(
+        store
+            .find("checked")
+            .await
+            .expect("find")
+            .map(|row| row.value),
+        Some("true".to_owned())
+    );
+}
+
+/// A seed the validator refuses against the stored rows writes nothing.
+#[tokio::test]
+async fn a_seed_the_stored_rows_refuse_writes_nothing() {
+    let log = std::sync::Arc::new(aster_forge_db::testing::statement_log::StatementLog::default());
+    let store = recorded_store(&log).await;
+    store
+        .ensure_system_value_if_missing("plain", "off")
+        .await
+        .expect("seed");
     let refused = store
         .ensure_system_value_if_missing("checked", "true")
         .await
@@ -241,15 +271,67 @@ async fn a_seed_reads_the_rows_only_for_a_dependency_validator() {
         matches!(refused, SystemConfigStoreError::RefusedValue(_)),
         "{refused:?}"
     );
-    assert_eq!(
-        selects(&log),
-        plain_selects + 1,
-        "the validated setting reads the rows once"
-    );
     assert_eq!(store.find("checked").await.expect("find"), None);
-
     store
         .ensure_system_value_if_missing("checked", "false")
         .await
         .expect("a value the validator takes");
+}
+
+/// A rewrite of a setting with a dependency validator is checked against the rows of its
+/// transaction: taken while `plain` is `on`, refused (and nothing written) once it is `off`.
+#[tokio::test]
+async fn a_rewrite_is_checked_against_the_rows_of_its_transaction() {
+    let log = std::sync::Arc::new(aster_forge_db::testing::statement_log::StatementLog::default());
+    let store = recorded_store(&log).await;
+    for (key, value) in [("plain", "on"), ("checked", "false")] {
+        store
+            .ensure_system_value_if_missing(key, value)
+            .await
+            .expect("seed");
+    }
+    let rewrite = async |to: &'static str| {
+        transaction::with_transaction(&store.db, async |txn| {
+            store
+                .rewrite_value_in(txn, "checked", |_| Some(to.to_owned()))
+                .await
+        })
+        .await
+    };
+    assert!(rewrite("true").await.expect("plain is on"));
+    set_plain(&store, "off").await;
+    assert!(
+        rewrite("false").await.expect("false needs nothing"),
+        "false is always taken"
+    );
+    assert!(
+        rewrite("true")
+            .await
+            .is_err_and(|error| matches!(error, SystemConfigStoreError::RefusedValue(_)))
+    );
+    assert_eq!(
+        store
+            .find("checked")
+            .await
+            .expect("find")
+            .map(|row| row.value),
+        Some("false".to_owned()),
+        "the refused rewrite wrote nothing"
+    );
+}
+
+/// Stores `plain = value` through the store's own write entry.
+async fn set_plain(store: &SystemConfigStore, value: &str) {
+    let lookup = HashMap::<String, String>::new();
+    store
+        .upsert(SystemConfigUpsert {
+            value: VALIDATED_REGISTRY
+                .storage_value(&lookup, "plain", value)
+                .expect("plain takes any text"),
+            visibility: None,
+            sensitivity: None,
+            updated_by: None,
+        })
+        .await
+        .expect("set plain");
 }

@@ -71,10 +71,13 @@ impl ConfigValueLookup for SyncConfigSnapshot {
 /// Build every derived value from it, then keep the cache with [`Self::into_config`]:
 ///
 /// ```
-/// use aster_forge_config::system::{ConfigKey, ConfigReadError, DerivedConfig, SyncRuntimeConfig};
+/// use aster_forge_config::system::{ConfigReadError, DerivedConfig, SyncRuntimeConfig};
 /// use aster_forge_utils::setting::Switch;
 ///
-/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY;
+///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
+/// }
 ///
 /// # fn rows() -> Vec<aster_forge_config::system::SystemConfigEntry> { Vec::new() }
 /// let loaded = SyncRuntimeConfig::load_at_startup(rows());
@@ -185,7 +188,8 @@ impl SyncRuntimeConfig {
     /// A copy of every cached row, for tests that compare the cache with the stored rows
     /// (feature `test-support`). It is not a read: a setting is read with
     /// [`ConfigKey::read`](crate::system::ConfigKey::read), and a derived value's build gets its
-    /// snapshot from [`DerivedConfig`] (#613).
+    /// snapshot from [`DerivedConfig`] (#613). A production build cannot reach it: the feature
+    /// enables `aster_forge_db/test-support`, whose build script fails a release-profile build.
     #[cfg(any(test, feature = "test-support"))]
     pub fn snapshot(&self) -> SyncConfigSnapshot {
         self.read_snapshot().clone()

@@ -1789,7 +1789,21 @@ cutover: stop old instances before the new one migrates. (#139)
     longer public. Products drop their `impl ConfigValueLookup for RuntimeConfig` and pass the
     `SyncRuntimeConfig` (or a snapshot) to `ConfigKey::read` and to the registry; a cross-field
     validator reads its sibling settings with `ConfigKey::read(lookup)`; "keep the last valid value"
-    is a `DerivedConfig`.
+    is a `DerivedConfig`. `SyncRuntimeConfig::snapshot` is `test-support` only (a production build
+    cannot enable the feature); Drive's tests that read through `get_model`
+    (`tests/storage/azure_cors.rs`, `obs_cors.rs`) read the setting's `ConfigKey`.
+  - A setting is declared only in `define_config_registry!`, with its registry's definition of it:
+    `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;` inside the macro
+    declares `pub const SITE_NAME: ConfigKey<String>`. `ConfigKey::new` is no longer public (the
+    macro's `__declare` and `ConfigKey::definition` are `#[doc(hidden)]`), so a key cannot be read
+    under another type, or without being declared, elsewhere (`ConfigKey::<String>::new("x", ..)`
+    next to a registry's `ConfigKey<Switch>` for `"x"` no longer compiles). The list form
+    (`static R = [A.definition(), ..];`) and the slice form (`static R = SLICE;`) are removed.
+    **Migration:** move each `const KEY: ConfigKey<T> = ConfigKey::new(key, default);` into the
+    registry's macro as `const KEY: T = (key, default)` followed by its definition's builder
+    calls, and read `REGISTRY.definitions()` where the slice was read. AsterDrive's
+    `CONFIG_REGISTRY = ALL_CONFIGS` (its `ConfigKey` adoption, AF #523, is still to come) is
+    written in this form when it adopts.
   - `SyncRuntimeConfig` is the only runtime cache and holds `SystemConfigEntry`: removed
     `AsyncRuntimeConfig`, `AsyncConfigSnapshot`, `RuntimeConfigRecord` and the type parameter of
     `SyncRuntimeConfig`, `SyncConfigSnapshot`, `Loaded`, `RuntimeConfigChange` and `DerivedConfig`
@@ -1810,9 +1824,15 @@ cutover: stop old instances before the new one migrates. (#139)
     with_notifier_for_test, disabled_with_runtime_id}` and
     `build_config_sync_runtime_with_runtime_id`. Tests pass `RuntimeId::generate()`.
   - A reload message has no `source`: `ConfigNotificationSource` is removed (no receiver read
-    it), `publish_reload(keys)` takes only the keys, and `ConfigNotification::recv` returns the
+    it), `publish_reload(keys)` takes only the keys, and a subscription yields the
     `ConfigReloadMessage` (`ConfigChangeEvent`, an enum of one variant, is removed). Drive's
     `Other("storage_topology")` / `Other("user_policy_group")` and every `Api` / `Cli` argument go.
+  - A notification is read only by `reload_subscription`: `ConfigNotification::recv` and
+    `ConfigSyncRuntime::notifier()` are no longer public. A test reads what a write published with
+    `InMemoryConfigNotifier::published()` (feature `test-support`), a `PublishedReloads` with
+    `next().await` and `try_next()`. Drive's CLI tests (`subscribe()` + `recv()` +
+    `reload_message()`) and its `SubscriptionProbe` move to `published()`; a test double that
+    records published keys (`RecordingNotifier`) still implements `ConfigChangeNotifier`.
   - `[config_sync].backend` is `ConfigSyncBackend { Disabled, Redis }`: exactly `"disabled"` (the
     default) or `"redis"`. Any other value, including `""` and `"none"`, which were read as
     disabled, refuses startup with `config_sync.backend must be "disabled" or "redis"` (the value
@@ -1835,7 +1855,8 @@ cutover: stop old instances before the new one migrates. (#139)
     closure could only drop with `.ok()`. `ensure_system_value_if_missing(key, value)` takes the
     key and the storage string and checks it in its own transaction, reading the stored rows only
     when the setting has a dependency validator, so a product no longer reads the whole table for
-    one seed. Removed: `ConfigRegistry::validate_value_structure` (only a structure check; use
+    one seed. `ConfigRegistry::custom_value` is no longer public: `storage_value` makes a custom
+    key's value. Removed: `ConfigRegistry::validate_value_structure` (only a structure check; use
     `validate_storage_value(value_type, value)`), `ConfigRegistry::value_to_normalized_storage`
     (use `value_to_storage_for_key`), `SystemConfigStoreError::RewriteKeyMismatch`.
   - A registry key that is empty or only whitespace (as `str::trim` sees it) no longer compiles:
@@ -1861,7 +1882,9 @@ cutover: stop old instances before the new one migrates. (#139)
     collector in the loader and an empty one at `init`). `migrate_config` returns the
     `StartupNotes`; `migrate_config_read_only` returns `ReadOnlyConfig { content, notes }`;
     `ensure_generated_secrets` takes the notes by value (run it after `migrate_config`) and its
-    `GeneratedSecretsReport` hands them back (`into_notes`). No function takes `&mut
+    `GeneratedSecretsReport` hands them back with the content, `into_parts() -> (String,
+    StartupNotes)`, the one way to take the report apart (`content()` and `into_notes()` are
+    gone), so a loader that loads the content holds the notes. No function takes `&mut
     StartupNotes` any more. `StartupNotes` is `must_use`, and `StartupNotes::new()` / `Default`
     are removed: a product's loader returns the notes with its config, and `main` passes them to
     `Logging::init`. A program that does no configuration file work (an example, a tool) uses

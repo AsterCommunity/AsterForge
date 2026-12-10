@@ -16,13 +16,15 @@ use super::{ConfigReadError, Loaded, SyncConfigSnapshot, SyncRuntimeConfig};
 ///
 /// ```
 /// use aster_forge_config::system::{
-///     ConfigKey, ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig,
-///     SystemConfigEntry,
+///     ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
 /// };
 /// use aster_forge_utils::setting::Switch;
 /// use std::sync::Arc;
 ///
-/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY;
+///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
+/// }
 ///
 /// struct RuntimeConfig {
 ///     values: Arc<SyncRuntimeConfig>,

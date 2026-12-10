@@ -1,11 +1,13 @@
 //! One typed declaration per runtime setting (#512): [`ConfigKey`].
 //!
 //! A setting's key, its type, its default, how a saved value is checked and how a stored value is
-//! read all come from one constant, so the write check and the read cannot disagree and no
-//! definition lacks its write check:
+//! read all come from one declaration in
+//! [`define_config_registry!`](crate::define_config_registry), so the write check and the read
+//! cannot disagree, no definition lacks its write check, and no key is read that its registry does
+//! not declare with that type (#613):
 //!
 //! ```
-//! use aster_forge_config::{define_config_registry, system::{ConfigKey, ConfigReadError, SyncConfigSnapshot}};
+//! use aster_forge_config::{define_config_registry, system::{ConfigReadError, SyncConfigSnapshot}};
 //! use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, Switch};
 //!
 //! /// Days a deleted item stays in the trash: 1 to 3650.
@@ -17,19 +19,16 @@
 //! }
 //! impl CountBounds for RetentionDays {}
 //!
-//! pub const TRASH_RETENTION_DAYS: ConfigKey<Bounded<RetentionDays>> =
-//!     ConfigKey::new("trash_retention_days", Bounded::new::<7>);
-//! pub const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
-//!
 //! define_config_registry! {
-//!     pub static REGISTRY = [
-//!         TRASH_RETENTION_DAYS
-//!             .definition()
+//!     pub static REGISTRY;
+//!     pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
+//!         ("trash_retention_days", Bounded::new::<7>)
 //!             .i18n("trash_retention_label", "trash_retention_desc")
 //!             .in_category("storage")
-//!             .described("Days before deleted items are purged"),
-//!         SIGNUP_OPEN.definition().in_category("auth").described("Whether visitors can sign up"),
-//!     ];
+//!             .described("Days before deleted items are purged");
+//!     pub const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
+//!         .in_category("auth")
+//!         .described("Whether visitors can sign up");
 //! }
 //!
 //! // Inside a `DerivedConfig` build function:
@@ -135,11 +134,11 @@ impl SettingValue for EmailPolicyList {
 /// the envelope to `ConfigRegistry::normalize_value`; reading opens it with the product's key.
 ///
 /// ```
-/// use aster_forge_config::system::{ConfigKey, ConfigRegistry, SealedSecret, SettingValue};
+/// use aster_forge_config::system::{SealedSecret, SettingValue};
 ///
-/// const SIGNING_KEY: ConfigKey<SealedSecret> = ConfigKey::new("signing_key", SealedSecret::default);
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY = [SIGNING_KEY.definition()];
+///     static REGISTRY;
+///     const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
 /// }
 /// let lookup = std::collections::HashMap::<String, String>::new();
 /// assert!(REGISTRY.normalize_value(&lookup, "signing_key", "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw").is_ok());
@@ -246,9 +245,10 @@ impl SettingValue for StringList {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::StringArray;
 }
 
-/// A runtime setting: its key, its type `T` and its default. Declare one constant per setting,
-/// build its registry definition from it ([`Self::definition`]) and read it with
-/// [`Self::read`].
+/// A runtime setting: its key, its type `T` and its default, read with [`Self::read`]. Declared
+/// only by [`define_config_registry!`](crate::define_config_registry), together with its
+/// registry's definition of it (#613): a key with no definition, or with another type than its
+/// definition's, cannot be written.
 pub struct ConfigKey<T> {
     key: &'static str,
     default: fn() -> T,
@@ -257,8 +257,17 @@ pub struct ConfigKey<T> {
 impl<T: SettingValue> ConfigKey<T> {
     /// The setting stored under `key`, with the value `default` returns when none is stored.
     #[must_use]
-    pub const fn new(key: &'static str, default: fn() -> T) -> Self {
+    pub(crate) const fn new(key: &'static str, default: fn() -> T) -> Self {
         Self { key, default }
+    }
+
+    /// The key [`define_config_registry!`](crate::define_config_registry) declares; only the macro
+    /// calls it (an exported macro expands in the product's crate, so this cannot be
+    /// crate-private).
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __declare(key: &'static str, default: fn() -> T) -> Self {
+        Self::new(key, default)
     }
 
     /// The stored key.
@@ -293,9 +302,12 @@ impl<T: SettingValue> ConfigKey<T> {
         }
     }
 
-    /// The setting's registry definition: its key, value type, default and write check come from
-    /// this declaration, the rest is private system metadata to set with the definition's
-    /// builder methods ([`ConfigDefinition::i18n`], [`ConfigDefinition::in_category`], ...).
+    /// The setting's registry definition, which
+    /// [`define_config_registry!`](crate::define_config_registry) builds: its key, value type,
+    /// default and write check come from this declaration, the rest is private system metadata
+    /// set with the definition's builder methods ([`ConfigDefinition::i18n`],
+    /// [`ConfigDefinition::in_category`], ...).
+    #[doc(hidden)]
     #[must_use]
     pub const fn definition(&'static self) -> ConfigDefinition {
         ConfigDefinition::of(self.key, T::VALUE_TYPE, T::SEALED, self)

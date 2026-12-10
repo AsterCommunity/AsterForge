@@ -148,11 +148,11 @@ fn value_types_match_the_settings() {
 
 #[test]
 fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
-    use aster_forge_config::{ConfigCoreError, system::ConfigKey};
+    use aster_forge_config::ConfigCoreError;
 
-    const HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
     aster_forge_config::define_config_registry! {
-        static REGISTRY = [HOST.definition()];
+        static REGISTRY;
+        const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     }
 
     let lookup = std::collections::HashMap::<String, String>::new();
@@ -181,23 +181,22 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
 /// Every mail setting type stores what it reads, the port and the encryption switch included.
 #[test]
 fn mail_setting_types_store_what_they_read() {
-    use aster_forge_config::system::ConfigKey;
     use aster_forge_config::testing::assert_setting_round_trips;
     use aster_forge_utils::setting::Switch;
 
     use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, SmtpPort};
 
-    const HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
-    const PORT: ConfigKey<SmtpPort> = ConfigKey::new("mail_smtp_port", || DEFAULT_MAIL_SMTP_PORT);
-    const SECURITY: ConfigKey<Switch> =
-        ConfigKey::new("mail_security", || Switch::from(DEFAULT_MAIL_SECURITY));
-    const FROM: ConfigKey<MailFromAddress> =
-        ConfigKey::new("mail_from_address", MailFromAddress::default);
-    const NAME: ConfigKey<MailFromName> = ConfigKey::new("mail_from_name", MailFromName::default);
-    const SUBJECT: ConfigKey<MailTemplateSubject> =
-        ConfigKey::new("mail_subject", || "Reset your password".parse().unwrap());
-    const BODY: ConfigKey<MailTemplateBody> =
-        ConfigKey::new("mail_body", || "<p>Hi</p>".parse().unwrap());
+    aster_forge_config::define_config_registry! {
+        #[expect(dead_code, reason = "a registry only to declare the keys")]
+        static MAIL_SETTINGS;
+        const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
+        const PORT: SmtpPort = ("mail_smtp_port", || DEFAULT_MAIL_SMTP_PORT);
+        const SECURITY: Switch = ("mail_security", || Switch::from(DEFAULT_MAIL_SECURITY));
+        const FROM: MailFromAddress = ("mail_from_address", MailFromAddress::default);
+        const NAME: MailFromName = ("mail_from_name", MailFromName::default);
+        const SUBJECT: MailTemplateSubject = ("mail_subject", || "Reset your password".parse().unwrap());
+        const BODY: MailTemplateBody = ("mail_body", || "<p>Hi</p>".parse().unwrap());
+    }
 
     assert_setting_round_trips(&HOST, &["", " SMTP.Example.COM "]);
     assert_setting_round_trips(&PORT, &["587", " 465 ", "65535"]);

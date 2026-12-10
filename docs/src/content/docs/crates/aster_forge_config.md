@@ -150,11 +150,11 @@ let report = ensure_generated_secrets(
     |key| environment.sets(key),
     notes,
 )?;
-// 从 report.content() 加载配置，再照常应用环境变量覆盖：
-// content 只含文件里的值，不含环境变量的值。
+// into_parts() 是拆开报告的唯一方式（#613）：拿到内容就同时拿到 notes（must_use），漏不掉。
+// 从 content 加载配置，再照常应用环境变量覆盖：content 只含文件里的值，不含环境变量的值。
 // 这样本次生成的 secret 一定就是已持久化的那个值；被环境变量覆盖的 secret 以环境变量为准，它不写回文件。
 // 给运维的说明（迁移的和这一步的）由报告交回，日志装好后由 init 按级别输出。
-let notes = report.into_notes();
+let (content, notes) = report.into_parts();
 let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(notes)?;
 ```
 
@@ -300,28 +300,24 @@ impl Bounds for RetentionDays {
 }
 impl CountBounds for RetentionDays {}
 
-pub const SITE_NAME: ConfigKey<String> = ConfigKey::new("site_name", || "Aster".to_owned());
-pub const TRASH_RETENTION_DAYS: ConfigKey<Bounded<RetentionDays>> =
-    ConfigKey::new("trash_retention_days", Bounded::new::<7>);
-
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY = [
-        SITE_NAME
-            .definition()
-            .i18n("settings_site_name_label", "settings_site_name_desc")
-            .in_category("site.branding")
-            .described("Application name shown in public UI contexts")
-            .visible_to(ConfigVisibility::Public),
-        TRASH_RETENTION_DAYS
-            .definition()
+    pub static CONFIG_REGISTRY;
+
+    pub const SITE_NAME: String = ("site_name", || "Aster".to_owned())
+        .i18n("settings_site_name_label", "settings_site_name_desc")
+        .in_category("site.branding")
+        .described("Application name shown in public UI contexts")
+        .visible_to(ConfigVisibility::Public);
+    pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
+        ("trash_retention_days", Bounded::new::<7>)
             .in_category("storage")
-            .described("Days before deleted items are purged"),
-    ];
+            .described("Days before deleted items are purged");
 }
 ```
 
+每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`，宏声明 `pub const SITE_NAME: ConfigKey<String>` 和它在 registry 里的定义。`ConfigKey` 只能这样声明（#613）：它没有公开的构造函数（`ConfigKey::new` 是 crate 私有，宏用的 `__declare` 是 `#[doc(hidden)]`，和 `ConfigRegistry::__from_macro` 一样只给宏用），所以读一个设置的 key 一定在某个 registry 里、按同一个类型声明过，"读只有一条路"才成立。原来 `ConfigKey::<String>::new("site_name", ..)` 那种在别处再声明一次同名 key 的写法编译不过。
+
 - key、值类型（`T::VALUE_TYPE`）、默认值（`T` 的 `Display`）和写入检查（解析成 `T`，存它的 `Display`）都来自 `ConfigKey`，`ConfigDefinition` 的字段是私有的，产品改不了它们。其余元数据用 builder 方法设置：`i18n(label, description)`（前端 i18n key）、`in_category`、`described`、`restart_required`、`sensitive`、`visible_to`、`validated_with`。没设置的默认是 private、系统所有、不需要重启、不敏感。
-- `definition()` 是 `const fn`，要求 `&'static self`：`const` 或 `static` 的 `ConfigKey` 都可以直接放进 `define_config_registry!` 和 `static` 列表。
 - 有自己规则的设置（origin 列表、枚举选择、长度上限）是产品自己的类型：实现 `FromStr`（错误的 `Display` 不能包含输入）、`Display`（存储形式，`FromStr` 要能读回）和 `SettingValue`（`VALUE_TYPE`）。原来挂在定义上的 `normalize_fn` 和 `ConfigNormalizer` 已删除（#512）：同一个设置不能再有两份规则。
 
 ```rust
@@ -357,13 +353,15 @@ impl SettingValue for SiteName {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
 }
 
-pub const SITE_NAME: ConfigKey<SiteName> =
-    ConfigKey::new("site_name", || SiteName("Aster".to_owned()));
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY;
+    pub const SITE_NAME: SiteName = ("site_name", || SiteName("Aster".to_owned()));
+}
 ```
 
 产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
-registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复或空的静态 key，并给 registry 一个 `RegistryId`：宏在 registry 的初始化块里声明一个私有标记类型，id 就是它的 `TypeId`。别处的代码叫不出这个类型，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。宏既收定义列表（`static REGISTRY = [A.definition(), B.definition()];`），也收一个定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）。`default_seed_records()` 入口仍做一次运行时校验。
+registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复的、空的或只有空白的 key，并给 registry 一个 `RegistryId`：宏在 registry 的初始化块里声明一个私有标记类型，id 就是它的 `TypeId`。别处的代码叫不出这个类型，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），只剩上面的声明写法。`default_seed_records()` 入口仍做一次运行时校验。
 
 需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
 
@@ -410,13 +408,14 @@ custom key 不在 registry 中，通常按产品策略固定为 string 类型，
 
 ```rust
 authorize_config_write(actor, key, visibility)?;
-let lookup = runtime_config.snapshot();
+// The cache is a lookup itself; `snapshot()` is test-support only (#613).
+let lookup: &aster_forge_config::system::SyncRuntimeConfig = &runtime_config;
 let value: aster_forge_config::system::StorageValue = if is_sealed_secret(key) {
     // Product rules on the plaintext, then the seal; the registry checks the envelope.
     let envelope = seal_config_secret(key, &value)?;
-    CONFIG_REGISTRY.normalize_value(&lookup, key, &envelope)?.into()
+    CONFIG_REGISTRY.normalize_value(lookup, key, &envelope)?.into()
 } else {
-    CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?
+    CONFIG_REGISTRY.value_to_storage_for_key(lookup, key, &value)?
 };
 let saved = aster_forge_db::transaction::with_transaction(
     writer_db,
@@ -648,9 +647,12 @@ impl aster_forge_config::system::SettingValue for TexturePreviewEngine {
         aster_forge_config::system::ConfigValueType::StringEnum;
 }
 
-/// The texture preview renderer.
-pub const TEXTURE_PREVIEW_ENGINE: aster_forge_config::system::ConfigKey<TexturePreviewEngine> =
-    aster_forge_config::system::ConfigKey::new("texture_preview_engine", || TexturePreviewEngine::Skin3d);
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY;
+    /// The texture preview renderer.
+    pub const TEXTURE_PREVIEW_ENGINE: TexturePreviewEngine =
+        ("texture_preview_engine", || TexturePreviewEngine::Skin3d);
+}
 ```
 
 `str_enum!` 的 `FromStr` 只认精确的值：不 trim（`" skin-2d"` 被拒绝），也不接受下面的历史单元素数组。需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`（见下一节），直到 #399 的 TODO(1.0) 迁移改写了旧值。注意两者的差别：包装类型会先 trim，拒绝时返回 `ConfigValueProblem::NotAllowed`；去掉包装后改由 `str_enum!` 解析，不再 trim，拒绝时返回 `StrEnumError`，产品的错误映射要一并调整。
@@ -769,12 +771,15 @@ Forge 只有一个 runtime cache：`SyncRuntimeConfig`（#613），使用标准�
 
 ```rust
 use aster_forge_auth::tokens::TokenLifetime;
-use aster_forge_config::system::{ConfigKey, ConfigReadError, SyncConfigSnapshot};
+use aster_forge_config::system::{ConfigReadError, SyncConfigSnapshot};
 
-pub const AUTH_ACCESS_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
-    ConfigKey::new("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
-pub const AUTH_REFRESH_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
-    ConfigKey::new("auth_refresh_token_ttl_secs", || DEFAULT_REFRESH);
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY;
+    pub const AUTH_ACCESS_TOKEN_TTL_SECS: TokenLifetime =
+        ("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
+    pub const AUTH_REFRESH_TOKEN_TTL_SECS: TokenLifetime =
+        ("auth_refresh_token_ttl_secs", || DEFAULT_REFRESH);
+}
 
 fn token_lifetimes(values: &SyncConfigSnapshot) -> Result<TokenLifetimes, ConfigReadError> {
     Ok(TokenLifetimes {
@@ -848,7 +853,9 @@ let message = ConfigReloadMessage::new(PRODUCT_NAMESPACE, runtime_id, ["site_nam
 notifier.publish_reload(message).await?;
 ```
 
-消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；`ConfigNotification::recv` 直接返回 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
+消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。
+
+订阅只在本 crate 内读（#613）：`ConfigNotification::recv` 和 `ConfigSyncRuntime::notifier()` 是 crate 私有的，读通知的只有 `ConfigSyncRuntime::reload_subscription`（带 check 和 reconcile，#455），产品写不出自己的 reload 循环。`ConfigChangeNotifier::subscribe` 留在 trait 上（产品的测试替身要实现它），但它返回的 `ConfigNotification` 在 crate 外读不了。测试要看一次写入发布了什么，用 `InMemoryConfigNotifier::published()`（feature `test-support`）：返回 `PublishedReloads`，`next().await` 等下一条，`try_next()` 只取已发布的。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
 
 `publish_reload` 在没有订阅者时返回 `Ok`：配置变更本身已经成功，单进程部署不起订阅 worker 是合法形态（Redis PUBLISH 对零接收者本来也不报错，两种 notifier 语义一致）。
 

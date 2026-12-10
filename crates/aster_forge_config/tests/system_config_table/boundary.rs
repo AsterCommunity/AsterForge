@@ -397,9 +397,9 @@ pub(super) async fn audit_redaction_follows_the_saved_row(
     db: &DatabaseConnection,
     store: &SystemConfigStore,
 ) {
-    const LABEL: ConfigKey<String> = ConfigKey::new("custom.label", || "default label".to_owned());
     aster_forge_config::define_config_registry! {
-        static TAKEOVER = [LABEL.definition()];
+        static TAKEOVER;
+        const LABEL: String = ("custom.label", || "default label".to_owned());
     }
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
