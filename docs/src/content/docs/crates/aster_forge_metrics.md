@@ -164,7 +164,7 @@ proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的�
 所以 builder 上的 `read_timeout` 和 `observer` 对它不生效。Forge 在专用线程上 `build_blocking()`，产品不会碰到「在 async runtime 内构造 blocking client」的 panic。
 
 `None` 使用 Forge 的默认：直连（不读代理环境变量）、HTTPS 使用系统信任。TLS 后端始终是产品在 `aster_forge_http` 上编译期选定的那个（RFC 0003）。
-通过 `ObservabilityConfigSource` 构造时，实现 `otlp_outbound_http()` 传入 builder；`ObservabilityConfig::create_provider` 使用 `None`。
+从配置构造 provider 只有一个入口：`ObservabilityConfig::create_provider(identity, otlp_outbound_http)`。第二个参数是 `Option<OtlpOutboundHttp>`：开 `otlp` 时 `OtlpOutboundHttp` 就是 `aster_forge_http::HttpClientBuilder`，产品把给 external_auth 的同一个 builder 传进来；不开 `otlp` 时这个类型没有值，参数只能是 `None`，所以同一行调用在两种构建下都能编译。要记录共享的基础设施指标，把 provider 交给 `InfrastructureMetricsRecorder::new`（或像 Drive 那样和产品自己的 instrument 组合）。
 
 同一 OTel MeterProvider 为 Prometheus 与 OTLP 分别维护 reader aggregation。OTLP 使用 cumulative temporality 与 descriptor buckets；重启会有新的 start timestamp。失败在下一周期重发累计快照，没有业务重试队列；scrape 不触发 push。只有 collector 成功确认才更新本地成功时间，不代表下游平台已经持久化。
 

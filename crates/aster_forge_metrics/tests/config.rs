@@ -1,9 +1,7 @@
 //! Tests for validated observability configuration assembly.
 
 use aster_forge_config::ValidatableConfig;
-use aster_forge_metrics::{
-    MetricsIdentity, MetricsProvider, ObservabilityConfig, ObservabilityConfigSource,
-};
+use aster_forge_metrics::{MetricsIdentity, ObservabilityConfig};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 fn identity() -> MetricsIdentity {
@@ -22,7 +20,7 @@ fn disabled_exporters_do_not_require_deployment_identity() {
     let config = ObservabilityConfig::default();
     assert_eq!(config.environment, "production");
     assert!(ValidatableConfig::validate(&config).is_ok());
-    let provider = config.create_provider(identity()).unwrap();
+    let provider = config.create_provider(identity(), None).unwrap();
     assert!(!provider.enabled());
 }
 
@@ -32,7 +30,7 @@ fn enabled_uncompiled_exporter_is_rejected() {
     config.prometheus.enabled = true;
     if !cfg!(feature = "backend-prometheus") {
         assert!(ValidatableConfig::validate(&config).is_err());
-        assert!(config.create_provider(identity()).is_err());
+        assert!(config.create_provider(identity(), None).is_err());
     }
 
     config.prometheus.enabled = false;
@@ -43,17 +41,13 @@ fn enabled_uncompiled_exporter_is_rejected() {
 }
 
 #[test]
-fn source_constructor_rejects_invalid_identity_before_building_provider() {
+fn an_invalid_identity_is_refused_before_building_provider() {
     let mut config = ObservabilityConfig::default();
     config.prometheus.enabled = cfg!(feature = "backend-prometheus");
     if config.prometheus.enabled {
         let mut invalid = identity();
         invalid.role.clear();
-        let source = TestSource {
-            config,
-            identity: invalid,
-        };
-        assert!(MetricsProvider::create_from_source(&source).is_err());
+        assert!(config.create_provider(invalid, None).is_err());
     }
 }
 
@@ -117,16 +111,14 @@ fn identity_validation_reports_the_invalid_field() {
         }
         let error = ValidatableConfig::validate(&invalid).unwrap_err();
         assert!(error.to_string().contains(&format!("identity.{field}")));
-        let provider_error = MetricsProvider::create_from_source(&TestSource {
-            config: ObservabilityConfig {
-                prometheus: aster_forge_metrics::PrometheusSettings {
-                    enabled: true,
-                    ..Default::default()
-                },
+        let provider_error = ObservabilityConfig {
+            prometheus: aster_forge_metrics::PrometheusSettings {
+                enabled: true,
                 ..Default::default()
             },
-            identity: invalid.clone(),
-        })
+            ..Default::default()
+        }
+        .create_provider(invalid.clone(), None)
         .err()
         .unwrap();
         if cfg!(feature = "backend-prometheus") {
@@ -142,34 +134,6 @@ fn identity_validation_reports_the_invalid_field() {
                 .to_string()
                 .contains(&format!("identity.{field}"))
         );
-    }
-}
-
-struct TestSource {
-    config: ObservabilityConfig,
-    identity: MetricsIdentity,
-}
-
-impl ObservabilityConfigSource for TestSource {
-    fn validate(&self) -> aster_forge_metrics::MetricResult<()> {
-        ValidatableConfig::validate(&self.config)
-            .map_err(|error| aster_forge_metrics::MetricError::Config(std::sync::Arc::new(error)))
-    }
-
-    fn environment(&self) -> &str {
-        &self.config.environment
-    }
-
-    fn prometheus(&self) -> Option<aster_forge_metrics::PrometheusSettings> {
-        Some(self.config.prometheus.clone())
-    }
-
-    fn otlp_metrics(&self) -> Option<aster_forge_metrics::OtlpMetricsSettings> {
-        Some(self.config.otlp_metrics.clone())
-    }
-
-    fn identity(&self) -> MetricsIdentity {
-        self.identity.clone()
     }
 }
 
@@ -189,7 +153,7 @@ fn provider_preserves_section_diagnostics() {
         ..Default::default()
     };
     let expected = config.validate().unwrap_err().to_string();
-    let actual = config.create_provider(identity()).err().unwrap();
+    let actual = config.create_provider(identity(), None).err().unwrap();
     if cfg!(feature = "backend-prometheus") {
         assert_eq!(actual.to_string(), "the metrics configuration is invalid");
         assert!(error_chain(&actual).contains(&expected));
@@ -211,21 +175,13 @@ fn provider_preserves_section_diagnostics() {
     }
 }
 
-/// Both public entry points report a missing exporter feature as `FeatureNotCompiled`.
+/// The provider constructor reports a missing exporter feature as `FeatureNotCompiled`.
 #[test]
 fn a_missing_exporter_feature_is_reported_as_such() {
     let mut config = ObservabilityConfig::default();
     config.otlp_metrics.enabled = true;
-    let from_config = config.create_provider(identity()).err();
-    let from_source = MetricsProvider::create_from_source(&TestSource {
-        config: config.clone(),
-        identity: identity(),
-    })
-    .err();
-    for error in [from_config, from_source] {
-        if cfg!(feature = "otlp") {
-            continue;
-        }
+    let error = config.create_provider(identity(), None).err();
+    if !cfg!(feature = "otlp") {
         let error = error.expect("OTLP without its feature is refused");
         assert!(
             matches!(
@@ -266,11 +222,11 @@ fn otlp_configuration_retains_field_diagnostics_without_secret_values() {
     let mut config = ObservabilityConfig::default();
     config.otlp_metrics.enabled = true;
     config.otlp_metrics.timeout_seconds = 0;
-    let message = error_chain(&config.create_provider(identity()).err().unwrap());
+    let message = error_chain(&config.create_provider(identity(), None).err().unwrap());
     assert!(message.contains("otlp_metrics.timeout"));
     config.otlp_metrics.timeout_seconds = 5;
     config.otlp_metrics.endpoint = "https://user:do-not-expose@collector.test/v1/metrics".into();
-    let message = error_chain(&config.create_provider(identity()).err().unwrap());
+    let message = error_chain(&config.create_provider(identity(), None).err().unwrap());
     assert!(message.contains("otlp_metrics.endpoint"));
     assert!(!message.contains("do-not-expose"));
 }
@@ -312,4 +268,55 @@ fn error_chain(error: &dyn std::error::Error) -> String {
         source = error.source();
     }
     text
+}
+
+/// The product's outbound HTTP configuration reaches the OTLP exporter: an export goes through
+/// the proxy the product's builder names, as an absolute-form request for the configured
+/// endpoint, which is never contacted directly.
+#[cfg(feature = "otlp")]
+#[tokio::test]
+async fn the_outbound_http_argument_configures_the_otlp_exporter() {
+    use std::io::{Read, Write};
+
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    let seen = std::thread::spawn(move || {
+        let (mut stream, _) = proxy.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(stream.read(&mut byte).unwrap(), 1);
+            head.push(byte[0]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        String::from_utf8(head).unwrap()
+    });
+
+    let mut config = ObservabilityConfig::default();
+    config.otlp_metrics.enabled = true;
+    config.otlp_metrics.endpoint = "http://collector.invalid/v1/metrics".into();
+    config.otlp_metrics.timeout_seconds = 5;
+    let outbound = aster_forge_http::HttpClient::builder()
+        .proxy(reqwest::Proxy::all(&proxy_url).unwrap());
+    let provider = config.create_provider(identity(), Some(outbound)).unwrap();
+    let recorder =
+        aster_forge_metrics::InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
+    aster_forge_metrics::MetricsRecorder::record_http_request(
+        &recorder, "GET", "https", "/", 200, 0.1,
+    );
+    provider
+        .force_flush(std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+
+    let head = seen.join().unwrap();
+    assert!(
+        head.starts_with("POST http://collector.invalid/v1/metrics HTTP/1.1\r\n"),
+        "{head}"
+    );
 }
