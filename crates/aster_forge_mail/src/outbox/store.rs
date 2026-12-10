@@ -318,7 +318,7 @@ impl MailOutboxStore {
         let now = self.mark_reading()?;
         #[expect(
             clippy::disallowed_methods,
-            reason = "pending #543 PR3: one outbox row by its claim fence (added by #603)"
+            reason = "pending #543 PR3: one outbox row by its claim fence"
         )]
         let result = Entity::update_many()
             .col_expr(
