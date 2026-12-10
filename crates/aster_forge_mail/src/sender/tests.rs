@@ -53,7 +53,7 @@ async fn memory_sender_captures_messages() {
 #[tokio::test]
 async fn send_rendered_with_uses_runtime_sender_identity() {
     let mailbox = MemoryMailSender::default();
-    let sender: std::sync::Arc<dyn MailSender> = std::sync::Arc::new(mailbox.clone());
+    let sender = mailbox.sender();
     send_rendered_with(
         &sender,
         &settings(),
