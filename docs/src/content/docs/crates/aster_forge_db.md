@@ -1046,7 +1046,7 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
   那个池。同一张表的多个规格先合并，所有表用一条 catalog 查询读完（#449），证明来自同一次观察。跑迁移的产品从
   `aster_forge_db_migration::run_product_migrations` 拿到它（迁移提交并释放锁之后在 `db` 上只读校验，不受迁移锁保护）；不跑迁移的纯运行时
   消费方用 schema preflight。
-- `S::connect(&ready, ())` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
+- `S::connect(&ready, config)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
   不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
   store 的方法不再检查 schema，也没有“已验证”标志位。
 - `ForgeReady` 还带着所有 store 共用的时钟（#286）：产品启动时建的 `Clock` 句柄，生成 `ForgeReady` 的调用必须传入
