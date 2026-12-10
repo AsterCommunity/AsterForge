@@ -53,7 +53,7 @@ pub async fn second_connection(database: &TestDatabase) -> DatabaseConnection {
 }
 
 /// A connection to the same database whose every query is reported to `recorder` (a pool
-/// of one connection, through `aster_forge_db::Database`'s metrics hook).
+/// of one connection, through `DatabaseOpen::metrics`).
 pub async fn recorded_connection(
     database: &TestDatabase,
     recorder: aster_forge_db::SharedDbMetricsRecorder,
