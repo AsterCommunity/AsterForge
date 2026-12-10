@@ -54,7 +54,7 @@ async fn postgres_connects_with_raw_reserved_password() {
     let username = user.name().to_owned();
 
     let mut config = DatabaseConfig::new(CredentialedUrl::Credentials {
-        base_url: base_url_without_userinfo(container.admin_url()).into(),
+        base_url: base_url_without_userinfo(container.admin_url()),
         username: Some(username.clone()),
         password: Some(RAW_PASSWORD.to_string()),
     });
@@ -73,7 +73,7 @@ async fn postgres_connects_with_raw_reserved_password() {
 
     let wrong_password = "wrong#postgres-secret";
     let mut wrong_config = DatabaseConfig::new(CredentialedUrl::Credentials {
-        base_url: base_url_without_userinfo(container.admin_url()).into(),
+        base_url: base_url_without_userinfo(container.admin_url()),
         username: Some(username.clone()),
         password: Some(wrong_password.to_string()),
     });
