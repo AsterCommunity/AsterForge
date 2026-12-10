@@ -60,7 +60,7 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Holds the username of a registration whose address a live account has
     /// ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)), in its transaction, for
-    /// the store's registration window ([`AccountStore::hold_in`](crate::accounts::AccountStore::hold_in)):
+    /// the store's registration window (the one way to hold it):
     /// one write, where a registration with a free address writes its account. Registering the name again answers "username taken" in both cases
     /// until the hold expires. Answer it as registered, and queue the notice to the address's
     /// owner after the commit.

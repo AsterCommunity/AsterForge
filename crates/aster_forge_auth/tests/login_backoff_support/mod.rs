@@ -4,6 +4,7 @@
 //! scenarios sharing one (persistent) Redis never see each other's buckets. Failures count per
 //! window-long epoch of that clock: during their own epoch and the next one.
 
+use aster_forge_utils::reverse_dns::ReverseDns;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -63,10 +64,14 @@ const fn backoff(retry_after_seconds: u64) -> LoginBackoffDecision {
 
 use LoginBackoffDecision::Allowed;
 
-fn backoff_at(cache: &Arc<dyn CacheBackend>, namespace: &str, clock: &ManualClock) -> LoginBackoff {
+fn backoff_at(
+    cache: &Arc<dyn CacheBackend>,
+    namespace: &ReverseDns,
+    clock: &ManualClock,
+) -> LoginBackoff {
     LoginBackoff::new(
         Arc::clone(cache),
-        namespace,
+        namespace.clone(),
         LoginBackoffPolicy::default(),
         Arc::new(clock.clone()),
     )
@@ -211,14 +216,14 @@ fn counting(cache: Arc<dyn CacheBackend>) -> (Arc<dyn CacheBackend>, Arc<Operati
 }
 
 /// Runs every scenario on caches from `cache`, each in its own namespace below `prefix`.
-pub async fn run_all<F, Fut>(prefix: &str, cache: F)
+pub async fn run_all<F, Fut>(prefix: &ReverseDns, cache: F)
 where
     F: Fn() -> Fut,
     Fut: std::future::Future<Output = Arc<dyn CacheBackend>>,
 {
     macro_rules! scenario {
         ($name:ident) => {
-            $name(cache().await, &format!("{prefix}:{}", stringify!($name))).await
+            $name(cache().await, &prefix.join(stringify!($name)).unwrap()).await
         };
     }
     scenario!(no_failures_are_allowed_and_checks_are_one_read);

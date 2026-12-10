@@ -44,7 +44,7 @@ use crate::tokens::PairClaims;
 use crate::tokens::{
     AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier, Restriction, TokenLifetimes,
 };
-use crate::{AccountId, AccountPublicId, AuthError, RefreshJti, SessionId, SessionVersion};
+use crate::{AccountId, AuthError, SessionId};
 
 mod admin;
 mod bearer;
@@ -75,73 +75,37 @@ pub use signed_in::SignedIn;
 
 use entity::Column;
 
-/// What signs and verifies the session tokens: the signer only this store uses, and the verifier
-/// of access and refresh tokens, checked at startup to agree.
+/// What signs and verifies the session tokens: one key and domain, the verifier's, so the signer
+/// (crate-private) and the verifier can't disagree. There is no public signer:
+///
+/// ```compile_fail,E0603
+/// use aster_forge_auth::tokens::JwtSigner;
+/// ```
 #[derive(Clone, Debug)]
 pub struct SessionTokens {
     signer: JwtSigner,
     verifier: JwtVerifier,
 }
 
-/// Why a signer and a verifier can't be one [`SessionTokens`]: the verifier would refuse every
-/// token the signer makes, and everyone would be signed out at their next request. Refuse to start.
+/// Why a verifier can't make [`SessionTokens`]: its key is too short to sign for its domain's
+/// algorithm. Refuse to start.
 #[derive(Debug, thiserror::Error)]
-pub enum SessionTokensError {
-    /// The signer's and the verifier's domains (issuer, audience, algorithm or token budget)
-    /// differ.
-    #[error("the session token signer and verifier have different JWT domains")]
-    DomainMismatch,
-    /// The signer can't sign with its key (too short for the domain's algorithm).
-    #[error("the session token signer cannot sign")]
-    Signing(#[source] AuthError),
-    /// The verifier refuses a pair the signer made for the same domain: their keys differ.
-    #[error("the session token verifier refuses the signer's tokens: their keys differ")]
-    KeyMismatch(#[source] AuthError),
-}
+#[error("the session token key cannot sign for the domain's algorithm")]
+pub struct SessionTokensError(#[source] AuthError);
 
 impl SessionTokens {
-    /// The signer and verifier of one domain and key, checked with a round trip: a probe pair the
-    /// signer makes (it draws no id from the signer's source) must verify, access and refresh
-    /// alike. Build it at startup.
+    /// The session tokens of `verifier`: they are signed with its key and domain and verified by
+    /// it. Build it at startup.
     ///
     /// # Errors
     ///
-    /// [`SessionTokensError`] when the two disagree.
-    pub fn new(
-        signer: JwtSigner,
-        verifier: JwtVerifier,
-    ) -> std::result::Result<Self, SessionTokensError> {
-        if signer.domain() != verifier.domain() {
-            return Err(SessionTokensError::DomainMismatch);
-        }
-        let probe = signer
-            .sign_pair(&probe_claims().map_err(SessionTokensError::Signing)?)
-            .map_err(SessionTokensError::Signing)?;
-        for (token, kind) in [
-            (&probe.access_token, AuthTokenType::Access),
-            (&probe.refresh_token, AuthTokenType::Refresh),
-        ] {
-            verifier
-                .verify(token, kind)
-                .map_err(SessionTokensError::KeyMismatch)?;
-        }
+    /// [`SessionTokensError`] when the key is shorter than the domain's algorithm needs (a
+    /// 32-byte key for HS512, say).
+    pub fn new(verifier: JwtVerifier) -> std::result::Result<Self, SessionTokensError> {
+        let signer = JwtSigner::of(&verifier);
+        signer.check().map_err(SessionTokensError)?;
         Ok(Self { signer, verifier })
     }
-}
-
-/// The claims of the startup round trip: valid from the Unix epoch until the end of the range, so
-/// any verifier's clock reads them as current.
-fn probe_claims() -> std::result::Result<PairClaims, AuthError> {
-    Ok(PairClaims {
-        subject: AccountPublicId::generate(),
-        session: SessionId::new("session-tokens-probe")?,
-        version: SessionVersion::new(1),
-        restriction: Restriction::None,
-        refresh_jti: RefreshJti::new("session-tokens-probe")?,
-        issued_at: 0,
-        access_expires_at: i64::MAX,
-        refresh_expires_at: i64::MAX,
-    })
 }
 
 /// The `aster_forge_auth_sessions` table (feature `accounts`): every session of an account,

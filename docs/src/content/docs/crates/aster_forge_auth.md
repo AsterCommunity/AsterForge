@@ -31,7 +31,7 @@ aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 | --- | --- | --- |
 | crate 根 | 无（锁序见证和表名要 `accounts`） | `AccountId`、`AccountPublicId`、`SessionVersion`、`SessionId`/`RefreshJti`（`tokens`）、`AuthError`、`AuthTxn`、`AuthConnection`、`stage`、`ACCOUNTS_TABLE` 等表名 |
 | `credentials` | `password`、`credentials` | `PasswordHashRuntime`（`password` 只有它）、`LoginBackoff`、`CredentialVerifier` |
-| `tokens` | `tokens` | `JwtVerifier`、`JwtDomain`、claims；`JwtSigner`、`IdSource`（`accounts`） |
+| `tokens` | `tokens` | `JwtVerifier`、`JwtDomain`、claims（没有公开的签名器：签名归会话 store，`accounts`） |
 | `accounts` | `accounts` | `AccountStore`、`ACCOUNTS_DOMAIN`、账号模型和列表；`migrations()`、`import`（`migrations`） |
 | `sessions` | `accounts` | `Sessions`、`SessionProof`、`SessionLock`、`SignedIn`、bearer 会话、pending sign-in 的查找 |
 | `sign_in` | `accounts` | `FirstFactor`、`PendingSignIn`、`SignInLock`、`NoSecondFactors`；`SignInDecision`（`mfa`） |
@@ -122,9 +122,9 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 会话表 `aster_forge_auth_sessions` 归 Forge 所有，只有内核写它（47，2026-12-09）。产品把每个会话自己的附加信息（地址、user agent、最后活跃时间、设备名）放在以 `sid` 为键的自己的表里，Forge 从不读它。
 
-- **签发**：`sessions.issue_in(signed_in, lifetimes)` 只接受第二因子步骤给出的 `SignedIn`。它插入会话行（登录时间是账号锁之后读到的时钟，restriction 由账号决定：`must_change_password` 是 `MustChangePassword`），签第一对 token，把锁交回给产品写附加信息。`JwtSigner` 只能构造，签名方法是 crate 私有的：产品没法绕过会话签 token。
+- **签发**：`sessions.issue_in(signed_in, lifetimes)` 只接受第二因子步骤给出的 `SignedIn`。它插入会话行（登录时间是账号锁之后读到的时钟，restriction 由账号决定：`must_change_password` 是 `MustChangePassword`），签第一对 token，把锁交回给产品写附加信息。签名器和 refresh/session id 的来源都是 crate 私有的：产品没法绕过会话签 token，也没法换成可预测的 id。
 - **每个请求**：`sessions.live(&access_token)` 验证 access token，再把会话行和账号一起读出来。会话已吊销或过期、版本变了、账号不能再登录时是 `None`。`SessionProof`、`PasswordChangeProof`、`AccessReviewProof` 只能从它的结果造出来，所以单独登出一台设备，那台设备的 token 下一个请求就失效，产品不用记得额外检查。
-- **启动**：会话 store 用 `Sessions::connect(&ready, tokens).await` 建立（检查表和附加信息外键，见下）。`SessionTokens::new(signer, verifier)` 用一对探针 token 做一次签发再验证的往返，domain 不同是 `SessionTokensError::DomainMismatch`，key 不同是 `KeyMismatch`，产品拒绝启动，不会等到运行时所有人都被登出。
+- **启动**：会话 store 用 `Sessions::connect(&ready, tokens).await` 建立（检查表和附加信息外键，见下）。`SessionTokens::new(verifier)` 用 verifier 的 key 和 domain 签发（随机 id），签发和验证不可能不一致；key 对 domain 的算法太短（比如 HS512 配 32 字节）是 `SessionTokensError`，产品拒绝启动。
 - **加锁**：`lock_session`、`lock_for_admin` 的操作者和 `reverify` 在账号锁之后再锁住并读一次会话行（`FOR UPDATE`），recency 用行里的登录时间判断。`SessionLock::Held(held)` 给出的 `HeldSession` 是账号锁和它的活会话合成的一个值，产品插入任何能给人访问权限的东西（passkey、应用密码、分享）时，仓储函数接受它作为见证，只有内核能造。
 - **refresh**：`sessions.refresh(&refresh_token, lifetimes)` 在会话行上轮换：先锁账号，再锁行。现行 id 换成新的一对；刚被换掉的 id 在 `REFRESH_REUSE_GRACE`（常量，10 秒）内再来，返回同一对（同样的 claims，从行里重新签）；本实例时钟落后于轮换时（实例间偏差、时钟回拨），差值为负，按零算，也在窗口内（窗口因此放宽了这段偏差）；窗口之后再来，只吊销这个会话（这一族 token），账号的其他会话不受影响（47，2026-12-09，参照 RFC 9700）。Drive 原来的“重用即全部吊销”和 Ygg 的“直接拒绝”都不再存在。
 - **吊销**：`revoke_in(&held, &sid)`（登出一台设备）、`revoke_others_in(&held_session)`（登出其他设备）、`sign_out_in(&held_session)`（登出这台）；后两个只接受 `HeldSession`，锁和会话不可能属于不同账号。`bump_session_version`（登出所有设备、管理员结束会话、密码重置）同时吊销账号所有仍有效的会话行。
@@ -157,7 +157,13 @@ use aster_forge_auth::credentials::{LoginBackoff, LoginBackoffDecision, LoginBac
 
 // 启动时构建一次，clone 后共享；rate limiting 关闭时用 LoginBackoff::disabled()。
 // time_source：进程唯一的 Arc<dyn TimeSource>，与 aster_forge_db::clock::Clock::new 用的是同一个（#443）。
-let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy::default(), time_source.clone());
+// 命名空间是反向域名（ReverseDns），共用同一个命名空间的入口共用退避桶。
+let backoff = LoginBackoff::new(
+    cache,
+    ReverseDns::new("com.example.product.login"),
+    LoginBackoffPolicy::default(),
+    time_source.clone(),
+);
 
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
 let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
@@ -355,7 +361,7 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **创建**：`create(auth, NewAccount)` 先在用户名保留表 `aster_forge_auth_username_holds` 里认领用户名（一次 upsert，锁住这一行，同名的并发 `create` 要等它；仍在保留期的用户名直接回答 `UsernameTaken`），然后不先读，直接插入账号（`insert_locked`），返回锁住的新账号（`Created::Held(NewlyCreated)`，只有创建能给出的见证），或者 `UsernameTaken`（任何账号，包括已删除的，或者保留中的用户名）、`EmailTaken(TakenAddress)`（存活账号）；两者都被占时报告用户名。被拒时除了认领留下的占位行什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只调用一次 `create`：被拒会消耗见证，事务还持有认领和占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL 或保留用户名，要尽快结束；换个候选名要开新事务。
 - **注册窗口**：`AccountStore::connect_with(&ready, RegistrationWindow)`，store 的配置是实例的注册窗口（10 分钟到 30 天）：注册等待激活的时长。用户名保留和（之后）清理从未激活的账号都读这一个值，地址空闲和被占用在整个窗口里看起来一样。
 - **登录只看能登录的账号**（47，2026-12-09）：`find_login_in` 是登录的查找，只返回能登录的账号；待激活、待认领或停用的账号在这里和不存在的名字一样：验证器跑假哈希（从不验它自己的哈希）、把失败计入退避、给同样的通用回答，所以正确的密码也不会给这种账号清零退避，登录分不出它和不存在的账号。产品在登录页常驻一句"还没激活？重新发送激活邮件"，任何情况都显示。
-- **保留用户名**：地址已被占用的注册可以用 `hold_in(taken)` 把它认领的用户名保留到注册窗口结束（一次 update，返回被占用的地址，用来通知它的主人），再注册这个用户名和地址空闲时一样回答"用户名已被占用"。地址空闲、待激活的新账号也由 `create` 在同一个事务里把名字保留到同一个截止时间（同一个值、同样的算法），所以两种注册释放名字的方式只有一种：`AccountFlows::delete_unactivated` 删除过期的保留，账号从未激活时在同一个事务里一起删除账号（过期本身不释放名字）。保留不指向任何账号，也不存地址。用户名是否可用只由 `create` 判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，将来的改名或管理员建号也要同样先认领（待激活账号改名时一并移动保留）。没有窗口的账号的 `create` 留下不保留任何名字的占位行，同一个维护任务另行删除。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
+- **保留用户名**：地址已被占用的注册用 `AccountFlows::hold_taken_address_in(taken)`（feature `flows`，唯一的入口；密码登录关闭时拒绝）把它认领的用户名保留到注册窗口结束（一次 update，并给出寄给地址主人的通知），再注册这个用户名和地址空闲时一样回答"用户名已被占用"。地址空闲、待激活的新账号也由 `create` 在同一个事务里把名字保留到同一个截止时间（同一个值、同样的算法），所以两种注册释放名字的方式只有一种：`AccountFlows::delete_unactivated` 删除过期的保留，账号从未激活时在同一个事务里一起删除账号（过期本身不释放名字）。保留不指向任何账号，也不存地址。用户名是否可用只由 `create` 判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，将来的改名或管理员建号也要同样先认领（待激活账号改名时一并移动保留）。没有窗口的账号的 `create` 留下不保留任何名字的占位行，同一个维护任务另行删除。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
 - **写入**：`bump_session_version(&mut Held 或 AdminHeld)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写，返回是否写入；会话保留。
 - **删除只做标记**：账号行永不删除，`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号。`any_ever_in` 回答"这里是否创建或导入过账号"，首次安装向导问它，不问存活账号数：它读 `aster_forge_auth_first_account` 的唯一一行（第一个账号的 `create` 或导入在同一个事务里写入，永不删除），不读账号行，所以删除从未激活的最后一个账号也不会重新开放首次安装。删除本身、列表和计数在后续 PR 中加入（#230）。
 - **管理员加锁**：`lock_for_admin(auth, &Actor, target, Recency)` 按 id 升序锁住操作者和目标（同一个账号只锁一次），作为事务的第一批语句（产品自己更早的锁除外）。`Actor::Session(&SessionProof)` 的会话在它自己的锁下判断，先于目标：会话结束、已不能登录，或者要求 `Recent` 而登录时间不在两把锁之后读到的时钟的 10 分钟内时是 `SignInAgain`，此时不透露目标是否存在；`Actor::Offline` 是服务器上的命令行，没有登录时间，不看 recency。目标不是存活账号时是 `NotFound`，被禁用的账号照样锁住。返回的 `AdminHeld<'t, S>` 和 `Held` 一样按值 `advance` 到后面的阶段，给出目标（`target()`，见证记下的就是它）、操作者的 id（`actor()`，仍被锁着，产品按它在同一事务里读角色）和 `auth()`。能不能做这个修改由产品在锁住的行上决定；所有管理写入都经过它，`bump_session_version` 接受 `Held` 和 `AdminHeld`（密封 trait `HoldsAccount`）。持有两个账号时，产品也按 id 升序锁它们的 profile 行，不锁别的账号的 profile 行。MySQL 上锁一个不存在的 id 会持有间隙锁、挡住新账号，拿到 `NotFound` 后要尽快结束事务。
@@ -463,26 +469,22 @@ let login_budget = SecondFactorBudget::new(
     GcraFallback::Local, // 推荐：Redis 不可用时降级为每个实例各自的 bucket；`Refuse` 会让所有二次验证失败
 );
 
-// 登录第二步，一个 auth 事务：先锁账号，再在 flow 阶段锁产品自己的登录 flow
-let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-    let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
-        return Ok(SecondFactorOutcome::Rejected);
+// 登录，一个 auth 事务：第一因子（verifier 给出的 FirstFactor::password，或 passkey）锁账号，
+// 第二因子步骤是得到 SignedIn 的唯一途径，只有 SignedIn 能签发会话。
+let answer = with_transaction(&AuthConnection::new(&db), async |auth| {
+    let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &first_factor).await? else {
+        return Ok(Answer::SignInAgain);
     };
-    let flow = held.advance::<Flow>();
-    lock_login_flow(&flow.auth().transaction(), &flow_token).await?;
-    let mfa = flow.advance::<Mfa>();
-    let outcome = store.verify_totp_in(mfa.auth(), &login_budget, &code).await?;
-    if outcome == SecondFactorOutcome::Accepted {
-        consume_login_flow(&mfa.auth().transaction(), &flow_token).await?;
-    }
-    Ok(outcome)
+    let input = SecondFactorInput::Totp(&code); // 第一次请求是 SecondFactorInput::None
+    Ok(match store.second_factor_in(pending.advance::<Mfa>(), input, &login_budget).await? {
+        SignInDecision::Completed(signed_in) => Answer::Session(sessions.issue_in(signed_in, lifetimes).await?.1),
+        SignInDecision::SecondFactorNeeded(pending_token) => Answer::AskForCode(pending_token),
+        SignInDecision::Rejected => Answer::Unauthorized,          // 提交：尝试次数已经扣掉
+        SignInDecision::Limited { retry_after } => Answer::TooManyRequests(retry_after), // 429
+        SignInDecision::SignInAgain => Answer::SignInAgain,
+    })
 })
 .await?;
-match outcome {
-    SecondFactorOutcome::Accepted => { /* 签发会话 */ }
-    SecondFactorOutcome::Rejected => { /* 401 */ }
-    SecondFactorOutcome::Limited { retry_after } => { /* 429 + Retry-After */ }
-}
 ```
 
 尝试预算在 cache 里扣减，发生在任何 MFA store 操作之前；示例里产品自己的账号锁和 flow 锁在它前面，所以被限流的请求仍会先拿到这两个锁。预算不属于这个事务：无论之后提交还是回滚，这次尝试都已计数，不会退还。
@@ -741,7 +743,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | `verification token issued` / `verification token checked` | `purpose`、`token_kind`（`link`、`code`）、`verdict`（`CodeVerdict::as_str`） |
 | `verification allowance decided` | `purpose`、`decision`（`AllowanceDecision::as_str`：`taken`、`used_up`）、用完时 `retry_after_ms` |
 | `verification allowance cleared` | `purpose`、`cleared`（删掉的名额行数） |
-| `second factor checked`（`confirm_totp_in`、`verify_totp_in`、`use_recovery_code_in`） | `operation`、`account_id`、`outcome`（`SecondFactorOutcome::as_str`）、限流时 `retry_after_ms` |
+| `second factor checked`（`confirm_totp_in`，以及 `second_factor_in` 里的 TOTP 和恢复码检查） | `operation`、`account_id`、`outcome`（`SecondFactorOutcome::as_str`）、限流时 `retry_after_ms` |
 | `expired verification rows deleted` | `table`、`deleted`、`limit` |
 | `login identifier and source entered failure backoff` | `failures`、`backoff_ms` |
 
@@ -786,7 +788,7 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Wi
 
 | 原模块 | Forge 机制 | 产品保留责任 | 行为测试 |
 | --- | --- | --- | --- |
-| Drive JWT encode/decode | `JwtSigner` / `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
+| Drive JWT encode/decode | `SessionTokens`（签发）/ `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
 | Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
 | Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |

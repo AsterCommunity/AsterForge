@@ -70,9 +70,6 @@ pub const DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY: PasswordHashConcurrency =
 pub struct PasswordHashRuntime {
     policy: PasswordHashPolicy,
     semaphore: Arc<Semaphore>,
-    /// Permits taken so far, so tests can assert how many hash jobs a path queued for.
-    #[cfg(test)]
-    permits_taken: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// What [`PasswordHashRuntime::verify_stored_or_dummy`] verified, in its one permit.
@@ -106,8 +103,6 @@ impl PasswordHashRuntime {
             policy,
             // At most 64: far below Tokio's semaphore capacity.
             semaphore: Arc::new(Semaphore::new(max_concurrency.get::<usize>())),
-            #[cfg(test)]
-            permits_taken: Arc::default(),
         }
     }
 
@@ -119,9 +114,6 @@ impl PasswordHashRuntime {
             .acquire_owned()
             .await
             .map_err(|_| PasswordWorkError::Closed)?;
-        #[cfg(test)]
-        self.permits_taken
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(permit)
     }
 
@@ -169,9 +161,6 @@ impl PasswordHashRuntime {
             .clone()
             .try_acquire_owned()
             .map_err(|_| PasswordWorkError::Busy)?;
-        #[cfg(test)]
-        self.permits_taken
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.verify_with_permit(password, stored_hash, permit).await
     }
 
@@ -237,12 +226,6 @@ impl PasswordHashRuntime {
     #[cfg(all(test, feature = "credentials"))]
     pub(crate) fn budget_for_tests(&self) -> Arc<Semaphore> {
         Arc::clone(&self.semaphore)
-    }
-
-    /// How many permits this runtime (and its clones) has taken.
-    #[cfg(all(test, feature = "credentials"))]
-    pub(crate) fn permits_taken_for_tests(&self) -> usize {
-        self.permits_taken.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     async fn verify_with_permit(

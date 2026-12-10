@@ -11,8 +11,7 @@ use aster_forge_auth::sign_in::{
 };
 use aster_forge_auth::sign_in::{ReverifyLock, SignInLock};
 use aster_forge_auth::tokens::{
-    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
-    TokenLifetimes,
+    JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes,
 };
 
 use super::pending::{continued, started};
@@ -400,20 +399,13 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
     let ready = migrate_mfa(db, system.clone()).await.expect("migrate");
     let sessions = Sessions::connect(
         &ready,
-        SessionTokens::new(
-            JwtSigner::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                Arc::new(RandomIdSource),
-            ),
-            JwtVerifier::new(
-                JwtKey::hmac(KEY).expect("key"),
-                domain(),
-                JwtLeeway::secs::<0>(),
-                system,
-            ),
-        )
-        .expect("one key and domain"),
+        SessionTokens::new(JwtVerifier::new(
+            JwtKey::hmac(KEY).expect("key"),
+            domain(),
+            JwtLeeway::secs::<0>(),
+            system,
+        ))
+        .expect("a key long enough"),
     )
     .await
     .expect("session store");

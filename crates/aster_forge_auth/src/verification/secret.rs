@@ -7,7 +7,6 @@ use data_encoding::BASE64URL_NOPAD;
 use rand::RngExt as _;
 use zeroize::Zeroizing;
 
-use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
 use super::policy::CodePolicy;
 use super::subject::{VerificationPurpose, VerificationSubject};
 use aster_forge_utils::setting::Bounds as _;
@@ -37,10 +36,6 @@ pub const LINK_KEY_LABEL: &str = "aster-forge/verification-link/v1";
 
 /// The HKDF label [`CodeHashKey::derive`] uses; versioned, so another derivation is a new label.
 pub const CODE_HASH_KEY_LABEL: &str = "aster-forge/verification-code-hash/v1";
-/// Fewest bytes of a key given to [`CodeHashKey::new`] or [`LinkKey::new`].
-pub const MIN_TOKEN_KEY_BYTES: usize = HmacSha256Key::MIN_BYTES;
-/// Most bytes of a key given to [`CodeHashKey::new`] or [`LinkKey::new`]: one SHA-256 block.
-pub const MAX_TOKEN_KEY_BYTES: usize = HmacSha256Key::MAX_BYTES;
 
 /// The secret of a link token: HMAC-SHA-256 under the [`LinkKey`] over the purpose, the subject
 /// and the issue's random [`IssueId`], as 43 unpadded base64url characters, for the link the
@@ -116,9 +111,9 @@ impl std::fmt::Debug for LinkSecret {
 /// The key codes are hashed with (HMAC-SHA-256). Codes are short: an unkeyed hash of one falls to
 /// enumeration from a copy of the table, a keyed one not without the key.
 ///
-/// [`Self::derive`] takes it from the product's master key (no extra secret to manage);
-/// [`Self::new`] takes a separate secret kept outside the database. Changing it (rotating the
-/// master key included) invalidates outstanding codes only, which live minutes. `Debug` hides
+/// [`Self::derive`] takes it from the product's master key, the only way to build one, so every
+/// instance derives the same key and there is no extra secret to manage. Changing it (rotating
+/// the master key) invalidates outstanding codes only, which live minutes. `Debug` hides
 /// it, and it is zeroed on drop ([`HmacSha256Key`]).
 #[derive(Clone)]
 pub struct CodeHashKey(HmacSha256Key);
@@ -129,23 +124,6 @@ impl CodeHashKey {
     #[must_use]
     pub fn derive(master: &MasterKey) -> Self {
         Self(HmacSha256Key::derive(master, CODE_HASH_KEY_LABEL))
-    }
-
-    /// A key from `secret`, [`MIN_TOKEN_KEY_BYTES`] to [`MAX_TOKEN_KEY_BYTES`] bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`super::VerificationStoreError::InvalidEntry`] for another length.
-    pub fn new(secret: &[u8]) -> Result<Self> {
-        HmacSha256Key::new(secret).map(Self).ok_or_else(|| {
-            invalid(
-                VerificationField::CodeHashKey,
-                VerificationFieldProblem::OutOfRange {
-                    min: MIN_TOKEN_KEY_BYTES as u64,
-                    max: MAX_TOKEN_KEY_BYTES as u64,
-                },
-            )
-        })
     }
 
     /// The stored form of `code` for `purpose` and `subject`: lowercase hex
@@ -177,8 +155,8 @@ impl std::fmt::Debug for CodeHashKey {
 /// link's hash; with this key the store derives the same link again, to mail it again while it
 /// is live, and without it nobody can.
 ///
-/// [`Self::derive`] takes it from the product's master key, [`Self::new`] from a separate secret
-/// kept outside the database. Changing it (rotating the master key included) ends nothing: an
+/// [`Self::derive`] takes it from the product's master key, the only way to build one. Changing
+/// it (rotating the master key) ends nothing: an
 /// outstanding link still verifies by its stored hash, but it is no longer mailed again, since
 /// the derived secret no longer matches; the next request issues a new one. `Debug` hides it,
 /// and it is zeroed on drop ([`HmacSha256Key`]).
@@ -191,23 +169,6 @@ impl LinkKey {
     #[must_use]
     pub fn derive(master: &MasterKey) -> Self {
         Self(HmacSha256Key::derive(master, LINK_KEY_LABEL))
-    }
-
-    /// A key from `secret`, [`MIN_TOKEN_KEY_BYTES`] to [`MAX_TOKEN_KEY_BYTES`] bytes.
-    ///
-    /// # Errors
-    ///
-    /// [`super::VerificationStoreError::InvalidEntry`] for another length.
-    pub fn new(secret: &[u8]) -> Result<Self> {
-        HmacSha256Key::new(secret).map(Self).ok_or_else(|| {
-            invalid(
-                VerificationField::LinkKey,
-                VerificationFieldProblem::OutOfRange {
-                    min: MIN_TOKEN_KEY_BYTES as u64,
-                    max: MAX_TOKEN_KEY_BYTES as u64,
-                },
-            )
-        })
     }
 }
 
@@ -229,13 +190,10 @@ impl TokenKeys {
     /// Both keys derived from `master` ([`CodeHashKey::derive`], [`LinkKey::derive`]).
     #[must_use]
     pub fn derive(master: &MasterKey) -> Self {
-        Self::new(CodeHashKey::derive(master), LinkKey::derive(master))
-    }
-
-    /// Two keys given separately.
-    #[must_use]
-    pub const fn new(code: CodeHashKey, link: LinkKey) -> Self {
-        Self { code, link }
+        Self {
+            code: CodeHashKey::derive(master),
+            link: LinkKey::derive(master),
+        }
     }
 
     pub(super) fn into_parts(self) -> (CodeHashKey, LinkKey) {

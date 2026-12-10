@@ -165,7 +165,7 @@ pub use migrations::migrations;
 pub use policy::{CodePolicy, Lifetime};
 pub use secret::{
     CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_KEY_LABEL, LINK_SECRET_CHARS, LinkKey,
-    LinkSecret, MAX_TOKEN_KEY_BYTES, MIN_TOKEN_KEY_BYTES, TokenKeys,
+    LinkSecret, TokenKeys,
 };
 #[cfg(feature = "test-support")]
 pub use store::VerificationTokenSnapshot;

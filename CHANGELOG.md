@@ -1781,6 +1781,26 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_auth` public API audit, first part (#612)** — **Breaking.**
+  - `SessionTokens::new(verifier)` signs with the verifier's key and domain; `JwtSigner`,
+    `IdSource` and `RandomIdSource` are no longer public (a signer that couldn't sign, and an id
+    source a product could make predictable). `SessionTokensError` is now only "the key is too
+    short for the domain's algorithm"; `DomainMismatch` and `KeyMismatch` are gone, as the two can
+    no longer disagree. **Migration:** `SessionTokens::new(JwtVerifier::new(key, domain, leeway,
+    clock))?`, and drop the `JwtSigner::new(..)`.
+  - `LoginBackoff::new` takes its namespace as a `ReverseDns` (`com.example.product.login`), as
+    the crate's other namespaces do. Backoff counters are volatile: a changed prefix starts empty.
+  - `CodeHashKey::new`, `LinkKey::new`, `TokenKeys::new`, `MIN_TOKEN_KEY_BYTES`,
+    `MAX_TOKEN_KEY_BYTES` and `VerificationField::{CodeHashKey, LinkKey}` are removed: the token
+    keys are only derived from the master key (`TokenKeys::derive`).
+  - `MfaStore::verify_totp_in` and `use_recovery_code_in` are crate-private: a code is checked
+    in the sign-in's (or reverify's) second-factor step, `MfaStore::second_factor_in`, the one
+    path that marks the sign-in. `confirm_totp_in` (enrolment) stays.
+  - `AccountStore::hold_in` is crate-private: `AccountFlows::hold_taken_address_in` (feature
+    `flows`) is the one way to hold a registration's name, with its password-sign-in check.
+  - `PasswordHashRuntime` has no test-only counter: the tests prove how often a path queues for
+    the hash budget from outside.
+
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,

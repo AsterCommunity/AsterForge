@@ -17,7 +17,7 @@ async fn a_clock_before_the_epoch_warns_once_then_debug() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        "test:login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::default(),
         Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(-5, 0).unwrap(),
