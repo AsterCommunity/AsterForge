@@ -505,12 +505,12 @@ async fn world(db: DatabaseConnection) -> World {
     let ready = ready_on(&db, &clock).await;
     World {
         credentials: verifier(&clock).await,
-        accounts: AccountStore::connect_with(
+        accounts: AccountStore::connect(
             &ready,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         )
         .expect("accounts"),
-        cooldowns: CooldownStore::connect_with(&ready, CooldownKey::derive(&master()))
+        cooldowns: CooldownStore::connect(&ready, CooldownKey::derive(&master()))
             .expect("cooldowns"),
         db,
         clock,

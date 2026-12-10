@@ -214,11 +214,11 @@ impl FlowStores {
         instance: RuntimeId,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
-            accounts: AccountStore::connect_with(ready, window)?,
-            tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
-            cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
-            outbox: MailOutboxStore::connect_with(ready, instance)?,
-            audit: AuditLogStore::connect(ready)?,
+            accounts: AccountStore::connect(ready, window)?,
+            tokens: VerificationTokenStore::connect(ready, token_keys)?,
+            cooldowns: CooldownStore::connect(ready, cooldown_key)?,
+            outbox: MailOutboxStore::connect(ready, instance)?,
+            audit: AuditLogStore::connect(ready, ())?,
         })
     }
 }

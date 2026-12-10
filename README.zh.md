@@ -161,10 +161,10 @@ let ready = run_product_migrations::<Migrator>(
 )
 .await?;
 
-let audit = AuditLogStore::connect(&ready)?;
+let audit = AuditLogStore::connect(&ready, ())?;
 ```
 
-领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。需要输入的 store（例如邮件 outbox）用 `connect_with(&ready, config)`。
+领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。需要输入的 store（例如邮件 outbox）用 `connect(&ready, config)`。
 
 ### 从服务模板开始
 

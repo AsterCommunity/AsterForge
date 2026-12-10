@@ -168,7 +168,7 @@ impl AuditLogStoreError {
 type Result<T> = std::result::Result<T, AuditLogStoreError>;
 
 /// The audit log store, over the connection of the `ForgeReady` it was connected from. Build it
-/// once at startup with `AuditLogStore::connect(&ready)` and clone it (clones share the pool).
+/// once at startup with `AuditLogStore::connect(&ready, ())` and clone it (clones share the pool).
 ///
 /// Products record audit with one of two semantics (#272), each with one entry point (see the
 /// crate docs' "which entry point"): best-effort through [`crate::AuditWriter`], the default,

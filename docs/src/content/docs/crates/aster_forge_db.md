@@ -1034,7 +1034,7 @@ TRACE 记录 begin、callback、commit/rollback 的单调毫秒数（`elapsed_ms
 Forge 自有表的 store 实现 `schema::ForgeStore`（RFC 0001）：`DOMAIN` 是拥有这些表的领域的反向域名（`ReverseDns`，如 `com.astercosm.forge.audit`，也是它迁移条目的前缀；领域 crate 只定义一次这个常量，store 和迁移集合都引用它），
 `tables()` 用 `TableSpec::of::<Entity>()` 列出它读写的表
 （表名和列都从 entity 读出，不手写列表），`assemble` 接收一个 `Verified<Self>` 和 store 的 `Config`。store 只能经
-trait 提供的 `S::connect_with(&ready, config)` 构造；没有配置的 store（`Config = ()`）用短形式 `S::connect(&ready)`。
+trait 提供的 `S::connect(&ready, config)` 构造；没有配置的 store（`Config = ()`）传 `()`（只有这一个入口，#611）。
 store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在构造时一并传入，store 不会以“配置了一半”的状态存在。
 `ready` 是 `ForgeReady`：
 
@@ -1043,7 +1043,7 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
   那个池。同一张表的多个规格先合并，所有表用一条 catalog 查询读完（#449），证明来自同一次观察。跑迁移的产品从
   `aster_forge_db_migration::run_product_migrations` 拿到它（迁移提交并释放锁之后在 `db` 上只读校验，不受迁移锁保护）；不跑迁移的纯运行时
   消费方用 schema preflight。
-- `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
+- `S::connect(&ready, ())` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
   不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
   store 的方法不再检查 schema，也没有“已验证”标志位。
 - `ForgeReady` 还带着所有 store 共用的时钟（#286）：产品启动时建的 `Clock` 句柄，生成 `ForgeReady` 的调用必须传入
@@ -1059,8 +1059,8 @@ let ready = aster_forge_db::schema::SchemaPreflight::new(&db, clock.clone())
     .require::<OtherDbStore>()
     .run()
     .await?;
-let things = ThingDbStore::connect(&ready)?;
-let others = OtherDbStore::connect(&ready)?;
+let things = ThingDbStore::connect(&ready, ())?;
+let others = OtherDbStore::connect(&ready, ())?;
 ```
 
 - 缺口按检查顺序排列：先按 store 被 require 的顺序，再按每个 store 的表顺序（同一张表按第一次出现的位置）；

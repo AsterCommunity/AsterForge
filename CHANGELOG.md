@@ -1857,6 +1857,10 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One `ForgeStore::connect` (breaking, #611, 47's D5)** — `connect(&ready, config)` is the one
+  way to build a store; `connect_with` is gone, and a store without configuration
+  (`Config = ()`) passes `()`: `AuditLogStore::connect(&ready, ())`. Migration: rename
+  `connect_with(` to `connect(`, and add `, ()` to the former one-argument `connect(&ready)`.
 - **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
   - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
     `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return

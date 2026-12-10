@@ -21,7 +21,7 @@ use super::*;
 /// The account store reading `clock`: it dates the pending rows and judges their expiry.
 async fn accounts_at(db: &DatabaseConnection, clock: Arc<TestClock>) -> AccountStore {
     let ready = migrate_mfa(db, clock).await.expect("migrate");
-    AccountStore::connect_with(
+    AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )
