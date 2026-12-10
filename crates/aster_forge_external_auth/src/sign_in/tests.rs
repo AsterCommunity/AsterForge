@@ -334,8 +334,8 @@ async fn world_with(db: DatabaseConnection, usernames: UsernamePolicy) -> World 
         .await
         .expect("sequence");
     }
-    let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<3600>())
-        .expect("account store");
+    let accounts =
+        AccountStore::connect(&ready, RegistrationWindow::secs::<3600>()).expect("account store");
     let product = Product::default();
     *product.0.policy.lock().expect("policy") = Some(open_policy());
     let flows = flows_on(&db, &ready, &product, usernames).await;
@@ -356,8 +356,8 @@ async fn flows_on(
     usernames: UsernamePolicy,
 ) -> ExternalFlows<Product> {
     let master = MasterKey::generate();
-    let accounts = AccountStore::connect_with(ready, RegistrationWindow::secs::<3600>())
-        .expect("account store");
+    let accounts =
+        AccountStore::connect(ready, RegistrationWindow::secs::<3600>()).expect("account store");
     let stores = FlowStores::connect(
         ready,
         RegistrationWindow::secs::<3600>(),
