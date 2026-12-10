@@ -202,10 +202,13 @@ impl<P: DavCapabilityProfile<Self>> DavCapabilityProvider for NoRangeProvider<P>
         _target: &DavCapabilityTarget,
         _context: &DavCapabilityContext,
     ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
-        let mut declaration = DavCapabilityDeclaration::new(
-            DavResourceState::File,
-            DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put, DavMethod::Patch]),
-        );
+        // PATCH only with the sabre/dav partial update, so the declaration is otherwise valid.
+        let methods = if self.0.private_update_range == DavPrivateUpdateRangeCapability::Disabled {
+            DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put])
+        } else {
+            DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put, DavMethod::Patch])
+        };
+        let mut declaration = DavCapabilityDeclaration::new(DavResourceState::File, methods);
         declaration.writes = self.0;
         std::future::ready(Ok(declaration))
     }
