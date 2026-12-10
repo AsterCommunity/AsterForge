@@ -464,8 +464,10 @@ pub enum DbOpenError {
     /// The configuration was refused before any connection.
     #[error(transparent)]
     Config(DbConfigProblem),
-    /// No connection could be made once the configured retries ran out, or the session setup
-    /// (`SQLite` PRAGMAs) failed on it.
+    /// No connection could be made once the configured retries ran out, the driver refused an
+    /// option of the URL (not retried; [`Self::kind`] is then
+    /// [`DbOpenErrorKind::Misconfigured`]), or the session setup (`SQLite` PRAGMAs, reading the
+    /// `MySQL` version) failed on it.
     #[error("the database connection could not be opened")]
     Connect(#[source] DriverError),
     /// The server is one Forge does not support (#536).
@@ -476,13 +478,13 @@ pub enum DbOpenError {
 /// What a [`DbOpenError`] means for the operator, from [`DbOpenError::kind`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum DbOpenErrorKind {
-    /// Forge refused the configuration before connecting (an empty or unusable URL, a pool size
-    /// of zero, a scheme, backend or TLS this build does not compile): fix the configuration or
-    /// the build.
+    /// The configuration is wrong: Forge refused it before connecting (an empty or unusable URL, a
+    /// pool size of zero, a scheme, backend or TLS this build does not compile), or the driver
+    /// refused an option of the URL (an unknown `SQLite` option, an invalid `sslmode`). Fix the
+    /// configuration or the build.
     Misconfigured,
-    /// The connection failed: the server could not be reached, refused the credentials, or the
-    /// driver refused the URL's options, or the session could not be set up. Check the server,
-    /// the network, the credentials and the URL.
+    /// The connection failed: the server could not be reached or refused the credentials, or the
+    /// session could not be set up. Check the server, the network and the credentials.
     Unreachable,
     /// The server answered and is one Forge does not support: upgrade or replace it.
     UnsupportedServer,
@@ -504,9 +506,12 @@ impl DbOpenErrorKind {
 impl DbOpenError {
     /// What this error means for the operator; see [`DbOpenErrorKind`].
     #[must_use]
-    pub const fn kind(&self) -> DbOpenErrorKind {
+    pub fn kind(&self) -> DbOpenErrorKind {
         match self {
             Self::Config(_) => DbOpenErrorKind::Misconfigured,
+            Self::Connect(driver) if driver_refused_configuration(driver) => {
+                DbOpenErrorKind::Misconfigured
+            }
             Self::Connect(_) => DbOpenErrorKind::Unreachable,
             Self::Server(_) => DbOpenErrorKind::UnsupportedServer,
         }
@@ -717,13 +722,32 @@ fn statement_refused(driver: &DriverError) -> bool {
     }
 }
 
-/// [`DbError::is_retryable`] of a [`DbError::Driver`]: no connection was obtained, or a transient
-/// locking conflict.
+/// [`DbError::is_retryable`] of a [`DbError::Driver`]: no connection was obtained (unless the
+/// driver refused the configuration, which another attempt repeats), or a transient locking
+/// conflict.
 pub(crate) fn driver_is_retryable(driver: &DriverError) -> bool {
-    driver.stage() == DriverStage::Connect
+    (driver.stage() == DriverStage::Connect && !driver_refused_configuration(driver))
         || driver
             .kind()
             .is_some_and(DatabaseErrorKind::is_transient_locking)
+}
+
+/// A connect the driver refused for its configuration, not for the server or the network: sqlx's
+/// typed `Error::Configuration` (an option of the URL it cannot parse, such as an unknown `SQLite`
+/// option or an invalid `sslmode`), which sea-orm passes through as `DbErr::Conn` when it parses
+/// the URL into the backend's connect options. Only at [`DriverStage::Connect`]; never decided
+/// from the text.
+fn driver_refused_configuration(driver: &DriverError) -> bool {
+    if driver.stage() != DriverStage::Connect {
+        return false;
+    }
+    match driver.driver() {
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+        sea_orm::DbErr::Conn(sea_orm::RuntimeErr::SqlxError(error)) => {
+            matches!(**error, sea_orm::sqlx::Error::Configuration(_))
+        }
+        _ => false,
+    }
 }
 
 impl From<sea_orm::DbErr> for DbError {

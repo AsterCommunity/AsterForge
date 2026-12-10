@@ -89,6 +89,21 @@ async fn errors_without_retry_evidence_stop_immediately() {
     assert_eq!(attempts, 1, "message text never classifies");
 }
 
+/// A connect the driver refused for its configuration (sqlx's `Error::Configuration`) is
+/// returned at once: another attempt parses the same URL (#611).
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+#[tokio::test]
+async fn a_refused_configuration_is_not_retried() {
+    let (result, attempts) = run(3, 5, || {
+        DbError::from(DbErr::Conn(RuntimeErr::SqlxError(std::sync::Arc::new(
+            sea_orm::sqlx::Error::Configuration("unknown option".into()),
+        ))))
+    })
+    .await;
+    assert!(!result.unwrap_err().is_retryable());
+    assert_eq!(attempts, 1);
+}
+
 /// A lost connection as the driver reports it: a socket error on a statement.
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[tokio::test]

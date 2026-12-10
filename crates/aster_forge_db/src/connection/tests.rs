@@ -717,6 +717,43 @@ async fn a_writer_that_cannot_connect_is_unreachable() {
     assert_eq!(error.kind(), crate::DbOpenErrorKind::Unreachable);
 }
 
+/// A URL option the driver refuses (sqlx's typed `Error::Configuration`) is a configuration
+/// error, not a network one: `DbOpenError::Connect` with `kind()` `Misconfigured`, at once, with
+/// no connect retry (#611). Neither URL reaches a server: the driver refuses it while parsing.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[tokio::test]
+async fn a_url_option_the_driver_refuses_is_misconfigured() {
+    let directory = aster_forge_test::temp::TestTempDir::new("open-misconfigured");
+    let mut urls = Vec::new();
+    if cfg!(feature = "sqlite") {
+        let sqlite = aster_forge_test::temp::sqlite_database_url(directory.join("app.db"));
+        let separator = if sqlite.contains('?') { '&' } else { '?' };
+        urls.push(format!("{sqlite}{separator}no_such_option=1"));
+    }
+    if cfg!(feature = "postgres") {
+        urls.push("postgres://forge@127.0.0.1:1/forge?sslmode=bogus".to_owned());
+    }
+    for url in urls {
+        let started = std::time::Instant::now();
+        let error = DatabaseConfig {
+            url: url.as_str().into(),
+            pool_size: 1,
+            retry_count: 5,
+        }
+        .opener()
+        .open()
+        .await
+        .expect_err("the driver refuses the option");
+        assert!(matches!(error, crate::DbOpenError::Connect(_)), "{error:?}");
+        assert_eq!(error.kind(), crate::DbOpenErrorKind::Misconfigured, "{url}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "not retried: {:?}",
+            started.elapsed()
+        );
+    }
+}
+
 /// A reader that cannot connect fails `attach_reader` with `DbOpenError::Connect` and closes the
 /// writer, so startup keeps no pool (#611).
 #[cfg(feature = "sqlite")]
