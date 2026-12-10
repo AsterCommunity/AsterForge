@@ -1801,9 +1801,11 @@ cutover: stop old instances before the new one migrates. (#139)
   (`Config = ()`) passes `()`: `AuditLogStore::connect(&ready, ())`. Migration: rename
   `connect_with(` to `connect(`, and add `, ()` to the former one-argument `connect(&ready)`.
 - **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
-  - `lock::LockingSelect::for_update_on` is gone from the public trait (now crate-private): a
-    lock outside `aster_forge_db` runs through `one_for_update` / `all_for_update`, in a
-    transaction (`&impl InTransaction`), and returns the `Locked` witness.
+  - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
+    `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return
+    the `Locked` witness. The rest of the sea-orm / sea-query lock family (`lock`,
+    `lock_with_behavior`, `lock_shared`, `lock_with_tables*`, `SelectStatement::lock_exclusive`)
+    still bypasses the witness; #622 tracks closing it.
   - One path per item: `aster_forge_db::schema` is a public module (no longer `doc(hidden)`) and
     the crate root no longer re-exports its types; use `aster_forge_db::schema::{ForgeReady,
     ForgeStore, TableSpec, Verified, SchemaPreflight, StoreNotReady, …}`.
@@ -1815,7 +1817,9 @@ cutover: stop old instances before the new one migrates. (#139)
   - `retry::with_retry`, its `attempt_timeout` and `DbError::Timeout` are removed: Forge retries
     whole transactions only. `RetryConfig` is the transaction runners' budget, with
     `base_delay` / `max_delay` as `Duration` (were `base_delay_ms` / `max_delay_ms`);
-    `RetryConfig::connection()` and its `Default` are crate-private.
+    `RetryConfig::connection()` and its `Default` are crate-private. The startup connect retry's
+    WARN and DEBUG no longer carry an `outcome` field: without the attempt timeout it was always
+    `failed`.
   - Removed for having no caller: `transaction::begin_read_snapshot` (use `with_read_snapshot`),
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
