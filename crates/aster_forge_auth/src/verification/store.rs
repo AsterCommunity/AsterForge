@@ -233,6 +233,10 @@ async fn write_issue(
         .target
         .and_then(VerificationTarget::binding)
         .map(str::to_owned);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     token::Entity::update_many()
         .col_expr(token::Column::Kind, Expr::value(issue.kind))
         .col_expr(token::Column::TokenHash, Expr::value(token_hash))

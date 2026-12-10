@@ -163,6 +163,10 @@ where
         } = self;
         let lock = RowLock::new::<E>(LockMode::KeyOrdered);
         let span = lock.span();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the primitive itself: one statement per full primary key, in key order"
+        )]
         let written = async move {
             let mut keys: Vec<Key<E>> = matching
                 .select_only()

@@ -286,6 +286,10 @@ async fn lock_rows(
 /// Deletes the rows of `keys`, one statement each by its whole primary key (a point lookup:
 /// `MySQL` would scan a small table for a list of keys, locking every row it passes), and
 /// returns how many it deleted. The caller holds their locks.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+)]
 async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
     let mut removed = 0;
     for key in keys {
@@ -354,6 +358,10 @@ impl CooldownStore {
         let digest = self
             .key
             .digest(&VerificationSubject::encoded_account(txn.account()));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let removed = cooldown::Entity::delete_many()
             .filter(cooldown::Column::SubjectDigest.eq(digest))
             .exec(&txn.transaction())

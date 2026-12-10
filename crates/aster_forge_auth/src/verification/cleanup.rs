@@ -19,6 +19,10 @@ pub(super) const DELETE_BATCH: u32 = 256;
 /// matching that row only while its fence is still the selected value. So a row
 /// renewed between the select and the delete survives, even when the renewing instance's clock
 /// lags this one's far enough that the renewed row also looks expired here.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+)]
 pub(super) async fn delete_fenced<E: EntityTrait, R: TryGetableMany>(
     db: &DatabaseConnection,
     limit: NonZeroU32,

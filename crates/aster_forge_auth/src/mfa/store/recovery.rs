@@ -47,6 +47,10 @@ impl MfaStore {
         let factor = ensure_factor(db, account).await?;
         let now = Now::read(&self.clock, &factor)?;
         let (codes, hashes) = RecoveryCodes::generate(count);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         recovery_code::Entity::delete_many()
             .filter(recovery_code::Column::AccountId.eq(account.get()))
             .exec(db)
@@ -109,6 +113,10 @@ impl MfaStore {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             let now = Now::read(&self.clock, &code)?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+            )]
             let updated = recovery_code::Entity::update_many()
                 .col_expr(recovery_code::Column::UsedAt, Expr::value(Some(now.at)))
                 .filter(unused)

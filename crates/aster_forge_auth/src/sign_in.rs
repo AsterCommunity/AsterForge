@@ -445,6 +445,10 @@ impl purpose::Complete for InPlace {
     ) -> Result<Reverified<'_>, aster_forge_db::DbError> {
         let signed_in_at = held.locked_at();
         // The session's row is locked (`reverify`): move only its sign-in time.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         crate::accounts::entity::session::Entity::update_many()
             .col_expr(
                 crate::accounts::entity::session::Column::SignedInAt,

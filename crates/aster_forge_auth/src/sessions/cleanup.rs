@@ -177,6 +177,10 @@ async fn delete_batch<E: Ended>(
         if present.is_empty() {
             return Ok(0);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let removed = E::delete_many()
             .filter(E::id().is_in(present))
             .filter(E::ended(now))

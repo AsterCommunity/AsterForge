@@ -99,6 +99,10 @@ pub(in crate::accounts) async fn lock_expired(
 
 /// Deletes the hold on `username`, which this transaction locked.
 pub(in crate::accounts) async fn delete(txn: &impl InTransaction, username: &str) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: auth store, #585: one hold by its username (the key) under the lock this transaction took"
+    )]
     Entity::delete_many()
         .filter(Column::Username.eq(username))
         .exec(txn)
@@ -153,6 +157,10 @@ pub(in crate::accounts) async fn delete_placeholders(
 
 /// Locks the candidates no one holds, in key order, and deletes those still as selected, in one
 /// transaction.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "pending #543 PR2: auth store, moved by #585: an expired hold by its username after its SKIP LOCKED lock"
+)]
 async fn delete_batch(
     db: &DatabaseConnection,
     mut candidates: Vec<(String, DateTime<Utc>)>,
