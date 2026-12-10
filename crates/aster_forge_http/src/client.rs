@@ -42,6 +42,24 @@ pub trait HttpObserver: Send + Sync {
 /// pool: use separate builds for different TLS trust, proxy or connection policies.
 /// Credentials, per-session User-Agent and deadlines belong on individual requests.
 /// No deref or raw-client accessor: request builders cannot bypass execution.
+///
+/// The builder is the only construction point (#615): an arbitrary `reqwest::Client`, which may
+/// follow redirects or retry, cannot become an `HttpClient`.
+///
+/// ```compile_fail
+/// let client: aster_forge_http::HttpClient = reqwest::Client::new().into();
+/// ```
+///
+/// ```compile_fail
+/// struct Quiet;
+/// impl aster_forge_http::HttpObserver for Quiet {
+///     fn observe(&self, _: aster_forge_http::HttpObservation) {}
+/// }
+/// let client = aster_forge_http::HttpClient::observed(
+///     reqwest::Client::new(),
+///     std::sync::Arc::new(Quiet),
+/// );
+/// ```
 #[derive(Clone)]
 pub struct HttpClient {
     client: reqwest::Client,
@@ -54,26 +72,16 @@ impl std::fmt::Debug for HttpClient {
     }
 }
 
-impl From<reqwest::Client> for HttpClient {
-    fn from(client: reqwest::Client) -> Self {
-        Self {
-            client,
-            observer: None,
-        }
-    }
-}
-
 impl HttpClient {
-    /// Safe shared defaults; product overrides are explicit.
+    /// Safe shared defaults; product overrides are explicit. The builder is the only way to get
+    /// an `HttpClient`, so every client has its guarantees (no redirects, no automatic retries).
     pub fn builder() -> super::HttpClientBuilder {
         super::HttpClientBuilder::default()
     }
-    /// The caller supplies an already configured pool and its policy-scoped observer.
-    pub fn observed(client: reqwest::Client, observer: Arc<dyn HttpObserver>) -> Self {
-        Self {
-            client,
-            observer: Some(observer),
-        }
+
+    /// The client [`HttpClientBuilder::build`](crate::HttpClientBuilder::build) made from `client`.
+    pub(crate) fn built(client: reqwest::Client, observer: Option<Arc<dyn HttpObserver>>) -> Self {
+        Self { client, observer }
     }
 
     /// Prepare a method/URL request whose execution stays bound to this pool and observer.
