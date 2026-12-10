@@ -862,7 +862,7 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
 
     let failed = write_error_response(
         PREFIX,
-        &DavBackendError::new(DavBackendErrorKind::InsufficientStorage).into(),
+        &DavBackendError::new(DavBackendErrorKind::QuotaExceeded).into(),
     );
     assert_eq!(failed.status, StatusCode::INSUFFICIENT_STORAGE);
 }

@@ -1996,6 +1996,40 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
     `sqlite_fts_up_statements_with_rowid`.
+- **`aster_forge_webdav`: an exceeded quota answers 507 with `DAV:quota-not-exceeded`; the event
+  sink leaves the ports; a sabre PATCH's body policy is `Stream` (breaking, #618)** — the two gaps
+  left by #618's acceptance check, and the PATCH body policy.
+  - `DavBackendErrorKind::InsufficientStorage` becomes `QuotaExceeded`. PUT, PATCH and MKCOL
+    answer it with 507 and `<D:error><D:quota-not-exceeded/></D:error>`
+    ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)). A COPY or MOVE step
+    reported through `DavMutationStepError::from_backend` becomes the new
+    `DavMutationStepError::QuotaExceeded { role }`, and then `DavMutationFailure::quota_exceeded`,
+    which carries the same precondition in its 207 entry or its direct 507; a quota refusal the
+    enumerator reports while a COPY/MOVE/DELETE lists a member keeps it too. New
+    `DavErrorCondition::QuotaNotExceeded`. `DavMutationStepError::status(role, 507)` is still a
+    507, without the precondition: use it for storage failures that are not quota.
+    `DavMutationFailure::lock_path` is removed: the response composers read the failure's
+    precondition themselves, and nothing else called it. There is no kind for physical storage
+    that is full (`DAV:sufficient-disk-space`): no backend reports it to WebDAV yet (Drive's WebDAV
+    writes map every I/O error, a full disk included, to one internal failure). Forge's own walk
+    limit (more members than `maximum_directory_entries`) is a
+    `DavDirectoryReadError::PageLimitExceeded` instead of a backend error kind.
+  - The event sink is removed: Forge never published an event, so `DavEventSink`,
+    `publish_non_authoritative`, `NoopDavEventSink` and `DavObservationError` described a port
+    only the product called. The event values (`DavEvent`, `DavOperation`, `DavEventOutcome`,
+    `DavOperationObservations`, `DavStreamOutcome`, `DavProtocolFailureClass`) move from
+    `ports::event` to `observe`, as helpers a product uses with a sink of its own.
+  - `DavCapabilitySnapshot::body_policy(Patch)` is `Some(DavBodyPolicy::Stream)` when the sabre/dav
+    partial update is declared (it was `None`), so a product hands the transport's stream to
+    `patch` as it does to `put`.
+
+  | Before | After |
+  | --- | --- |
+  | `DavBackendErrorKind::InsufficientStorage` for a quota refusal | `DavBackendErrorKind::QuotaExceeded` |
+  | `DavBackendErrorKind::InsufficientStorage` for any other limit (a server-side budget) | `DavBackendErrorKind::Internal`, which must not claim `DAV:quota-not-exceeded` |
+  | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
+  | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |
+
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.
