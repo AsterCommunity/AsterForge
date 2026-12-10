@@ -139,7 +139,8 @@ use std::sync::Arc;
 
 use aster_forge_audit::AuditLogStore;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::{Database, ForgeStore};
+use aster_forge_db::Database;
+use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::time::{SystemClock, TimeSource};
 
