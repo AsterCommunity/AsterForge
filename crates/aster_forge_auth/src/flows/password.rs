@@ -116,7 +116,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// A store's, the password work's or a hook's error, and `DbError::PastDeadline` past the
     /// policy's delivery deadline. Nothing was written, unless the error says the commit's
-    /// outcome is unknown (`DbError::commit_outcome_is_unknown`).
+    /// outcome is unknown (`DbErrorKind::OutcomeUnknown`).
     pub async fn change_password(
         &self,
         sessions: &Sessions,
@@ -205,7 +205,7 @@ impl<H: AccountHooks> Inner<H> {
         .await;
         // The notice committed, or may have: wake the outbox consumer.
         if matches!(&changed, Ok(Some(_)))
-            || matches!(&changed, Err(FlowError::Database(error)) if error.commit_outcome_is_unknown())
+            || matches!(&changed, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             self.mail_wakeup.notify();
         }
