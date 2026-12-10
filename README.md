@@ -162,7 +162,7 @@ let ready = run_product_migrations::<Migrator>(
 )
 .await?;
 
-let audit = AuditLogStore::connect(&ready)?;
+let audit = AuditLogStore::connect(&ready, ())?;
 ```
 
 A store whose domain was not extended fails at `connect` with an error naming the migrations to add. Stores that need inputs, such as the mail outbox, use `connect(&ready, config)`.
