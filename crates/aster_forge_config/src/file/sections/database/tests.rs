@@ -30,7 +30,10 @@ fn with_url(url: CredentialedUrl) -> DatabaseConfigInput {
 /// do not combine with the base URL, and a zero pool.
 #[test]
 fn the_database_rules_are_invalid_values() {
-    assert!(message(&with_url(CredentialedUrl::from(" "))).contains("the database URL is empty"));
+    assert!(
+        message(&with_url(CredentialedUrl::from(" ")))
+            .contains("the database URL (`database.url`) is empty")
+    );
     assert!(
         message(&with_url(CredentialedUrl::Credentials {
             base_url: "not a url".into(),

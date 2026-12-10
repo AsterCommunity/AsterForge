@@ -3,6 +3,7 @@
 use tokio::sync::broadcast;
 
 use super::{ConfigChangeNotifier, InMemoryConfigNotifier};
+#[cfg(feature = "redis-pubsub")]
 use aster_forge_utils::url::CredentialedUrl;
 
 /// With a Redis TLS backend a `rediss://` config sync endpoint is accepted; without one it
@@ -22,7 +23,7 @@ fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
         assert!(compiled, "redis-rustls compiles a Redis TLS backend");
     }
     let result = crate::system::RedisConfigChangeNotifier::open(
-        &aster_forge_utils::url::CredentialedUrl::from(endpoint),
+        &CredentialedUrl::from(endpoint),
         "config_sync.endpoint",
         aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.config_reload"),
     );
@@ -62,9 +63,7 @@ fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
 #[test]
 fn a_rejected_redis_url_stays_out_of_the_error() {
     let Err(error) = crate::system::RedisConfigChangeNotifier::open(
-        &aster_forge_utils::url::CredentialedUrl::from(
-            "redis://cache.example/?protocol=leaked-value",
-        ),
+        &CredentialedUrl::from("redis://cache.example/?protocol=leaked-value"),
         "config_sync.endpoint",
         aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.config_reload"),
     ) else {
@@ -96,7 +95,7 @@ async fn an_unreachable_redis_keeps_typed_sources_without_the_password() {
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let notifier = crate::system::RedisConfigChangeNotifier::open(
-        &aster_forge_utils::url::CredentialedUrl::Credentials {
+        &CredentialedUrl::Credentials {
             base_url: format!("redis://127.0.0.1:{port}/0"),
             username: None,
             password: Some("hunter2".to_owned()),

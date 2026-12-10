@@ -412,3 +412,41 @@ fn reports_and_specs_never_print_values() {
     };
     assert!(!format!("{report:?}").contains("generated-secret-value"));
 }
+
+/// The write-back edits the document, never re-serializes a typed section: credentialed
+/// endpoints (`[database] url`, `[cache] endpoint`, `[config_sync] endpoint` as inline tables
+/// with raw credentials) survive byte for byte, credentials included, where serializing a
+/// `CredentialedUrl` would have dropped them (#626).
+#[test]
+fn credentialed_endpoints_survive_the_write_back_unchanged() {
+    let dir = TestTempDir::new("generated-secrets-credentials");
+    let path = dir.join("config.toml");
+    let original = r#"[database]
+url = { base_url = "postgres://db.internal:5432/app", username = "raw-user@example.com", password = "raw#[]{}secret" }
+
+[cache]
+backend = "redis"
+endpoint = { base_url = "redis://cache.internal:6379/0", password = "cache%2Fsecret" }
+
+[config_sync]
+backend = "redis"
+endpoint = "redis://:url%40secret@events.internal:6379/0"
+
+[auth]
+"#;
+    std::fs::write(&path, original).unwrap();
+    let generate = fixed("generated-value");
+    let report = ensure_generated_secrets(
+        &path,
+        &[mfa(&generate)],
+        "",
+        no_env,
+        &mut StartupNotes::new(),
+    )
+    .unwrap();
+    assert_eq!(report.written(), ["auth.mfa_secret_key"]);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        format!("{original}mfa_secret_key = \"generated-value\"\n")
+    );
+}

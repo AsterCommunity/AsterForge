@@ -5,7 +5,6 @@ use aster_forge_db::{
     DbQueryMetric, ExecuteSql as _,
 };
 use aster_forge_test::temp::SqliteTestDatabase;
-use aster_forge_utils::url::CredentialedUrl;
 use sea_orm::{ConnectionTrait, Statement};
 use std::sync::{Arc, Mutex};
 
@@ -266,10 +265,10 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
                 pool_size: 1,
                 retry_count: 50,
             },
-            "the database URL is empty",
+            "the database URL (`database.url`) is empty",
         ),
         (
-            DatabaseConfig::new(CredentialedUrl::Credentials {
+            DatabaseConfig::new(aster_forge_utils::url::CredentialedUrl::Credentials {
                 base_url: "postgres://existing@127.0.0.1:1/app".into(),
                 username: Some("user".into()),
                 password: None,

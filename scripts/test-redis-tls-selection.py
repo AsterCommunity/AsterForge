@@ -60,7 +60,7 @@ aster_forge_config = {{ path = {crate("aster_forge_config")}, default-features =
 aster_forge_redis = {{ path = {crate("aster_forge_redis")}, default-features = false }}
 """)
     (path / "src/main.rs").write_text(
-        "fn main() {\n    let _ = aster_forge_redis::client(&String::new().into(), \"endpoint\");\n}\n"
+        'fn main() {\n    let _ = aster_forge_redis::client(&String::new().into(), "endpoint");\n}\n'
     )
     return path
 

@@ -69,7 +69,7 @@ async fn started_without_redis(port: u16) -> (Arc<dyn CacheBackend>, GcraLimiter
     let config = CacheConfig {
         backend: "redis".to_owned(),
         endpoint: CredentialedUrl::Credentials {
-            base_url: (format!("redis://127.0.0.1:{port}/0")).into(),
+            base_url: format!("redis://127.0.0.1:{port}/0"),
             username: None,
             password: Some(PASSWORD.to_owned()),
         },

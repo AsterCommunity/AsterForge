@@ -66,7 +66,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
     let config = ConfigSyncConfig {
         backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
         endpoint: CredentialedUrl::Credentials {
-            base_url: (redis.base_url()).into(),
+            base_url: redis.base_url().into(),
             username: None,
             password: Some("config-retry-test".to_string()),
         },
@@ -213,7 +213,7 @@ async fn raw_reserved_password_delivers_config_reload() {
     let config = ConfigSyncConfig {
         backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
         endpoint: CredentialedUrl::Credentials {
-            base_url: (redis.base_url()).into(),
+            base_url: redis.base_url().into(),
             username: None,
             password: Some(password.to_string()),
         },
@@ -423,7 +423,7 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     // channel, which new instances do not subscribe to; this pins that the old format is skipped
     // should it arrive.
     let old_instance = aster_forge_events::RedisEventBus::open(
-        &aster_forge_utils::url::CredentialedUrl::from(redis.url()),
+        &CredentialedUrl::from(redis.url()),
         "config_sync.endpoint",
         namespace.join("config_reload").expect("the reload topic"),
     )

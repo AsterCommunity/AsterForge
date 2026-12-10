@@ -95,12 +95,12 @@ async fn raw_reserved_password_publishes_and_subscribes() {
     let redis = AuthenticatedRedisTestContainer::start(password).await;
     let topic = unique_topic("com.asterforge.events.auth");
     let bus = RedisEventBus::open(
-        &aster_forge_utils::url::CredentialedUrl::Credentials {
+        &CredentialedUrl::Credentials {
             base_url: redis.base_url().to_owned(),
             username: None,
             password: Some(password.to_owned()),
         },
-        "config_sync.endpoint",
+        "events.endpoint",
         topic,
     )
     .expect("credentialed Redis event bus should build");
@@ -119,12 +119,12 @@ async fn raw_reserved_password_publishes_and_subscribes() {
 
     let wrong_password = "wrong#event-secret";
     let wrong_bus = RedisEventBus::open(
-        &aster_forge_utils::url::CredentialedUrl::Credentials {
+        &CredentialedUrl::Credentials {
             base_url: redis.base_url().to_owned(),
             username: None,
             password: Some(wrong_password.to_owned()),
         },
-        "config_sync.endpoint",
+        "events.endpoint",
         ReverseDns::new("com.asterforge.events.wrong-password"),
     )
     .expect("wrong credentials still form a syntactically valid Redis client");
@@ -155,12 +155,12 @@ async fn publishes_reuse_a_connection_and_survive_its_close() {
     // A server of its own: no other test opens connections on it.
     let server = AuthenticatedRedisTestContainer::start(password).await;
     let bus = RedisEventBus::open(
-        &aster_forge_utils::url::CredentialedUrl::Credentials {
+        &CredentialedUrl::Credentials {
             base_url: server.base_url().to_owned(),
             username: None,
             password: Some(password.to_owned()),
         },
-        "config_sync.endpoint",
+        "events.endpoint",
         unique_topic("com.asterforge.events.reuse"),
     )
     .expect("bus");
@@ -170,7 +170,7 @@ async fn publishes_reuse_a_connection_and_survive_its_close() {
             username: None,
             password: Some(password.to_owned()),
         },
-        "config_sync.endpoint",
+        "events.endpoint",
     )
     .expect("client");
     let mut admin = client
@@ -217,8 +217,8 @@ async fn redis_event_bus_recovers_and_delivers_after_outage() {
     let redis = RedisTestContainer::start(test_suite()).await;
     let topic = unique_topic("com.asterforge.events");
     let bus = RedisEventBus::open(
-        &aster_forge_utils::url::CredentialedUrl::from(redis.url()),
-        "config_sync.endpoint",
+        &CredentialedUrl::from(redis.url()),
+        "events.endpoint",
         topic,
     )
     .expect("create Redis event bus")
@@ -294,8 +294,8 @@ async fn shutdown_interrupts_reconnect_backoff() {
     let redis = RedisTestContainer::start(test_suite()).await;
     let topic = unique_topic("com.asterforge.events");
     let bus = RedisEventBus::open(
-        &aster_forge_utils::url::CredentialedUrl::from(redis.url()),
-        "config_sync.endpoint",
+        &CredentialedUrl::from(redis.url()),
+        "events.endpoint",
         topic,
     )
     .expect("create Redis event bus")
@@ -355,8 +355,8 @@ async fn buses_on_different_databases_do_not_hear_each_other() {
     let topic = unique_topic("com.asterforge.events.isolation");
     let bus = |database: u32| {
         RedisEventBus::open(
-            &aster_forge_utils::url::CredentialedUrl::from(on_database(redis.url(), database)),
-            "config_sync.endpoint",
+            &CredentialedUrl::from(on_database(redis.url(), database)),
+            "events.endpoint",
             topic.clone(),
         )
         .expect("create Redis event bus")
