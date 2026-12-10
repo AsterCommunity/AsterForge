@@ -119,10 +119,6 @@ impl Probed {
         self.probe.capture(|| self.limiter.check(&key))
     }
 
-    fn retain_recent(&self) {
-        self.probe.capture(|| self.limiter.retain_recent());
-    }
-
     fn sweeps(&self) -> u64 {
         self.probe.sweeps()
     }

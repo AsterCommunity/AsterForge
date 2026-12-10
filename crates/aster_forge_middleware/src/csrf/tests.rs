@@ -308,3 +308,24 @@ fn only_the_safe_methods_are_safe_for_both_method_types() {
         assert!(super::is_unsafe_method(&actix_web::http::Method::POST));
     }
 }
+
+/// The request origin a policy names is bounded and normalized before it is compared.
+#[test]
+fn the_request_origin_is_bounded_and_normalized() {
+    assert_eq!(
+        super::request_origin("https", "forge.example.com").unwrap(),
+        "https://forge.example.com"
+    );
+    assert_eq!(
+        super::request_origin("https", &"h".repeat(513))
+            .unwrap_err()
+            .kind(),
+        CsrfErrorKind::RequestHostInvalid
+    );
+    assert_eq!(
+        super::request_origin(&"x".repeat(17), "forge.example.com")
+            .unwrap_err()
+            .kind(),
+        CsrfErrorKind::RequestSchemeInvalid
+    );
+}
