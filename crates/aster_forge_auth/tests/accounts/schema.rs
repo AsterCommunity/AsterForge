@@ -155,6 +155,8 @@ pub(super) async fn a_corrupt_row_is_refused_not_guessed(backend: Backend) {
     for (assignment, column) in [
         ("status = 'paused'", "status"),
         ("email_standing = 'verified'", "email_standing"),
+        // Not written until accounts prepared in advance exist (#674).
+        ("email_standing = 'awaiting_claim'", "email_standing"),
         ("email_standing = 'proven'", "email_standing"),
         (
             "email_standing = 'assumed', email_proven_at = created_at",

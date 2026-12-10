@@ -9,6 +9,7 @@ use aster_forge_test::{
     redis::{AuthenticatedRedisTestContainer, RedisTestContainer},
     suite::TestContainerSuite,
 };
+use aster_forge_utils::url::CredentialedUrl;
 use redis::AsyncCommands;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, atomic};
@@ -64,11 +65,11 @@ async fn connect_with_password(
     aster_forge_cache::create_cache(
         &aster_forge_cache::CacheConfig {
             backend: "redis".to_owned(),
-            endpoint: aster_forge_cache::CacheEndpoint::credentials(
-                container.base_url(),
-                None,
-                Some(password.to_owned()),
-            ),
+            endpoint: CredentialedUrl::Credentials {
+                base_url: container.base_url().into(),
+                username: None,
+                password: Some(password.to_owned()),
+            },
             default_ttl: 60,
         },
         policy,

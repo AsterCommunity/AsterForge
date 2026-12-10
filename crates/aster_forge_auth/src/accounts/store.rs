@@ -384,7 +384,7 @@ impl AccountStore {
 
     /// The live account `identifier` names, with its hash, if it may sign in: the sign-in lookup
     /// of [`CredentialVerifier::verify`](crate::credentials::CredentialVerifier::verify). An account that may
-    /// not sign in (awaiting activation or a claim, or disabled) is absent here, as an unknown
+    /// not sign in (awaiting activation, or disabled) is absent here, as an unknown
     /// name is: the verifier runs its dummy hash, never the account's own, counts the failure
     /// toward the backoff and answers alike, so a right password never resets the backoff for
     /// it and sign-in does not tell such an account from none (47, 2026-12-09). Products show a
@@ -454,9 +454,9 @@ impl AccountStore {
     /// ```ignore
     /// with_read_snapshot(&db, async |snapshot| {
     ///     let scope = || role.map(|role| AccountScope::ids(users::Entity::find().filter(users::Column::Role.eq(role)), users::Column::Id));
-    ///     let total = accounts.count_in(&snapshot, &filter, scope()).await?;
-    ///     let page = accounts.page_in(&snapshot, AccountPageQuery { filter: &filter, scope: scope(), order, limit, cursor }).await?;
-    ///     let profiles = users::find_by_ids(&snapshot, &page.ids()).await?;
+    ///     let total = accounts.count_in(snapshot, &filter, scope()).await?;
+    ///     let page = accounts.page_in(snapshot, AccountPageQuery { filter: &filter, scope: scope(), order, limit, cursor }).await?;
+    ///     let profiles = users::find_by_ids(snapshot, &page.ids()).await?;
     ///     Ok((page, total, profiles))
     /// })
     /// .await

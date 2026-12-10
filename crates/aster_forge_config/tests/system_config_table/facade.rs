@@ -288,7 +288,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
 
     // Every transactional write rolls back with the product's transaction.
     let snapshot = store.list_all().await.expect("list");
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     store
         .upsert_in(&txn, upsert(&seed_value("custom.new", "inserted")))
         .await

@@ -241,6 +241,8 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
         (1, "proven", "active"),
         (2, "unchecked", "active"),
         (3, "assumed", "disabled"),
+        (4, "awaiting_activation", "active"),
+        (5, "assumed", "active"),
     ] {
         seed(&world.db, id, standing, status).await;
     }
@@ -261,6 +263,10 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
     let account = find_account(&world, 1).await;
     assert!(account.has_password() && account.must_change_password());
     assert_eq!(account.session_version().value(), 2);
+    assert!(
+        matches!(account.standing(), EmailStanding::Proven { .. }),
+        "still proven"
+    );
     assert!(
         matches!(
             confirm_reset(&flows, &link, "a password of my own").await,
@@ -312,12 +318,34 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
     let disabled = find_account(&world, 3).await;
     assert!(!disabled.has_password(), "nothing written");
     assert_eq!(disabled.session_version().value(), 1);
+    for (id, standing) in [
+        (4, EmailStanding::AwaitingActivation),
+        (5, EmailStanding::Assumed),
+    ] {
+        assert_eq!(
+            administer(
+                &world,
+                &flows,
+                id,
+                AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
+            )
+            .await,
+            (AdminOutcome::Done, true)
+        );
+        assert_eq!(
+            find_account(&world, id).await.standing(),
+            standing,
+            "the standing stays (awaiting activation: activate in the same batch to sign in)"
+        );
+    }
     assert_eq!(
         admin_events(&world.audits().await),
         [
             AccountEvent::Administered(AdminAction::TemporaryPassword),
             AccountEvent::Administered(AdminAction::TemporaryPassword),
             AccountEvent::AdministrationRefused(AdminAction::TemporaryPassword),
+            AccountEvent::Administered(AdminAction::TemporaryPassword),
+            AccountEvent::Administered(AdminAction::TemporaryPassword),
         ]
     );
     world.db.close().await.expect("close");

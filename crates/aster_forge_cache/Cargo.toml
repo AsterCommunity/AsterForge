@@ -68,7 +68,7 @@ runtime-component = ["dep:aster_forge_runtime"]
 [dependencies]
 aster_forge_config.workspace = true
 aster_forge_logging.workspace = true
-aster_forge_utils.workspace = true
+aster_forge_utils = { workspace = true, features = ["serde"] }
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_redis = { workspace = true, optional = true }
 async-trait.workspace = true

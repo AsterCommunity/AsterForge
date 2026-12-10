@@ -33,8 +33,9 @@ pub enum AdminChange<'a> {
     /// within the password limit a sign-in checks, so the account can't be locked by an over-long
     /// one): set, a password change due, signed out everywhere, every
     /// outstanding reset link ended, and the "password changed" notice mailed.
-    /// [`OtherWaysIn::Remove`] also removes what gives access without a sign-in. A disabled
-    /// account is refused.
+    /// [`OtherWaysIn::Remove`] also removes what gives access without a sign-in. The standing
+    /// stays: an account awaiting activation still can't sign in, so batch
+    /// [`AdminChange::Activate`] with it. A disabled account is refused.
     TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
     /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
     /// link. Already in that status: nothing to do.

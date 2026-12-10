@@ -83,7 +83,7 @@ async fn a_claim_waiting_for_the_row_loses(backend: Backend) {
         .expect("a server session");
     let contender = ensure::preflight_store(&contender_db).await;
 
-    let txn = aster_forge_db::transaction::begin(&winner)
+    let txn = aster_forge_db::transaction::begin_write(&winner)
         .await
         .expect("begin");
     let winner_id = owner("runtime-b").to_string();

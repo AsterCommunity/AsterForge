@@ -1977,7 +1977,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
   aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a
   `CorruptRow`, as any value the store doesn't write; a temporary password no longer changes the
-  standing; a reset is mailed to any active account the rows allow.
+  standing; a reset is mailed to an active account awaiting activation within its window,
+  unchecked, assumed or proven (the `flows` module's table).
   **Breaking for the unreleased API:** match arms on `AwaitingClaim` go.
 
 - **`aster_forge_webdav`: a PROPPATCH on a protected property answers 403 with
@@ -2034,6 +2035,20 @@ cutover: stop old instances before the new one migrates. (#139)
   | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
   | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
+- **Transaction entry points named for what they do (breaking, #611)** — every write boundary is
+  a `with_transaction*` (the read-only `with_read_snapshot` is the one other boundary), `_effects`
+  adds work outside the database, `_retrying` reruns the transaction after a known rollback, and
+  `begin_write` says it takes the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
+  Pure renames in `aster_forge_db::transaction`, no aliases:
+
+  | Before | After |
+  | --- | --- |
+  | `with_effects` | `with_transaction_effects` |
+  | `with_transaction_retry` | `with_transaction_retrying` |
+  | `with_effects_retry` | `with_transaction_effects_retrying` |
+  | `begin` | `begin_write` |
+
+  `with_transaction`, `with_read_snapshot`, `commit` and `rollback` keep their names.
 - **Public API audit, part 4: startup and runtime database errors, and the reader typestate (breaking, #611)** —
   - `DbError` is runtime-only: `Driver`, `CommitOutcomeUnknown`, `PastDeadline`, `Inferred`.
     Opening a database fails with the new `DbOpenError`:
@@ -2102,6 +2117,34 @@ cutover: stop old instances before the new one migrates. (#139)
   `()`: `AuditLogStore::connect(&ready, ())`. Migration, for `ForgeStore` calls only (not sqlx's
   `connect_with` or `NoSecondFactors::connect`): `Store::connect_with(&ready, config)` becomes
   `Store::connect(&ready, config)`, and `Store::connect(&ready)` becomes `Store::connect(&ready, ())`.
+- **Every row lock goes through `LockingSelect` (breaking, #622)** —
+  - `aster_forge_db::lock::LockingSelect` gains `one_for_update_skip_locked`,
+    `all_for_update_skip_locked` (`FOR UPDATE SKIP LOCKED`; a held row is skipped without
+    waiting), `one_for_share` and `all_for_share` (a shared lock). Each takes
+    `&impl InTransaction` and returns a witness; on `SQLite` each is a plain read under the
+    transaction's writer lock. The shared forms return the new `lock::Shared<'t, M>`, which is
+    `Held` (the clock reads after it) but not a `Locked`, so a write path cannot take it. A row
+    the transaction will write is locked with `one_for_update` from the start, never read
+    `for_share` first (an upgrade deadlocks).
+  - A read snapshot is no longer an `InTransaction`: `transaction::with_read_snapshot`'s callback
+    gets `&transaction::ReadSnapshot` (only `ConnectionTrait`) instead of `&C::Transaction`, so
+    locking reads, `ensure_locked`, `_in` writes, savepoints and nested boundaries refuse it at
+    compile time. On `SQLite` a snapshot holds no writer lock, so a lock there protected nothing;
+    on `PostgreSQL` it failed in the `READ ONLY` transaction. Reads written over
+    `C: ConnectionTrait` take the snapshot unchanged; streaming (`StreamTrait`) inside a
+    snapshot is no longer available. A raw write through `ConnectionTrait` still compiles there
+    and never persists.
+  - Clippy refuses the rest of the lock family in Forge: sea-orm `QuerySelect::{lock,
+    lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared,
+    lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`
+    (Forge-local `clippy.toml` entries, guarded by `lock::lock_family_canary`, until the
+    aster-automation contract carries them with `since: 0.1.0-beta.1` for products too).
+  - Forge's own sites use the new forms: the account store's `lock_unheld` (which now reads the
+    whole row) and email/username checks, the username-hold upkeep, the verification cooldowns,
+    and the audit and mail stores' idempotency reads. The audit store's `already_present` and
+    batch chunks take `&impl InTransaction` instead of any `ConnectionTrait`. The three raw
+    statements with no entity (the account import's fix, the name-key fill) keep their lock
+    under a statement-level `#[expect]` naming their transaction and lock order.
 - **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
   - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
     `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return
@@ -2296,6 +2339,38 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedSecretsReport` is no longer `Clone`.
   - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
     `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
+- **One credentialed URL type, `aster_forge_utils::url::CredentialedUrl` (breaking,
+  `aster_forge_utils`, `aster_forge_db`, `aster_forge_redis`, `aster_forge_cache`,
+  `aster_forge_events`, `aster_forge_config`, #626)** — `aster_forge_db::DatabaseUrl`,
+  `aster_forge_redis::RedisEndpoint`, `aster_forge_cache::CacheEndpoint` and
+  `aster_forge_config::ConfigSyncEndpoint` were one shape, `Url(String) | Credentials { base_url,
+  username, password }`, with four redacting `Debug`s and four resolutions. They are one type,
+  with no aliases: serde (utils feature `serde`: a string or a table; the table refuses any key
+  but `base_url`, `username` and `password`, naming it, so a misspelled `pasword` no longer
+  connects without a password; the `Credentials` form never serializes its username or
+  password, the `Url` form serializes as written, so a loaded configuration must never be
+  serialized into output), a
+  redacting `Debug`, `Default` (an empty `Url`), `From<String>` / `From<&str>`, `as_url()`,
+  `is_blank()` and `resolve(field)`. **Configuration files and environment variables are
+  unchanged**: the same string or inline table, the same keys.
+  - Removed with the types: the `url()` / `credentials()` constructors and `as_url_mut()` (match
+    on `CredentialedUrl::Url`). A credentialed database URL is the
+    `CredentialedUrl::Credentials { base_url, username, password }` literal in `DatabaseConfig`'s
+    `url` (#611 removed `DatabaseConfig::new` and `with_credentials`).
+  - `aster_forge_redis::client(&endpoint, field)` takes the configuration key it reports.
+    `RedisEventBus::from_url` + `::from_credentials` are one `RedisEventBus::open(&endpoint,
+    field, topic)`, and `RedisConfigChangeNotifier::from_url` + `::from_credentials` one
+    `RedisConfigChangeNotifier::open(&endpoint, field, topic)`.
+  - A blank URL (the `Default`) never starts a component: the database (`EmptyUrl`, now naming
+    `database.url`), the cache (`cache.endpoint`; `FallbackToMemory` does not start on the
+    fallback for it), config sync (`config_sync.endpoint`), a Redis client and an event bus all
+    refuse it with the configuration key.
+  - Product adoption (Drive, Ygg, Gate; ACME uses none): rename the types in
+    `src/config/schema.rs` / `deployment.rs` / `loader.rs` and the CLI database helpers; replace
+    the `cache_endpoint_is_blank` / `config_sync_endpoint_is_blank` helpers with `is_blank()`;
+    Gate `src/config/loader.rs:102` `as_url_mut()` becomes `if let CredentialedUrl::Url(url) =
+    &mut config.database.url`; Drive `src/services/events/storage_change/transport.rs:29` becomes
+    `RedisEventBus::open(&config.endpoint, "config_sync.endpoint", topic)`.
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.

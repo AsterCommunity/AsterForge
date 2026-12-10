@@ -22,16 +22,16 @@ impl TimeSource for AdmittedSignal {
     }
 }
 
-/// D1: `confirm_totp_in` reads the clock after `lock_factor`. A confirmation that waits for the
-/// MFA row lock while the enrolment expires (second 299 → 300 after staging) is `Rejected`;
-/// without a wait, 299 s is `Accepted` (`enrolment_expires_exactly_at_300_seconds`). The clock
-/// itself tells the two sides of the lock apart (`LockAwareClock`), so a store that read it
-/// before the lock reads 299 while the lock is held: it is counted and would accept. It runs on
-/// `PostgreSQL` and `MySQL`, where the confirmation waits on the row another transaction holds
-/// `FOR UPDATE`, seen in their lock-wait views before the lock is released. Not on `SQLite`: there
-/// the order is structural, since every write transaction takes the database's writer lock at
-/// `BEGIN IMMEDIATE` (`aster_forge_db::transaction::begin`, #255), before the budget, the MFA lock or
-/// the clock read can run, and `SQLite` exposes no lock wait a test could observe.
+/// D1: `confirm_totp_in` reads the clock after `lock_factor`. A confirmation that waits for the MFA
+/// row lock while the enrolment expires (second 299 → 300 after staging) is `Rejected`; without a
+/// wait, 299 s is `Accepted` (`enrolment_expires_exactly_at_300_seconds`). The clock itself tells
+/// the two sides of the lock apart (`LockAwareClock`), so a store that read it before the lock
+/// reads 299 while the lock is held: it is counted and would accept. It runs on `PostgreSQL` and
+/// `MySQL`, where the confirmation waits on the row another transaction holds `FOR UPDATE`, seen in
+/// their lock-wait views before the lock is released. Not on `SQLite`: there the order is
+/// structural, since every write transaction takes the database's writer lock at `BEGIN IMMEDIATE`
+/// (`aster_forge_db::transaction::begin_write`, #255), before the budget, the MFA lock or the clock
+/// read can run, and `SQLite` exposes no lock wait a test could observe.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -124,7 +124,7 @@ pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: 
     let waiter = connections.pop().expect("waiter");
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let holder = connections.pop().expect("holder");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
@@ -204,7 +204,7 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
 /// Holds ALICE's MFA row lock on `holder`: `FOR UPDATE` in an open transaction.
 #[cfg(feature = "database-container-tests")]
 async fn hold_the_factor_lock(holder: &DatabaseConnection) -> sea_orm::DatabaseTransaction {
-    let txn = aster_forge_db::transaction::begin(holder)
+    let txn = aster_forge_db::transaction::begin_write(holder)
         .await
         .expect("begin");
     txn.execute_sql(&format!(

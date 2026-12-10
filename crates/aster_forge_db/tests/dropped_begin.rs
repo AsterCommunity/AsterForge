@@ -2,7 +2,7 @@
 //! for the answer to BEGIN leaves a transaction that is rolled back before the connection is used
 //! again.
 
-use aster_forge_db::transaction::{begin, with_read_snapshot};
+use aster_forge_db::transaction::{begin_write, with_read_snapshot};
 use aster_forge_db::{DatabaseConfig, ExecuteSql as _};
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
@@ -137,7 +137,7 @@ async fn a_dropped_begin_rolls_back(url: &str, options: &str) {
                 }))
                 .await;
         } else {
-            proxy.drop_waiting(begin(db)).await;
+            proxy.drop_waiting(begin_write(db)).await;
         }
         // The pool has one connection, so this is its next use.
         db.execute_sql(next_use).await.expect("next use");

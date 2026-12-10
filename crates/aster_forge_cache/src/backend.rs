@@ -348,7 +348,7 @@ pub async fn create_cache(
     match config.normalized_backend().as_ref() {
         #[cfg(feature = "redis")]
         "redis" => {
-            let cache = self::redis::RedisCache::from_endpoint(
+            let cache = self::redis::RedisCache::open(
                 &config.endpoint,
                 config.default_ttl,
                 metrics,
@@ -357,7 +357,7 @@ pub async fn create_cache(
             .await?;
             aster_forge_logging::info!(
                 backend = "redis",
-                endpoint_host = redis_endpoint_host(&config.endpoint),
+                endpoint_host = redis_endpoint_host(&config.endpoint).as_deref(),
                 "cache backend selected"
             );
             Ok(Arc::new(cache))
