@@ -228,16 +228,27 @@ pub enum GcraStartupError {
 /// Proof that [`GcraLimiter::new`] ran the backend's startup checks, required by
 /// [`CacheBackend::gcra_acquire`]. Only [`GcraLimiter::new`] constructs one, and it is neither
 /// `Clone` nor `Copy`, so a backend that receives `&GcraReady` can forward it but not keep it.
+/// It carries the limiter's [`RedisEvictionPolicy`]: the policy is each limiter's own, and a
+/// backend whose checks were deferred follows the state of that policy.
 #[derive(Debug)]
 pub struct GcraReady {
-    _private: (),
+    eviction: RedisEvictionPolicy,
 }
 
 impl GcraReady {
     /// A proof for this crate's unit tests, which drive backends directly.
     #[cfg(all(test, feature = "memory"))]
-    pub(crate) const fn for_tests() -> Self {
-        Self { _private: () }
+    pub(crate) const fn for_tests(eviction: RedisEvictionPolicy) -> Self {
+        Self { eviction }
+    }
+
+    /// The eviction policy of the limiter that holds this proof.
+    #[cfg_attr(
+        not(feature = "redis"),
+        expect(dead_code, reason = "only the Redis backend defers checks per policy")
+    )]
+    pub(crate) const fn eviction(&self) -> RedisEvictionPolicy {
+        self.eviction
     }
 }
 
@@ -297,6 +308,14 @@ impl GcraLimiter {
     /// On Redis: the server is Redis 5.0 or later (`INFO server`), and `eviction` is applied to
     /// its eviction setting (`INFO memory`). The memory backend has nothing to check.
     ///
+    /// A Redis that answers and fails a check refuses to start. A Redis that does not answer
+    /// refuses to start too, unless the cache was built under
+    /// [`CacheBackendFailurePolicy::FallbackToMemory`](crate::CacheBackendFailurePolicy::FallbackToMemory):
+    /// then the checks wait until Redis answers, every acquisition until they pass uses its
+    /// [`GcraFallback`] (as during an outage), and a Redis that fails them once it answers keeps
+    /// GCRA on the fallback, logged, counted and reported by the cache's health check, until it
+    /// passes them (#614).
+    ///
     /// # Errors
     ///
     /// A [`GcraStartupError`]: refuse to start.
@@ -309,14 +328,14 @@ impl GcraLimiter {
         Ok(Self {
             cache,
             clock,
-            ready: Arc::new(GcraReady { _private: () }),
+            ready: Arc::new(GcraReady { eviction }),
         })
     }
 
     /// Which processes share this limiter's buckets: the [`CacheBackend::scope`] of the cache it
     /// was built on. On [`CacheScope::Shared`] (Redis) one bucket serves every instance; on
-    /// [`CacheScope::Process`] (memory, including a Redis configuration that fell back to memory
-    /// at startup) each instance has its own.
+    /// [`CacheScope::Process`] (memory) each instance has its own. While Redis is unavailable,
+    /// or its deferred checks have not passed, the [`GcraFallback`] of each acquisition decides.
     #[must_use]
     pub fn scope(&self) -> CacheScope {
         self.cache.scope()

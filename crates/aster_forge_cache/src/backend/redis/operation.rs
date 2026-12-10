@@ -13,6 +13,8 @@ pub(super) enum RedisOperation {
     SetIfAbsent,
     Increment,
     GcraAcquire,
+    /// GCRA's deferred checks (`INFO server`, `INFO memory`), rerun once Redis answers.
+    GcraCheck,
     Delete,
     DeleteMany,
     GroupLookup,
@@ -33,6 +35,7 @@ impl RedisOperation {
             Self::SetIfAbsent => "set_if_absent",
             Self::Increment => "increment",
             Self::GcraAcquire => "gcra_acquire",
+            Self::GcraCheck => "gcra_check",
             Self::Delete => "delete",
             Self::DeleteMany => "delete_many",
             Self::GroupLookup => "group_lookup",

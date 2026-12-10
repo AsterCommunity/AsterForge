@@ -615,6 +615,10 @@ pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Ba
 /// Sets `column` of the one lease row to `value` outside the store, as data an older release
 /// wrote.
 async fn update_lease(db: &DatabaseConnection, column: &str, value: sea_orm::Value) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: writes the one lease row as data an older release wrote"
+    )]
     let update = Query::update()
         .table(Alias::new(TABLE))
         .value(Alias::new(column), value)

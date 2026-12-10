@@ -245,7 +245,6 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
     let (recorded, tier) = counted_tier(limit(60, 2), GcraFallback::Refuse);
     let limiter: TierLimiter<String, DefaultClock> =
         logs.capture(|| TierLimiter::new(&memory_limiter(), tier, DefaultClock::default()));
-    assert!(!limiter.is_shared());
     let ready = ready_events(&logs);
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].level, Level::Info);
@@ -260,7 +259,10 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
     let rejection = limiter.check(&key).await.unwrap_err();
     assert_eq!(rejection.retry_after_seconds(), 60);
     assert_eq!(rejection.reason(), RateLimitRejectionReason::QuotaExhausted);
-    assert_eq!(limiter.tracked_keys(), 1);
+    assert_eq!(
+        crate::rate_limit::sweep_probe::SweepProbe::new().retained_keys(|| limiter.retain_recent()),
+        1
+    );
     assert_eq!(
         recorded.take(),
         [
@@ -271,12 +273,13 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
     );
 }
 
-/// A Redis configuration whose startup fell back to memory (Redis unreachable) is per process:
-/// the mode follows the cache constructed, not the configured backend name. Only an unavailable
-/// Redis falls back (#388), so this needs the cache's `redis` feature.
+/// A Redis configuration whose Redis is unreachable at startup still builds the Redis cache, on
+/// its local fallback (#614): the tier is shared, and each request takes the tier's fallback
+/// until Redis answers, as during a runtime outage. Only an unavailable Redis gets there (#388),
+/// so this needs the cache's `redis` feature.
 #[cfg(feature = "shared-rate-limit-redis-tests")]
 #[tokio::test]
-async fn a_startup_fallback_to_memory_selects_the_in_process_limiter() {
+async fn a_redis_unreachable_at_startup_selects_the_shared_limiter() {
     let cache = aster_forge_cache::create_cache(
         &aster_forge_cache::CacheConfig {
             backend: "redis".to_owned(),
@@ -296,12 +299,11 @@ async fn a_startup_fallback_to_memory_selects_the_in_process_limiter() {
     .await
     .unwrap();
     let logs = CapturedLogs::new();
-    let limiter: TierLimiter<IpAddr, DefaultClock> =
+    let _limiter: TierLimiter<IpAddr, DefaultClock> =
         logs.capture(|| TierLimiter::new(&gcra, tier(limit(60, 1)), DefaultClock::default()));
-    assert!(!limiter.is_shared());
     let ready = ready_events(&logs);
-    assert_eq!(ready[0].field("scope"), Some("process"));
-    assert_eq!(ready[0].field("backend"), Some("memory"));
+    assert_eq!(ready[0].field("scope"), Some("shared"));
+    assert_eq!(ready[0].field("backend"), Some("redis"));
 }
 
 /// A shared cache selects the cache's GCRA: one acquisition per request, a burst then limited
@@ -316,7 +318,6 @@ async fn a_shared_cache_selects_the_cache_gcra() {
     let (recorded, tier) = counted_tier(limit(30, 2), GcraFallback::Local);
     let limiter: TierLimiter<IpAddr, DefaultClock> =
         logs.capture(|| TierLimiter::new(&gcra, tier, DefaultClock::default()));
-    assert!(limiter.is_shared());
     let ready = ready_events(&logs);
     assert_eq!(ready.len(), 1);
     assert_eq!(ready[0].level, Level::Info);
@@ -708,9 +709,11 @@ fn the_in_process_mode_runs_on_the_injected_clock() {
     let limiter: TierLimiter<String, _> =
         TierLimiter::new(&memory_limiter(), tier(limit(2, 1)), clock.clone());
     let key = "key".to_owned();
-    assert!(futures::executor::block_on(limiter.check(&key)).is_ok());
-    assert!(futures::executor::block_on(limiter.check(&key)).is_err());
+    let probe = crate::rate_limit::sweep_probe::SweepProbe::new();
+    let check = |key| probe.capture(|| futures::executor::block_on(limiter.check(key)));
+    assert!(check(&key).is_ok());
+    assert!(check(&key).is_err());
     clock.advance(Duration::from_secs(2));
-    assert!(futures::executor::block_on(limiter.check(&key)).is_ok());
-    assert_eq!(limiter.sweeps(), 1);
+    assert!(check(&key).is_ok());
+    assert_eq!(probe.sweeps(), 1);
 }

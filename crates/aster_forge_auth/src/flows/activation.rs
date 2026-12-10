@@ -7,8 +7,9 @@ use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use aster_forge_validation::identity::login::LoginIdentifier;
 
+use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, MailFlow};
+use super::hooks::{AccountEvent, AccountHooks, FlowAudit, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding, Held, LoginAccount};
@@ -122,6 +123,11 @@ impl<H: AccountHooks> AccountFlows<H> {
     ) -> Result<Activation, FlowError<H::Error>> {
         let inner = &self.inner;
         let policy = inner.policy();
+        // The activation's transactions end within the policy's delivery deadline: past it, the
+        // statement in flight is cancelled on the server and the activation fails.
+        let retry = RetryConfig::deadlock().within(std::time::Duration::from_secs(
+            policy.delivery_deadline().as_secs(),
+        ));
         let Some(secret) = LinkSecret::parse(secret) else {
             return Ok(Activation::LinkNotValid);
         };
@@ -141,7 +147,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let verified = match inner.verify(&account, password, source).await? {
             Ok(verified) => verified,
             Err(Activation::WrongPassword) => {
-                inner.record_failed(id, context).await?;
+                inner.record_failed(id, context, &retry).await?;
                 return Ok(Activation::WrongPassword);
             }
             Err(answer) => return Ok(answer),
@@ -153,7 +159,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let version = verified.account().account().session_version();
         let activated = with_transaction_retry(
             &AuthConnection::new(inner.db()),
-            &RetryConfig::deadlock(),
+            &retry,
             |Attempt { txn, .. }| {
                 Box::pin(async {
                     match inner.activate(txn, &found, version, context).await {
@@ -296,10 +302,8 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Ok(Activated::LinkGone);
         }
-        self.hooks
-            .record_in(token.auth(), &account, AccountEvent::Activated, context)
-            .await
-            .map_err(FlowError::Hook)?;
+        self.record_event_in(token.auth(), &account, AccountEvent::Activated, context)
+            .await?;
         Ok(Activated::Yes)
     }
 
@@ -309,10 +313,11 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         id: crate::AccountId,
         context: &H::Context,
+        retry: &RetryConfig,
     ) -> Result<(), FlowError<H::Error>> {
         with_transaction_retry(
             &AuthConnection::new(self.db()),
-            &RetryConfig::deadlock(),
+            retry,
             |Attempt { txn, .. }| {
                 Box::pin(async {
                     let AccountLock::Held(held) = self.accounts.lock(txn, id).await? else {
@@ -320,15 +325,13 @@ impl<H: AccountHooks> Inner<H> {
                     };
                     let account = held.account().clone();
                     let token: Held<'_, Token> = held.advance();
-                    self.hooks
-                        .record_in(
-                            token.auth(),
-                            &account,
-                            AccountEvent::ActivationFailed,
-                            context,
-                        )
-                        .await
-                        .map_err(FlowError::Hook)
+                    self.record_event_in(
+                        token.auth(),
+                        &account,
+                        AccountEvent::ActivationFailed,
+                        context,
+                    )
+                    .await
                 })
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
@@ -344,16 +347,37 @@ impl<H: AccountHooks> Inner<H> {
         context: &H::Context,
     ) -> Result<Activated, FlowError<H::Error>> {
         let token: Held<'_, Token> = held.advance();
-        self.hooks
-            .record_in(
-                token.auth(),
-                account,
-                AccountEvent::ActivationRefused,
-                context,
-            )
-            .await
-            .map_err(FlowError::Hook)?;
+        self.record_event_in(
+            token.auth(),
+            account,
+            AccountEvent::ActivationRefused,
+            context,
+        )
+        .await?;
         Ok(Activated::Refused)
+    }
+
+    /// Writes the audit row of `event` for `account`, composed by the product
+    /// ([`AccountHooks::flow_audit`]), in `txn` under the event's own key.
+    async fn record_event_in(
+        &self,
+        txn: &AuthTxn<'_, Token>,
+        account: &Account,
+        event: AccountEvent,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let key = fresh_key(event.as_str())?;
+        self.audit_in(
+            txn,
+            &FlowAudit {
+                event,
+                account,
+                repeat: false,
+                key: &key,
+            },
+            context,
+        )
+        .await
     }
 }
 

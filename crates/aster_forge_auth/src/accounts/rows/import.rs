@@ -13,7 +13,12 @@ use crate::accounts::model::EmailStanding;
 /// Deletes every account row: the legacy table is the truth until it is moved, so each run copies
 /// all of it again. A row another table references refuses the delete (`RESTRICT`).
 pub(in crate::accounts) async fn empty(conn: &impl ConnectionTrait) -> Result<u64, DbErr> {
-    Ok(Entity::delete_many().exec(conn).await?.rows_affected)
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the account import's reset empties the whole table at migration time, with one writer (#543 Q6)"
+    )]
+    let deleted = Entity::delete_many().exec(conn).await?.rows_affected;
+    Ok(deleted)
 }
 
 /// Inserts `accounts` with their ids, in as many statements as the bind limit needs. On `MySQL`

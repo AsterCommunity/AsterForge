@@ -20,6 +20,10 @@ impl SystemConfigStore {
     /// [`SystemConfigStoreError::Database`](super::SystemConfigStoreError::Database) when the
     /// statement fails.
     pub async fn delete_any(&self, key: &str) -> Result<()> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "test support: removes one row by its key to set up a test, never in a product's own code"
+        )]
         let deleted = Entity::delete_many()
             .filter(Column::Key.eq(key))
             .exec(&self.db)

@@ -51,7 +51,12 @@ pub async fn prepare_state(
         crate::PRODUCT_NAMESPACE,
         instance.clone(),
     )?;
-    let mail_sender = aster_forge_mail::memory_sender();
+    // The SMTP sender reads the runtime mail settings before each send; the in-memory sender is
+    // test support only (`aster_forge_mail::testing`, #615).
+    let mail_sender = aster_forge_mail::smtp_sender(
+        crate::services::mail_outbox_service::mail_settings,
+        aster_forge_mail::MailSendTimeout::DEFAULT,
+    );
 
     Ok(crate::runtime::AppState::new(
         config,

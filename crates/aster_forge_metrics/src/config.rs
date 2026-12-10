@@ -10,10 +10,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "otlp")]
 use crate::OtlpMetricsConfig;
-use crate::{
-    MetricConfigProblem, MetricError, MetricResult, MetricsProvider, MetricsResource,
-    SharedMetricsRecorder,
-};
+use crate::{MetricConfigProblem, MetricError, MetricResult, MetricsProvider, MetricsResource};
 
 /// Product identity attached to the metrics resource and profile.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -131,29 +128,21 @@ impl Default for ObservabilityConfig {
     }
 }
 
-/// Input view used by the validated provider constructor.
-pub trait ObservabilityConfigSource {
-    /// Validates the source before any provider construction.
-    ///
-    /// # Errors
-    /// Returns a configuration error when an enabled exporter or identity is invalid.
-    fn validate(&self) -> MetricResult<()>;
-    /// Deployment environment.
-    fn environment(&self) -> &str;
-    /// Prometheus settings.
-    fn prometheus(&self) -> Option<PrometheusSettings>;
-    /// OTLP settings.
-    fn otlp_metrics(&self) -> Option<OtlpMetricsSettings>;
-    /// Metrics identity.
-    fn identity(&self) -> MetricsIdentity;
-    /// The product's outbound HTTP configuration for the OTLP exporter; see
-    /// [`OtlpMetricsConfig::outbound_http`]. Required (with a chosen TLS backend) when both TLS
-    /// backends are compiled in.
-    #[cfg(feature = "otlp")]
-    fn otlp_outbound_http(&self) -> Option<aster_forge_http::HttpClientBuilder> {
-        None
-    }
-}
+/// The outbound HTTP configuration [`ObservabilityConfig::create_provider`] gives the OTLP
+/// exporter: with the `otlp` feature, an
+/// [`aster_forge_http::HttpClientBuilder`](https://docs.rs/aster_forge_http) (proxy, trust roots,
+/// user agent; see [`OtlpMetricsConfig::outbound_http`](crate::OtlpMetricsConfig::outbound_http)).
+/// Without `otlp` it has no values, so the argument is always `None`: one call compiles with and
+/// without the exporter.
+#[cfg(feature = "otlp")]
+pub type OtlpOutboundHttp = aster_forge_http::HttpClientBuilder;
+
+/// The outbound HTTP configuration [`ObservabilityConfig::create_provider`] gives the OTLP
+/// exporter. This build has no `otlp` feature, so the type has no values and the argument is
+/// always `None`; with `otlp` it is `aster_forge_http::HttpClientBuilder`.
+#[cfg(not(feature = "otlp"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtlpOutboundHttp {}
 
 /// The most bytes of `observability.environment` and each identity field.
 const IDENTITY_MAX_BYTES: usize = 128;
@@ -231,7 +220,7 @@ impl ValidatableConfig for ObservabilityConfig {
         }
         #[cfg(feature = "otlp")]
         if otlp_enabled {
-            let transport = self.otlp_transport();
+            let transport = self.otlp_transport(None);
             transport.validate().map_err(|error| {
                 ConfigCoreError::invalid_section("observability.otlp_metrics", error)
             })?;
@@ -247,68 +236,30 @@ impl ValidatableConfig for MetricsIdentity {
 }
 
 impl ObservabilityConfig {
-    /// Builds a provider for an explicit product identity.
+    /// Builds the process's metrics provider: the one constructor. It validates the whole
+    /// section first (an exporter this build lacks, the identity, the OTLP endpoint), then builds
+    /// the enabled exporters; with none enabled the provider is disabled and needs no identity.
+    ///
+    /// `otlp_outbound_http` is the product's outbound HTTP configuration for the OTLP exporter,
+    /// configured once like the client it gives external authentication (proxy, trust roots,
+    /// user agent). `None` connects directly with the TLS backend compiled into
+    /// `aster_forge_http`. Without the `otlp` feature it is always `None`.
+    ///
+    /// A product that records the shared infrastructure instruments wraps the provider in
+    /// [`InfrastructureMetricsRecorder::new`](crate::InfrastructureMetricsRecorder::new), or
+    /// composes it with its own instruments.
     ///
     /// # Errors
-    /// Returns a validation or exporter initialization error.
-    pub fn create_provider(&self, identity: MetricsIdentity) -> MetricResult<MetricsProvider> {
-        struct Source<'a> {
-            config: &'a ObservabilityConfig,
-            identity: MetricsIdentity,
-        }
-        impl ObservabilityConfigSource for Source<'_> {
-            fn validate(&self) -> MetricResult<()> {
-                ValidatableConfig::validate(self.config).map_err(config_error)
-            }
-            fn environment(&self) -> &str {
-                &self.config.environment
-            }
-            fn prometheus(&self) -> Option<PrometheusSettings> {
-                Some(self.config.prometheus.clone())
-            }
-            fn otlp_metrics(&self) -> Option<OtlpMetricsSettings> {
-                Some(self.config.otlp_metrics.clone())
-            }
-            fn identity(&self) -> MetricsIdentity {
-                self.identity.clone()
-            }
-        }
-        MetricsProvider::create_from_source(&Source {
-            config: self,
-            identity,
-        })
-    }
-
-    #[cfg(feature = "otlp")]
-    fn otlp_transport(&self) -> crate::OtlpMetricsConfig {
-        crate::OtlpMetricsConfig {
-            endpoint: self.otlp_metrics.endpoint.clone(),
-            headers: self.otlp_metrics.headers.clone(),
-            timeout: std::time::Duration::from_secs(self.otlp_metrics.timeout_seconds),
-            interval: std::time::Duration::from_secs(self.otlp_metrics.interval_seconds),
-            max_request_bytes: 16 * 1024 * 1024,
-            max_response_bytes: 64 * 1024,
-            outbound_http: None,
-        }
-    }
-}
-
-impl MetricsProvider {
-    /// Validates a source before constructing any exporter or provider.
-    ///
-    /// # Errors
-    /// Returns a source validation, identity, exporter initialization, or provider construction error.
-    pub fn create_from_source<S: ObservabilityConfigSource>(
-        source: &S,
+    /// A missing exporter feature, a refused setting or identity, or an exporter that fails to
+    /// initialize.
+    pub fn create_provider(
+        &self,
+        identity: &MetricsIdentity,
+        otlp_outbound_http: Option<OtlpOutboundHttp>,
     ) -> MetricResult<MetricsProvider> {
-        let prometheus = source.prometheus();
-        let otlp = source.otlp_metrics();
         // A missing feature is checked first: the configuration's own validation refuses the same
         // settings with a less specific error.
-        if prometheus
-            .as_ref()
-            .is_some_and(|settings| settings.enabled && !cfg!(feature = "backend-prometheus"))
-        {
+        if self.prometheus.enabled && !cfg!(feature = "backend-prometheus") {
             return Err(MetricError::config(
                 "observability.prometheus",
                 MetricConfigProblem::FeatureNotCompiled {
@@ -316,80 +267,58 @@ impl MetricsProvider {
                 },
             ));
         }
-        let prometheus_enabled = prometheus.as_ref().is_some_and(|settings| settings.enabled);
-        if otlp
-            .as_ref()
-            .is_some_and(|settings| settings.enabled && !cfg!(feature = "otlp"))
-        {
+        if self.otlp_metrics.enabled && !cfg!(feature = "otlp") {
             return Err(MetricError::config(
                 "observability.otlp_metrics",
                 MetricConfigProblem::FeatureNotCompiled { feature: "otlp" },
             ));
         }
-        source.validate()?;
-        let shared = ObservabilityConfig {
-            environment: source.environment().to_owned(),
-            prometheus: prometheus.clone().unwrap_or_default(),
-            otlp_metrics: otlp.clone().unwrap_or_default(),
-        };
-        ValidatableConfig::validate(&shared).map_err(config_error)?;
-        let otlp_enabled = otlp.as_ref().is_some_and(|settings| settings.enabled);
-        if !prometheus_enabled && !otlp_enabled {
+        ValidatableConfig::validate(self).map_err(config_error)?;
+        if !self.prometheus.enabled && !self.otlp_metrics.enabled {
             return MetricsProvider::builder().build();
         }
-        let identity = source.identity();
-        validate_identity(&identity).map_err(config_error)?;
+        validate_identity(identity).map_err(config_error)?;
         let builder = MetricsProvider::builder().with_resource(MetricsResource {
             service_name: identity.service_name.clone(),
             service_version: identity.service_version.clone(),
-            environment: shared.environment,
+            environment: self.environment.clone(),
             node_mode: identity.node_mode.clone().unwrap_or_default(),
             role: identity.role.clone(),
             instance_id: identity.instance_id.clone(),
         })?;
         #[cfg(feature = "backend-prometheus")]
-        let builder = if prometheus_enabled {
+        let builder = if self.prometheus.enabled {
             builder.with_prometheus()?
         } else {
             builder
         };
         #[cfg(feature = "otlp")]
-        let builder = if otlp_enabled {
-            let settings = otlp.ok_or(MetricError::config(
-                "observability.otlp_metrics",
-                MetricConfigProblem::Missing,
-            ))?;
-            let transport = OtlpMetricsConfig {
-                endpoint: settings.endpoint,
-                headers: settings.headers,
-                timeout: std::time::Duration::from_secs(settings.timeout_seconds),
-                interval: std::time::Duration::from_secs(settings.interval_seconds),
-                max_request_bytes: 16 * 1024 * 1024,
-                max_response_bytes: 64 * 1024,
-                outbound_http: source.otlp_outbound_http(),
-            };
-            builder.with_otlp(transport)?.0
+        let builder = if self.otlp_metrics.enabled {
+            builder
+                .with_otlp(self.otlp_transport(otlp_outbound_http))?
+                .0
         } else {
             builder
         };
+        #[cfg(not(feature = "otlp"))]
+        if let Some(never) = otlp_outbound_http {
+            match never {}
+        }
         builder
             .with_profile(&identity.profile_namespace, crate::METRICS_PROFILE_VERSION)?
             .build()
     }
 
-    /// Creates a provider and shared recorder through the same validation path.
-    ///
-    /// # Errors
-    /// Returns the same validation and provider errors as [`Self::create_from_source`].
-    pub fn create_recorder<S: ObservabilityConfigSource>(
-        source: &S,
-    ) -> MetricResult<(MetricsProvider, SharedMetricsRecorder)> {
-        let provider = Self::create_from_source(source)?;
-        if provider.enabled() {
-            let recorder = crate::InfrastructureMetricsRecorder::new(provider.clone())?;
-            Ok((provider, std::sync::Arc::new(recorder)))
-        } else {
-            Ok((provider, crate::NoopMetrics::arc()))
+    #[cfg(feature = "otlp")]
+    fn otlp_transport(&self, outbound_http: Option<OtlpOutboundHttp>) -> OtlpMetricsConfig {
+        OtlpMetricsConfig {
+            endpoint: self.otlp_metrics.endpoint.clone(),
+            headers: self.otlp_metrics.headers.clone(),
+            timeout: std::time::Duration::from_secs(self.otlp_metrics.timeout_seconds),
+            interval: std::time::Duration::from_secs(self.otlp_metrics.interval_seconds),
+            max_request_bytes: 16 * 1024 * 1024,
+            max_response_bytes: 64 * 1024,
+            outbound_http,
         }
     }
 }

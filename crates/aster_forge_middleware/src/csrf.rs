@@ -1,23 +1,29 @@
 //! Framework-neutral CSRF token and request-source validation.
-use http::{
-    Method,
-    header::{HeaderName, InvalidHeaderName},
-};
+//!
+//! The checks themselves are crate-private: products reach each operation through one adapter
+//! entry point (`csrf::actix` or `csrf::axum`, #615).
+// Without an adapter the crate-private checks have no caller.
+#![cfg_attr(
+    all(not(test), not(any(feature = "actix", feature = "axum"))),
+    expect(dead_code, reason = "only the Actix and Axum adapters call the checks")
+)]
+use http::header::{HeaderName, InvalidHeaderName};
 use rand::RngExt;
-use std::sync::OnceLock;
 
 #[cfg(feature = "actix")]
 pub mod actix;
 #[cfg(feature = "axum")]
 pub mod axum;
 
-/// Default CSRF cookie name used by compatibility helpers.
+/// The cookie name of [`CsrfTokenNames::default`].
 ///
-/// Prefer [`CsrfTokenNames`] when a product can share a browser origin with another Aster service.
+/// A product that can share a browser origin with another Aster service configures its own
+/// [`CsrfTokenNames`].
 pub const CSRF_COOKIE: &str = "aster_csrf";
-/// Default CSRF request header name used by compatibility helpers.
+/// The header name of [`CsrfTokenNames::default`].
 ///
-/// Prefer [`CsrfTokenNames`] when a product can share a browser origin with another Aster service.
+/// A product that can share a browser origin with another Aster service configures its own
+/// [`CsrfTokenNames`].
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
 const DEFAULT_CSRF_HEADER_LOWER: &str = "x-csrf-token";
 
@@ -217,22 +223,12 @@ impl Default for CsrfTokenNames {
     }
 }
 
-/// Returns the shared default CSRF token names.
-///
-/// This is intended for compatibility helpers and tests. Product integrations that support
-/// service-specific names should construct and store their own [`CsrfTokenNames`] instead.
-pub fn default_csrf_token_names() -> &'static CsrfTokenNames {
-    static DEFAULT_NAMES: OnceLock<CsrfTokenNames> = OnceLock::new();
-    DEFAULT_NAMES.get_or_init(CsrfTokenNames::default)
-}
-
-/// Returns whether `method` can mutate state and should be protected by CSRF checks.
+/// Returns whether `method` can mutate state and should be protected by CSRF checks: anything
+/// but the safe methods of RFC 9110 §9.2.1 (`GET`, `HEAD`, `OPTIONS`, `TRACE`). It takes any
+/// method type, so Axum's (`http` 1) and Actix's (`http` 0.2) both pass as they are.
 #[must_use]
-pub fn is_unsafe_method(method: &Method) -> bool {
-    !matches!(
-        *method,
-        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
-    )
+pub fn is_unsafe_method(method: &impl AsRef<str>) -> bool {
+    !matches!(method.as_ref(), "GET" | "HEAD" | "OPTIONS" | "TRACE")
 }
 
 /// Builds a URL-safe random CSRF token.
@@ -253,7 +249,7 @@ pub fn build_csrf_token() -> String {
 /// # Errors
 ///
 /// Returns [`CsrfError`] when a header is too long, malformed, missing when required, or untrusted.
-pub fn ensure_headers_allowed(
+pub(crate) fn ensure_headers_allowed(
     origin: Option<&str>,
     referer: Option<&str>,
     sec_fetch_site: Option<&str>,
@@ -386,7 +382,7 @@ fn header_name_error(_: &InvalidHeaderName) -> CsrfError {
 ///
 /// # Errors
 /// Returns a classified error for malformed or oversized input.
-pub fn request_origin(scheme: &str, host: &str) -> Result<String> {
+pub(crate) fn request_origin(scheme: &str, host: &str) -> Result<String> {
     ensure_value_len(
         scheme,
         MAX_REQUEST_SCHEME_LEN,
@@ -491,7 +487,7 @@ fn origin_from_url(url: &str) -> Result<String> {
 ///
 /// # Errors
 /// Returns a classified error for missing, empty, or mismatched values.
-pub fn ensure_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
+pub(crate) fn ensure_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
     logged_refusal(check_token_values(cookie, header))
 }
 

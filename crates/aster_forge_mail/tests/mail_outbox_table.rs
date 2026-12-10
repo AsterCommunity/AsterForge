@@ -128,6 +128,7 @@ use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
     run_product_migrations,
 };
+use aster_forge_mail::testing::MemoryMailSender;
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, DOMAIN, DispatchStats,
     MAIL_OUTBOX_TAKEOVER_MARGIN, MailDeliveryError, MailMessage, MailOutboxConsumer,
@@ -135,8 +136,7 @@ use aster_forge_mail::{
     MailOutboxDispatchContext, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
     MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore,
     MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender,
-    MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload, legacy, memory_sender,
-    memory_sender_ref, migrations,
+    MailTemplateCode, RenderedMail, StoredMailPayload, legacy, migrations,
 };
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -427,28 +427,48 @@ impl MailSender for TestSender {
     fn send_timeout(&self) -> MailSendTimeout {
         self.timeout
     }
+}
 
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
+/// A sender for the tests and the list its memory sender fills. It dereferences to the
+/// `Arc<dyn MailSender>` the code under test takes; [`captured`] reads the list.
+struct Mailbox {
+    sender: Arc<dyn MailSender>,
+    memory: MemoryMailSender,
+}
+
+impl std::ops::Deref for Mailbox {
+    type Target = Arc<dyn MailSender>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sender
     }
 }
 
-fn test_sender(timeout: std::time::Duration, fail_after_accepting: usize) -> Arc<dyn MailSender> {
-    Arc::new(TestSender {
-        timeout: MailSendTimeout::new(timeout).expect("a valid send timeout"),
-        inner: MemoryMailSender::default(),
-        fail_after_accepting: std::sync::Mutex::new(fail_after_accepting),
-    })
+/// A memory sender.
+fn memory_sender() -> Mailbox {
+    let memory = MemoryMailSender::default();
+    Mailbox {
+        sender: memory.sender(),
+        memory,
+    }
 }
 
-/// Every message a [`TestSender`] (or a memory sender) captured, failed sends included.
-fn captured(sender: &Arc<dyn MailSender>) -> Vec<MailMessage> {
-    match sender.as_any().downcast_ref::<TestSender>() {
-        Some(test) => test.inner.messages(),
-        None => memory_sender_ref(sender)
-            .map(MemoryMailSender::messages)
-            .expect("a memory or test sender"),
+fn test_sender(timeout: std::time::Duration, fail_after_accepting: usize) -> Mailbox {
+    let memory = MemoryMailSender::default();
+    Mailbox {
+        sender: Arc::new(TestSender {
+            timeout: MailSendTimeout::new(timeout).expect("a valid send timeout"),
+            inner: memory.clone(),
+            fail_after_accepting: std::sync::Mutex::new(fail_after_accepting),
+        }),
+        memory,
     }
+}
+
+/// Every message a [`test_sender`] or [`memory_sender`] captured, failed sends included: the one
+/// read of captured messages in these tests.
+fn captured(sender: &Mailbox) -> Vec<MailMessage> {
+    sender.memory.messages()
 }
 
 /// The mail set migrated, its stores reading `clock` (#286).

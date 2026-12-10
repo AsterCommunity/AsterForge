@@ -25,16 +25,16 @@ pub type Result<T> = std::result::Result<T, ExternalAuthError>;
 /// - [`ExternalAuthError::InvalidInput`]: a provider setting or a submitted value is refused.
 ///   While an administrator saves or tests a provider this is a validation failure; during a
 ///   sign-in it means the stored provider row is unusable (a configuration failure).
-/// - [`ExternalAuthError::DriverNotRegistered`], [`ExternalAuthError::DriverAlreadyRegistered`]
-///   and [`ExternalAuthError::DriverDescriptorMismatch`]: the product's registry setup.
+/// - [`ExternalAuthError::DriverNotRegistered`] and
+///   [`ExternalAuthError::DriverDescriptorMismatch`]: the product's registry setup.
 /// - [`ExternalAuthError::ProtocolMismatch`]: the stored provider row names the wrong protocol.
 /// - [`ExternalAuthError::Provider`]: the identity provider failed or refused; branch on
 ///   [`ProviderFailure::class`] (unavailable, refused sign-in, or a wrong reply or
 ///   configuration).
 /// - [`ExternalAuthError::InvalidStored`]: the product's stored flow state or provider value is
 ///   missing or malformed.
-/// - [`ExternalAuthError::HttpClient`] and [`ExternalAuthError::Tls`]: the build or the HTTP
-///   client setup.
+/// - `ExternalAuthError::HttpClient` and `ExternalAuthError::Tls` (with `oauth2` or `oidc`): the
+///   build or the HTTP client setup.
 #[derive(Debug, thiserror::Error)]
 pub enum ExternalAuthError {
     /// A provider setting or a submitted value (`return_path`, `flow_token`) is refused.
@@ -48,12 +48,6 @@ pub enum ExternalAuthError {
     /// No driver is registered for the provider kind.
     #[error("no external auth provider driver is registered for {kind}")]
     DriverNotRegistered {
-        /// The provider kind.
-        kind: ExternalAuthProviderKind,
-    },
-    /// A driver for the provider kind is already registered.
-    #[error("an external auth provider driver is already registered for {kind}")]
-    DriverAlreadyRegistered {
         /// The provider kind.
         kind: ExternalAuthProviderKind,
     },
@@ -108,7 +102,6 @@ impl ExternalAuthError {
         match self {
             Self::InvalidInput { .. } => "invalid_input",
             Self::DriverNotRegistered { .. } => "driver_not_registered",
-            Self::DriverAlreadyRegistered { .. } => "driver_already_registered",
             Self::DriverDescriptorMismatch { .. } => "driver_descriptor_mismatch",
             Self::ProtocolMismatch { .. } => "protocol_mismatch",
             Self::Provider(_) => "provider",

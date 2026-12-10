@@ -12,8 +12,7 @@
 //! attacker-controlled keys such as client IPs or usernames cannot grow memory
 //! without bound and products do not need a maintenance task. `retain_recent()` stays available for explicit control.
 //! A shared cache bounds its buckets itself (each expires once it would be full again).
-pub use aster_forge_cache::GcraLimitConfig;
-use aster_forge_cache::GcraLimiter;
+use aster_forge_cache::{GcraLimitConfig, GcraLimiter};
 use governor::clock::{Clock, DefaultClock, QuantaInstant, Reference};
 use governor::middleware::NoOpMiddleware;
 use governor::state::keyed::DefaultKeyedStateStore;
@@ -85,8 +84,6 @@ pub(crate) struct SweepingKeyedLimiter<K: Hash + Eq + Clone, C: Clock = DefaultC
     origin: C::Instant,
     sweep_interval_nanos: u64,
     last_sweep_nanos: AtomicU64,
-    #[cfg(test)]
-    sweeps: AtomicU64,
 }
 
 impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
@@ -97,8 +94,6 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
             limiter: RateLimiter::new(quota, DefaultKeyedStateStore::default(), clock),
             origin,
             last_sweep_nanos: AtomicU64::new(0),
-            #[cfg(test)]
-            sweeps: AtomicU64::new(0),
         }
     }
 
@@ -118,7 +113,18 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
 
     /// Removes expired buckets now, independent of the automatic sweep schedule.
     pub(crate) fn retain_recent(&self) {
+        self.sweep(SweepTrigger::Explicit);
+    }
+
+    /// Removes expired buckets and reports the sweep at TRACE with how many keys it kept: the
+    /// limiter's memory, which no other signal shows (a key never appears in the event).
+    fn sweep(&self, trigger: SweepTrigger) {
         self.limiter.retain_recent();
+        aster_forge_logging::trace!(
+            trigger = trigger.as_str(),
+            tracked_keys = self.limiter.len(),
+            "rate limit buckets swept"
+        );
     }
 
     fn sweep_if_due(&self) {
@@ -139,20 +145,26 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
             .compare_exchange(last, now, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            self.limiter.retain_recent();
-            #[cfg(test)]
-            self.sweeps.fetch_add(1, Ordering::Relaxed);
+            self.sweep(SweepTrigger::Interval);
         }
     }
+}
 
-    #[cfg(test)]
-    pub(crate) fn tracked_keys(&self) -> usize {
-        self.limiter.len()
-    }
+/// What ran a sweep, for its TRACE event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SweepTrigger {
+    /// A check found the sweep interval passed.
+    Interval,
+    /// The product called `retain_recent`.
+    Explicit,
+}
 
-    #[cfg(test)]
-    pub(crate) fn sweeps(&self) -> u64 {
-        self.sweeps.load(Ordering::Relaxed)
+impl SweepTrigger {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interval => "interval",
+            Self::Explicit => "explicit",
+        }
     }
 }
 
@@ -246,11 +258,6 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
         let key = raw_key.trim().to_ascii_lowercase();
         self.limiter.check(&key).await.err()
     }
-
-    #[cfg(test)]
-    pub(crate) fn sweeping(&self) -> &SweepingKeyedLimiter<String, C> {
-        self.limiter.process_for_tests()
-    }
 }
 
 /// Why a transport refused a request before any quota check, for its DEBUG event.
@@ -335,5 +342,7 @@ pub fn rate_limit_quota(limit: GcraLimitConfig) -> Quota {
         .allow_burst(limit.burst_size())
 }
 
+#[cfg(test)]
+pub(crate) mod sweep_probe;
 #[cfg(test)]
 mod tests;
