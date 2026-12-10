@@ -88,7 +88,8 @@ fn rfc4331_3_4_values_are_octets() {
 
 /// RFC 4331 §3 and §4: "The value of this property is protected", and "a 403 Forbidden response
 /// is RECOMMENDED for attempts to write" it. The atomic PROPPATCH plan refuses the whole request:
-/// 403 for the quota property, 424 for the property beside it.
+/// 403 for the quota property, 424 for the property beside it. The `DAV:cannot-modify-protected-property`
+/// body the same sections ask for ("SHOULD") is not built yet: AsterForge#661.
 #[test]
 fn rfc4331_3_4_quota_properties_are_protected() {
     let snapshot = live_snapshot();

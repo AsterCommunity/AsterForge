@@ -144,7 +144,9 @@ pub enum DavMutationStepError {
         /// Side of the step whose resource would exceed the quota.
         role: DavMutationTargetRole,
     },
-    /// The commit failed with a concrete resource status.
+    /// The commit failed with a concrete resource status. A quota refusal is
+    /// [`Self::QuotaExceeded`] instead: a `Status` of 507 carries no `DAV:quota-not-exceeded`, so
+    /// it says "storage failed" without saying why.
     Status {
         /// Side of the step whose resource failed.
         role: DavMutationTargetRole,
@@ -154,7 +156,9 @@ pub enum DavMutationStepError {
 }
 
 impl DavMutationStepError {
-    /// Creates a status failure of the resource on the `role` side.
+    /// Creates a status failure of the resource on the `role` side. A quota refusal goes through
+    /// [`Self::from_backend`] or [`Self::QuotaExceeded`], which carry the RFC 4331 precondition;
+    /// `status(role, 507)` does not.
     #[must_use]
     pub const fn status(role: DavMutationTargetRole, status: u16) -> Self {
         Self::Status { role, status }
@@ -227,6 +231,16 @@ fn lock_side(
         DavMutationOperation::Copy | DavMutationOperation::Move => {
             DavMutationTargetRole::Destination
         }
+    }
+}
+
+/// The failure of `path` that a typed backend failure becomes: a quota refusal keeps its
+/// `DAV:quota-not-exceeded` precondition ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)),
+/// any other kind is its canonical status.
+fn backend_failure(path: DavPath, kind: DavBackendErrorKind) -> DavMutationFailure {
+    match kind {
+        DavBackendErrorKind::QuotaExceeded => DavMutationFailure::quota_exceeded(path),
+        kind => DavMutationFailure::status(path, backend_status(kind).as_u16()),
     }
 }
 

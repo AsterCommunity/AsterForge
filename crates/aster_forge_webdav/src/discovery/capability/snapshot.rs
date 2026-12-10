@@ -166,11 +166,9 @@ impl DavCapabilitySnapshot {
             )
         };
         Ok(match method {
-            // The sabre/dav partial update streams its content into the range write, as a PUT
-            // does. A PATCH that is not declared never reaches a body.
-            DavMethod::Patch => (self.declaration.writes.private_update_range
-                != DavPrivateUpdateRangeCapability::Disabled)
-                .then_some(DavBodyPolicy::Stream),
+            // A dispatched PATCH is the sabre/dav partial update (planning refuses a PATCH
+            // without it), which streams its content into the range write as a PUT does.
+            DavMethod::Patch => Some(DavBodyPolicy::Stream),
             DavMethod::Mkcol => Some(extension_kind().map_or(DavBodyPolicy::Empty, |kind| {
                 extension_body_policy(kind, xml_limit)
             })),

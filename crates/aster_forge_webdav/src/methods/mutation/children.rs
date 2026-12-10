@@ -16,7 +16,7 @@ use crate::{
 use super::executor::propagate_frame_failure;
 use super::{
     Child, DavMutationExecutorLimits, DavMutationStop, DavMutationTargetRole, Frame, Work,
-    backend_status,
+    backend_failure,
 };
 
 pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>(
@@ -259,10 +259,7 @@ pub(super) fn record_directory_read_failure(
                 *stop = Some(stop_from_traversal(error));
                 return;
             }
-            failures.push(DavMutationFailure::status(
-                path,
-                backend_status(error.kind).as_u16(),
-            ));
+            failures.push(backend_failure(path, error.kind));
         }
     }
 }

@@ -306,3 +306,41 @@ fn rfc4331_6_a_copy_over_quota_answers_507_with_quota_not_exceeded() {
         assert!(xml.contains("<D:quota-not-exceeded/>"), "{xml}");
     });
 }
+
+/// RFC 4331 §6: a quota refusal the enumerator reports while listing a member collection keeps its
+/// precondition in that member's 207 entry, as a refused step does.
+#[test]
+fn rfc4331_6_a_listing_over_quota_keeps_quota_not_exceeded() {
+    futures::executor::block_on(async {
+        let enumerator = Enumerator::default()
+            .with(
+                "/source/",
+                vec![Entry::collection("full"), Entry::file("small.txt")],
+            )
+            .with("/destination/", vec![])
+            .refusing("/source/full/", DavBackendErrorKind::QuotaExceeded);
+
+        let outcome = execute_recursive_mutation(
+            request(DavMutationOperation::Copy),
+            &enumerator,
+            &Port::default(),
+            &DavNeverCancelled,
+            limits(16, 16, 4, 4, 8),
+        )
+        .await;
+
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(outcome.failures[0].path().as_str(), "/source/full/");
+        let response =
+            mutation_outcome_response("/webdav", &outcome, DavMultiStatusLimits::default())
+                .unwrap();
+        assert_eq!(response.status, StatusCode::MULTI_STATUS);
+        let DavResponseBody::Bytes(body) = response.body else {
+            panic!("a partial COPY answers a buffered 207");
+        };
+        let xml = String::from_utf8(body.to_vec()).unwrap();
+        assert!(xml.contains("/webdav/source/full/"), "{xml}");
+        assert!(xml.contains("HTTP/1.1 507 Insufficient Storage"), "{xml}");
+        assert!(xml.contains("quota-not-exceeded"), "{xml}");
+    });
+}
