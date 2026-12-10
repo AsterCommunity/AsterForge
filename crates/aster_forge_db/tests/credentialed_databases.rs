@@ -14,7 +14,7 @@ async fn connect(
     config: &DatabaseConfig,
 ) -> Result<sea_orm::DatabaseConnection, aster_forge_db::DbOpenError> {
     config
-        .connect()
+        .opener()
         .open()
         .await
         .map(|handles| handles.writer().clone())

@@ -21,7 +21,7 @@ async fn sqlite_db() -> DatabaseConnection {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .expect("sqlite memory database should connect")

@@ -1818,14 +1818,22 @@ cutover: stop old instances before the new one migrates. (#139)
     `DatabaseConfigInput::resolve` or a literal, its `url` with `DatabaseUrl::credentials` or
     `.into()`), and the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
     `utc_date_time_column`).
-  - The `Database` unit struct is removed: open with `config.connect().metrics(..).open().await`
-    (`DatabaseConfig::connect`), not `Database::connect(&config)`, which shared its name with
-    `sea_orm::Database::connect`.
-  - `execute_sqlite_statements` returns the driver's `DbErr` unchanged, with its classification,
-    and logs its context at WARN, instead of rewriting the error into a `DbErr::Custom` string.
+  - The `Database` unit struct is removed: open with `config.opener().metrics(..).open().await`,
+    not `Database::connect(&config)`, which shared its name with `sea_orm::Database::connect`.
+  - `SQLite` FTS5 search is `create_sqlite_fts(manager, &configs)` / `drop_sqlite_fts`, replacing
+    `sqlite_fts_up_statements` / `sqlite_fts_down_statements` + `execute_sqlite_statements(manager,
+    statements, context)` (now crate-private). `create_sqlite_fts` first checks with one query that
+    the `SQLite` has FTS5 and its `trigram` tokenizer (3.34.0) and refuses with a
+    `DbErr::Migration` naming what is missing; a failed statement is the driver's `DbErr`,
+    unchanged, instead of a `DbErr::Custom` string with the caller's context.
+  - `DatabaseConfig::opener()` (not `connect`, which `ForgeStore::connect` already means) returns
+    the `DatabaseOpen` builder: `config.opener().metrics(..).open().await`.
   - The transaction boundaries no longer require `E: Display` of the product's error.
-  - The `transaction` module documents which boundary to use (a table of the six entry points
-    with what each guarantees), and each boundary's documentation starts with when to use it.
+  - The `transaction` module documents which boundary to use: writes default to
+    `with_transaction_retry(RetryConfig::deadlock(), ..)` (any `PostgreSQL`/`MySQL` write may be a
+    deadlock victim); plain `with_transaction` is for work that must not run twice or only reads.
+    A table of the six entry points says what each guarantees, and each boundary's
+    documentation starts with when to use it.
 - **One `ForgeStore::connect` (breaking, #611, 47's D5)** — `connect(&ready, config)` is the one
   way to build a store; `connect_with` is gone, and a store without configuration
   (`Config = ()`) passes `()`: `AuditLogStore::connect(&ready, ())`. Migration: rename

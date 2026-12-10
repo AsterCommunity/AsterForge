@@ -53,7 +53,7 @@ fn config(url: &str, pool_size: u32) -> DatabaseConfig {
 
 async fn open_with(url: &str, pool_size: u32, recorder: &Arc<Capture>) -> DbHandles {
     config(url, pool_size)
-        .connect()
+        .opener()
         .metrics(recorder.clone())
         .open()
         .await
@@ -80,7 +80,7 @@ async fn handles_without_a_recorder_record_nothing() {
     let recorder = Arc::new(Capture::default());
     let with = open_with("sqlite::memory:", 1, &recorder).await;
     let without = config("sqlite::memory:", 1)
-        .connect()
+        .opener()
         .open()
         .await
         .unwrap()

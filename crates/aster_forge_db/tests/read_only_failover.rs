@@ -231,7 +231,7 @@ async fn pool(url: &str) -> DbHandles {
         pool_size: 1,
         retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
     };
-    Box::pin(config.connect().open())
+    Box::pin(config.opener().open())
         .await
         .expect("open the pool")
         .attach_reader()

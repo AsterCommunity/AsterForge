@@ -87,7 +87,7 @@ async fn fixture() -> (DatabaseConnection, Arc<StatementLog>) {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .metrics(log.clone())
     .open()
     .await

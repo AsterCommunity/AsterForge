@@ -520,16 +520,16 @@ let config = aster_forge_db_migration::SqliteFtsConfig {
     delete_trigger: "trg_documents_search_fts_ad",
     update_trigger: "trg_documents_search_fts_au",
 };
-let statements = aster_forge_db_migration::sqlite_fts_up_statements(&config)?;
-aster_forge_db_migration::execute_sqlite_statements(
-    manager,
-    statements,
-    "create document search acceleration",
-)
-.await?;
+aster_forge_db_migration::create_sqlite_fts(manager, &[config]).await?;
+// down: aster_forge_db_migration::drop_sqlite_fts(manager, &[config]).await?;
 ```
 
-`sqlite_fts_up_statements` 以源表的 `id` 列作为 FTS `rowid`（以其他列为键的版本没有产品在用，#611 删掉了，真有需要时再加）。
+`create_sqlite_fts` 先用一条查询（`sqlite_compileoption_used('ENABLE_FTS5')` 和 `sqlite_version()`）确认这个
+SQLite 有 FTS5 和它的 `trigram` 分词器（3.34.0 起），缺了就在执行任何语句之前返回 `DbErr::Migration`，写明缺什么、
+怎么办（#611）；然后建虚表、从源表回填、加同步 trigger，以源表的 `id` 列作为 FTS `rowid`（以其他列为键的版本没有产品在用，
+#611 删掉了，真有需要时再加）。`drop_sqlite_fts` 反过来删 trigger 和虚表。语句失败时返回驱动的原始 `DbErr`，带着分类，
+不改写成字符串，也不附加提示文本（原来的 `execute_sqlite_statements(manager, statements, context)` 和两个生成语句的函数
+不再公开）。
 
 生成 raw SQL 的 builder 会拒绝空字段列表，以及不是 plain identifier 的名称（`is_plain_identifier`：ASCII 字母、数字和下划线，不以数字开头，1 到 63 字节），避免把不受约束的字符串直接拼入 migration SQL。
 

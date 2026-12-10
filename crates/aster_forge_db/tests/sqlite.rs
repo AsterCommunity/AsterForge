@@ -15,7 +15,7 @@ async fn connect(
     config: &DatabaseConfig,
 ) -> Result<sea_orm::DatabaseConnection, aster_forge_db::DbOpenError> {
     config
-        .connect()
+        .opener()
         .open()
         .await
         .map(|handles| handles.writer().clone())
@@ -52,7 +52,7 @@ async fn pool_metrics_read_native_snapshot_without_inventing_reader() {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .metrics(recorder.clone())
     .open()
     .await

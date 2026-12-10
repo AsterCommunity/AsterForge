@@ -55,7 +55,7 @@ pub async fn prepare_database_handles(
     instance: aster_forge_utils::id::RuntimeId,
     clock: aster_forge_db::clock::Clock,
 ) -> Result<PreparedDatabase> {
-    let mut open = database.connect();
+    let mut open = database.opener();
     if let Some(provider) = metrics.provider() {
         let db_metrics = aster_forge_metrics::DbClientMetrics::new(&provider)
             .map_err(|error| crate::errors::AppError::Config(error.to_string()))?;

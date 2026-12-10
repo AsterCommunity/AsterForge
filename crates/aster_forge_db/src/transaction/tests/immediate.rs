@@ -21,7 +21,7 @@ async fn writer_pool(database: &SqliteTestDatabase) -> DatabaseConnection {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .expect("sqlite writer should connect")
@@ -285,7 +285,7 @@ async fn a_write_transaction_on_the_reader_fails_at_begin() {
         pool_size: 2,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .expect("sqlite writer should connect");

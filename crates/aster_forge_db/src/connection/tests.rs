@@ -250,7 +250,7 @@ async fn uncompiled_backends_are_refused_before_connecting() {
             retry_count: 10,
         };
         let started = std::time::Instant::now();
-        let error = config.connect().open().await.unwrap_err();
+        let error = config.opener().open().await.unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert!(
             matches!(&error, crate::DbOpenError::Config(problem) if expected(problem)),
@@ -326,7 +326,7 @@ async fn unsupported_schemes_are_rejected_before_connecting() {
             retry_count: 10,
         };
         let started = std::time::Instant::now();
-        let error = config.connect().open().await.unwrap_err();
+        let error = config.opener().open().await.unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
         assert!(
             matches!(&error, crate::DbOpenError::Config(problem) if expected(problem)),
@@ -411,7 +411,7 @@ async fn invalid_credentialed_database_url_is_a_typed_configuration_error() {
     };
     config.retry_count = 10;
 
-    let error = config.connect().open().await.unwrap_err();
+    let error = config.opener().open().await.unwrap_err();
     assert!(
         matches!(
             error,
@@ -653,7 +653,7 @@ async fn sqlite_connector_accepts_windows_style_urls() {
         pool_size: 10,
         retry_count: 3,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .expect("sqlite connection should succeed for Windows-style URL")
@@ -677,7 +677,7 @@ async fn sqlite_memory_handles_use_single_connection() {
         retry_count: 0,
     };
     let handles = cfg
-        .connect()
+        .opener()
         .open()
         .await
         .expect("sqlite memory writer should connect")
@@ -707,7 +707,7 @@ async fn sqlite_reader_pool_is_query_only() {
         retry_count: 0,
     };
     let handles = cfg
-        .connect()
+        .opener()
         .open()
         .await
         .expect("sqlite writer should connect")
@@ -748,7 +748,7 @@ async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         retry_count: 0,
     };
     let handles = cfg
-        .connect()
+        .opener()
         .open()
         .await
         .expect("sqlite writer should connect")
@@ -823,7 +823,7 @@ async fn sqlite_and_single_handles_have_no_dedicated_connection() {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .unwrap()

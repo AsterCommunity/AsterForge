@@ -63,7 +63,7 @@ pub async fn recorded_connection(
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .metrics(recorder)
     .open()
     .await

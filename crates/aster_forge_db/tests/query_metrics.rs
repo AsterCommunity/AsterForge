@@ -1,4 +1,4 @@
-//! `(..).connect().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
+//! `(..).opener().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
 //! `aster_forge_db`'s own recorder trait, with no metrics backend involved.
 use aster_forge_db::{
     DatabaseConfig, DbHandles, DbMetricBackend, DbMetricsRecorder, DbOpenError, DbOpenErrorKind,
@@ -54,7 +54,7 @@ const SQLITE: DbMetricBackend = DbMetricBackend::Sqlite;
 async fn with_metrics_every_query_is_recorded_with_backend_kind_and_outcome() {
     let capture = Arc::new(Capture::default());
     let db = config("sqlite::memory:", 1)
-        .connect()
+        .opener()
         .metrics(capture.clone())
         .open()
         .await
@@ -95,7 +95,7 @@ async fn with_metrics_every_query_is_recorded_with_backend_kind_and_outcome() {
 #[tokio::test]
 async fn without_metrics_the_handles_keep_no_recorder() {
     let db = config("sqlite::memory:", 1)
-        .connect()
+        .opener()
         .open()
         .await
         .unwrap()
@@ -116,7 +116,7 @@ async fn a_disabled_recorder_gets_no_query_callback() {
         ..Capture::default()
     });
     let db = config("sqlite::memory:", 1)
-        .connect()
+        .opener()
         .metrics(capture.clone())
         .open()
         .await
@@ -135,7 +135,7 @@ async fn the_attached_reader_records_through_the_writers_recorder() {
     let database = SqliteTestDatabase::new("query-metrics-attach");
     let capture = Arc::new(Capture::default());
     let db = (config(database.url(), 2))
-        .connect()
+        .opener()
         .metrics(capture.clone())
         .open()
         .await
@@ -182,7 +182,7 @@ async fn the_attached_reader_records_through_the_writers_recorder() {
 async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
     let database = SqliteTestDatabase::new("query-metrics-fresh");
     assert!(!database.path().exists());
-    let db = (config(database.url(), 3)).connect().open().await.unwrap();
+    let db = (config(database.url(), 3)).opener().open().await.unwrap();
     // The product's migration creates the schema on the writer first.
     db.writer()
         .execute_sql("CREATE TABLE settings (key text primary key)")
@@ -212,7 +212,7 @@ async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
 async fn attach_without_a_separate_reader_keeps_reading_through_the_writer() {
     // In-memory SQLite has no separate reader pool; a wrapped connection has no configuration.
     let opened = config("sqlite::memory:", 4)
-        .connect()
+        .opener()
         .open()
         .await
         .unwrap()
@@ -269,7 +269,7 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
     ] {
         assert!(config.validate().is_err());
         let started = std::time::Instant::now();
-        let error = config.connect().open().await.unwrap_err();
+        let error = config.opener().open().await.unwrap_err();
         assert!(matches!(error, DbOpenError::Config(_)), "{error}");
         assert_eq!(error.kind(), DbOpenErrorKind::Misconfigured);
         let text = std::error::Error::source(&error)
@@ -281,7 +281,7 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
     let valid = config("sqlite::memory:", 1);
     valid.validate().unwrap();
     valid
-        .connect()
+        .opener()
         .open()
         .await
         .unwrap()

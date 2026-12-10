@@ -122,7 +122,7 @@ async fn a_dropped_begin_rolls_back(url: &str, options: &str) {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .expect("connect");

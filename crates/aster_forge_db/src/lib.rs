@@ -436,8 +436,8 @@ impl DbErrorKind {
     }
 }
 
-/// Opening a database failed (#611): [`DatabaseConfig::validate`](connection::DatabaseConfig::validate)
-/// and [`DatabaseConfigInput`](connection::DatabaseConfigInput) refused the configuration,
+/// Opening a database failed (#611): [`DatabaseConfig::validate`]
+/// and [`DatabaseConfigInput`] refused the configuration,
 /// [`DatabaseOpen::open`] could not connect or refused the server, or
 /// [`DbWriter::attach_reader`] could not connect the reader. These happen at startup and stop it:
 /// none is retried by Forge after its connection retries, and `Display` says what the operator

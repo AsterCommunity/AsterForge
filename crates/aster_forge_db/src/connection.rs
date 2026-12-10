@@ -112,7 +112,7 @@ pub const DEFAULT_POOL_SIZE: u32 = 10;
 /// The default [`DatabaseConfig::retry_count`] and [`DatabaseConfigInput::retry_count`].
 pub const DEFAULT_RETRY_COUNT: u32 = 3;
 
-/// Database connection configuration: what [`DatabaseConfig::connect`] opens. The URL is always set;
+/// Database connection configuration: what [`DatabaseConfig::opener`] opens. The URL is always set;
 /// a product's `[database]` section is a [`DatabaseConfigInput`] that
 /// [`DatabaseConfigInput::resolve`] turns into this.
 #[derive(Clone, Debug)]
@@ -126,7 +126,7 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// Checks the configuration without connecting. [`DatabaseConfig::connect`]'s `open` runs this
+    /// Checks the configuration without connecting. [`DatabaseConfig::opener`]'s `open` runs this
     /// first, so a bad configuration fails before any retry loop.
     ///
     /// # Errors
@@ -321,7 +321,7 @@ fn validate_pool_size(pool_size: u32) -> std::result::Result<(), DbConfigProblem
     Ok(())
 }
 
-/// Opening database handles ([`DatabaseConfig::connect`]) wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
+/// Opening database handles ([`DatabaseConfig::opener`]) wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
 /// and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
 /// serialization is explicit, while read-only handles can still be split out when the URL supports
 /// it.
@@ -331,7 +331,7 @@ fn validate_pool_size(pool_size: u32) -> std::result::Result<(), DbConfigProblem
 /// #     config: &aster_forge_db::DatabaseConfig,
 /// #     recorder: aster_forge_db::SharedDbMetricsRecorder,
 /// # ) -> Result<(), aster_forge_db::DbOpenError> {
-/// let writer = config.connect().metrics(recorder).open().await?;
+/// let writer = config.opener().metrics(recorder).open().await?;
 /// // ... run migrations on writer.writer() ...
 /// let db = writer.attach_reader().await?;
 /// db.record_pool_metrics("main");
@@ -339,11 +339,12 @@ fn validate_pool_size(pool_size: u32) -> std::result::Result<(), DbConfigProblem
 /// # }
 /// ```
 impl DatabaseConfig {
-    /// Starts opening a database from this configuration (#611: the `Database` unit struct that
-    /// only carried this function is gone). Without [`DatabaseOpen::metrics`] the handles record
+    /// The builder that opens a database from this configuration: `.metrics(..)` optionally,
+    /// then `.open().await` (#611: the `Database` unit struct that only carried this function is
+    /// gone; `opener`, not `connect`, because `ForgeStore::connect` already means something else). Without [`DatabaseOpen::metrics`] the handles record
     /// no database metrics.
     #[must_use = "call .open().await to connect"]
-    pub fn connect(&self) -> DatabaseOpen {
+    pub fn opener(&self) -> DatabaseOpen {
         DatabaseOpen {
             config: self.clone(),
             metrics: None,
@@ -351,7 +352,7 @@ impl DatabaseConfig {
     }
 }
 
-/// Builder returned by [`DatabaseConfig::connect`].
+/// Builder returned by [`DatabaseConfig::opener`].
 #[derive(Clone)]
 #[must_use = "call .open().await to connect"]
 pub struct DatabaseOpen {

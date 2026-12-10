@@ -125,7 +125,7 @@ async fn contract(db: &DatabaseConnection, url: &str) {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .metrics(log.clone())
     .open()
     .await
@@ -411,7 +411,7 @@ async fn locked_table(db: &DatabaseConnection, url: &str) {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .unwrap()
@@ -475,7 +475,7 @@ async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .unwrap()

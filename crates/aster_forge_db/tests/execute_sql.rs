@@ -78,7 +78,7 @@ fn assert_duplicate_key(error: &DbErr) {
 async fn records_every_call(url: &str, backend: DbMetricBackend) {
     let capture = Arc::new(Capture::default());
     let db = config(url)
-        .connect()
+        .opener()
         .metrics(capture.clone())
         .open()
         .await
@@ -184,7 +184,7 @@ async fn the_unprepared_path_runs_what_the_prepared_protocol_refuses(
 ) {
     let capture = Arc::new(Capture::default());
     let db = config(url)
-        .connect()
+        .opener()
         .metrics(capture.clone())
         .open()
         .await
@@ -238,7 +238,7 @@ mod sqlite {
     async fn a_script_through_execute_sql_is_one_metric() {
         let capture = Arc::new(Capture::default());
         let db = config("sqlite::memory:")
-            .connect()
+            .opener()
             .metrics(capture.clone())
             .open()
             .await

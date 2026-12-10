@@ -31,7 +31,7 @@ async fn pool(url: &str) -> DatabaseConnection {
         pool_size: 4,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .expect("test database should connect")
