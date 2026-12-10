@@ -1,11 +1,11 @@
 use aster_forge_events::EventConnectionState;
 
 use super::message::{ConfigReloadWorkerConfig, handle_config_reload_notification};
+use super::supervisor::ConfigReloadReconnectPolicy;
 use super::{
-    ConfigChangeNotifier, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadReconnectPolicy,
-    ConfigReloadSource, ConfigReloadStatus, ConfigSyncBackend, ConfigSyncConfig,
-    ConfigSyncEndpoint, ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
-    build_config_sync_runtime, config_reload_reconnect_delay,
+    ConfigChangeNotifier, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadSource,
+    ConfigReloadStatus, ConfigSyncBackend, ConfigSyncConfig, ConfigSyncEndpoint, ConfigSyncRuntime,
+    InMemoryConfigNotifier, SharedConfigChangeNotifier, build_config_sync_runtime,
 };
 use crate::ConfigCoreError;
 use aster_forge_events::EventConnectionObservation;
@@ -90,11 +90,11 @@ impl ScriptedConfigNotifier {
 
 #[async_trait::async_trait]
 impl ConfigChangeNotifier for ScriptedConfigNotifier {
-    async fn publish_reload(&self, _message: ConfigReloadMessage) -> super::Result<()> {
+    async fn publish_reload(&self, _message: ConfigReloadMessage) -> crate::Result<()> {
         Ok(())
     }
 
-    async fn subscribe(&self) -> super::Result<super::ConfigNotification> {
+    async fn subscribe(&self) -> crate::Result<super::ConfigNotification> {
         self.subscribe_attempts.fetch_add(1, Ordering::SeqCst);
         let step = self
             .steps
@@ -130,6 +130,25 @@ impl TestConnectionObserver {
     pub(super) fn snapshot(&self) -> Vec<EventConnectionObservation> {
         self.observations.lock().unwrap().clone()
     }
+}
+
+/// The subscription `runtime.reload_subscription(check, reconcile, reload)` builds, reconnecting
+/// with `policy` instead of the production one.
+pub(super) fn with_policy<'a, R, F>(
+    runtime: &ConfigSyncRuntime,
+    check: super::ConfigCheck<'a>,
+    reconcile: R,
+    reload: F,
+    policy: ConfigReloadReconnectPolicy,
+) -> super::ConfigReloadSubscription<'a, R, F> {
+    super::ConfigReloadSubscription::new(
+        runtime.notifier().cloned(),
+        runtime.worker_config(),
+        check,
+        reconcile,
+        reload,
+        policy,
+    )
 }
 
 fn zero_reconnect_policy() -> ConfigReloadReconnectPolicy {

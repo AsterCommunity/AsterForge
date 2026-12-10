@@ -555,6 +555,7 @@ impl ConfigRegistry {
 
     /// Whether the setting `key` has a dependency validator, which reads other stored values: a
     /// store checks it against its rows, and any other setting against none.
+    #[cfg(feature = "store")]
     pub(crate) fn has_dependency_validator(&self, key: &str) -> bool {
         self.get(key)
             .is_some_and(|definition| definition.dependency_validator.is_some())

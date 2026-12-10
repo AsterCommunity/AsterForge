@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use aster_forge_logging::StartupNotes;
 use toml_edit::{DocumentMut, Entry, Key, TableLike};
 
-use crate::file::write::{self, ConfigFileError, Pauses, Rewrite};
+use crate::file::write::{self, ConfigFileError, NoHooks, Rewrite};
 
 mod logging;
 
@@ -394,7 +394,7 @@ fn run_migrations(
 ) -> Result<Migrated, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
-    let rewritten = write::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
+    let rewritten = write::rewrite(path, &Migrations(plan), Some(clock), &mut NoHooks)?;
     Ok(Migrated {
         applied: rewritten.applied.unwrap_or_default(),
         backup: rewritten.backup,

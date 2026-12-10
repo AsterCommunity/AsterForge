@@ -36,7 +36,7 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
     let generate = fixed!("generated-value");
-    let error = ensure_with_pauses(
+    let error = ensure_with_hooks(
         &path,
         &[mfa(generate)],
         "",
@@ -98,7 +98,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
     let mut notes = StartupNotes::new();
     let report = logs
         .capture(|| {
-            ensure_with_pauses(
+            ensure_with_hooks(
                 &path,
                 &[mfa(fixed!("must-not-generate"))],
                 "",

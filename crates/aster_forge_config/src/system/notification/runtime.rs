@@ -7,7 +7,7 @@ use crate::Result;
 use super::check::ConfigCheck;
 use super::message::{ConfigReloadMessage, ConfigReloadWorkerConfig};
 use super::notifier::SharedConfigChangeNotifier;
-use super::supervisor::ConfigReloadSubscription;
+use super::supervisor::{ConfigReloadSubscription, default_config_reload_reconnect_policy};
 
 /// Namespaced runtime handle for cross-process config synchronization.
 ///
@@ -174,6 +174,7 @@ impl ConfigSyncRuntime {
             check,
             reconcile,
             reload,
+            default_config_reload_reconnect_policy(),
         )
     }
 }

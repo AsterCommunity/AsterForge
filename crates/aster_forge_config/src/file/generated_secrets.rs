@@ -43,9 +43,7 @@ use aster_forge_logging::StartupNotes;
 
 use toml_edit::{DocumentMut, value};
 
-use crate::file::write::{self, ConfigFileError, Pauses, Rewrite, TomlPosition};
-#[cfg(test)]
-use crate::file::write::{lock_path, parent_dir};
+use crate::file::write::{self, ConfigFileError, NoHooks, Rewrite, RewriteHooks, TomlPosition};
 
 #[cfg(unix)]
 mod file_access;
@@ -198,30 +196,24 @@ pub fn ensure_generated_secrets(
     env_sets_key: impl Fn(&[&str]) -> bool,
     notes: &mut StartupNotes,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
-    ensure_with_pauses(
-        path,
-        secrets,
-        template,
-        env_sets_key,
-        notes,
-        &mut Pauses::default(),
-    )
+    ensure_with_hooks(path, secrets, template, env_sets_key, notes, &mut NoHooks)
 }
 
-fn ensure_with_pauses(
+/// [`ensure_generated_secrets`] with the hooks of its write ([`RewriteHooks`]).
+fn ensure_with_hooks(
     path: &Path,
     secrets: &[GeneratedSecret<'_>],
     template: &str,
     env_sets_key: impl Fn(&[&str]) -> bool,
     notes: &mut StartupNotes,
-    pauses: &mut Pauses<'_>,
+    hooks: &mut dyn RewriteHooks,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
     let missing = MissingSecrets {
         secrets,
         template: parse_template(template, secrets)?,
         env_sets_key,
     };
-    let rewritten = write::rewrite(path, &missing, None, pauses)?;
+    let rewritten = write::rewrite(path, &missing, None, hooks)?;
     #[cfg(unix)]
     let file_access = rewritten
         .opened

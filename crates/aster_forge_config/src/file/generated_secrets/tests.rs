@@ -6,6 +6,7 @@ use aster_forge_logging::{Level, StartupNotes};
 use aster_forge_test::temp::TestTempDir;
 
 use super::*;
+use crate::file::write::{lock_path, parent_dir};
 
 const ENV: &[&str] = &["auth", "mfa_secret_key"];
 
@@ -18,6 +19,59 @@ macro_rules! fixed {
 
 fn no_env(_: &[&str]) -> bool {
     false
+}
+
+/// The pause points of a test's write, and a directory sync that fails: the test's
+/// [`RewriteHooks`].
+#[derive(Default)]
+pub(super) struct Pauses<'a> {
+    /// After the lock-free read found something to write, before the lock.
+    pub(super) before_lock: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the temporary file is written and synced, before it is renamed or linked into place.
+    pub(super) before_publish: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the file is in place, before the directory sync, while the lock is held.
+    pub(super) after_rename: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the directory sync, before the lock is released.
+    pub(super) after_sync: Option<Box<dyn FnOnce() + 'a>>,
+    /// On the read path, when the shared lock was found held by a writer, before waiting for it.
+    pub(super) shared_lock_contended: Option<Box<dyn FnOnce() + 'a>>,
+    /// Makes every directory sync fail, to test both failure policies.
+    pub(super) fail_directory_sync: bool,
+}
+
+fn run(pause: &mut Option<Box<dyn FnOnce() + '_>>) {
+    if let Some(pause) = pause.take() {
+        pause();
+    }
+}
+
+impl RewriteHooks for Pauses<'_> {
+    fn shared_lock_contended(&mut self) {
+        run(&mut self.shared_lock_contended);
+    }
+
+    fn before_lock(&mut self) {
+        run(&mut self.before_lock);
+    }
+
+    fn before_publish(&mut self) {
+        run(&mut self.before_publish);
+    }
+
+    fn after_rename(&mut self) {
+        run(&mut self.after_rename);
+    }
+
+    fn after_sync(&mut self) {
+        run(&mut self.after_sync);
+    }
+
+    fn sync_directory(&self, directory: &std::path::Path) -> std::io::Result<()> {
+        if self.fail_directory_sync {
+            return Err(std::io::Error::other("injected directory sync failure"));
+        }
+        NoHooks.sync_directory(directory)
+    }
 }
 
 const NO_NOTES: [(Level, String); 0] = [];

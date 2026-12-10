@@ -121,7 +121,7 @@ fn concurrent_first_starts_use_one_file_and_one_secret() {
                 let mut arrival = meeting.arrival();
                 // A different value in each thread, from a closure that captures nothing.
                 let generate = || format!("value-from-{:?}", std::thread::current().id());
-                ensure_with_pauses(
+                ensure_with_hooks(
                     &path,
                     &[mfa(generate)],
                     TEMPLATE,
@@ -256,7 +256,7 @@ fn a_failed_sync_of_a_new_directory_is_an_error() {
     let dir = TestTempDir::new("generated-secrets-create-sync");
     let path = dir.join("data").join("config.toml");
     let generate = fixed!("generated");
-    let error = ensure_with_pauses(
+    let error = ensure_with_hooks(
         &path,
         &[mfa(generate)],
         TEMPLATE,
@@ -331,7 +331,7 @@ fn a_file_created_outside_the_lock_while_publishing_is_kept() {
     ] {
         let path = dir.join(name);
         let generate = fixed!("generated-value");
-        let report = ensure_with_pauses(
+        let report = ensure_with_hooks(
             &path,
             &[mfa(generate)],
             TEMPLATE,
@@ -379,7 +379,7 @@ fn without_a_link_a_new_file_is_refused_with_what_to_do() {
     let dir = TestTempDir::new("generated-secrets-create-no-link");
     let path = dir.join("config.toml");
     let generate = fixed!("generated-value");
-    let error = ensure_with_pauses(
+    let error = ensure_with_hooks(
         &path,
         &[mfa(generate)],
         TEMPLATE,

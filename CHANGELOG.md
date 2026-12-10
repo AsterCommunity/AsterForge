@@ -1847,6 +1847,11 @@ cutover: stop old instances before the new one migrates. (#139)
     `TransformFn` type) a `fn(&mut dyn TableLike) -> Result<(), TransformRefusal>`: a declaration
     is a constant whose function captures nothing. Pass the function or a non-capturing closure
     without `&` (AsterYggdrasil `src/config/loader.rs`).
+  - No test code in the production paths (#613): the `config.toml` write path takes its test
+    hooks through a crate-private trait whose production implementation does nothing (the
+    `#[cfg(test)]` directory-sync failure field and branch are gone), and the reload
+    subscription's reconnect policy is a constructor argument instead of a `#[cfg(test)]`
+    setter. No public API change.
   - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
     `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products

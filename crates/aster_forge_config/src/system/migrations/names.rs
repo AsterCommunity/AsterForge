@@ -31,20 +31,3 @@ pub(crate) const UPDATED_AT: &str = "updated_at";
 pub(crate) const UPDATED_BY: &str = "updated_by";
 /// Unique index name for configuration keys.
 pub(crate) const KEY_UNIQUE_INDEX: &str = "idx_aster_forge_system_config_key_unique";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    ID,
-    KEY,
-    VALUE,
-    VALUE_TYPE,
-    REQUIRES_RESTART,
-    IS_SENSITIVE,
-    SOURCE,
-    VISIBILITY,
-    NAMESPACE,
-    CATEGORY,
-    DESCRIPTION,
-    UPDATED_AT,
-    UPDATED_BY,
-];

@@ -1,10 +1,10 @@
 use super::ConfigReloadMessage;
 use super::supervisor::ConfigReloadReconnectPolicy;
-use super::tests::rid;
 use super::tests::{
     OTHER_NAMESPACE, ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestConnectionObserver,
     TestReloadObserver, quiet_check, runtime,
 };
+use super::tests::{rid, with_policy};
 use crate::{ConfigCoreError, Result};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use std::sync::{
@@ -114,19 +114,23 @@ impl Worker {
                 let store = store.clone();
                 async move { store.load(Call::Reload(message)).await }
             };
-            runtime(worker_notifier, TEST_NAMESPACE, "local")
-                .reload_subscription(quiet_check(), &mut reconcile_callback, &mut reload)
-                .reconnect_policy(ConfigReloadReconnectPolicy {
+            with_policy(
+                &runtime(worker_notifier, TEST_NAMESPACE, "local"),
+                quiet_check(),
+                &mut reconcile_callback,
+                &mut reload,
+                ConfigReloadReconnectPolicy {
                     initial_delay: Duration::from_millis(100),
                     max_delay: Duration::from_millis(400),
                     stable_reset_after: Duration::from_secs(30),
                     jitter_min_percent: 100,
                     jitter_max_percent: 100,
-                })
-                .reload_observer(worker_reload_observer.as_ref())
-                .connection_observer(worker_connection_observer.as_ref())
-                .run(worker_shutdown)
-                .await
+                },
+            )
+            .reload_observer(worker_reload_observer.as_ref())
+            .connection_observer(worker_connection_observer.as_ref())
+            .run(worker_shutdown)
+            .await
         });
         Self {
             shutdown,

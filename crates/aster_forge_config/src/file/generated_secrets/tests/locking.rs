@@ -20,7 +20,7 @@ fn a_start_failing_before_the_meeting_does_not_hang_the_others() {
                 let mut arrival = meeting.arrival();
                 let generate = fixed!("generated");
                 // Like the concurrent test: the failing start panics here.
-                ensure_with_pauses(
+                ensure_with_hooks(
                     &path,
                     &[mfa(generate)],
                     "",
@@ -64,7 +64,7 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
             let synced = Arc::clone(&synced);
             move || {
                 let generate = fixed!("written-value");
-                ensure_with_pauses(
+                ensure_with_hooks(
                     path,
                     &[mfa(generate)],
                     "",
@@ -100,7 +100,7 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
             let synced = Arc::clone(&synced);
             move || {
                 let generate = fixed!("must-not-generate");
-                let report = ensure_with_pauses(
+                let report = ensure_with_hooks(
                     reader_path,
                     &[mfa(generate)],
                     "",
@@ -212,7 +212,7 @@ fn a_file_completed_and_made_read_only_while_waiting_for_the_lock_is_used() {
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
     let generate = fixed!("must-not-generate");
-    let report = ensure_with_pauses(
+    let report = ensure_with_hooks(
         &path,
         &[mfa(generate)],
         "",

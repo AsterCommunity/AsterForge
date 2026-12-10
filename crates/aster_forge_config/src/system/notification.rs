@@ -25,11 +25,6 @@ pub use supervisor::{
 };
 
 #[cfg(test)]
-use crate::Result;
-#[cfg(test)]
-use supervisor::{ConfigReloadReconnectPolicy, config_reload_reconnect_delay};
-
-#[cfg(test)]
 mod check_tests;
 #[cfg(test)]
 mod error_tests;

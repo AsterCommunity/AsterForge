@@ -180,7 +180,7 @@ fn concurrent_starts_agree_on_one_key_and_never_corrupt_the_file() {
                 let mut arrival = meeting.arrival();
                 // A different value in each thread, from a closure that captures nothing.
                 let generate = || format!("value-from-{:?}", std::thread::current().id());
-                let report = ensure_with_pauses(
+                let report = ensure_with_hooks(
                     &path,
                     &[mfa(generate)],
                     "",

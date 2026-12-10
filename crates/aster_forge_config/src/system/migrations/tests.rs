@@ -19,15 +19,28 @@ use crate::system::SystemConfigStore;
 use crate::system::store::entity;
 
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
+/// Every column, in table order.
+const COLUMNS: &[&str] = &[
+    names::ID,
+    names::KEY,
+    names::VALUE,
+    names::VALUE_TYPE,
+    names::REQUIRES_RESTART,
+    names::IS_SENSITIVE,
+    names::SOURCE,
+    names::VISIBILITY,
+    names::NAMESPACE,
+    names::CATEGORY,
+    names::DESCRIPTION,
+    names::UPDATED_AT,
+    names::UPDATED_BY,
+];
+
 #[test]
 fn the_entity_uses_the_migration_names() {
     let spec = TableSpec::of::<entity::Entity>();
     assert_eq!(spec.table(), names::TABLE);
-    assert_eq!(
-        spec.columns(),
-        names::COLUMNS,
-        "entity columns, in table order"
-    );
+    assert_eq!(spec.columns(), COLUMNS, "entity columns, in table order");
 }
 
 /// The set is the config domain's, declares exactly the store's tables, and its entry names are a

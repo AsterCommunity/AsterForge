@@ -125,7 +125,7 @@ pub(super) const PERIODIC_CHECK: &str = "periodic_check";
 
 pub(super) type ConfigReloadReconnectPolicy = aster_forge_events::EventReconnectPolicy;
 
-fn default_config_reload_reconnect_policy() -> ConfigReloadReconnectPolicy {
+pub(super) fn default_config_reload_reconnect_policy() -> ConfigReloadReconnectPolicy {
     ConfigReloadReconnectPolicy {
         initial_delay: Duration::from_millis(250),
         max_delay: Duration::from_secs(30),
@@ -191,11 +191,12 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
         check: ConfigCheck<'a>,
         reconcile: R,
         reload: F,
+        reconnect_policy: ConfigReloadReconnectPolicy,
     ) -> Self {
         Self {
             notifier,
             config,
-            reconnect_policy: default_config_reload_reconnect_policy(),
+            reconnect_policy,
             check,
             reconcile,
             reload,
@@ -213,12 +214,6 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
     /// Reports each transport connection transition to `observer`.
     pub fn connection_observer(mut self, observer: &'a dyn EventConnectionObserver) -> Self {
         self.connection_observer = Some(observer);
-        self
-    }
-
-    #[cfg(test)]
-    pub(super) fn reconnect_policy(mut self, policy: ConfigReloadReconnectPolicy) -> Self {
-        self.reconnect_policy = policy;
         self
     }
 
@@ -448,14 +443,6 @@ where
         }
     }
     result
-}
-
-#[cfg(test)]
-pub(super) fn config_reload_reconnect_delay(
-    policy: ConfigReloadReconnectPolicy,
-    reconnect_attempt: u32,
-) -> Duration {
-    policy.reconnect_delay(reconnect_attempt)
 }
 
 fn observe_config_sync_connection(
