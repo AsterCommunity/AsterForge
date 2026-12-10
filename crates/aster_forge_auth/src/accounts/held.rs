@@ -117,7 +117,7 @@ pub struct TakenAddress<'t> {
 
 impl<'t> TakenAddress<'t> {
     /// The transaction, without an account, for a flow that goes on after the refusal.
-    #[cfg(feature = "flows")]
+    #[cfg(feature = "external")]
     pub(crate) fn into_auth(self) -> AuthTxn<'t, stage::Open, stage::NoAccount> {
         self.auth
     }

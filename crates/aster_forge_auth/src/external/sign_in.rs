@@ -1,0 +1,180 @@
+//! The external sign-in kernel (feature `external`): [`ExternalFlows`].
+//!
+//! A sign-in through a provider is three steps, two of them Forge's:
+//!
+//! 1. [`ExternalFlows::start_login`] asks the driver for the authorization URL and keeps the
+//!    login flow, bound to the browser by a `__Host-` cookie value ([`LoginStart`]).
+//! 2. [`ExternalFlows::begin_callback`] consumes that flow for the callback, in the browser that
+//!    started it ([`LoginCallback`]); the product exchanges the code with the driver, with no
+//!    transaction open.
+//! 3. [`ExternalFlows::finish_callback`] decides with the profile the driver returned
+//!    ([`ExternalSignIn`]), in a transaction that locks the account, then the product's provider
+//!    row ([`ExternalHooks::lock_provider_in`], the `Provider` stage), then the identity.
+//!
+//! An account is created only from an address the provider is authoritative for (proven) or
+//! reports verified (assumed); never from one it does not vouch for (the mail step, K8). A
+//! provider address never links to an existing account: its owner signs in and links.
+
+use crate::AuthTxn;
+use crate::accounts::AccountStoreError;
+use crate::flows::{AccountFlows, AccountHooks, FlowError};
+use crate::stage::Provider;
+use aster_forge_db::DbError;
+use aster_forge_db::retry::RetryConfig;
+use std::future::Future;
+
+use crate::external::store::{
+    ExternalAuthFlowStore, ExternalAuthStoreError, ExternalIdentityStore, ProviderId,
+};
+
+mod callback;
+mod create;
+mod link;
+mod mail_step;
+mod policy;
+mod start;
+#[cfg(all(test, feature = "migrations"))]
+mod tests;
+
+pub use callback::{ExternalRejection, ExternalSignIn, PendingLink, SignedInHow};
+pub use link::{LinkCompletion, LinkDescription, NotLinked};
+pub use mail_step::{EXTERNAL_MAIL_STEP, MailStepConfirmation, MailStepRejection, MailStepRequest};
+pub use policy::{AccountCreation, ProviderLock, ProviderPolicy};
+pub use start::{BrowserProofs, LoginCallback, LoginStart, MAX_BROWSER_PROOFS};
+
+/// The product's part of the external sign-in, beside its account hooks (one implementation).
+pub trait ExternalHooks: AccountHooks {
+    /// Locks the product's provider row `provider` (`mode`: shared for a sign-in, exclusive for
+    /// preparing an account in K9) and reads it again, at the `Provider` stage of the lock order,
+    /// just before the identity rows: a sign-in and a change to the provider can't miss each
+    /// other (G1). `None` when it is gone. Return its current policy, whatever the callback's
+    /// redirect saw.
+    fn lock_provider_in<H: crate::stage::Holder>(
+        &self,
+        txn: &AuthTxn<'_, Provider, H>,
+        provider: ProviderId,
+        mode: ProviderLock,
+    ) -> impl Future<Output = Result<Option<ProviderPolicy>, Self::Error>> + Send;
+}
+
+/// The external sign-in's own stores: linked identities and the login and pending flows. The
+/// account, link and allowance stores and the outbox wakeup are the account flows'.
+#[derive(Clone)]
+pub struct ExternalStores {
+    identities: ExternalIdentityStore,
+    flows: ExternalAuthFlowStore,
+}
+
+impl ExternalStores {
+    /// The stores of `ready`, which verified the external auth tables
+    /// ([`super::store::migrations`]). `ready` must be the one the account flows' stores
+    /// ([`crate::flows::FlowStores::connect`]) came from: the kernel's transactions run on the
+    /// account flows' database and its unlocked reads on these stores', so both must be the same
+    /// database.
+    ///
+    /// # Errors
+    ///
+    /// `StoreNotReady` when `ready` lacks a store's tables.
+    pub fn connect(
+        ready: &aster_forge_db::schema::ForgeReady,
+    ) -> Result<Self, aster_forge_db::schema::StoreNotReady> {
+        use aster_forge_db::schema::ForgeStore as _;
+        Ok(Self {
+            identities: ExternalIdentityStore::connect(ready, ())?,
+            flows: ExternalAuthFlowStore::connect(ready, ())?,
+        })
+    }
+
+    /// Deletes up to `limit` expired login and pending flows (upkeep: run it periodically), in
+    /// batches, each on its own; how many it deleted.
+    ///
+    /// # Errors
+    ///
+    /// The store's error; flows deleted before it stay deleted.
+    pub async fn delete_expired_flows(
+        &self,
+        limit: std::num::NonZeroU32,
+    ) -> Result<u64, ExternalAuthStoreError> {
+        self.flows.delete_expired(limit).await
+    }
+}
+
+/// The external sign-in flows, over the product's one [`AccountFlows`]: its hooks (which are
+/// also the [`ExternalHooks`]), stores, username policy and mail wakeup. Cheap to clone.
+pub struct ExternalFlows<H: ExternalHooks> {
+    stores: ExternalStores,
+    accounts: AccountFlows<H>,
+    retry: RetryConfig,
+}
+
+impl<H: ExternalHooks> Clone for ExternalFlows<H> {
+    fn clone(&self) -> Self {
+        Self {
+            stores: self.stores.clone(),
+            accounts: self.accounts.clone(),
+            retry: self.retry,
+        }
+    }
+}
+
+impl<H: ExternalHooks> ExternalFlows<H> {
+    /// The flows over `stores`, with the product's `accounts` flows: their hooks answer for the
+    /// provider and write the profile, their policy names the accounts it creates.
+    #[must_use]
+    pub fn new(stores: ExternalStores, accounts: AccountFlows<H>) -> Self {
+        Self {
+            stores,
+            accounts,
+            retry: RetryConfig::deadlock(),
+        }
+    }
+}
+
+/// Why an external flow failed. Nothing was written, unless a database error says the commit's
+/// outcome is unknown.
+#[derive(Debug, thiserror::Error)]
+pub enum ExternalFlowError<E> {
+    /// The external auth store failed.
+    #[error("the external auth store failed")]
+    Store(#[from] ExternalAuthStoreError),
+    /// The account store failed.
+    #[error("the account store failed")]
+    Accounts(#[from] AccountStoreError),
+    /// The account flows failed (creating the account, proving its address).
+    #[error("the account flows failed")]
+    Flow(#[from] FlowError<E>),
+    /// The product's hook failed.
+    #[error("the product's external auth hook failed")]
+    Hook(#[source] E),
+    /// A transaction failed.
+    #[error("the external sign-in transaction failed")]
+    Database(#[from] DbError),
+    /// The verification token store failed (the mail step's link).
+    #[error("the verification token store failed")]
+    Tokens(#[from] crate::verification::VerificationStoreError),
+    /// The cooldown store failed (the mail step's allowances).
+    #[error("the cooldown store failed")]
+    Cooldowns(#[from] crate::verification::CooldownStoreError),
+    /// The driver failed (starting the authorization).
+    #[error("the provider's driver failed")]
+    Driver(#[from] aster_forge_external_auth::ExternalAuthError),
+}
+
+impl<E: std::error::Error> ExternalFlowError<E> {
+    /// Whether retrying the transaction may succeed (a deadlock, a lost uniqueness race), with
+    /// `hook` judging the product's errors.
+    pub(crate) fn is_retryable(&self, hook: impl Fn(&E) -> bool) -> bool {
+        match self {
+            Self::Store(ExternalAuthStoreError::Database(error))
+            | Self::Database(error)
+            | Self::Tokens(crate::verification::VerificationStoreError::Database(error))
+            | Self::Cooldowns(crate::verification::CooldownStoreError::Database(error)) => {
+                error.is_retryable()
+            }
+            Self::Accounts(error) => error.is_retryable(),
+            Self::Flow(error) => error.is_retryable(&hook),
+            Self::Hook(error) => hook(error),
+            Self::Store(_) | Self::Driver(_) | Self::Tokens(_) | Self::Cooldowns(_) => false,
+        }
+    }
+}

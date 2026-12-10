@@ -422,51 +422,8 @@ async fn mysql_verification() {
     concurrent_resends_share_one_link(Backend::MySql).await;
 }
 
-// --- Schema snapshots ---------------------------------------------------------------------------
-
-/// The release schema snapshots of every auth table (`schema/<backend>/aster_forge_auth_*.sql`,
-/// #169): they match what the crate's migration sets create, and released entries never change.
-/// The check takes all of the crate's sets at once (a snapshot without its table is a removed
-/// table), so it needs `accounts` and `mfa` too. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
-#[cfg(all(feature = "accounts", feature = "mfa"))]
-async fn schema_snapshot(backend: Backend) {
-    let (current, current_db) = backend.open().await;
-    let (released, released_db) = backend.open().await;
-    aster_forge_db_migration::testing::assert_schema_snapshot(
-        &current_db,
-        &released_db,
-        aster_forge_db_migration::ForgeMigrations::new(),
-        [
-            aster_forge_auth::accounts::migrations(),
-            aster_forge_auth::mfa::migrations(),
-            aster_forge_auth::verification::migrations(),
-        ],
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
-    )
-    .await;
-    current_db.close().await.expect("close");
-    current.cleanup().await;
-    released_db.close().await.expect("close");
-    released.cleanup().await;
-}
-
-#[cfg(all(feature = "accounts", feature = "mfa"))]
-#[tokio::test]
-async fn sqlite_schema_snapshot() {
-    schema_snapshot(Backend::Sqlite).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test]
-async fn postgres_schema_snapshot() {
-    schema_snapshot(Backend::Postgres).await;
-}
-
-#[cfg(feature = "database-container-tests")]
-#[tokio::test]
-async fn mysql_schema_snapshot() {
-    schema_snapshot(Backend::MySql).await;
-}
+// The schema snapshots of every auth table are checked in `src/external/store/migrations/tests.rs`
+// (it needs every set compiled: `external`, `mfa`, `migrations`).
 
 #[path = "verification/cleanup.rs"]
 mod cleanup;

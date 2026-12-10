@@ -9,6 +9,7 @@ use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
+#[cfg(feature = "external")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -281,6 +282,7 @@ fn new_row(
 }
 
 /// The live account with the address `email`.
+#[cfg(feature = "external")]
 pub(super) async fn find_by_email(
     conn: &impl ConnectionTrait,
     email: &NormalizedEmail,

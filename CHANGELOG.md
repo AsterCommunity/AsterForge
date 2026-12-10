@@ -52,7 +52,7 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities`,
   `…/m20261203_000002_external_auth_login_flows` and
   `…/m20261203_000003_external_auth_pending_flows`
-  (`aster_forge_external_auth::store::migrations()`, feature `migrations`) — the external identity,
+  (`aster_forge_auth::external::store::migrations()`, features `external` and `migrations`) — the external identity,
   login flow and pending flow tables (#148). The identities' `account_id` references the
   account table (`ON DELETE RESTRICT`), so the set requires `com.astercosm.forge.auth.accounts`:
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
@@ -295,16 +295,14 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
-- **External sign-in kernel (#230, #153)** — `aster_forge_external_auth` feature `flows`:
-  `sign_in::ExternalFlows` with `start_login`, `begin_callback` and `finish_callback`, and
+- **External sign-in kernel (#230, #153)** — `aster_forge_auth` feature `external`:
+  `external::sign_in::ExternalFlows` with `start_login`, `begin_callback` and `finish_callback`, and
   `ExternalHooks: AccountHooks` (`lock_provider_in`, read at the new `Provider` stage of the auth
   lock order). A linked identity signs in under the account, provider and identity locks, with
   the provider fence and the silent proof; a new identity is judged under the provider's lock: no
   vouched address goes to the mail step, an address an account has asks its owner to sign in and
   link (never linked by address), a free one creates the account (proven or assumed, no password)
-  when registration is open and creation immediate. In `aster_forge_auth`: `stage::Provider`,
-  `FirstFactor::provider`, `AccountStore::find_by_email_in`,
-  `AccountFlows::create_from_provider_in` / `prove_through_provider_in`, the
+  when registration is open and creation immediate. Also `stage::Provider`, the
   `account_created_in` hook, `AccountEvent::{CreatedThroughProvider, ProvenThroughProvider}`.
   A trusted Microsoft tenant (`ProviderPolicy::trusted_tenant: Option<MicrosoftTenantId>`, only
   from `provider::microsoft::trusted_tenant`, which refuses another kind, `common`,
@@ -323,12 +321,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `describe_link`, `complete_link` (a recent session, the sign-in admission, the provider re-read
   under its lock, a "new sign-in method" notice and audit, `AlreadyLinked` on a repeat) and
   `decline_link`. A linked identity's email snapshot follows the provider (`NULL` when it reports
-  none). `ExternalStores::delete_expired_flows`, `PendingLink::parse`. In `aster_forge_auth`:
-  `AccountFlows::mail_external_step_in` / `identity_linked_in`, `FlowMail::{ExternalMailStep,
+  none). `ExternalStores::delete_expired_flows`, `PendingLink::parse`, `FlowMail::{ExternalMailStep,
   SignInMethodAdded}`, `AccountEvent::IdentityLinked`.
   **Breaking for the unreleased API:** `FlowMail::account` is gone (use `recipient()` and each
   variant's own accessor);
-  `ExternalStores::connect` takes the token and cooldown stores and the mail wakeup;
   `ProviderPolicy` gains `display_name`; the pending-flow offer columns (`offer_account_id`,
   `offer_basis`, `offer_email`) are dropped from the unreleased migration entry, and
   `ExternalIdentityStore::delete_account_in` no longer touches pending flows (a development
@@ -614,7 +610,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db_migration::legacy::LegacyImport::parents(&[ParentKey { column, table,
   parent_column }])` refuses, before anything changes, legacy rows whose parent row is not there
   yet, listing every missing parent id (`LegacyImportError::MissingParents { legacy_table, column,
-  parent_table, ids }`). `aster_forge_external_auth::store::legacy::identities()` declares its
+  parent_table, ids }`). `aster_forge_auth::external::store::legacy::identities()` declares its
   account key, so identities imported before their accounts are named instead of failing at the
   first insert (`PostgreSQL`, `MySQL`) or at the end of the run (`SQLite`). `legacy::insert_keeping_ids(db,
   statement)` runs an `INSERT` that copies ids, keeping ids of `0` on `MySQL`, for other imports.
@@ -2012,6 +2008,24 @@ cutover: stop old instances before the new one migrates. (#139)
   `cleanup_task_temp_dir_for_task` (were `.._in_root`) return nothing: they never failed (a
   failure is logged at WARN). `prepare_task_temp_dir` (was `prepare_task_temp_dir_in_root`) fails
   only when creating the directory fails.
+- **The external sign-in kernel moves into `aster_forge_auth`; `aster_forge_external_auth` is
+  protocol only (#230)** — the kernel (`sign_in`) and its tables (`store`) are now
+  `aster_forge_auth::external::{sign_in, store}`, feature `external` of `aster_forge_auth`
+  (table names, the domain `com.astercosm.forge.external_auth` and its entries unchanged; the
+  schema snapshots move to `aster_forge_auth/schema/`). `aster_forge_external_auth` keeps the
+  provider drivers, the claims → `ExternalAuthProfile` mapping and the evidence
+  (`flow::{Evidence, Authority}`, `ExternalAuthProfile::evidence`), depends on no auth crate, and
+  moves to L1 (RFC 0001). `ExternalFlows::new(stores, account_flows)` takes the hooks, the account,
+  link and allowance stores, the username policy and the outbox wakeup from the product's one
+  `AccountFlows`; `ExternalStores::connect(&ready)` connects only the external tables.
+  `FirstFactor::provider`, `AccountFlows::{create_from_provider_in, prove_through_provider_in,
+  mail_external_step_in, identity_linked_in}`, `AccountStore::find_by_email_in` and
+  `ProviderAccount`/`ProviderCreated`/`ProviderEvidence`/`ExternalStep` are crate-private (they
+  were public only while the kernel lived in another crate).
+  **Breaking for the unreleased API:** `aster_forge_external_auth::{sign_in, store}` and its
+  features `store`, `migrations` and `flows` are gone (use `aster_forge_auth` with `external`);
+  `ExternalFlows::new` and `ExternalStores::connect` take fewer arguments.
+
 - **No awaiting-claim standing until prepared accounts exist (#230)** — `EmailStanding` and
   `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
   aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a
@@ -3741,7 +3755,7 @@ cutover: stop old instances before the new one migrates. (#139)
     invalidation (AsterDrive#851) is no longer needed. The Redis operation labels
     `invalidate_prefix_scan` and `invalidate_prefix_delete` are replaced by `group_lookup`,
     `group_fill` and `group_delete`.
-- **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
+- **`mfa`, `verification` and `external` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.
 - **Only `AccountStore` locks an account into an auth transaction (breaking, #230)** —
   `AuthTxn::account_locked` is no longer public: the witness's `stage::Account` is entered only

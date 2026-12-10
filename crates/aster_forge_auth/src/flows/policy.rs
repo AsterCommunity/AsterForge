@@ -181,7 +181,7 @@ impl FlowPolicy {
         aster_forge_db::retry::RetryConfig::deadlock().within(self.delivery_deadline())
     }
 
-    pub(super) const fn usernames(&self) -> &UsernamePolicy {
+    pub(crate) const fn usernames(&self) -> &UsernamePolicy {
         &self.usernames
     }
 

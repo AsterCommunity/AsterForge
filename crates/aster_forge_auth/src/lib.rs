@@ -18,6 +18,8 @@
 //!   second factor.
 //! - `mfa`, `verification` and `flows` (features of the same names): second factors, one-time
 //!   verification tokens and their cooldowns, and the account flows that mail a link.
+//! - `external` (feature `external`): external sign-in over `aster_forge_external_auth`'s
+//!   provider drivers, and the tables it keeps.
 //!
 //! Feature `migrations` adds the Forge migration sets of the enabled domains. Products own
 //! permissions, cookies, audit events, error presentation and their per-session extras, keyed by
@@ -73,3 +75,6 @@ pub mod verification;
 
 #[cfg(feature = "flows")]
 pub mod flows;
+
+#[cfg(feature = "external")]
+pub mod external;

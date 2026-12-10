@@ -187,6 +187,7 @@ mod error;
 mod hooks;
 mod password;
 mod policy;
+#[cfg(feature = "external")]
 mod provider;
 mod queue;
 mod registration;
@@ -211,7 +212,8 @@ pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, EMAIL_CHANGE, EMAIL_CODE,
     EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
-pub use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
+#[cfg(feature = "external")]
+pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
 pub use reset::{PasswordReset, ResetDone, ResetPreview};
@@ -318,6 +320,46 @@ impl<H: AccountHooks> Inner<H> {
 /// The account flows that mail a link. Cheap to clone; every clone queues for the one worker.
 pub struct AccountFlows<H: AccountHooks> {
     inner: Arc<Inner<H>>,
+}
+
+/// What the external sign-in (`crate::external`) uses of the account flows: one set of hooks,
+/// stores, username policy and outbox wakeup per product.
+#[cfg(feature = "external")]
+impl<H: AccountHooks> AccountFlows<H> {
+    /// The product's hooks.
+    pub(crate) fn hooks(&self) -> &H {
+        &self.inner.hooks
+    }
+
+    /// The database of every store.
+    pub(crate) fn db(&self) -> &DatabaseConnection {
+        self.inner.db()
+    }
+
+    /// The account store.
+    pub(crate) fn account_store(&self) -> &AccountStore {
+        &self.inner.accounts
+    }
+
+    /// The link store.
+    pub(crate) fn tokens(&self) -> &VerificationTokenStore {
+        &self.inner.tokens
+    }
+
+    /// The allowance store.
+    pub(crate) fn cooldowns(&self) -> &CooldownStore {
+        &self.inner.cooldowns
+    }
+
+    /// The outbox consumer's wakeup.
+    pub(crate) fn mail_wakeup(&self) -> &TaskWakeup {
+        &self.inner.mail_wakeup
+    }
+
+    /// The username policy as it is now.
+    pub(crate) fn usernames(&self) -> UsernamePolicy {
+        *self.inner.policy().usernames()
+    }
 }
 
 impl<H: AccountHooks> Clone for AccountFlows<H> {

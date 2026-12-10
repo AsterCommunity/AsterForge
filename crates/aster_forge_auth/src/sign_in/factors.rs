@@ -77,15 +77,15 @@ impl FirstFactor {
     }
 
     /// The account signed in through an external provider: one factor, as a password would be.
-    /// **Only `aster_forge_external_auth`'s `ExternalFlows::finish_callback` should supply it**
-    /// (its `ExternalSignIn::SignedIn`), which locked the account, the provider and the identity
-    /// and checked the provider fence: this is the product's word, as [`Self::passkey`] is, and
-    /// the product owns that guarantee.
+    /// Crate-private: only the external sign-in's `ExternalFlows::finish_callback` makes one (its
+    /// `ExternalSignIn::SignedIn`), after it locked the account, the provider and the identity and
+    /// checked the provider fence.
     ///
     /// Pass the account as `finish_callback` read it under the lock: sessions ended since are
     /// then noticed.
     #[must_use]
-    pub const fn provider(account: &Account) -> Self {
+    #[cfg(feature = "external")]
+    pub(crate) const fn provider(account: &Account) -> Self {
         Self::of(account, Factors::FirstOnly)
     }
 
