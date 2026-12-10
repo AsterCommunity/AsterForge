@@ -64,7 +64,7 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Constant constructors for bounded setting values (#PRNUM)** — built-in defaults without a
+- **Constant constructors for bounded setting values (#686)** — built-in defaults without a
   runtime parse: `FiniteF32::constant(11.5)` (`aster_forge_utils`),
   `DisplayText::from_static("Aster")` and `PublicAssetUrl::from_static("/favicon.svg")`
   (`aster_forge_validation`), and `MailFromName::from_static`, `MailTemplateSubject::from_static`
@@ -2011,7 +2011,7 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **A registry spans modules: `define_config_group!` (breaking, #PRNUM)** — a product with many
+- **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.
   `define_config_registry!` declares the marker and lists the groups,
   `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, auth::AUTH, mail::MAIL];`,
