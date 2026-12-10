@@ -17,7 +17,7 @@ use super::held::{
 use super::holds::{self, Claim};
 #[cfg(feature = "flows")]
 use super::lifecycle::Password;
-use super::lifecycle::{self, Decision, Event, Live, State};
+use super::lifecycle::{self, Decision, Effects, Event, Live, State};
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
@@ -320,10 +320,24 @@ impl AccountStore {
     /// [`AccountStoreError::Database`]; return it so the transaction rolls back.
     pub async fn finish_access_review_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
         let state = State::Live(Live::of(held.account(), held.locked_at()));
-        if let Decision::Next(transition) = lifecycle::next(state, &Event::FinishAccessReview) {
-            for write in &transition.effects.writes {
-                self.write_in(held, write).await?;
-            }
+        let transition = match lifecycle::next(state, &Event::FinishAccessReview) {
+            Decision::Next(transition) => transition,
+            Decision::Refused(_) => return Ok(()),
+            Decision::Need(_) => return Err(AccountStoreError::LifecycleMismatch),
+        };
+        // Only the row: this store has no other effect to write.
+        let writes = Effects {
+            writes: transition.effects.writes.clone(),
+            ..Effects::default()
+        };
+        if transition.effects != writes {
+            return Err(AccountStoreError::LifecycleMismatch);
+        }
+        for write in &transition.effects.writes {
+            self.write_in(held, write).await?;
+        }
+        if State::Live(Live::of(held.account(), held.locked_at())) != transition.state {
+            return Err(AccountStoreError::LifecycleMismatch);
         }
         Ok(())
     }

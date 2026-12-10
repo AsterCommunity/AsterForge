@@ -145,6 +145,15 @@ impl AccountHooks for Hooks {
                 .expect("audited")
                 .push((action, account.status()));
         }
+        if let (AccountEvent::Administered(action), AuditedAccount::Deleted(account)) =
+            (audit.event(), audit.account())
+        {
+            self.0
+                .audited_deleted
+                .lock()
+                .expect("audited")
+                .push((action, account.username().to_owned()));
+        }
         if self.0.audit_off.load(Ordering::SeqCst) {
             return Ok(None);
         }

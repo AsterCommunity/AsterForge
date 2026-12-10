@@ -1,8 +1,8 @@
 //! An administrator's batch of changes.
 
 use super::super::audit::AccountEvent;
+use super::super::effect::{AddressStanding, Sessions, Transition, Write};
 use super::super::effect::{Audit, Decision, Effects, Hook, Links, Notice, Reason, Refusal};
-use super::super::effect::{Sessions, Transition, Write};
 use super::super::event::{AddressCheck, AdminBatch, AdminChange, NameClaim, Need, OtherWaysIn};
 use super::super::state::{Live, Password, Standing, State};
 use super::refused;
@@ -161,7 +161,7 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
                     Password::None | Password::NoneMustChange => Password::NoneMustChange,
                     Password::Set | Password::Temporary => Password::Temporary,
                 };
-                Write::RequirePasswordChange
+                Write::RequirePasswordChange { to: state.password }
             }
             AdminChange::TemporaryPassword(hash, _) => {
                 state.password = Password::Temporary;
@@ -179,11 +179,14 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
             AdminChange::Email(address) => {
                 // An administrator can waive the proof, not supply it; an account awaiting
                 // activation keeps that standing (and its window).
-                if !matches!(state.standing, Standing::AwaitingActivation(_)) {
+                let standing = if matches!(state.standing, Standing::AwaitingActivation(_)) {
+                    AddressStanding::KeepAwaiting
+                } else {
                     state.standing = Standing::Assumed;
-                }
+                    AddressStanding::Assumed
+                };
                 state.pending_email = false;
-                Write::AssumedEmail(address)
+                Write::Email { address, standing }
             }
             AdminChange::EndSessions | AdminChange::RemoveSecondFactor => continue,
         };

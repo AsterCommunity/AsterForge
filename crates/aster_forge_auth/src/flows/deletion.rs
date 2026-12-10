@@ -2,12 +2,15 @@
 //! deleted account's name: [`AccountFlows::delete_account_in`],
 //! [`AccountFlows::release_deleted_name_in`].
 
+use std::future::Future;
+
 use super::AccountFlows;
 use super::error::FlowError;
 use super::execute::Executed;
 use super::hooks::AccountHooks;
 use crate::accounts::lifecycle::{
     self, Decision, DeletedName, Effects, Event, Live, NameAfterDeletion, Need, Reason, State,
+    Transition,
 };
 #[cfg(doc)]
 use crate::accounts::lifecycle::{AccountEvent, AdminAction};
@@ -56,45 +59,61 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// A store's or a hook's error; return it from the transaction so it rolls back.
-    pub async fn delete_account_in(
-        &self,
-        held: AdminHeld<'_>,
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub fn delete_account_in<'f>(
+        &'f self,
+        held: AdminHeld<'f>,
         name: NameAfterDeletion,
-        context: &H::Context,
-    ) -> Result<AccountDeletion, FlowError<H::Error>> {
-        let inner = &self.inner;
-        let (held, actor) = held.into_parts();
-        let state = State::Live(Live::of(held.account(), held.locked_at()));
-        let mut allowed = None;
-        let decision = loop {
-            match lifecycle::next(state, &Event::Delete { name, allowed }) {
-                Decision::Need(Need::MayDelete) => {
-                    allowed = Some(
-                        inner
-                            .hooks
-                            .may_delete_in(held.auth(), actor, held.account())
-                            .await
-                            .map_err(FlowError::Hook)?,
-                    );
-                }
-                decision => break decision,
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<AccountDeletion, FlowError<H::Error>>> + Send + 'f {
+        // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
+        async move {
+            let inner = &self.inner;
+            // Decided in a block that yields the executor's future: the lock and the decision
+            // are gone from this future before its await.
+            let (refused, run) = {
+                let (held, actor) = held.into_parts();
+                let state = State::Live(Live::of(held.account(), held.locked_at()));
+                let mut allowed = None;
+                let decision = loop {
+                    match lifecycle::next(state, &Event::Delete { name, allowed }) {
+                        Decision::Need(Need::MayDelete) => {
+                            allowed = Some(
+                                inner
+                                    .hooks
+                                    .may_delete_in(held.auth(), actor, held.account())
+                                    .await
+                                    .map_err(FlowError::Hook)?,
+                            );
+                        }
+                        decision => break decision,
+                    }
+                };
+                let transition = match decision {
+                    Decision::Next(transition) => transition,
+                    Decision::Refused(refusal) => Transition {
+                        state,
+                        effects: Effects {
+                            audits: refusal.audits,
+                            ..Effects::default()
+                        },
+                    },
+                    Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+                };
+                let refused = transition.effects.audits_only();
+                (
+                    refused,
+                    inner.execute_in(held, actor, transition, Some(context)),
+                )
+            };
+            match run.await? {
+                Executed::Deleted(deleted) => Ok(AccountDeletion::Deleted(deleted)),
+                Executed::Kept { .. } if refused => Ok(AccountDeletion::Refused),
+                Executed::Kept { .. } | Executed::Removed(_) => Err(FlowError::LifecycleMismatch),
             }
-        };
-        let effects = match decision {
-            Decision::Next(transition) => transition.effects,
-            Decision::Refused(refusal) => Effects {
-                audits: refusal.audits,
-                ..Effects::default()
-            },
-            Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
-        };
-        match inner
-            .execute_in(held, actor, &effects, Some(context))
-            .await?
-        {
-            Executed::Deleted(deleted) => Ok(AccountDeletion::Deleted(deleted)),
-            Executed::Kept { .. } if effects.audits_only() => Ok(AccountDeletion::Refused),
-            Executed::Kept { .. } | Executed::Removed(_) => Err(FlowError::LifecycleMismatch),
         }
     }
 
@@ -108,50 +127,66 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// A store's or a hook's error; return it from the transaction so it rolls back.
-    pub async fn release_deleted_name_in(
-        &self,
-        mut held: DeletedAdminHeld<'_>,
-        context: &H::Context,
-    ) -> Result<NameRelease, FlowError<H::Error>> {
-        let inner = &self.inner;
-        let state = State::Deleted(if held.target().name_released() {
-            DeletedName::Released
-        } else {
-            DeletedName::Reserved
-        });
-        let mut allowed = None;
-        let decision = loop {
-            match lifecycle::next(state, &Event::ReleaseName { allowed }) {
-                Decision::Need(Need::MayReleaseName) => {
-                    allowed = Some(
-                        inner
-                            .hooks
-                            .may_release_name_in(held.auth(), held.actor(), held.target())
-                            .await
-                            .map_err(FlowError::Hook)?,
-                    );
-                }
-                decision => break decision,
-            }
-        };
-        let (effects, release) = match decision {
-            Decision::Next(transition) => (transition.effects, NameRelease::Released),
-            Decision::Refused(refusal) => (
-                Effects {
-                    audits: refusal.audits,
-                    ..Effects::default()
-                },
-                if refusal.reason == Reason::AlreadyReleased {
-                    NameRelease::AlreadyReleased
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub fn release_deleted_name_in<'f>(
+        &'f self,
+        mut held: DeletedAdminHeld<'f>,
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<NameRelease, FlowError<H::Error>>> + Send + 'f {
+        // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
+        async move {
+            let inner = &self.inner;
+            // Decided in a block that yields the executor's future, as for a deletion.
+            let (release, run) = {
+                let state = State::Deleted(if held.target().name_released() {
+                    DeletedName::Released
                 } else {
-                    NameRelease::Refused
-                },
-            ),
-            Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
-        };
-        inner
-            .execute_deleted_in(&mut held, &effects, context)
-            .await?;
-        Ok(release)
+                    DeletedName::Reserved
+                });
+                let mut allowed = None;
+                let decision = loop {
+                    match lifecycle::next(state, &Event::ReleaseName { allowed }) {
+                        Decision::Need(Need::MayReleaseName) => {
+                            allowed = Some(
+                                inner
+                                    .hooks
+                                    .may_release_name_in(held.auth(), held.actor(), held.target())
+                                    .await
+                                    .map_err(FlowError::Hook)?,
+                            );
+                        }
+                        decision => break decision,
+                    }
+                };
+                let (transition, release) = match decision {
+                    Decision::Next(transition) => (transition, NameRelease::Released),
+                    Decision::Refused(refusal) => {
+                        let release = match refusal.reason {
+                            Reason::AlreadyReleased => NameRelease::AlreadyReleased,
+                            Reason::ProductRefused => NameRelease::Refused,
+                            _ => return Err(FlowError::LifecycleMismatch),
+                        };
+                        let transition = Transition {
+                            state,
+                            effects: Effects {
+                                audits: refusal.audits,
+                                ..Effects::default()
+                            },
+                        };
+                        (transition, release)
+                    }
+                    Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+                };
+                (
+                    release,
+                    inner.execute_deleted_in(&mut held, transition, context),
+                )
+            };
+            run.await?;
+            Ok(release)
+        }
     }
 }

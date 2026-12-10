@@ -4,7 +4,7 @@
 
 use aster_forge_validation::email::NormalizedEmail;
 
-use super::effect::Write;
+use super::effect::{AddressStanding, Write};
 use super::state::Password;
 use crate::accounts::held::sealed::HoldsAccount;
 use crate::accounts::model::EmailStanding;
@@ -31,14 +31,9 @@ impl AccountStore {
         write: &Write<'_>,
     ) -> Result<AddressWrite> {
         match write {
-            Write::RequirePasswordChange => {
+            Write::RequirePasswordChange { to } => {
                 row(held, RowWrite::RequirePasswordChange).await?;
-                let account = held.held_mut();
-                account.password = if account.password.is_set() {
-                    Password::Temporary
-                } else {
-                    Password::NoneMustChange
-                };
+                held.held_mut().password = *to;
             }
             Write::TemporaryPassword(hash) => {
                 row(held, RowWrite::TemporaryPassword { hash }).await?;
@@ -58,7 +53,9 @@ impl AccountStore {
                 row(held, RowWrite::Rename(to.as_str())).await?;
                 to.as_str().clone_into(&mut held.held_mut().username);
             }
-            Write::AssumedEmail(address) => return self.set_email_in(held, address, false).await,
+            Write::Email { address, standing } => {
+                return self.set_email_in(held, address, *standing).await;
+            }
             Write::FinishAccessReview => {
                 let (id, at) = (held.held().id(), held.read_at());
                 crate::accounts::rows::clear_access_review(&held.transaction(), id, at).await?;
@@ -68,22 +65,20 @@ impl AccountStore {
         Ok(AddressWrite::Done)
     }
 
-    /// Gives the held account `address`, nothing pending: proven now when its mailbox confirmed
-    /// it (`proven`), else assumed (an administrator's change), an account awaiting activation
-    /// keeping that standing. [`AddressWrite::Taken`] when the address's unique index
+    /// Gives the held account `address`, nothing pending, with `standing` (proven now, assumed,
+    /// or kept awaiting activation). [`AddressWrite::Taken`] when the address's unique index
     /// refuses it: another account took it meanwhile.
     pub(crate) async fn set_email_in<H: HoldsAccount>(
         &self,
         held: &mut H,
         address: &NormalizedEmail,
-        proven: bool,
+        standing: AddressStanding,
     ) -> Result<AddressWrite> {
         let (id, at) = (held.held().id(), held.read_at());
-        let keep_awaiting =
-            !proven && matches!(held.held().standing(), EmailStanding::AwaitingActivation);
+        let keep_awaiting = standing == AddressStanding::KeepAwaiting;
         let write = RowWrite::Email {
             address: address.as_str(),
-            proven_at: proven.then_some(at),
+            proven_at: (standing == AddressStanding::Proven).then_some(at),
             keep_awaiting,
         };
         match rows::write(&held.transaction(), id, &write, at).await {
@@ -99,12 +94,10 @@ impl AccountStore {
         let account = held.held_mut();
         address.as_str().clone_into(&mut account.email);
         account.pending_email = false;
-        if !keep_awaiting {
-            account.standing = if proven {
-                EmailStanding::Proven { at }
-            } else {
-                EmailStanding::Assumed
-            };
+        match standing {
+            AddressStanding::Proven => account.standing = EmailStanding::Proven { at },
+            AddressStanding::Assumed => account.standing = EmailStanding::Assumed,
+            AddressStanding::KeepAwaiting => {}
         }
         Ok(AddressWrite::Done)
     }

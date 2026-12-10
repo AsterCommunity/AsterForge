@@ -12,6 +12,9 @@ const UPDATE: &str = "ASTER_FORGE_UPDATE_LIFECYCLE_TABLE";
 
 /// Compares the table in the crate's documentation page with the one rendered now; with
 /// `ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1`, writes it.
+///
+/// The page is found from `CARGO_MANIFEST_DIR` in the workspace (`../../docs/...`): this test runs
+/// in the repository, not from a packaged crate, which ships no docs.
 pub(super) fn check(changes: &[AdminChange<'_>]) {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -288,7 +291,7 @@ fn write_name(write: &Write<'_>) -> String {
     match write {
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
         Write::Rename(_) => "Rename".to_owned(),
-        Write::AssumedEmail(_) => "AssumedEmail".to_owned(),
+        Write::Email { standing, .. } => format!("Email({standing:?})"),
         other => format!("{other:?}"),
     }
 }

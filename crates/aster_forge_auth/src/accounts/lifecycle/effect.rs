@@ -9,7 +9,7 @@ use aster_forge_validation::identity::username::Username;
 
 use super::audit::AccountEvent;
 use super::event::Need;
-use super::state::State;
+use super::state::{Password, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
 
@@ -26,7 +26,7 @@ pub enum Decision<'a> {
 }
 
 /// An event that happens.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transition<'a> {
     /// The state after it.
     pub state: State,
@@ -74,7 +74,7 @@ pub enum Reason {
 
 /// What a transition writes, in the lock order: each field at its stage, in the order the
 /// fields are declared.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Effects<'a> {
     /// The account's row, in order.
     pub writes: Vec<Write<'a>>,
@@ -97,11 +97,15 @@ pub struct Effects<'a> {
     pub end: End,
 }
 
-/// A write of the account's row.
-#[derive(Clone, Copy, Debug)]
+/// A write of the account's row: exactly what the store writes, nothing it decides itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
-    /// A password change is due.
-    RequirePasswordChange,
+    /// A password change is due: the password becomes `to` (`Temporary`, or `NoneMustChange` for
+    /// an account without one).
+    RequirePasswordChange {
+        /// The password after it.
+        to: Password,
+    },
     /// A temporary password: set, a change due.
     TemporaryPassword(&'a PasswordHash),
     /// Active or disabled.
@@ -110,10 +114,26 @@ pub enum Write<'a> {
     Activate,
     /// Another name (claimed already, by the [`Need::ClaimName`]).
     Rename(&'a Username),
-    /// Another address, assumed (one awaiting activation keeps that standing), nothing pending.
-    AssumedEmail(&'a NormalizedEmail),
+    /// Another address, nothing pending, with the standing it gets.
+    Email {
+        /// The address.
+        address: &'a NormalizedEmail,
+        /// Its standing.
+        standing: AddressStanding,
+    },
     /// The access review is done.
     FinishAccessReview,
+}
+
+/// The standing a new address gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressStanding {
+    /// Its mailbox confirmed it: proven now.
+    Proven,
+    /// Assumed (an administrator can waive the proof, not supply it).
+    Assumed,
+    /// The account awaits activation and keeps that standing, and its window.
+    KeepAwaiting,
 }
 
 /// Which sessions end.

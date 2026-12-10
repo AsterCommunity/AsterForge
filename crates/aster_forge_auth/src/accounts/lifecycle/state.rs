@@ -148,7 +148,8 @@ impl Live {
         }
     }
 
-    /// Whether the account awaits activation inside a running window.
+    /// Whether the account awaits activation with a registration window, running or ended (an
+    /// imported account has none).
     #[must_use]
     pub const fn registration_pending(&self) -> bool {
         matches!(

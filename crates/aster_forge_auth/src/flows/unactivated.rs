@@ -363,7 +363,7 @@ impl<H: AccountHooks> Inner<H> {
             else {
                 return Err(Abort::Failed(FlowError::LifecycleMismatch));
             };
-            self.execute_unheld_in(&auth, &hold.username, &transition.effects)
+            self.execute_unheld_in(&auth, &hold.username, &transition)
                 .await
                 .map_err(Abort::Failed)?;
             return Ok(Outcome::Released);
@@ -374,8 +374,13 @@ impl<H: AccountHooks> Inner<H> {
         progress.reach(Stage::Account);
         let AccountLock::Held(locked) = self.accounts.lock(auth, id).await.map_err(accounts)?
         else {
-            // Deleted since the read: its row keeps the name; the next run releases the hold.
-            return Ok(Outcome::Skipped);
+            // Deleted since the read: the account the name named is gone.
+            return match lifecycle::next(State::Absent, &event(false, None)) {
+                Decision::Refused(_) => Ok(Outcome::Skipped),
+                Decision::Next(_) | Decision::Need(_) => {
+                    Err(Abort::Failed(FlowError::LifecycleMismatch))
+                }
+            };
         };
         aster_forge_db::pause_point!("unactivated.locked");
         let renamed = locked.account().username() != hold.username;
@@ -406,10 +411,7 @@ impl<H: AccountHooks> Inner<H> {
         if removal {
             progress.reach(Stage::Forge);
         }
-        match self
-            .execute_in(locked, None, &transition.effects, None)
-            .await
-        {
+        match self.execute_in(locked, None, transition, None).await {
             Ok(Executed::Removed(true)) => Ok(Outcome::Removed),
             Ok(Executed::Removed(false)) => Err(Abort::Gone),
             Ok(Executed::Kept { .. }) => Ok(Outcome::Released),

@@ -787,9 +787,9 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 账号生命周期（`accounts::lifecycle`，#676）
 
-账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱、待复核）和能改变它的每个事件（`Event`）由一个纯函数 `lifecycle::next(state, &event)` 决定，它是转移表唯一的一份。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。执行器是唯一的写入者，按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写。
+账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱、待复核）和能改变它的每个事件（`Event`）由一个纯函数 `lifecycle::next(state, &event)` 决定，它是转移表唯一的一份。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写。
 
-下表由 `next` 生成（`ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1` 重新生成；测试 `the_table_in_the_docs_is_the_code_s` 比对），不手写。
+下表由 `next` 生成（`ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1` 重新生成；测试 `the_table_in_the_docs_is_the_code_s` 比对），不手写。表里的状态、事件和效果都是代码里的标识符，所以保留英文：每节是一个事件（事实已回答），每行是代码不区分的一组状态和它们得到的结果。
 
 <!-- lifecycle-table:start -->
 
@@ -800,9 +800,10 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: None | → password NoneMustChange; write RequirePasswordChange; sessions Every; audit admin_password_change_required |
-| live: Set | → password Temporary; write RequirePasswordChange; sessions Every; audit admin_password_change_required |
-| live: Temporary / NoneMustChange | state unchanged; write RequirePasswordChange; sessions Every; audit admin_password_change_required |
+| live: None | → password NoneMustChange; write RequirePasswordChange { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
+| live: NoneMustChange | state unchanged; write RequirePasswordChange { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
+| live: Set | → password Temporary; write RequirePasswordChange { to: Temporary }; sessions Every; audit admin_password_change_required |
+| live: Temporary | state unchanged; write RequirePasswordChange { to: Temporary }; sessions Every; audit admin_password_change_required |
 
 #### Administer: TemporaryPassword(Keep)
 
@@ -920,10 +921,12 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Assumed, pending false | state unchanged; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
-| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Assumed, pending true | → pending email false; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
-| live: Unchecked / Proven, pending false | → Assumed; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
-| live: Unchecked / Proven, pending true | → Assumed, → pending email false; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: Assumed, pending false | state unchanged; write Email(Assumed); sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: Assumed, pending true | → pending email false; write Email(Assumed); sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None), pending false | state unchanged; write Email(KeepAwaiting); sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None), pending true | → pending email false; write Email(KeepAwaiting); sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: Unchecked / Proven, pending false | → Assumed; write Email(Assumed); sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: Unchecked / Proven, pending true | → Assumed, → pending email false; write Email(Assumed); sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
 
 #### Administer: Email (the address is the account's)
 

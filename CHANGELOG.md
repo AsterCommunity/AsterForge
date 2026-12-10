@@ -1995,7 +1995,9 @@ cutover: stop old instances before the new one migrates. (#139)
   review), every `Event`, and the one transition function `next(state, &event) -> Decision`
   (`Next(Transition { state, effects })`, `Refused(Refusal { reason, audits })`, or
   `Need(fact)`, asked one at a time in the order the flow learns it). `Effects` is laid out in
-  the lock order, and the account flows' executor is the only writer. This part routes the
+  the lock order, and the account flows' executor is the only writer besides two facts that
+  write as they are learned, as before (a rename's name claim, the second factors' removal);
+  it checks the account is then in the decided state. This part routes the
   administration (`administer_in`), the deletion, the release of a name, the removal of an
   account that never activated and the end of an access review through it, with behaviour
   unchanged; the documentation's transition table is rendered from `next`.

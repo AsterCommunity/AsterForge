@@ -387,6 +387,11 @@ pub(super) async fn a_kept_name_is_released_on_demand(backend: Backend) {
         ],
         "each decision audited, a release once"
     );
+    assert_eq!(
+        *world.hooks.0.audited_deleted.lock().expect("audited"),
+        [(AdminAction::ReleaseName, "~24".to_owned())],
+        "the release's audit names the account as released"
+    );
     super::registration::registered(&world, "user24").await;
     let new = super::registration::find(&world, "user24")
         .await

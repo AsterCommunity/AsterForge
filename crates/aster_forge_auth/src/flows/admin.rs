@@ -2,8 +2,10 @@
 //! administrator's lock, with the product's say ([`AccountHooks::may_administer_in`]), the
 //! session version, the reset links, the notices and the audit: [`AccountFlows::administer_in`].
 
+use std::future::Future;
+
 use super::error::FlowError;
-use super::execute::Executed;
+use super::execute::{Executed, Reached};
 use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner, SecondFactors};
 use crate::AccountId;
@@ -11,7 +13,7 @@ use crate::AccountId;
 use crate::accounts::lifecycle::OtherWaysIn;
 use crate::accounts::lifecycle::{
     self, AccountEvent, AddressCheck, AdminAction, AdminBatch, AdminChange, Decision, Effects,
-    Event, Live, NameClaim, Need, Reason, State,
+    Event, Live, NameClaim, Need, Reason, State, Transition,
 };
 use crate::accounts::{AdminHeld, Held, Renamed};
 use crate::stage::{Identity, Mfa};
@@ -124,96 +126,128 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// [`FlowError::ConflictingChanges`], a store's or a hook's error; return it from the
     /// transaction so it rolls back.
-    pub async fn administer_in<'t>(
-        &self,
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub fn administer_in<'f, 't: 'f>(
+        &'f self,
         held: AdminHeld<'t>,
-        changes: &[AdminChange<'_>],
-        context: &H::Context,
-    ) -> Result<Administered<'t>, FlowError<H::Error>> {
-        let inner = &self.inner;
-        let (mut held, actor) = held.into_parts();
-        let state = State::Live(Live::of(held.account(), held.locked_at()));
-        let mut batch = AdminBatch::new(changes);
-        let decided = loop {
-            match lifecycle::next(state, &Event::Administer(batch.clone())) {
-                // Nothing can refuse the batch any more: the row is written first, then the
-                // second factors removed, and whether any were there decides the rest.
-                Decision::Need(Need::RemoveSecondFactors) => break None,
-                Decision::Need(need) => inner.learn_in(&held, actor, &mut batch, need).await?,
-                decision => break Some(decision),
-            }
-        };
-        let removing_asked = decided.is_none();
-        let (outcome, effects) = if let Some(decision) = decided {
-            outcome_of(decision)?
-        } else {
-            let mut removing = batch.clone();
-            removing.set_second_factors_removed(true);
-            outcome_of(lifecycle::next(state, &Event::Administer(removing)))?
-        };
-        let former = held.account().email().to_owned();
-        inner.write_account_in(&mut held, &effects).await?;
-        let mut mfa = held.advance();
-        let effects = if removing_asked {
-            let removed = inner.remove_second_factors_in(&mut mfa).await?;
-            batch.set_second_factors_removed(removed);
-            match outcome_of(lifecycle::next(state, &Event::Administer(batch)))? {
-                (AdminOutcome::Done, again) if again.writes.len() == effects.writes.len() => again,
-                // Only the removal, and nothing to remove: nothing was written.
-                (AdminOutcome::NothingToDo, _) if effects.writes.is_empty() => {
-                    return Ok(Administered {
-                        held: AdminHeld::from_parts(mfa.advance(), actor),
-                        outcome: AdminOutcome::NothingToDo,
-                        done: Vec::new(),
-                        mailed: false,
-                    });
-                }
-                _ => return Err(FlowError::LifecycleMismatch),
-            }
-        } else {
-            effects
-        };
-        let Executed::Kept { held, mailed } = inner
-            .execute_rest_in(mfa, actor, &former, &effects, Some(context))
-            .await?
-        else {
-            return Err(FlowError::LifecycleMismatch);
-        };
-        let done = if outcome == AdminOutcome::Done {
-            administered(&effects)
-        } else {
-            Vec::new()
-        };
-        Ok(Administered {
-            held: AdminHeld::from_parts(held, actor),
-            outcome,
-            done,
-            mailed,
-        })
+        changes: &'f [AdminChange<'f>],
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<Administered<'t>, FlowError<H::Error>>> + Send + 'f {
+        // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
+        async move {
+            let inner = &self.inner;
+            let (mut held, actor) = held.into_parts();
+            // Decided and the row written in a block that yields the rest's future: the batch, the
+            // decisions and the account-stage lock are gone from this future before its await.
+            let (outcome, done, rest) = {
+                let state = State::Live(Live::of(held.account(), held.locked_at()));
+                let mut batch = AdminBatch::new(changes);
+                let decided = loop {
+                    match lifecycle::next(state, &Event::Administer(batch.clone())) {
+                        // Nothing can refuse the batch any more: the row is written first, then the
+                        // second factors removed, and whether any were there decides the rest.
+                        Decision::Need(Need::RemoveSecondFactors) => break None,
+                        Decision::Need(need) => {
+                            inner.learn_in(&held, actor, &mut batch, need).await?;
+                        }
+                        decision => break Some(decision),
+                    }
+                };
+                let removing_asked = decided.is_none();
+                let (outcome, planned) = if let Some(decision) = decided {
+                    outcome_of(state, decision)?
+                } else {
+                    let mut removing = batch.clone();
+                    removing.set_second_factors_removed(true);
+                    outcome_of(state, lifecycle::next(state, &Event::Administer(removing)))?
+                };
+                let former = held.account().email().to_owned();
+                inner.write_account_in(&mut held, &planned.effects).await?;
+                let mut mfa = held.advance();
+                let transition = if removing_asked {
+                    let removed = inner.remove_second_factors_in(&mut mfa).await?;
+                    batch.set_second_factors_removed(removed);
+                    match outcome_of(state, lifecycle::next(state, &Event::Administer(batch)))? {
+                        // The row written above must be the one decided now.
+                        (AdminOutcome::Done, again)
+                            if again.effects.writes == planned.effects.writes =>
+                        {
+                            again
+                        }
+                        // Only the removal, and nothing to remove: nothing was written.
+                        (AdminOutcome::NothingToDo, _) if planned.effects.writes.is_empty() => {
+                            return Ok(Administered {
+                                held: AdminHeld::from_parts(mfa.advance(), actor),
+                                outcome: AdminOutcome::NothingToDo,
+                                done: Vec::new(),
+                                mailed: false,
+                            });
+                        }
+                        _ => return Err(FlowError::LifecycleMismatch),
+                    }
+                } else {
+                    planned
+                };
+                let done = if outcome == AdminOutcome::Done {
+                    administered(&transition.effects)
+                } else {
+                    Vec::new()
+                };
+                let reached = inner
+                    .through_links_in(mfa, &transition.effects, transition.state)
+                    .await?;
+                let Reached::Identity(identity) = reached else {
+                    return Err(FlowError::LifecycleMismatch);
+                };
+                let rest = inner.finish_in(identity, actor, former, transition, Some(context));
+                (outcome, done, rest)
+            };
+            let Executed::Kept { held, mailed } = rest.await? else {
+                return Err(FlowError::LifecycleMismatch);
+            };
+            Ok(Administered {
+                held: AdminHeld::from_parts(held, actor),
+                outcome,
+                done,
+                mailed,
+            })
+        }
     }
 }
 
-/// A batch's decision as its outcome and what it writes (a refusal: its audits only).
-fn outcome_of<E>(decision: Decision<'_>) -> Result<(AdminOutcome, Effects<'_>), FlowError<E>> {
-    Ok(match decision {
-        Decision::Next(transition) => (AdminOutcome::Done, transition.effects),
-        Decision::Refused(refusal) => {
-            let outcome = match refusal.reason {
-                Reason::ConflictingChanges => return Err(FlowError::ConflictingChanges),
-                Reason::ProductRefused | Reason::NotForThisAccount => AdminOutcome::Refused,
-                Reason::UsernameTaken => AdminOutcome::UsernameTaken,
-                Reason::EmailTaken => AdminOutcome::EmailTaken,
-                Reason::AwaitsActivation => AdminOutcome::AwaitsActivation,
-                _ => AdminOutcome::NothingToDo,
-            };
-            let effects = Effects {
-                audits: refusal.audits,
-                ..Effects::default()
-            };
-            (outcome, effects)
-        }
+/// A batch's decision as its outcome and the transition to write: a refusal's is its audits,
+/// and the account stays in `state`. A reason a batch never gets is a mismatch.
+fn outcome_of<E>(
+    state: State,
+    decision: Decision<'_>,
+) -> Result<(AdminOutcome, Transition<'_>), FlowError<E>> {
+    let refusal = match decision {
+        Decision::Next(transition) => return Ok((AdminOutcome::Done, transition)),
+        Decision::Refused(refusal) => refusal,
         Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
-    })
+    };
+    let outcome = match refusal.reason {
+        Reason::ConflictingChanges => return Err(FlowError::ConflictingChanges),
+        Reason::ProductRefused | Reason::NotForThisAccount => AdminOutcome::Refused,
+        Reason::UsernameTaken => AdminOutcome::UsernameTaken,
+        Reason::EmailTaken => AdminOutcome::EmailTaken,
+        Reason::AwaitsActivation => AdminOutcome::AwaitsActivation,
+        Reason::NothingToDo => AdminOutcome::NothingToDo,
+        Reason::AlreadyReleased | Reason::Skipped | Reason::Kept | Reason::NoAccount => {
+            return Err(FlowError::LifecycleMismatch);
+        }
+    };
+    let transition = Transition {
+        state,
+        effects: Effects {
+            audits: refusal.audits,
+            ..Effects::default()
+        },
+    };
+    Ok((outcome, transition))
 }
 
 impl<H: AccountHooks> Inner<H> {

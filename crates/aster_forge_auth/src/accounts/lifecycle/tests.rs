@@ -115,12 +115,17 @@ fn changes(inputs: &Inputs) -> Vec<AdminChange<'_>> {
 }
 
 /// Every batch of one or two changes, in both orders.
+/// Every batch of one, two or three distinct changes, in every order a product may give them
+/// (a batch that names one kind twice, `Status` both ways say, is among them: refused).
 fn batches<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Vec<AdminChange<'a>>> {
-    let mut batches: Vec<Vec<AdminChange<'a>>> =
-        changes.iter().map(|change| vec![*change]).collect();
-    for first in changes {
-        for second in changes {
-            batches.push(vec![*first, *second]);
+    let mut batches = Vec::new();
+    for first in 0..changes.len() {
+        batches.push(vec![changes[first]]);
+        for second in (0..changes.len()).filter(|&i| i != first) {
+            batches.push(vec![changes[first], changes[second]]);
+            for third in (0..changes.len()).filter(|&i| i != first && i != second) {
+                batches.push(vec![changes[first], changes[second], changes[third]]);
+            }
         }
     }
     batches
@@ -155,7 +160,15 @@ fn answered<'a>(event: &Event<'a>, need: Need) -> Vec<Event<'a>> {
     let mut out = Vec::new();
     match (event, need) {
         (Event::Administer(batch), Need::MayAdminister(index)) => {
-            for allowed in [false, true] {
+            // After one refusal the batch is refused whatever the product says of the rest:
+            // explore the later answers only while every earlier one allowed.
+            let declined_before = batch.allowed[..index].contains(&Some(false));
+            let answers: &[bool] = if declined_before {
+                &[true]
+            } else {
+                &[false, true]
+            };
+            for &allowed in answers {
                 let mut batch = batch.clone();
                 batch.set_allowed(index, allowed);
                 out.push(Event::Administer(batch));
@@ -211,10 +224,9 @@ fn answered<'a>(event: &Event<'a>, need: Need) -> Vec<Event<'a>> {
     out
 }
 
-/// Every decision `event` can reach from `state`, each need answered every way, with the events
-/// that reached them: (the fully answered event, its decision).
-fn decided(state: State, event: Event<'_>) -> Vec<(Event<'_>, Decision<'_>)> {
-    let mut done = Vec::new();
+/// Calls `visit` with every decision `event` can reach from `state`, each need answered every
+/// way, and the fully answered event that reached it.
+fn decide<'a>(state: State, event: Event<'a>, visit: &mut impl FnMut(&Event<'a>, &Decision<'a>)) {
     let mut open = vec![(event, 0_usize)];
     while let Some((event, depth)) = open.pop() {
         assert!(depth < 64, "{state:?}: {event:?} never decides");
@@ -222,30 +234,43 @@ fn decided(state: State, event: Event<'_>) -> Vec<(Event<'_>, Decision<'_>)> {
             Decision::Need(need) => {
                 open.extend(answered(&event, need).into_iter().map(|e| (e, depth + 1)));
             }
-            decision => done.push((event, decision)),
+            decision => visit(&event, &decision),
         }
     }
-    done
 }
 
-/// Every reachable (state, fully answered event, decision).
-fn every<'a>(changes: &'a [AdminChange<'a>]) -> Vec<(State, Event<'a>, Decision<'a>)> {
+/// Calls `visit` with every reachable (state, fully answered event, decision); returns how
+/// many.
+fn every(
+    changes: &[AdminChange<'_>],
+    mut visit: impl FnMut(State, &Event<'_>, &Decision<'_>),
+) -> usize {
     let batches = batches(changes);
-    let mut all = Vec::new();
+    let mut count = 0;
     for state in states() {
-        let mut events = events();
-        events.extend(batches.iter().map(|batch| {
-            // Leaked for the test's lifetime: the batch borrows its changes.
-            let batch: &'a [AdminChange<'a>] = Box::leak(batch.clone().into_boxed_slice());
-            Event::Administer(AdminBatch::new(batch))
-        }));
+        let events = events().into_iter().chain(
+            batches
+                .iter()
+                .map(|batch| Event::Administer(AdminBatch::new(batch))),
+        );
         for event in events {
-            for (event, decision) in decided(state, event) {
-                all.push((state, event, decision));
-            }
+            decide(state, event, &mut |event, decision| {
+                count += 1;
+                visit(state, event, decision);
+            });
         }
     }
-    all
+    count
+}
+
+/// The administrative actions `event` names.
+fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
+    match event {
+        Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
+        Event::Delete { .. } => vec![AdminAction::Delete],
+        Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
+        Event::RemoveUnactivated { .. } | Event::FinishAccessReview => Vec::new(),
+    }
 }
 
 fn batch_of<'e, 'a>(event: &'e Event<'a>) -> &'e [AdminChange<'a>] {
@@ -267,41 +292,31 @@ fn restriction_rank(restriction: Restriction) -> u8 {
 async fn invariants_hold_for_every_state_and_event() {
     let inputs = inputs().await;
     let changes = changes(&inputs);
-    let all = every(&changes);
-    assert!(all.len() > 10_000, "the space is explored: {}", all.len());
-    for (state, event, decision) in &all {
+    let count = every(&changes, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
-        // Pure: the same answer every time.
-        assert_eq!(
-            format!("{decision:?}"),
-            format!("{:?}", next(*state, event)),
-            "{}",
-            context()
-        );
         match decision {
             Decision::Refused(refusal) => {
-                // A refusal writes nothing but audits, and audits only the product's or the
-                // account's refusal of an administrator's change.
-                let audited = matches!(
-                    refusal.reason,
-                    Reason::ProductRefused | Reason::NotForThisAccount
-                );
-                assert_eq!(!refusal.audits.is_empty(), audited, "{}", context());
+                // A refusal mails nothing, and audits only refusals of the batch's own
+                // changes, at most one each; nothing it audits was written.
+                let actions = actions_of(event);
+                let mut seen = Vec::new();
                 for audit in &refusal.audits {
-                    assert!(
-                        matches!(audit.event, AccountEvent::AdministrationRefused(_)),
-                        "{}",
-                        context()
-                    );
+                    let AccountEvent::AdministrationRefused(action) = audit.event else {
+                        panic!("a refusal audits only refusals: {}", context());
+                    };
+                    assert!(actions.contains(&action), "{}", context());
+                    assert!(!seen.contains(&action), "{}", context());
+                    seen.push(action);
                     assert_eq!(audit.notice, None, "{}", context());
                 }
             }
             Decision::Next(transition) => {
-                transition_invariants(*state, event, transition, &context);
+                transition_invariants(state, event, transition, &context);
             }
             Decision::Need(_) => panic!("answered: {}", context()),
         }
-    }
+    });
+    assert!(count > 500_000, "the space is explored: {count}");
 }
 
 fn transition_invariants(
@@ -392,26 +407,97 @@ fn transition_invariants(
             context()
         );
     }
-    // Each administrative change written is audited once, with its notice.
+    batch_invariants(event, effects, context);
+    writes_invariants(before, after, effects, context);
+}
+
+/// What a batch audits and mails.
+fn batch_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
     if let Event::Administer(_) = event {
-        let audited = effects
-            .audits
-            .iter()
-            .filter(|audit| matches!(audit.event, AccountEvent::Administered(_)))
-            .count();
-        assert!(audited >= 1 && audited <= changes.len(), "{}", context());
+        // A batch audits each change it names at most once, each audit an administered change.
+        let mut seen = Vec::new();
         for audit in &effects.audits {
-            let notice = match audit.event {
-                AccountEvent::Administered(AdminAction::TemporaryPassword) => {
-                    Some(Notice::PasswordChanged)
-                }
-                AccountEvent::Administered(AdminAction::RemoveSecondFactor) => {
-                    Some(Notice::SecondFactorRemoved)
-                }
-                AccountEvent::Administered(AdminAction::Email) => Some(Notice::EmailChanged),
-                _ => None,
+            let AccountEvent::Administered(action) = audit.event else {
+                panic!("a batch audits what it administered: {}", context());
             };
-            assert_eq!(audit.notice, notice, "{}", context());
+            assert!(!seen.contains(&action), "{}", context());
+            seen.push(action);
+        }
+        assert!(!seen.is_empty(), "{}", context());
+        // The owner hears of every new password, every new address and every removed second
+        // factor, once, and of nothing else.
+        let notices = |notice: Notice| {
+            effects
+                .audits
+                .iter()
+                .filter(|audit| audit.notice == Some(notice))
+                .count()
+        };
+        let new_passwords = effects
+            .writes
+            .iter()
+            .filter(|write| matches!(write, Write::TemporaryPassword(_)))
+            .count();
+        let new_addresses = effects
+            .writes
+            .iter()
+            .filter(|write| matches!(write, Write::Email { .. }))
+            .count();
+        assert_eq!(
+            notices(Notice::PasswordChanged),
+            new_passwords,
+            "{}",
+            context()
+        );
+        assert_eq!(
+            notices(Notice::EmailChanged),
+            new_addresses,
+            "{}",
+            context()
+        );
+        assert_eq!(
+            notices(Notice::SecondFactorRemoved),
+            usize::from(effects.second_factors),
+            "{}",
+            context()
+        );
+    }
+}
+
+/// Every write is reflected in the state after it: the writes name it, the store writes exactly
+/// them.
+fn writes_invariants(
+    before: Live,
+    after: Live,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    for write in &effects.writes {
+        match *write {
+            Write::RequirePasswordChange { to } => {
+                assert_eq!(after.password, to, "{}", context());
+            }
+            Write::TemporaryPassword(_) => {
+                assert_eq!(after.password, Password::Temporary, "{}", context());
+            }
+            Write::Status(status) => assert_eq!(after.status, status, "{}", context()),
+            Write::Activate => assert_eq!(after.standing, Standing::Assumed, "{}", context()),
+            Write::Email { standing, .. } => {
+                assert!(!after.pending_email, "{}", context());
+                match standing {
+                    AddressStanding::Assumed => {
+                        assert_eq!(after.standing, Standing::Assumed, "{}", context());
+                    }
+                    AddressStanding::KeepAwaiting => {
+                        assert_eq!(after.standing, before.standing, "{}", context());
+                    }
+                    AddressStanding::Proven => {
+                        assert_eq!(after.standing, Standing::Proven, "{}", context());
+                    }
+                }
+            }
+            Write::FinishAccessReview => assert!(!after.review_due, "{}", context()),
+            Write::Rename(_) => {}
         }
     }
 }

@@ -23,8 +23,8 @@ mod write;
 
 pub use audit::{AccountEvent, AdminAction};
 pub use effect::{
-    Audit, Decision, Effects, End, Hook, Links, Notice, Reason, Refusal, Sessions, Transition,
-    Write,
+    AddressStanding, Audit, Decision, Effects, End, Hook, Links, Notice, Reason, Refusal, Sessions,
+    Transition, Write,
 };
 pub use event::{
     AddressCheck, AdminBatch, AdminChange, Event, NameAfterDeletion, NameClaim, Need, OtherWaysIn,
