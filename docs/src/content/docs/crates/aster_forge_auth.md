@@ -668,7 +668,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **产品的决定**：`may_administer_in(txn, actor, target, &change)`（异步，`Account` 阶段，没有默认实现）在锁下读角色，并做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额。`actor` 是操作者的账号 id，服务器命令行是 `None`。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `false`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
 - **各项变更**：
   - `RequirePasswordChange`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。
-  - `TemporaryPassword(&NewPasswordHash, OtherWaysIn)`（哈希由 `CredentialVerifier::hash_new_password` 在锁外算，和登录用同一个长度上限，所以不会因为过长的临时密码把账号锁死；重置用的也是这一个入口）：写哈希、必须改密码、会话版本加一、结束未用的重置链接、寄"密码已修改"通知；`OtherWaysIn::Remove` 同时经 `remove_credentials_in` 移除不用登录就能进来的东西（第二因子保留）。停用的账号拒绝（同一批里先 `Status(Active)` 就可以）。
+  - `TemporaryPassword(&NewPasswordHash, OtherWaysIn)`（哈希由 `CredentialVerifier::hash_new_password` 在锁外算，和登录用同一个长度上限，所以不会因为过长的临时密码把账号锁死；重置用的也是这一个入口）：写哈希、必须改密码、会话版本加一、结束未用的重置链接、寄"密码已修改"通知；地址状态不变（待激活的账号仍然不能登录，要能用就在同一批里加 `Activate`）；`OtherWaysIn::Remove` 同时经 `remove_credentials_in` 移除不用登录就能进来的东西（第二因子保留）。停用的账号拒绝（同一批里先 `Status(Active)` 就可以）。
   - `Status(Active | Disabled)`：会话版本加一；停用时结束重置链接，重新启用后之前的链接也不会复活。状态不变时什么都不做。
   - `EndSessions`：会话版本加一（"登出所有设备"）。
   - `Activate`：待激活的账号变成已假定（`Assumed`：管理员可以免掉地址证明，但不能代为证明，设计 §1.3），并离开注册窗口，清理不再删除它。其他账号什么都不做。

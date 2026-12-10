@@ -34,7 +34,7 @@ pub(in crate::accounts) enum RowWrite<'a> {
     /// The address an email change awaits confirmation for, or none.
     PendingEmail(Option<&'a str>),
     /// Another address, nothing pending: proven by its mailbox (`proven_at`), or assumed (an
-    /// administrator's change; an account awaiting activation or a claim keeps that standing).
+    /// administrator's change; an account awaiting activation keeps that standing).
     Email {
         address: &'a str,
         proven_at: Option<DateTime<Utc>>,

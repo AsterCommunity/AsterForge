@@ -1958,7 +1958,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
   aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a
   `CorruptRow`, as any value the store doesn't write; a temporary password no longer changes the
-  standing; a reset is mailed to any active account the rows allow.
+  standing; a reset is mailed to an active account awaiting activation within its window,
+  unchecked, assumed or proven (the `flows` module's table).
   **Breaking for the unreleased API:** match arms on `AwaitingClaim` go.
 
 - **`aster_forge_webdav`: a PROPPATCH on a protected property answers 403 with

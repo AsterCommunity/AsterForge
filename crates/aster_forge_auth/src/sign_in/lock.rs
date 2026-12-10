@@ -17,7 +17,7 @@ pub enum SignInLock<'t> {
     /// The factor still counts: the sign-in waits for the second-factor step in this
     /// transaction, which alone completes it.
     Pending(PendingSignIn<'t>),
-    /// The account is gone, disabled or awaiting activation or a claim, or its sessions were ended
+    /// The account is gone, disabled or awaiting activation, or its sessions were ended
     /// after the factor passed. Nothing was written.
     Refused,
 }
