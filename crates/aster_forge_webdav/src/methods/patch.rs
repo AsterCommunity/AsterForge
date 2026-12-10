@@ -149,7 +149,7 @@ where
     let etag = metadata.etag();
     let resource = DavConditionalResource {
         exists: true,
-        etag: etag.as_deref(),
+        etag: etag.as_ref(),
         last_modified,
     };
     match plan_http_conditionals(DavMethod::Patch, headers, resource) {

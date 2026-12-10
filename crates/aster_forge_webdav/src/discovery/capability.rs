@@ -26,7 +26,7 @@ pub use profile::{
     DavVersionControlledCollectionExtension, DavVersionControlledCollectionSupport,
     DavVersionHistoryExtension, DavVersionHistorySupport, DavWithExtension, DavWithPartialPut,
     DavWithPrivateUpdateRange, DavWorkingResourceExtension, DavWorkingResourceSupport,
-    DavWorkspaceExtension, DavWorkspaceSupport, plan_capabilities,
+    DavWorkspaceExtension, DavWorkspaceSupport, plan_capabilities, validate_capabilities,
 };
 pub use snapshot::DavCapabilitySnapshot;
 

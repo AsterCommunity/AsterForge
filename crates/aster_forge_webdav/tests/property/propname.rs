@@ -8,7 +8,7 @@ use super::*;
 /// would vanish from the response and break the golden bodies below.
 struct GatedValues {
     values: Values,
-    locks: Vec<aster_forge_webdav::wire::xml::response::DavLockXml>,
+    locks: Vec<aster_forge_webdav::ports::backend::DavLock>,
     requirements: DavLivePropertyRequirements,
 }
 
@@ -29,11 +29,11 @@ impl DavLivePropertyValueSnapshot for GatedValues {
             .flatten()
     }
 
-    fn active_locks(&self) -> &[aster_forge_webdav::wire::xml::response::DavLockXml] {
+    fn active_locks(&self) -> DavActiveLocks<'_> {
         if self.requirements.locks {
-            &self.locks
+            DavActiveLocks::new(&self.locks, SystemTime::UNIX_EPOCH, "/")
         } else {
-            &[]
+            DavActiveLocks::none()
         }
     }
 
@@ -116,14 +116,15 @@ impl DavLivePropertyProvider for GatedProvider {
     }
 }
 
-fn sample_lock() -> aster_forge_webdav::wire::xml::response::DavLockXml {
-    aster_forge_webdav::wire::xml::response::DavLockXml {
+fn sample_lock() -> aster_forge_webdav::ports::backend::DavLock {
+    aster_forge_webdav::ports::backend::DavLock {
         token: "urn:uuid:propname-lock".to_owned(),
+        path: DavPath::new("/documents/").expect("lock root"),
+        creator: None,
         owner: None,
-        timeout: Some(Duration::from_mins(2)),
+        timeout_at: Some(SystemTime::UNIX_EPOCH + Duration::from_mins(2)),
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Zero,
-        root_href: "/documents/".to_owned(),
     }
 }
 

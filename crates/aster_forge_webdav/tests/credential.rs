@@ -1,6 +1,7 @@
 //! RFC 4918 §6.4 and §7.5: a request may change what a lock protects only if its `If` header is
 //! true, it submitted the lock's token, and its authenticated principal created the lock.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -104,7 +105,7 @@ impl DavMetaData for NoMeta {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
     }
 }

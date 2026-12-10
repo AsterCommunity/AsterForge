@@ -20,8 +20,8 @@ use crate::methods::resource::{
     enforce_parent_collection, parent_collection_error_response, resolve_parent,
 };
 use crate::ports::backend::{
-    DavBackendErrorKind, DavLockSystem, DavMetaData, DavRequestResource, DavTarget, DavWriteHandle,
-    DavWriteOptions, DavWriteSystem,
+    DavBackendErrorKind, DavEntityTag, DavLockSystem, DavMetaData, DavRequestResource, DavTarget,
+    DavWriteHandle, DavWriteOptions, DavWriteSystem,
 };
 use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials, submitted_credentials};
 use crate::wire::headers::DavTreeDepth;
@@ -125,7 +125,7 @@ where
         None => DavPutResourceState::Missing,
         Some(metadata) if metadata.is_dir() => DavPutResourceState::Collection,
         Some(_) => DavPutResourceState::File {
-            etag: etag.as_deref(),
+            etag: etag.as_ref(),
             last_modified,
         },
     };
@@ -293,8 +293,8 @@ pub(crate) enum DavPutResourceState<'a> {
     Missing,
     /// The target is an existing file with the validators reported by the backend.
     File {
-        /// Current strong or weak entity-tag of the representation, if any.
-        etag: Option<&'a str>,
+        /// Current strong entity tag of the representation, if any.
+        etag: Option<&'a DavEntityTag>,
         /// Last modification time of the representation, if the backend tracks it.
         last_modified: Option<SystemTime>,
     },

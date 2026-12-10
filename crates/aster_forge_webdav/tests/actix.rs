@@ -272,6 +272,8 @@ async fn actix_adapter_preserves_bounded_deltav_status_headers_and_body() {
 
 #[test]
 fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
+    let etag_a =
+        aster_forge_webdav::ports::backend::DavEntityTag::new("etag-a").expect("entity tag");
     let matching_none_match = actix_web::test::TestRequest::default()
         .insert_header(("If-None-Match", "\"etag-a\""))
         .to_http_request();
@@ -281,7 +283,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
             DavMethod::Get,
             DavConditionalResource {
                 exists: true,
-                etag: Some("etag-a"),
+                etag: Some(&etag_a),
                 last_modified: None,
             },
         )
@@ -299,7 +301,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
             DavMethod::Put,
             DavConditionalResource {
                 exists: true,
-                etag: Some("etag-a"),
+                etag: Some(&etag_a),
                 last_modified: None,
             },
         )
@@ -316,7 +318,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         DavMethod::Put,
         DavConditionalResource {
             exists: true,
-            etag: Some("etag-a"),
+            etag: Some(&etag_a),
             last_modified: None,
         },
     )

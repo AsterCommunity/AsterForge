@@ -1,5 +1,6 @@
 //! Contract tests for `If` header state evaluation and the parent-collection guard.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
@@ -110,8 +111,10 @@ impl DavMetaData for TestMeta {
         self.is_dir
     }
 
-    fn etag(&self) -> Option<String> {
-        self.etag.clone()
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.etag
+            .clone()
+            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
     }
 }
 
@@ -259,9 +262,10 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
     let mut filesystem = TestFileSystem::default();
     filesystem.etags.insert(path.to_owned(), "v1".to_owned());
     let locks = TestLockSystem::default();
+    let v1 = DavEntityTag::new("v1").expect("entity tag");
     let resource = DavConditionalResource {
         exists: true,
-        etag: Some("v1"),
+        etag: Some(&v1),
         last_modified: Some(SystemTime::UNIX_EPOCH),
     };
 

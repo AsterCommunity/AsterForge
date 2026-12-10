@@ -90,7 +90,9 @@ let options = aster_forge_webdav::wire::response::options_response(&snapshot);
 let rejected = aster_forge_webdav::wire::response::method_not_allowed_response(&snapshot);
 ```
 
-Rust 没有运行时 trait 反射，Forge 通过显式的 `DavCapabilityProvider` 聚合产品 impl：它只有 `type Profile`，support trait 由 provider 类型实现，profile 里列了产品没实现的 package 就编译不过。Forge 不扫描 handler，也不从字符串推测能力。PROPFIND 的子资源用同一个入口规划。被拒绝的声明是产品 bug，`capability_plan_error_response` 回 500。
+Rust 没有运行时 trait 反射，Forge 通过显式的 `DavCapabilityProvider` 聚合产品 impl：它只有 `type Profile`，support trait 由 provider 类型实现，profile 里列了产品没实现的 package 就编译不过。Forge 不扫描 handler，也不从字符串推测能力。PROPFIND 的子资源用同一个入口规划。
+
+声明由配置和资源类型决定，是有限的。产品必须在启动时、以及每次重新加载配置时，用 `validate_capabilities::<Provider>(declarations)` 校验它能产生的每一个声明；有错误就拒绝启动或拒绝新配置（fail fast）。请求时仍遇到被拒绝的声明，`capability_plan_error_response` 回 500，并且同一轮失败只在第一次记一条 ERROR（带违反的规则），之后降为 DEBUG。
 
 同一个 snapshot 是 `Allow`、`DAV`、`DASL`、`Accept-Patch`、OPTIONS、405、dispatch、body
 policy、REPORT gate、live-property catalog 和 RFC 8144 preference 的唯一事实源。`Allow` 只广告
@@ -201,6 +203,8 @@ N+1，也不会为 catalog 建立请求期集合。
 | `quota` | catalog 含 quota 属性时取 | 无限额度省略 `quota-available-bytes`（RFC 4331 §2） |
 | `extension_values` | catalog 含依赖产品 XML 的扩展属性时取 | ACL、DeltaV 等属性只在产品提供 XML 时存在 |
 | `locks` | 不取 | 支持锁时 `lockdiscovery` 名字总存在，零锁也一样（RFC 4918 §15.8） |
+
+产品通过 `DavLivePropertyValueSnapshot::active_locks` 返回 `DavActiveLocks::new(&locks, now, prefix)`：传入的是 `DavLock`，不是 XML；`now` 来自锁端口的 `DavLockSystem::now`。每个 `activelock` 只有一条渲染路径，和 LOCK 响应相同：`DAV:timeout` 是剩余秒数（§14.29），向上取整（仍有效的锁不会显示 `Second-0`），并且不超过 2^32-1（§10.7）。LOCK 在锁提交之前读取时钟，所以锁写入之后不会再出现任何失败。
 | `current_principal`、`sync_token`、`add_member` | 不取 | 名字由 capability snapshot 决定 |
 
 RFC 4331 quota 语义固定为：
@@ -528,7 +532,7 @@ Forge 负责：
 - 通用解析、安全限制、namespace 和 reader/writer 由 `aster_forge_xml` 承担。
 - DAV error、multistatus/propstat、dead property、supportedlock/lockdiscovery 和 DeltaV nested
   response grammar。
-- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata 和 MKCOL；`DavMetaData` 是唯一的 metadata 模型，PROPFIND 的 `DavLivePropertyValueSnapshot::metadata` 返回同一个类型，`etag()` 只给不带引号的值，Forge 用同一种方式渲染 `ETag` 头和 `DAV:getetag`（RFC 4918 §15.6、RFC 9110 §8.8.3）（quota 是 live property，由 `DavLivePropertyValueSnapshot::quota` 提供），`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交和声明过的范围写入，`DavLockSystem` 负责锁持久化与冲突查询。
+- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata 和 MKCOL；`DavMetaData` 是唯一的 metadata 模型，PROPFIND 的 `DavLivePropertyValueSnapshot::metadata` 返回同一个类型，`etag()` 返回 `DavEntityTag`：强校验器不带引号的值，只接受 `etagc` 里的可见 ASCII（`%x21 / %x23-7E`），带引号的、弱的（`W/"…"`）和 obs-text 都在构造时被拒绝，所以只有一种形状；Forge 用同一种方式渲染 `ETag` 头、`DAV:getetag` 以及 `If-Match`/`If-None-Match`/`If` 的比较（RFC 4918 §15.6、RFC 9110 §8.8.3）（quota 是 live property，由 `DavLivePropertyValueSnapshot::quota` 提供），`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交和声明过的范围写入，`DavLockSystem` 负责锁持久化与冲突查询。
 - `DavLockSystem` 的 `discover`、`discover_members` 和 conflict lookup 都返回 typed backend failure；产品 adapter 不得把查询失败降级成空锁集合，Forge 会让 `If`、mutation guard 和 `lockdiscovery` fail closed。
 - `Depth: 1` PROPFIND 的锁可以每个请求只读一次：`member_locks(locks, collection)` 返回覆盖该集合或其直接成员的全部可见锁，`DavLock::covers` 再为每个成员选出适用的锁（RFC 4918 §6.1、§7.4）。
 - Forge 没有读写 dead property 的 port。PROPPATCH 在产品自己的事务内写入，并用同一份 credentials 复核锁。产品在目录分页时已经拿到资源 id，应按 id 每页批量查询一次，不要再逐个解析路径。

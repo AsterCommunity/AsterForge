@@ -17,7 +17,7 @@ use aster_forge_webdav::{
         DavVersionControlExtension, DavVersionControlSupport, DavVersionHistorySupport,
         DavVersioningCapabilities, DavVersioningState, DavWithPartialPut,
         DavWithPrivateUpdateRange, DavWorkspaceExtension, DavWorkspaceSupport,
-        DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
+        DavWriteCapabilities, DavWritePrecondition, plan_capabilities, validate_capabilities,
     },
     discovery::extension::{
         DavExtensionPackage, DavExtensionSet, DavLiveProperty, DavPreferenceSet, DavReportType,
@@ -27,7 +27,9 @@ use aster_forge_webdav::{
     ports::backend::{DavBackendError, DavBackendErrorKind},
     ports::event::DavOperation,
     wire::request::{DavBodyPolicy, DavMethod, DavMethodSet},
-    wire::response::{gate_method, method_not_allowed_response, options_response},
+    wire::response::{
+        capability_plan_error_response, gate_method, method_not_allowed_response, options_response,
+    },
 };
 use http::StatusCode;
 use http::header::{ALLOW, CACHE_CONTROL};

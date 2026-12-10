@@ -1,5 +1,6 @@
 //! Contract tests for response representation: entity tags, timestamps, and header emission.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -183,7 +184,7 @@ impl DavMetaData for &TestRepresentation {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
     }
 }
@@ -201,7 +202,7 @@ impl DavMetaData for &MultipartRepresentation {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
     }
 
@@ -288,8 +289,9 @@ impl DavMetaData for Metadata<'_> {
         false
     }
 
-    fn etag(&self) -> Option<String> {
-        self.etag.map(str::to_owned)
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.etag
+            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
     }
 
     fn content_type(&self) -> Option<&str> {

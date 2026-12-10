@@ -262,3 +262,45 @@ fn class_123_profile_requires_both_independent_support_traits() {
         .expect("class 1, 2, 3 profile");
     assert_eq!(snapshot.dav_header().expect("DAV header"), "1, 2, 3");
 }
+
+/// Fail fast: a product validates every declaration it can produce at startup and on reload, so a
+/// declaration past its profile stops the process instead of answering 500 to the requests that
+/// meet it.
+#[test]
+fn validate_capabilities_refuses_the_first_declaration_past_the_profile() {
+    let class1 = declaration(DavResourceState::File, &[DavMethod::Options]);
+    let mut quota = declaration(DavResourceState::Collection, &[DavMethod::Options]);
+    quota.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::Quota]);
+    assert_eq!(
+        validate_capabilities::<Class1DeclaringQuota>([class1.clone()]),
+        Ok(())
+    );
+    assert_eq!(
+        validate_capabilities::<Class1DeclaringQuota>([class1, quota]),
+        Err(DavCapabilityPlanError::ExtensionExceedsProfile {
+            package: DavExtensionPackage::Quota,
+        })
+    );
+}
+
+/// A refused declaration a request meets anyway answers 500, and the first refusal of a run is
+/// logged at ERROR with the rule it broke; the rest of the run stays at DEBUG.
+#[test]
+fn a_refused_declaration_answers_500_and_logs_one_error() {
+    let refusal = DavCapabilityPlanError::ExtensionExceedsProfile {
+        package: DavExtensionPackage::Quota,
+    };
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    for _ in 0..3 {
+        let response = logs.capture(|| capability_plan_error_response(&refusal));
+        assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.headers.get(CACHE_CONTROL).unwrap(), "no-store");
+    }
+    let text = logs.text();
+    let errors = text
+        .lines()
+        .filter(|line| line.starts_with("ERROR "))
+        .count();
+    assert_eq!(errors, 1, "{text}");
+    assert!(text.contains(&refusal.to_string()), "{text}");
+}

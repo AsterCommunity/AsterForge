@@ -469,9 +469,11 @@ pub trait DavCapabilityProvider: Send + Sync {
 /// # Errors
 ///
 /// [`DavCapabilityPlanError`] when the declaration exceeds the profile or breaks a capability rule.
-/// A product's declarations are static facts, so this is a product bug: fail at startup where
-/// the product can plan its declarations, and answer 500 otherwise.
-pub fn plan_capabilities<Provider: DavCapabilityProvider + ?Sized>(
+/// A product's declarations are a finite function of its configuration and the resource kind, so
+/// a refusal is a product bug: [`validate_capabilities`] finds it at startup, and a request that
+/// meets one anyway answers 500
+/// ([`capability_plan_error_response`](crate::wire::response::capability_plan_error_response)).
+pub fn plan_capabilities<Provider: DavCapabilityProvider>(
     declaration: DavCapabilityDeclaration,
 ) -> Result<DavCapabilitySnapshot, DavCapabilityPlanError> {
     if declaration.compliance.class1 && !Provider::Profile::CLASS1 {
@@ -508,4 +510,23 @@ pub fn plan_capabilities<Provider: DavCapabilityProvider + ?Sized>(
         return Err(DavCapabilityPlanError::PartialUpdateWithoutRangeWrite);
     }
     plan_declaration(declaration)
+}
+
+/// Plans every declaration a product can produce, so a refused one stops startup (or a
+/// configuration reload) instead of answering 500 to the requests that meet it.
+///
+/// A product's declarations are a finite function of its configuration and the resource kind:
+/// call this with each of them at startup and on every reload, and refuse to start or to apply
+/// the new configuration on an error.
+///
+/// # Errors
+///
+/// The first refused declaration's [`DavCapabilityPlanError`].
+pub fn validate_capabilities<Provider: DavCapabilityProvider>(
+    declarations: impl IntoIterator<Item = DavCapabilityDeclaration>,
+) -> Result<(), DavCapabilityPlanError> {
+    for declaration in declarations {
+        plan_capabilities::<Provider>(declaration)?;
+    }
+    Ok(())
 }

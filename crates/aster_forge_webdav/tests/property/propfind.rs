@@ -90,7 +90,7 @@ fn value_snapshot_defaults_are_empty() {
     let values = DefaultValues;
     assert!(values.metadata().is_none());
     assert!(values.display_name().is_none());
-    assert_eq!(values.active_locks(), []);
+    assert!(values.active_locks().locks().is_empty());
     assert_eq!(values.dead_properties(), []);
     assert!(values.quota().is_none());
     assert!(values.current_principal().is_none());

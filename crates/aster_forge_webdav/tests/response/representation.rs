@@ -2,6 +2,7 @@
 //!
 //! Each test replaces the resource between resolving the representation and opening its bytes.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::HashMap;
 
 use aster_forge_utils::http_range::HttpByteRange;
@@ -64,8 +65,8 @@ impl DavMetaData for Version<'_> {
         false
     }
 
-    fn etag(&self) -> Option<String> {
-        Some(self.etag.to_owned())
+    fn etag(&self) -> Option<DavEntityTag> {
+        Some(DavEntityTag::new(self.etag).expect("entity tag"))
     }
 
     /// Every version has its own type, so a response shows which version it describes.

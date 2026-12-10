@@ -1,5 +1,6 @@
 //! Contract tests for directory traversal: page limits, enumeration ordering, and cursor behavior.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -37,7 +38,7 @@ impl DavMetaData for TestMeta {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
     }
 }

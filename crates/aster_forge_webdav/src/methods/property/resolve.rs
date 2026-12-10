@@ -113,7 +113,7 @@ pub fn build_live_propfind_item<V: DavLivePropertyValueSnapshot>(
     }
     let stored = values.metadata();
     let etag = stored.and_then(DavMetaData::etag);
-    let metadata = LiveMetadata::read(stored, values.display_name(), etag.as_deref());
+    let metadata = LiveMetadata::read(stored, values.display_name(), etag.as_ref());
 
     let groups = match request {
         DavPropfindRequest::AllProp { include } => {
@@ -503,7 +503,7 @@ fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
         DavLiveProperty::GetContentLanguage => metadata.content_language.map_or(0, str::len),
         DavLiveProperty::GetContentType => metadata.content_type.map_or(0, str::len),
         // Rendering adds the two quotes of an opaque-tag (RFC 9110 §8.8.3).
-        DavLiveProperty::GetEtag => metadata.etag.map_or(0, |value| value.len() + 2),
+        DavLiveProperty::GetEtag => metadata.etag.map_or(0, |value| value.as_str().len() + 2),
         DavLiveProperty::SyncToken => values.sync_token().map_or(0, str::len),
         DavLiveProperty::AddMember => values.add_member_href().map_or(0, str::len),
         _ => 0,
@@ -547,15 +547,9 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
             .map(|value| dav_property_text_element(requested, value)),
         // RFC 4918 §15.6: getetag "MUST" be the `ETag` header's value, so both render the
         // same bare value the same way (RFC 9110 §8.8.3).
-        DavLiveProperty::GetEtag => match metadata.etag {
-            Some(value) => Some(dav_property_text_element(
-                requested,
-                http_validators::try_format_entity_tag(value)
-                    .map_err(|_| DavLivePropertyError::InvalidRepresentation { property })?
-                    .into_owned(),
-            )),
-            None => None,
-        },
+        DavLiveProperty::GetEtag => metadata
+            .etag
+            .map(|value| dav_property_text_element(requested, value.quoted())),
         DavLiveProperty::GetLastModified => match metadata.last_modified {
             Some(value) => Some(dav_property_text_element(
                 requested,
@@ -576,7 +570,7 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
             Some(relexicalize(element, requested))
         }
         DavLiveProperty::LockDiscovery => Some(relexicalize(
-            dav_lock_discovery_element(values.active_locks()),
+            dav_lock_discovery_element(&values.active_locks().render()),
             requested,
         )),
         DavLiveProperty::SupportedMethodSet => Some(supported_method_set(snapshot, requested)),

@@ -10,7 +10,7 @@ use crate::wire::response::{xml_document_response, xml_request_error_response};
 use crate::{
     discovery::extension::DavLiveProperty,
     path::DavPath,
-    ports::backend::{DavBackendError, DavMetaData, DavProp},
+    ports::backend::{DavBackendError, DavEntityTag, DavLock, DavMetaData, DavProp},
     wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
     wire::response::DavResponse,
     wire::xml::response::{
@@ -49,7 +49,7 @@ pub(crate) struct LiveMetadata<'a> {
     pub(crate) content_type: Option<&'a str>,
     /// The bare entity-tag value of [`DavMetaData::etag`], rendered for `DAV:getetag` (§15.6)
     /// exactly as for the `ETag` header.
-    pub(crate) etag: Option<&'a str>,
+    pub(crate) etag: Option<&'a DavEntityTag>,
     /// `DAV:getlastmodified` (§15.7).
     pub(crate) last_modified: Option<SystemTime>,
 }
@@ -59,7 +59,7 @@ impl<'a> LiveMetadata<'a> {
     pub(crate) fn read<M: DavMetaData>(
         metadata: Option<&'a M>,
         display_name: Option<&'a str>,
-        etag: Option<&'a str>,
+        etag: Option<&'a DavEntityTag>,
     ) -> Self {
         let Some(metadata) = metadata else {
             return Self {
@@ -124,6 +124,50 @@ pub struct DavLivePropertyRequirements {
     pub extension_values: bool,
 }
 
+/// The locks `DAV:lockdiscovery` lists for one resource
+/// ([RFC 4918 §15.8](https://www.rfc-editor.org/rfc/rfc4918#section-15.8)): the product's
+/// [`DavLock`] values, not rendered XML, so Forge renders each one as the LOCK response does,
+/// with its seconds remaining as of `now`.
+#[derive(Debug, Clone, Copy)]
+pub struct DavActiveLocks<'a> {
+    locks: &'a [DavLock],
+    now: SystemTime,
+    prefix: &'a str,
+}
+
+impl<'a> DavActiveLocks<'a> {
+    /// The locks covering one resource, `now` from the lock port's
+    /// [`DavLockSystem::now`](crate::ports::backend::DavLockSystem::now), and the mount prefix
+    /// their roots render under.
+    #[must_use]
+    pub const fn new(locks: &'a [DavLock], now: SystemTime, prefix: &'a str) -> Self {
+        Self { locks, now, prefix }
+    }
+
+    /// No locks.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            locks: &[],
+            now: SystemTime::UNIX_EPOCH,
+            prefix: "/",
+        }
+    }
+
+    /// The locks listed.
+    #[must_use]
+    pub const fn locks(&self) -> &'a [DavLock] {
+        self.locks
+    }
+
+    pub(crate) fn render(&self) -> Vec<DavLockXml> {
+        self.locks
+            .iter()
+            .map(|lock| crate::methods::lock::active_lock(lock, self.now, self.prefix))
+            .collect()
+    }
+}
+
 /// Product-owned batch snapshot consumed by the property composer.
 pub trait DavLivePropertyValueSnapshot: Send {
     /// The resource's metadata: the same [`DavMetaData`] the backend's ports return, so
@@ -143,9 +187,9 @@ pub trait DavLivePropertyValueSnapshot: Send {
         None
     }
 
-    /// Returns locks rendered into `DAV:lockdiscovery`; the default contributes none.
-    fn active_locks(&self) -> &[DavLockXml] {
-        &[]
+    /// Returns the resource's locks for `DAV:lockdiscovery`; the default contributes none.
+    fn active_locks(&self) -> DavActiveLocks<'_> {
+        DavActiveLocks::none()
     }
 
     /// Returns product-persisted dead properties; the default contributes none.

@@ -3,6 +3,7 @@
 //! This file holds the shared fixtures (entries, enumerator, port, limits); each submodule covers
 //! one method or one rule across methods.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -47,7 +48,7 @@ impl DavMetaData for Meta {
         self.collection
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
     }
 }

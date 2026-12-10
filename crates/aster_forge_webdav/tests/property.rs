@@ -1,6 +1,7 @@
 //! Contract tests for property models:
 //! dead and live property lookup, filtering, and backend interaction.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,7 +13,7 @@ use aster_forge_webdav::{
     },
     discovery::extension::{DavExtensionPackage, DavExtensionSet, DavLiveProperty, DavReportType},
     methods::property::{
-        DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
+        DavActiveLocks, DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
         DavLivePropertyProvider, DavLivePropertyRequirements, DavLivePropertyValueSnapshot,
         DavQuotaSnapshot, build_live_propfind_item, build_live_propfind_item_with_provider,
         build_proppatch_item, format_creation_date, is_protected_live_property,
@@ -20,6 +21,7 @@ use aster_forge_webdav::{
         propfind_finite_depth_response, propfind_request_label, propfind_xml_error_response,
         proppatch_xml_error_response,
     },
+    path::DavPath,
     ports::backend::{DavBackendError, DavBackendErrorKind, DavLockScope, DavMetaData, DavProp},
     wire::headers::DavTreeDepth,
     wire::request::{DavMethod, DavMethodSet},
@@ -117,8 +119,10 @@ impl DavMetaData for Meta {
         self.is_dir
     }
 
-    fn etag(&self) -> Option<String> {
-        self.etag.clone()
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.etag
+            .clone()
+            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
     }
 
     fn content_type(&self) -> Option<&str> {

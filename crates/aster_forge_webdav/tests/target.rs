@@ -5,6 +5,7 @@
 //! statements of a path walk, and stamps each target with the number of the resolution that made
 //! it. The lock reads then show which resolution they were given.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -72,8 +73,8 @@ impl DavMetaData for Meta {
         self.is_dir
     }
 
-    fn etag(&self) -> Option<String> {
-        (!self.is_dir).then(|| "v1".to_owned())
+    fn etag(&self) -> Option<DavEntityTag> {
+        (!self.is_dir).then(|| DavEntityTag::new("v1").expect("entity tag"))
     }
 }
 

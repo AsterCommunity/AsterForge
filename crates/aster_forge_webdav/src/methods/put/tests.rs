@@ -21,9 +21,9 @@ use crate::{
     },
     path::DavPath,
     ports::backend::{
-        DavBackendError, DavFileSystem, DavMetaData, DavRandomWriteHandle, DavResolve,
-        DavResolveError, DavTarget, DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions,
-        DavWriteSystem,
+        DavBackendError, DavEntityTag, DavFileSystem, DavMetaData, DavRandomWriteHandle,
+        DavResolve, DavResolveError, DavTarget, DavWriteError, DavWriteHandle, DavWriteMode,
+        DavWriteOptions, DavWriteSystem,
     },
     ports::credential::DavMutationCredentials,
     wire::headers::DavProtocolErrorKind,
@@ -79,7 +79,7 @@ impl DavMetaData for NoBackend {
         match *self {}
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         match *self {}
     }
 }
@@ -240,9 +240,14 @@ fn partial_put_snapshot(precondition: DavWritePrecondition) -> DavCapabilitySnap
     })
 }
 
-fn existing(etag: Option<&str>) -> DavPutResourceState<'_> {
+/// A strong entity tag for the whole test: the plans borrow it.
+fn tag(value: &'static str) -> &'static DavEntityTag {
+    Box::leak(Box::new(DavEntityTag::new(value).expect("entity tag")))
+}
+
+fn existing(etag: Option<&'static str>) -> DavPutResourceState<'static> {
     DavPutResourceState::File {
-        etag,
+        etag: etag.map(tag),
         last_modified: None,
     }
 }
@@ -606,7 +611,7 @@ fn put_plan_enforces_etag_preconditions_and_collection_target() {
         &snapshot,
         &headers,
         DavPutResourceState::File {
-            etag: Some("a"),
+            etag: Some(tag("a")),
             last_modified: Some(std::time::SystemTime::UNIX_EPOCH),
         },
     )
@@ -662,7 +667,7 @@ fn put_plan_applies_if_unmodified_since_and_retains_validators_on_412() {
         &snapshot,
         &headers,
         DavPutResourceState::File {
-            etag: Some("v1"),
+            etag: Some(tag("v1")),
             last_modified: Some(
                 std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1),
             ),
@@ -696,19 +701,22 @@ fn put_plan_preserves_protocol_and_representation_error_boundaries() {
     let response = put_plan_error_response(&snapshot, &protocol_error);
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
-
-    let invalid_state = DavPutResourceState::File {
-        etag: Some("invalid\netag"),
-        last_modified: None,
-    };
-    let plan = plan_put_request(&snapshot, &HeaderMap::new(), invalid_state)
-        .expect("unconditional PUT should ignore an unrenderable ETag");
-    assert!(plan.resource_existed);
-
+    // A modification time an HTTP-date cannot carry (before 1970) cannot be compared.
     let mut conditional = HeaderMap::new();
-    conditional.insert(IF_MATCH, HeaderValue::from_static("\"current\""));
-    let representation_error = plan_put_request(&snapshot, &conditional, invalid_state)
-        .expect_err("If-Match requires a representable product ETag");
+    conditional.insert(
+        IF_UNMODIFIED_SINCE,
+        HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
+    );
+    let representation_error = plan_put_request(
+        &snapshot,
+        &conditional,
+        DavPutResourceState::File {
+            etag: None,
+            last_modified: std::time::SystemTime::UNIX_EPOCH
+                .checked_sub(std::time::Duration::from_secs(1)),
+        },
+    )
+    .expect_err("an unrenderable modification time cannot be compared");
     assert!(matches!(
         representation_error,
         DavPutPlanError::InvalidRepresentation

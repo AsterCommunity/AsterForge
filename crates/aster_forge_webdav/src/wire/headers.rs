@@ -479,8 +479,8 @@ fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> boo
             state.lock_tokens.iter().any(|token| token == value) ^ *negated
         }
         IfStateCondition::Etag { value, negated } => {
-            state.etag.as_deref().is_some_and(|etag| {
-                http_validators::if_none_match_header_matches(value, true, Some(etag))
+            state.etag.as_ref().is_some_and(|etag| {
+                http_validators::if_none_match_header_matches(value, true, Some(etag.as_str()))
                     .unwrap_or(false)
             }) ^ *negated
         }

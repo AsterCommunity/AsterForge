@@ -199,8 +199,8 @@ pub enum DavResourceKind {
 /// Protocol-visible state used to evaluate one resource referenced by an `If` header.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DavIfResourceState {
-    /// Current entity tag compared against `If` list members.
-    pub etag: Option<String>,
+    /// Current strong entity tag compared against `If` list members.
+    pub etag: Option<DavEntityTag>,
     /// Lock tokens currently held on the resource.
     pub lock_tokens: Vec<String>,
 }
@@ -279,6 +279,61 @@ pub struct DavWriteOptions {
     pub credentials: DavMutationCredentials,
 }
 
+/// A strong entity tag: the opaque value **without its quotes**
+/// ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3):
+/// `opaque-tag = DQUOTE *etagc DQUOTE`).
+///
+/// The one shape a backend gives: [`Self::new`] refuses a quoted or weak (`W/"…"`) tag, since
+/// both contain a `"`, which `etagc` excludes. It also refuses `obs-text`: RFC 9110 §5.5 asks new
+/// fields to use visible US-ASCII, and a header value cannot carry it portably. Forge adds the
+/// quotes when it renders the tag.
+///
+/// ```
+/// use aster_forge_webdav::ports::backend::DavEntityTag;
+/// assert_eq!(DavEntityTag::new("v7").unwrap().as_str(), "v7");
+/// assert!(DavEntityTag::new("\"v7\"").is_err());
+/// assert!(DavEntityTag::new("W/\"v7\"").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DavEntityTag(String);
+
+/// A value that is not a bare strong entity tag: it holds a character outside `etagc`
+/// (`%x21 / %x23-7E`), such as a `"` of a quoted or weak tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("an entity tag is the opaque value without quotes, of visible ASCII other than '\"'")]
+pub struct DavEntityTagError;
+
+impl DavEntityTag {
+    /// Checks `opaque` against `etagc` and keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`DavEntityTagError`] when a character is not `%x21 / %x23-7E`.
+    pub fn new(opaque: impl Into<String>) -> Result<Self, DavEntityTagError> {
+        let opaque = opaque.into();
+        if opaque
+            .bytes()
+            .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
+        {
+            Ok(Self(opaque))
+        } else {
+            Err(DavEntityTagError)
+        }
+    }
+
+    /// The opaque value, without quotes.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The tag as it is sent: `"value"`.
+    #[must_use]
+    pub fn quoted(&self) -> String {
+        format!("\"{}\"", self.0)
+    }
+}
+
 /// Metadata of one resource: the one model the ports return and the property composer reads.
 ///
 /// Every value is read from metadata the backend already fetched, so no accessor fails.
@@ -294,13 +349,11 @@ pub trait DavMetaData: Send + Sync {
     fn modified(&self) -> Option<SystemTime>;
     /// Reports whether the resource is a `WebDAV` collection.
     fn is_dir(&self) -> bool;
-    /// The entity tag's opaque value **without its quotes**
-    /// ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3):
-    /// `opaque-tag = DQUOTE *etagc DQUOTE`), for a strong validator. Forge renders it once, the
-    /// same way, for the `ETag` header, `DAV:getetag`
+    /// The strong entity tag of the representation ([`DavEntityTag`]). Forge renders it once,
+    /// the same way, for the `ETag` header, `DAV:getetag`
     /// ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the
     /// same) and the comparisons of `If-Match`, `If-None-Match` and `If`.
-    fn etag(&self) -> Option<String>;
+    fn etag(&self) -> Option<DavEntityTag>;
     /// Media type of the representation (`DAV:getcontenttype`, RFC 4918 §15.5).
     fn content_type(&self) -> Option<&str> {
         None

@@ -1,5 +1,6 @@
 //! Transport-neutral `WebDAV` response model and download response planning.
 
+use aster_forge_logging::FailureEdge;
 use aster_forge_utils::http_range::HttpByteRange;
 use bytes::Bytes;
 use http::header::{ACCEPT_RANGES, ALLOW, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE};
@@ -353,10 +354,26 @@ pub fn conditional_plan_error_response(error: &DavConditionalPlanError) -> DavRe
 }
 
 /// Answers a declaration that [`plan_capabilities`](crate::discovery::capability::plan_capabilities)
-/// refused: 500, since a product's declarations are static facts and a refused one is its bug
-/// (the plan error says which rule; log it).
+/// refused: 500, since a product's declarations are static facts and a refused one is its bug.
+///
+/// The first refusal of a run is logged at ERROR with the rule it broke, later ones at DEBUG, so
+/// a misconfigured resource kind does not flood the log. A product that calls
+/// [`validate_capabilities`](crate::discovery::capability::validate_capabilities) at startup and
+/// on reload never gets here.
 #[must_use]
-pub fn capability_plan_error_response(_error: &DavCapabilityPlanError) -> DavResponse {
+pub fn capability_plan_error_response(error: &DavCapabilityPlanError) -> DavResponse {
+    static REFUSED: FailureEdge = FailureEdge::new();
+    if REFUSED.failed() {
+        aster_forge_logging::error!(
+            error = error as &dyn std::error::Error,
+            "a WebDAV capability declaration was refused; requests to this resource answer 500"
+        );
+    } else {
+        aster_forge_logging::debug!(
+            error = error as &dyn std::error::Error,
+            "a WebDAV capability declaration was refused"
+        );
+    }
     no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
