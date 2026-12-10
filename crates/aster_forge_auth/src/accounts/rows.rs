@@ -473,7 +473,6 @@ impl TryFrom<Model> for Account {
         };
         let standing = match (row.email_standing.as_deref(), row.email_proven_at) {
             (Some("awaiting_activation"), None) => EmailStanding::AwaitingActivation,
-            (Some("awaiting_claim"), None) => EmailStanding::AwaitingClaim,
             (Some("unchecked"), None) => EmailStanding::Unchecked,
             (Some("assumed"), None) => EmailStanding::Assumed,
             (Some("proven"), Some(at)) => EmailStanding::Proven { at },

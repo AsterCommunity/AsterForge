@@ -315,7 +315,7 @@ pub(super) async fn links_issued_before_a_reset_die_with_it(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A live link the account no longer takes. Disabled, awaiting a claim, or at another address:
+/// A live link the account no longer takes. Disabled, or at another address:
 /// refused before the lock, with nothing written and no hash (a password over the limit is
 /// answered "link not valid", not "too long"). No profile, or not admitted by the product:
 /// refused under the lock, with only the refusal audited. Either way the link stays live, and
@@ -330,10 +330,6 @@ pub(super) async fn a_refused_reset_writes_only_its_audit(backend: Backend) {
     let audits = world.audits().await.len();
     for (change, undo) in [
         ("status = 'disabled'", "status = 'active'"),
-        (
-            "email_standing = 'awaiting_claim'",
-            "email_standing = 'assumed'",
-        ),
         ("email = 'moved@example.com'", "email = 'user3@example.com'"),
     ] {
         let set = |columns: &str| format!("UPDATE {ACCOUNTS_TABLE} SET {columns} WHERE id = 3");

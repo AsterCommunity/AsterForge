@@ -231,14 +231,15 @@ pub(super) async fn a_required_password_change_signs_out_everywhere(backend: Bac
 
 /// A temporary password (R8): set, a change due, signed out everywhere, the outstanding reset
 /// link ended (it was issued before; a new request issues a new one), the notice mailed, audited.
-/// With "remove other ways in", the product's credentials go too. An account awaiting a claim
-/// becomes assumed; a disabled one is refused with only the refusal audited.
+/// With "remove other ways in", the product's credentials go too. The standing stays (a
+/// temporary password vouches for no address); a disabled account is refused with only the
+/// refusal audited.
 pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     for (id, standing, status) in [
         (1, "proven", "active"),
-        (2, "awaiting_claim", "active"),
+        (2, "unchecked", "active"),
         (3, "assumed", "disabled"),
     ] {
         seed(&world.db, id, standing, status).await;
@@ -260,6 +261,10 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
     let account = find_account(&world, 1).await;
     assert!(account.has_password() && account.must_change_password());
     assert_eq!(account.session_version().value(), 2);
+    assert!(
+        matches!(account.standing(), EmailStanding::Proven { .. }),
+        "still proven"
+    );
     assert!(
         matches!(
             confirm_reset(&flows, &link, "a password of my own").await,
@@ -290,8 +295,8 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
     );
     assert_eq!(
         find_account(&world, 2).await.standing(),
-        EmailStanding::Assumed,
-        "claimed by the administrator: the proof waived, not supplied"
+        EmailStanding::Unchecked,
+        "the standing stays: a temporary password vouches for no address"
     );
     assert_eq!(
         *world.hooks.0.credentials_removed.lock().expect("removed"),
@@ -319,6 +324,38 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
             AccountEvent::AdministrationRefused(AdminAction::TemporaryPassword),
         ]
     );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A temporary password vouches for no address: the standing stays. An account awaiting
+/// activation still can't sign in; activate it in the same batch.
+pub(super) async fn a_temporary_password_keeps_the_standing(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let hash = temporary_password(&world).await;
+    let (flows, _worker) = world.flows();
+    for (id, seeded, standing) in [
+        (4, "awaiting_activation", EmailStanding::AwaitingActivation),
+        (5, "assumed", EmailStanding::Assumed),
+    ] {
+        seed(&world.db, id, seeded, "active").await;
+        assert_eq!(
+            administer(
+                &world,
+                &flows,
+                id,
+                AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
+            )
+            .await,
+            (AdminOutcome::Done, true)
+        );
+        assert_eq!(
+            find_account(&world, id).await.standing(),
+            standing,
+            "{seeded}"
+        );
+    }
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

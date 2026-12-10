@@ -32,9 +32,10 @@ pub enum AdminChange<'a> {
     /// verifier ([`CredentialVerifier::hash_new_password`](crate::credentials::CredentialVerifier::hash_new_password),
     /// within the password limit a sign-in checks, so the account can't be locked by an over-long
     /// one): set, a password change due, signed out everywhere, every
-    /// outstanding reset link ended, and the "password changed" notice mailed. An account awaiting
-    /// a claim becomes assumed. [`OtherWaysIn::Remove`] also removes what gives access without
-    /// a sign-in. A disabled account is refused.
+    /// outstanding reset link ended, and the "password changed" notice mailed.
+    /// [`OtherWaysIn::Remove`] also removes what gives access without a sign-in. The standing
+    /// stays: an account awaiting activation still can't sign in, so batch
+    /// [`AdminChange::Activate`] with it. A disabled account is refused.
     TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
     /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
     /// link. Already in that status: nothing to do.
@@ -53,7 +54,7 @@ pub enum AdminChange<'a> {
     Rename(&'a Username),
     /// Another address, claimed by a locking read (another live account's is
     /// [`AdminOutcome::EmailTaken`]): assumed (an administrator can waive the proof, not supply
-    /// it; an account awaiting activation or a claim keeps that standing), nothing pending, every
+    /// it; an account awaiting activation keeps that standing), nothing pending, every
     /// session ended, the reset and email-change links ended, a notice to the former address
     /// ([`FlowMail::EmailChanged`]).
     Email(&'a NormalizedEmail),
