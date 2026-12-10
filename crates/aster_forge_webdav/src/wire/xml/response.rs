@@ -51,6 +51,9 @@ pub enum DavErrorCondition {
     CannotRenameVersion,
     /// RFC 3253 optional immutable version delete precondition.
     NoVersionDelete,
+    /// RFC 4331 `quota-not-exceeded` precondition: "the request MUST NOT cause the allocated quota
+    /// to be exceeded" ([§6](https://www.rfc-editor.org/rfc/rfc4331#section-6)).
+    QuotaNotExceeded,
 }
 
 /// One `<D:response>` entry in a multistatus response.
@@ -298,6 +301,7 @@ pub(crate) fn error_condition_parts(condition: &DavErrorCondition) -> (&'static 
         DavErrorCondition::CannotModifyVersion => ("cannot-modify-version", None),
         DavErrorCondition::CannotRenameVersion => ("cannot-rename-version", None),
         DavErrorCondition::NoVersionDelete => ("no-version-delete", None),
+        DavErrorCondition::QuotaNotExceeded => ("quota-not-exceeded", None),
     }
 }
 

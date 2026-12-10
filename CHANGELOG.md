@@ -295,6 +295,22 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Email codes as a second factor (#230, #153)** — `AccountFlows::email_codes_in` decides,
+  under the account's lock, whether email codes are a second factor of a sign-in's account: a
+  new session or a continued sign-in (not a confirmation in place), an assumed or proven address,
+  and the product's new `AccountHooks::email_code_factor_in`. `MfaStore::second_factor_in` takes
+  the answer (`&EmailCodes`, which only `email_codes_in` makes: a product without email codes
+  returns `false` from the hook): a sign-in without TOTP then
+  needs a code, and `SecondFactorInput::EmailCode` passes with the live code mailed to the
+  account's current address (shared `SecondFactorBudget` first, the code's own attempts, a wrong
+  one committed), proving an assumed address. `AccountFlows::send_email_code_in` mails one for a
+  continued sign-in within the account's and the address's allowance (`EmailCodePolicy`,
+  `FlowMail::EmailCode`, superseding an unsent one); the code is bound to that pending sign-in,
+  and mailing it again keeps the attempts the sign-in spent (`EmailCodeSend::SignInAgain` once
+  they run out). An `EmailCodes` answer is bound to its account and sign-in: another's is
+  `EmailCodeError::AnotherSignIn`.
+  **Breaking for the unreleased API:** `MfaStore::second_factor_in`'s new argument,
+  `FlowPolicy::new`'s `EmailCodePolicy`, the new hook, and feature `mfa` now implies `flows`.
 - **Changing an account's address (#230, #153)** — `AccountFlows::request_email_change`,
   `resend_email_change`, `cancel_email_change` and `confirm_email_change`, with a
   `SessionProof`. A new address needs a recent sign-in. A free address and another account's
@@ -2028,6 +2044,40 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
     `sqlite_fts_up_statements_with_rowid`.
+- **`aster_forge_webdav`: an exceeded quota answers 507 with `DAV:quota-not-exceeded`; the event
+  sink leaves the ports; a sabre PATCH's body policy is `Stream` (breaking, #618)** — the two gaps
+  left by #618's acceptance check, and the PATCH body policy.
+  - `DavBackendErrorKind::InsufficientStorage` becomes `QuotaExceeded`. PUT, PATCH and MKCOL
+    answer it with 507 and `<D:error><D:quota-not-exceeded/></D:error>`
+    ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)). A COPY or MOVE step
+    reported through `DavMutationStepError::from_backend` becomes the new
+    `DavMutationStepError::QuotaExceeded { role }`, and then `DavMutationFailure::quota_exceeded`,
+    which carries the same precondition in its 207 entry or its direct 507; a quota refusal the
+    enumerator reports while a COPY/MOVE/DELETE lists a member keeps it too. New
+    `DavErrorCondition::QuotaNotExceeded`. `DavMutationStepError::status(role, 507)` is still a
+    507, without the precondition: use it for storage failures that are not quota.
+    `DavMutationFailure::lock_path` is removed: the response composers read the failure's
+    precondition themselves, and nothing else called it. There is no kind for physical storage
+    that is full (`DAV:sufficient-disk-space`): no backend reports it to WebDAV yet (Drive's WebDAV
+    writes map every I/O error, a full disk included, to one internal failure). Forge's own walk
+    limit (more members than `maximum_directory_entries`) is a
+    `DavDirectoryReadError::PageLimitExceeded` instead of a backend error kind.
+  - The event sink is removed: Forge never published an event, so `DavEventSink`,
+    `publish_non_authoritative`, `NoopDavEventSink` and `DavObservationError` described a port
+    only the product called. The event values (`DavEvent`, `DavOperation`, `DavEventOutcome`,
+    `DavOperationObservations`, `DavStreamOutcome`, `DavProtocolFailureClass`) move from
+    `ports::event` to `observe`, as helpers a product uses with a sink of its own.
+  - `DavCapabilitySnapshot::body_policy(Patch)` is `Some(DavBodyPolicy::Stream)` when the sabre/dav
+    partial update is declared (it was `None`), so a product hands the transport's stream to
+    `patch` as it does to `put`.
+
+  | Before | After |
+  | --- | --- |
+  | `DavBackendErrorKind::InsufficientStorage` for a quota refusal | `DavBackendErrorKind::QuotaExceeded` |
+  | `DavBackendErrorKind::InsufficientStorage` for any other limit (a server-side budget) | `DavBackendErrorKind::Internal`, which must not claim `DAV:quota-not-exceeded` |
+  | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
+  | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |
+
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.

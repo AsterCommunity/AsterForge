@@ -226,11 +226,14 @@ migrations = [
     "dep:sea-orm-migration",
 ]
 # Second factors: TOTP and recovery codes in Forge-owned tables (domain
-# `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), and
+# `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), email codes, and
 # the second-factor attempt budget on the cache's `GcraLimiter`. The rows belong to accounts,
-# and every write takes an account the account store locked, so it implies `accounts`.
+# and every write takes an account the account store locked, so it implies `accounts`. Whether
+# email codes are a second factor of an account is the product's `AccountHooks` answer, which
+# the second-factor step needs every time, so it implies `flows`.
 mfa = [
     "accounts",
+    "flows",
     "dep:aster_forge_cache",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/hmac",

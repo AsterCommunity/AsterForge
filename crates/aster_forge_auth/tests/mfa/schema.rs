@@ -5,9 +5,17 @@ use super::*;
 /// The MFA set creates both tables and the store connects from its `ForgeReady`.
 pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_mfa(&db, Arc::new(aster_forge_utils::time::SystemClock))
-        .await
-        .expect("migrate");
+    // The MFA set alone, without the account flows' tables a product's startup adds.
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::mfa::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect("migrate");
     assert_eq!(
         ready
             .tables()

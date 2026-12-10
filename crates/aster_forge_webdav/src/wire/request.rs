@@ -2,7 +2,7 @@
 
 use http::{HeaderMap, Method, Uri};
 
-use crate::ports::event::DavOperation;
+use crate::observe::DavOperation;
 use crate::wire::headers::{
     DavProtocolError, Depth, Destination, IfHeader, destination_relative_path, parse_copy_depth,
     parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
