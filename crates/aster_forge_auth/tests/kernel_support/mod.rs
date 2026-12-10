@@ -21,8 +21,7 @@ use aster_forge_auth::sign_in::{
 };
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
-    AuthTokenPair, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
-    TokenLifetime, TokenLifetimes,
+    AuthTokenPair, JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_crypto::{
@@ -318,20 +317,13 @@ pub fn jwt_domain() -> JwtDomain {
 
 /// The signer and verifier of the tests' sessions, verifying at `now`.
 pub fn session_tokens(now: i64) -> SessionTokens {
-    SessionTokens::new(
-        JwtSigner::new(
-            JwtKey::hmac(KEY).expect("key"),
-            jwt_domain(),
-            Arc::new(RandomIdSource),
-        ),
-        JwtVerifier::new(
-            JwtKey::hmac(KEY).expect("key"),
-            jwt_domain(),
-            JwtLeeway::secs::<0>(),
-            Arc::new(ManualClock::new(at(now))),
-        ),
-    )
-    .expect("one key and domain")
+    SessionTokens::new(JwtVerifier::new(
+        JwtKey::hmac(KEY).expect("key"),
+        jwt_domain(),
+        JwtLeeway::secs::<0>(),
+        Arc::new(ManualClock::new(at(now))),
+    ))
+    .expect("a key long enough")
 }
 
 /// The session store over `db`, its rows dated by a clock at `now`, verifying tokens at `now`.

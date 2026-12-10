@@ -583,11 +583,14 @@ dependencies = [
 name = "aster_forge_auth"
 version = "0.1.0-beta.1"
 dependencies = [
+ "aster_forge_audit",
  "aster_forge_cache",
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_db_migration",
  "aster_forge_logging",
+ "aster_forge_mail",
+ "aster_forge_tasks",
  "aster_forge_test",
  "aster_forge_utils",
  "aster_forge_validation",
@@ -619,12 +622,10 @@ dependencies = [
  "aster_forge_test",
  "aster_forge_utils",
  "async-trait",
- "bloomfilter",
  "chrono",
  "criterion",
  "futures",
  "moka",
- "parking_lot 0.13.0",
  "rand 0.10.4",
  "redis",
  "serde",
@@ -636,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_core"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "async-trait",
  "bytes",
@@ -647,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_linux"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_cloud_files_core",
  "aster_forge_utils",
@@ -663,7 +664,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_macos_bridge"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_cloud_files_core",
  "async-trait",
@@ -675,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "aster_forge_cloud_files_windows"
-version = "0.1.0-beta.1"
+version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_cloud_files_core",
  "async-trait",
@@ -1473,16 +1474,6 @@ checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
 dependencies = [
  "hybrid-array",
  "zeroize",
-]
-
-[[package]]
-name = "bloomfilter"
-version = "3.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "31e5ceddd1bbfd0277575e19e3c248840a8b5c3c9643a7e0418830f6cd5eb2c5"
-dependencies = [
- "getrandom 0.2.17",
- "siphasher",
 ]
 
 [[package]]
@@ -5922,12 +5913,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "siphasher"
-version = "1.0.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "slab"

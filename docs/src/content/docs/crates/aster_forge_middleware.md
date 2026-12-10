@@ -178,8 +178,8 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 
 | cache | `CacheScope` | 限流器 | 范围 |
 | --- | --- | --- | --- |
-| 内存 cache，包括 Redis 配置启动时按 `CacheBackendFailurePolicy::FallbackToMemory` 回落成的内存 cache | `Process` | `governor` 进程内 keyed limiter，与以前完全一样 | 每个实例各自限流，N 个实例最多 N 倍 |
-| Redis | `Shared` | 每个请求恰好一次 cache GCRA acquire（`GcraLimiter::acquire`），没有本地预检 | 全部署一个限额 |
+| 内存 cache | `Process` | `governor` 进程内 keyed limiter，与以前完全一样 | 每个实例各自限流，N 个实例最多 N 倍 |
+| Redis，包括启动时 Redis 不可达、按 `CacheBackendFailurePolicy::FallbackToMemory` 在本地 fallback 上启动的 Redis cache（#614） | `Shared` | 每个请求恰好一次 cache GCRA acquire（`GcraLimiter::acquire`），没有本地预检；Redis 回来并通过 GCRA 检查之前，每次 acquire 按档位的 `fallback` 决定，和运行中断连一样 | 全部署一个限额 |
 
 两种模式是同一个算法（"leaky bucket as a meter"），用同一个 `GcraLimitConfig`，所以一个档位在两处含义相同（有并排测试）。每个档位构造时记一条 INFO `rate limit tier ready`，字段 `rate_limit_tier`、`backend`、`scope`（`process` / `shared`）、`fallback`。
 

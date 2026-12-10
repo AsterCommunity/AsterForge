@@ -46,7 +46,7 @@ bash scripts/test-auth-features.sh
 
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 
-JWT 校验（`tokens` 模块）由 `tokens` feature 启用，不带数据库；签发（`JwtSigner` 的签名、`IdSource`）只在 `accounts` 下，由会话 store 调用。`password`、`credentials` 不带 `tokens` 时可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
+JWT 校验（`tokens` 模块）由 `tokens` feature 启用，不带数据库；签发只在 `accounts` 下，由会话 store 调用：`SessionTokens::new(verifier)` 用 verifier 的 key 和 domain 建 crate 私有的签名器（随机 id 来源也是 crate 私有的），不要再公开签名器或可注入的 id 来源。`password`、`credentials` 不带 `tokens` 时可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
 
 refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refresh id 在 `REFRESH_REUSE_GRACE` 内返回同一对，之后只吊销这个会话；不要恢复进程内协调器或按账号全部吊销。宽限窗口的年龄是墙钟差，为负（本实例时钟落后于轮换的实例、时钟回拨）时饱和为零、算在窗口内，不要加回 `age >= 0` 的下限。
 

@@ -2,6 +2,7 @@
 //! `migrations`): [`AccountImport`], its preflight report and its fixes.
 
 use aster_forge_db::transaction::with_transaction;
+use aster_forge_db_migration::is_plain_identifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm_migration::prelude::SchemaManager;
 
@@ -23,9 +24,6 @@ pub use report::{
     UnverifiedAccount,
 };
 pub use reshape::ReshapeOutcome;
-
-/// The longest table or column name accepted: `PostgreSQL`'s identifier limit in bytes.
-const NAME_MAX_LEN: usize = 63;
 
 /// Where an imported account's public id comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,14 +188,15 @@ impl AccountImport {
             .chain(self.credentials.iter().copied())
     }
 
-    /// Refuses a configured name that is not a plain lowercase identifier.
+    /// Refuses a configured name that is not a plain lowercase identifier: `aster_forge_db_migration`'s
+    /// one plain-identifier rule ([`is_plain_identifier`]), and lowercase on top.
     fn check_names(&self) -> Result<(), &'static str> {
         let names = [self.users].into_iter().chain(self.read_columns()).chain(
             self.related_tables()
                 .flat_map(|table| [table.table, table.column]),
         );
         for name in names {
-            if !is_plain_identifier(name) {
+            if !is_plain_identifier(name) || name.bytes().any(|byte| byte.is_ascii_uppercase()) {
                 return Err(name);
             }
         }
@@ -308,16 +307,4 @@ impl AccountImport {
         let credentials = source::credentials(self, db).await?;
         Ok(judge::judge(self, &legacy, &linked, &credentials))
     }
-}
-
-/// A plain lowercase identifier: ASCII lowercase letters, digits and underscores, not starting
-/// with a digit, 1 to [`NAME_MAX_LEN`] bytes.
-fn is_plain_identifier(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    !bytes.is_empty()
-        && bytes.len() <= NAME_MAX_LEN
-        && !bytes[0].is_ascii_digit()
-        && bytes
-            .iter()
-            .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }

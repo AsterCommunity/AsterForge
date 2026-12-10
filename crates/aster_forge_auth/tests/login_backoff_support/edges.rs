@@ -6,7 +6,7 @@ use super::*;
 /// `BackoffSecondsBounds::MAX`), even when an instance whose clock runs ahead wrote the deadline.
 pub async fn retry_after_is_clamped_to_the_maximum_delay(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let ahead = clock_at(START + 100);
     let behind = clock_at(START);
@@ -32,7 +32,7 @@ pub async fn retry_after_is_clamped_to_the_maximum_delay(
 /// success reset.
 pub async fn instances_sharing_a_cache_share_buckets(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
     let first = backoff_at(&cache, namespace, &clock);
@@ -46,7 +46,7 @@ pub async fn instances_sharing_a_cache_share_buckets(
     assert_eq!(first.check(&alice).await, Allowed);
 
     // Another namespace is another surface with its own buckets.
-    let other_namespace = format!("{namespace}:other");
+    let other_namespace = namespace.join("other").unwrap();
     let other = backoff_at(&cache, &other_namespace, &clock);
     for _ in 0..3 {
         first.record_failure(&alice).await;
@@ -55,7 +55,7 @@ pub async fn instances_sharing_a_cache_share_buckets(
 }
 
 /// A custom policy follows its own threshold, window and cap.
-pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let window = 10;
     let epoch_start = (START / window + 1) * window;
     let clock = clock_at(epoch_start);
@@ -68,7 +68,7 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &str) {
     .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
-        namespace,
+        namespace.clone(),
         policy,
         Arc::new(clock.clone()),
     );
@@ -85,7 +85,7 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &str) {
 
 /// A clock that steps backwards keeps counting in its epoch, and a clock before the Unix epoch
 /// fails open without touching the cache at all.
-pub async fn clock_edge_cases(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn clock_edge_cases(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START + 100);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
@@ -209,7 +209,7 @@ impl CacheBackend for ParkFirstBackoffWrite {
 /// failure applies the fifth step (8 s).
 pub async fn a_late_deadline_write_never_loses_the_count(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let proxy = Arc::new(ParkFirstBackoffWrite {
         inner: cache,
@@ -220,7 +220,7 @@ pub async fn a_late_deadline_write_never_loses_the_count(
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
-        namespace,
+        namespace.clone(),
         LoginBackoffPolicy::default(),
         Arc::new(clock.clone()),
     );
@@ -254,7 +254,10 @@ pub async fn a_late_deadline_write_never_loses_the_count(
 /// Two instances share a cache, one clock 15 s behind the other, across an epoch boundary: the
 /// slow instance still counts the failures the fast one wrote in the next epoch, and its success
 /// reset clears them.
-pub async fn clock_skew_across_an_epoch_boundary(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn clock_skew_across_an_epoch_boundary(
+    cache: Arc<dyn CacheBackend>,
+    namespace: &ReverseDns,
+) {
     let boundary = (START / WINDOW + 1) * WINDOW;
     let fast_clock = clock_at(boundary + 10);
     let slow_clock = clock_at(boundary - 5);
@@ -293,7 +296,7 @@ pub async fn clock_skew_across_an_epoch_boundary(cache: Arc<dyn CacheBackend>, n
 /// the failure; the bucket stays open until the next failure writes the longer backoff.
 pub async fn cancelled_failure_counts_without_a_backoff(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let proxy = Arc::new(ParkFirstBackoffWrite {
         inner: cache,
@@ -303,7 +306,7 @@ pub async fn cancelled_failure_counts_without_a_backoff(
     });
     let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
-        namespace,
+        namespace.clone(),
         LoginBackoffPolicy::default(),
         Arc::new(clock_at(START)),
     );
@@ -335,7 +338,7 @@ pub async fn cancelled_failure_counts_without_a_backoff(
 /// count instead of handing out a fresh budget.
 pub async fn source_failing_at_the_cap_stays_at_the_cap(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let window = 10;
     let epoch_start = (START / window + 1) * window;
@@ -349,7 +352,7 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
     .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
-        namespace,
+        namespace.clone(),
         policy,
         Arc::new(clock.clone()),
     );
@@ -380,7 +383,7 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
 /// the backoff still engages and lasts instead of expiring at once.
 pub async fn longest_accepted_durations_still_back_off(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let longest = BackoffSecondsBounds::MAX;
     let initial = longest.div_ceil(1 << aster_forge_auth::credentials::MAX_LOGIN_BACKOFF_DOUBLINGS);
@@ -394,7 +397,7 @@ pub async fn longest_accepted_durations_still_back_off(
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
-        namespace,
+        namespace.clone(),
         policy,
         Arc::new(clock.clone()),
     );
@@ -413,7 +416,7 @@ pub async fn longest_accepted_durations_still_back_off(
 /// for every failure it admits.
 pub async fn default_policy_holds_a_persistent_source_at_the_cap(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);

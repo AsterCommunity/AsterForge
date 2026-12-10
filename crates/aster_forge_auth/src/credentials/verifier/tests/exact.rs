@@ -51,7 +51,7 @@ struct Surfaces {
 async fn surfaces(threshold: u32, cache: Arc<dyn CacheBackend>, hasher_policy: u32) -> Surfaces {
     let backoff = LoginBackoff::new(
         cache,
-        "test:login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
             crate::credentials::BackoffSeconds::secs::<900>(),
@@ -65,7 +65,7 @@ async fn surfaces(threshold: u32, cache: Arc<dyn CacheBackend>, hasher_policy: u
         PasswordHashConcurrency::new::<1>(),
         policy(hasher_policy),
     );
-    let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    let hash = hash_password("right horse", &policy(8)).unwrap();
     let exact = |namespace| {
         CredentialVerifier::new(
             hasher.clone(),
@@ -199,17 +199,17 @@ async fn exact_identifiers_are_accepted_as_submitted_and_matched_byte_exactly() 
         "my.dav", "MY.DAV", " My.Dav", "My.Dav ", "DAV@host", "dav@HOST",
     ];
     for identifier in spellings {
-        let taken = surfaces.webdav.hasher.permits_taken_for_tests();
+        let (outcome, permits) = permits(
+            &surfaces.webdav.hasher,
+            surfaces.webdav(identifier, "right horse"),
+        )
+        .await;
         assert_eq!(
-            exact_rejected(&surfaces.webdav(identifier, "right horse").await),
+            exact_rejected(&outcome),
             Some(CredentialRejectionReason::UnknownAccount),
             "{identifier:?}"
         );
-        assert_eq!(
-            surfaces.webdav.hasher.permits_taken_for_tests() - taken,
-            1,
-            "{identifier:?}"
-        );
+        assert_eq!(permits, 1, "{identifier:?}");
     }
     // Nothing was trimmed or folded on the way to the lookup.
     assert_eq!(surfaces.looked_up()[2..], spellings);
@@ -229,7 +229,6 @@ async fn refused_exact_identifiers_touch_no_bucket() {
     let over = "d".repeat(MAX_EXACT_IDENTIFIER_BYTES + 1);
     let over_multibyte = format!("{}\u{E9}", "d".repeat(MAX_EXACT_IDENTIFIER_BYTES - 1));
     let over_limit = "d".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get::<usize>() + 1);
-    let taken = surfaces.webdav.hasher.permits_taken_for_tests();
     for (identifier, reason) in [
         ("", CredentialRejectionReason::InvalidInput),
         ("dav\n", CredentialRejectionReason::MalformedIdentifier),
@@ -253,16 +252,17 @@ async fn refused_exact_identifiers_touch_no_bucket() {
         (over_limit.as_str(), CredentialRejectionReason::InvalidInput),
     ] {
         for _ in 0..3 {
-            assert_eq!(
-                exact_rejected(&surfaces.webdav(identifier, "right horse").await),
-                Some(reason),
-                "{identifier:?}"
-            );
+            let (outcome, permits) = permits(
+                &surfaces.webdav.hasher,
+                surfaces.webdav(identifier, "right horse"),
+            )
+            .await;
+            assert_eq!(exact_rejected(&outcome), Some(reason), "{identifier:?}");
+            assert_eq!(permits, 0, "{identifier:?}: no hash");
         }
     }
     assert!(read.try_recv().is_err(), "no backoff read or record");
     assert_eq!(surfaces.looked_up(), Vec::<String>::new());
-    assert_eq!(surfaces.webdav.hasher.permits_taken_for_tests(), taken);
 
     let longest = "d".repeat(MAX_EXACT_IDENTIFIER_BYTES);
     assert_eq!(

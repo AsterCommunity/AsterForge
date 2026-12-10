@@ -6,7 +6,7 @@ use super::*;
 /// than the deadline: `[reads, increments, writes, deletes, deleted keys]`.
 pub async fn no_failures_are_allowed_and_checks_are_one_read(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let (cache, counts) = counting(cache);
     let clock = clock_at(START);
@@ -36,7 +36,7 @@ pub async fn no_failures_are_allowed_and_checks_are_one_read(
 
 /// Two failures are allowed, the third starts 2 s, every further failure (each made once the
 /// previous backoff ended) doubles it exactly, and the cap holds from the eighth on.
-pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START);
     let backoff_guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
@@ -70,7 +70,7 @@ pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace:
 
 /// Deadline boundaries: one second before the deadline `retry_after` is 1, exactly at it and one
 /// second after the attempt is allowed; `retry_after` is never 0 while blocked.
-pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let alice = key("alice", "198.51.100.7");
@@ -131,7 +131,7 @@ pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespa
 /// the next real failure continues the count where it stood.
 pub async fn blocked_attempts_neither_count_nor_extend(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
@@ -155,7 +155,10 @@ pub async fn blocked_attempts_neither_count_nor_extend(
 /// A failure counts during its own epoch and the next: from the last second of an epoch it
 /// still counts `window` seconds later and has expired a second after that; from the first
 /// second of an epoch it counts for `2 × window − 1` seconds and has expired at `2 × window`.
-pub async fn failures_count_for_one_to_two_windows(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn failures_count_for_one_to_two_windows(
+    cache: Arc<dyn CacheBackend>,
+    namespace: &ReverseDns,
+) {
     let boundary = boundary_after(START);
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
@@ -201,7 +204,7 @@ pub async fn failures_count_for_one_to_two_windows(cache: Arc<dyn CacheBackend>,
 /// still counts the previous epoch's failures.
 pub async fn a_window_ending_mid_backoff_keeps_the_deadline_and_the_count(
     cache: Arc<dyn CacheBackend>,
-    namespace: &str,
+    namespace: &ReverseDns,
 ) {
     let boundary = boundary_after(START);
     let clock = clock_at(boundary - 100);
@@ -232,7 +235,10 @@ pub async fn a_window_ending_mid_backoff_keeps_the_deadline_and_the_count(
 }
 
 /// A success resets that identifier and source only: other sources keep their count and backoff.
-pub async fn success_resets_only_its_own_source(cache: Arc<dyn CacheBackend>, namespace: &str) {
+pub async fn success_resets_only_its_own_source(
+    cache: Arc<dyn CacheBackend>,
+    namespace: &ReverseDns,
+) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock);
     let owner = key("alice", "198.51.100.7");

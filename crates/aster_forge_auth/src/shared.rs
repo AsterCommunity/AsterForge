@@ -5,6 +5,8 @@
 
 mod error;
 mod ids;
+#[cfg(all(feature = "accounts", feature = "migrations"))]
+pub(crate) mod report;
 pub(crate) mod setting;
 #[cfg(feature = "accounts")]
 mod tables;

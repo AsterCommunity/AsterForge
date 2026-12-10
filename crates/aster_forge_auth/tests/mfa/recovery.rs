@@ -173,25 +173,23 @@ pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
     .expect("codes");
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
-    // Both checks succeed, then the product's own step fails: the callback's error rolls back.
-    let error = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
-        let auth = held.auth();
-        assert_eq!(
-            store.verify_totp_in(auth, &budget, &code).await?,
-            SecondFactorOutcome::Accepted
-        );
-        assert_eq!(
-            store
-                .use_recovery_code_in(auth, &budget, codes.codes()[0])
-                .await?,
-            SecondFactorOutcome::Accepted
-        );
-        Err::<(), _>(MfaStoreError::Clock)
-    })
-    .await
-    .expect_err("rolled back");
-    assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
+    // Each check succeeds, then the product's own step fails: the callback's error rolls back.
+    let first = one_factor(&db, &store, ALICE).await;
+    for input in [
+        SecondFactorInput::Totp(&code),
+        SecondFactorInput::RecoveryCode(codes.codes()[0]),
+    ] {
+        let error = with_transaction(&AuthConnection::new(&db), async |auth| {
+            assert_eq!(
+                check_in(&store, auth, &first, &budget, input).await?,
+                SecondFactorOutcome::Accepted
+            );
+            Err::<(), _>(MfaStoreError::Clock)
+        })
+        .await
+        .expect_err("rolled back");
+        assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
+    }
     assert_eq!(
         verify(&db, &store, ALICE, &budget, &code).await,
         SecondFactorOutcome::Accepted
@@ -219,11 +217,16 @@ pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
     clock.set(T0 + 2 * STEP);
     let code = raw_code_at(FIXED, clock.now());
 
+    let first = one_factor(&db, &store, ALICE).await;
     let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
-        let mfa = held.auth();
-        let outcome = store.verify_totp_in(mfa, &budget, &code).await?;
-        Ok::<_, MfaStoreError>(outcome)
+        check_in(
+            &store,
+            auth,
+            &first,
+            &budget,
+            SecondFactorInput::Totp(&code),
+        )
+        .await
     })
     .await
     .expect("committed");
@@ -235,9 +238,14 @@ pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
     );
 
     let error = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
-        let mfa = held.auth();
-        let used = store.use_recovery_code_in(mfa, &budget, &recovery).await?;
+        let used = check_in(
+            &store,
+            auth,
+            &first,
+            &budget,
+            SecondFactorInput::RecoveryCode(&recovery),
+        )
+        .await?;
         assert_eq!(used, SecondFactorOutcome::Accepted);
         // A later failure: the transaction rolls back.
         Err::<(), _>(MfaStoreError::Clock)
