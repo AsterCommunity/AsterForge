@@ -1822,6 +1822,11 @@ cutover: stop old instances before the new one migrates. (#139)
   It is now generic over the service's error `E` and returns `AuditFinishError<E>`: `Service(E)`,
   `Preserved { path, remaining, service: Option<E> }`, `PreserveFailed { remaining, source,
   service }` and `DrainTimeoutOutOfRange`, with fixed `Display` text and the errors as sources.
+- **The account flows take the process's audit store (breaking, #606)** —
+  `FlowStores::connect(&ready, window, token_keys, cooldown_key, instance, &audit_store)`: the
+  store the product's `AuditWriter` was built on. The flows connect its handles
+  (`AuditLogStore::handles()`) over `ready`, so a `ready` without the audit tables is refused at
+  startup and the flows' audit rows land in the database of their transactions.
 - **`AuditWriter` takes everything from its store (breaking)** — `AuditWriter::new(store)` and
   `with_config(store, config, overflow, events)` no longer take `&DbHandles`. The store holds
   them: `AuditLogStore`'s configuration is the `DbHandles` the product migrated over, so connect

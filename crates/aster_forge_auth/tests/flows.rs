@@ -452,7 +452,7 @@ fn flow_stores(ready: &ForgeReady, db: &DatabaseConnection) -> FlowStores {
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
         aster_forge_utils::id::RuntimeId::generate(),
-        aster_forge_audit::AuditLogStore::connect_with(
+        &aster_forge_audit::AuditLogStore::connect_with(
             ready,
             aster_forge_db::DbHandles::single(db.clone()),
         )
@@ -693,6 +693,51 @@ async fn contract(backend: Backend) {
         backend,
     ))
     .await;
+}
+
+/// One in-memory `SQLite` database.
+async fn memory_db() -> DatabaseConnection {
+    let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
+    options.max_connections(1);
+    sea_orm::Database::connect(options).await.expect("sqlite")
+}
+
+/// `FlowStores::connect` checks the audit tables on its own `ready` (#606 review): a product
+/// that did not extend the audit migrations is refused at startup, naming the audit domain,
+/// even with an audit store connected elsewhere.
+#[tokio::test]
+async fn connect_refuses_a_ready_without_the_audit_tables() {
+    let clock = Arc::new(ManualClock::new(at(T0)));
+    let audited = memory_db().await;
+    let audit = aster_forge_audit::AuditLogStore::connect_with(
+        &ready_on(&audited, &clock).await,
+        aster_forge_db::DbHandles::single(audited.clone()),
+    )
+    .expect("audit store");
+    let unaudited = memory_db().await;
+    let ready = run_product_migrations::<NoProduct>(
+        &unaudited,
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::verification::migrations())
+            .extend(aster_forge_mail::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(clock.clone() as Arc<dyn TimeSource>),
+    )
+    .await
+    .expect("migrate");
+
+    let Err(refused) = FlowStores::connect(
+        &ready,
+        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
+        TokenKeys::derive(&master()),
+        CooldownKey::derive(&master()),
+        aster_forge_utils::id::RuntimeId::generate(),
+        &audit,
+    ) else {
+        panic!("a ready without the audit tables is refused");
+    };
+    assert_eq!(refused.domain(), &aster_forge_audit::DOMAIN);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
