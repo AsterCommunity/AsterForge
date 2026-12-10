@@ -549,6 +549,7 @@ async fn contract(backend: Backend) {
     consumer::an_enqueue_wakes_the_runner(backend).await;
     consumer::the_runner_sends_at_most_its_concurrency(backend).await;
     consumer::an_unstarted_claim_is_released(backend).await;
+    consumer::a_release_after_a_takeover_writes_nothing(backend).await;
     consumer::a_mail_costs_a_claim_and_a_mark(backend).await;
     consumer::a_send_started_too_late_is_released_unsent(backend).await;
     consumer::a_failed_claim_releases_the_batch_claimed_so_far(backend).await;
