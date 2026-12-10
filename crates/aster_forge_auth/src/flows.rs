@@ -314,7 +314,9 @@ impl<H: AccountHooks> Inner<H> {
 /// The account flows that mail a link. Cheap to clone; every clone queues for the one worker.
 ///
 /// `S` is the administrative steps another Forge crate owns ([`AdminSteps`]), fixed here:
-/// `aster_forge_external_auth`'s `ClaimSteps` with external sign-in, [`NoSteps`] without.
+/// `aster_forge_external_auth`'s `ClaimSteps` with external sign-in, [`NoSteps`] without. A
+/// product builds exactly one `AccountFlows` (with external sign-in, the one `ExternalFlows`
+/// takes): a second one with other steps would skip theirs.
 pub struct AccountFlows<H: AccountHooks, S = NoSteps> {
     inner: Arc<Inner<H>>,
     steps: Arc<S>,

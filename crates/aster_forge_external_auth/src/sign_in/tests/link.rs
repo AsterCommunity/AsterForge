@@ -277,9 +277,84 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
     database.cleanup().await;
 }
 
+/// O69 after the callback, on the link page: an administrator prepares an account for the
+/// identity's claim id (a reset of another account's sign-in) after the callback, before the
+/// link, or, with `paused` (`PostgreSQL`, `MySQL`), while the link's transaction stands before the
+/// provider's lock. The link reads the preparations under that lock: "start again" (the next
+/// sign-in claims it), nothing linked.
+pub(super) async fn a_preparation_after_the_callback_stops_the_link(
+    backend: Backend,
+    paused: bool,
+) {
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    let owner = account_by(&world, "user4@example.com").await;
+    let callback = callback(&world, PROVIDER).await;
+    let claims = super::prepared::claiming("q2", Some("user4@example.com"), true);
+    let ExternalSignIn::SignInToLink { link, .. } = world
+        .flows
+        .finish_callback(callback, &claims, &"callback")
+        .await
+        .expect("finish")
+    else {
+        panic!("the link page");
+    };
+    let by = session_of(&world, &owner, 0).await;
+    let reset = async || {
+        let outcome = super::prepared::administer(
+            &world,
+            AccountId::new(6),
+            AdminChange::ResetSignIn(super::prepared::by_id("q2")),
+        )
+        .await
+        .expect("reset the sign-in");
+        assert_eq!(outcome, aster_forge_auth::flows::AdminOutcome::Done);
+    };
+    let answer = if paused {
+        let scenario = aster_forge_db::testing::interleave::Scenario::new();
+        let consumed = scenario.arm("external_auth.link.consumed").expect("arm");
+        let linking = scenario.spawn("link", {
+            let (world, link) = (world.clone(), link.clone());
+            async move { complete(&world, &by, &link).await }
+        });
+        let paused = consumed
+            .reached()
+            .await
+            .expect("before the provider's lock");
+        reset().await;
+        paused.release();
+        linking.join().await.expect("link")
+    } else {
+        reset().await;
+        complete(&world, &by, &link).await
+    };
+    assert_eq!(answer, LinkCompletion::NotLinked(NotLinked::Expired));
+    assert!(
+        world
+            .flows
+            .stores
+            .identities
+            .find(
+                &crate::store::IdentityNamespace::new(claims.identity_namespace.clone())
+                    .expect("namespace"),
+                &crate::store::IdentitySubject::new(claims.subject.clone()).expect("subject"),
+            )
+            .await
+            .expect("find")
+            .is_none(),
+        "nothing linked"
+    );
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}
+
 pub(super) async fn contract(backend: Backend) {
     Box::pin(a_recent_session_links(backend)).await;
     Box::pin(the_link_is_refused(backend)).await;
     Box::pin(the_account_and_the_flow_must_allow_it(backend)).await;
     Box::pin(the_snapshot_follows_and_never_links(backend)).await;
+    Box::pin(a_preparation_after_the_callback_stops_the_link(
+        backend, false,
+    ))
+    .await;
 }

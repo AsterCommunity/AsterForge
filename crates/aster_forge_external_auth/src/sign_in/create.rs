@@ -25,8 +25,8 @@ pub(super) enum Abort<E> {
     ProviderChanged,
     /// Another callback linked the identity meanwhile.
     IdentityTaken,
-    /// An administrator prepared an account for the identity's claim id meanwhile (O69): it
-    /// claims that account, never a new one.
+    /// An administrator prepared an account for the identity's claim id meanwhile (O69): the
+    /// next sign-in claims that account, never a new one.
     Prepared,
 }
 
@@ -97,9 +97,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Err(Abort::ProviderChanged) => {
                 Ok(ExternalSignIn::Rejected(ExternalRejection::ProviderChanged))
             }
-            Err(Abort::Prepared) => Ok(ExternalSignIn::Rejected(
-                ExternalRejection::AskYourAdministrator,
-            )),
+            // A sign-in now claims that account: sign in again.
+            Err(Abort::Prepared) => Ok(ExternalSignIn::Rejected(ExternalRejection::TryAgain)),
             Err(Abort::IdentityTaken) => {
                 // Another callback created the account and linked the identity: sign in through it.
                 match self

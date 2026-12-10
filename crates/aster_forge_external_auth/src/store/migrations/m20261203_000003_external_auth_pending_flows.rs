@@ -62,6 +62,22 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .string_len(255)
                 .null(),
         )
+        // The claim id of the identity (K9), so a later step sees a preparation made meanwhile.
+        .col(
+            ColumnDef::new(Alias::new(names::CLAIM_ID_KIND))
+                .small_integer()
+                .null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new(names::CLAIM_ISSUER))
+                .string_len(512)
+                .null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new(names::CLAIM_EXTERNAL_ID))
+                .string_len(255)
+                .null(),
+        )
         .col(
             ColumnDef::new(Alias::new(names::RETURN_PATH))
                 .string_len(2048)

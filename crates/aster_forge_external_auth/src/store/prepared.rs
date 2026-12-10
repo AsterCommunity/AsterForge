@@ -12,9 +12,9 @@ use sea_orm::{
     ActiveValue::Set, ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _,
 };
 
-use super::identifiers::ProviderId;
+use super::identifiers::{ProviderId, id_kind_code, id_kind_of};
 use super::{ExternalIdentityStore, prepared_sign_in};
-use crate::flow::{ExternalId, IdKind};
+use crate::flow::ExternalId;
 
 const EXTERNAL_ID: &str = "external_id";
 const AUTHORITATIVE_EMAIL: &str = "authoritative_email";
@@ -32,23 +32,6 @@ pub(crate) enum PreparedMethod {
     },
 }
 
-const fn kind_code(kind: IdKind) -> i16 {
-    match kind {
-        IdKind::OidcSub => 1,
-        IdKind::GithubId => 2,
-        IdKind::EntraOid => 3,
-    }
-}
-
-const fn kind_of(code: i16) -> Option<IdKind> {
-    match code {
-        1 => Some(IdKind::OidcSub),
-        2 => Some(IdKind::GithubId),
-        3 => Some(IdKind::EntraOid),
-        _ => None,
-    }
-}
-
 impl ExternalIdentityStore {
     /// Writes `method` as the prepared sign-in of the account `txn` holds, replacing an earlier
     /// one. `false` (nothing written) when another account is prepared for the same external id.
@@ -62,7 +45,7 @@ impl ExternalIdentityStore {
             PreparedMethod::ExternalId(id) => (
                 EXTERNAL_ID,
                 None,
-                Some(kind_code(id.kind)),
+                Some(id_kind_code(id.kind)),
                 id.issuer.clone(),
                 Some(id.id.clone()),
             ),
@@ -82,34 +65,10 @@ impl ExternalIdentityStore {
             identity_namespace: Set(issuer),
             external_id: Set(id),
         };
+        // Another account's preparation of the id keeps it: the id is prepared.
         let db = txn.transaction();
-        if insert_locked(&db, row.clone())
-            .await
-            .map_err(DbError::from)?
-            .is_some()
-        {
-            return Ok(true);
-        }
-        // The id is another account's preparation: stale when that account no longer awaits its
-        // claim (a leftover), replaced then; a live one keeps it.
-        let PreparedMethod::ExternalId(id) = method else {
-            return Ok(false);
-        };
-        let Some(other) = self.prepared_for(&db, id).await? else {
-            return Ok(false);
-        };
-        if other == txn.account()
-            || super::identities::delete_stale(&db, other)
-                .await
-                .map_err(DbError::from)?
-                == 0
-        {
-            return Ok(false);
-        }
-        Ok(insert_locked(&db, row)
-            .await
-            .map_err(DbError::from)?
-            .is_some())
+        let inserted = insert_locked(&db, row).await.map_err(DbError::from)?;
+        Ok(inserted.is_some())
     }
 
     /// Deletes the prepared sign-in of the account `txn` holds, if it has one.
@@ -149,7 +108,7 @@ impl ExternalIdentityStore {
         id: &ExternalId,
     ) -> Result<Option<AccountId>, DbError> {
         let mut select = prepared_sign_in::Entity::find()
-            .filter(prepared_sign_in::Column::IdKind.eq(kind_code(id.kind)))
+            .filter(prepared_sign_in::Column::IdKind.eq(id_kind_code(id.kind)))
             .filter(prepared_sign_in::Column::IdentityNamespace.eq(id.issuer.as_str()))
             .filter(prepared_sign_in::Column::ExternalId.eq(id.id.as_str()));
         if supports_row_locks(conn.get_database_backend()) {
@@ -165,7 +124,7 @@ fn method_of(row: prepared_sign_in::Model) -> Option<PreparedMethod> {
     match (
         row.method.as_str(),
         row.provider_id,
-        row.id_kind.and_then(kind_of),
+        row.id_kind.and_then(id_kind_of),
         row.external_id,
     ) {
         (EXTERNAL_ID, None, Some(kind), Some(id)) if !id.is_empty() => {

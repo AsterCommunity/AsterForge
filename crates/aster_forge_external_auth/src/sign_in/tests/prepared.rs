@@ -422,21 +422,15 @@ fn ids_are_normalized_per_kind() {
     assert_eq!(normalized_id(IdKind::OidcSub, &"x".repeat(256)), None);
 }
 
-/// A leftover preparation (its account no longer awaits a claim) never blocks the id: a new
-/// preparation replaces it, and the identity store's account deletion removes it, while a live
-/// one still refuses.
+/// A preparation keeps its id against another account's preparation (`IdPrepared`), even a
+/// leftover one. The identity store's account deletion, under the account's own lock, removes the
+/// account's leftover (it no longer awaits a claim), and then the id is free again.
 async fn leftovers_heal(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let ada = prepare(&world, "adaa", "ada@mail.example", by_id("l1"))
         .await
         .expect("prepare");
-    assert!(
-        prepare(&world, "bobb", "bob@mail.example", by_id("l1"))
-            .await
-            .is_err(),
-        "a live preparation keeps its id"
-    );
     world
         .db
         .execute_sql(&format!(
@@ -445,23 +439,18 @@ async fn leftovers_heal(backend: Backend) {
         ))
         .await
         .expect("a leftover");
-    let bob = prepare(&world, "bobb", "bob@mail.example", by_id("l1"))
-        .await
-        .expect("the leftover is replaced");
-    assert_eq!(prepared_rows(&world).await, 1);
-    world
-        .db
-        .execute_sql(&format!(
-            "UPDATE aster_forge_auth_accounts SET email_standing = 'assumed' WHERE id = {}",
-            bob.get()
-        ))
-        .await
-        .expect("a leftover");
+    assert!(
+        matches!(
+            prepare(&world, "bobb", "bob@mail.example", by_id("l1")).await,
+            Err(ExternalFlowError::Flow(FlowError::ClaimUnworkable))
+        ),
+        "a leftover keeps its id until its own account removes it"
+    );
     let identities = world.flows.stores.identities.clone();
     let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let aster_forge_auth::accounts::AccountLock::Held(held) = accounts
-            .lock(auth, bob)
+            .lock(auth, ada)
             .await
             .map_err(FlowError::<Failed>::Accounts)?
         else {
@@ -469,7 +458,7 @@ async fn leftovers_heal(backend: Backend) {
         };
         let held = held.advance::<Identity>();
         identities
-            .delete_account_in(held.auth())
+            .delete_account_in(held.auth(), held.account())
             .await
             .map(|_| ())
             .map_err(|_| FlowError::Hook(Failed))
@@ -477,6 +466,10 @@ async fn leftovers_heal(backend: Backend) {
     .await
     .expect("delete");
     assert_eq!(prepared_rows(&world).await, 0, "the leftover went");
+    let _bob = prepare(&world, "bobb", "bob@mail.example", by_id("l1"))
+        .await
+        .expect("the id is free again");
+    assert_eq!(prepared_rows(&world).await, 1);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -325,20 +325,37 @@ impl ExternalIdentityStore {
         Ok(unlinked)
     }
 
-    /// Deletes every identity of the account the transaction holds, for the product's account
-    /// deletion, in its transaction. Returns how many it deleted. (Pending sign-ins name no
-    /// account: nothing of them is the account's.)
+    /// Deletes every identity of the account the transaction holds, for the product's
+    /// `remove_credentials_in` (an account's deletion, a reset of its sign-in), in its
+    /// transaction; `account` is the account that hook was given. Returns how many it deleted.
+    /// (Pending sign-ins name no account: nothing of them is the account's.) An account that no
+    /// longer awaits a claim loses its preparation too, under its own lock: the flows' steps
+    /// remove it already, this removes a leftover (a reset of the sign-in keeps the preparation
+    /// it just wrote: that account awaits its claim).
     ///
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
-    pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Identity>) -> Result<u64> {
-        // Defence in depth: the account's preparation once it no longer awaits its claim (the
-        // flows' steps remove it already). A reset of the sign-in, which calls this through
-        // `remove_credentials_in`, keeps the preparation it just wrote: the account awaits.
-        delete_stale(&txn.transaction(), txn.account())
-            .await
-            .map_err(database)?;
+    pub async fn delete_account_in(
+        &self,
+        txn: &AuthTxn<'_, Identity>,
+        #[cfg_attr(
+            not(feature = "flows"),
+            expect(unused_variables, reason = "only the sign-in kernel prepares accounts")
+        )]
+        account: &aster_forge_auth::accounts::Account,
+    ) -> Result<u64> {
+        #[cfg(feature = "flows")]
+        if account.id() == txn.account()
+            && !matches!(
+                account.standing(),
+                aster_forge_auth::accounts::EmailStanding::AwaitingClaim
+            )
+        {
+            self.unprepare_in(txn)
+                .await
+                .map_err(super::ExternalAuthStoreError::Database)?;
+        }
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: several rows: an account's identities"
@@ -373,34 +390,4 @@ impl ExternalIdentityStore {
             .map_err(database)?;
         Ok(removed.rows_affected)
     }
-}
-
-/// Deletes the preparation of `account` when the account no longer awaits its claim (a later
-/// standing, or deleted): a leftover. How many rows it deleted (0 or 1).
-pub(crate) async fn delete_stale(
-    conn: &impl sea_orm::ConnectionTrait,
-    account: AccountId,
-) -> std::result::Result<u64, sea_orm::DbErr> {
-    let backend = sea_orm::ConnectionTrait::get_database_backend(conn);
-    let (first, second) = match backend {
-        sea_orm::DbBackend::Postgres => ("$1", "$2"),
-        _ => ("?", "?"),
-    };
-    let sql = format!(
-        "DELETE FROM {prepared} WHERE account_id = {first} AND NOT EXISTS (SELECT 1 FROM \
-         {accounts} WHERE id = {second} AND email_standing = 'awaiting_claim' AND deleted_at IS \
-         NULL)",
-        prepared = sea_orm::EntityName::table_name(&prepared_sign_in::Entity),
-        accounts = aster_forge_auth::ACCOUNTS_TABLE,
-    );
-    let removed = sea_orm::ConnectionTrait::execute_raw(
-        conn,
-        sea_orm::Statement::from_sql_and_values(
-            backend,
-            sql,
-            [account.get().into(), account.get().into()],
-        ),
-    )
-    .await?;
-    Ok(removed.rows_affected())
 }

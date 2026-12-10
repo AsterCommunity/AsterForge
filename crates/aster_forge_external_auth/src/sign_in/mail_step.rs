@@ -68,7 +68,8 @@ pub enum MailStepRejection {
     RegistrationClosed,
     /// The address belongs to an account an administrator prepared (claimed in K9).
     AskYourAdministrator,
-    /// The identity was linked meanwhile: "sign in with the provider again".
+    /// The identity was linked meanwhile, or an administrator prepared an account for it (the
+    /// next sign-in claims it): "sign in with the provider again".
     SignInWithProviderAgain,
     /// No free username came of the provider's claims: "try again".
     TryAgain,
@@ -517,6 +518,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         {
             return Err(Abort::Paste);
         }
+        // Before the provider's lock: a preparation committed here is read again under it.
+        aster_forge_db::pause_point!("external_auth.mail_step.consumed");
         let held = held.advance::<Provider>();
         // Rolled back unless the provider, as locked now, still takes the account.
         let Some(policy) = self.policy_of(held.auth(), flow.provider).await? else {
@@ -527,6 +530,19 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         }
         if !policy.admits(address) {
             return Err(Abort::Refused(MailStepRejection::DomainNotAllowed));
+        }
+        // O69: an account prepared for the identity since the callback is its to claim; the
+        // preparation's exclusive lock orders it before this shared one.
+        if let Some(id) = &flow.claim_id
+            && self
+                .stores
+                .identities
+                .prepared_for(&held.auth().transaction(), id)
+                .await
+                .map_err(ExternalFlowError::from)?
+                .is_some()
+        {
+            return Err(Abort::Refused(MailStepRejection::SignInWithProviderAgain));
         }
         let held = held.advance::<Identity>();
         let new = NewIdentity {

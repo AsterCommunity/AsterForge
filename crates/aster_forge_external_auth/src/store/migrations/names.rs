@@ -118,6 +118,12 @@ pub(crate) mod pending_flows {
     pub(crate) const DISPLAY_NAME: &str = "display_name";
     /// Preferred username column.
     pub(crate) const PREFERRED_USERNAME: &str = "preferred_username";
+    /// Claim id kind column (a small integer).
+    pub(crate) const CLAIM_ID_KIND: &str = "claim_id_kind";
+    /// Claim id issuer column.
+    pub(crate) const CLAIM_ISSUER: &str = "claim_issuer";
+    /// Claim id column.
+    pub(crate) const CLAIM_EXTERNAL_ID: &str = "claim_external_id";
     /// Return path column.
     pub(crate) const RETURN_PATH: &str = "return_path";
     /// Creation time column.
@@ -137,6 +143,9 @@ pub(crate) mod pending_flows {
         PROVIDER_EMAIL,
         DISPLAY_NAME,
         PREFERRED_USERNAME,
+        CLAIM_ID_KIND,
+        CLAIM_ISSUER,
+        CLAIM_EXTERNAL_ID,
         RETURN_PATH,
         CREATED_AT,
         EXPIRES_AT,

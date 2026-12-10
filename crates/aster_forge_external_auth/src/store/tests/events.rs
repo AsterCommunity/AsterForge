@@ -107,6 +107,7 @@ async fn flow_decisions_are_debug_events_without_flow_secrets() {
                         provider_email: Some("canary@example.com"),
                         display_name: Some("Canary Person"),
                         preferred_username: Some("canary-user"),
+                        claim_id: None,
                     },
                     lifetime,
                 )

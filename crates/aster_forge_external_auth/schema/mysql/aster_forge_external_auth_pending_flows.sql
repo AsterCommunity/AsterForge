@@ -9,6 +9,9 @@
 item KEY `idx_aster_forge_external_auth_pending_flows_expires_at` (`expires_at`)
 item PRIMARY KEY (`flow_hash`)
 item `browser_binding_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `claim_external_id` varchar(255) DEFAULT NULL
+item `claim_id_kind` smallint DEFAULT NULL
+item `claim_issuer` varchar(512) DEFAULT NULL
 item `consumed_at` datetime(6) DEFAULT NULL
 item `created_at` datetime(6) NOT NULL
 item `display_name` varchar(255) DEFAULT NULL

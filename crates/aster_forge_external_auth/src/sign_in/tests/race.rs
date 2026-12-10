@@ -223,7 +223,7 @@ pub(super) async fn a_preparation_after_the_judgement_creates_nothing(backend: B
     assert!(
         matches!(
             answer,
-            ExternalSignIn::Rejected(ExternalRejection::AskYourAdministrator)
+            ExternalSignIn::Rejected(ExternalRejection::TryAgain)
         ),
         "{answer:?}"
     );
@@ -357,7 +357,7 @@ pub(super) async fn a_preparation_after_the_snapshot_creates_nothing(backend: Ba
     assert!(
         matches!(
             answer,
-            ExternalSignIn::Rejected(ExternalRejection::AskYourAdministrator)
+            ExternalSignIn::Rejected(ExternalRejection::TryAgain)
         ),
         "{answer:?}"
     );

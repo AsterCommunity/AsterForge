@@ -194,11 +194,11 @@ impl AccountHooks for Product {
     async fn remove_credentials_in(
         &self,
         txn: &AuthTxn<'_, Identity>,
-        _account: &Account,
+        account: &Account,
     ) -> Result<(), Failed> {
         if let Some(identities) = self.0.identities.get() {
             identities
-                .delete_account_in(txn)
+                .delete_account_in(txn, account)
                 .await
                 .map_err(|_| Failed)?;
         }
@@ -824,6 +824,15 @@ async fn postgres_sign_in() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(
+        mail_step::a_preparation_after_the_callback_stops_the_mail_step(Backend::Postgres, true),
+    )
+    .await;
+    Box::pin(link::a_preparation_after_the_callback_stops_the_link(
+        Backend::Postgres,
+        true,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -846,6 +855,13 @@ async fn mysql_sign_in() {
     .await;
     Box::pin(race::a_preparation_after_the_snapshot_creates_nothing(
         Backend::MySql,
+    ))
+    .await;
+    Box::pin(mail_step::a_preparation_after_the_callback_stops_the_mail_step(Backend::MySql, true))
+        .await;
+    Box::pin(link::a_preparation_after_the_callback_stops_the_link(
+        Backend::MySql,
+        true,
     ))
     .await;
 }

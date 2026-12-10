@@ -101,7 +101,7 @@ pub(super) async fn deletes_replace_the_cascades(backend: Backend) {
     let accounts = accounts_of(&db).await;
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let held = hold(&accounts, auth, ALICE).await.advance::<Identity>();
-        store.delete_account_in(held.auth()).await
+        store.delete_account_in(held.auth(), held.account()).await
     })
     .await;
     assert_eq!(removed.expect("delete account"), 2);

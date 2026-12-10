@@ -8,6 +8,9 @@
 -- current schema
 index CREATE INDEX "idx_aster_forge_external_auth_pending_flows_expires_at" ON "aster_forge_external_auth_pending_flows" ( "expires_at" )
 table def "browser_binding_hash" "varchar" ( 64 ) NOT NULL
+table def "claim_external_id" "varchar" ( 255 )
+table def "claim_id_kind" "smallint"
+table def "claim_issuer" "varchar" ( 512 )
 table def "consumed_at" "timestamp_with_timezone_text"
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "display_name" "varchar" ( 255 )

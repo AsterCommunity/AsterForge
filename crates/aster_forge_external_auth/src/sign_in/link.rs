@@ -41,7 +41,8 @@ pub enum NotLinked {
     ProviderUnavailable,
     /// The identity's address, or the account's own, is outside the provider's domain list.
     DomainNotAllowed,
-    /// The pending sign-in is gone or expired: "start again".
+    /// The pending sign-in is gone or expired, or an administrator prepared an account for the
+    /// identity since (the next sign-in claims it): "start again".
     Expired,
 }
 
@@ -243,6 +244,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         {
             return Err(Abort::NotLinked(NotLinked::Expired));
         }
+        // Before the provider's lock: a preparation committed here is read again under it.
+        aster_forge_db::pause_point!("external_auth.link.consumed");
         let held = held.advance::<Provider>();
         let Some(policy) = self.policy_of(held.auth(), flow.provider).await? else {
             return Err(Abort::NotLinked(NotLinked::ProviderUnavailable));
@@ -259,6 +262,19 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             .any(|email| !policy.admits(email))
         {
             return Err(Abort::NotLinked(NotLinked::DomainNotAllowed));
+        }
+        // O69: an account prepared for the identity since the callback is its to claim; the
+        // preparation's exclusive lock orders it before this shared one.
+        if let Some(id) = &flow.claim_id
+            && self
+                .stores
+                .identities
+                .prepared_for(&held.auth().transaction(), id)
+                .await
+                .map_err(ExternalFlowError::from)?
+                .is_some()
+        {
+            return Err(Abort::NotLinked(NotLinked::Expired));
         }
         let held = held.advance::<Identity>();
         self.link_identity_in(&held, &flow).await?;

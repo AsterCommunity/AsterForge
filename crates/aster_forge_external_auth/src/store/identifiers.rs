@@ -9,6 +9,26 @@ pub(crate) const NAMESPACE_MAX_BYTES: usize = 512;
 /// The longest identity subject, in bytes (the provider drivers' limit).
 pub(crate) const SUBJECT_MAX_BYTES: usize = 255;
 
+/// The stored code of an id kind (a small integer: it keeps the prepared sign-ins' unique index
+/// within `MySQL`'s key limit).
+pub(crate) const fn id_kind_code(kind: crate::flow::IdKind) -> i16 {
+    match kind {
+        crate::flow::IdKind::OidcSub => 1,
+        crate::flow::IdKind::GithubId => 2,
+        crate::flow::IdKind::EntraOid => 3,
+    }
+}
+
+/// The id kind of a stored code; `None` for a code this store does not write.
+pub(crate) const fn id_kind_of(code: i16) -> Option<crate::flow::IdKind> {
+    match code {
+        1 => Some(crate::flow::IdKind::OidcSub),
+        2 => Some(crate::flow::IdKind::GithubId),
+        3 => Some(crate::flow::IdKind::EntraOid),
+        _ => None,
+    }
+}
+
 /// A product's external auth provider: the id of its provider row, which both products never
 /// change. Forge keeps no foreign key to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

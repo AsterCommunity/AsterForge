@@ -352,10 +352,100 @@ impl Rejection for MailStepConfirmation {
     }
 }
 
+/// The pending flow of a sign-in of `subject` whose driver reported a claim id, with the
+/// unverified `email`.
+async fn claimed_pending(world: &World, subject: &str, email: &str) -> PendingLink {
+    let callback = callback(world, PROVIDER).await;
+    let claims = super::prepared::claiming(subject, Some(email), false);
+    match world
+        .flows
+        .finish_callback(callback, &claims, &"callback")
+        .await
+        .expect("finish")
+    {
+        ExternalSignIn::VerificationRequired { link, .. } => link,
+        other => panic!("the mail step, not {other:?}"),
+    }
+}
+
+/// O69 after the callback: an administrator prepares an account for the identity's claim id (a
+/// reset of another account's sign-in) after the callback, before the confirmation, or, with
+/// `paused` (`PostgreSQL`, `MySQL`), while the confirmation's transaction stands before the
+/// provider's lock. The confirmation reads the preparations under that lock: "sign in with the
+/// provider again" (the next sign-in claims it), nothing created or linked.
+pub(super) async fn a_preparation_after_the_callback_stops_the_mail_step(
+    backend: Backend,
+    paused: bool,
+) {
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    let link = claimed_pending(&world, "q1", "quinn@mail.example").await;
+    assert_eq!(
+        ask(&world, &link, "quinn@mail.example").await,
+        MailStepRequest::Sent
+    );
+    let secret = mails(&world).pop().expect("a mail").link.expect("a link");
+    let reset = async || {
+        let outcome = super::prepared::administer(
+            &world,
+            AccountId::new(5),
+            AdminChange::ResetSignIn(super::prepared::by_id("q1")),
+        )
+        .await
+        .expect("reset the sign-in");
+        assert_eq!(outcome, aster_forge_auth::flows::AdminOutcome::Done);
+    };
+    let answer = if paused {
+        let scenario = aster_forge_db::testing::interleave::Scenario::new();
+        let consumed = scenario
+            .arm("external_auth.mail_step.consumed")
+            .expect("arm");
+        let confirming = scenario.spawn("confirm", {
+            let (world, link) = (world.clone(), link.clone());
+            async move { confirm(&world, &secret, &link).await }
+        });
+        let paused = consumed
+            .reached()
+            .await
+            .expect("before the provider's lock");
+        reset().await;
+        paused.release();
+        confirming.join().await.expect("confirm")
+    } else {
+        reset().await;
+        confirm(&world, &secret, &link).await
+    };
+    assert!(
+        matches!(
+            answer,
+            MailStepConfirmation::Rejected(MailStepRejection::SignInWithProviderAgain)
+        ),
+        "{answer:?}"
+    );
+    assert!(
+        world
+            .accounts
+            .find_by_email_in(
+                &world.db,
+                &NormalizedEmail::parse("quinn@mail.example").expect("email")
+            )
+            .await
+            .expect("find")
+            .is_none(),
+        "nothing created"
+    );
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}
+
 pub(super) async fn contract(backend: Backend) {
     Box::pin(a_confirmed_mail_creates_the_account(backend)).await;
     Box::pin(an_address_with_an_account_signs_in_to_link(backend)).await;
     Box::pin(the_ask_is_refused_and_limited(backend)).await;
     Box::pin(the_confirmation_is_refused(backend)).await;
     Box::pin(the_ask_at_the_cap_starts_again(backend)).await;
+    Box::pin(a_preparation_after_the_callback_stops_the_mail_step(
+        backend, false,
+    ))
+    .await;
 }

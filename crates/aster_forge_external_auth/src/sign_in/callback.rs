@@ -422,6 +422,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .map(NormalizedEmail::as_str),
             display_name: claims.profile.display_name.as_deref(),
             preferred_username: claims.profile.preferred_username.as_deref(),
+            claim_id: claims.profile.claim_id(),
         };
         self.stores
             .flows

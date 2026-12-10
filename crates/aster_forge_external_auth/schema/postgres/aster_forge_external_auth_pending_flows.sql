@@ -7,6 +7,9 @@
 -- entry com.astercosm.forge.external_auth/m20261203_000004_external_auth_prepared_sign_ins
 -- current schema
 column browser_binding_hash character varying(64) NOT NULL COLLATE "C"
+column claim_external_id character varying(255)
+column claim_id_kind smallint
+column claim_issuer character varying(512)
 column consumed_at timestamp with time zone
 column created_at timestamp with time zone NOT NULL
 column display_name character varying(255)

@@ -146,6 +146,7 @@ async fn insert_pending(
                     provider_email: Some("alice@example.com"),
                     display_name: Some("Alice"),
                     preferred_username: Some("alice"),
+                    claim_id: None,
                 },
                 ttl(PENDING_TTL),
             )

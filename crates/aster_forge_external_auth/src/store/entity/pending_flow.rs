@@ -26,7 +26,7 @@ pub(crate) struct Model {
     /// The identity's subject.
     #[sea_orm(column_type = "String(StringLen::N(255))")]
     pub(crate) subject: String,
-    /// The email the provider asserted as verified.
+    /// The address the provider vouches for, as judged under its lock.
     #[sea_orm(column_type = "String(StringLen::N(255))")]
     pub(crate) provider_email: Option<String>,
     /// The display name the provider reported.
@@ -35,6 +35,14 @@ pub(crate) struct Model {
     /// The username the provider suggested.
     #[sea_orm(column_type = "String(StringLen::N(255))")]
     pub(crate) preferred_username: Option<String>,
+    /// The kind of the claim id the driver reported (`None` without one).
+    pub(crate) claim_id_kind: Option<i16>,
+    /// The claim id's issuer.
+    #[sea_orm(column_type = "String(StringLen::N(512))")]
+    pub(crate) claim_issuer: Option<String>,
+    /// The claim id.
+    #[sea_orm(column_type = "String(StringLen::N(255))")]
+    pub(crate) claim_external_id: Option<String>,
     /// Where the browser returns, copied from the login flow.
     #[sea_orm(column_type = "String(StringLen::N(2048))")]
     pub(crate) return_path: String,

@@ -315,7 +315,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `provider::claim_source`: OIDC and Google `sub`, GitHub `id`, single-tenant Entra `oid`) or
   authoritative address (equal to the account's under its lock) matches claims it
   (`SignedInHow::Claimed`, `FlowMail::AccountClaimed`, `AccountEvent::Claimed`); K7's creation
-  re-reads the preparations under the provider's lock. "Reset sign-in"
+  re-reads the preparations under the provider's lock (a hit answers `TryAgain`), and so do the mail step's creation and the link page, from the claim id the pending flow now keeps (`claim_id_kind`, `claim_issuer`, `claim_external_id`). "Reset sign-in"
   (`AdminChange::ResetSignIn(method)`) removes every way in and prepares the account; a temporary
   password, a deletion and (by authority) a new address remove the preparation;
   `AccountFlows::recover_in` is the offline recovery. New table

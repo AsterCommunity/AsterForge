@@ -25,12 +25,16 @@ use sea_orm::{
 };
 use sea_orm::{QueryOrder as _, QuerySelect as _};
 
-use super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
+use super::identifiers::{
+    IdentityNamespace, IdentitySubject, NAMESPACE_MAX_BYTES, ProviderId, SUBJECT_MAX_BYTES,
+    id_kind_code, id_kind_of,
+};
 use super::identities::link::SNAPSHOT_MAX_BYTES;
 use super::{
     DOMAIN, ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, login_flow,
     pending_flow,
 };
+use crate::flow::ExternalId;
 
 mod values;
 
@@ -122,6 +126,8 @@ pub(crate) struct PendingIdentity<'a> {
     pub(crate) provider_email: Option<&'a str>,
     pub(crate) display_name: Option<&'a str>,
     pub(crate) preferred_username: Option<&'a str>,
+    /// The claim id the driver reported: a later step reads the preparations for it again.
+    pub(crate) claim_id: Option<&'a ExternalId>,
 }
 
 /// A live pending flow.
@@ -135,6 +141,7 @@ pub(crate) struct PendingFlow {
     pub(crate) provider_email: Option<String>,
     pub(crate) display_name: Option<String>,
     pub(crate) preferred_username: Option<String>,
+    pub(crate) claim_id: Option<ExternalId>,
     pub(crate) return_path: String,
     pub(crate) created_at: DateTime<Utc>,
     pub(crate) expires_at: DateTime<Utc>,
@@ -403,6 +410,9 @@ impl ExternalAuthFlowStore {
             identity.preferred_username,
             SNAPSHOT_MAX_BYTES,
         )?;
+        let claim = identity.claim_id.filter(|id| {
+            id.issuer.len() <= NAMESPACE_MAX_BYTES && id.id.len() <= SUBJECT_MAX_BYTES
+        });
         let mut row = pending_flow::Model {
             flow_hash: flow.as_str().to_owned(),
             browser_binding_hash: origin.binding.as_str().to_owned(),
@@ -412,6 +422,10 @@ impl ExternalAuthFlowStore {
             provider_email: identity.provider_email.map(str::to_owned),
             display_name: identity.display_name.map(str::to_owned),
             preferred_username: identity.preferred_username.map(str::to_owned),
+            // An id no preparation can hold (longer than its columns) is kept as none.
+            claim_id_kind: claim.map(|id| id_kind_code(id.kind)),
+            claim_issuer: claim.map(|id| id.issuer.clone()),
+            claim_external_id: claim.map(|id| id.id.clone()),
             return_path: origin.return_path.clone(),
             created_at: UNSTAMPED,
             expires_at: UNSTAMPED,
@@ -690,6 +704,14 @@ fn pending(row: pending_flow::Model) -> PendingFlow {
         provider_email: row.provider_email,
         display_name: row.display_name,
         preferred_username: row.preferred_username,
+        claim_id: match (
+            row.claim_id_kind.and_then(id_kind_of),
+            row.claim_issuer,
+            row.claim_external_id,
+        ) {
+            (Some(kind), Some(issuer), Some(id)) => Some(ExternalId { kind, issuer, id }),
+            _ => None,
+        },
         return_path: row.return_path,
         created_at: row.created_at,
         expires_at: row.expires_at,
