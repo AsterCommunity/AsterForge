@@ -166,7 +166,7 @@ impl DavMetaData for &TestRepresentation {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 
@@ -178,7 +178,7 @@ impl DavMetaData for &TestRepresentation {
         None
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 }
@@ -188,7 +188,7 @@ impl DavMetaData for &MultipartRepresentation {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 
@@ -204,7 +204,7 @@ impl DavMetaData for &MultipartRepresentation {
         Some("text/plain")
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 }
@@ -279,7 +279,7 @@ impl DavMetaData for Metadata<'_> {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(self.modified)
     }
 
@@ -295,7 +295,7 @@ impl DavMetaData for Metadata<'_> {
         Some(self.content_type)
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(self.modified)
     }
 }

@@ -224,9 +224,11 @@ where
             }
             Err(error) => {
                 outcome.stop = budget.record_failure().err().map(stop_from_traversal);
-                outcome
-                    .failures
-                    .push(error.into_failure(transfer.source, Some(transfer.destination)));
+                outcome.failures.push(error.into_failure(
+                    operation,
+                    transfer.source,
+                    Some(transfer.destination),
+                ));
                 outcome.progress = budget.progress();
                 return outcome;
             }
@@ -695,7 +697,11 @@ async fn apply_step<P: DavMutationPort>(
     failures: &mut Vec<DavMutationFailure>,
     budget: &mut DavTraversalBudget,
 ) -> Result<bool, DavTraversalError> {
-    let (source, destination) = (command.source.clone(), command.destination.clone());
+    let (operation, source, destination) = (
+        command.operation,
+        command.source.clone(),
+        command.destination.clone(),
+    );
     match port.execute(command).await {
         Ok(()) => {
             budget.record_completed_mutation();
@@ -704,7 +710,7 @@ async fn apply_step<P: DavMutationPort>(
         Err(error) => {
             frames[frame].failed = true;
             budget.record_failure()?;
-            failures.push(error.into_failure(&source, destination.as_ref()));
+            failures.push(error.into_failure(operation, &source, destination.as_ref()));
             Ok(false)
         }
     }

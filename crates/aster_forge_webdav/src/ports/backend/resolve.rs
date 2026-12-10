@@ -1,7 +1,6 @@
 //! Resolution: a path becomes the backend's resolved resource once per request.
 
 use std::future::Future;
-use std::pin::Pin;
 
 use super::{DavBackendError, DavBackendErrorKind};
 use crate::{path::DavPath, wire::request::DavRequestHead};
@@ -59,10 +58,6 @@ impl From<DavResolveError> for DavBackendError {
     }
 }
 
-/// Pinned future returned by [`DavResolve::resolve`].
-pub type DavResolveFuture<'a, T> =
-    Pin<Box<dyn Future<Output = Result<T, DavResolveError>> + Send + 'a>>;
-
 /// Turns a path into the backend's resolved resource: the one port that resolves, shared by
 /// [`DavFileSystem`](super::DavFileSystem) and [`DavIfStateResolver`](super::DavIfStateResolver).
 pub trait DavResolve: Send + Sync {
@@ -71,8 +66,12 @@ pub trait DavResolve: Send + Sync {
 
     /// Resolves `path` once for the request. Every later read of the resource takes the result.
     ///
+    /// The target's [`DavTarget::path`] is `path` exactly, with or without its trailing slash as
+    /// given: [`DavRequestResource::bind`] compares the two.
+    ///
     /// Every path in the mount resolves. A path that maps to nothing, **also one below a missing
-    /// collection**, resolves to an unmapped target, whose metadata is [`FsError::NotFound`](super::FsError::NotFound) and
+    /// collection**, resolves to an unmapped target, whose metadata is
+    /// [`DavBackendErrorKind::NotFound`] and
     /// whose `If` state has no entity tag. An adapter that looks paths up by id stops its walk at
     /// the first missing segment and returns that unmapped target: the protocol answers for it
     /// are the engine's (412 for an `If` condition that needs state, 409 for a missing parent,
@@ -82,16 +81,24 @@ pub trait DavResolve: Send + Sync {
     /// # Errors
     ///
     /// Returns a failure when the adapter cannot read the namespace or may not look at it.
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, Self::Target>;
+    fn resolve<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<Self::Target, DavResolveError>> + Send + 'a;
 }
 
 /// The resource a request names in its own URL, resolved once: the one its untagged `If` lists and
 /// its own checks apply to.
 ///
-/// Only [`Self::resolve`] builds one, from the parsed request it belongs to, and it keeps that
-/// request: the functions that evaluate the request's `If` header take only this value, so the
-/// header and the resource cannot come from different requests. A destination, a parent or a
-/// resource named by an `If` tag is a plain [`DavResolve::Target`] and cannot stand in for it.
+/// Only [`Self::bind`] builds one, from the parsed request it belongs to and the target resolved
+/// from that request's path, and it keeps that request: the functions that evaluate the request's
+/// `If` header take only this value, so the header and the resource cannot come from different
+/// requests. A destination, a parent or a resource named by an `If` tag is a plain
+/// [`DavResolve::Target`] and cannot stand in for it.
+///
+/// The target is resolved from the request's path ([`DavRequestTarget::target`](crate::wire::request::DavRequestTarget::target)),
+/// which exists before the method's headers are parsed, so the one resolution of a request also
+/// serves what runs before the head, such as the capability snapshot.
 ///
 /// A head's target comes only from parsing the request, so a head for another path cannot be made
 /// from a parsed one:
@@ -132,17 +139,31 @@ pub struct DavRequestResource<'h, T> {
     target: T,
 }
 
+/// A target that was resolved from another path than the request's
+/// ([`DavRequestResource::bind`]).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the target `{target:?}` is not the request's `{request:?}`")]
+pub struct DavTargetMismatch {
+    /// The request's path.
+    pub request: DavPath,
+    /// The path the target was resolved from.
+    pub target: DavPath,
+}
+
 impl<'h, T: DavTarget> DavRequestResource<'h, T> {
-    /// Resolves the target of `head` through `resolver`, once for the request.
+    /// Binds `target`, resolved once from the request's path, to the parsed request `head`.
     ///
     /// # Errors
     ///
-    /// Returns the backend's failure when it cannot resolve the path.
-    pub async fn resolve(
-        resolver: &dyn DavResolve<Target = T>,
-        head: &'h DavRequestHead,
-    ) -> Result<Self, DavResolveError> {
-        let target = resolver.resolve(head.target()).await?;
+    /// Returns [`DavTargetMismatch`] when `target` was resolved from another path than the
+    /// request's, so that no check of this request can read another resource.
+    pub fn bind(head: &'h DavRequestHead, target: T) -> Result<Self, DavTargetMismatch> {
+        if target.path() != head.target() {
+            return Err(DavTargetMismatch {
+                request: head.target().clone(),
+                target: target.path().clone(),
+            });
+        }
         Ok(Self { head, target })
     }
 

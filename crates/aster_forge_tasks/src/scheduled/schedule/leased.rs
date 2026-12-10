@@ -35,7 +35,7 @@ pub struct LeasedScheduledRuntimeConfig<
     PanicFn,
     RecordFn,
 > {
-    status: Option<crate::TaskRuntimeStatus>,
+    status: crate::TaskRuntimeStatus,
     namespace: ReverseDns,
     lease_id: ReverseDns,
     owner_id: RuntimeId,
@@ -88,7 +88,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
         RecordFut: Future<Output = ()> + Send + 'static,
     {
         Self {
-            status: None,
+            status: crate::TaskRuntimeStatus::new(),
             namespace,
             lease_id,
             owner_id,
@@ -107,11 +107,11 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
         }
     }
 
-    /// Observes scheduler availability. A healthy standby is ready without owning the lease.
+    /// The group's runner status, for the product's role health: a healthy standby is ready
+    /// without owning the lease. Run the group once; its clones share this status.
     #[must_use]
-    pub fn status(mut self, status: crate::TaskRuntimeStatus) -> Self {
-        self.status = Some(status);
-        self
+    pub fn status(&self) -> crate::TaskRuntimeStatus {
+        self.status.clone()
     }
 
     /// Sets the scheduled task claim TTL.
@@ -385,7 +385,7 @@ async fn run_leased_scheduled_runtime_tasks<
     Outcome: Send + 'static,
 {
     let status = config.status.clone();
-    let _running = status.as_ref().map(crate::TaskRuntimeStatus::start);
+    let _running = status.start();
     let parts = config.into_parts();
     let LeasedScheduledRuntimeParts {
         namespace,

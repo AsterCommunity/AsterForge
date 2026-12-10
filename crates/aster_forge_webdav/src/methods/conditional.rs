@@ -9,7 +9,6 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use crate::{
     ports::backend::{
         DavBackendError, DavFileSystem, DavIfStateResolver, DavLockSystem, DavRequestResource,
-        DavTarget,
     },
     wire::headers::{
         DavIfEvaluationError, DavProtocolError, enforce_if_header, enforce_if_header_with_backends,
@@ -217,9 +216,9 @@ pub fn plan_http_conditionals(
 /// # Errors
 ///
 /// Returns an error when DAV `If` or HTTP conditional evaluation fails.
-pub async fn plan_conditionals<T: DavTarget>(
-    resolver: &dyn DavIfStateResolver<Target = T>,
-    request: &DavRequestResource<'_, T>,
+pub async fn plan_conditionals<R: DavIfStateResolver>(
+    resolver: &R,
+    request: &DavRequestResource<'_, R::Target>,
     prefix: &str,
     headers: &HeaderMap,
     resource: DavConditionalResource<'_>,
@@ -237,14 +236,18 @@ pub async fn plan_conditionals<T: DavTarget>(
 /// # Errors
 ///
 /// Returns an error when backend state lookup or conditional evaluation fails.
-pub async fn plan_conditionals_with_backends<T: DavTarget>(
-    filesystem: &dyn DavFileSystem<Target = T>,
-    lock_system: &dyn DavLockSystem<Target = T>,
-    request: &DavRequestResource<'_, T>,
+pub async fn plan_conditionals_with_backends<F, L>(
+    filesystem: &F,
+    lock_system: &L,
+    request: &DavRequestResource<'_, F::Target>,
     prefix: &str,
     headers: &HeaderMap,
     resource: DavConditionalResource<'_>,
-) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
+) -> Result<DavConditionalPlan, DavConditionalEvaluationError>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
     enforce_if_header_with_backends(filesystem, lock_system, request, prefix)
         .await
         .map_err(map_if_error)?;

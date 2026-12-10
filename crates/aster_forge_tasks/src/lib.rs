@@ -43,26 +43,25 @@ pub const BACKGROUND_TASKS_COMPONENT: &str = "background_tasks";
 
 pub use error::{Result, TaskCodecStep, TaskCoreError};
 #[cfg(feature = "runtime")]
-pub use queue::consumer::{
-    TaskConsumer, TaskConsumerConfig, TaskConsumerReport, TaskRuntimeStatus, run_task_consumer,
-};
+pub use queue::consumer::{TaskConsumer, TaskConsumerConfig, TaskRuntimeStatus};
+#[cfg(feature = "test-support")]
+pub use queue::dispatch::drain_dispatcher;
 pub use queue::dispatch::{
     ClaimableTaskRecord, ClaimedTask, DispatchLane, DispatchStats, TaskClaimCandidate,
     TaskClaimRequest, TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig, available_lane_capacity,
-    claim_due_for_lane, claim_limit_to_u64, dispatch_lanes, drain_dispatcher,
-    run_claimed_task_batch, run_with_concurrency_limit, task_claim_candidates,
+    claim_due_for_lane, claim_limit_to_u64, task_claim_candidates,
 };
 pub use queue::ensure::{
     EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, ensure_active_task,
 };
+#[cfg(feature = "test-support")]
+pub use queue::execution::run_claimed_task_batch_with_store;
 pub use queue::execution::{
     ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
-    TaskPermanentFailure, TaskRetryUpdate, boxed_task_future, process_claimed_task,
-    run_claimed_task_batch_with_store,
+    TaskPermanentFailure, TaskRetryUpdate, process_claimed_task,
 };
 pub use queue::heartbeat::{
-    TaskHeartbeatOutcome, TaskHeartbeatStore, evaluate_heartbeat_result, run_task_heartbeat_loop,
-    spawn_task_heartbeat_with_interval, stop_task_heartbeat,
+    TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
 };
 pub use queue::lease::{LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
 pub use queue::registry::TaskRecord;
@@ -76,21 +75,11 @@ pub use queue::steps::{
     mark_active_step_failed, set_task_step_active, set_task_step_skipped, set_task_step_succeeded,
 };
 #[cfg(feature = "runtime-component")]
-pub use runtime::component::{
-    BACKGROUND_TASKS_SHUTDOWN_PHASE, BackgroundTaskRuntimeComponent,
-    BackgroundTaskRuntimeComponentFromShutdown, BackgroundTaskRuntimeDefinitionsComponent,
-    BackgroundTaskRuntimeDefinitionsComponentFromShutdown, background_task_component,
-    background_task_component_from_shutdown, background_task_component_with_definitions,
-    background_task_component_with_definitions_from_shutdown,
-};
+pub use runtime::component::{BACKGROUND_TASKS_SHUTDOWN_PHASE, BackgroundTaskComponent};
 #[cfg(feature = "runtime")]
 pub use runtime::loops::{
-    BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP, BACKGROUND_TASK_SHUTDOWN_GRACE,
-    BackgroundTaskDispatchBackoff, BackgroundTaskDispatchIteration, BackgroundTaskDispatchTrigger,
-    BackgroundTasks, PeriodicTask, RecordedTaskHooks, effective_dispatch_base_interval,
-    effective_dispatch_max_interval, effective_jitter_cap, periodic_sleep_duration,
-    run_dispatch_worker, run_leased_background_tasks, run_periodic_task,
-    run_recorded_task_iteration,
+    BACKGROUND_TASK_SHUTDOWN_GRACE, BackgroundTasks, PeriodicTask, RecordedTaskHooks,
+    run_periodic_task,
 };
 pub use runtime::temp::{
     cleanup_task_temp_dir_for_lease_in_root, cleanup_task_temp_dir_for_task_in_root,
@@ -110,10 +99,9 @@ pub use scheduled::metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, 
 pub use scheduled::migrations::{legacy, migrations};
 #[cfg(feature = "runtime")]
 pub use scheduled::schedule::{
-    LeasedScheduledRuntimeConfig, ScheduledPeriodicTask, ScheduledRuntimeTaskGroup,
-    ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskStore,
-    run_scheduled_claim_renewal_loop, run_scheduled_periodic_task, scheduled_claim_renew_interval,
+    LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup, ScheduledTaskCatalogEntry,
+    ScheduledTaskClaim, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
+    ScheduledTaskCompletion, ScheduledTaskStore,
 };
 #[cfg(feature = "test-support")]
 pub use scheduled::store::ScheduledTaskSnapshot;
