@@ -5,7 +5,7 @@ use aster_forge_auth::flows::{ProviderAccount, ProviderCreated, ProviderEvidence
 use aster_forge_auth::sign_in::FirstFactor;
 use aster_forge_auth::stage::{Identity, NoAccount, Open, Provider};
 use aster_forge_auth::{AuthConnection, AuthTxn};
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::identity::username::Username;
 use rand::RngExt as _;
 
@@ -79,7 +79,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         // Between the judgement and the creation (two transactions).
         aster_forge_db::pause_point!("external_auth.create.judged");
         let hooks = &self.hooks;
-        let created = with_transaction_retry(
+        let created = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.create_in(txn, flow, claims, evidence, context)),

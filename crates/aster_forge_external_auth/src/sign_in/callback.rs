@@ -4,7 +4,7 @@ use aster_forge_auth::accounts::AccountLock;
 use aster_forge_auth::sign_in::FirstFactor;
 use aster_forge_auth::stage::{Holder, Identity, NoAccount, Open, Provider};
 use aster_forge_auth::{AuthConnection, AuthTxn};
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::policy::{AccountCreation, Evidence, ProviderLock, ProviderPolicy};
@@ -168,7 +168,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return self.linked(flow, &identity, &claims, context).await;
         }
         let hooks = &self.hooks;
-        let judged = with_transaction_retry(
+        let judged = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.judge_in(txn, flow, &claims)),
@@ -192,7 +192,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         context: &H::Context,
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
         let hooks = &self.hooks;
-        with_transaction_retry(
+        with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.linked_in(txn, flow, identity, claims, context)),
