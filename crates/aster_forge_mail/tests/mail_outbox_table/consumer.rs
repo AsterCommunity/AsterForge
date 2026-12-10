@@ -251,6 +251,54 @@ pub(super) async fn an_unstarted_claim_is_released(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A claim the runner never started, released after another dispatcher took the row over, writes
+/// nothing: its fence no longer holds (#543 writes the release through `KeyOrdered`, rechecking
+/// the fence under the row's lock), so the takeover keeps its claim.
+pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::new(instant());
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let row = enqueue(&store, &db, request("taken@example.com"))
+        .await
+        .expect("enqueue")
+        .created();
+    let sender = memory_sender();
+    let first = MailOutboxConsumer::new(
+        store.clone(),
+        threshold_config(),
+        GatedHandler::new(&sender, 4, true),
+        TaskWakeup::default(),
+    );
+    let claimed = first.claim(4).await.expect("claim");
+    assert_eq!(claimed.len(), 1);
+
+    let (other, _other_clock) =
+        dispatcher(&db, instant() + takeover_window() + Duration::seconds(1)).await;
+    let second = MailOutboxConsumer::new(
+        other,
+        threshold_config(),
+        GatedHandler::new(&sender, 4, true),
+        TaskWakeup::default(),
+    );
+    assert_eq!(second.claim(4).await.expect("takeover").len(), 1);
+    let taken = fresh_entry(&db, row.id).await;
+    assert_eq!(taken.status, MailOutboxStatus::Processing);
+
+    clock.set(instant() + takeover_window() + Duration::seconds(2));
+    for claim in claimed {
+        first.release_unstarted(claim).await.expect("release");
+    }
+    assert_eq!(
+        fresh_entry(&db, row.id).await,
+        taken,
+        "the takeover's claim stays"
+    );
+    assert!(captured(&sender).is_empty(), "nothing sent");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A mail costs two statements (#452): its single-statement claim and its mark, besides one
 /// listing for the batch. Transaction control is not in the log, and none is used.
 pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
