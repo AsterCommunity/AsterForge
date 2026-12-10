@@ -1781,6 +1781,91 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **An unreachable Redis at startup no longer means memory until a restart (breaking,
+  `aster_forge_cache`, `aster_forge_redis`, #614)** — under
+  `CacheBackendFailurePolicy::FallbackToMemory`, a Redis that did not answer at startup used to
+  get a permanent `MemoryCache` in its place: the process never reconnected, health stayed
+  degraded until a restart, and rate limits silently became per process. `create_cache` now
+  builds the `RedisCache` anyway, with its fallback circuit open: it serves from its local
+  fallback and reconnects when the circuit lets a probe through, exactly as after a runtime
+  outage.
+  - `aster_forge_redis::connection_manager(client, policy)` is synchronous and lazy: it connects
+    on the first command and reconnects by itself (redis-rs `new_lazy_with_config`). The cache
+    sends a first `PING`, whose error is the first connection's; a configuration error
+    (authentication, a refused TLS handshake) still refuses startup under either policy (#388).
+    `RedisCache::new` and `RedisCache::from_credentials` still require that `PING` to succeed.
+  - GCRA's checks wait for Redis. When `GcraLimiter::new` finds Redis unavailable on a cache
+    built under `FallbackToMemory`, it starts (WARN, `GcraEvent::ChecksDeferred`) instead of
+    refusing; until the checks pass, every acquisition takes its `GcraFallback`, as during an
+    outage. They rerun when the circuit lets a probe through (an acquisition or the health
+    check). A Redis that answers but fails them keeps GCRA on the fallback: ERROR once per
+    failing run, `GcraEvent::LateChecksFailed` for every failed check, and the health check
+    reports `CacheError::GcraChecksFailed` (new) as degraded with the reason; it is checked again
+    at most once per cooldown and taken over when fixed. A Redis that answers at startup keeps the
+    fail-fast checks. The state machine is in the cache docs.
+  - The middleware's rate-limit tiers on such a cache are shared from the start: a `Refuse` tier
+    answers 429 until Redis is back, a `Local` tier limits per instance, as during any outage
+    (before, a startup without Redis ran every tier on the in-process limiter).
+  - `CacheEvent::StartupFellBackToMemory` is `CacheEvent::StartedOnLocalFallback` (same metric,
+    `aster.cache.startup.fallbacks`). The cache's scope stays `Shared` (it was `Process`).
+  - Health: `cache_health_component(cache)`, `CacheHealthComponent::new(cache)` and
+    `check_cache_component(cache)` no longer take the `CacheConfig`; the configured-vs-active
+    comparison is gone (the active backend is always the configured one). A cache serving from
+    its local fallback (`CacheError::is_unavailable`) is degraded (was unhealthy), detail
+    `fallback = "local"`. AsterDrive `src/api/routes/health.rs:167`
+    `check_cache_component(&state.config().cache, state.cache().as_ref())` becomes
+    `check_cache_component(state.cache().as_ref())`.
+- **`aster_forge_alloc::stats()` returns `AllocStats` (breaking, #614)** — the second value of
+  the old `(f64, f64)` was the peak on the system allocator, the resident size with
+  `jemalloc-stats` and `0` with `jemalloc` alone, so AsterDrive's health route reported RSS as
+  `heap_peak_mb` under jemalloc. `AllocStats { allocated_bytes, peak_bytes, resident_bytes }` has
+  one `Option<u64>` per quantity, in bytes, present only where the build reads it (system:
+  allocated and peak; `jemalloc-stats`: allocated and resident; `jemalloc` alone: none). The
+  `ALLOCATED` and `PEAK` statics are private. AsterDrive `src/api/routes/health.rs:215`
+  `let (allocated, peak) = aster_forge_alloc::stats();` becomes
+  `let stats = aster_forge_alloc::stats();` with `stats.allocated_bytes` and `stats.peak_bytes`.
+  `aster_forge_metrics` (`allocator-metrics`) records `aster.process.heap` with `kind` =
+  `allocated`, `peak` or `resident`, one series per present field (the `peak_or_resident` label is
+  gone).
+- **One metrics provider constructor (breaking, `aster_forge_metrics`, #614)** —
+  `ObservabilityConfig::create_provider(identity, otlp_outbound_http)` is the one way to build a
+  provider from configuration. Its new second argument, `Option<OtlpOutboundHttp>`, is the
+  product's outbound HTTP builder for the OTLP exporter (proxy, trust roots, user agent), which
+  the old constructor could not take: with the `otlp` feature `OtlpOutboundHttp` is
+  `aster_forge_http::HttpClientBuilder`; without it the type has no values, so `None` compiles
+  in every build. `MetricsProvider::create_from_source`, `MetricsProvider::create_recorder`, the
+  `ObservabilityConfigSource` trait and `MetricConfigProblem::Missing` are removed (no caller);
+  wrap the provider in `InfrastructureMetricsRecorder::new` as before. AsterDrive
+  `src/config/metrics.rs:40` and AsterYggdrasil `src/config/metrics.rs` add `, None` (or their
+  outbound builder) to `.create_provider(identity)`.
+- **One password hash/verify pair, always with a policy (breaking, `aster_forge_crypto`, #614)**
+  — `verify_password(password, hash)` returned only `bool`, so its callers never saw
+  `needs_rehash` and never upgraded old hashes. The pair is now
+  `hash_password(password, &policy)` and
+  `verify_password(password, hash, &policy) -> PasswordHashVerification` (the old `_with_policy`
+  forms, renamed); the policy-less forms are removed. Use `&PasswordHashPolicy::default()` for the
+  RFC 9106 profile and store a new hash when `is_valid && needs_rehash`. AsterDrive
+  (`tests/webdav/*`, `tests/auth/auth.rs`, `src/config/loader.rs`) and AsterYggdrasil
+  (`src/config/metrics.rs`, `src/runtime/metrics.rs`, `tests/test_cli.rs`): add the policy
+  argument, rename `hash_password_with_policy` to `hash_password`, and read `.is_valid` where a
+  `bool` was used.
+- **`char_count` and `truncate_utf8_to_max_bytes` are removed (breaking,
+  `aster_forge_utils`, `aster_forge_validation`, #614)** — both crates had identical copies
+  (Drive used `aster_forge_validation::filename`, Ygg `aster_forge_utils::text`). Both are std
+  one-liners: `value.chars().count()` and `value[..value.floor_char_boundary(max)].to_owned()`
+  (`str::floor_char_boundary`, stable since Rust 1.91). The `aster_forge_utils::text` module is
+  gone.
+- **The cache's `bloom` feature is removed (breaking, `aster_forge_cache`, #614)** — `bloom`
+  (`BloomFilter`, `BloomConfig`, `BloomRebuild`, `BloomError`) had no caller in Forge or any
+  product; only a bench used it. The `bloomfilter` dependency goes with it.
+- **The axum Prometheus route matches the actix one (breaking, `aster_forge_observability`,
+  #614)** — `axum::prometheus_router(path)` takes the product's path (it was fixed at `/metrics`)
+  and reads the provider from an `Extension<MetricsProvider>` the product layers on, answering
+  503 `metrics provider is unavailable` without one, like actix's `prometheus_resource(path)`
+  with `app_data`. AsterGate `src/api/routes/health.rs:15`
+  `prometheus_router(provider).with_state(())` becomes
+  `prometheus_router("/metrics").layer(axum::Extension(provider))`.
+
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
@@ -2800,7 +2885,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `TokenLifetime` or `Switch`, bounded by the sealed `Setting` trait). `aster_forge_auth`'s settings are this
     type with auth's markers: `AuthSetting`, auth's `SettingError`, `SettingProblem`,
     `BoundedSetting`, `DurationSetting` and `CountSetting` are removed, and `as_secs()` returns
-    `u64` (was `u32`). `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
+    `u64` (was `u32`). The constant constructor's parameter is `u64` too:
+    `secs::<N>()` takes `const N: u64` (auth's was `const N: u32`), so a literal still compiles
+    and a `const` of type `u32` passed as `N` needs `as u64` or a `u64` const.
+    `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
   - A setting is read and checked through its `aster_forge_config::ConfigKey<T>` (#512): the
     default when nothing is stored, a `ConfigReadError` (`Display` names the key; the type's
     parse error is the source) when it does not parse. Reading logs nothing.
