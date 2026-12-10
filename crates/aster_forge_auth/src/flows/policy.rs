@@ -19,6 +19,11 @@ pub const ADDRESS_TAKEN_NOTICE: VerificationPurpose = VerificationPurpose::new(R
     "com.astercosm.forge.auth.address-taken-notice",
 ));
 
+/// The purpose of email-change links and their allowance (the account's, and the new
+/// address's).
+pub const EMAIL_CHANGE: VerificationPurpose =
+    VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-change"));
+
 /// One flow's mail: the links' lifetime, and the allowance of a new link and of the live link
 /// mailed again (the design's "4 new links an hour, 4 repeats a day", both after "one a minute").
 /// Built from configuration, so a bad one refuses the start-up.
@@ -74,6 +79,7 @@ pub struct FlowPolicy {
     password_sign_in: PasswordSignIn,
     password_reset: MailPolicy,
     activation: MailPolicy,
+    email_change: MailPolicy,
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
 }
@@ -82,14 +88,18 @@ pub struct FlowPolicy {
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
 
 impl FlowPolicy {
-    /// A policy of these parts. `address_taken_notices` is how often the owner of an address is
-    /// told someone tried to register with it (the design's "one an hour, three a day").
+    /// A policy of these parts. `email_change`'s allowances count for the account and for the
+    /// new address each; the address's slot is taken whether it gets the link (free) or its owner
+    /// the notice (another account's), so both write alike. `address_taken_notices` is how often
+    /// the owner of an address is told someone tried to register with it (the design's "one an
+    /// hour, three a day").
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,
         password_sign_in: PasswordSignIn,
         password_reset: MailPolicy,
         activation: MailPolicy,
+        email_change: MailPolicy,
         address_taken_notices: Allowance,
     ) -> Self {
         Self {
@@ -97,6 +107,7 @@ impl FlowPolicy {
             password_sign_in,
             password_reset,
             activation,
+            email_change,
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
         }
@@ -135,6 +146,8 @@ impl FlowPolicy {
             MailFlow::PasswordReset | MailFlow::Activation | MailFlow::AddressTaken => {
                 matches!(self.password_sign_in, PasswordSignIn::Enabled)
             }
+            // A signed-in account's own address: whatever signs it in.
+            MailFlow::EmailChange => true,
         }
     }
 
@@ -147,8 +160,13 @@ impl FlowPolicy {
         match flow {
             MailFlow::PasswordReset => Some(&self.password_reset),
             MailFlow::Activation => Some(&self.activation),
+            MailFlow::EmailChange => Some(&self.email_change),
             MailFlow::AddressTaken => None,
         }
+    }
+
+    pub(super) const fn email_change(&self) -> &MailPolicy {
+        &self.email_change
     }
 
     pub(super) const fn address_taken_notices(&self) -> &Allowance {
@@ -159,6 +177,7 @@ impl FlowPolicy {
 static PASSWORD_RESET_PURPOSE: VerificationPurpose = PASSWORD_RESET;
 static ACTIVATION_PURPOSE: VerificationPurpose = ACTIVATION;
 static ADDRESS_TAKEN_NOTICE_PURPOSE: VerificationPurpose = ADDRESS_TAKEN_NOTICE;
+static EMAIL_CHANGE_PURPOSE: VerificationPurpose = EMAIL_CHANGE;
 
 /// The purpose of `flow`'s links and allowance.
 pub(super) fn purpose(flow: MailFlow) -> &'static VerificationPurpose {
@@ -166,5 +185,6 @@ pub(super) fn purpose(flow: MailFlow) -> &'static VerificationPurpose {
         MailFlow::PasswordReset => &PASSWORD_RESET_PURPOSE,
         MailFlow::Activation => &ACTIVATION_PURPOSE,
         MailFlow::AddressTaken => &ADDRESS_TAKEN_NOTICE_PURPOSE,
+        MailFlow::EmailChange => &EMAIL_CHANGE_PURPOSE,
     }
 }

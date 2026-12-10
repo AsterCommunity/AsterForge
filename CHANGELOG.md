@@ -295,6 +295,21 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Changing an account's address (#230, #153)** — `AccountFlows::request_email_change`,
+  `resend_email_change`, `cancel_email_change` and `confirm_email_change`, with a
+  `SessionProof`. A new address needs a recent sign-in. A free address and another account's
+  answer and write alike (pending address, link, allowances); the free one gets the link
+  (`MailFlow::EmailChange`), the taken one a notice to its owner (`FlowMail::AddressInUse`), never
+  the secret. Confirming needs a session of the link's account; the address is then proven, the
+  former address gets `FlowMail::EmailChanged`, the session version stays. An address taken
+  meanwhile answers "choose another". `AdminChange::Email` changes it as an administrator
+  (assumed, every session ended, links ended, the former address notified; another account's
+  address is `AdminOutcome::EmailTaken`). New required hooks: `admits_new_address_in` (the
+  product's address policy) and `account_recovered_in` (every reset, after Forge cleared the
+  pending address and every link). `FlowPolicy::new` takes the email change's `MailPolicy`;
+  `FlowMail::recipient()` is the address Forge mails.
+  **Breaking for the unreleased account flows:** the new hooks, `FlowPolicy::new`'s argument,
+  `LinkMail::to`.
 - **Changing your own password (#230, #153)** — `AccountFlows::change_password(&Sessions,
   PasswordChangeRequest { proof, current, new, source }, lifetimes, ctx)`, the one entry, from a
   full session or one restricted to a password change. The new password must differ, the current
