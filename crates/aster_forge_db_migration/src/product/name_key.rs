@@ -3,7 +3,7 @@
 //! while rows share a key within their scope.
 
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::transaction::{InTransaction, with_transaction};
 use sea_orm_migration::prelude::{Expr, SchemaManager};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
@@ -148,23 +148,44 @@ impl NameKeyTable {
         self
     }
 
-    /// The groups with the stored names of their rows; with `lock`, read `FOR UPDATE`.
+    /// The check's collisions: the groups with the stored names of their rows, read without
+    /// locks.
     async fn collisions<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
         groups: Vec<plan::Group>,
-        lock: bool,
     ) -> Result<Vec<NameKeyCollision>, NameKeyColumnsError> {
-        if groups.is_empty() {
+        let ids = group_ids(&groups);
+        if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let ids: Vec<i64> = groups
-            .iter()
-            .flat_map(|group| group.ids.iter().copied())
-            .collect();
-        let mut names = self.names(db, backend, &ids, lock).await?;
-        Ok(groups
+        let names = self.names(db, backend, &ids).await?;
+        Ok(self.named(groups, names))
+    }
+
+    /// The fill's collisions, in its transaction (the names read `FOR UPDATE` on `MySQL`).
+    async fn collisions_for_fill(
+        &self,
+        txn: &impl InTransaction,
+        backend: DatabaseBackend,
+        groups: Vec<plan::Group>,
+    ) -> Result<Vec<NameKeyCollision>, NameKeyColumnsError> {
+        let ids = group_ids(&groups);
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names = self.names_for_fill(txn, backend, &ids).await?;
+        Ok(self.named(groups, names))
+    }
+
+    /// The groups with their rows' stored names.
+    fn named(
+        &self,
+        groups: Vec<plan::Group>,
+        mut names: std::collections::BTreeMap<i64, String>,
+    ) -> Vec<NameKeyCollision> {
+        groups
             .into_iter()
             .map(|group| NameKeyCollision {
                 table: self.table,
@@ -178,8 +199,16 @@ impl NameKeyTable {
                     })
                     .collect(),
             })
-            .collect())
+            .collect()
     }
+}
+
+/// The ids of every group's rows.
+fn group_ids(groups: &[plan::Group]) -> Vec<i64> {
+    groups
+        .iter()
+        .flat_map(|group| group.ids.iter().copied())
+        .collect()
 }
 
 impl NameKeyColumns {
@@ -214,8 +243,8 @@ impl NameKeyColumns {
         let backend = manager.get_database_backend();
         let mut collisions = Vec::new();
         for table in &self.tables {
-            let (groups, _) = table.plan(db, backend, false, false).await?.finish();
-            collisions.extend(table.collisions(db, backend, groups, false).await?);
+            let (groups, _) = table.plan(db, backend).await?.finish();
+            collisions.extend(table.collisions(db, backend, groups).await?);
         }
         refuse(collisions)
     }
@@ -245,10 +274,9 @@ impl NameKeyColumns {
             }
             let mut collisions = Vec::new();
             let mut writes = Vec::with_capacity(self.tables.len());
-            let lock = backend == DatabaseBackend::MySql;
             for table in &self.tables {
-                let (groups, table_writes) = table.plan(txn, backend, true, lock).await?.finish();
-                collisions.extend(table.collisions(txn, backend, groups, lock).await?);
+                let (groups, table_writes) = table.plan_for_fill(txn, backend).await?.finish();
+                collisions.extend(table.collisions_for_fill(txn, backend, groups).await?);
                 writes.push(table_writes);
             }
             aster_forge_db::pause_point!("name_key_columns.locked");
