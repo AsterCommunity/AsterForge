@@ -340,11 +340,15 @@ fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
     // The same keys read with the other boolean type, as a product that changed a setting's type
     // would: each type takes the stored form.
     aster_forge_config::define_config_registry! {
-        #[expect(dead_code, reason = "a registry only to declare the retyped keys")]
         static RETYPED;
         const SWITCH_AS_BOOL: bool = ("boolean", || false);
         const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
     }
+    assert_eq!(
+        RETYPED.definitions().len(),
+        REGISTRY.definitions().len(),
+        "the same keys, retyped"
+    );
     let lookup = |_: &str| -> Option<String> { None };
     for (key, input, stored, on, as_bool, as_switch) in [
         ("boolean", " true", "true", true, SWITCH_AS_BOOL, SWITCH),

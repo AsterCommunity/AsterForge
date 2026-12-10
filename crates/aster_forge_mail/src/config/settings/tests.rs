@@ -187,7 +187,6 @@ fn mail_setting_types_store_what_they_read() {
     use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, SmtpPort};
 
     aster_forge_config::define_config_registry! {
-        #[expect(dead_code, reason = "a registry only to declare the keys")]
         static MAIL_SETTINGS;
         const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
         const PORT: SmtpPort = ("mail_smtp_port", || DEFAULT_MAIL_SMTP_PORT);
@@ -198,6 +197,11 @@ fn mail_setting_types_store_what_they_read() {
         const BODY: MailTemplateBody = ("mail_body", || "<p>Hi</p>".parse().unwrap());
     }
 
+    assert_eq!(
+        MAIL_SETTINGS.definitions().len(),
+        7,
+        "every mail setting type"
+    );
     assert_setting_round_trips(&HOST, &["", " SMTP.Example.COM "]);
     assert_setting_round_trips(&PORT, &["587", " 465 ", "65535"]);
     assert_setting_round_trips(&SECURITY, &["true", " off "]);
