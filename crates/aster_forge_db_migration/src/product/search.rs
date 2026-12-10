@@ -57,8 +57,9 @@ pub async fn create_sqlite_fts(
 ///
 /// # Errors
 ///
-/// An error for a configuration with an invalid identifier or no indexed columns, or the failed
-/// statement's driver error, unchanged.
+/// [`DbErr::Migration`] before any statement runs when `manager` is not on `SQLite`; an error for
+/// a configuration with an invalid identifier or no indexed columns; or the failed statement's
+/// driver error, unchanged.
 pub async fn drop_sqlite_fts(
     manager: &SchemaManager<'_>,
     configs: &[SqliteFtsConfig<'_>],
@@ -67,6 +68,7 @@ pub async fn drop_sqlite_fts(
     for config in configs {
         statements.extend(sqlite_fts_down_statements(config)?);
     }
+    require_sqlite(manager.get_database_backend())?;
     execute_sqlite_statements(manager, statements).await
 }
 
@@ -92,12 +94,14 @@ async fn require_fts5_trigram(manager: &SchemaManager<'_>) -> Result<(), DbErr> 
     fts5_refusal(fts5 != 0, &version).map_or(Ok(()), |refusal| Err(DbErr::Migration(refusal)))
 }
 
-/// Refuses another backend by type, before the probe: its `SQL` functions are `SQLite`'s.
+/// Refuses another backend by type, before the probe or any statement: the probe's functions and
+/// the FTS5 statements are `SQLite`'s (on `MySQL`, the drop statements would run and drop
+/// same-named objects).
 fn require_sqlite(backend: sea_orm_migration::sea_orm::DatabaseBackend) -> Result<(), DbErr> {
     match backend {
         sea_orm_migration::sea_orm::DatabaseBackend::Sqlite => Ok(()),
         other => Err(DbErr::Migration(format!(
-            "create_sqlite_fts needs an SQLite connection, and this one is {other:?}"
+            "SQLite search (FTS5) needs an SQLite connection, and this one is {other:?}"
         ))),
     }
 }
@@ -118,6 +122,10 @@ fn fts5_refusal(fts5: bool, version: &str) -> Option<String> {
         (false, _) => Some(format!(
             "SQLite search needs FTS5, and this SQLite ({version}) was built without it \
              (ENABLE_FTS5): use an SQLite build with FTS5"
+        )),
+        (true, false) if parsed.is_none() => Some(format!(
+            "SQLite search needs FTS5's trigram tokenizer, which needs SQLite 3.34.0 or later, \
+             and this SQLite's version ({version}) could not be read"
         )),
         (true, false) => Some(format!(
             "SQLite search needs FTS5's trigram tokenizer, which needs SQLite 3.34.0 or later, \

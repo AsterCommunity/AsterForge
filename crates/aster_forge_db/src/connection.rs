@@ -318,8 +318,8 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
     Ok(())
 }
 
-/// Opening database handles ([`DatabaseConfig::opener`]) wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
-/// and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
+/// Opening database handles ([`DatabaseConfig::opener`]) wraps `SeaORM` connection creation with
+/// retry behavior, optional metrics callbacks, and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
 /// serialization is explicit, while read-only handles can still be split out when the URL supports
 /// it.
 ///
@@ -341,9 +341,8 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 /// ```
 impl DatabaseConfig {
     /// The builder that opens a database from this configuration: `.metrics(..)` optionally,
-    /// then `.open().await` (#611: the `Database` unit struct that only carried this function is
-    /// gone; `opener`, not `connect`, because `ForgeStore::connect` already means something else). Without [`DatabaseOpen::metrics`] the handles record
-    /// no database metrics.
+    /// then `.open().await`. Without [`DatabaseOpen::metrics`] the handles record no database
+    /// metrics.
     #[must_use = "call .open().await to connect"]
     pub fn opener(&self) -> DatabaseOpen {
         DatabaseOpen {

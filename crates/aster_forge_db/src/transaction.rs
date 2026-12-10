@@ -37,13 +37,19 @@
 //!
 //! ## Pattern
 //!
-//! Standard service-layer transaction usage:
+//! A service-layer write, the default:
 //! ```ignore
-//! transaction::with_transaction(db, async |txn| {
-//!     repo::operation(txn, ...).await?;
-//!     repo::another_operation(txn, ...).await?;
-//!     Ok(())
-//! })
+//! transaction::with_transaction_retry(
+//!     db,
+//!     &RetryConfig::deadlock(),
+//!     |Attempt { txn, .. }| {
+//!         Box::pin(async move {
+//!             repo::operation(txn, ...).await?;
+//!             repo::another_operation(txn, ...).await
+//!         })
+//!     },
+//!     AppError::is_retryable,
+//! )
 //! .await?;
 //! ```
 

@@ -112,6 +112,10 @@ fn fts5_refusal_names_what_is_missing() {
         assert!(refusal.contains("3.34.0"), "{refusal}");
         assert!(refusal.contains(old), "{refusal}");
     }
+    let unreadable = fts5_refusal(true, "unknown").expect("refused");
+    assert!(unreadable.contains("could not be read"), "{unreadable}");
+    let old = fts5_refusal(true, "3.33.9").expect("refused");
+    assert!(old.contains("upgrade SQLite"), "{old}");
 }
 
 /// On the bundled `SQLite`, the probe passes and the search is created and backfilled; a failed
