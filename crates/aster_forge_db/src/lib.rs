@@ -47,7 +47,7 @@ pub mod transaction;
 
 pub use connection::{
     DEFAULT_POOL_SIZE, DEFAULT_RETRY_COUNT, DatabaseConfig, DatabaseConfigInput, DatabaseOpen,
-    DatabaseUrl, DbHandles, ServerVersion, UnsupportedServer,
+    DatabaseUrl, DbHandles, DbWriter, ServerVersion, UnsupportedServer,
 };
 pub use driver::{DriverCode, DriverError, DriverStage, SqlState};
 pub use metrics::{
@@ -361,12 +361,17 @@ fn database_error_kind_from_signals(
     }
 }
 
-/// Errors returned by database helpers.
+/// Errors returned by database helpers at run time: statements, transactions, pools.
+///
+/// Opening a database fails with a [`DbOpenError`] instead (#611): configuration, connection and
+/// server refusals happen once, at startup.
 ///
 /// `Display` and `Debug` never contain driver text, SQL, values or URLs: a driver failure is a
 /// [`DriverError`], which prints only its structured signals and keeps the raw `sea_orm::DbErr`
-/// behind [`DriverError::driver`]. Branch on the variants and on [`Self::database_error_kind`],
-/// [`Self::commit_outcome_is_unknown`] and [`Self::is_retryable`], never on the text.
+/// behind [`DriverError::driver`]. Branch on [`Self::kind`] (and, for the driver's class, on
+/// [`Self::database_error_kind`] and [`Self::is_retryable`]), never on the text. The enum is not
+/// `#[non_exhaustive]` (root `AGENTS.md` R7): a new variant is a breaking change, and a mapping
+/// that matches the variants must handle it.
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
     /// The driver failed: connecting ([`DriverStage::Connect`]), beginning, running a statement,
@@ -399,78 +404,127 @@ pub enum DbError {
         /// What the store observed, fixed text chosen by the store.
         what: &'static str,
     },
-    /// The configuration was refused before any connection. Not retryable.
-    #[error(transparent)]
-    Config(DbConfigProblem),
-    /// [`connection::DbHandles::attach_reader`] ran twice.
-    #[error("the database reader is already attached")]
-    ReaderAlreadyAttached,
-    /// The database URL requires TLS (`sslmode=require` and stricter on `PostgreSQL`,
-    /// `ssl-mode=REQUIRED` and stricter on `MySQL`), but this crate was built without a TLS
-    /// backend; the source names the feature to enable. Not retryable: nothing connected.
-    #[error("the database URL requires TLS, which this build lacks")]
-    Tls(#[source] aster_forge_tls::TlsNotCompiled),
-    /// The database URL names no supported backend. Forge connects to `sqlite`,
-    /// `postgres`/`postgresql` and `mysql` URLs only (`MariaDB` is not supported, #174). Returned
-    /// by configuration validation, before any connection; not retryable.
-    #[error(
-        "unsupported database URL scheme {}: use a `sqlite:`, `postgres://`, `postgresql://` or `mysql://` URL",
-        describe_scheme(.scheme.as_deref())
-    )]
-    UnsupportedUrlScheme {
-        /// The URL's scheme, or `None` when the URL has no `scheme://` prefix (the text before
-        /// a bare `:` may be a username, so it is not echoed).
-        scheme: Option<String>,
-    },
-    /// The database URL names a backend this build does not compile: the product selected the
-    /// backends (features `sqlite`, `postgres`, `mysql` of `aster_forge_db_migration`, or of
-    /// `aster_forge_db` without it) and left this one out (#293). Returned by configuration
-    /// validation, before any connection; not retryable.
-    #[error(
-        "the database URL names {backend:?}, which this build does not compile: enable the `{feature}` feature of aster_forge_db_migration (or of aster_forge_db when the product does not depend on aster_forge_db_migration)"
-    )]
-    BackendNotCompiled {
-        /// The backend the URL names.
-        backend: sea_orm::DatabaseBackend,
-        /// The feature that compiles it, on `aster_forge_db_migration` and on `aster_forge_db`.
-        feature: &'static str,
-    },
-    /// The `MySQL` server is older than the oldest version Forge supports (#536): an older one
-    /// ignores `CHECK` constraints or fails a migration partway. Returned by
-    /// [`DatabaseOpen::open`] once it connected; not retryable.
-    #[error(
-        "the MySQL server is version {found}, and Forge requires MySQL {minimum} or later: upgrade the server"
-    )]
-    ServerTooOld {
-        /// The server's version.
-        found: ServerVersion,
-        /// The oldest version Forge supports.
-        minimum: ServerVersion,
-    },
-    /// The server behind a `mysql://` URL is one Forge does not support at any version (#536).
-    /// Returned by [`DatabaseOpen::open`] once it connected; not retryable.
-    #[error(
-        "the server behind the mysql:// URL is {server}, which Forge does not support (#174): use MySQL {minimum} or later"
-    )]
-    ServerUnsupported {
-        /// The server.
-        server: UnsupportedServer,
-        /// The oldest `MySQL` Forge supports.
-        minimum: ServerVersion,
-    },
-    /// The `MySQL` server's `VERSION()` has no `major.minor.patch` Forge can read, so it cannot
-    /// tell whether the server is supported (#536). Returned by [`DatabaseOpen::open`] once it
-    /// connected; not retryable.
-    #[error(
-        "the MySQL server's version could not be read, and Forge requires MySQL {minimum} or later"
-    )]
-    ServerVersionUnreadable {
-        /// The oldest version Forge supports.
-        minimum: ServerVersion,
-    },
 }
 
-/// A database configuration [`DbError::Config`] refused before connecting.
+/// What a [`DbError`] means for the caller, from [`DbError::kind`]: whether the work may have
+/// been written, and so whether running it again is safe. Forge classifies every variant in one
+/// exhaustive `match`, so a new variant compiles only once classified.
+///
+/// Only [`Self::Unavailable`] is always safe to repeat; [`Self::RolledBack`] is safe to repeat
+/// when [`DbError::is_retryable`] says the cause is transient; [`Self::OutcomeUnknown`] never is,
+/// without reading back first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum DbErrorKind {
+    /// The work wrote nothing that stays, on evidence: the server refused a statement with an
+    /// error of its own (a constraint, a deadlock, a statement timeout, `KILL QUERY`) or it
+    /// affected no row, a store inferred a conflict, a lost `BEGIN` or `ROLLBACK` left no
+    /// transaction, or `PostgreSQL`'s probe found a `COMMIT` was never sent. Return the error so
+    /// the transaction rolls back; running the work again is safe when [`DbError::is_retryable`]
+    /// says the cause is transient.
+    RolledBack,
+    /// The work may have been applied: the `COMMIT` failed or a deadline cut it without evidence
+    /// of a rollback, or a statement failed without a server answer (an I/O, TLS or protocol
+    /// failure, a lost connection, a crashed driver worker, a row that did not decode after a
+    /// `RETURNING` write), so an autocommit write may have applied. Read back (reconcile) instead
+    /// of repeating it. A failed pool close is here too: it proves nothing about the work before
+    /// it.
+    ///
+    /// A connection lost inside a transaction is reported here too, although the server aborts
+    /// the uncommitted transaction: where a driver error becomes a [`DbError`], nothing tells
+    /// whether a transaction was open. The cost is a read-back, never a duplicate.
+    OutcomeUnknown,
+    /// The statement never reached the server: no connection was obtained (connecting, the pool's
+    /// acquire timeout, a closed pool, a failed acquire check). Safe to repeat.
+    Unavailable,
+}
+
+impl DbErrorKind {
+    /// The stable lowercase name, for logs and metrics: `rolled_back`, `outcome_unknown`,
+    /// `unavailable`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RolledBack => "rolled_back",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
+/// Opening a database failed (#611): [`DatabaseConfig::validate`]
+/// and [`DatabaseConfigInput`] refused the configuration,
+/// [`DatabaseOpen::open`] could not connect or refused the server, or
+/// [`DbWriter::attach_reader`] could not connect the reader. These happen at startup and stop it:
+/// none is retried by Forge after its connection retries, and `Display` says what the operator
+/// changes.
+///
+/// Branch on [`Self::kind`]. The enum is not `#[non_exhaustive]` (root `AGENTS.md` R7).
+#[derive(Debug, thiserror::Error)]
+pub enum DbOpenError {
+    /// The configuration was refused before any connection.
+    #[error(transparent)]
+    Config(DbConfigProblem),
+    /// No connection could be made once the configured retries ran out, the driver refused an
+    /// option of the URL (not retried; [`Self::kind`] is then
+    /// [`DbOpenErrorKind::Misconfigured`]), or the session setup (`SQLite` PRAGMAs, reading the
+    /// `MySQL` version) failed on it.
+    #[error("the database connection could not be opened")]
+    Connect(#[source] DriverError),
+    /// The server is one Forge does not support (#536).
+    #[error(transparent)]
+    Server(ServerProblem),
+}
+
+/// What a [`DbOpenError`] means for the operator, from [`DbOpenError::kind`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum DbOpenErrorKind {
+    /// The configuration is wrong: Forge refused it before connecting (an empty or unusable URL, a
+    /// pool size of zero, a scheme, backend or TLS this build does not compile), or the driver
+    /// refused an option of the URL (an unknown `SQLite` option, an invalid `sslmode`). Fix the
+    /// configuration or the build.
+    Misconfigured,
+    /// The connection failed: the server could not be reached or refused the credentials, or the
+    /// session could not be set up. Check the server, the network and the credentials.
+    Unreachable,
+    /// The server answered and is one Forge does not support: upgrade or replace it.
+    UnsupportedServer,
+}
+
+impl DbOpenErrorKind {
+    /// The stable lowercase name, for logs and metrics: `misconfigured`, `unreachable`,
+    /// `unsupported_server`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Misconfigured => "misconfigured",
+            Self::Unreachable => "unreachable",
+            Self::UnsupportedServer => "unsupported_server",
+        }
+    }
+}
+
+impl DbOpenError {
+    /// What this error means for the operator; see [`DbOpenErrorKind`].
+    #[must_use]
+    pub fn kind(&self) -> DbOpenErrorKind {
+        match self {
+            Self::Config(_) => DbOpenErrorKind::Misconfigured,
+            Self::Connect(driver) if driver_refused_configuration(driver) => {
+                DbOpenErrorKind::Misconfigured
+            }
+            Self::Connect(_) => DbOpenErrorKind::Unreachable,
+            Self::Server(_) => DbOpenErrorKind::UnsupportedServer,
+        }
+    }
+}
+
+impl From<DbConfigProblem> for DbOpenError {
+    fn from(problem: DbConfigProblem) -> Self {
+        Self::Config(problem)
+    }
+}
+
+/// A database configuration refused before connecting ([`DbOpenError::Config`]). Not retryable.
 #[derive(Debug, thiserror::Error)]
 pub enum DbConfigProblem {
     /// The database URL is empty or only whitespace.
@@ -484,6 +538,70 @@ pub enum DbConfigProblem {
     /// `pool_size` is zero.
     #[error("invalid database configuration: pool_size must be at least 1")]
     ZeroPoolSize,
+    /// The database URL names no supported backend. Forge connects to `sqlite`,
+    /// `postgres`/`postgresql` and `mysql` URLs only (`MariaDB` is not supported, #174).
+    #[error(
+        "unsupported database URL scheme {}: use a `sqlite:`, `postgres://`, `postgresql://` or `mysql://` URL",
+        describe_scheme(.scheme.as_deref())
+    )]
+    UnsupportedUrlScheme {
+        /// The URL's scheme, or `None` when the URL has no `scheme://` prefix (the text before
+        /// a bare `:` may be a username, so it is not echoed).
+        scheme: Option<String>,
+    },
+    /// The database URL names a backend this build does not compile: the product selected the
+    /// backends (features `sqlite`, `postgres`, `mysql` of `aster_forge_db_migration`, or of
+    /// `aster_forge_db` without it) and left this one out (#293).
+    #[error(
+        "the database URL names {backend:?}, which this build does not compile: enable the `{feature}` feature of aster_forge_db_migration (or of aster_forge_db when the product does not depend on aster_forge_db_migration)"
+    )]
+    BackendNotCompiled {
+        /// The backend the URL names.
+        backend: sea_orm::DatabaseBackend,
+        /// The feature that compiles it, on `aster_forge_db_migration` and on `aster_forge_db`.
+        feature: &'static str,
+    },
+    /// The database URL requires TLS (`sslmode=require` and stricter on `PostgreSQL`,
+    /// `ssl-mode=REQUIRED` and stricter on `MySQL`), but this crate was built without a TLS
+    /// backend; the source names the feature to enable.
+    #[error("the database URL requires TLS, which this build lacks")]
+    TlsNotCompiled(#[source] aster_forge_tls::TlsNotCompiled),
+}
+
+/// A `MySQL` server Forge refuses at [`DatabaseOpen::open`], once it connected (#536):
+/// [`DbOpenError::Server`].
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ServerProblem {
+    /// The `MySQL` server is older than the oldest version Forge supports: an older one ignores
+    /// `CHECK` constraints or fails a migration partway.
+    #[error(
+        "the MySQL server is version {found}, and Forge requires MySQL {minimum} or later: upgrade the server"
+    )]
+    TooOld {
+        /// The server's version.
+        found: ServerVersion,
+        /// The oldest version Forge supports.
+        minimum: ServerVersion,
+    },
+    /// The server behind a `mysql://` URL is one Forge does not support at any version.
+    #[error(
+        "the server behind the mysql:// URL is {server}, which Forge does not support (#174): use MySQL {minimum} or later"
+    )]
+    Unsupported {
+        /// The server.
+        server: UnsupportedServer,
+        /// The oldest `MySQL` Forge supports.
+        minimum: ServerVersion,
+    },
+    /// The `MySQL` server's `VERSION()` has no `major.minor.patch` Forge can read, so it cannot
+    /// tell whether the server is supported.
+    #[error(
+        "the MySQL server's version could not be read, and Forge requires MySQL {minimum} or later"
+    )]
+    VersionUnreadable {
+        /// The oldest version Forge supports.
+        minimum: ServerVersion,
+    },
 }
 
 fn describe_scheme(scheme: Option<&str>) -> String {
@@ -498,7 +616,7 @@ impl DbError {
         match self {
             Self::Driver(driver) | Self::CommitOutcomeUnknown(driver) => driver.kind(),
             Self::Inferred { kind, .. } => Some(*kind),
-            _ => None,
+            Self::PastDeadline { .. } => None,
         }
     }
 
@@ -513,17 +631,54 @@ impl DbError {
         }
     }
 
-    /// Returns whether this error came from a commit with an unknown final outcome.
+    /// What this error means for the caller; see [`DbErrorKind`].
+    ///
+    /// ```
+    /// use aster_forge_db::{DbError, DbErrorKind};
+    ///
+    /// /// The response a product gives for a failed write.
+    /// fn status(error: &DbError) -> u16 {
+    ///     match error.kind() {
+    ///         // Nothing was written; a transient conflict may be retried.
+    ///         DbErrorKind::RolledBack if error.is_retryable() => 409,
+    ///         DbErrorKind::RolledBack => 500,
+    ///         // It may have been written: the client reads it back before repeating it.
+    ///         DbErrorKind::OutcomeUnknown => 500,
+    ///         DbErrorKind::Unavailable => 503,
+    ///     }
+    /// }
+    /// ```
     #[must_use]
-    pub fn commit_outcome_is_unknown(&self) -> bool {
-        matches!(
-            self,
-            Self::CommitOutcomeUnknown(_)
-                | Self::PastDeadline {
-                    commit_in_flight: true,
-                    ..
+    pub fn kind(&self) -> DbErrorKind {
+        match self {
+            Self::Driver(driver) => match driver.stage() {
+                // No connection was obtained: every pool acquire failure is `DbErr::Conn` or
+                // `DbErr::ConnectionAcquire` (sea-orm's `sqlx_conn_acquire_err`), which
+                // `DriverError::new` reports at `Connect`. No statement was sent.
+                DriverStage::Connect => DbErrorKind::Unavailable,
+                // A statement failed: `RolledBack` only on evidence that it applied nothing.
+                DriverStage::Operation if statement_refused(driver) => DbErrorKind::RolledBack,
+                // Any other statement failure may have followed an applied write, and a failed
+                // pool close is no evidence about the work before it.
+                DriverStage::Operation | DriverStage::Close => DbErrorKind::OutcomeUnknown,
+                // A lost `BEGIN` or `ROLLBACK` leaves no transaction; a `Driver` error at `COMMIT`
+                // is one known not to have committed (`PostgreSQL`'s probe found the session gone
+                // before `COMMIT` was sent).
+                DriverStage::Begin | DriverStage::Rollback | DriverStage::Commit => {
+                    DbErrorKind::RolledBack
                 }
-        )
+            },
+            Self::CommitOutcomeUnknown(_)
+            | Self::PastDeadline {
+                commit_in_flight: true,
+                ..
+            } => DbErrorKind::OutcomeUnknown,
+            Self::PastDeadline {
+                commit_in_flight: false,
+                ..
+            }
+            | Self::Inferred { .. } => DbErrorKind::RolledBack,
+        }
     }
 
     /// Whether the failure is transient and nothing ran: connection setup retries exactly these,
@@ -538,15 +693,60 @@ impl DbError {
     #[must_use]
     pub fn is_retryable(&self) -> bool {
         match self {
-            Self::Driver(driver) => {
-                driver.stage() == DriverStage::Connect
-                    || driver
-                        .kind()
-                        .is_some_and(DatabaseErrorKind::is_transient_locking)
-            }
+            Self::Driver(driver) => driver_is_retryable(driver),
             Self::Inferred { kind, .. } => kind.is_transient_locking(),
-            _ => false,
+            Self::CommitOutcomeUnknown(_) | Self::PastDeadline { .. } => false,
         }
+    }
+}
+
+/// Whether a failed statement is known to have applied nothing: the server answered it with an
+/// error of its own (a SQLSTATE or `MySQL` code: a constraint, a deadlock, a statement timeout,
+/// `KILL QUERY`), other than one that ends the session, or sea-orm saw it affect no row, or refused
+/// it for the backend before sending it. Anything
+/// else (an I/O, TLS or protocol failure, a crashed worker, a row that did not decode after a
+/// `RETURNING` write) may have followed an applied write.
+fn statement_refused(driver: &DriverError) -> bool {
+    match driver.driver() {
+        // The statement ran and affected no row, or sea-orm refused it before sending it.
+        sea_orm::DbErr::RecordNotInserted
+        | sea_orm::DbErr::RecordNotUpdated
+        | sea_orm::DbErr::BackendNotSupported { .. } => true,
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+        sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(error))
+        | sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(error)) => {
+            matches!(**error, sea_orm::sqlx::Error::Database(_))
+                && driver.kind() != Some(DatabaseErrorKind::ConnectionLost)
+        }
+        _ => false,
+    }
+}
+
+/// [`DbError::is_retryable`] of a [`DbError::Driver`]: no connection was obtained (unless the
+/// driver refused the configuration, which another attempt repeats), or a transient locking
+/// conflict.
+pub(crate) fn driver_is_retryable(driver: &DriverError) -> bool {
+    (driver.stage() == DriverStage::Connect && !driver_refused_configuration(driver))
+        || driver
+            .kind()
+            .is_some_and(DatabaseErrorKind::is_transient_locking)
+}
+
+/// A connect the driver refused for its configuration, not for the server or the network: sqlx's
+/// typed `Error::Configuration` (an option of the URL it cannot parse, such as an unknown `SQLite`
+/// option or an invalid `sslmode`), which sea-orm passes through as `DbErr::Conn` when it parses
+/// the URL into the backend's connect options. Only at [`DriverStage::Connect`]; never decided
+/// from the text.
+fn driver_refused_configuration(driver: &DriverError) -> bool {
+    if driver.stage() != DriverStage::Connect {
+        return false;
+    }
+    match driver.driver() {
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+        sea_orm::DbErr::Conn(sea_orm::RuntimeErr::SqlxError(error)) => {
+            matches!(**error, sea_orm::sqlx::Error::Configuration(_))
+        }
+        _ => false,
     }
 }
 

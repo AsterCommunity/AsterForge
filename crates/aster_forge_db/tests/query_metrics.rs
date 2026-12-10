@@ -1,8 +1,7 @@
-//! `DatabaseConfig::opener().metrics(..).open()` and `DbHandles::attach_reader`: query metrics reach
+//! `DatabaseConfig::opener().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
 //! `aster_forge_db`'s own recorder trait, with no metrics backend involved.
 use aster_forge_db::{
-    DatabaseConfig, DbError, DbHandles, DbMetricBackend, DbMetricsRecorder, DbQueryKind,
-    DbQueryMetric, ExecuteSql as _,
+    DatabaseConfig, DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, ExecuteSql as _,
 };
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, Statement};
@@ -94,7 +93,14 @@ async fn with_metrics_every_query_is_recorded_with_backend_kind_and_outcome() {
 
 #[tokio::test]
 async fn without_metrics_the_handles_keep_no_recorder() {
-    let db = config("sqlite::memory:", 1).opener().open().await.unwrap();
+    let db = config("sqlite::memory:", 1)
+        .opener()
+        .open()
+        .await
+        .unwrap()
+        .attach_reader()
+        .await
+        .unwrap();
     db.writer().execute_sql("SELECT 1").await.unwrap();
     assert!(format!("{db:?}").contains("metrics: false"), "{db:?}");
     // Pool sampling without a recorder does nothing (and does not panic).
@@ -124,27 +130,26 @@ async fn a_disabled_recorder_gets_no_query_callback() {
 }
 
 #[tokio::test]
-async fn the_reader_is_the_writer_until_attached_and_then_records_through_the_same_recorder() {
+async fn the_attached_reader_records_through_the_writers_recorder() {
     let database = SqliteTestDatabase::new("query-metrics-attach");
     let capture = Arc::new(Capture::default());
-    let mut db = config(database.url(), 2)
+    let db = config(database.url(), 2)
         .opener()
         .metrics(capture.clone())
         .open()
         .await
         .unwrap();
-    // Before attaching, reads and writes both go through the single writer connection.
-    assert!(!db.sqlite_read_write_split());
-    db.reader()
+    // Before attaching there is only the writer.
+    db.writer()
         .execute_sql("CREATE TABLE items (id integer)")
         .await
         .unwrap();
-    db.reader()
+    db.writer()
         .execute_sql("INSERT INTO items (id) VALUES (1)")
         .await
         .unwrap();
 
-    db.attach_reader().await.unwrap();
+    let db = db.attach_reader().await.unwrap();
     assert!(db.sqlite_read_write_split());
     capture.clear();
     db.reader()
@@ -176,7 +181,7 @@ async fn the_reader_is_the_writer_until_attached_and_then_records_through_the_sa
 async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
     let database = SqliteTestDatabase::new("query-metrics-fresh");
     assert!(!database.path().exists());
-    let mut db = config(database.url(), 3).opener().open().await.unwrap();
+    let db = config(database.url(), 3).opener().open().await.unwrap();
     // The product's migration creates the schema on the writer first.
     db.writer()
         .execute_sql("CREATE TABLE settings (key text primary key)")
@@ -187,7 +192,7 @@ async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
         .await
         .unwrap();
 
-    db.attach_reader().await.unwrap();
+    let db = db.attach_reader().await.unwrap();
     assert!(db.sqlite_read_write_split());
     let row = db
         .reader()
@@ -202,35 +207,27 @@ async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
     db.close().await.unwrap();
 }
 
-fn assert_already_attached(error: &DbError) {
-    assert!(matches!(error, DbError::ReaderAlreadyAttached), "{error}");
-}
-
-#[tokio::test]
-async fn attaching_twice_is_an_error_and_leaves_the_handles_usable() {
-    let database = SqliteTestDatabase::new("query-metrics-twice");
-    let mut db = config(database.url(), 2).opener().open().await.unwrap();
-    db.attach_reader().await.unwrap();
-    assert_already_attached(&db.attach_reader().await.unwrap_err());
-    assert!(db.sqlite_read_write_split());
-    db.reader().execute_sql("SELECT 1").await.unwrap();
-    db.close().await.unwrap();
-}
-
+// `DbHandles::single` is test-support (#611).
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn attach_without_a_separate_reader_keeps_reading_through_the_writer() {
     // In-memory SQLite has no separate reader pool; a wrapped connection has no configuration.
-    let opened = config("sqlite::memory:", 4).opener().open().await.unwrap();
-    let wrapped = DbHandles::single(opened.writer().clone());
-    for mut db in [opened, wrapped] {
-        db.attach_reader().await.unwrap();
+    let opened = config("sqlite::memory:", 4)
+        .opener()
+        .open()
+        .await
+        .unwrap()
+        .attach_reader()
+        .await
+        .unwrap();
+    let wrapped = aster_forge_db::DbHandles::single(opened.writer().clone());
+    for db in [opened, wrapped] {
         assert!(!db.sqlite_read_write_split());
         // Reads and writes still share the writer, so the reader can write.
         db.reader()
             .execute_sql("CREATE TABLE IF NOT EXISTS t (id integer)")
             .await
             .unwrap();
-        assert_already_attached(&db.attach_reader().await.unwrap_err());
     }
 }
 
@@ -274,8 +271,11 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
         assert!(config.validate().is_err());
         let started = std::time::Instant::now();
         let error = config.opener().open().await.unwrap_err();
-        assert!(matches!(error, DbError::Config(_)), "{error}");
-        assert!(!error.is_retryable());
+        assert!(
+            matches!(error, aster_forge_db::DbOpenError::Config(_)),
+            "{error}"
+        );
+        assert_eq!(error.kind(), aster_forge_db::DbOpenErrorKind::Misconfigured);
         let text = std::error::Error::source(&error)
             .map_or_else(|| error.to_string(), ToString::to_string);
         assert!(text.contains(expected), "{text}");
@@ -284,5 +284,15 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
     // The boundary: one connection is valid.
     let valid = config("sqlite::memory:", 1);
     valid.validate().unwrap();
-    valid.opener().open().await.unwrap().close().await.unwrap();
+    valid
+        .opener()
+        .open()
+        .await
+        .unwrap()
+        .attach_reader()
+        .await
+        .expect("attach the reader")
+        .close()
+        .await
+        .unwrap();
 }

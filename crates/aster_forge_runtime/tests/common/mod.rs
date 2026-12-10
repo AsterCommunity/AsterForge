@@ -68,6 +68,9 @@ pub async fn recorded_connection(
     .open()
     .await
     .expect("recorded connection")
+    .attach_reader()
+    .await
+    .expect("attach the reader")
 }
 
 /// A product without migrations of its own.

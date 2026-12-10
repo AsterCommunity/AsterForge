@@ -56,7 +56,6 @@ fn a_url_requiring_tls_needs_a_backend() {
             .to_string();
         assert!(source.contains("aster_forge_db"), "{source}");
         assert!(source.contains("`rustls-aws-lc-rs`"), "{source}");
-        assert!(!error.is_retryable());
     }
     assert!(super::require_tls_backend("postgres://db.example/app").is_ok());
 }
@@ -139,19 +138,15 @@ fn resolve_takes_the_section_url_or_the_default() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn validation_of_the_input_and_the_resolved_config() {
-    use crate::{DbConfigProblem, DbError};
+    use crate::DbConfigProblem;
 
     DatabaseConfigInput::default().validate().unwrap();
     let empty = DatabaseConfigInput {
         url: Some(DatabaseUrl::Url(" ".to_owned())),
         ..DatabaseConfigInput::default()
     };
-    let empty_url = |error: DbError| {
-        assert!(
-            matches!(error, DbError::Config(DbConfigProblem::EmptyUrl)),
-            "{error:?}"
-        );
-        assert!(!error.is_retryable());
+    let empty_url = |error: DbConfigProblem| {
+        assert!(matches!(error, DbConfigProblem::EmptyUrl), "{error:?}");
     };
     empty_url(empty.validate().unwrap_err());
     empty_url(empty.resolve("sqlite::memory:").unwrap_err());
@@ -164,10 +159,7 @@ fn validation_of_the_input_and_the_resolved_config() {
         zero_pool.validate().unwrap_err(),
         zero_pool.resolve("sqlite::memory:").unwrap_err(),
     ] {
-        assert!(
-            matches!(error, DbError::Config(DbConfigProblem::ZeroPoolSize)),
-            "{error:?}"
-        );
+        assert!(matches!(error, DbConfigProblem::ZeroPoolSize), "{error:?}");
         assert_eq!(
             error.to_string(),
             "invalid database configuration: pool_size must be at least 1"
@@ -241,10 +233,10 @@ async fn uncompiled_backends_are_refused_before_connecting() {
                 .unwrap_or_else(|error| panic!("{url}: {error}"));
             continue;
         }
-        let expected = |error: &crate::DbError| {
+        let expected = |error: &crate::DbConfigProblem| {
             matches!(
                 error,
-                crate::DbError::BackendNotCompiled { backend: got, feature: named }
+                crate::DbConfigProblem::BackendNotCompiled { backend: got, feature: named }
                     if *got == backend && *named == feature
             )
         };
@@ -260,8 +252,11 @@ async fn uncompiled_backends_are_refused_before_connecting() {
         let started = std::time::Instant::now();
         let error = config.opener().open().await.unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
-        assert!(expected(&error), "{url}: {error:?}");
-        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, crate::DbOpenError::Config(problem) if expected(problem)),
+            "{url}: {error:?}"
+        );
+        assert_eq!(error.kind(), crate::DbOpenErrorKind::Misconfigured);
         let message = error.to_string();
         assert!(
             message.contains(&format!(
@@ -271,7 +266,7 @@ async fn uncompiled_backends_are_refused_before_connecting() {
         );
     }
     assert_eq!(
-        crate::DbError::BackendNotCompiled {
+        crate::DbConfigProblem::BackendNotCompiled {
             backend: sea_orm::DatabaseBackend::Postgres,
             feature: "postgres",
         }
@@ -310,10 +305,10 @@ async fn unsupported_schemes_are_rejected_before_connecting() {
         None,
         None,
     ]) {
-        let expected = |error: &crate::DbError| {
+        let expected = |error: &crate::DbConfigProblem| {
             matches!(
                 error,
-                crate::DbError::UnsupportedUrlScheme { scheme: got }
+                crate::DbConfigProblem::UnsupportedUrlScheme { scheme: got }
                     if got.as_deref() == scheme
             )
         };
@@ -333,15 +328,18 @@ async fn unsupported_schemes_are_rejected_before_connecting() {
         let started = std::time::Instant::now();
         let error = config.opener().open().await.unwrap_err();
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
-        assert!(expected(&error), "{url:?}: {error:?}");
-        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, crate::DbOpenError::Config(problem) if expected(problem)),
+            "{url:?}: {error:?}"
+        );
+        assert_eq!(error.kind(), crate::DbOpenErrorKind::Misconfigured);
         let message = error.to_string();
         assert!(!message.contains("secret"), "{message}");
         assert!(!message.contains("user"), "{message}");
         assert!(message.contains("`mysql://`"), "{message}");
     }
     assert_eq!(
-        crate::DbError::UnsupportedUrlScheme {
+        crate::DbConfigProblem::UnsupportedUrlScheme {
             scheme: Some("mariadb".to_owned())
         }
         .to_string(),
@@ -349,7 +347,7 @@ async fn unsupported_schemes_are_rejected_before_connecting() {
              `postgresql://` or `mysql://` URL"
     );
     assert_eq!(
-        crate::DbError::UnsupportedUrlScheme { scheme: None }.to_string(),
+        crate::DbConfigProblem::UnsupportedUrlScheme { scheme: None }.to_string(),
         "unsupported database URL scheme (none): use a `sqlite:`, `postgres://`, \
              `postgresql://` or `mysql://` URL"
     );
@@ -417,11 +415,11 @@ async fn invalid_credentialed_database_url_is_a_typed_configuration_error() {
     assert!(
         matches!(
             error,
-            crate::DbError::Config(crate::DbConfigProblem::BaseUrl(_))
+            crate::DbOpenError::Config(crate::DbConfigProblem::BaseUrl(_))
         ),
         "{error:?}"
     );
-    assert!(!error.is_retryable());
+    assert_eq!(error.kind(), crate::DbOpenErrorKind::Misconfigured);
     let source = std::error::Error::source(&error).map(ToString::to_string);
     assert!(
         source
@@ -658,7 +656,10 @@ async fn sqlite_connector_accepts_windows_style_urls() {
     .opener()
     .open()
     .await
-    .expect("sqlite connection should succeed for Windows-style URL");
+    .expect("sqlite connection should succeed for Windows-style URL")
+    .attach_reader()
+    .await
+    .expect("attach the reader");
 
     handles
         .writer()
@@ -675,19 +676,14 @@ async fn sqlite_memory_handles_use_single_connection() {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = cfg
+    let handles = cfg
         .opener()
         .open()
         .await
-        .expect("sqlite memory writer should connect");
-    handles
+        .expect("sqlite memory writer should connect")
         .attach_reader()
         .await
         .expect("sqlite memory handles should connect");
-    assert!(matches!(
-        handles.attach_reader().await,
-        Err(crate::DbError::ReaderAlreadyAttached)
-    ));
 
     assert!(!handles.sqlite_read_write_split());
     assert_eq!(
@@ -701,6 +697,100 @@ async fn sqlite_memory_handles_use_single_connection() {
         .expect("single sqlite handles should close");
 }
 
+/// A writer that cannot connect once its retries are spent is `DbOpenError::Connect`, which
+/// `kind()` reports as `Unreachable` (#611).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_writer_that_cannot_connect_is_unreachable() {
+    let directory = aster_forge_test::temp::TestTempDir::new("open-unreachable");
+    let url = aster_forge_test::temp::sqlite_database_url(directory.join("missing/app.db"));
+    let error = DatabaseConfig {
+        url: url.into(),
+        pool_size: 1,
+        retry_count: 0,
+    }
+    .opener()
+    .open()
+    .await
+    .expect_err("the directory does not exist");
+    assert!(matches!(error, crate::DbOpenError::Connect(_)), "{error:?}");
+    assert_eq!(error.kind(), crate::DbOpenErrorKind::Unreachable);
+}
+
+/// A URL option the driver refuses (sqlx's typed `Error::Configuration`) is a configuration
+/// error, not a network one: `DbOpenError::Connect` with `kind()` `Misconfigured`, at once, with
+/// no connect retry (#611). Neither URL reaches a server: the driver refuses it while parsing.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+#[tokio::test]
+async fn a_url_option_the_driver_refuses_is_misconfigured() {
+    let directory = aster_forge_test::temp::TestTempDir::new("open-misconfigured");
+    let mut urls = Vec::new();
+    if cfg!(feature = "sqlite") {
+        let sqlite = aster_forge_test::temp::sqlite_database_url(directory.join("app.db"));
+        let separator = if sqlite.contains('?') { '&' } else { '?' };
+        urls.push(format!("{sqlite}{separator}no_such_option=1"));
+    }
+    if cfg!(feature = "postgres") {
+        urls.push("postgres://forge@127.0.0.1:1/forge?sslmode=bogus".to_owned());
+    }
+    for url in urls {
+        let started = std::time::Instant::now();
+        let error = DatabaseConfig {
+            url: url.as_str().into(),
+            pool_size: 1,
+            retry_count: 5,
+        }
+        .opener()
+        .open()
+        .await
+        .expect_err("the driver refuses the option");
+        assert!(matches!(error, crate::DbOpenError::Connect(_)), "{error:?}");
+        assert_eq!(error.kind(), crate::DbOpenErrorKind::Misconfigured, "{url}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "not retried: {:?}",
+            started.elapsed()
+        );
+    }
+}
+
+/// A reader that cannot connect fails `attach_reader` with `DbOpenError::Connect` and closes the
+/// writer, so startup keeps no pool (#611).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_reader_that_cannot_connect_closes_the_writer() {
+    let database = SqliteTestDatabase::new("attach-unreachable");
+    let writer = DatabaseConfig {
+        url: database.url().into(),
+        pool_size: 2,
+        retry_count: 0,
+    }
+    .opener()
+    .open()
+    .await
+    .expect("the writer connects");
+    let pool = writer.writer().clone();
+    pool.execute_sql("SELECT 1")
+        .await
+        .expect("the writer works");
+    // The read-only reader cannot open a file that is gone; the open writer connection keeps it.
+    std::fs::remove_file(database.path()).expect("remove the database file");
+    let error = writer
+        .attach_reader()
+        .await
+        .expect_err("the reader cannot open a missing file read-only");
+    assert!(matches!(error, crate::DbOpenError::Connect(_)), "{error:?}");
+    assert_eq!(error.kind(), crate::DbOpenErrorKind::Unreachable);
+    let closed = pool
+        .execute_sql("SELECT 1")
+        .await
+        .expect_err("the writer's pool is closed");
+    assert_eq!(
+        crate::DbError::from(closed).kind(),
+        crate::DbErrorKind::Unavailable
+    );
+}
+
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_reader_pool_is_query_only() {
@@ -710,12 +800,11 @@ async fn sqlite_reader_pool_is_query_only() {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = cfg
+    let handles = cfg
         .opener()
         .open()
         .await
-        .expect("sqlite writer should connect");
-    handles
+        .expect("sqlite writer should connect")
         .attach_reader()
         .await
         .expect("sqlite handles should connect");
@@ -752,12 +841,11 @@ async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = cfg
+    let handles = cfg
         .opener()
         .open()
         .await
-        .expect("sqlite writer should connect");
-    handles
+        .expect("sqlite writer should connect")
         .attach_reader()
         .await
         .expect("sqlite handles should connect");
@@ -832,7 +920,10 @@ async fn sqlite_and_single_handles_have_no_dedicated_connection() {
     .opener()
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     assert!(handles.open_dedicated().await.unwrap().is_none());
     let single = crate::DbHandles::single(handles.writer().clone());
     assert!(single.open_dedicated().await.unwrap().is_none());

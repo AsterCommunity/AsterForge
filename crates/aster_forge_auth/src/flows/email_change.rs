@@ -293,7 +293,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         .await;
         // The notice committed, or may have: wake the outbox consumer.
         if matches!(&confirmed, Ok(EmailChangeConfirmation::Changed))
-            || matches!(&confirmed, Err(Abort::Failed(FlowError::Database(error))) if error.commit_outcome_is_unknown())
+            || matches!(&confirmed, Err(Abort::Failed(FlowError::Database(error))) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             inner.mail_wakeup.notify();
         }
@@ -312,7 +312,7 @@ impl<H: AccountHooks> Inner<H> {
     /// have (a commit whose outcome is unknown), as every flow does.
     fn wake_if_sent(&self, answer: &Result<EmailChangeRequest, FlowError<H::Error>>) {
         if matches!(answer, Ok(EmailChangeRequest::Sent))
-            || matches!(answer, Err(FlowError::Database(error)) if error.commit_outcome_is_unknown())
+            || matches!(answer, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             self.mail_wakeup.notify();
         }
