@@ -2081,6 +2081,17 @@ cutover: stop old instances before the new one migrates. (#139)
   | `DavBackendErrorKind::InsufficientStorage` for any other failure | `DavBackendErrorKind::Internal` (500) |
   | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
   | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |
+- **No test hook at the logging macros' callsites (`aster_forge_logging`, #490)** — every
+  `info!`/`span!`/`enabled!` expansion called `__private::prepare_callsite()`, which with
+  `test-support` compiled in registered the capture's peer dispatchers. The call and the
+  function are gone: the expansion is the same in every build. `CapturedLogs::new` registers the
+  peers, and every `capture` / `capture_future` call rebuilds the interest cache first, so a
+  callsite first hit before the capture, on any thread, macro or direct `tracing`, is still
+  captured (#375 stays fixed, with one documented residual window: narrower than before for
+  direct `tracing` callsites, slightly wider for the macros'; the rebuild per capture call did
+  not change the middleware test binary's run time, 0.51–0.53 s on both). The test-only
+  `Level::from_tracing` and `RotatedName::stem` /
+  `extension` accessors are gone too. No API change.
 
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
