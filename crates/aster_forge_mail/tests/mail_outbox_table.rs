@@ -74,6 +74,7 @@ async fn fresh_entry<C: ConnectionTrait>(db: &C, id: i64) -> MailOutboxEntry {
             "retry" => MailOutboxStatus::Retry,
             "sent" => MailOutboxStatus::Sent,
             "failed" => MailOutboxStatus::Failed,
+            "superseded" => MailOutboxStatus::Superseded,
             other => panic!("unknown status {other}"),
         },
         attempt_count: row.try_get_by_index(5).expect("attempt_count"),
@@ -578,6 +579,13 @@ async fn contract(backend: Backend) {
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
     adoption_refuses_a_taken_legacy_key(backend).await;
+    supersede::an_enqueue_supersedes_the_unsent_mail_before_it(backend).await;
+    supersede::a_mail_waiting_for_a_retry_is_superseded(backend).await;
+    supersede::a_claimed_mail_is_not_superseded(backend).await;
+    supersede::a_row_listed_before_it_was_superseded_is_not_claimed(backend).await;
+    supersede::a_retry_with_the_same_key_supersedes_nothing(backend).await;
+    supersede::a_superseding_mail_needs_an_address_that_normalizes(backend).await;
+    supersede::the_dispatch_context_carries_the_idempotency_key(backend).await;
 }
 
 #[tokio::test]
@@ -676,6 +684,8 @@ mod idempotency;
 mod reads;
 #[path = "mail_outbox_table/startup.rs"]
 mod startup;
+#[path = "mail_outbox_table/supersede.rs"]
+mod supersede;
 #[path = "mail_outbox_table/takeovers.rs"]
 mod takeovers;
 

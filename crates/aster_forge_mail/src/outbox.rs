@@ -266,6 +266,13 @@ pub struct MailOutboxDispatchContext {
     pub to_address: String,
     /// Optional recipient display name used for audit records.
     pub to_name: Option<String>,
+    /// The idempotency key the row was created with: the correlation between the request that
+    /// enqueued the mail and the mail's own audit entries (#158). A product derives the key from
+    /// its request-side audit entry (for example `password-reset:<audit entry id>`), so recording
+    /// it on the "mail sent" and "delivery failed" entries links them back; the outbox stores no
+    /// IP, user agent or actor. Every attempt of the row carries the same key, and a mail that
+    /// supersedes another (#149) has its own.
+    pub idempotency_key: IdempotencyKey,
 }
 
 impl MailOutboxDispatchContext {
@@ -310,6 +317,7 @@ pub trait MailOutboxDispatchRow {
             template_code: self.template_code().to_string(),
             to_address: self.to_address().to_string(),
             to_name: self.to_name().map(str::to_string),
+            idempotency_key: self.idempotency_key().clone(),
         }
     }
 }

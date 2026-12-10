@@ -793,3 +793,60 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
     }
     shown
 }
+
+/// A supersede is traced at DEBUG with the new row's id and the count, never the recipient
+/// (#149); an enqueue that supersedes nothing logs nothing.
+#[tokio::test]
+async fn a_supersede_is_traced_without_the_address() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let store = sqlite_store().await;
+    let mail_events = |logs: &CapturedLogs| {
+        logs.events()
+            .into_iter()
+            .filter(|event| event.target.starts_with("aster_forge_mail"))
+            .collect::<Vec<_>>()
+    };
+    let superseding = || MailOutboxCreate {
+        to_address: "ada.lovelace@example.com".to_string(),
+        supersede: MailSupersede::Unsent,
+        ..create_request()
+    };
+    let quiet = CapturedLogs::new();
+    quiet
+        .capture_future(enqueue(&store, superseding()))
+        .await
+        .expect("first")
+        .created();
+    assert_eq!(
+        mail_events(&quiet),
+        [],
+        "nothing superseded, nothing logged"
+    );
+
+    let logs = CapturedLogs::new();
+    let newer = logs
+        .capture_future(enqueue(&store, superseding()))
+        .await
+        .expect("newer")
+        .created();
+    let events = mail_events(&logs);
+    assert_eq!(events.len(), 1, "{}", logs.text());
+    let event = &events[0];
+    assert_eq!(
+        (
+            event.level,
+            event.message.as_str(),
+            event.field("mail_outbox_id"),
+            event.field("superseded"),
+        ),
+        (
+            Level::Debug,
+            "an enqueued mail superseded unsent mail outbox rows",
+            Some(newer.id.to_string().as_str()),
+            Some("1"),
+        )
+    );
+    assert!(!logs.text().contains("lovelace"), "{}", logs.text());
+}

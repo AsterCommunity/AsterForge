@@ -6,6 +6,7 @@
 item KEY `idx_aster_forge_mail_outbox_due` (`status`,`next_attempt_at`,`created_at`)
 item KEY `idx_aster_forge_mail_outbox_processing` (`status`,`claim_stale_at`,`created_at`)
 item KEY `idx_aster_forge_mail_outbox_sent_at` (`sent_at`)
+item KEY `idx_aster_forge_mail_outbox_supersede` (`supersede_key`,`status`)
 item PRIMARY KEY (`id`)
 item UNIQUE KEY `idx_aster_forge_mail_outbox_idempotency_key` (`idempotency_key`)
 item `attempt_count` int NOT NULL DEFAULT '0'
@@ -22,6 +23,7 @@ item `request_digest` binary(32) NOT NULL
 item `sent_at` datetime(6) DEFAULT NULL
 item `state_version` bigint NOT NULL DEFAULT '0'
 item `status` varchar(16) NOT NULL
+item `supersede_key` binary(32) DEFAULT NULL
 item `template_code` varchar(64) NOT NULL
 item `to_address` varchar(255) NOT NULL
 item `to_name` varchar(255) DEFAULT NULL
