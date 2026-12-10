@@ -138,7 +138,7 @@ pub(super) enum Outcome {
     Mailed { repeat: bool },
     /// No live account has the identifier (now).
     Unknown,
-    /// The account's state does not take this flow (disabled, awaiting a claim, already active).
+    /// The account's state does not take this flow (disabled, already active).
     NotEligible,
     /// The product has no profile row for it.
     NoProfile,
@@ -169,15 +169,12 @@ impl Outcome {
 /// Whether an account in this state takes `flow`: a reset for an account awaiting activation,
 /// unproven or proven; an activation mail for one awaiting activation; the taken-address notice
 /// for any live account (its owner should know, whatever the account's state). A reset or an
-/// activation is never for a disabled account or one awaiting a claim, and no flow is for an
+/// activation is never for a disabled account, and no flow is for an
 /// account whose registration window has passed (judged apart, before and under the lock).
 pub(super) fn eligible(flow: MailFlow, account: &Account) -> bool {
     match flow {
         MailFlow::AddressTaken => true,
-        MailFlow::PasswordReset => {
-            account.status() == AccountStatus::Active
-                && !matches!(account.standing(), EmailStanding::AwaitingClaim)
-        }
+        MailFlow::PasswordReset => account.status() == AccountStatus::Active,
         MailFlow::Activation => {
             account.status() == AccountStatus::Active
                 && matches!(account.standing(), EmailStanding::AwaitingActivation)
