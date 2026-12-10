@@ -252,7 +252,7 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 
 ## Registry 入口与测试替换
 
-registry 的入口（#615）：`ExternalAuthProviderRegistry::new()`（本次构建编译进来的全部内置 driver）或进程级的 `default_registry()`；查找用 `get_driver`、`descriptor_for`、`descriptors`、`supported_kinds`、`contains`、`validate_provider_config`、`driver_for_provider`。provider kind 是封闭的六个值，没有给新 kind 的扩展点，所以原来的 `empty()`、`with_external_registrations`、`add`/`add_arc`、`register_arc`、`ensure_provider_supported`、`oidc()` 和错误 `DriverAlreadyRegistered` 已删除。`register(driver)` 替换某个 kind 的 driver，是产品测试换成假 driver 的方式：
+registry 的入口（#615）：`ExternalAuthProviderRegistry::new()`（本次构建编译进来的全部内置 driver）或进程级的 `default_registry()`；查找用 `get_driver`、`descriptor_for`、`descriptors`、`supported_kinds`、`contains`、`driver_for_provider`（先校验配置再取 driver；单独的 `validate_provider_config` 改为 crate 内部）。provider kind 是封闭的六个值，没有给新 kind 的扩展点，所以原来的 `empty()`、`with_external_registrations`、`add`/`add_arc`、`register_arc`、`ensure_provider_supported`、`oidc()` 和错误 `DriverAlreadyRegistered` 已删除。`register(driver)` 替换某个 kind 的 driver，是产品测试换成假 driver 的方式：
 
 ```rust
 let mut registry = aster_forge_external_auth::provider::ExternalAuthProviderRegistry::new();

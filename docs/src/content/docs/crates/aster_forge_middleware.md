@@ -510,12 +510,11 @@ HTTP(S) origin、public site URL 和 CSRF 来源解析不受这个 CORS 专用�
 - `build_csrf_token()`
 - `CsrfTokenNames::new(cookie_name, header_name)`、`CsrfTokenNames::default()`（`aster_csrf` / `X-CSRF-Token`）
 - `is_unsafe_method(method)`：接受任何 `AsRef<str>` 的方法类型，Actix（`http` 0.2）和 Axum（`http` 1）直接传 `req.method()`
-- `ensure_headers_allowed(origin, referer, sec_fetch_site, request_origin, public_site_origins, mode)`
 - `csrf::actix::ensure_double_submit_token(&HttpRequest, &CsrfTokenNames)`
 - `csrf::actix::ensure_request_source_allowed(&HttpRequest, public_site_origins, mode)`
 - `csrf::axum::ensure_double_submit_token(&HeaderMap, &CsrfTokenNames)`、`csrf::axum::ensure_request_source_allowed(&HeaderMap, &RequestSourcePolicy)`
 
-每个操作只有一个入口（#615）：`ServiceRequest` 的调用方传 `req.request()`；默认名传 `&CsrfTokenNames::default()`。原来的 `_with_names` / `ensure_service_*` 变体、`default_csrf_token_names()`、`csrf::actix::CsrfTokenNames` 和 `csrf::actix::is_unsafe_method` 已删除，`CsrfTokenNames` 只有核心一份。
+每个操作只有一个入口（#615）：`ServiceRequest` 的调用方传 `req.request()`；默认名传 `&CsrfTokenNames::default()`。原来的 `_with_names` / `ensure_service_*` 变体、`default_csrf_token_names()`、`csrf::actix::CsrfTokenNames` 和 `csrf::actix::is_unsafe_method` 已删除，`CsrfTokenNames` 只有核心一份。核心里的 `ensure_token_values`、`ensure_headers_allowed`、`request_origin` 改为 crate 内部：产品只经 adapter 入口调用。
 
 主要类型：
 
@@ -611,7 +610,7 @@ app.wrap(RequestIdMiddleware)
 | `shared rate limit store gave no decision; the tier refuses requests` | WARN，重复 DEBUG | `rate_limit_tier`、`fallback`、`error`；`Refuse` 档位遇到宕机或任一档位遇到命令错误 |
 | `rate limit tier decides on the shared store again` | INFO | `rate_limit_tier`；故障后共享存储第一次重新决定 |
 | `CORS refused the request` | DEBUG | `reason`（`CorsRejection::as_str`：`origin_not_allowed`、`method_not_allowed`、`headers_not_allowed`） |
-| `CSRF refused the request` | DEBUG | `reason`（`CsrfErrorKind::as_str`），由 `ensure_token_values` 与 `ensure_headers_allowed` 记录 |
+| `CSRF refused the request` | DEBUG | `reason`（`CsrfErrorKind::as_str`），由两端 adapter 背后的同一份核心检查记录 |
 | `client IP resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
 
 ## Security headers

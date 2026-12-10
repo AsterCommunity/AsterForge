@@ -731,8 +731,6 @@ async fn requests_sweep_expired_buckets_without_a_product_call() {
         assert_eq!(response.status(), StatusCode::OK);
     }
     let probe = SweepProbe::new();
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 100);
-
     clock.advance(Duration::from_mins(2));
     let response = probe
         .run(actix_test::call_service(
@@ -742,7 +740,11 @@ async fn requests_sweep_expired_buckets_without_a_product_call() {
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(probe.sweeps(), 1);
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
+    assert_eq!(
+        probe.tracked_keys(),
+        0,
+        "the 100 expired clients were swept"
+    );
 }
 
 #[actix_web::test]
@@ -820,17 +822,26 @@ async fn rotating_keys_keep_tracked_buckets_bounded() {
     )
     .await;
     let per_interval = 200;
+    let probe = SweepProbe::new();
     let mut peak = 0;
     for interval in 0..20 {
         for client in 0..per_interval {
             let key = format!("{interval}-{client}");
-            let response = actix_test::call_service(&app, keyed_request(&key).to_request()).await;
+            let response = probe
+                .run(actix_test::call_service(
+                    &app,
+                    keyed_request(&key).to_request(),
+                ))
+                .await;
             assert_eq!(response.status(), StatusCode::OK);
         }
-        peak = peak.max(SweepProbe::new().tracked_keys(|| config.retain_recent()));
+        if interval > 0 {
+            peak = peak.max(probe.tracked_keys());
+        }
         clock.advance(Duration::from_secs(1));
     }
-    assert_eq!(peak, 2 * per_interval);
+    // Each sweep keeps only the previous interval's keys.
+    assert_eq!(peak, per_interval);
 }
 
 #[actix_web::test]
@@ -846,9 +857,9 @@ async fn explicit_retain_recent_on_the_config_still_sweeps_and_keeps_live_keys()
     clock.advance(Duration::from_secs(90));
     actix_test::call_service(&app, keyed_request("live").to_request()).await;
     let probe = SweepProbe::new();
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 2);
+    assert_eq!(probe.retained_keys(|| config.retain_recent()), 2);
     clock.advance(Duration::from_secs(30));
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
+    assert_eq!(probe.retained_keys(|| config.retain_recent()), 1);
     let response = actix_test::call_service(&app, keyed_request("live").to_request()).await;
     assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 }

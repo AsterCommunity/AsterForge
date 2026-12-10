@@ -143,7 +143,7 @@ impl ExternalAuthProviderRegistry {
     /// Returns [`ExternalAuthError`] when the provider is unsupported or its config is invalid,
     /// and [`ExternalAuthError::Tls`] when an endpoint is `https` but `aster_forge_http` has no
     /// TLS backend (RFC 0003 rule 4), before any request.
-    pub fn validate_provider_config(
+    pub(crate) fn validate_provider_config(
         &self,
         provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderDescriptor> {

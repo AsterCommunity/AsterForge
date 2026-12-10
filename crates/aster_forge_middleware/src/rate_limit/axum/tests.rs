@@ -389,14 +389,13 @@ async fn ip_limit_sweeps_expired_peers_without_a_product_call() {
         assert_eq!(status(&router, peer_request(peer)).await, StatusCode::OK);
     }
     let probe = SweepProbe::new();
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 100);
     clock.advance(Duration::from_mins(2));
     assert_eq!(
         probe.run(status(&router, peer_request(1_000))).await,
         StatusCode::OK
     );
     assert_eq!(probe.sweeps(), 1);
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
+    assert_eq!(probe.tracked_keys(), 0, "the 100 expired peers were swept");
 }
 
 #[tokio::test]
@@ -439,16 +438,20 @@ async fn rotating_ipv6_peers_keep_tracked_buckets_bounded() {
     let (clock, config) = fake_ip_config(1, 1);
     let router = fake_ip_app(&config);
     let per_interval = 200;
+    let probe = SweepProbe::new();
     let mut peak = 0;
     for interval in 0..20 {
         for peer in 0..per_interval {
             let request = peer_request(interval * per_interval + peer);
-            assert_eq!(status(&router, request).await, StatusCode::OK);
+            assert_eq!(probe.run(status(&router, request)).await, StatusCode::OK);
         }
-        peak = peak.max(SweepProbe::new().tracked_keys(|| config.retain_recent()));
+        if interval > 0 {
+            peak = peak.max(probe.tracked_keys());
+        }
         clock.advance(Duration::from_secs(1));
     }
-    assert_eq!(peak, 2 * per_interval as usize);
+    // Each sweep keeps only the previous interval's peers.
+    assert_eq!(peak, per_interval as usize);
 }
 
 #[tokio::test]
@@ -459,9 +462,9 @@ async fn explicit_retain_recent_on_the_ip_config_still_sweeps_and_keeps_live_pee
     clock.advance(Duration::from_secs(90));
     status(&router, peer_request(2)).await;
     let probe = SweepProbe::new();
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 2);
+    assert_eq!(probe.retained_keys(|| config.retain_recent()), 2);
     clock.advance(Duration::from_secs(30));
-    assert_eq!(probe.tracked_keys(|| config.retain_recent()), 1);
+    assert_eq!(probe.retained_keys(|| config.retain_recent()), 1);
     assert_eq!(
         status(&router, peer_request(2)).await,
         StatusCode::TOO_MANY_REQUESTS
@@ -537,14 +540,13 @@ async fn keyed_limit_sweeps_expired_keys_without_a_product_call() {
         );
     }
     let probe = SweepProbe::new();
-    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 50);
     clock.advance(Duration::from_mins(2));
     assert_eq!(
         probe.run(status(&router, keyed("Fresh"))).await,
         StatusCode::OK
     );
     assert_eq!(probe.sweeps(), 1);
-    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 1);
+    assert_eq!(probe.tracked_keys(), 0, "the 50 expired keys were swept");
     assert_eq!(
         status(&router, keyed(" fresh ")).await,
         StatusCode::TOO_MANY_REQUESTS

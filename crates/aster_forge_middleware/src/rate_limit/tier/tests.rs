@@ -260,7 +260,7 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
     assert_eq!(rejection.retry_after_seconds(), 60);
     assert_eq!(rejection.reason(), RateLimitRejectionReason::QuotaExhausted);
     assert_eq!(
-        crate::rate_limit::sweep_probe::SweepProbe::new().tracked_keys(|| limiter.retain_recent()),
+        crate::rate_limit::sweep_probe::SweepProbe::new().retained_keys(|| limiter.retain_recent()),
         1
     );
     assert_eq!(

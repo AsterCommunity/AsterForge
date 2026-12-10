@@ -44,21 +44,27 @@ pub trait HttpObserver: Send + Sync {
 /// No deref or raw-client accessor: request builders cannot bypass execution.
 ///
 /// The builder is the only construction point (#615): an arbitrary `reqwest::Client`, which may
-/// follow redirects or retry, cannot become an `HttpClient`.
+/// follow redirects or retry, cannot become an `HttpClient`. Each snippet below is well-formed
+/// except for the one boundary it proves (stable rustdoc does not check error codes): no
+/// conversion from a `reqwest::Client`,
 ///
 /// ```compile_fail
 /// let client: aster_forge_http::HttpClient = reqwest::Client::new().into();
 /// ```
 ///
+/// the builder's constructor is crate-private,
+///
 /// ```compile_fail
-/// struct Quiet;
-/// impl aster_forge_http::HttpObserver for Quiet {
-///     fn observe(&self, _: aster_forge_http::HttpObservation) {}
-/// }
-/// let client = aster_forge_http::HttpClient::observed(
-///     reqwest::Client::new(),
-///     std::sync::Arc::new(Quiet),
-/// );
+/// let client = aster_forge_http::HttpClient::built(reqwest::Client::new(), None);
+/// ```
+///
+/// and the fields are private.
+///
+/// ```compile_fail
+/// let client = aster_forge_http::HttpClient {
+///     client: reqwest::Client::new(),
+///     observer: None,
+/// };
 /// ```
 #[derive(Clone)]
 pub struct HttpClient {

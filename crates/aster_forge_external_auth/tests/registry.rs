@@ -399,21 +399,17 @@ fn a_substituted_driver_validates_provider_configs() {
     provider.authorization_url = Some("http://127.0.0.1:8080/authorize".to_string());
     provider.token_url = Some("http://127.0.0.1:8080/token".to_string());
     provider.userinfo_url = Some("http://127.0.0.1:8080/userinfo".to_string());
-    let descriptor = registry
-        .validate_provider_config(&provider)
-        .expect("matching provider config should validate");
     let driver = registry
         .driver_for_provider(&provider)
         .expect("matching provider config should resolve driver");
 
-    assert_eq!(descriptor.kind, ExternalAuthProviderKind::Oidc);
     assert_eq!(driver.kind(), ExternalAuthProviderKind::Oidc);
 
     let mismatched_protocol =
         provider_config(ExternalAuthProviderKind::Oidc, ExternalAuthProtocol::OAuth2);
-    let error = registry
-        .validate_provider_config(&mismatched_protocol)
-        .expect_err("protocol mismatch should be rejected");
+    let Err(error) = registry.driver_for_provider(&mismatched_protocol) else {
+        panic!("protocol mismatch should be rejected");
+    };
     assert!(
         matches!(
             error,

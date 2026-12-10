@@ -55,10 +55,21 @@ impl SweepProbe {
         u64::try_from(count).expect("a small count")
     }
 
-    /// The keys the limiter tracks now: runs `retain_recent` (an explicit sweep, which removes
-    /// only what is already expired and leaves the interval schedule alone) and reads the count
-    /// its event reports.
-    pub(crate) fn tracked_keys(&self, retain_recent: impl FnOnce()) -> usize {
+    /// The keys the last automatic (interval) sweep kept, as its event reports: what the request
+    /// path removed on its own, read without sweeping. Panics when no automatic sweep ran.
+    pub(crate) fn tracked_keys(&self) -> usize {
+        self.sweeps_seen()
+            .iter()
+            .rev()
+            .find(|(trigger, _)| trigger == "interval")
+            .map(|(_, tracked)| *tracked)
+            .expect("an automatic sweep ran")
+    }
+
+    /// The keys an explicit `retain_recent` keeps: runs it (removing what is already expired)
+    /// and reads the count its event reports. For the explicit sweep's own tests only: it sweeps,
+    /// so it cannot show what the automatic sweep removed.
+    pub(crate) fn retained_keys(&self, retain_recent: impl FnOnce()) -> usize {
         self.capture(retain_recent);
         self.sweeps_seen()
             .iter()

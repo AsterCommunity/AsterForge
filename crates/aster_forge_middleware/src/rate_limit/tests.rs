@@ -127,8 +127,14 @@ impl Probed {
         self.probe.sweeps()
     }
 
+    /// The keys the last automatic sweep kept.
     fn tracked_keys(&self) -> usize {
-        self.probe.tracked_keys(|| self.limiter.retain_recent())
+        self.probe.tracked_keys()
+    }
+
+    /// The keys an explicit sweep keeps (it sweeps first).
+    fn retained_keys(&self) -> usize {
+        self.probe.retained_keys(|| self.limiter.retain_recent())
     }
 }
 
@@ -176,22 +182,22 @@ fn sweep_interval_is_the_replenish_period_floored_at_one_second() {
 fn expired_buckets_disappear_after_the_interval_without_a_product_call() {
     let (clock, limiter) = fake_limiter(2, 1);
     assert!(limiter.check(1).is_ok());
-    assert_eq!(limiter.tracked_keys(), 1);
 
     // A single-use key becomes removable two periods after its request; the
     // first sweep (one period in) must keep it because it is still limited.
+    // A sweep runs before its check, so the checked key is not counted yet.
     clock.advance(Duration::from_secs(2));
     assert!(limiter.check(2).is_ok());
     assert_eq!(limiter.sweeps(), 1);
-    assert_eq!(limiter.tracked_keys(), 2);
+    assert_eq!(limiter.tracked_keys(), 1, "key 1 is still limited");
 
     clock.advance(Duration::from_secs(2));
     assert!(limiter.check(3).is_ok());
     assert_eq!(limiter.sweeps(), 2);
     assert_eq!(
         limiter.tracked_keys(),
-        2,
-        "key 1 is swept, key 2 is still within its window, key 3 is new"
+        1,
+        "key 1 is swept, key 2 is still within its window"
     );
 }
 
@@ -234,21 +240,16 @@ fn sweep_removes_a_bucket_exactly_at_its_expiry_and_keeps_one_a_nanosecond_young
     assert_eq!(limiter.sweeps(), 1);
     assert_eq!(
         limiter.tracked_keys(),
-        3,
-        "nothing is expired at the first sweep"
+        2,
+        "nothing is expired at the first sweep: keys 1 and 2"
     );
 
     clock.advance(Duration::from_secs(2));
     assert!(limiter.check(4).is_ok());
     assert_eq!(limiter.sweeps(), 2);
     // Key 1 expires exactly now and is gone; key 2 expires 1ns later and
-    // stays; keys 3 and 4 are live. Re-checking a tracked key does not grow
-    // the map, re-checking a swept one does.
-    assert_eq!(limiter.tracked_keys(), 3);
-    assert!(limiter.check(2).is_ok());
-    assert_eq!(limiter.tracked_keys(), 3, "key 2 survived the sweep");
-    assert!(limiter.check(1).is_ok());
-    assert_eq!(limiter.tracked_keys(), 4, "key 1 had been swept");
+    // stays; key 3 is live (key 4 is checked after the sweep).
+    assert_eq!(limiter.tracked_keys(), 2, "keys 2 and 3 survived the sweep");
 }
 
 #[test]
@@ -262,7 +263,7 @@ fn a_swept_key_that_returns_starts_with_a_full_burst() {
     clock.advance(Duration::from_secs(40));
     assert!(limiter.check(2).is_ok());
     assert_eq!(limiter.sweeps(), 1);
-    assert_eq!(limiter.tracked_keys(), 1, "key 1 was swept");
+    assert_eq!(limiter.tracked_keys(), 0, "key 1 was swept");
 
     for _ in 0..3 {
         assert!(
@@ -272,7 +273,6 @@ fn a_swept_key_that_returns_starts_with_a_full_burst() {
     }
     let rejection = limiter.check(1).unwrap_err();
     assert_eq!(rejection.retry_after_seconds(), 10);
-    assert_eq!(limiter.tracked_keys(), 2);
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn unexpired_buckets_keep_their_counts_across_a_sweep() {
     clock.advance(Duration::from_secs(10));
     assert!(limiter.check(2).is_ok());
     assert_eq!(limiter.sweeps(), 1);
-    assert_eq!(limiter.tracked_keys(), 2);
+    assert_eq!(limiter.tracked_keys(), 1, "the exhausted key 1 is kept");
     // One period replenished exactly one cell; a fresh bucket would allow three.
     assert!(limiter.check(1).is_ok());
     let rejection = limiter.check(1).unwrap_err();
@@ -352,15 +352,13 @@ fn explicit_retain_recent_still_works_and_keeps_live_buckets() {
     assert!(limiter.check(2).is_ok());
     assert!(limiter.check(2).is_err());
     clock.advance(Duration::from_millis(500));
-    limiter.retain_recent();
-    assert_eq!(limiter.tracked_keys(), 2);
+    assert_eq!(limiter.retained_keys(), 2);
     assert!(
         limiter.check(2).is_err(),
         "explicit sweep keeps the exhausted bucket"
     );
     clock.advance(Duration::from_millis(1500));
-    limiter.retain_recent();
-    assert_eq!(limiter.tracked_keys(), 0);
+    assert_eq!(limiter.retained_keys(), 0);
 }
 
 #[test]
@@ -398,12 +396,15 @@ fn tracked_keys_stay_bounded_while_distinct_keys_arrive_across_intervals() {
         for key in 0..per_interval {
             assert!(limiter.check(interval * per_interval + key).is_ok());
         }
-        peak = peak.max(limiter.tracked_keys());
+        if interval > 0 {
+            peak = peak.max(limiter.tracked_keys());
+        }
         clock.advance(Duration::from_secs(1));
     }
-    // Keys from the current and the previous interval are still limited;
-    // everything older is swept. Without the sweep this would be 50 000.
-    assert_eq!(peak, 2 * per_interval as usize);
+    // Each sweep, at the start of an interval, keeps the previous interval's
+    // keys (still limited) and removes everything older. Without removal the
+    // count would grow by 1 000 per interval.
+    assert_eq!(peak, per_interval as usize);
     assert_eq!(limiter.sweeps(), u64::from(intervals - 1));
 }
 
@@ -431,7 +432,6 @@ async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
                 .is_none()
         );
     }
-    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 100);
     clock.advance(Duration::from_mins(2));
     assert!(
         probe
@@ -440,7 +440,7 @@ async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
             .is_none()
     );
     assert_eq!(probe.sweeps(), 1);
-    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 1);
+    assert_eq!(probe.tracked_keys(), 0, "the 100 expired users were swept");
     assert!(limiter.check("fresh@example.com").await.is_some());
 }
 
@@ -464,9 +464,9 @@ async fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
     assert!(limiter.check("live").await.is_none());
     // 90s is below old's 120s expiry; a product sweep keeps both.
     let probe = SweepProbe::new();
-    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 2);
+    assert_eq!(probe.retained_keys(|| limiter.retain_recent()), 2);
     clock.advance(Duration::from_secs(30));
-    assert_eq!(probe.tracked_keys(|| limiter.retain_recent()), 1);
+    assert_eq!(probe.retained_keys(|| limiter.retain_recent()), 1);
     assert!(
         limiter.check("live").await.is_some(),
         "the live key keeps its count"
@@ -490,7 +490,7 @@ async fn disabled_normalized_limiter_tracks_nothing() {
         assert!(limiter.check(&format!("user{user}")).await.is_none());
     }
     assert_eq!(
-        SweepProbe::new().tracked_keys(|| limiter.retain_recent()),
+        SweepProbe::new().retained_keys(|| limiter.retain_recent()),
         0
     );
 }

@@ -1,4 +1,12 @@
 //! Framework-neutral CSRF token and request-source validation.
+//!
+//! The checks themselves are crate-private: products reach each operation through one adapter
+//! entry point (`csrf::actix` or `csrf::axum`, #615).
+// Without an adapter the crate-private checks have no caller.
+#![cfg_attr(
+    all(not(test), not(any(feature = "actix", feature = "axum"))),
+    expect(dead_code, reason = "only the Actix and Axum adapters call the checks")
+)]
 use http::header::{HeaderName, InvalidHeaderName};
 use rand::RngExt;
 
@@ -241,7 +249,7 @@ pub fn build_csrf_token() -> String {
 /// # Errors
 ///
 /// Returns [`CsrfError`] when a header is too long, malformed, missing when required, or untrusted.
-pub fn ensure_headers_allowed(
+pub(crate) fn ensure_headers_allowed(
     origin: Option<&str>,
     referer: Option<&str>,
     sec_fetch_site: Option<&str>,
@@ -374,7 +382,7 @@ fn header_name_error(_: &InvalidHeaderName) -> CsrfError {
 ///
 /// # Errors
 /// Returns a classified error for malformed or oversized input.
-pub fn request_origin(scheme: &str, host: &str) -> Result<String> {
+pub(crate) fn request_origin(scheme: &str, host: &str) -> Result<String> {
     ensure_value_len(
         scheme,
         MAX_REQUEST_SCHEME_LEN,
@@ -479,7 +487,7 @@ fn origin_from_url(url: &str) -> Result<String> {
 ///
 /// # Errors
 /// Returns a classified error for missing, empty, or mismatched values.
-pub fn ensure_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
+pub(crate) fn ensure_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
     logged_refusal(check_token_values(cookie, header))
 }
 
