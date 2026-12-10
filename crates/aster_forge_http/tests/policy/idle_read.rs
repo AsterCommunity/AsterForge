@@ -16,6 +16,9 @@ use std::time::Duration;
 /// The idle-read timer the tests configure.
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// [`READ_TIMEOUT`] less 1 ms: the longest wait the timer still allows.
+const JUST_WITHIN: Duration = Duration::from_millis(99);
+
 /// An origin that answers one request with `Content-Length: body.len()` headers, then writes the
 /// body one byte per message on the returned sender; dropping the sender ends the exchange.
 struct ScriptedOrigin {
@@ -121,7 +124,7 @@ async fn a_stalled_body_times_out_after_the_idle_read_timer() {
     let mut next = Box::pin(response.chunk());
     let mut context = Context::from_waker(Waker::noop());
     assert!(next.as_mut().poll(&mut context).is_pending(), "no wait yet");
-    tokio::time::advance(READ_TIMEOUT - Duration::from_millis(1)).await;
+    tokio::time::advance(JUST_WITHIN).await;
     assert!(
         next.as_mut().poll(&mut context).is_pending(),
         "1 ms short of the timer"
