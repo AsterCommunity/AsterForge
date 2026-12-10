@@ -170,7 +170,6 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
             "com.astercosm.forge.auth.accounts/m20261209_000003_username_holds",
             "com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry",
             "com.astercosm.forge.auth.accounts/m20261210_000002_first_account",
-            "com.astercosm.forge.auth.accounts/m20261211_000001_access_review",
             "com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors",
             "com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes",
             auth_domain::ENTRY,

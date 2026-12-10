@@ -19,7 +19,7 @@ use crate::accounts::ACCOUNTS_DOMAIN;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
     m20261209_000003_username_holds, m20261210_000001_registration_expiry,
-    m20261210_000002_first_account, m20261211_000001_access_review, migrations, names,
+    m20261210_000002_first_account, migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use crate::accounts::{first_account, holds};
@@ -142,10 +142,6 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
         m20261210_000002_first_account::TABLE.table(),
         names::FIRST_ACCOUNT_TABLE
     );
-    assert_eq!(
-        m20261211_000001_access_review::NAME,
-        "m20261211_000001_access_review"
-    );
 }
 
 /// The registration expiry is an expand step: a nullable column, so an old
@@ -155,20 +151,12 @@ fn the_registration_expiry_only_expands() {
     assert_expand_only(&m20261210_000001_registration_expiry::ENTRY);
 }
 
-/// The access review flag is an expand step too: `NOT NULL` with a constant default, so an old
-/// binary's insert (no review due) keeps working during a rolling deploy.
-#[test]
-fn the_access_review_only_expands() {
-    assert_expand_only(&m20261211_000001_access_review::ENTRY);
-}
-
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
     assert_forge_identifiers(&m20261210_000001_registration_expiry::ENTRY);
     assert_forge_identifiers(&m20261210_000002_first_account::TABLE);
-    assert_forge_identifiers(&m20261211_000001_access_review::ENTRY);
     assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
     assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
 }

@@ -15,7 +15,6 @@ pub(super) mod m20261209_000002_pending_sign_ins;
 pub(super) mod m20261209_000003_username_holds;
 pub(super) mod m20261210_000001_registration_expiry;
 pub(super) mod m20261210_000002_first_account;
-pub(super) mod m20261211_000001_access_review;
 pub(super) mod names;
 
 /// The accounts domain's migration set, for `ForgeMigrations::extend`.
@@ -37,5 +36,4 @@ pub fn migrations() -> ForgeMigrationSet {
     .entry(m20261209_000003_username_holds::ENTRY)
     .entry(m20261210_000001_registration_expiry::ENTRY)
     .entry(m20261210_000002_first_account::ENTRY)
-    .entry(m20261211_000001_access_review::ENTRY)
 }

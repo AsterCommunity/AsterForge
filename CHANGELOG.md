@@ -258,7 +258,7 @@ cutover: stop old instances before the new one migrates. (#139)
   stage; second factors stay); the "password changed" notice (`FlowMail::PasswordChanged`) and the
   audit (`AccountEvent::{PasswordReset, CredentialsRemoved, ResetRefused}`) are written with it.
   `ResetDone::first_factor` signs the user in as a password would. The account table gains
-  `access_review_due` (entry `m20261211_000001_access_review`, `NOT NULL DEFAULT FALSE`): while it
+  `access_review_due` (in the unreleased `m20261208_000001_accounts` entry, `NOT NULL DEFAULT FALSE`): while it
   is set, new sessions are restricted to `Restriction::ReviewAccess` (after `MustChangePassword`),
   `Sessions::issue_bearer_in` refuses a bearer session (`BearerIssue::Restricted`), and
   `AccountStore::finish_access_review_in` clears it.
