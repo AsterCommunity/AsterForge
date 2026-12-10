@@ -22,7 +22,9 @@ pub mod response;
 mod write;
 
 pub use fragment::{DavPropertyElement, DavXmlFragment};
-pub(crate) use write::{NamespaceScope, response_write_options, write_element, write_property};
+pub(crate) use write::{
+    DavComposeError, NamespaceScope, response_write_options, write_element, write_property,
+};
 
 const DAV_NAMESPACE: &str = "DAV:";
 
@@ -137,8 +139,11 @@ impl DavXmlElement {
     pub fn to_bytes(&self) -> Result<Vec<u8>, DavXmlError> {
         let mut writer = XmlStreamWriter::with_options(Vec::new(), response_write_options())
             .map_err(|error| map_forge_xml_error(&error))?;
-        write_element(&mut writer, self, &mut NamespaceScope::default())
-            .map_err(|error| map_forge_xml_error(&error))?;
+        write_element(&mut writer, self, &mut NamespaceScope::default()).map_err(|error| {
+            error
+                .xml()
+                .map_or(DavXmlError::Malformed, map_forge_xml_error)
+        })?;
         writer.finish().map_err(|error| map_forge_xml_error(&error))
     }
 

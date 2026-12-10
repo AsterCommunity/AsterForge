@@ -351,10 +351,9 @@ fn protocol_and_backend_failures_are_mapped_by_forge() {
     let error = DavRequestHead::parse_target(
         &"/outside".parse::<Uri>().expect("URI"),
         "/webdav",
-        &DavRequestOrigin {
-            scheme: "https".to_owned(),
-            host: "dav.example".to_owned(),
-        },
+        &"https://dav.example"
+            .parse::<DavRequestOrigin>()
+            .expect("origin"),
     )
     .expect_err("outside mount should fail");
     let protocol = protocol_error_response(&error);
@@ -371,7 +370,7 @@ fn protocol_and_backend_failures_are_mapped_by_forge() {
         (DavBackendErrorKind::Conflict, StatusCode::CONFLICT),
         (DavBackendErrorKind::AlreadyExists, StatusCode::CONFLICT),
         (
-            DavBackendErrorKind::InsufficientStorage,
+            DavBackendErrorKind::QuotaExceeded,
             StatusCode::INSUFFICIENT_STORAGE,
         ),
         (

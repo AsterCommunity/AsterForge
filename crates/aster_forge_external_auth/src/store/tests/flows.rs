@@ -37,7 +37,7 @@ use crate::{
 use aster_forge_db::clock::LockAwareClock;
 
 const LOGIN_TABLE: &str = "aster_forge_external_auth_login_flows";
-const PENDING_TABLE: &str = "aster_forge_external_auth_pending_flows";
+pub(super) const PENDING_TABLE: &str = "aster_forge_external_auth_pending_flows";
 /// 2027-01-15T08:00:00Z.
 const T0: i64 = 1_800_000_000;
 const LOGIN_TTL: u32 = 300;
@@ -160,7 +160,7 @@ async fn insert_pending(
 }
 
 /// A login flow started and consumed at the clock's time, and a pending flow created from it.
-async fn pending_flow(
+pub(super) async fn pending_flow(
     db: &DatabaseConnection,
     store: &ExternalAuthFlowStore,
     token: &str,

@@ -88,6 +88,23 @@
 //! | no profile, not admitted (under the lock) | [`PasswordReset::LinkNotValid`] | the refusal's audit |
 //! | dead, malformed or spent link | [`PasswordReset::LinkNotValid`] | nothing, no hash |
 //!
+//! Administration (§3.7): [`AccountFlows::administer_in`] makes a batch of [`AdminChange`]s (a
+//! product's multi-field update, say) under the administrator's lock
+//! (`AccountStore::lock_for_admin`), in the product's transaction, all or nothing: the product's
+//! [`AccountHooks::may_administer_in`] decides each change first (a refusal is only audited),
+//! every check runs before any write, and Forge then writes the account in a fixed order, moves
+//! the session version once, and ends what the changes end:
+//!
+//! | Change | Writes | Ends | Mail |
+//! |---|---|---|---|
+//! | [`AdminChange::RequirePasswordChange`] | a password change due | every session; new ones restricted to the change | none |
+//! | [`AdminChange::TemporaryPassword`] | the hash, a change due; awaiting a claim → assumed | every session, the reset links, with [`OtherWaysIn::Remove`] the product's credentials | "password changed" |
+//! | [`AdminChange::Status`] | the status | every session; disabling, the reset links | none |
+//! | [`AdminChange::EndSessions`] | nothing | every session | none |
+//! | [`AdminChange::Activate`] | awaiting activation → assumed, the window ended | nothing | none |
+//! | [`AdminChange::RemoveSecondFactor`] | the second factors ([`SecondFactors`]) | every session | "second factor removed" |
+//! | [`AdminChange::Rename`] | the username, claimed as a registration claims it | nothing | none |
+//!
 //! ```ignore
 //! let stores = FlowStores::connect(
 //!     &ready,
@@ -96,6 +113,7 @@
 //!     CooldownKey::derive(&master_key),
 //!     runtime_id, // the process's, as the outbox dispatcher's
 //!     &audit_store, // the one the product's `AuditWriter` was built on
+//!     SecondFactors::Mfa(mfa_store), // or SecondFactors::None(NoSecondFactors::connect(&ready).await?)
 //! )?;
 //! // The wakeup the product's `MailOutboxConsumer` was built with.
 //! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone());
@@ -159,9 +177,15 @@ use crate::credentials::CredentialVerifier;
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
 mod activation;
+mod admin;
+mod deletion;
 mod deliver;
+mod email_change;
+#[cfg(feature = "mfa")]
+mod email_codes;
 mod error;
 mod hooks;
+mod password;
 mod policy;
 mod queue;
 mod registration;
@@ -171,11 +195,20 @@ mod worker;
 
 pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
 pub use activation::Activation;
+pub use admin::{AdminAction, AdminChange, AdminOutcome, Administered, OtherWaysIn};
+pub use deletion::{AccountDeletion, NameAfterDeletion, NameRelease};
+pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRequest};
+#[cfg(feature = "mfa")]
+pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
-pub use hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail};
+pub use hooks::{
+    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, CodeMail, FlowAudit, FlowMail,
+    LinkMail, MailFlow, NoticeMail,
+};
+pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
-    ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, FlowPolicy, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn,
+    ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, EMAIL_CHANGE, EMAIL_CODE,
+    EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
@@ -185,9 +218,22 @@ pub use worker::DeferredMailWorker;
 
 use queue::{Pushed, Queue, Request, Target};
 
+/// The second factors the administration removes ([`AdminChange::RemoveSecondFactor`]): the
+/// product's MFA store, or proof that it has none. Both are connected from the same `ForgeReady`
+/// and checked at startup, so a product with Forge's second-factor tables cannot pass `None`
+/// (`NoSecondFactors::connect` refuses then) and leave them behind.
+#[derive(Clone, Debug)]
+pub enum SecondFactors {
+    /// The product's MFA store (feature `mfa`).
+    #[cfg(feature = "mfa")]
+    Mfa(crate::mfa::MfaStore),
+    /// The product has no second factors.
+    None(crate::sign_in::NoSecondFactors),
+}
+
 /// The stores the flows write, connected from one `ForgeReady`, so the flows' transactions and
-/// every store are on the one database: the accounts, the links, the allowances, and the mail
-/// outbox and the audit log the deliveries write.
+/// every store are on the one database: the accounts, the links, the allowances, the mail
+/// outbox and the audit log the deliveries write, and the second factors.
 #[derive(Clone, Debug)]
 pub struct FlowStores {
     accounts: AccountStore,
@@ -195,18 +241,20 @@ pub struct FlowStores {
     cooldowns: CooldownStore,
     outbox: MailOutboxStore,
     audit: AuditLogStore,
+    second_factors: SecondFactors,
 }
 
 impl FlowStores {
     /// The account, link, allowance and mail outbox stores of `ready`, with the instance's
     /// registration window, the link keys and the allowance key ([`TokenKeys::derive`] and
     /// [`CooldownKey::derive`] from the master key, say) and the process's runtime id (the outbox
-    /// store's; the flows only insert rows), and the process's audit store, the one its
-    /// `AuditWriter` was built on. The flows write their audit rows in their own transactions on
-    /// `ready`, so they connect that store's handles over `ready`: the audit tables are checked
-    /// here, and the rows land in `ready`'s database whatever `audit` was connected from. Connect
-    /// `audit` from this same `ready` (`AuditLogStore::connect_with(&ready, db_handles)`), so the
-    /// writer and the flows record into one database.
+    /// store's; the flows only insert rows), the process's audit store, the one its
+    /// `AuditWriter` was built on, and the product's [`SecondFactors`]. The flows write their
+    /// audit rows in their own transactions on `ready`, so they connect that store's handles over
+    /// `ready`: the audit tables are checked here, and the rows land in `ready`'s database
+    /// whatever `audit` was connected from. Connect `audit` from this same `ready`
+    /// (`AuditLogStore::connect_with(&ready, db_handles)`), so the writer and the flows record
+    /// into one database.
     ///
     /// # Errors
     ///
@@ -219,6 +267,7 @@ impl FlowStores {
         cooldown_key: CooldownKey,
         instance: RuntimeId,
         audit: &AuditLogStore,
+        second_factors: SecondFactors,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
             accounts: AccountStore::connect_with(ready, window)?,
@@ -226,6 +275,7 @@ impl FlowStores {
             cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
             outbox: MailOutboxStore::connect_with(ready, instance)?,
             audit: AuditLogStore::connect_with(ready, audit.handles().clone())?,
+            second_factors,
         })
     }
 }
@@ -238,6 +288,7 @@ pub(crate) struct Inner<H: AccountHooks> {
     cooldowns: CooldownStore,
     outbox: MailOutboxStore,
     audit: AuditLogStore,
+    second_factors: SecondFactors,
     /// The outbox consumer's wakeup: notified after a delivery committed its mail.
     mail_wakeup: TaskWakeup,
     hooks: H,
@@ -304,6 +355,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             cooldowns: stores.cooldowns,
             outbox: stores.outbox,
             audit: stores.audit,
+            second_factors: stores.second_factors,
             mail_wakeup,
             hooks,
             policy: RwLock::new(Arc::new(policy)),
