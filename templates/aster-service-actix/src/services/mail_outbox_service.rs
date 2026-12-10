@@ -45,6 +45,20 @@ pub async fn dispatch_due_with(
         .await
 }
 
+/// The runtime mail settings. Replace this placeholder with the product's runtime configuration:
+/// with no SMTP host, every send fails as not configured and the outbox retries it.
+pub fn mail_settings() -> aster_forge_mail::MailRuntimeSettings {
+    aster_forge_mail::MailRuntimeSettings {
+        smtp_host: String::new(),
+        smtp_port: aster_forge_mail::DEFAULT_MAIL_SMTP_PORT,
+        smtp_username: String::new(),
+        smtp_password: String::new(),
+        from_address: "noreply@example.invalid".to_string(),
+        from_name: env!("CARGO_PKG_NAME").to_string(),
+        encryption_enabled: aster_forge_mail::DEFAULT_MAIL_SECURITY,
+    }
+}
+
 async fn deliver_one(
     delivery: aster_forge_mail::MailOutboxDelivery<aster_forge_mail::MailOutboxEntry>,
 ) -> Result<()> {
@@ -55,15 +69,7 @@ async fn deliver_one(
         text_body: row.payload_json.as_ref().to_string(),
         html_body: format!("<pre>{}</pre>", row.payload_json.as_ref()),
     };
-    let settings = aster_forge_mail::MailRuntimeSettings {
-        smtp_host: String::new(),
-        smtp_port: aster_forge_mail::DEFAULT_MAIL_SMTP_PORT,
-        smtp_username: String::new(),
-        smtp_password: String::new(),
-        from_address: "noreply@example.invalid".to_string(),
-        from_name: env!("CARGO_PKG_NAME").to_string(),
-        encryption_enabled: aster_forge_mail::DEFAULT_MAIL_SECURITY,
-    };
+    let settings = mail_settings();
     // The delivery sends to the row's recipient with the row's idempotency key, so every
     // redelivery carries the same Message-ID; only this send marks the row sent.
     delivery.send(&settings, rendered).await?;
