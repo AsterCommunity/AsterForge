@@ -128,6 +128,8 @@ struct Record {
     keep: Mutex<HashSet<AccountId>>,
     /// Accounts `remove_unactivated_in` fails for.
     fail_removal: Mutex<HashSet<AccountId>>,
+    /// Accounts whose credentials the product removed, as `remove_credentials_in` was asked.
+    credentials_removed: Mutex<Vec<AccountId>>,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
@@ -224,7 +226,12 @@ impl AccountHooks for Hooks {
                 "expires_at": link.expires_at().timestamp(),
                 "repeat": link.is_repeat(),
             }),
-            FlowMail::AddressTaken(_) => serde_json::json!({}),
+            FlowMail::AddressTaken(_) | FlowMail::PasswordChanged(_) => serde_json::json!({}),
+        };
+        let template_code = match mail {
+            FlowMail::Link(link) => template(link.flow()),
+            FlowMail::AddressTaken(_) => template(MailFlow::AddressTaken),
+            FlowMail::PasswordChanged(_) => PASSWORD_CHANGED,
         };
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {
@@ -233,7 +240,7 @@ impl AccountHooks for Hooks {
             } else {
                 mail.idempotency_key().clone()
             },
-            template_code: template(mail.flow()),
+            template_code,
             to_address: if stray {
                 "attacker@example.com".to_owned()
             } else {
@@ -270,6 +277,20 @@ impl AccountHooks for Hooks {
             ip_address: None,
             user_agent: Some((*context).to_owned()),
         }))
+    }
+
+    /// Records the account: the test product has no credentials of its own.
+    fn remove_credentials_in(
+        &self,
+        _txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        account: &Account,
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
+        self.0
+            .credentials_removed
+            .lock()
+            .expect("removed")
+            .push(account.id());
+        std::future::ready(Ok(()))
     }
 
     /// Removes nothing of its own (the test product has no rows); a kept account first writes to
@@ -309,6 +330,9 @@ impl AccountHooks for Hooks {
 }
 
 /// The template of `flow`'s mail.
+/// The template of the "password changed" notice a reset queues.
+const PASSWORD_CHANGED: MailTemplateCode = MailTemplateCode::new("password_changed");
+
 const fn template(flow: MailFlow) -> MailTemplateCode {
     match flow {
         MailFlow::PasswordReset => MailTemplateCode::new("password_reset"),
@@ -323,13 +347,16 @@ const FLOWS: [MailFlow; 3] = [
     MailFlow::AddressTaken,
 ];
 
-const EVENTS: [AccountEvent; 6] = [
+const EVENTS: [AccountEvent; 9] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
     AccountEvent::Activated,
     AccountEvent::ActivationFailed,
     AccountEvent::ActivationRefused,
+    AccountEvent::PasswordReset,
+    AccountEvent::CredentialsRemoved,
+    AccountEvent::ResetRefused,
 ];
 
 // --- Accounts, stores, policy -------------------------------------------------------------------
@@ -500,7 +527,7 @@ impl World {
             .query_all_raw(Statement::from_string(
                 self.db.get_database_backend(),
                 "SELECT template_code, to_address, payload_json, status \
-                 FROM aster_forge_mail_outbox ORDER BY id",
+                 FROM aster_forge_mail_outbox WHERE template_code <> 'password_changed' ORDER BY id",
             ))
             .await
             .expect("outbox rows")
@@ -682,6 +709,14 @@ async fn contract(backend: Backend) {
     activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
     activation::a_dead_link_checks_no_password(backend).await;
     activation::an_unparseable_username_cannot_activate(backend).await;
+    reset::a_reset_sets_the_password(backend).await;
+    Box::pin(reset::each_password_change_keeps_its_notice(backend)).await;
+    reset::an_unproven_reset_removes_credentials(backend).await;
+    reset::a_refused_reset_writes_only_its_audit(backend).await;
+    reset::links_issued_before_a_reset_die_with_it(backend).await;
+    reset::password_sign_in_off_refuses_the_reset(backend).await;
+    reset::a_reset_proves_an_account_awaiting_activation(backend).await;
+    reset::a_reset_past_the_window_is_refused(backend).await;
     Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
     Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
     Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
@@ -731,6 +766,9 @@ async fn postgres_flows() {
         Backend::Postgres,
     ))
     .await;
+    reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
+    reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
+    reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
@@ -760,6 +798,9 @@ async fn mysql_flows() {
         Backend::MySql,
     ))
     .await;
+    reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
+    reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
+    reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
     Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
@@ -779,6 +820,8 @@ mod losses;
 mod races;
 #[path = "flows/registration.rs"]
 mod registration;
+#[path = "flows/reset.rs"]
+mod reset;
 #[path = "flows/rows.rs"]
 mod rows;
 #[path = "flows/unactivated.rs"]

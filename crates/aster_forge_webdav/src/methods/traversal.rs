@@ -278,7 +278,7 @@ pub enum DavDirectoryReadError {
 /// Returns an error on cancellation, backend failure, exhausted limits, or an invalid page.
 pub async fn read_next_directory_page<E, C>(
     enumerator: &E,
-    collection: &E::Collection,
+    collection: &E::Target,
     state: &mut DavDirectoryPageState<E::Cursor>,
     requested_entries: usize,
     limits: DavDirectoryPageLimits,

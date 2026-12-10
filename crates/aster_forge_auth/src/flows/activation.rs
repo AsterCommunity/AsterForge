@@ -125,9 +125,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let policy = inner.policy();
         // The activation's transactions end within the policy's delivery deadline: past it, the
         // statement in flight is cancelled on the server and the activation fails.
-        let retry = RetryConfig::deadlock().within(std::time::Duration::from_secs(
-            policy.delivery_deadline().as_secs(),
-        ));
+        let retry = policy.delivery_retry();
         let Some(secret) = LinkSecret::parse(secret) else {
             return Ok(Activation::LinkNotValid);
         };
@@ -359,9 +357,9 @@ impl<H: AccountHooks> Inner<H> {
 
     /// Writes the audit row of `event` for `account`, composed by the product
     /// ([`AccountHooks::flow_audit`]), in `txn` under the event's own key.
-    async fn record_event_in(
+    pub(super) async fn record_event_in<S>(
         &self,
-        txn: &AuthTxn<'_, Token>,
+        txn: &AuthTxn<'_, S>,
         account: &Account,
         event: AccountEvent,
         context: &H::Context,

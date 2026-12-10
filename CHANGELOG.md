@@ -175,7 +175,7 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Accounts that never activated are removed (#230)** — feature `flows`.
   `AccountStore::create` gives an account created awaiting activation a window end, the claim
   plus the `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
-  `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`),
+  `registration_expires_at` in the unreleased `m20261208_000001_accounts` entry),
   and holds its name until the same end, exactly as `hold_in` holds the name of a registration
   with a taken address. Every other account, imported ones included, has no window and is never
   removed this way (47, 2026-12-10). The end only makes an account eligible: the next run of
@@ -204,8 +204,7 @@ cutover: stop old instances before the new one migrates. (#139)
     new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
     transaction of the first account's `create` or import and never deleted, instead of the
     account rows, so removing the last account, one that never activated, does not offer
-    first-run setup again. The entry writes the row from the earliest account on a database
-    that already has account rows.
+    first-run setup again.
 
 - **Registration that doesn't reveal a taken address, and the activation with the password
   (#230)** — feature `flows`. Both registrations have the same shape and answer alike:
@@ -269,6 +268,33 @@ cutover: stop old instances before the new one migrates. (#139)
   queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a
   full queue, a request dropped after its retries or past the deadline, a killed process) wrote
   nothing and took no allowance; the user asks again.
+- **The password reset's confirmation, and the access review after it (#230, #153)** —
+  `AccountFlows::preview_password_reset` (reads only: `ResetPreview::{KeepsCredentials,
+  RemovesCredentials, LinkNotValid}`, for the reset page before its form) and
+  `AccountFlows::confirm_password_reset(link, new_password, ctx)`, the one way a reset link sets a
+  password (`PasswordReset::{Reset(ResetDone), PasswordTooLong, LinkNotValid}`). A dead link, or
+  one the account no longer takes (disabled, awaiting a claim, another address, past its
+  registration window, password sign-in off), is refused before any hash; the new password is
+  hashed once outside the lock with the verifier's runtime; under the account's lock, within the
+  `DeliveryDeadline`, the account is checked again, `PasswordSignIn` read from the policy now (a
+  link mailed before it was switched off stops working, and works again once it is back on), and
+  the product's profile and admission asked. Then the password is set, a due password change
+  cleared, the address proven (an account awaiting activation inside its window leaves it, so the
+  removal leaves it alone), the access review made due, the session version bumped, the reset
+  allowance cleared and the link consumed, and every other link and code of the account deleted
+  with the pending address (nothing issued before the reset works after it); an unproven account
+  loses what gives access without a sign-in through the new required hook
+  `AccountHooks::remove_credentials_in` (at the `Identity`
+  stage; second factors stay); the "password changed" notice (`FlowMail::PasswordChanged`) and the
+  audit (`AccountEvent::{PasswordReset, CredentialsRemoved, ResetRefused}`) are written with it.
+  `ResetDone::first_factor` signs the user in as a password would. The account table gains
+  `access_review_due` (in the unreleased `m20261208_000001_accounts` entry, `NOT NULL DEFAULT FALSE`): while it
+  is set, new sessions are restricted to `Restriction::ReviewAccess` (after `MustChangePassword`),
+  `Sessions::issue_bearer_in` refuses a bearer session (`BearerIssue::Restricted`), and
+  `AccountStore::finish_access_review_in` clears it.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
+  `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
+  `LinkMail::flow`).
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
@@ -1950,6 +1976,62 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedSecretsReport` is no longer `Clone`.
   - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
     `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
+- **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
+  its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
+  four port shapes had two ways to say one thing, and one of them bypassed a check.
+  - `plan_capabilities::<Provider>(declaration)` is the one entry: it checks the declaration
+    against `Provider::Profile` (compliance classes, RFC packages, partial updates and their
+    range write), then the protocol rules. The unchecked `plan_capabilities(declaration)` was
+    public and was the path a product used for PROPFIND children, so a declaration could
+    advertise past the compile-time profile. `DavCapabilityProvider` keeps only `type Profile`:
+    `capabilities(target, context)`, `DavCapabilityTarget`, `DavCapabilityContext`,
+    `plan_capabilities_with_provider`, `DavCapabilityEvaluationError`,
+    `transport::actix::capability_snapshot` and `capability_evaluation_error_response` are
+    gone. Fail fast: new `validate_capabilities::<Provider>(declarations)` plans every
+    declaration a product can produce; call it at startup and on every configuration reload. A
+    refused declaration a request meets anyway answers 500 through
+    `capability_plan_error_response`, which logs the first refusal of a run at ERROR with the rule
+    it broke.
+  - `DavMetaData` is the one metadata model. `DavLivePropertyValueSnapshot` returns
+    `metadata() -> Option<&Self::Metadata>` and `display_name()`, and
+    `DavLivePropertyMetadata` is gone. `etag()` returns a `DavEntityTag`: the bare opaque value
+    of a strong tag ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3)
+    `etagc`, visible ASCII except `"`), so a quoted, weak or `obs-text` tag is refused where the
+    backend makes it. Forge renders it the same way for the `ETag` header, `DAV:getetag`
+    ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the same)
+    and the `If-Match`, `If-None-Match` and `If` comparisons; `DavConditionalResource::etag` and
+    `DavIfResourceState::etag` carry the same type.
+    `len` is `content_length`; `modified()` and `created()` return `Option<SystemTime>` (reading
+    fetched metadata does not fail; `created` defaults to `None`); `content_language()` is new;
+    `is_empty` and `is_file` are gone. `DavDownloadPlanError::Backend` is gone with the fallible
+    read.
+  - `DavLock` drops `timeout` and stores `path: DavPath` instead of `Box<DavPath>`.
+    `DAV:timeout` is "the number of seconds remaining before a lock expires"
+    ([RFC 4918 §14.29](https://www.rfc-editor.org/rfc/rfc4918#section-14.29)): Forge computes it
+    from `timeout_at` and the lock port's `now()`, saturating at zero, rounded up so a live lock
+    never reads `Second-0`, and at most 2^32-1
+    ([§10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)). LOCK reads the clock before
+    the lock commits, so nothing fails once it has. There is one way to render an `activelock`:
+    `DavLivePropertyValueSnapshot::active_locks` returns `DavActiveLocks::new(&locks, now,
+    prefix)` over `DavLock` values, and `DavLockXml` (now crate-private),
+    `lock_discovery_element`, `dav_lock_discovery_element` and `dav_lock_response_element` are no
+    longer public.
+  - `DavDirectoryEnumerator: DavResolve` pages a resolved `Self::Target`. `type Collection` and
+    `collection_at(&DavPath)` were a second resolution entry; the recursive executor resolves
+    each collection it lists once through `DavResolve::resolve`.
+
+  | Before | After |
+  | --- | --- |
+  | `plan_capabilities(declaration)` / `plan_capabilities_with_provider(&p, &target, &context)` | `plan_capabilities::<P>(declaration)` |
+  | `impl DavCapabilityProvider for P { type Profile = ..; async fn capabilities(..) }` | `impl DavCapabilityProvider for P { type Profile = ..; }`; the declaration is the product's own method |
+  | `fn metadata(&self) -> DavLivePropertyMetadata<'_>` with a quoted etag | `type Metadata = M; fn metadata(&self) -> Option<&M>` + `fn display_name(&self)` |
+  | `fn len / modified -> Result / created -> Result / is_empty / is_file` | `fn content_length / modified -> Option / created -> Option` |
+  | `DavLock { path: Box::new(p), timeout: Some(d), timeout_at, .. }` | `DavLock { path: p, timeout_at, .. }` |
+  | `fn active_locks(&self) -> &[DavLockXml]` built by the product | `fn active_locks(&self) -> DavActiveLocks<'_>`: `DavActiveLocks::new(&locks, now, prefix)` |
+  | `fn etag(&self) -> Option<String>` (bare, quoted or weak) | `fn etag(&self) -> Option<DavEntityTag>` (`DavEntityTag::new(bare)?`) |
+  | runtime-only refusal of a declaration | `validate_capabilities::<P>(every declaration)` at startup and on reload |
+  | `type Collection = C; fn collection_at(&path)` | `DavDirectoryEnumerator: DavResolve`; pages take `&Self::Target` |
+
 - **`aster_forge_webdav`: partial updates run in Forge through one range write; `X-Update-Range`
   moves to PATCH as sabre/dav defines it (breaking, #618)** — the random-write port had no caller
   in Forge: a declared partial update was planned and handed to the product, and

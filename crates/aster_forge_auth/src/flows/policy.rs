@@ -112,8 +112,15 @@ impl FlowPolicy {
         self
     }
 
-    pub(super) const fn delivery_deadline(&self) -> DeliveryDeadline {
-        self.delivery_deadline
+    /// The delivery deadline as a duration.
+    pub(super) fn delivery_deadline(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.delivery_deadline.as_secs())
+    }
+
+    /// The retry of a flow's transaction: deadlocks retried, all of it within the delivery
+    /// deadline (past it, the statement in flight is cancelled on the server).
+    pub(super) fn delivery_retry(&self) -> aster_forge_db::retry::RetryConfig {
+        aster_forge_db::retry::RetryConfig::deadlock().within(self.delivery_deadline())
     }
 
     pub(super) const fn usernames(&self) -> &UsernamePolicy {

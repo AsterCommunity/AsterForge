@@ -20,7 +20,7 @@ pub struct DavLock {
     /// Opaque lock token URI identifying this lock.
     pub token: String,
     /// Root path the lock directly covers.
-    pub path: Box<DavPath>,
+    pub path: DavPath,
     /// Principal that created the lock through `WebDAV` (RFC 4918 §6.4).
     ///
     /// `None` for a lock that no `WebDAV` principal created, such as one of another protocol or of
@@ -29,10 +29,10 @@ pub struct DavLock {
     pub creator: Option<DavPrincipalId>,
     /// Client-supplied `owner` XML.
     pub owner: Option<DavXmlFragment>,
-    /// Absolute expiry time, when the adapter tracks one.
+    /// Absolute expiry time, or `None` for a lock that does not expire (`Infinite`). Forge
+    /// renders the seconds remaining from it against [`DavLockSystem::now`]
+    /// ([RFC 4918 §14.29](https://www.rfc-editor.org/rfc/rfc4918#section-14.29)).
     pub timeout_at: Option<SystemTime>,
-    /// Remaining lifetime granted at creation or refresh.
-    pub timeout: Option<Duration>,
     /// Exclusive or shared.
     pub scope: DavLockScope,
     /// The lock root alone, or the whole subtree below it.

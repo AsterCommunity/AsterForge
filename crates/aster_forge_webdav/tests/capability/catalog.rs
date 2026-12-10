@@ -134,20 +134,22 @@ fn planner_preserves_all_target_kinds_and_normalizes_head_from_get() {
         DavResourceState::RedirectReference,
         DavResourceState::AddMemberEndpoint,
     ] {
-        let snapshot =
-            plan_capabilities(declaration(resource, &[DavMethod::Options, DavMethod::Get]))
-                .expect("basic declaration");
+        let snapshot = plan_capabilities::<Unlimited>(declaration(
+            resource,
+            &[DavMethod::Options, DavMethod::Get],
+        ))
+        .expect("basic declaration");
         assert_eq!(snapshot.declaration().resource, resource);
         assert!(snapshot.allows(DavMethod::Head));
         assert_eq!(snapshot.allow_header(), "OPTIONS, GET, HEAD");
     }
 
     assert_eq!(
-        plan_capabilities(declaration(DavResourceState::File, &[DavMethod::Get])),
+        plan_capabilities::<Unlimited>(declaration(DavResourceState::File, &[DavMethod::Get])),
         Err(DavCapabilityPlanError::OptionsMissing)
     );
     assert_eq!(
-        plan_capabilities(declaration(
+        plan_capabilities::<Unlimited>(declaration(
             DavResourceState::File,
             &[DavMethod::Options, DavMethod::Head],
         )),
@@ -157,7 +159,7 @@ fn planner_preserves_all_target_kinds_and_normalizes_head_from_get() {
 
 #[test]
 fn class_three_requires_only_class_one_and_remains_independent_from_locking() {
-    let ordinary = plan_capabilities(DavCapabilityDeclaration::new(
+    let ordinary = plan_capabilities::<Unlimited>(DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(&[DavMethod::Options]),
     ))
@@ -171,14 +173,14 @@ fn class_three_requires_only_class_one_and_remains_independent_from_locking() {
     );
     class3_without_class1.compliance.class3 = true;
     assert_eq!(
-        plan_capabilities(class3_without_class1),
+        plan_capabilities::<Unlimited>(class3_without_class1),
         Err(DavCapabilityPlanError::Class3WithoutClass1)
     );
 
     let mut class_one_and_three = declaration(DavResourceState::File, &[DavMethod::Options]);
     class_one_and_three.compliance.class3 = true;
     assert_eq!(
-        plan_capabilities(class_one_and_three)
+        plan_capabilities::<Unlimited>(class_one_and_three)
             .expect("DAV classes 1 and 3")
             .dav_header()
             .expect("DAV header"),
@@ -192,7 +194,7 @@ fn class_three_requires_only_class_one_and_remains_independent_from_locking() {
     all_three_classes.compliance.class3 = true;
     all_three_classes.locking = DavLockingCapability::Class2;
     assert_eq!(
-        plan_capabilities(all_three_classes)
+        plan_capabilities::<Unlimited>(all_three_classes)
             .expect("DAV classes 1, 2 and 3")
             .dav_header()
             .expect("DAV header"),
@@ -208,7 +210,7 @@ fn locking_still_requires_the_complete_class_two_surface() {
     );
     without_class1.locking = DavLockingCapability::Class2;
     assert_eq!(
-        plan_capabilities(without_class1),
+        plan_capabilities::<Unlimited>(without_class1),
         Err(DavCapabilityPlanError::Class2WithoutClass1)
     );
 
@@ -218,12 +220,12 @@ fn locking_still_requires_the_complete_class_two_surface() {
     );
     missing_unlock.locking = DavLockingCapability::Class2;
     assert_eq!(
-        plan_capabilities(missing_unlock),
+        plan_capabilities::<Unlimited>(missing_unlock),
         Err(DavCapabilityPlanError::Class2WithoutLockMethods)
     );
 
     assert_eq!(
-        plan_capabilities(declaration(
+        plan_capabilities::<Unlimited>(declaration(
             DavResourceState::File,
             &[DavMethod::Options, DavMethod::Lock, DavMethod::Unlock],
         )),

@@ -24,6 +24,10 @@ use futures::executor::block_on;
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 #[path = "support/memory.rs"]
 #[expect(
     dead_code,
@@ -41,7 +45,7 @@ fn alice() -> DavPrincipal {
 }
 
 fn snapshot(methods: &[DavMethod]) -> DavCapabilitySnapshot {
-    plan_capabilities(DavCapabilityDeclaration::new(
+    plan_capabilities::<Unlimited>(DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(methods),
     ))

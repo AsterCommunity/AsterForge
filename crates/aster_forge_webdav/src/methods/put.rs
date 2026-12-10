@@ -20,8 +20,8 @@ use crate::methods::resource::{
     enforce_parent_collection, parent_collection_error_response, resolve_parent,
 };
 use crate::ports::backend::{
-    DavBackendErrorKind, DavLockSystem, DavMetaData, DavRequestResource, DavTarget, DavWriteHandle,
-    DavWriteOptions, DavWriteSystem,
+    DavBackendErrorKind, DavEntityTag, DavLockSystem, DavMetaData, DavRequestResource, DavTarget,
+    DavWriteHandle, DavWriteOptions, DavWriteSystem,
 };
 use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials, submitted_credentials};
 use crate::wire::headers::DavTreeDepth;
@@ -116,19 +116,16 @@ where
         Err(error) if error.kind == DavBackendErrorKind::NotFound => None,
         Err(error) => return backend_error_response(&error),
     };
-    let last_modified = match metadata.as_ref().filter(|metadata| !metadata.is_dir()) {
-        Some(metadata) => match metadata.modified() {
-            Ok(modified) => Some(modified),
-            Err(error) => return backend_error_response(&error),
-        },
-        None => None,
-    };
+    let last_modified = metadata
+        .as_ref()
+        .filter(|metadata| !metadata.is_dir())
+        .and_then(DavMetaData::modified);
     let etag = metadata.as_ref().and_then(DavMetaData::etag);
     let state = match &metadata {
         None => DavPutResourceState::Missing,
         Some(metadata) if metadata.is_dir() => DavPutResourceState::Collection,
         Some(_) => DavPutResourceState::File {
-            etag: etag.as_deref(),
+            etag: etag.as_ref(),
             last_modified,
         },
     };
@@ -296,8 +293,8 @@ pub(crate) enum DavPutResourceState<'a> {
     Missing,
     /// The target is an existing file with the validators reported by the backend.
     File {
-        /// Current strong or weak entity-tag of the representation, if any.
-        etag: Option<&'a str>,
+        /// Current strong entity tag of the representation, if any.
+        etag: Option<&'a DavEntityTag>,
         /// Last modification time of the representation, if the backend tracks it.
         last_modified: Option<SystemTime>,
     },
