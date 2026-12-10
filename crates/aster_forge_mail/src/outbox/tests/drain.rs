@@ -7,7 +7,7 @@ use super::ProductError;
 use super::{
     DEFAULT_ERROR_MAX_LEN, DispatchStats, MailOutboxDispatchConfig, MailOutboxRetryPolicy,
 };
-use crate::drain_mail_outbox;
+use crate::outbox::drain_mail_outbox;
 
 fn rounds(drain_max_rounds: usize) -> MailOutboxDispatchConfig {
     MailOutboxDispatchConfig::new(

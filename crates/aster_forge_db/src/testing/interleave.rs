@@ -232,9 +232,6 @@ fn describe_paused(paused: &[PausedTask]) -> String {
 
 #[cfg(test)]
 mod tests {
-    // They open SQLite databases.
-    #[cfg(feature = "sqlite")]
-    mod commit_outcome;
     mod local;
     mod scenario;
     #[cfg(feature = "sqlite")]

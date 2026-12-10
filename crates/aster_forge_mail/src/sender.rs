@@ -262,7 +262,7 @@ where
 
 /// Sends a rendered message directly through a sender, using the provided runtime settings for
 /// the sender envelope. The message carries no idempotency key and therefore no `Message-ID` of
-/// its own; an outbox delivery sends through [`crate::MailOutboxDelivery::send`] instead.
+/// its own; an outbox delivery sends through `MailOutboxDelivery::send` (feature `store`) instead.
 ///
 /// # Errors
 ///

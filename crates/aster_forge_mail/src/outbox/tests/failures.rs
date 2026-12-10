@@ -4,12 +4,12 @@
 
 use std::sync::Mutex;
 
+use super::ports::{deadline_in, dispatch};
 use super::{NonCloneDispatchRow, ProductError, config, row};
 use crate::outbox::retry_delay_secs;
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::test_smtp::{RECIPIENT, REPLY_TEXT, closed_port, refusing_peer, settings};
-use crate::{
-    MailOutboxClaim, MailOutboxDelivery, MailOutboxMark, RenderedMail, dispatch_mail_outbox,
-};
+use crate::{MailOutboxDelivery, RenderedMail};
 
 /// What one pass over a row claimed with `attempt_count` did, sending through `port`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -27,7 +27,7 @@ async fn pass(port: u16, attempt_count: i32) -> (Outcome, String) {
     let outcome_ref = &outcome;
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let stats = logs
-        .capture_future(dispatch_mail_outbox(
+        .capture_future(dispatch(
             &config(),
             &crate::smtp_sender(move || settings(port), crate::MailSendTimeout::DEFAULT),
             move |_batch_size| async move {
@@ -40,7 +40,7 @@ async fn pass(port: u16, attempt_count: i32) -> (Outcome, String) {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row,
                     fence: (),
-                    window_left: window,
+                    deadline: deadline_in(window),
                 }))
             },
             move |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async move {
