@@ -249,7 +249,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding

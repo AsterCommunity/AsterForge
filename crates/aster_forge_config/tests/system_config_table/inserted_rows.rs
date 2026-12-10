@@ -54,7 +54,7 @@ async fn hold_an_insert(
 ) -> (DatabaseConnection, DatabaseTransaction) {
     let holder = second_connection(database).await;
     let store = store_on(&holder, SEED_CONFIG, Arc::new(ManualClock::new(at(T0)))).await;
-    let txn = transaction::begin(&holder).await.expect("begin");
+    let txn = transaction::begin_write(&holder).await.expect("begin");
     store
         .upsert_in(&txn, upsert(&seed_value(key, "held")))
         .await

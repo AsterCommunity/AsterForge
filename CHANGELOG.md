@@ -2008,6 +2008,20 @@ cutover: stop old instances before the new one migrates. (#139)
   | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
   | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
+- **Transaction entry points named for what they do (breaking, #611)** — every write boundary is
+  a `with_transaction*` (the read-only `with_read_snapshot` is the one other boundary), `_effects`
+  adds work outside the database, `_retrying` reruns the transaction after a known rollback, and
+  `begin_write` says it takes the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
+  Pure renames in `aster_forge_db::transaction`, no aliases:
+
+  | Before | After |
+  | --- | --- |
+  | `with_effects` | `with_transaction_effects` |
+  | `with_transaction_retry` | `with_transaction_retrying` |
+  | `with_effects_retry` | `with_transaction_effects_retrying` |
+  | `begin` | `begin_write` |
+
+  `with_transaction`, `with_read_snapshot`, `commit` and `rollback` keep their names.
 - **Public API audit, part 4: startup and runtime database errors, and the reader typestate (breaking, #611)** —
   - `DbError` is runtime-only: `Driver`, `CommitOutcomeUnknown`, `PastDeadline`, `Inferred`.
     Opening a database fails with the new `DbOpenError`:
@@ -2096,8 +2110,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - Clippy refuses the rest of the lock family in Forge: sea-orm `QuerySelect::{lock,
     lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared,
     lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`
-    (Forge-local `clippy.toml` entries, guarded by `lock::lock_family_canary`, until the
-    aster-automation contract carries them with `since: 0.1.0-beta.1` for products too).
+    (aster-automation contract v0.1.6, `since: 0.1.0-beta.1`, so products get them with
+    beta.1 too; the managed block in `clippy.toml`, guarded by `lock::lock_family_canary`).
   - Forge's own sites use the new forms: the account store's `lock_unheld` (which now reads the
     whole row) and email/username checks, the username-hold upkeep, the verification cooldowns,
     and the audit and mail stores' idempotency reads. The audit store's `already_present` and

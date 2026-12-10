@@ -562,7 +562,7 @@ async fn an_acquire_timeout_is_unavailable() {
     let db = sea_orm::SqlxSqliteConnector::connect(options)
         .await
         .expect("sqlite");
-    let holder = crate::transaction::begin(&db).await.expect("begin");
+    let holder = crate::transaction::begin_write(&db).await.expect("begin");
     let error = DbError::from(
         db.execute_sql("SELECT 1")
             .await

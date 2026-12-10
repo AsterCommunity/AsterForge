@@ -6,8 +6,8 @@
 //! timeout) shows where a writer contends: it fails soon instead of waiting on, so no test sleeps
 //! or races.
 
-use super::super::{begin, begin_read_snapshot, commit, rollback, with_read_snapshot};
-use super::super::{with_effects, with_transaction};
+use super::super::{begin_read_snapshot, begin_write, commit, rollback, with_read_snapshot};
+use super::super::{with_transaction, with_transaction_effects};
 use crate::ExecuteSql as _;
 use crate::connection::DatabaseConfig;
 use crate::{DatabaseErrorKind, DbError};
@@ -79,7 +79,7 @@ async fn set_value<C: ConnectionTrait>(db: &C, value: i64) -> Result<(), DbError
 #[tokio::test]
 async fn a_second_writer_contends_at_begin_before_its_callback_runs() {
     let (_database, holder, impatient) = two_writers("immediate-begin").await;
-    let held = begin(&holder).await.expect("the holder begins");
+    let held = begin_write(&holder).await.expect("the holder begins");
 
     let callbacks = AtomicUsize::new(0);
     let error = with_transaction(&impatient, async |txn| {
@@ -100,8 +100,8 @@ async fn a_second_writer_contends_at_begin_before_its_callback_runs() {
         "BEGIN failed, not a statement"
     );
 
-    // `with_effects` begins the same way.
-    let error = with_effects(&impatient, NoEffects, async |txn, _effects| {
+    // `with_transaction_effects` begins the same way.
+    let error = with_transaction_effects(&impatient, NoEffects, async |txn, _effects| {
         value(txn).await
     })
     .await
@@ -131,7 +131,7 @@ impl super::super::TransactionEffects for NoEffects {
 async fn a_waiting_writer_runs_after_the_holder_commits() {
     let (database, holder, _impatient) = two_writers("immediate-wait").await;
     let patient = writer_pool(&database).await;
-    let held = begin(&holder).await.expect("the holder begins");
+    let held = begin_write(&holder).await.expect("the holder begins");
     set_value(&held, 1).await.expect("the holder writes");
 
     let holder_committing = AtomicBool::new(false);
@@ -226,7 +226,7 @@ async fn a_concurrent_autocommit_writer_waits_and_both_updates_land() {
 #[tokio::test]
 async fn read_snapshots_take_no_writer_lock() {
     let (_database, holder, impatient) = two_writers("immediate-snapshot").await;
-    let held = begin(&holder).await.expect("the holder begins");
+    let held = begin_write(&holder).await.expect("the holder begins");
     set_value(&held, 5).await.expect("uncommitted write");
 
     let seen = with_read_snapshot(&impatient, async |txn| value(txn).await)

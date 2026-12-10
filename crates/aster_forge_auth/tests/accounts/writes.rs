@@ -311,7 +311,7 @@ pub(super) async fn the_rehash_waits_for_a_password_change(backend: Backend) {
         .expect("not SQLite");
     let holder = connections.pop().expect("holder");
     let waiting = ready_store(&waiter, Arc::new(ManualClock::new(at(T0)))).await;
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding

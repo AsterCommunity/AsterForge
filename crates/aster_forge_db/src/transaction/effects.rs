@@ -24,7 +24,7 @@ use std::{future::Future, ops::AsyncFnOnce};
 ///   [`TransactionOutcome::is_committed`] holds; otherwise they are left to a
 ///   persistent cleanup path.
 ///
-/// `finish` runs exactly once per [`with_effects`] call that runs to
+/// `finish` runs exactly once per [`with_transaction_effects`] call that runs to
 /// completion. It cannot fail: report problems through logs or a persistent
 /// retry record, because the transaction result has already been decided.
 pub trait TransactionEffects {
@@ -37,7 +37,7 @@ pub trait TransactionEffects {
 /// [`TransactionEffects::finish`], exactly once, with the [`TransactionOutcome`]. Use it when
 /// a transaction also invalidates caches or deletes objects: an unknown commit outcome still
 /// runs the invalidation, and a rollback never deletes. It runs once on a connection only (never
-/// nested); to run it again after a deadlock use [`super::with_effects_retry`].
+/// nested); to run it again after a deadlock use [`super::with_transaction_effects_retrying`].
 ///
 /// The collector lives outside the transaction closure, so effects recorded
 /// before a failing statement or a failed commit are still applied for the
@@ -66,7 +66,7 @@ pub trait TransactionEffects {
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 #[track_caller]
-pub fn with_effects<S, X, F, T, E>(
+pub fn with_transaction_effects<S, X, F, T, E>(
     db: &S,
     effects: X,
     operation: F,

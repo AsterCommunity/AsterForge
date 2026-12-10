@@ -131,7 +131,7 @@
 //! // with a shared lock until this transaction ends, which the removal of an account past its
 //! // window waits for.
 //! let retry = RetryConfig::deadlock().within(delivery_deadline);
-//! let mail = with_transaction_retry(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
+//! let mail = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
 //!     match accounts.create(txn, new_account).await? {
 //!         Created::Held(created) => {
 //!             insert_profile(&created.auth().transaction(), created.account().id()).await?;

@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 
 use super::activation::PasswordCheck;
 use super::deliver::fresh_key;
@@ -189,7 +189,7 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(PasswordChange::PasswordTooLong);
         };
         let retry = self.policy().delivery_retry();
-        let changed = with_transaction_retry(
+        let changed = with_transaction_retrying(
             &AuthConnection::new(self.db()),
             &retry,
             |Attempt { txn, .. }| {

@@ -296,7 +296,7 @@ let value = with_transaction(&AuthConnection::new(&db), async |auth| {
 .await?;
 ```
 
-- **唯一入口**：把 `AuthConnection::new(&db)` 传给 `aster_forge_db` 的事务边界（`with_transaction`、`with_effects` 和它们的 retry 形式，#477），回调拿到的就是 `stage::Open` 的见证，提交、回滚、重试和错误语义都是那个边界自己的。需要提交副作用的 auth 写入（例如删账号时让缓存失效）直接用 `with_effects`；重试时每次尝试都是新的见证。见证只能从边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开一次，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
+- **唯一入口**：把 `AuthConnection::new(&db)` 传给 `aster_forge_db` 的事务边界（`with_transaction`、`with_transaction_effects` 和它们的 retry 形式，#477），回调拿到的就是 `stage::Open` 的见证，提交、回滚、重试和错误语义都是那个边界自己的。需要提交副作用的 auth 写入（例如删账号时让缓存失效）直接用 `with_transaction_effects`；重试时每次尝试都是新的见证。见证只能从边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开一次，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
 - **只往前**：只有 `accounts::AccountStore` 的锁（feature `accounts`，见下一节）能进入 `stage::Account`（holder 变为 `AccountHeld`）：它锁住账号表里那一行，见证记下的就是它锁的账号。产品不能自己声明持有某个账号。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走（`Precedes` 每个正向阶段对一个 impl，sealed）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
 - **借出的事务**：`transaction()` 按值返回 `aster_forge_db::transaction::TransactionRef`（`Copy`，#404：先 `let txn = auth.transaction();` 再传 `&txn`，经它拿到的锁见证借用的是这个局部拷贝，阶段推进之后仍可用），只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由开启它的边界决定。它是 `InTransaction`，所以其他领域的 `_in` 方法（例如 `AuditLogStore::create_in`、`MailOutboxStore::create_in`）可以直接接收它，审计行和待发邮件随 auth 写入一起提交或回滚。
 - **生命周期**：见证借用回调的事务，离不开回调。
@@ -575,7 +575,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 - **其余操作**：`find_pending`（不带 secret，用于"验证码已发送"页面）、`revoke_in`（删一个用途的 token，返回是否撤销了有效 token）、`delete_account_in`（删账号时删掉它所有用途的 token，替代以前的外键级联；冷却也要删，见「发送冷却」）、`delete_expired(limit)`（每批最多 256 行，总数不超过 `limit`，最旧的先删；删除按 select 时读到的 `issue_id` 匹配，select 与 delete 之间被重新签发的行不会被删，即使重新签发的实例时钟落后超过有效期、新过期时间按删除方时钟也已过去）。表的行数上限是不同的（用途, 主体）对数，过期行直到 `delete_expired` 才删。
 - **测试读取**（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）：`list(purpose)` 返回这个用途存着的每个 token（`VerificationTokenSnapshot`：`subject`、`kind`、`issued_at`、`expires_at`、`consumed_at`、`attempts_left`（存储的剩余次数；消费后的验证码可能仍大于 0，是否还能验证看 `live`），以及按 store 时钟本次读数判断的 `live`，和 `find_link`/`find_pending` 用同一条规则），有效的、已消费的、已过期的都在，按主体排序，每个主体最多一行（再次签发原地取代）。产品测试据此断言"取代之后每个用途只剩一个有效 token"（`iter().filter(|t| t.live).count()`）或读某个主体签发与过期的时间，不必用 SQL 读表。中断的签发留下的占位行 `issued_at` 是 Unix epoch，且永远不 `live`。只读，没有测试用的写入：让链接过期请推进注入的时钟。
 - **同一个数据库**：所有 `*_in` 调用拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务（连接或连接池不限）。写入落在事务所在的数据库，`find_link`、`find_pending` 和 `delete_expired` 读的是验证过的那个；事务开在另一个（哪怕迁移相同的）数据库上时，写入会落到它们永远看不到的地方，而且不会报错。
-- **取消与超时**：出错时把错误从回调返回，事务回滚。取消整个事务调用时，看它进行到哪一步：回调还在运行，事务回滚；正在提交，结果未知；`with_effects` 已提交、正在执行副作用，数据库写入已经生效，剩下的副作用中断。所以不能把取消一律当成没有提交。只取消回调里某个方法的 future（比如外面套了 `timeout`）不会结束事务：锁之后被取消的签发可能留下已失效的占位行，验证码检查可能已经扣了次数。超时必须作为错误从回调返回，不能吞掉后返回 `Ok`。
+- **取消与超时**：出错时把错误从回调返回，事务回滚。取消整个事务调用时，看它进行到哪一步：回调还在运行，事务回滚；正在提交，结果未知；`with_transaction_effects` 已提交、正在执行副作用，数据库写入已经生效，剩下的副作用中断。所以不能把取消一律当成没有提交。只取消回调里某个方法的 future（比如外面套了 `timeout`）不会结束事务：锁之后被取消的签发可能留下已失效的占位行，验证码检查可能已经扣了次数。超时必须作为错误从回调返回，不能吞掉后返回 `Ok`。
 - **错误**：`VerificationStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带 secret、码、目标或驱动文本，`Database` 的 `source()` 是 `DbError`。
 - **旧数据**：产品现有的 `contact_verification_tokens`（以及 Drive 的 `mfa_email_codes`）在接入时丢弃，不导入：有效期短，hash 和 secret 格式也不同；release notes 写明未用的链接需要重新申请。
 

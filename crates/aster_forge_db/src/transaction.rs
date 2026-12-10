@@ -6,22 +6,28 @@
 //! failed `COMMIT` the same way ([`commit`]), and reports a commit that may have succeeded as
 //! [`DbError::CommitOutcomeUnknown`]. They differ in what runs around the callback:
 //!
-//! **The default for writes is [`with_transaction_retry`] with
-//! [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock)** (or [`with_effects_retry`]
-//! when the transaction has work outside the database): on `PostgreSQL` and `MySQL` any write
-//! transaction may be chosen as a deadlock victim, and these run it again after the rollback.
-//! Plain [`with_transaction`] / [`with_effects`] are for work that is not safe to run again (it
-//! sends something outside the database before it commits, or its input is consumed by the first
-//! attempt) and for work that only reads; a deadlock there is returned as the error.
+//! **The default for writes is [`with_transaction_retrying`] with
+//! [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock)** (or
+//! [`with_transaction_effects_retrying`] when the transaction has work outside the database): on
+//! `PostgreSQL` and `MySQL` any write transaction may be chosen as a deadlock victim, and these
+//! run it again after the rollback. Plain [`with_transaction`] / [`with_transaction_effects`] are
+//! for work that is not safe to run again (it sends something outside the database before it
+//! commits, or its input is consumed by the first attempt) and for work that only reads; a
+//! deadlock there is returned as the error.
+//!
+//! The names say what each does: every write boundary is a `with_transaction*` (the read-only
+//! [`with_read_snapshot`] is the one other boundary), `_effects` adds work outside the database,
+//! `_retrying` reruns the transaction after a known rollback, and [`begin_write`] says it takes
+//! the writer lock (`BEGIN IMMEDIATE` on `SQLite`).
 //!
 //! | Entry point | Use it when | Runs the callback | Guarantees |
 //! | --- | --- | --- | --- |
-//! | [`with_transaction_retry`] | the default for database writes: a deadlock or serialization failure may roll the work back, and running it again is correct | until it commits, the budget is spent or the product's predicate refuses | reruns only after a known rollback, never after an unknown commit outcome; optional deadline ([`RetryConfig::within`](crate::retry::RetryConfig::within)) |
-//! | [`with_effects_retry`] | the default when the transaction also has work outside the database | as `with_transaction_retry` | each attempt gets fresh effects and its own outcome |
+//! | [`with_transaction_retrying`] | the default for database writes: a deadlock or serialization failure may roll the work back, and running it again is correct | until it commits, the budget is spent or the product's predicate refuses | reruns only after a known rollback, never after an unknown commit outcome; optional deadline ([`RetryConfig::within`](crate::retry::RetryConfig::within)) |
+//! | [`with_transaction_effects_retrying`] | the default when the transaction also has work outside the database | as `with_transaction_retrying` | each attempt gets fresh effects and its own outcome |
 //! | [`with_transaction`] | the work must not run twice, or only reads (and must see the writer's state) | once | commit on `Ok`, rollback on `Err`; a deadlock is returned, not rerun; nested on a transaction it is a savepoint |
-//! | [`with_effects`] | as `with_transaction`, with work outside the database (cache invalidation, object deletion) | once | the [`TransactionEffects`] run once, after the boundary, with its [`TransactionOutcome`]: an unknown outcome never skips an invalidation, a rollback never deletes objects |
+//! | [`with_transaction_effects`] | as `with_transaction`, with work outside the database (cache invalidation, object deletion) | once | the [`TransactionEffects`] run once, after the boundary, with its [`TransactionOutcome`]: an unknown outcome never skips an invalidation, a rollback never deletes objects |
 //! | [`with_read_snapshot`] | a response reads several queries that must agree | once | one committed snapshot, read-only, always rolled back; no writer lock on `SQLite` |
-//! | [`begin`] + [`commit`] / [`rollback`] | the transaction outlives one callback (a stream, a guard handed to other code) | — | the caller ends it; dropping it rolls back, with a warning |
+//! | [`begin_write`] + [`commit`] / [`rollback`] | the transaction outlives one callback (a stream, a guard handed to other code) | — | the caller ends it; dropping it rolls back, with a warning |
 //!
 //! The rollback guard logs dropped transactions, which catches early-return paths that rely on
 //! rollback-on-drop instead of ending the transaction explicitly.
@@ -39,7 +45,7 @@
 //!
 //! A service-layer write, the default:
 //! ```ignore
-//! transaction::with_transaction_retry(
+//! transaction::with_transaction_retrying(
 //!     db,
 //!     &RetryConfig::deadlock(),
 //!     |Attempt { txn, .. }| {
@@ -69,10 +75,12 @@ mod snapshot;
 mod source;
 
 pub use begin_transaction::BeginTransaction;
-pub use effects::{TransactionEffects, with_effects};
+pub use effects::{TransactionEffects, with_transaction_effects};
 pub(crate) use in_transaction::lend;
 pub use in_transaction::{InTransaction, TransactionRef};
-pub use retry::{Attempt, AttemptFuture, with_effects_retry, with_transaction_retry};
+pub use retry::{
+    Attempt, AttemptFuture, with_transaction_effects_retrying, with_transaction_retrying,
+};
 #[cfg(all(test, feature = "sqlite"))]
 use snapshot::begin_read_snapshot;
 pub use snapshot::{ReadSnapshot, with_read_snapshot};
@@ -80,13 +88,12 @@ pub use source::{Fresh, TransactionSource};
 
 /// A connection that starts **top-level** transactions.
 ///
-/// Beginning on an existing `DatabaseTransaction` opens a savepoint: its
-/// "commit" persists nothing until the outer transaction commits, and its
-/// reads see the outer transaction's uncommitted writes. Boundaries whose
-/// guarantees depend on a real commit, a complete rollback or a committed snapshot
-/// ([`with_effects`], [`with_transaction_retry`], [`with_effects_retry`],
-/// [`with_read_snapshot`]) therefore begin only on a root connection. Code that
-/// takes part in a caller's transaction composes through `*_on(txn, effects)`
+/// Beginning on an existing `DatabaseTransaction` opens a savepoint: its "commit" persists nothing
+/// until the outer transaction commits, and its reads see the outer transaction's uncommitted
+/// writes. Boundaries whose guarantees depend on a real commit, a complete rollback or a committed
+/// snapshot ([`with_transaction_effects`], [`with_transaction_retrying`],
+/// [`with_transaction_effects_retrying`], [`with_read_snapshot`]) therefore begin only on a root
+/// connection. Code that takes part in a caller's transaction composes through `*_on(txn, effects)`
 /// functions instead of opening a nested boundary.
 ///
 /// Sealed: implemented for `sea_orm::DatabaseConnection` only.
@@ -106,9 +113,9 @@ pub use source::{Fresh, TransactionSource};
 ///
 /// ```compile_fail,E0277
 /// # use aster_forge_db::{DbError, retry::RetryConfig};
-/// # use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+/// # use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 /// async fn nested(txn: &sea_orm::DatabaseTransaction, config: &RetryConfig) {
-///     let _ = with_transaction_retry(
+///     let _ = with_transaction_retrying(
 ///         txn,
 ///         config,
 ///         |Attempt { .. }| Box::pin(async move { Ok::<_, DbError>(()) }),
@@ -122,9 +129,9 @@ pub use source::{Fresh, TransactionSource};
 ///
 /// ```
 /// # use aster_forge_db::{DbError, retry::RetryConfig};
-/// # use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+/// # use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 /// async fn retried(db: &sea_orm::DatabaseConnection, config: &RetryConfig) {
-///     let _ = with_transaction_retry(
+///     let _ = with_transaction_retrying(
 ///         db,
 ///         config,
 ///         |Attempt { .. }| Box::pin(async move { Ok::<_, DbError>(()) }),
@@ -332,7 +339,7 @@ impl Drop for TransactionObservation {
 /// the escape hatch for a transaction that outlives one callback. Prefer a boundary
 /// ([`with_transaction`] and its siblings), which ends the transaction on every path.
 ///
-/// This centralizes `begin` error mapping, and on `SQLite` it starts the transaction with
+/// This centralizes the begin error mapping, and on `SQLite` it starts the transaction with
 /// `BEGIN IMMEDIATE`: the transaction takes the database's writer lock at BEGIN, before its first
 /// statement. A deferred transaction would read first and upgrade to a write later, and that
 /// upgrade fails with `SQLITE_BUSY_SNAPSHOT` (no busy wait) when another connection committed in
@@ -357,7 +364,7 @@ impl Drop for TransactionObservation {
 /// Returns an error when transaction setup, execution, or finalization fails. On `SQLite` a
 /// writer lock that stays held for the whole busy timeout fails here as
 /// [`crate::DatabaseErrorKind::LockTimeout`].
-pub async fn begin<C: BeginTransaction>(db: &C) -> Result<C::Transaction> {
+pub async fn begin_write<C: BeginTransaction>(db: &C) -> Result<C::Transaction> {
     db.begin_transaction(sea_orm::TransactionOptions {
         sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
         ..sea_orm::TransactionOptions::default()
@@ -431,7 +438,7 @@ fn commit_error(backend: sea_orm::DatabaseBackend, error: DriverError) -> DbErro
     }
 }
 
-/// Rolls back a transaction from [`begin`], mapping the failure to a [`DbError`] at
+/// Rolls back a transaction from [`begin_write`], mapping the failure to a [`DbError`] at
 /// [`DriverStage::Rollback`].
 ///
 /// # Errors
@@ -560,10 +567,11 @@ fn commit_outcome_known_rolled_back(
 
 /// Runs `operation` in one write transaction: commits when it returns `Ok`, rolls back when it
 /// returns `Err`, and returns a deadlock as the error without running it again. Writes default to
-/// [`with_transaction_retry`] with [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock)
-/// (see the [module documentation](self)); this is for work that must not run twice or that only
-/// reads. With work outside the database use [`with_effects`]. Called on a transaction instead of
-/// a connection, it opens a savepoint inside it.
+/// [`with_transaction_retrying`] with
+/// [`RetryConfig::deadlock()`](crate::retry::RetryConfig::deadlock) (see the [module
+/// documentation](self)); this is for work that must not run twice or that only reads. With work
+/// outside the database use [`with_transaction_effects`]. Called on a transaction instead of a
+/// connection, it opens a savepoint inside it.
 ///
 /// `db` decides what the callback receives ([`TransactionSource`]): a connection gives
 /// `&DatabaseTransaction`.
@@ -653,7 +661,7 @@ struct OpenBoundary<C: BeginTransaction> {
 impl<C: BeginTransaction> OpenBoundary<C> {
     async fn begin(db: &C, attempt: u32) -> Result<Self> {
         let mut observation = TransactionObservation::new(attempt);
-        match begin(db).await {
+        match begin_write(db).await {
             Ok(txn) => {
                 observation.phase("callback");
                 Ok(Self { txn, observation })

@@ -438,7 +438,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
     let mut connections = independent_connections(&database, 2).await;
     let removal_db = connections.pop().expect("removal");
     let holder = connections.pop().expect("holder");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
@@ -810,7 +810,7 @@ pub(super) async fn a_release_waits_no_longer_than_the_deadline(backend: Backend
         .await
         .pop()
         .expect("holder");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
