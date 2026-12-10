@@ -88,8 +88,9 @@ impl Allowance {
         let mut windows = windows.to_vec();
         windows.sort_by_key(|window| window.period.as_secs());
         if windows
-            .windows(2)
-            .any(|pair| pair[0].period == pair[1].period)
+            .iter()
+            .zip(windows.iter().skip(1))
+            .any(|(shorter, next)| shorter.period == next.period)
         {
             return Err(invalid(
                 CooldownField::Windows,

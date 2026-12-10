@@ -9,8 +9,11 @@ pub const RECOVERY_CODE_CHARS: usize = 16;
 /// The usual number of recovery codes: 10.
 pub const DEFAULT_RECOVERY_CODES: RecoveryCodeCount = RecoveryCodeCount::new::<10>();
 
-const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+pub(super) const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const GROUP: usize = 4;
+/// The random bytes a code encodes: five bits a character.
+const RECOVERY_CODE_BYTES: usize = RECOVERY_CODE_CHARS * 5 / 8;
+const _: () = assert!(RECOVERY_CODE_BYTES * 8 == RECOVERY_CODE_CHARS * 5);
 /// Domain separation of the stored hash; a persistence contract.
 const HASH_PREFIX: &str = "com.astercosm.forge.auth.mfa/recovery-code/v1\n";
 
@@ -56,19 +59,20 @@ pub(crate) fn normalize(
     characters: impl IntoIterator<Item = char>,
 ) -> Option<Zeroizing<[u8; RECOVERY_CODE_CHARS]>> {
     let mut normalized = Zeroizing::new([0_u8; RECOVERY_CODE_CHARS]);
-    let mut length = 0;
+    let mut slots = normalized.iter_mut();
     for character in characters {
         if character.is_whitespace() || character == '-' {
             continue;
         }
         let byte = u8::try_from(character.to_ascii_uppercase()).ok()?;
-        if !BASE32_ALPHABET.contains(&byte) || length == RECOVERY_CODE_CHARS {
+        if !BASE32_ALPHABET.contains(&byte) {
             return None;
         }
-        normalized[length] = byte;
-        length += 1;
+        // No slot left: one character too many.
+        *slots.next()? = byte;
     }
-    (length == RECOVERY_CODE_CHARS).then_some(normalized)
+    let full = slots.next().is_none();
+    full.then_some(normalized)
 }
 
 impl std::fmt::Debug for RecoveryCodeHash {
@@ -97,10 +101,12 @@ impl RecoveryCodes {
         let mut codes: Vec<Zeroizing<String>> = Vec::with_capacity(count);
         let mut hashes: Vec<RecoveryCodeHash> = Vec::with_capacity(count);
         while codes.len() < count {
+            // 80 random bits as 16 base32 characters: each character is uniform over the
+            // alphabet.
+            let mut random = Zeroizing::new([0_u8; RECOVERY_CODE_BYTES]);
+            rng.fill(&mut random[..]);
             let mut normalized = Zeroizing::new([0_u8; RECOVERY_CODE_CHARS]);
-            for byte in normalized.iter_mut() {
-                *byte = BASE32_ALPHABET[rng.random_range(0..32_usize)];
-            }
+            data_encoding::BASE32_NOPAD.encode_mut(&random[..], &mut normalized[..]);
             let hash = RecoveryCodeHash::of_normalized(&normalized);
             if hashes.contains(&hash) {
                 continue;
