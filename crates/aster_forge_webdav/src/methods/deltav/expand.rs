@@ -420,6 +420,8 @@ fn nested_response_element(item: DavMultiStatusItem) -> DavXmlElement {
             "status",
             status_line(propstat.status),
         )));
+        // Expand-property builds no propstat with a precondition; the branch keeps this grammar
+        // the same as the Multi-Status writer's (RFC 4918 §14.22).
         if let Some(error) = &propstat.error {
             element
                 .children

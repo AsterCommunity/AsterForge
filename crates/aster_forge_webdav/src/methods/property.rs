@@ -298,7 +298,7 @@ pub enum DavLivePropertyEvaluationError {
 /// A protected property is its own outcome, not a 403: only that refusal carries
 /// `DAV:cannot-modify-protected-property`, so the reason travels typed from the plan to the
 /// `propstat` and is never read back from a status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DavProppatchOutcome {
     /// The property is protected, so the client may not set or remove it: 403 with
     /// `DAV:cannot-modify-protected-property`
@@ -357,7 +357,7 @@ pub fn plan_atomic_proppatch(protected: impl IntoIterator<Item = bool>) -> DavPr
     }
 }
 
-/// Builds one PROPPATCH multistatus item, one `propstat` per outcome.
+/// Builds one PROPPATCH multistatus item, one `propstat` per distinct outcome.
 ///
 /// Protected properties and properties refused with a bare 403 are separate `propstat` groups:
 /// only the first carries `DAV:cannot-modify-protected-property`.
@@ -365,22 +365,19 @@ pub fn build_proppatch_item(
     href: String,
     outcomes: impl IntoIterator<Item = (DavProppatchOutcome, DavXmlElement)>,
 ) -> DavMultiStatusItem {
-    let mut groups = BTreeMap::<(u16, bool), Vec<DavPropertyElement>>::new();
+    let mut groups = BTreeMap::<DavProppatchOutcome, Vec<DavPropertyElement>>::new();
     for (outcome, property) in outcomes {
-        let protected = outcome == DavProppatchOutcome::Protected;
-        groups
-            .entry((outcome.status().as_u16(), protected))
-            .or_default()
-            .push(property.into());
+        groups.entry(outcome).or_default().push(property.into());
     }
     DavMultiStatusItem::properties(
         href,
         groups
             .into_iter()
-            .map(|((status, protected), properties)| DavPropStat {
-                status,
+            .map(|(outcome, properties)| DavPropStat {
+                status: outcome.status().as_u16(),
                 properties,
-                error: protected.then_some(DavErrorCondition::CannotModifyProtectedProperty),
+                error: matches!(outcome, DavProppatchOutcome::Protected)
+                    .then_some(DavErrorCondition::CannotModifyProtectedProperty),
             })
             .collect(),
     )
