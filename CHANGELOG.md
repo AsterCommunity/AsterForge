@@ -2312,6 +2312,38 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedSecretsReport` is no longer `Clone`.
   - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
     `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
+- **One credentialed URL type, `aster_forge_utils::url::CredentialedUrl` (breaking,
+  `aster_forge_utils`, `aster_forge_db`, `aster_forge_redis`, `aster_forge_cache`,
+  `aster_forge_events`, `aster_forge_config`, #626)** — `aster_forge_db::DatabaseUrl`,
+  `aster_forge_redis::RedisEndpoint`, `aster_forge_cache::CacheEndpoint` and
+  `aster_forge_config::ConfigSyncEndpoint` were one shape, `Url(String) | Credentials { base_url,
+  username, password }`, with four redacting `Debug`s and four resolutions. They are one type,
+  with no aliases: serde (utils feature `serde`: a string or a table; the table refuses any key
+  but `base_url`, `username` and `password`, naming it, so a misspelled `pasword` no longer
+  connects without a password; the `Credentials` form never serializes its username or
+  password, the `Url` form serializes as written, so a loaded configuration must never be
+  serialized into output), a
+  redacting `Debug`, `Default` (an empty `Url`), `From<String>` / `From<&str>`, `as_url()`,
+  `is_blank()` and `resolve(field)`. **Configuration files and environment variables are
+  unchanged**: the same string or inline table, the same keys.
+  - Removed with the types: the `url()` / `credentials()` constructors and `as_url_mut()` (match
+    on `CredentialedUrl::Url`). A credentialed database URL is the
+    `CredentialedUrl::Credentials { base_url, username, password }` literal in `DatabaseConfig`'s
+    `url` (#611 removed `DatabaseConfig::new` and `with_credentials`).
+  - `aster_forge_redis::client(&endpoint, field)` takes the configuration key it reports.
+    `RedisEventBus::from_url` + `::from_credentials` are one `RedisEventBus::open(&endpoint,
+    field, topic)`, and `RedisConfigChangeNotifier::from_url` + `::from_credentials` one
+    `RedisConfigChangeNotifier::open(&endpoint, field, topic)`.
+  - A blank URL (the `Default`) never starts a component: the database (`EmptyUrl`, now naming
+    `database.url`), the cache (`cache.endpoint`; `FallbackToMemory` does not start on the
+    fallback for it), config sync (`config_sync.endpoint`), a Redis client and an event bus all
+    refuse it with the configuration key.
+  - Product adoption (Drive, Ygg, Gate; ACME uses none): rename the types in
+    `src/config/schema.rs` / `deployment.rs` / `loader.rs` and the CLI database helpers; replace
+    the `cache_endpoint_is_blank` / `config_sync_endpoint_is_blank` helpers with `is_blank()`;
+    Gate `src/config/loader.rs:102` `as_url_mut()` becomes `if let CredentialedUrl::Url(url) =
+    &mut config.database.url`; Drive `src/services/events/storage_change/transport.rs:29` becomes
+    `RedisEventBus::open(&config.endpoint, "config_sync.endpoint", topic)`.
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.

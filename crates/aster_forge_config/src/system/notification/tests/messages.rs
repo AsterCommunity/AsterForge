@@ -1,6 +1,7 @@
 //! Notifiers, reload messages and the config sync configuration and runtime.
 
 use super::*;
+use aster_forge_utils::url::CredentialedUrl;
 
 #[tokio::test]
 async fn in_memory_notifier_publish_without_subscribers_is_ok() {
@@ -99,7 +100,7 @@ fn config_sync_config_defaults_to_disabled() {
 
     assert!(!config.enabled());
     assert_eq!(config.backend, ConfigSyncBackend::Disabled);
-    assert_eq!(config.endpoint, ConfigSyncEndpoint::default());
+    assert_eq!(config.endpoint, CredentialedUrl::default());
 }
 
 #[test]
@@ -113,16 +114,16 @@ fn config_sync_config_deserializes_structured_credentials_and_redacts_debug() {
 
     assert_eq!(
         config.endpoint,
-        ConfigSyncEndpoint::credentials(
-            "redis://cache.example/0",
-            Some(raw_username.to_string()),
-            Some(raw_password.to_string()),
-        )
+        CredentialedUrl::Credentials {
+            base_url: "redis://cache.example/0".into(),
+            username: Some(raw_username.to_string()),
+            password: Some(raw_password.to_string())
+        }
     );
     let debug = format!("{config:?}");
     assert!(!debug.contains(raw_username));
     assert!(!debug.contains(raw_password));
-    assert!(debug.contains("ConfigSyncEndpoint::Credentials(<redacted>)"));
+    assert!(debug.contains("CredentialedUrl::Credentials(<redacted>)"));
 
     let serialized = serde_json::to_string(&config).unwrap();
     assert!(serialized.contains("redis://cache.example/0"));
@@ -200,7 +201,7 @@ fn a_configured_topic_is_refused_with_the_fix() {
             .expect("no topic");
     assert_eq!(
         config.endpoint,
-        ConfigSyncEndpoint::from("redis://cache.example/2")
+        CredentialedUrl::from("redis://cache.example/2")
     );
 }
 
@@ -214,7 +215,7 @@ fn the_reload_topic_derives_from_the_namespace() {
     };
     let redis = ConfigSyncConfig {
         backend: ConfigSyncBackend::Redis,
-        endpoint: ConfigSyncEndpoint::from("redis://127.0.0.1:6379/0"),
+        endpoint: CredentialedUrl::from("redis://127.0.0.1:6379/0"),
     };
     let Err(error) = build_config_sync_runtime(&redis, namespace(115), rid("a")) else {
         panic!("a 129-byte reload topic must be refused");
@@ -230,5 +231,49 @@ fn the_reload_topic_derives_from_the_namespace() {
     if cfg!(feature = "redis-pubsub") {
         build_config_sync_runtime(&redis, namespace(114), rid("a"))
             .expect("a 128-byte reload topic");
+    }
+}
+
+/// A Redis config sync without an endpoint (the default, whitespace, or a blank base URL) is a
+/// configuration error naming the key, both when the configuration is validated and when the
+/// runtime is built: it never starts (#626).
+#[cfg(feature = "redis-pubsub")]
+#[test]
+fn a_blank_redis_endpoint_refuses_startup_naming_the_field() {
+    use crate::ValidatableConfig;
+    for (endpoint, field) in [
+        (CredentialedUrl::default(), "config_sync.endpoint"),
+        (CredentialedUrl::from(" "), "config_sync.endpoint"),
+        (
+            CredentialedUrl::Credentials {
+                base_url: String::new(),
+                username: None,
+                password: Some("secret".to_owned()),
+            },
+            "config_sync.endpoint.base_url",
+        ),
+    ] {
+        let config = ConfigSyncConfig {
+            backend: ConfigSyncBackend::Redis,
+            endpoint,
+        };
+        let error = config.validate().expect_err("validate");
+        assert!(
+            matches!(&error, ConfigCoreError::InvalidSetting { field: refused, .. } if *refused == field),
+            "{field}: {error:?}"
+        );
+        // Building the runtime refuses it too: the endpoint's own check names the key.
+        let error = build_config_sync_runtime(&config, TEST_NAMESPACE, rid("a"))
+            .err()
+            .expect("build refuses it");
+        let chain = std::iter::successors(Some(&error as &dyn std::error::Error), |error| {
+            error.source()
+        })
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+        assert!(chain.contains("config_sync.endpoint"), "{chain}");
+        assert!(chain.contains("must not be empty"), "{chain}");
+        assert!(!chain.contains("secret"), "{chain}");
     }
 }

@@ -94,7 +94,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 核心类型：
 
 - `DatabaseConfig::opener()` 返回的 builder `DatabaseOpen`
-- `DatabaseConfig`、`DatabaseConfigInput`、`DatabaseUrl`
+- `DatabaseConfig`、`DatabaseConfigInput`（URL 类型是 `aster_forge_utils::url::CredentialedUrl`）
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
 - `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`）和 `DbPoolMetric`
@@ -190,7 +190,7 @@ db.execute_unprepared_sql(
   共享的 clippy 禁用清单会在 aster-automation 合入对应条目后强制这一点（aster-automation#15）。
 - `aster_forge_test` 在 `aster_forge_db` 之下，不能依赖它；它的管理连接（建库、删库）用 `execute_raw`，不记指标。
 
-`DatabaseConfig` 从产品配置段 `DatabaseConfigInput::resolve` 得到（见下一节），或者直接写结构体字面量（#611 起没有 `new` / `with_credentials` 构造函数）。`url` 是 `DatabaseUrl`：完整 URL 是正常的写法，凭据要自己 percent-encode：
+`DatabaseConfig` 从产品配置段 `DatabaseConfigInput::resolve` 得到（见下一节），或者直接写结构体字面量（#611 起没有 `new` / `with_credentials` 构造函数）。`url` 是 `aster_forge_utils::url::CredentialedUrl`：完整 URL 是正常的写法，凭据要自己 percent-encode：
 
 ```rust
 let config = aster_forge_db::DatabaseConfig {
@@ -205,11 +205,11 @@ let writer = config.opener().open().await?;
 userinfo，原始凭据不需要 trim 或预编码：
 
 ```rust
-let url = aster_forge_db::DatabaseUrl::credentials(
-    "postgres://db.example:5432/app?sslmode=require",
-    Some("app-user".to_string()),
-    Some(raw_password),
-);
+let url = aster_forge_utils::url::CredentialedUrl::Credentials {
+    base_url: "postgres://db.example:5432/app?sslmode=require".into(),
+    username: Some("app-user".to_string()),
+    password: Some(raw_password),
+};
 ```
 
 ### 作为产品配置段
@@ -218,11 +218,11 @@ let url = aster_forge_db::DatabaseUrl::credentials(
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `url` | `None` | `Option<DatabaseUrl>`；默认值属于产品（各自的 SQLite 路径） |
+| `url` | `None` | `Option<aster_forge_utils::url::CredentialedUrl>`；默认值属于产品（各自的 SQLite 路径） |
 | `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
 | `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
 
-整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `CredentialedUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
 
 ```rust
 // config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
@@ -232,13 +232,10 @@ let writer = database.opener().open().await?;
 
 `aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
 
-`DatabaseUrl::Url` 与 `DatabaseUrl::Credentials` 是互斥模式；完整 URL 不会再次编码。
-`DatabaseUrl` 支持 untagged serde，因此产品配置可以继续使用字符串 URL，或使用包含
-`base_url`、username/password 的结构化输入。结构化输入再次序列化时只保留 `base_url`，
-不会输出原始凭据。
+URL 是 `aster_forge_utils::url::CredentialedUrl`（见 `aster_forge_utils` 文档，#626 取代了 `DatabaseUrl`）：`Url` 与 `Credentials` 是互斥模式，完整 URL 不会再次编码；untagged serde，产品配置可以继续使用字符串 URL，或使用包含 `base_url`、username/password 的结构化输入；再次序列化时只保留 `base_url`，不会输出原始凭据。
 SQLite 继续使用完整 URL 模式，路径和 reader/writer pool 行为不变。结构化配置错误在进入
 retry loop 前返回 `DbConfigProblem`（`validate`、`resolve` 直接返回它，`open` 包在 `DbOpenError::Config` 里）：`EmptyUrl`、`BaseUrl`（base URL
-接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`、`UnsupportedUrlScheme`、`BackendNotCompiled`、`TlsNotCompiled`。`DatabaseUrl` 的 `Debug` 会脱敏，但产品仍然不能
+接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`、`UnsupportedUrlScheme`、`BackendNotCompiled`、`TlsNotCompiled`。`CredentialedUrl` 的 `Debug` 会脱敏，但产品仍然不能
 记录解析后含凭据的 URL 或把它放进 health detail。
 
 使用 `aster_forge_runtime::AsterRuntime` component 模式的产品用 `aster_forge_runtime` 的 `db` feature 把数据库句柄注册成 runtime component（`aster_forge_runtime::database_component_after(...)`，见 `aster_forge_runtime` 文档“数据库组件”）。生命周期适配器在 runtime 一侧，这样 L0 的 db 不依赖 runtime（RFC 0001，#180）。
@@ -1226,4 +1223,4 @@ let others = OtherDbStore::connect(&ready, ())?;
 
 ## 连接错误脱敏
 
-连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`DatabaseUrl::Debug` 的既有脱敏保持有效。
+连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`CredentialedUrl` 的 `Debug` 脱敏保持有效。
