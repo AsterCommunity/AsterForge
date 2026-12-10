@@ -343,9 +343,63 @@ pub fn build_proppatch_item(
         href,
         groups
             .into_iter()
-            .map(|(status, properties)| DavPropStat { status, properties })
+            .map(|(status, properties)| {
+                let mut propstat = DavPropStat::new(status, properties);
+                // #661: protected-property 403s carry the RFC 3253 §1.6 /
+                // RFC 4331 §3–§4 precondition in the group's DAV:error.
+                if status == StatusCode::FORBIDDEN.as_u16() {
+                    propstat = propstat
+                        .with_error(DavErrorCondition::CannotModifyProtectedProperty);
+                }
+                propstat
+            })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod protected_property_tests {
+    use super::*;
+
+    fn el(name: &str) -> DavXmlElement {
+        DavXmlElement::new(name)
+    }
+
+    #[test]
+    fn rfc3253_1_6_protected_403_group_carries_cannot_modify_condition() {
+        let item = build_proppatch_item(
+            "/res".to_owned(),
+            [
+                (403, el("D:getetag")),
+                (424, el("D:displayname")),
+            ],
+        );
+        let forbidden = item
+            .propstats
+            .iter()
+            .find(|g| g.status == 403)
+            .expect("403 group");
+        assert_eq!(
+            forbidden.error,
+            Some(DavErrorCondition::CannotModifyProtectedProperty)
+        );
+        // The 424 group stays bare.
+        let dependent = item
+            .propstats
+            .iter()
+            .find(|g| g.status == 424)
+            .expect("424 group");
+        assert_eq!(dependent.error, None);
+    }
+
+    #[test]
+    fn rfc4331_3_4_non_403_groups_have_no_error_condition() {
+        let item = build_proppatch_item(
+            "/res".to_owned(),
+            [(200, el("D:displayname")), (404, el("D:getetag"))],
+        );
+        assert!(item.propstats.iter().all(|g| g.error.is_none()));
+    }
 }
 
 /// Builds the 207 XML response for PROPFIND or PROPPATCH items.
@@ -425,16 +479,10 @@ fn propstat_groups(
 ) -> Vec<DavPropStat> {
     let mut groups = Vec::with_capacity(2);
     if !ok.is_empty() {
-        groups.push(DavPropStat {
-            status: 200,
-            properties: ok,
-        });
+        groups.push(DavPropStat::new(200, ok));
     }
     if !missing.is_empty() {
-        groups.push(DavPropStat {
-            status: 404,
-            properties: missing,
-        });
+        groups.push(DavPropStat::new(404, missing));
     }
     groups
 }

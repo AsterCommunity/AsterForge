@@ -20,6 +20,23 @@ pub struct DavPropStat {
     pub status: u16,
     /// Ordered property elements.
     pub properties: Vec<DavPropertyElement>,
+    /// Optional precondition carried as `<D:error>` in this propstat
+    /// (RFC 4918 §14.5 allows `error` in a propstat; #661 uses it for the
+    /// 403 protected-property group).
+    pub error: Option<DavErrorCondition>,
+}
+
+impl DavPropStat {
+    #[must_use]
+    pub fn new(status: u16, properties: Vec<DavPropertyElement>) -> Self {
+        Self { status, properties, error: None }
+    }
+
+    #[must_use]
+    pub fn with_error(mut self, error: DavErrorCondition) -> Self {
+        self.error = Some(error);
+        self
+    }
 }
 
 /// `WebDAV` precondition or postcondition carried inside `<D:error>`.
@@ -54,6 +71,10 @@ pub enum DavErrorCondition {
     /// RFC 4331 `quota-not-exceeded` precondition: "the request MUST NOT cause the allocated quota
     /// to be exceeded" ([§6](https://www.rfc-editor.org/rfc/rfc4331#section-6)).
     QuotaNotExceeded,
+    /// RFC 3253 §1.6 / RFC 4331 §3–§4 `cannot-modify-protected-property`
+    /// precondition: a PROPPATCH tried to set a protected live property
+    /// (including the quota properties). Carried by the 403 `propstat`.
+    CannotModifyProtectedProperty,
 }
 
 /// One `<D:response>` entry in a multistatus response.
@@ -302,6 +323,9 @@ pub(crate) fn error_condition_parts(condition: &DavErrorCondition) -> (&'static 
         DavErrorCondition::CannotRenameVersion => ("cannot-rename-version", None),
         DavErrorCondition::NoVersionDelete => ("no-version-delete", None),
         DavErrorCondition::QuotaNotExceeded => ("quota-not-exceeded", None),
+        DavErrorCondition::CannotModifyProtectedProperty => {
+            ("cannot-modify-protected-property", None)
+        }
     }
 }
 

@@ -208,10 +208,7 @@ fn property_names<V: DavLivePropertyValueSnapshot>(
     Ok(if names.is_empty() {
         Vec::new()
     } else {
-        vec![DavPropStat {
-            status: 200,
-            properties: names,
-        }]
+        vec![DavPropStat::new(200, names)]
     })
 }
 

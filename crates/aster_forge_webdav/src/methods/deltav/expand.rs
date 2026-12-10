@@ -16,7 +16,8 @@ use crate::{
     },
     wire::response::DavResponse,
     wire::xml::response::{
-        DavMultiStatusItem, DavPropStat, dav_element, dav_property_name_element, dav_text_element,
+        DavMultiStatusItem, DavPropStat, dav_element, dav_error_element,
+        dav_property_name_element, dav_text_element,
     },
     wire::xml::{
         DavComposeError, DavPropertyElement, DavRequestedProperty, DavXmlElement, DavXmlError,
@@ -221,7 +222,7 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
                 href,
                 groups
                     .into_iter()
-                    .map(|(status, properties)| DavPropStat { status, properties })
+                    .map(|(status, properties)| DavPropStat::new(status, properties))
                     .collect(),
             ))
         }
@@ -415,6 +416,10 @@ fn nested_response_element(item: DavMultiStatusItem) -> DavXmlElement {
             "status",
             status_line(propstat.status),
         )));
+        // #661: propstat-carried precondition (e.g. protected-property 403).
+        if let Some(condition) = &propstat.error {
+            element.children.push(DavXmlNode::Element(dav_error_element(condition)));
+        }
         response.children.push(DavXmlNode::Element(element));
     }
     response

@@ -530,6 +530,12 @@ fn write_propstat<W: Write>(
     }
     writer.end_element()?;
     write_status(writer, propstat.status)?;
+    // RFC 4918 §14.5: a propstat may carry an `error` element after its
+    // status. #661: the 403 protected-property group carries
+    // `<DAV:cannot-modify-protected-property/>` here.
+    if let Some(error) = &propstat.error {
+        write_error(writer, error)?;
+    }
     Ok(writer.end_element()?)
 }
 
