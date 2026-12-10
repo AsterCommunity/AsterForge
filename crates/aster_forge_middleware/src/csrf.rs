@@ -267,45 +267,93 @@ pub(crate) fn ensure_headers_allowed(
     ))
 }
 
-/// The trusted origin of a request and the origins it may come from: the product's own
-/// configuration, never the request's `Host`, `Forwarded` or `X-Forwarded-*` headers (#615).
-/// Both adapters take it the same way, so a deployment behind a proxy states its public origin
-/// once, for Actix and Axum alike.
+/// Where a request may come from: the service's own origin and further trusted origins. Both
+/// adapters take it the same way (#615 follow-up).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestSourcePolicy {
-    /// The scheme browsers use to reach the service (`https` behind a TLS-terminating proxy).
-    pub scheme: String,
-    /// The host and port browsers use to reach the service.
-    pub host: String,
+    /// The service's own origin.
+    pub own_origin: OwnOrigin,
     /// Further trusted origins, already normalized (the public site, a separate frontend).
     pub public_site_origins: Vec<String>,
     /// Whether a trusted `Origin` or `Referer` is required.
     pub mode: RequestSourceMode,
 }
 
+/// The service's own origin, which a request's `Origin` or `Referer` may name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnOrigin {
+    /// The product's configured public origin: the scheme and host browsers use (`https` behind
+    /// a TLS-terminating proxy). Use it once the product has one; then the request's `Host` is
+    /// not trusted.
+    Configured {
+        /// The scheme browsers use to reach the service.
+        scheme: String,
+        /// The host and port browsers use to reach the service.
+        host: String,
+    },
+    /// The host the request arrived with: its `Host` header (the URI authority over HTTP/2),
+    /// never `Forwarded` or `X-Forwarded-*`. For a product without a configured public origin
+    /// yet (a fresh install, before the admin sets the public URL): an `Origin` or `Referer`
+    /// whose host and port equal it, over `http` or `https`, is the service's own.
+    ///
+    /// This is sound against CSRF: a cross-site page cannot set `Host`, and the forwarded headers
+    /// it could name are never read. Behind a proxy that rewrites `Host`, it refuses (configure
+    /// the public origin); it never lets a foreign origin through. Trust in `Host` is unsafe for
+    /// building URLs, not for this comparison.
+    RequestHost,
+}
+
 /// Checks a request's `Origin`, `Referer` and `Sec-Fetch-Site` values (`None` when absent; an
-/// opaque non-UTF-8 value is passed as `"\u{fffd}"`, which never validates) against `policy`.
-/// The one source check both adapters translate their requests into.
+/// opaque non-UTF-8 value is passed as `"\u{fffd}"`, which never validates) against `policy`;
+/// `request_host` is the host the request arrived with (its `Host` header, or the URI authority),
+/// read by the adapter. The one source check both adapters translate their requests into.
 ///
 /// # Errors
 ///
-/// Returns [`CsrfError`] when the policy's origin is malformed, or a header is too long,
-/// malformed, missing when required, or untrusted.
-pub fn ensure_request_source(
+/// Returns [`CsrfError`] when the own origin is malformed, or a header is too long, malformed,
+/// missing when required, or untrusted.
+pub(crate) fn ensure_request_source(
     origin: Option<&str>,
     referer: Option<&str>,
     sec_fetch_site: Option<&str>,
     policy: &RequestSourcePolicy,
+    request_host: Option<&str>,
 ) -> Result<()> {
-    let own = request_origin(&policy.scheme, &policy.host)?;
+    let trusted = match &policy.own_origin {
+        OwnOrigin::Configured { scheme, host } => Some((request_origin(scheme, host)?, None)),
+        OwnOrigin::RequestHost => match request_host {
+            Some(host) => Some((
+                request_origin("https", host)?,
+                Some(request_origin("http", host)?),
+            )),
+            // No host to compare: only the public origins are trusted.
+            None => None,
+        },
+    };
+    let (own, other_scheme) = trusted.unwrap_or_default();
+    let mut public_site_origins = std::borrow::Cow::Borrowed(policy.public_site_origins.as_slice());
+    if let Some(other) = other_scheme {
+        public_site_origins.to_mut().push(other);
+    }
     ensure_headers_allowed(
         origin,
         referer,
         sec_fetch_site,
         &own,
-        &policy.public_site_origins,
+        &public_site_origins,
         policy.mode,
     )
+}
+
+/// The host a request arrived with: its `Host` header, else the URI authority (HTTP/2's
+/// `:authority`). Never a forwarded header.
+pub(crate) fn arrival_host<'a>(
+    host_header: Option<&'a [u8]>,
+    uri_authority: Option<&'a str>,
+) -> Option<&'a str> {
+    host_header
+        .map(|value| std::str::from_utf8(value).unwrap_or("\u{fffd}"))
+        .or(uri_authority)
 }
 
 /// Logs a CSRF refusal at DEBUG: its reason, never the token or a header value.

@@ -1,5 +1,5 @@
 use super::{CsrfConfig, CsrfTokenNames, csrf};
-use crate::csrf::{RequestSourceMode, RequestSourcePolicy};
+use crate::csrf::{OwnOrigin, RequestSourceMode, RequestSourcePolicy};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -12,8 +12,10 @@ use tower::ServiceExt;
 
 fn policy() -> RequestSourcePolicy {
     RequestSourcePolicy {
-        scheme: "https".into(),
-        host: "api.example.com".into(),
+        own_origin: OwnOrigin::Configured {
+            scheme: "https".into(),
+            host: "api.example.com".into(),
+        },
         public_site_origins: vec!["https://panel.example.com".into()],
         mode: RequestSourceMode::Required,
     }
@@ -318,7 +320,10 @@ async fn optional_mode_still_rejects_opaque_and_oversized_headers() {
 #[tokio::test]
 async fn trusted_scheme_host_are_bounded_and_cannot_be_forged_by_headers() {
     let mut source = policy();
-    source.scheme = "x".repeat(17);
+    source.own_origin = OwnOrigin::Configured {
+        scheme: "x".repeat(17),
+        host: "api.example.com".to_owned(),
+    };
     let req = || {
         Request::builder()
             .method("POST")
@@ -335,7 +340,10 @@ async fn trusted_scheme_host_are_bounded_and_cannot_be_forged_by_headers() {
         "RequestSchemeInvalid"
     );
     let mut source = policy();
-    source.host = "a".repeat(513);
+    source.own_origin = OwnOrigin::Configured {
+        scheme: "https".to_owned(),
+        host: "a".repeat(513),
+    };
     assert_eq!(
         result(app(CsrfTokenNames::default(), source), req())
             .await

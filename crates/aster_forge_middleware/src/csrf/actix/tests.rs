@@ -3,12 +3,14 @@ use actix_web::cookie_0_18::Cookie;
 use crate::csrf::{CSRF_COOKIE, CSRF_HEADER, CsrfErrorKind};
 
 use super::{CsrfTokenNames, ensure_double_submit_token, ensure_request_source_allowed};
-use crate::csrf::{RequestSourceMode, RequestSourcePolicy, ensure_headers_allowed};
+use crate::csrf::{OwnOrigin, RequestSourceMode, RequestSourcePolicy, ensure_headers_allowed};
 
 fn policy(scheme: &str, host: &str, mode: RequestSourceMode) -> RequestSourcePolicy {
     RequestSourcePolicy {
-        scheme: scheme.to_owned(),
-        host: host.to_owned(),
+        own_origin: OwnOrigin::Configured {
+            scheme: scheme.to_owned(),
+            host: host.to_owned(),
+        },
         public_site_origins: Vec::new(),
         mode,
     }

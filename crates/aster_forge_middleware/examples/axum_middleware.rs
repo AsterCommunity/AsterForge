@@ -8,9 +8,9 @@ use aster_forge_middleware::cors::axum::{RuntimeCorsConfig, runtime_cors};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::csrf::RequestSourcePolicy;
 use aster_forge_middleware::csrf::axum::{CsrfConfig, csrf};
 use aster_forge_middleware::csrf::{CsrfTokenNames, RequestSourceMode};
+use aster_forge_middleware::csrf::{OwnOrigin, RequestSourcePolicy};
 use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit};
 use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_middleware::request_id::axum::request_id;
@@ -26,8 +26,10 @@ use std::{
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = RequestSourcePolicy {
-        scheme: "http".into(),
-        host: "127.0.0.1:3000".into(),
+        own_origin: OwnOrigin::Configured {
+            scheme: "http".into(),
+            host: "127.0.0.1:3000".into(),
+        },
         public_site_origins: vec!["http://localhost:5173".into()],
         mode: RequestSourceMode::Required,
     };

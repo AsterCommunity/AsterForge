@@ -104,8 +104,10 @@ async fn main() -> io::Result<()> {
         csrf_names: CsrfTokenNames::new("example_csrf", "X-Example-CSRF")
             .map_err(io::Error::other)?,
         request_source: RequestSourcePolicy {
-            scheme: "http".into(),
-            host: "127.0.0.1:3000".into(),
+            own_origin: OwnOrigin::Configured {
+                scheme: "http".into(),
+                host: "127.0.0.1:3000".into(),
+            },
             public_site_origins: vec!["http://localhost:5173".into()],
             mode: RequestSourceMode::Required,
         },

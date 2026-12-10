@@ -33,16 +33,18 @@ pub fn ensure_double_submit_token(
     )
 }
 
-/// Checks the source headers of a request against `policy`, the product's trusted request
-/// origin and public origins ([`RequestSourcePolicy`]), like the Actix adapter. Opaque non-UTF-8
-/// headers are invalid, including in optional mode.
+/// Checks the source headers of a request against `policy` ([`RequestSourcePolicy`]), like the
+/// Actix adapter. Under [`OwnOrigin::RequestHost`](crate::csrf::OwnOrigin::RequestHost) the own
+/// origin is the `Host` header (or the URI authority); forwarded headers are never read. Opaque
+/// non-UTF-8 headers are invalid, including in optional mode.
 ///
 /// # Errors
 /// Returns a classified error for malformed, missing or untrusted source values.
-pub fn ensure_request_source_allowed(
-    headers: &HeaderMap,
+pub fn ensure_request_source_allowed<B>(
+    request: &http::Request<B>,
     policy: &RequestSourcePolicy,
 ) -> crate::csrf::Result<()> {
+    let headers = request.headers();
     let value = |name| {
         headers
             .get(name)
@@ -53,6 +55,12 @@ pub fn ensure_request_source_allowed(
         value("referer"),
         value("sec-fetch-site"),
         policy,
+        crate::csrf::arrival_host(
+            headers
+                .get(http::header::HOST)
+                .map(http::HeaderValue::as_bytes),
+            request.uri().authority().map(http::uri::Authority::as_str),
+        ),
     )
 }
 
@@ -93,7 +101,7 @@ pub async fn csrf(State(config): State<CsrfConfig>, request: Request, next: Next
             Ok(policy) => policy,
             Err(response) => return response,
         };
-        let result = ensure_request_source_allowed(request.headers(), &policy)
+        let result = ensure_request_source_allowed(&request, &policy)
             .and_then(|()| ensure_double_submit_token(request.headers(), &config.names));
         if let Err(error) = result {
             return (config.map_error)(error);

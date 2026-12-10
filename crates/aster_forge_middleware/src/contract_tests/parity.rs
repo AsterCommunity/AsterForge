@@ -12,7 +12,9 @@ use axum::{Router, body::Body, extract::ConnectInfo, middleware, response::IntoR
 use http::{Request, StatusCode};
 use tower::ServiceExt;
 
-use crate::csrf::{CsrfErrorKind, CsrfTokenNames, RequestSourceMode, RequestSourcePolicy};
+use crate::csrf::{
+    CsrfErrorKind, CsrfTokenNames, OwnOrigin, RequestSourceMode, RequestSourcePolicy,
+};
 use crate::rate_limit::{RateLimitRejection, RateLimitRejectionReason};
 
 fn trusted() -> TrustedProxies {
@@ -170,8 +172,10 @@ type SourceCase = (
 
 fn source_policy(mode: RequestSourceMode) -> RequestSourcePolicy {
     RequestSourcePolicy {
-        scheme: "https".to_owned(),
-        host: "forge.example.com".to_owned(),
+        own_origin: OwnOrigin::Configured {
+            scheme: "https".to_owned(),
+            host: "forge.example.com".to_owned(),
+        },
         public_site_origins: vec!["https://panel.example.com".to_owned()],
         mode,
     }
@@ -231,14 +235,94 @@ fn csrf_source_checks_decide_alike() {
         )
         .err()
         .map(|error| error.kind());
-        let axum = crate::csrf::axum::ensure_request_source_allowed(
-            axum_request(parts).headers(),
+        let axum = crate::csrf::axum::ensure_request_source_allowed(&axum_request(parts), &policy)
+            .err()
+            .map(|error| error.kind());
+        assert_eq!(actix, axum, "{headers:?}");
+        assert_eq!(actix, expected, "{headers:?}");
+    }
+}
+
+/// [`OwnOrigin::RequestHost`] (a product without a configured public origin yet): on both stacks
+/// an `Origin` or `Referer` on the host the request arrived with passes, over `http` or `https`;
+/// a cross-site origin is refused; `X-Forwarded-Host` and `Forwarded` naming the attacker are
+/// never read; and without a `Host` only the public origins are trusted.
+#[test]
+fn csrf_request_host_decides_alike() {
+    let policy = RequestSourcePolicy {
+        own_origin: OwnOrigin::RequestHost,
+        public_site_origins: vec!["https://panel.example.com".to_owned()],
+        mode: RequestSourceMode::Required,
+    };
+    let cases: [(&[(&str, &str)], Option<CsrfErrorKind>); 8] = [
+        (
+            &[
+                ("host", "forge.local:8080"),
+                ("origin", "http://forge.local:8080"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("host", "forge.example.com"),
+                ("origin", "https://forge.example.com"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("host", "forge.example.com"),
+                ("referer", "https://forge.example.com/admin/settings"),
+            ],
+            None,
+        ),
+        (
+            &[
+                ("host", "forge.example.com"),
+                ("origin", "https://evil.example"),
+            ],
+            Some(CsrfErrorKind::RequestOriginUntrusted),
+        ),
+        // A different port is a different origin.
+        (
+            &[
+                ("host", "forge.example.com"),
+                ("origin", "https://forge.example.com:8443"),
+            ],
+            Some(CsrfErrorKind::RequestOriginUntrusted),
+        ),
+        (
+            &[
+                ("host", "forge.example.com"),
+                ("x-forwarded-host", "evil.example"),
+                ("forwarded", "host=evil.example;proto=https"),
+                ("origin", "https://evil.example"),
+            ],
+            Some(CsrfErrorKind::RequestOriginUntrusted),
+        ),
+        // No host to compare: the request's origin is not its own, the public origin still is.
+        (
+            &[("origin", "https://forge.example.com")],
+            Some(CsrfErrorKind::RequestOriginUntrusted),
+        ),
+        (&[("origin", "https://panel.example.com")], None),
+    ];
+    for (headers, expected) in cases {
+        let parts = Parts {
+            peer: Some("10.0.0.5:1234"),
+            headers,
+        };
+        let actix = crate::csrf::actix::ensure_request_source_allowed(
+            &actix_request(parts).to_http_request(),
             &policy,
         )
         .err()
         .map(|error| error.kind());
-        assert_eq!(actix, axum, "{headers:?}");
-        assert_eq!(actix, expected, "{headers:?}");
+        let axum = crate::csrf::axum::ensure_request_source_allowed(&axum_request(parts), &policy)
+            .err()
+            .map(|error| error.kind());
+        assert_eq!(actix, expected, "actix {headers:?}");
+        assert_eq!(axum, expected, "axum {headers:?}");
     }
 }
 

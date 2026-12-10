@@ -24,10 +24,10 @@ pub fn ensure_double_submit_token(req: &HttpRequest, names: &CsrfTokenNames) -> 
     )
 }
 
-/// Validates the source headers of an Actix request against `policy`, the product's trusted
-/// request origin and public origins ([`RequestSourcePolicy`]), like the Axum adapter. The
-/// connection's `Host` and forwarded headers are never trusted. Middleware on a `ServiceRequest`
-/// passes `req.request()`.
+/// Validates the source headers of an Actix request against `policy` ([`RequestSourcePolicy`]),
+/// like the Axum adapter. Under [`OwnOrigin::RequestHost`](crate::csrf::OwnOrigin::RequestHost)
+/// the own origin is the `Host` header (or the URI authority); forwarded headers are never read.
+/// Middleware on a `ServiceRequest` passes `req.request()`.
 ///
 /// # Errors
 ///
@@ -42,6 +42,14 @@ pub fn ensure_request_source_allowed(
         header_value(req, header::REFERER),
         header_value(req, header::HeaderName::from_static("sec-fetch-site")),
         policy,
+        crate::csrf::arrival_host(
+            req.headers()
+                .get(header::HOST)
+                .map(header::HeaderValue::as_bytes),
+            req.uri()
+                .authority()
+                .map(actix_web::http::uri::Authority::as_str),
+        ),
     )
 }
 

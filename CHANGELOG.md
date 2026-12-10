@@ -1808,16 +1808,18 @@ cutover: stop old instances before the new one migrates. (#139)
     `connection_info()`, which trusted the request's `Host`, `Forwarded` and `X-Forwarded-*`
     headers. CORS: `cors::actix::RuntimeCorsConfig::request_origin(resolver)` (default `None`,
     no same-origin bypass), as on Axum. CSRF: `csrf::actix::ensure_request_source_allowed(
-    &HttpRequest, &RequestSourcePolicy)`, as on Axum; `RequestSourcePolicy { scheme, host,
-    public_site_origins, mode }` moves to `csrf` and `csrf::ensure_request_source` is the check
-    both translate into. AsterDrive `src/api/middleware/auth.rs:80` and
+    &HttpRequest, &RequestSourcePolicy)`, as on Axum (whose function now takes the request, not
+    its headers); `RequestSourcePolicy { own_origin, public_site_origins, mode }` moves to `csrf`.
+    `OwnOrigin::Configured { scheme, host }` is the product's configured public origin;
+    `OwnOrigin::RequestHost` is the `Host` the request arrived with (never `Forwarded` /
+    `X-Forwarded-*`), for a product without a configured public origin yet, so a fresh install
+    can still log in and save its public URL. AsterDrive `src/api/middleware/auth.rs:80` and
     `src/api/routes/auth/{external_auth,mfa}.rs`, and AsterYggdrasil
-    `src/api/middleware/csrf/mod.rs:108-128`, build one `RequestSourcePolicy` at startup from their
-    configured public site URL (scheme and host) and public origins, and pass it; their
-    `RuntimeCorsConfig` (Drive `src/api/middleware/cors/mod.rs:19`, Ygg `:52`) adds
-    `.request_origin(|_| Ok(Some(public_origin.clone())))` so the SPA served from that origin
-    keeps passing. Behind a proxy this is the configuration they need; before, any client could
-    claim a same origin by sending `X-Forwarded-Host`.
+    `src/api/middleware/csrf/mod.rs:108-128`, build the policy from their runtime public site URL
+    (`Configured`) or, while it is empty (the default), `RequestHost`; their `RuntimeCorsConfig`
+    (Drive `src/api/middleware/cors/mod.rs:19`, Ygg `:52`) adds a `.request_origin(..)` that
+    returns the configured origin, or the request's `Origin` when its host equals the `Host`.
+    Before, any client could claim a same origin by sending `X-Forwarded-Host`.
   - **The IP rate limit's rejection is the same value.** The Actix rejection factory and
     `RateLimitKeyExtractor::exceed_rate_limit_response` receive the `RateLimitRejection` (wait and
     reason: `QuotaExhausted` / `NoDecision`) instead of the seconds, like the Axum mapper; the
