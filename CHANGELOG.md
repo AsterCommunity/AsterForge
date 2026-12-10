@@ -1871,7 +1871,9 @@ cutover: stop old instances before the new one migrates. (#139)
     locking reads, `ensure_locked`, `_in` writes, savepoints and nested boundaries refuse it at
     compile time. On `SQLite` a snapshot holds no writer lock, so a lock there protected nothing;
     on `PostgreSQL` it failed in the `READ ONLY` transaction. Reads written over
-    `C: ConnectionTrait` take the snapshot unchanged.
+    `C: ConnectionTrait` take the snapshot unchanged; streaming (`StreamTrait`) inside a
+    snapshot is no longer available. A raw write through `ConnectionTrait` still compiles there
+    and never persists.
   - Clippy refuses the rest of the lock family in Forge: sea-orm `QuerySelect::{lock,
     lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared,
     lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`

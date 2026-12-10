@@ -16,12 +16,17 @@ use std::{future::Future, ops::AsyncFnOnce};
 /// The read snapshot [`with_read_snapshot`] lends its callback: it runs queries and statements,
 /// and nothing that needs a write transaction takes it.
 ///
-/// It implements `ConnectionTrait` and nothing else: not [`super::InTransaction`], so no `_in`
+/// It implements `ConnectionTrait` and nothing else (not `StreamTrait` either): not
+/// [`super::InTransaction`], so no `_in`
 /// method, locking read ([`crate::lock::LockingSelect`], [`crate::lock::ensure_locked`]) or lock
 /// witness accepts it; not `TransactionTrait`, so it opens no savepoint and no nested boundary.
 /// A snapshot holds no writer lock on `SQLite` (it begins `DEFERRED`) and is `READ ONLY` on
 /// `PostgreSQL` and `MySQL`, so a lock taken in it would protect nothing on the first and fail on
 /// the others. A read that takes part in a snapshot is written over `C: ConnectionTrait`.
+///
+/// Read-only for raw write statements is enforced at run time, not by type: an `INSERT` or
+/// `UPDATE` through `ConnectionTrait` compiles, then `PostgreSQL` and `MySQL` refuse it
+/// (`READ ONLY`), and on `SQLite` the rollback that ends every snapshot discards it.
 ///
 /// A lock in a snapshot does not compile:
 ///
@@ -181,8 +186,9 @@ where
 
 /// Runs `operation` inside a read snapshot and releases it afterwards.
 ///
-/// The callback gets a [`ReadSnapshot`]: reads only, no locks, no `_in` writes, no nested
-/// boundary (#622).
+/// The callback gets a [`ReadSnapshot`]: no locks, no `_in` writes, no nested boundary (#622).
+/// A raw write through `ConnectionTrait` still compiles, but never persists: `READ ONLY` refuses
+/// it on `PostgreSQL` and `MySQL`, and the closing rollback discards it on `SQLite`.
 ///
 /// Use it when a response is assembled from several queries that must agree
 /// with each other, such as a selection and its projection. The result is
