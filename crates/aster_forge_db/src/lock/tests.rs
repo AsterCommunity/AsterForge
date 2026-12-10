@@ -215,3 +215,72 @@ async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
     first.close().await.expect("close");
     second.close().await.expect("close");
 }
+
+/// Each lock clause by backend (#622): `FOR UPDATE`, `FOR UPDATE SKIP LOCKED` and a shared lock
+/// where the backend takes row locks, the query unchanged on `SQLite`.
+#[test]
+fn lock_clauses_by_backend() {
+    use super::{Clause, lock_clause};
+
+    let render = |backend, clause| {
+        lock_clause(item::Entity::find_by_id(1), backend, clause)
+            .build(backend)
+            .to_string()
+    };
+    for backend in [DatabaseBackend::Postgres, DatabaseBackend::MySql] {
+        assert!(render(backend, Clause::Exclusive).ends_with("FOR UPDATE"));
+        assert!(render(backend, Clause::SkipLocked).ends_with("FOR UPDATE SKIP LOCKED"));
+        let shared = render(backend, Clause::Shared);
+        assert!(
+            shared.contains("SHARE") && !shared.contains("UPDATE"),
+            "{shared}"
+        );
+    }
+    let plain = item::Entity::find_by_id(1)
+        .build(DatabaseBackend::Sqlite)
+        .to_string();
+    for clause in [Clause::Exclusive, Clause::SkipLocked, Clause::Shared] {
+        assert_eq!(render(DatabaseBackend::Sqlite, clause), plain);
+    }
+}
+
+/// On `SQLite` every form is a plain read under the writer lock of the transaction: the rows are
+/// all found (nothing else holds one), and the shared witness is one the clock reads after.
+#[tokio::test]
+async fn sqlite_forms_are_plain_reads_in_a_transaction() {
+    let db = sqlite(ITEMS).await;
+    let clock = Clock::new(Arc::new(ManualClock::new(
+        DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
+    )));
+    crate::transaction::with_transaction(&db, async |txn| {
+        let LockedOne::Found(one) = item::Entity::find_by_id(1)
+            .one_for_update_skip_locked(txn)
+            .await?
+        else {
+            panic!("row 1");
+        };
+        assert_eq!(one.value, 10);
+        let all = item::Entity::find().all_for_update_skip_locked(txn).await?;
+        assert_eq!(all.len(), 2);
+        let shared = item::Entity::find_by_id(2)
+            .one_for_share(txn)
+            .await?
+            .expect("row 2");
+        assert_eq!(
+            clock.now(&shared).expect("stored").timestamp(),
+            1_800_000_000
+        );
+        assert_eq!(shared.into_row().value, 20);
+        let shared = item::Entity::find().all_for_share(txn).await?;
+        assert_eq!(shared.len(), 2);
+        assert!(
+            item::Entity::find_by_id(3)
+                .one_for_share(txn)
+                .await?
+                .is_none()
+        );
+        Ok::<_, crate::DbError>(())
+    })
+    .await
+    .expect("transaction");
+}

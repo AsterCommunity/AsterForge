@@ -39,7 +39,10 @@
 //! A write to several rows goes through [`KeyOrdered`], which writes them one full primary key at
 //! a time, in key order, so it never waits in a cycle with another writer that does the same.
 //! Clippy refuses sea-orm's bulk writes elsewhere in Forge (Forge-local `disallowed-methods` in
-//! `clippy.toml`); an exempt or still-pending site carries an `#[expect]` with its reason.
+//! `clippy.toml`); an exempt or still-pending site carries an `#[expect]` with its reason. It
+//! refuses every other lock clause too (#622): sea-orm's `QuerySelect::{lock, lock_shared,
+//! lock_with_behavior}` and sea-query's `SelectStatement` lock methods take no transaction and
+//! give no witness, so [`LockingSelect`] is the one way to lock a row of an entity.
 //!
 //! # Witnesses
 //!
@@ -51,6 +54,9 @@
 //!   inserted as a placeholder or found, then read under its lock. A read that matched nothing
 //!   returns [`LockedOne::Absent`], which is not a witness: `FOR UPDATE` that matches no row locks
 //!   nothing on `PostgreSQL`. To read time for an absent row, insert it first.
+//! - [`Shared`]: a row [`LockingSelect::one_for_share`] or [`LockingSelect::all_for_share`] read
+//!   under a shared lock. It is [`Held`], but not a [`Locked`], so a path that writes its row
+//!   cannot take it.
 //! - [`Inserted`]: a row [`insert_locked`] wrote (the insert holds its row's lock until the
 //!   transaction ends). It is read only through [`Inserted::stamp`], which reads the clock, sets
 //!   the row's times and reports a failure as a [`StampError`]: a row was written by then.

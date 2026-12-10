@@ -841,7 +841,7 @@ let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
 
 ### 加锁读取与锁见证
 
-模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
+模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`Shared`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
 
 写入的前置条件（存在性、归属、状态、唯一性）要在写事务内加锁读取并复查。`LockingSelect` 按后端选择写法，
 调用点不再 `match` 后端；它只接受 `&impl InTransaction`（#256），在连接池上调用编译不过：
@@ -869,9 +869,21 @@ let owner_name = &user.name; // `Locked` 解引用到这一行；放弃见证用
   拿写锁，再读）。
 - 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。`for_update_on` 不再公开（#611）：自己组装的查询
   用 `one_for_update` / `all_for_update` 在事务里加锁，拿到见证。只在某个后端加锁的（例如 MySQL 上冲突后的
-  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。sea-orm / sea-query
-  其余的加锁方法（`lock`、`lock_with_behavior`、`lock_shared`、`SelectStatement::lock_exclusive` 等）还能绕过见证，
-  由 #622 收口（整族禁用，`LockingSelect` 补上 skip-locked 和共享锁）。
+  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。
+- `LockingSelect` 是加行锁的唯一入口（#622）。除了独占锁，还有：
+  - `one_for_update_skip_locked` / `all_for_update_skip_locked`（`FOR UPDATE SKIP LOCKED`）：别的事务持有的行直接跳过、
+    不等待，适合任何实例都能接手的工作（清理、领取任务）；单行版本跳过时返回 `LockedOne::Absent`。
+  - `one_for_share` / `all_for_share`（共享锁，PostgreSQL `FOR SHARE`，MySQL 的共享锁子句）：要读到最新已提交的行
+    并且不让它被改，但不让其他读者排队（例如插入被拒后的唯一性复查）。见证是 `Shared`。
+
+  SQLite 上这些都是普通读取：SQLite 没有行锁，事务从 `BEGIN IMMEDIATE` 起持有写锁，其他写者都进不来，所以独占或共享锁
+  不增加任何保护，`SKIP LOCKED` 也没有可跳过的行。
+- sea-orm / sea-query 的其余加锁方法（`QuerySelect::{lock, lock_shared, lock_with_behavior}`，
+  `SelectStatement::{lock, lock_shared, lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`）
+  被 clippy 拒绝：它们不要求 `InTransaction`，也不给见证，可以在连接池上跑，锁随语句结束。Forge 目前用本地条目
+  （`clippy.toml` 的 `# END` 之后，`lock::lock_family_canary` 守住路径），aster-automation 的契约以 `since: 0.1.0-beta.1`
+  带上它们后，pin 升级时并入托管块。没有实体的原始 sea-query 语句（运行时才知道表名，没有 Model 可做见证）在语句上写
+  `#[expect]`，理由写明它所在的事务和加锁顺序；Forge 里只有三处：账号导入修复和 name-key 回填的两处。
 
 `Locked` 像锁守卫一样解引用（`Deref`）到行，所以仓储函数直接返回见证，调用方照旧读字段；没有单独的 `row()`。
 store 要交出自己的类型（解码后的条目、投影）时用 `Locked::map(f)`，锁和生命周期不变，见证随之交给调用方
@@ -881,8 +893,9 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 
 | 见证 | 来源 | 是否 `Held` |
 | --- | --- | --- |
-| `Locked<'t, M>` | `one_for_update` 找到的行（`LockedOne::Found`）、`all_for_update` 的每一行、`touch_one_for_update` | 是 |
-| `LockedOne::Absent` | 没有匹配的行 | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
+| `Locked<'t, M>` | `one_for_update` / `one_for_update_skip_locked` 找到的行（`LockedOne::Found`）、`all_for_update` / `all_for_update_skip_locked` 的每一行、`touch_one_for_update` | 是 |
+| `LockedOne::Absent` | 没有匹配的行（skip-locked 时也包括被别人持有的行） | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
+| `Shared<'t, M>` | `one_for_share` / `all_for_share` 读到的行 | 是，但不是 `Locked`：要求 `Locked` 的写入路径拿不到它（共享锁升级为独占锁会和另一个持有者死锁），编译器拒绝这种替换 |
 | `Locked<'t, M>`（ensure） | `ensure_locked(txn, placeholder, [key 列])`：`INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = 表.key₀`（不改值），插入占位行或碰一下已有行，再按 key 加锁读出这一行；占位行占了别的行的另一个唯一键时在所有后端都报错，不改任何行（MySQL 的 `ON DUPLICATE KEY` 匹配任意唯一键，所以不能写 `key₀ = VALUES(key₀)`，那会把别的行改成占位行的 key） | 是 |
 | `Inserted<'t, E>` | `insert_locked(txn, row)`：写入成功的行（插入持有该行的锁直到事务结束）；`None` 表示某个唯一键已被占用，什么也没写，事务可以继续 | 否：只能经 `Inserted::stamp` 读时钟 |
 

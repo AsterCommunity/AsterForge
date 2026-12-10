@@ -270,6 +270,102 @@ mod containers {
         transaction::rollback(holder).await.expect("rollback");
     }
 
+    /// `SKIP LOCKED` passes over a row another transaction holds, without waiting, and returns the
+    /// rest; a shared lock lets another shared reader through and keeps a writer waiting (#622).
+    async fn skip_locked_and_shared_locks(
+        db: &DatabaseConnection,
+        contender: &DatabaseConnection,
+        set_local: Option<&str>,
+    ) {
+        use aster_forge_db::lock::LockingSelect as _;
+
+        for (key, alias) in [("s1", "s1"), ("s2", "s2")] {
+            with_transaction(db, async |txn| {
+                drop(insert_locked(txn, super::keyed_row(key, alias)).await?);
+                Ok::<_, DbError>(())
+            })
+            .await
+            .expect("row");
+        }
+        let in_set =
+            || super::keyed::Entity::find().filter(super::keyed::Column::Key.is_in(["s1", "s2"]));
+        let holder = transaction::begin(db).await.expect("begin");
+        let held = super::keyed::Entity::find()
+            .filter(super::keyed::Column::Key.eq("s1"))
+            .one_for_update(&holder)
+            .await
+            .expect("lock s1");
+        let (one, all) = with_transaction(contender, async |txn| {
+            if let Some(set_local) = set_local {
+                txn.execute_sql(set_local).await.map_err(DbError::from)?;
+            }
+            let one = super::keyed::Entity::find()
+                .filter(super::keyed::Column::Key.eq("s1"))
+                .one_for_update_skip_locked(txn)
+                .await?
+                .into_option()
+                .is_some();
+            let all: Vec<String> = in_set()
+                .all_for_update_skip_locked(txn)
+                .await?
+                .into_iter()
+                .map(|row| row.into_row().key)
+                .collect();
+            Ok::<_, DbError>((one, all))
+        })
+        .await
+        .expect("skip-locked reads do not wait");
+        assert!(!one, "the held row is skipped");
+        assert_eq!(all, ["s2"], "only the free row is returned");
+        drop(held);
+        transaction::rollback(holder).await.expect("rollback");
+
+        let holder = transaction::begin(db).await.expect("begin");
+        let shared = super::keyed::Entity::find()
+            .filter(super::keyed::Column::Key.eq("s1"))
+            .one_for_share(&holder)
+            .await
+            .expect("share s1")
+            .expect("row s1");
+        let reader = with_transaction(contender, async |txn| {
+            if let Some(set_local) = set_local {
+                txn.execute_sql(set_local).await.map_err(DbError::from)?;
+            }
+            Ok::<_, DbError>(
+                in_set()
+                    .all_for_share(txn)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.into_row().key)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .await
+        .expect("a second shared reader does not wait");
+        assert_eq!(reader.len(), 2);
+        let writer = with_transaction(contender, async |txn| {
+            if let Some(set_local) = set_local {
+                txn.execute_sql(set_local).await.map_err(DbError::from)?;
+            }
+            drop(
+                super::keyed::Entity::find()
+                    .filter(super::keyed::Column::Key.eq("s1"))
+                    .one_for_update(txn)
+                    .await?,
+            );
+            Ok::<_, DbError>(())
+        })
+        .await
+        .expect_err("a writer waits for the shared lock");
+        assert_eq!(
+            writer.database_error_kind(),
+            Some(DatabaseErrorKind::LockTimeout),
+            "{writer}"
+        );
+        drop(shared);
+        transaction::rollback(holder).await.expect("rollback");
+    }
+
     #[tokio::test]
     async fn postgres_witnesses() {
         let container = PostgresTestContainer::start(&suite()).await;
@@ -280,6 +376,8 @@ mod containers {
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
         super::an_ensure_never_rewrites_another_row(&db).await;
         witnesses_are_locks(&db, &contender, Some("SET LOCAL lock_timeout = '200ms'")).await;
+        skip_locked_and_shared_locks(&db, &contender, Some("SET LOCAL lock_timeout = '200ms'"))
+            .await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
         database.cleanup().await;
@@ -302,6 +400,7 @@ mod containers {
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
         super::an_ensure_never_rewrites_another_row(&db).await;
         witnesses_are_locks(&db, &contender, None).await;
+        skip_locked_and_shared_locks(&db, &contender, None).await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
         database.cleanup().await;
