@@ -19,7 +19,11 @@ fn memory_cache() -> Arc<dyn CacheBackend> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn memory_cache_satisfies_the_backoff_contract() {
-    login_backoff_support::run_all("memory", || async { memory_cache() }).await;
+    login_backoff_support::run_all(
+        &aster_forge_utils::reverse_dns::ReverseDns::new("com.example.memory"),
+        || async { memory_cache() },
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -41,7 +45,7 @@ async fn disabled_backoff_always_allows() {
     assert!(
         LoginBackoff::new(
             memory_cache(),
-            "ns",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::default(),
             std::sync::Arc::new(aster_forge_utils::time::SystemClock)
         )
@@ -135,7 +139,7 @@ async fn noop_cache_always_allows() {
     for claims in [true, false] {
         let guard = LoginBackoff::new(
             Arc::new(NoopCache { claims }),
-            "ns",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::default(),
             Arc::new(clock_at(1_800_000_000)),
         );

@@ -291,8 +291,9 @@ async fn fallback_to_memory_returns_every_configuration_error() {
     }
 }
 
-/// An unreachable Redis is the one case `FallbackToMemory` covers: it builds a memory cache,
-/// counted once; `ReturnError` returns the connection error and counts nothing.
+/// An unreachable Redis is the one case `FallbackToMemory` covers: it builds the Redis cache
+/// on its local fallback (shared scope, health degraded), counted once; `ReturnError` returns the
+/// connection error and counts nothing.
 #[cfg(feature = "redis")]
 #[tokio::test]
 async fn fallback_to_memory_covers_an_unreachable_redis_only() {
@@ -310,8 +311,16 @@ async fn fallback_to_memory_covers_an_unreachable_redis_only() {
     )
     .await
     .expect("an unreachable Redis falls back");
-    assert_eq!(cache.backend_name(), "memory");
-    assert_eq!(taken(), [crate::CacheEvent::StartupFellBackToMemory]);
+    assert_eq!(cache.backend_name(), "redis");
+    assert_eq!(cache.scope(), crate::CacheScope::Shared);
+    assert_eq!(taken(), [crate::CacheEvent::StartedOnLocalFallback]);
+    // The fallback serves meanwhile.
+    cache.set_bytes("k", b"v".to_vec(), None).await;
+    assert_eq!(cache.get_bytes("k").await.as_deref(), Some(&b"v"[..]));
+    assert!(matches!(
+        cache.health_check().await,
+        Err(CacheError::RedisFallbackMode { .. })
+    ));
 
     let Err(error) = super::create_cache(
         &unreachable,
@@ -354,6 +363,13 @@ fn cache_errors_classify_unavailability_by_kind() {
     );
     assert!(CacheError::RedisFallbackMode { remaining_ms: 25 }.is_unavailable());
     assert!(CacheError::RedisHealthCheckTimeout { timeout_ms: 250 }.is_unavailable());
+    // Redis answered: GCRA's failed checks are no outage.
+    assert!(
+        !CacheError::GcraChecksFailed(crate::GcraStartupError::RedisVersionUnknown {
+            required: "5.0"
+        })
+        .is_unavailable()
+    );
     #[cfg(feature = "redis")]
     {
         use aster_forge_redis::{RedisClientError, RedisDriverError};

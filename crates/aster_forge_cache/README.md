@@ -22,7 +22,7 @@ aster_forge_cache = "=0.1.0-beta.1"
 
 Default features: `memory`.
 
-Available features: `bloom`, `memory`, `redis`, `runtime-component`. Select features according to the integration documentation.
+Available features: `memory`, `redis`, `runtime-component`. Select features according to the integration documentation.
 
 ## Documentation
 

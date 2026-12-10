@@ -16,11 +16,8 @@ root; everything else is public from its domain module (`credentials`, `tokens`,
 
 ```
 use std::sync::Arc;
-use aster_forge_auth::{AccountPublicId, SessionId, SessionVersion};
-use aster_forge_auth::tokens::{
-    AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
-    Restriction, TokenLifetime, TokenLifetimes,
-};
+use aster_forge_auth::sessions::SessionTokens;
+use aster_forge_auth::tokens::{AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtVerifier};
 use aster_forge_utils::time::{SystemClock, TimeSource};
 
 // The process's one time source, built once at startup: the same `Arc` goes to
@@ -28,20 +25,12 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 let domain = JwtDomain::new("product", "local-web")?;
-let signer = JwtSigner::new(key.clone(), domain.clone(), source.clone(), Arc::new(RandomIdSource));
 let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source);
-// The account's public id, read from the product's column; never its internal id.
-let account = AccountPublicId::generate();
-// Chosen for each issuance; a product reads them from its live configuration.
-let lifetimes = TokenLifetimes {
-access: TokenLifetime::secs::<900>(),
-refresh: TokenLifetime::secs::<604_800>(),
-};
-let pair = signer.issue(account, SessionId::new("session-1")?,
-SessionVersion::new(1), Restriction::None, lifetimes)?;
-let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
-assert_eq!(verified.claims().sub, account);
-// Product persists the session before publishing pair, and checks current authorization.
+// Any stateless service verifies with the verifier alone.
+// The session store signs with the verifier's key and domain (feature `accounts`): there is no
+// other signer, so a token always has a session row behind it.
+let tokens = SessionTokens::new(verifier.clone())?;
+let verified = verifier.verify(&access_token, AuthTokenType::Access)?;
 ```
 
 Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-neutral shared runtime foundation for Aster services.

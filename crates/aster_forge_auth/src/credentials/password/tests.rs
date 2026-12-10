@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use aster_forge_crypto::{
-    CryptoError, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password_with_policy,
+    CryptoError, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
 
 use super::*;
@@ -19,7 +19,7 @@ async fn immediate_verification_rejects_saturation_and_instances_are_independent
     let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
     let independent =
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
-    let hash = hash_password_with_policy("secret", &policy(8)).unwrap();
+    let hash = hash_password("secret", &policy(8)).unwrap();
     let permit = runtime.semaphore.clone().acquire_owned().await.unwrap();
     assert!(matches!(
         runtime.try_verify_password("secret", &hash).await,
@@ -30,7 +30,7 @@ async fn immediate_verification_rejects_saturation_and_instances_are_independent
             .try_verify_password("secret", &hash)
             .await
             .unwrap()
-            .is_valid
+            .is_valid()
     );
     drop(permit);
     assert!(
@@ -38,7 +38,7 @@ async fn immediate_verification_rejects_saturation_and_instances_are_independent
             .try_verify_password("secret", &hash)
             .await
             .unwrap()
-            .is_valid
+            .is_valid()
     );
 }
 
@@ -59,7 +59,7 @@ fn cancelling_a_request_does_not_release_a_queued_blocking_job_permit() {
         wait_entered.await.unwrap();
         let runtime =
             PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
-        let hash = hash_password_with_policy("secret", &policy(8)).unwrap();
+        let hash = hash_password("secret", &policy(8)).unwrap();
         let task_runtime = runtime.clone();
         let task_hash = hash.clone();
         let task =
@@ -94,7 +94,7 @@ fn cancelling_a_request_does_not_release_a_queued_blocking_job_permit() {
                 .try_verify_password("secret", &hash)
                 .await
                 .unwrap()
-                .is_valid
+                .is_valid()
         );
     });
 }
@@ -144,21 +144,21 @@ async fn verification_reports_legacy_rehash_and_wrong_password() {
     let legacy_policy = policy(8);
     let runtime =
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), current_policy);
-    let legacy_hash = hash_password_with_policy("legacy-password", &legacy_policy).unwrap();
+    let legacy_hash = hash_password("legacy-password", &legacy_policy).unwrap();
 
     let verified = runtime
         .verify_password("legacy-password", &legacy_hash)
         .await
         .unwrap();
-    assert!(verified.is_valid);
-    assert!(verified.needs_rehash);
+    assert!(verified.is_valid());
+    assert!(verified.needs_rehash());
 
     let rejected = runtime
         .verify_password("wrong-password", &legacy_hash)
         .await
         .unwrap();
-    assert!(!rejected.is_valid);
-    assert!(!rejected.needs_rehash);
+    assert!(!rejected.is_valid());
+    assert!(!rejected.needs_rehash());
 }
 
 #[tokio::test]
@@ -176,16 +176,16 @@ async fn malformed_hash_error_releases_the_concurrency_permit() {
             .verify_password("next-password", hash.as_str())
             .await
             .unwrap()
-            .is_valid
+            .is_valid()
     );
 }
 
 #[test]
 fn over_budget_hash_is_classified_before_verification() {
     let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
-    let hash = hash_password_with_policy("password", &policy(8)).unwrap();
+    let hash = hash_password("password", &policy(8)).unwrap();
     let over_budget = hash.replacen("m=8", "m=9", 1);
-    let error = verify_password_with_policy("password", &over_budget, &runtime.policy).unwrap_err();
+    let error = verify_password("password", &over_budget, &runtime.policy).unwrap_err();
 
     assert!(matches!(
         error,

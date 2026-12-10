@@ -32,11 +32,12 @@ pub enum CacheEvent {
         /// The cache operation, such as `get_bytes` or `gcra_acquire`.
         operation: &'static str,
     },
-    /// Cache construction failed and [`CacheBackendFailurePolicy::FallbackToMemory`] built a
-    /// memory cache instead.
+    /// Redis did not answer at startup and [`CacheBackendFailurePolicy::FallbackToMemory`]
+    /// started the Redis cache with its fallback circuit open: it serves from the local fallback
+    /// and reconnects by itself ([`Self::RedisCircuitClosed`] when it does).
     ///
     /// [`CacheBackendFailurePolicy::FallbackToMemory`]: crate::CacheBackendFailurePolicy::FallbackToMemory
-    StartupFellBackToMemory,
+    StartedOnLocalFallback,
     /// Group deletes Redis had not confirmed grew past their bound and were replaced by the
     /// invalidation of their root groups: nothing is lost, but more is invalidated than asked.
     GroupDeletesCollapsed,
@@ -56,9 +57,20 @@ pub enum RedisCircuitReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GcraEvent {
-    /// The shared store (Redis) was unavailable for an acquisition: circuit open, connection
-    /// failure, timeout or a transient server state. Recorded before the fallback applies.
+    /// The shared store (Redis) did not answer for an acquisition: circuit open, connection
+    /// failure, timeout or a transient server state, or its deferred checks still wait for an
+    /// answer. Recorded before the fallback applies.
     RedisUnavailable,
+    /// Redis answers but failed the deferred checks of the acquisition's limiter, so the
+    /// acquisition took its fallback. Recorded before the fallback applies.
+    RedisUnfit,
+    /// [`GcraLimiter::new`](crate::GcraLimiter::new) found Redis unavailable on a cache started
+    /// under [`CacheBackendFailurePolicy::FallbackToMemory`](crate::CacheBackendFailurePolicy::FallbackToMemory):
+    /// the checks wait until Redis answers, and acquisitions use their fallback until then.
+    ChecksDeferred,
+    /// Redis answered but failed the deferred checks (too old, may evict, refused `INFO`): GCRA
+    /// stays on its fallback and the checks run again later. Recorded for every failed check.
+    LateChecksFailed,
     /// This instance's local bucket decided instead ([`crate::GcraFallback::Local`]).
     FallbackUsed,
     /// A new bucket was refused because the bucket map was full of live buckets.
@@ -137,7 +149,7 @@ mod tests {
         assert_eq!(*recorder.events.lock().unwrap(), [GcraEvent::FallbackUsed]);
 
         let disabled = CacheMetrics::disabled();
-        disabled.record(CacheEvent::StartupFellBackToMemory);
+        disabled.record(CacheEvent::StartedOnLocalFallback);
         assert_eq!(format!("{disabled:?}"), "CacheMetrics { enabled: false }");
         assert_eq!(recorder.others.lock().unwrap().len(), 1, "nothing leaked");
     }

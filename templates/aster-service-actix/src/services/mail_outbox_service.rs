@@ -12,37 +12,70 @@ const MAIL_OUTBOX_DISPATCH_CONFIG: aster_forge_mail::MailOutboxDispatchConfig =
         aster_forge_mail::MailOutboxRetryPolicy::new(6, aster_forge_mail::DEFAULT_ERROR_MAX_LEN),
     );
 
-/// Dispatches due mail outbox rows using the Forge DB-backed state machine.
-pub async fn dispatch_due_with(
-    store: &aster_forge_mail::MailOutboxStore,
-    mail_sender: &std::sync::Arc<dyn aster_forge_mail::MailSender>,
-) -> Result<aster_forge_mail::DispatchStats> {
-    store
-        .dispatch_due(
-            &MAIL_OUTBOX_DISPATCH_CONFIG,
-            mail_sender,
-            deliver_one,
-            // The subject and the recipient are message content and personal data: log the
-            // row id and template code, never them.
-            |context, attempt_count, _subject| async move {
-                aster_forge_logging::info!(
-                    mail_outbox_id = context.id,
-                    template_code = %context.template_code,
-                    attempt = attempt_count,
-                    "mail sent"
-                );
-            },
-            // `error_message` is Forge's fixed description (kind and SMTP reply code).
-            |context, attempt_count, error_message| async move {
-                aster_forge_logging::warn!(
-                    mail_outbox_id = context.id,
-                    attempt = attempt_count,
-                    error = %error_message,
-                    "mail delivery permanently failed"
-                );
-            },
-        )
-        .await
+/// The product side of the mail outbox dispatcher ([`aster_forge_mail::MailOutboxConsumer`]):
+/// the sender, the rendering of one claimed row, and the sent and failed audits.
+pub struct MailOutboxHandler {
+    mail_sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
+}
+
+impl aster_forge_mail::MailOutboxHandler for MailOutboxHandler {
+    type Error = crate::errors::AppError;
+
+    fn sender(&self) -> std::sync::Arc<dyn aster_forge_mail::MailSender> {
+        self.mail_sender.clone()
+    }
+
+    async fn deliver(
+        &self,
+        delivery: aster_forge_mail::MailOutboxDelivery<aster_forge_mail::MailOutboxEntry>,
+    ) -> Result<()> {
+        deliver_one(delivery).await
+    }
+
+    // The subject and the recipient are message content and personal data: log the row id and
+    // template code, never them.
+    async fn on_sent(
+        &self,
+        context: aster_forge_mail::MailOutboxDispatchContext,
+        attempt_count: i32,
+        _subject: String,
+    ) {
+        aster_forge_logging::info!(
+            mail_outbox_id = context.id,
+            template_code = %context.template_code,
+            attempt = attempt_count,
+            "mail sent"
+        );
+    }
+
+    // `error_message` is Forge's fixed description (kind and SMTP reply code).
+    async fn on_failed(
+        &self,
+        context: aster_forge_mail::MailOutboxDispatchContext,
+        attempt_count: i32,
+        error_message: String,
+    ) {
+        aster_forge_logging::warn!(
+            mail_outbox_id = context.id,
+            attempt = attempt_count,
+            error = %error_message,
+            "mail delivery permanently failed"
+        );
+    }
+}
+
+/// The mail outbox dispatcher over `store`. Run it with `aster_forge_tasks::run_task_consumer`
+/// to send while the service runs; the runtime component below drains it at shutdown.
+pub fn mail_outbox_consumer(
+    store: aster_forge_mail::MailOutboxStore,
+    mail_sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
+) -> aster_forge_mail::MailOutboxConsumer<MailOutboxHandler> {
+    aster_forge_mail::MailOutboxConsumer::new(
+        store,
+        MAIL_OUTBOX_DISPATCH_CONFIG,
+        MailOutboxHandler { mail_sender },
+        aster_forge_tasks::TaskWakeup::default(),
+    )
 }
 
 /// The runtime mail settings. Replace this placeholder with the product's runtime configuration:
@@ -83,23 +116,16 @@ pub mod runtime {
     pub fn mail_runtime_component(
         state: &crate::runtime::AppState,
     ) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
-        aster_forge_runtime::ShutdownResourceComponent<MailOutboxRuntimeResources>,
+        aster_forge_runtime::ShutdownResourceComponent<
+            aster_forge_mail::MailOutboxConsumer<super::MailOutboxHandler>,
+        >,
     > {
         aster_forge_mail::mail_outbox_component(
-            MailOutboxRuntimeResources {
-                store: state.mail_outbox.clone(),
-                mail_sender: state.mail_sender.clone(),
-            },
-            |resources| async move {
-                super::dispatch_due_with(&resources.store, &resources.mail_sender).await?;
+            super::mail_outbox_consumer(state.mail_outbox.clone(), state.mail_sender.clone()),
+            |consumer| async move {
+                consumer.drain().await?;
                 Ok(())
             },
         )
-    }
-
-    /// Minimal resources needed for shutdown drain.
-    pub struct MailOutboxRuntimeResources {
-        store: aster_forge_mail::MailOutboxStore,
-        mail_sender: std::sync::Arc<dyn aster_forge_mail::MailSender>,
     }
 }

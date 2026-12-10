@@ -136,11 +136,12 @@ fn format_copy_name_handles_tiny_limits_and_bad_extensions() {
 }
 
 #[test]
-fn truncate_utf8_to_max_bytes_handles_zero_and_multibyte_boundaries() {
-    assert_eq!(truncate_utf8_to_max_bytes("abc", 0), "");
-    assert_eq!(truncate_utf8_to_max_bytes("猫猫", 1), "");
-    assert_eq!(truncate_utf8_to_max_bytes("猫猫", 3), "猫");
-    assert_eq!(truncate_utf8_to_max_bytes("猫猫", 4), "猫");
+fn utf8_prefix_handles_zero_and_multibyte_boundaries() {
+    assert_eq!(utf8_prefix("abc", 0), "");
+    assert_eq!(utf8_prefix("abc", 5), "abc");
+    assert_eq!(utf8_prefix("猫猫", 1), "");
+    assert_eq!(utf8_prefix("猫猫", 3), "猫");
+    assert_eq!(utf8_prefix("猫猫", 4), "猫");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_cache`. See [`../../docs/src/content/docs/crates/aster_forge_cache.md`](../../docs/src/content/docs/crates/aster_forge_cache.md) for backend, TTL, fallback, Bloom-filter, and health contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_cache`. See [`../../docs/src/content/docs/crates/aster_forge_cache.md`](../../docs/src/content/docs/crates/aster_forge_cache.md) for backend, TTL, fallback, and health contracts.
 
 ## Before Making Changes
 
@@ -9,7 +9,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns the byte-oriented `CacheBackend`, JSON extensions, memory and Redis backends, fallback circuits, reservations, Bloom filters, and the optional runtime health component.
+- This crate owns the byte-oriented `CacheBackend`, JSON extensions, memory and Redis backends, fallback circuits, reservations, and the optional runtime health component.
 - Products own key naming, invalidation timing, session/token/verification-code semantics, fallback business policy, and error or metrics presentation.
 - Keep the trait object-safe. Do not add business generics or product entities to the core interface for one consumer's convenience.
 
@@ -19,10 +19,10 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Cache groups (#451): invalidation drops one generation and never visits entries; never add an operation that scans or iterates the keyspace. Generations and entry versions must never repeat (Redis: random 128 bits drawn in Rust, since Lua's `math.random` is deterministic; memory: a per-store counter), so a lost generation only costs misses. A fill is a compare-and-set on the generations and the entry version the lookup saw; keep it so, or the read-then-backfill race returns. The local fallback's groups are voided when the circuit closes, and Redis deletes that fail are kept and repeated before the instance reads groups from Redis again; their bound collapses into root groups, which are `&'static str`, so keep `CacheGroup::new` taking a static root.
 - `Some(0)`, a zero default TTL, expired reservations, and concurrent winners are hard boundaries. Backend behavior changes require comparative tests.
 - Only connectivity and transient availability failures enter fallback, as `aster_forge_redis::RedisDriverError::is_unavailable` decides (#307); don't add a classifier here. Command or data errors such as WRONGTYPE must not masquerade as Redis outages. `CacheError` and `GcraStartupError` keep Redis failures as a `RedisDriverError` source and never put Redis's text in `Display`.
-- Bloom rebuilds must switch atomically; readers must never observe a half-built filter.
 - GCRA buckets are a separate namespace: never let a byte-API method reach them (Redis: the reserved non-UTF-8 key prefix; memory: `GcraStore`, never moka). Redis decides with `TIME` inside the script; the memory store reads the injected clock under its lock and never awaits or calls the metrics recorder while holding it. Keep every value below 2^53 so the Lua and Rust arithmetic stay identical (the differential test pins it). Only `RedisFailure::Unavailable` may reach the caller's `GcraFallback`; never add a default fallback, and report degradation through `CacheMetrics` at the point it happens. The injected `aster_forge_utils::time::TimeSource` is read under the store lock (exemption 3 of #404): it must return promptly and never call back into the cache. A backward clock step limits more; `retry_after` is clamped to one period in both the Rust step and the Lua (the differential test pins it). Cache construction knows nothing about GCRA: no GCRA parameter, no `INFO`. GCRA's startup checks (Redis 5.0, the `RedisEvictionPolicy` read from `INFO memory`, never `CONFIG GET`) live in `check_gcra_support`, run once by `GcraLimiter::new`; `gcra_acquire` takes the `&GcraReady` proof only `GcraLimiter::new` builds, so keep `GcraReady` without public constructors, `Clone` or `Copy`.
-- Every runtime degradation is logged and counted (`CacheEvent`) where it happens: circuit opened (once per outage, from `Closed` only) and closed (once per recovery, including after the probing state), command errors, the startup fallback to memory, and GCRA events. A new degradation point gets a `CacheEvent` variant and an `aster_forge_metrics::CacheClientMetrics` mapping in the same change.
+- Every runtime degradation is logged and counted (`CacheEvent`) where it happens: circuit opened (once per outage, from `Closed` only) and closed (once per recovery, including after the probing state), command errors, a start on the local fallback (Redis unreachable at startup), and GCRA events, including deferred and late-failed GCRA checks. A new degradation point gets a `CacheEvent` variant and an `aster_forge_metrics::CacheClientMetrics` mapping in the same change.
 - Runtime health reports backend mechanics only. It does not decide product readiness policy.
+- A Redis that does not answer at startup under `FallbackToMemory` still builds the `RedisCache`, with its circuit open (#614): never a `MemoryCache` in its place, which would never reconnect. GCRA's checks are then deferred (`backend/redis/gcra_checks.rs`): until they pass every acquisition takes its `GcraFallback`; they rerun when the circuit lets a probe through, at most once per cooldown after a failure; a late failure logs ERROR once per failing run, counts `GcraEvent::LateChecksFailed` and reports `CacheError::GcraChecksFailed` to the health check. A Redis that answers at startup keeps the fail-fast checks.
 
 ## Validation
 
