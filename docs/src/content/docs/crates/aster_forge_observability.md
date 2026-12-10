@@ -98,7 +98,7 @@ fn create() -> MetricResult<axum::Router> {
 | 条件 | HTTP 行为 |
 | --- | --- |
 | 正常导出 | 200；`text/plain; version=0.0.4; charset=utf-8` |
-| Actix 缺少 `web::Data<MetricsProvider>` | 503；`metrics provider is unavailable` |
+| Actix 缺少 `web::Data<MetricsProvider>`，Axum 缺少 `Extension<MetricsProvider>` | 503；`metrics provider is unavailable` |
 | Noop、OTLP-only、provider 关闭、忙、超时、编码失败或结果超限 | 503；`metrics export is unavailable` |
 
 adapter 产生的导出响应均有 `Cache-Control: no-store`。产品认证 middleware 的响应由产品负责；建议同样禁止缓存。方法不匹配、路径不存在等由框架路由器响应，不属于导出 handler 的上述合同。
