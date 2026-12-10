@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::deliver::fresh_key;
@@ -175,7 +175,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         }
         let first_factor = FirstFactor::password(&verified);
         let version = verified.account().account().session_version();
-        let activated = with_transaction_retry(
+        let activated = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
             |Attempt { txn, .. }| {
@@ -324,7 +324,7 @@ impl<H: AccountHooks> Inner<H> {
         context: &H::Context,
         retry: &RetryConfig,
     ) -> Result<(), FlowError<H::Error>> {
-        with_transaction_retry(
+        with_transaction_retrying(
             &AuthConnection::new(self.db()),
             retry,
             |Attempt { txn, .. }| {

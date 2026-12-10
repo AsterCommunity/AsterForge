@@ -9,7 +9,7 @@ use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};
 
 use aster_forge_db::testing::lock_wait::Session;
-use aster_forge_db::transaction::{self, begin};
+use aster_forge_db::transaction::{self, begin_write};
 use aster_forge_db::{DatabaseErrorKind, DbError, DbErrorKind};
 use aster_forge_test::mysql::{MysqlTestContainer, MysqlTestDatabase};
 use aster_forge_test::postgres::PostgresTestContainer;
@@ -128,7 +128,7 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     let observer = database.connect().await;
     let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("pg");
-    let txn = begin(&victim).await.expect("begin");
+    let txn = begin_write(&victim).await.expect("begin");
     txn.execute_sql("SELECT 1").await.expect("alive");
 
     let terminated = scalar(
@@ -338,7 +338,7 @@ async fn mysql_a_killed_session_is_a_lost_connection() {
     let database = MysqlDatabase::new().await;
     let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
-    let txn = begin(&victim).await.expect("begin");
+    let txn = begin_write(&victim).await.expect("begin");
     txn.execute_sql("SELECT 1").await.expect("alive");
 
     database
@@ -379,7 +379,7 @@ async fn mysql_an_idle_timeout_is_a_lost_connection() {
     let database = MysqlDatabase::new().await;
     let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
-    let txn = begin(&victim).await.expect("begin");
+    let txn = begin_write(&victim).await.expect("begin");
     txn.execute_sql("SET SESSION wait_timeout = 1")
         .await
         .expect("short wait timeout");
@@ -430,9 +430,9 @@ async fn mysql_a_server_shutdown_is_a_lost_connection() {
     let root = one_connection(&url).await;
     let victim = one_connection(&url).await;
     let sentinel = one_connection(&url).await;
-    let txn = begin(&victim).await.expect("begin");
+    let txn = begin_write(&victim).await.expect("begin");
     txn.execute_sql("SELECT 1").await.expect("alive");
-    let watch = begin(&sentinel).await.expect("begin");
+    let watch = begin_write(&sentinel).await.expect("begin");
 
     // `SHUTDOWN` is outside the prepared-statement protocol (error 1295).
     root.execute_unprepared_sql("SHUTDOWN", None)

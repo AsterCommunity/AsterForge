@@ -204,7 +204,7 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
     };
     let scenario = Scenario::new();
     let stamped = scenario.arm("mail_outbox_create.stamped").expect("arm");
-    let txn = std::sync::Arc::new(transaction::begin(&db).await.expect("begin"));
+    let txn = std::sync::Arc::new(transaction::begin_write(&db).await.expect("begin"));
     let (writer, writer_txn, lost) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
         writer.create_in(writer_txn.as_ref(), lost).await
@@ -258,7 +258,7 @@ pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(bac
     let after_insert = scenario
         .arm("mail_outbox_create.after_insert")
         .expect("arm");
-    let txn = std::sync::Arc::new(transaction::begin(&db).await.expect("begin"));
+    let txn = std::sync::Arc::new(transaction::begin_write(&db).await.expect("begin"));
     let (writer, writer_txn, cancelled) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
         writer.create_in(writer_txn.as_ref(), cancelled).await
@@ -323,7 +323,7 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
         ..request("snapshot@example.com")
     };
     let other = second_connection(&database).await;
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     // The first read starts the transaction's snapshot, before the row exists.
     assert_eq!(count_rows(&txn, TABLE).await, 0);
     let created = enqueue(&store, &other, mail.clone())

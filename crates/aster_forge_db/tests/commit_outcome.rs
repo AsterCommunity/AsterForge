@@ -13,8 +13,8 @@ use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::testing::commit_failure::fail_commit;
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::transaction::{
-    Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
-    with_transaction,
+    Attempt, TransactionEffects, TransactionOutcome, with_transaction, with_transaction_effects,
+    with_transaction_effects_retrying,
 };
 use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, DbError};
 use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
@@ -110,7 +110,7 @@ async fn deferred_constraints_are_known_rollbacks(db: &DatabaseConnection) {
         ),
     ] {
         let sink = Arc::new(Mutex::new(Vec::new()));
-        let error = with_effects(db, Recorder::new(&sink), async |txn, effects| {
+        let error = with_transaction_effects(db, Recorder::new(&sink), async |txn, effects| {
             insert(txn, effects, 10).await?;
             txn.execute_sql(sql).await?;
             Ok::<_, DbError>(())
@@ -143,7 +143,7 @@ async fn deferred_constraints_are_known_rollbacks(db: &DatabaseConnection) {
 async fn injected_commit_failure_is_unknown_and_can_repeat(db: &DatabaseConnection) {
     for id in 1..=2 {
         let sink = Arc::new(Mutex::new(Vec::new()));
-        let error = with_effects(db, Recorder::new(&sink), async |txn, effects| {
+        let error = with_transaction_effects(db, Recorder::new(&sink), async |txn, effects| {
             insert(txn, effects, id).await?;
             fail_commit(txn).await
         })
@@ -170,7 +170,7 @@ async fn injected_commit_failure_is_unknown_and_can_repeat(db: &DatabaseConnecti
         "the server never committed"
     );
     let sink = Arc::new(Mutex::new(Vec::new()));
-    with_effects(db, Recorder::new(&sink), async |txn, effects| {
+    with_transaction_effects(db, Recorder::new(&sink), async |txn, effects| {
         insert(txn, effects, 9).await
     })
     .await
@@ -183,7 +183,7 @@ async fn injected_commit_failure_is_unknown_and_can_repeat(db: &DatabaseConnecti
 async fn retry_never_replays_an_unknown_commit(db: &DatabaseConnection) {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let mut attempts = 0;
-    let error = with_effects_retry(
+    let error = with_transaction_effects_retrying(
         db,
         &RetryConfig {
             max_retries: 3,
@@ -253,7 +253,7 @@ async fn claim_and_reconcile(
     sink: Arc<Mutex<Vec<Finished>>>,
     token: &'static str,
 ) -> Result<Reconciled, DbError> {
-    let claimed = with_effects(&db, Recorder::new(&sink), async |txn, _effects| {
+    let claimed = with_transaction_effects(&db, Recorder::new(&sink), async |txn, _effects| {
         insert_claim(txn, token).await?;
         fail_commit(txn).await
     })

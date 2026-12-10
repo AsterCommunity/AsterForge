@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
 use aster_forge_db::testing::commit_failure::fail_commit;
 use aster_forge_db::transaction::{
-    TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
+    TransactionEffects, TransactionOutcome, with_read_snapshot, with_transaction,
+    with_transaction_effects,
 };
 use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, DbError};
 use aster_forge_test::{
@@ -342,7 +343,7 @@ async fn assert_injected_commit_failure_is_unknown(db: &DatabaseConnection) {
     let before = count(db).await.expect("count before");
     for _ in 0..2 {
         let outcome = Arc::new(Mutex::new(None));
-        let error = with_effects(
+        let error = with_transaction_effects(
             db,
             Signal {
                 outcome: Arc::clone(&outcome),
@@ -382,7 +383,7 @@ async fn assert_injected_commit_failure_is_unknown(db: &DatabaseConnection) {
 async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConnection) {
     let before = count(db).await.expect("count before");
     let outcome = Arc::new(Mutex::new(None));
-    let error = with_effects(
+    let error = with_transaction_effects(
         db,
         Signal {
             outcome: Arc::clone(&outcome),
@@ -414,7 +415,7 @@ async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConne
 
     // A healthy transaction still commits exactly once.
     let outcome = Arc::new(Mutex::new(None));
-    with_effects(
+    with_transaction_effects(
         db,
         Signal {
             outcome: Arc::clone(&outcome),
@@ -502,7 +503,7 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
         Ok::<_, DbError>(())
     };
 
-    let first = with_effects(
+    let first = with_transaction_effects(
         &db,
         Signal {
             outcome: Arc::clone(&first_outcome),
@@ -510,7 +511,7 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
         },
         async |txn, _effects| skew(txn, 2, 1).await,
     );
-    let second = with_effects(
+    let second = with_transaction_effects(
         &db,
         Signal {
             outcome: Arc::clone(&second_outcome),

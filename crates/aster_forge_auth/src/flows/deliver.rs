@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
 use aster_forge_db::DbError;
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_validation::email::NormalizedEmail;
@@ -261,7 +261,7 @@ impl<H: AccountHooks> Inner<H> {
         let deadline = policy.delivery_deadline();
         let connection = AuthConnection::new(self.db());
         let retry = policy.delivery_retry();
-        let delivery = with_transaction_retry(
+        let delivery = with_transaction_retrying(
             &connection,
             &retry,
             |Attempt { txn, .. }| {

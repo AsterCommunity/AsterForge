@@ -2,7 +2,7 @@
 //! [`AccountFlows::confirm_password_reset`].
 
 use aster_forge_db::DbError;
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 
 use super::deliver::{eligible, fresh_key};
 use super::error::FlowError;
@@ -204,7 +204,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(PasswordReset::PasswordTooLong);
         };
         let retry = inner.policy().delivery_retry();
-        let steps = with_transaction_retry(
+        let steps = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
             |Attempt { txn, .. }| Box::pin(inner.reset_in(txn, &found, new.hash(), context)),
