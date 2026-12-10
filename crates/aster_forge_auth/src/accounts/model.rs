@@ -121,6 +121,29 @@ pub struct NewAccount<'a> {
     pub must_change_password: bool,
 }
 
+/// The row `AccountStore` inserts: a product's [`NewAccount`], or an account a provider vouched
+/// for, which has no password (the account flows).
+#[derive(Clone, Copy)]
+pub(crate) struct NewRow<'a> {
+    pub(crate) username: &'a Username,
+    pub(crate) email: &'a NormalizedEmail,
+    pub(crate) password: Option<&'a PasswordHash>,
+    pub(crate) standing: NewStanding,
+    pub(crate) must_change_password: bool,
+}
+
+impl<'a> From<NewAccount<'a>> for NewRow<'a> {
+    fn from(new: NewAccount<'a>) -> Self {
+        Self {
+            username: new.username,
+            email: new.email,
+            password: Some(new.password),
+            standing: new.standing,
+            must_change_password: new.must_change_password,
+        }
+    }
+}
+
 /// A live account as one read returned it. Only [`AccountStore`](super::AccountStore) makes one.
 /// `Debug` hides the username and the address.
 ///

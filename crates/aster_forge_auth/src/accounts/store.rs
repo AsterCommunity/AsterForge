@@ -2,7 +2,6 @@
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
-#[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -20,7 +19,7 @@ use super::list::{
 };
 #[cfg(feature = "flows")]
 use super::model::EmailStanding;
-use super::model::{Account, LoginAccount, NewAccount, NewStanding};
+use super::model::{Account, LoginAccount, NewAccount, NewRow, NewStanding};
 use super::rows;
 use crate::credentials::PasswordHash;
 use crate::shared::setting::RegistrationWindow;
@@ -176,10 +175,24 @@ impl AccountStore {
         auth: AuthTxn<'t, Open, NoAccount>,
         new: NewAccount<'_>,
     ) -> Result<Created<'t>> {
+        Ok(match self.create_row(auth, NewRow::from(new)).await? {
+            CreatedRow::Held(created) => Created::Held(created),
+            CreatedRow::UsernameTaken(_) => Created::UsernameTaken,
+            CreatedRow::EmailTaken(taken) => Created::EmailTaken(taken),
+        })
+    }
+
+    /// [`Self::create`] for any row the crate writes: a product's account, or one a provider
+    /// vouched for, without a password (the account flows).
+    pub(crate) async fn create_row<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        new: NewRow<'_>,
+    ) -> Result<CreatedRow<'t>> {
         let claimed_at =
             match holds::claim(&auth.transaction(), &self.clock, new.username.as_str()).await? {
                 Claim::Free(at) => at,
-                Claim::Held => return Ok(Created::UsernameTaken),
+                Claim::Held => return Ok(CreatedRow::UsernameTaken(auth)),
             };
         let window_end = self.window_end(claimed_at)?;
         let registration_ends =
@@ -191,14 +204,14 @@ impl AccountStore {
                     if let Some(until) = registration_ends {
                         holds::hold(&auth.transaction(), new.username.as_str(), until).await?;
                     }
-                    Created::Held(NewlyCreated::new(Held::new(
+                    CreatedRow::Held(NewlyCreated::new(Held::new(
                         auth.account_locked(account.id()),
                         account,
                         now,
                     )))
                 }
-                rows::Insert::UsernameTaken => Created::UsernameTaken,
-                rows::Insert::EmailTaken => Created::EmailTaken(TakenAddress {
+                rows::Insert::UsernameTaken => CreatedRow::UsernameTaken(auth),
+                rows::Insert::EmailTaken => CreatedRow::EmailTaken(TakenAddress {
                     auth,
                     #[cfg(feature = "flows")]
                     username: new.username.as_str().to_owned(),
@@ -339,6 +352,20 @@ impl AccountStore {
         id: AccountId,
     ) -> Result<Option<Account>> {
         rows::find(conn, id).await
+    }
+
+    /// The live account with the address `email`, read without a lock: to know whom a flow is
+    /// for before its transaction, which locks that account first and checks again.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find_in`].
+    pub async fn find_by_email_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        email: &NormalizedEmail,
+    ) -> Result<Option<Account>> {
+        rows::find_by_email(conn, email).await
     }
 
     /// The live account with the public id `public_id` (a token's `sub`).
@@ -514,4 +541,19 @@ impl AccountStore {
             held.account().may_sign_in() && held.account().session_version() == version
         }))
     }
+}
+
+/// What [`AccountStore::create_row`] did: [`Created`], with the transaction back when the name is
+/// taken, so a caller can claim another in it.
+#[derive(Debug)]
+pub(crate) enum CreatedRow<'t> {
+    Held(NewlyCreated<'t>),
+    UsernameTaken(
+        #[cfg_attr(
+            not(feature = "flows"),
+            expect(dead_code, reason = "only the account flows claim another name in it")
+        )]
+        AuthTxn<'t, Open, NoAccount>,
+    ),
+    EmailTaken(TakenAddress<'t>),
 }

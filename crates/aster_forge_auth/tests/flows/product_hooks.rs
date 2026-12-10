@@ -228,6 +228,22 @@ impl AccountHooks for Hooks {
             .contains(&account.id())))
     }
 
+    /// Records the account a provider created, with the display name it reported.
+    fn account_created_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        account: &Account,
+        display_name: Option<&str>,
+        _context: &&'static str,
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
+        self.0
+            .created
+            .lock()
+            .expect("created")
+            .push((account.id(), display_name.map(str::to_owned)));
+        std::future::ready(Ok(()))
+    }
+
     /// Records the recovered account.
     fn account_recovered_in(
         &self,

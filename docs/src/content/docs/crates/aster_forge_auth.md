@@ -270,7 +270,9 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 
 `AuthTxn<'t, Stage, Holder = AccountHeld>`（feature `accounts`）是 auth 写入全局锁序的见证：
 
-**（open →）account → flow → mfa → cooldown → token → identity**
+**（open →）account → flow → mfa → cooldown → token → provider → identity**
+
+`Provider` 阶段是产品的外部登录 provider 行：`aster_forge_external_auth` 的登录内核在身份行之前把它锁住（登录共享锁，K9 预建账号排他锁）并重读，所以一次登录和对 provider 的修改不会互相错过（G1）。
 
 ```toml
 [dependencies]
@@ -571,7 +573,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 - **新码不重复旧码**：签发验证码时在行锁内读出被覆盖的码的哈希，新码与它相同就重新生成，旧邮件里的码不会对新签发生效。
 - **尝试次数**：`CodePolicy::new(CodeDigits, CodeAttempts, Lifetime)`（6 到 10 位，1 到 20 次）。错码和格式不对的输入（不是 6 到 10 位 ASCII 数字，按固定的假值做 HMAC，耗时相同）都扣一次活码的尝试次数。扣次数是这个事务里的写入，**回调返回 `Ok` 并提交后才算数**；回滚会把它还回去。
 - **过期与时钟**：store 的时钟（`Clock`，#286，与 MFA 相同），在行锁之后读取（`find_link`、`find_pending` 是不加锁的普通读，`WaitBound::NoLock`；`delete_expired` 写明它可能等持锁的 token 事务），读数是`Clock` 读数的存储形式，一次读数用于这次操作的所有时间；所有时间都精确到微秒。`Lifetime::new(TokenTtl)`（1 秒到 30 天），可以用 `.not_after(cap)`（`CodePolicy::not_after` 同理）封顶：过期时间 = `min(now + ttl, cap)`（经共享的 `storable` 截断到微秒），结果不晚于 `now` 时返回 `InvalidEntry { NotAfter, NotInTheFuture }`，cap 落在闰秒内时返回 `InvalidEntry { NotAfter, Timestamp(LeapSecond) }`；先封顶再检查 `LATEST_STORABLE` 上限，超出才返回 `Clock`。`expires_at` 前一微秒仍有效，`expires_at` 起失效；时钟往回走只会让 token 多活一段，直到时钟再走到 `expires_at`。
-- **加锁**：签发先做 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个已失效的占位行或什么都不改，拿到行的排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），再读时钟、再 `UPDATE`；从不把共享锁升级成排他锁，并发签发排队而不是死锁。消费和撤销用 `SELECT … FOR UPDATE`（SQLite 上同样由 `BEGIN IMMEDIATE` 的写锁保证）。锁序阶段是 `Token`（account → flow → mfa → cooldown → **token** → identity）。
+- **加锁**：签发先做 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个已失效的占位行或什么都不改，拿到行的排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），再读时钟、再 `UPDATE`；从不把共享锁升级成排他锁，并发签发排队而不是死锁。消费和撤销用 `SELECT … FOR UPDATE`（SQLite 上同样由 `BEGIN IMMEDIATE` 的写锁保证）。锁序阶段是 `Token`（account → flow → mfa → cooldown → **token** → provider → identity）。
 - **其余操作**：`find_pending`（不带 secret，用于"验证码已发送"页面）、`revoke_in`（删一个用途的 token，返回是否撤销了有效 token）、`delete_account_in`（删账号时删掉它所有用途的 token，替代以前的外键级联；冷却也要删，见「发送冷却」）、`delete_expired(limit)`（每批最多 256 行，总数不超过 `limit`，最旧的先删；删除按 select 时读到的 `issue_id` 匹配，select 与 delete 之间被重新签发的行不会被删，即使重新签发的实例时钟落后超过有效期、新过期时间按删除方时钟也已过去）。表的行数上限是不同的（用途, 主体）对数，过期行直到 `delete_expired` 才删。
 - **测试读取**（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）：`list(purpose)` 返回这个用途存着的每个 token（`VerificationTokenSnapshot`：`subject`、`kind`、`issued_at`、`expires_at`、`consumed_at`、`attempts_left`（存储的剩余次数；消费后的验证码可能仍大于 0，是否还能验证看 `live`），以及按 store 时钟本次读数判断的 `live`，和 `find_link`/`find_pending` 用同一条规则），有效的、已消费的、已过期的都在，按主体排序，每个主体最多一行（再次签发原地取代）。产品测试据此断言"取代之后每个用途只剩一个有效 token"（`iter().filter(|t| t.live).count()`）或读某个主体签发与过期的时间，不必用 SQL 读表。中断的签发留下的占位行 `issued_at` 是 Unix epoch，且永远不 `live`。只读，没有测试用的写入：让链接过期请推进注入的时钟。
 - **同一个数据库**：所有 `*_in` 调用拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务（连接或连接池不限）。写入落在事务所在的数据库，`find_link`、`find_pending` 和 `delete_expired` 读的是验证过的那个；事务开在另一个（哪怕迁移相同的）数据库上时，写入会落到它们永远看不到的地方，而且不会报错。
@@ -626,7 +628,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 - **判定**：`try_take_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects], &allowance)`。每个主体的每个窗口都有空闲名额（`available_at` 不晚于现在）时，各自最早空闲的那个名额被占到 `now + 该窗口的 period`，返回 `Taken`；任何一个窗口没有空闲名额时什么都不改，返回 `UsedUp { retry_after }`（用完的窗口里最长的等待，向上取整为整秒，各自钳制在 1 秒到该窗口的周期）。每小时 `count` 次的窗口，在 `t0` 起用完之后，第 `count + 1` 次在 `t0 + period - 1` 拒绝、在 `t0 + period` 放行。拒绝从不挪动任何名额（不延长、不部分占用）。同一主体列两次只算一次；空列表返回 `InvalidEntry { Subjects, Empty }`。
 - **清空**：`clear_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects])` 删掉这个用途下这些主体的所有名额，下一次立即放行（"用过链接或换了账号地址，就清空这个用途的额度"），返回删掉的行数。它先读出这些名额行，再像占用一样按主键顺序逐个锁住（按完整主键查找，锁这一行；读之后这一行已被删掉时，MySQL 在这个键上加间隙锁直到事务结束，位置和占用插入的位置一致，占用只会等待；等持有它的占用结束），只按主键删掉锁住的行，所以不会和占用循环等待；之后的占用等它，然后看到空闲名额。它排在哪些占用之后取决于主体：账号（单独或在 pair 里）要求事务持有该账号，该账号的所有占用都持有它，所以都排好序（账号锁要是事务的第一条语句，MySQL 的读快照才是最新的）；flow 由产品为它拿的锁排序（`Flow` 阶段，在 `Cooldown` 之前）；单独的地址只靠行锁，一个并发占用新加的、读的时候还没看到的名额行会留下。
 - **事务**：占用名额是调用方事务里的写入：回调返回 `Err` 回滚时什么都没占（发送失败不留记录），实例之间精确一致（没有缓存、没有降级）。没有用 GCRA：它无法随签发事务回滚，`Fallback::Local` 也会破坏多实例精确性。
-- **加锁与时钟**：按 (digest, 周期, 名额编号) 排序，逐行 ensure-and-lock 这次调用的全部名额（主体数 × 各窗口 `count` 之和；`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的空闲占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），每行在自己的锁下读出（`SELECT … FOR UPDATE`），最后一行锁住之后才读时钟（store 的 `Clock`，#286，凭最后一行的 ensure 见证读，存储形式，微秒）。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时，每个事务都按同一顺序调用。邮箱变更分三次：账号的额度，然后账号和新地址的 pair（这两次用完都从回调返回错误拒绝，同时回滚第一次的占用），最后是新地址的额度（用完只是不发邮件）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个事务调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
+- **加锁与时钟**：按 (digest, 周期, 名额编号) 排序，逐行 ensure-and-lock 这次调用的全部名额（主体数 × 各窗口 `count` 之和；`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的空闲占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），每行在自己的锁下读出（`SELECT … FOR UPDATE`），最后一行锁住之后才读时钟（store 的 `Clock`，#286，凭最后一行的 ensure 见证读，存储形式，微秒）。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时，每个事务都按同一顺序调用。邮箱变更分三次：账号的额度，然后账号和新地址的 pair（这两次用完都从回调返回错误拒绝，同时回滚第一次的占用），最后是新地址的额度（用完只是不发邮件）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个事务调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → provider → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
 - **删账号**（#476）：`CooldownStore::delete_account_in(&AuthTxn<'_, Cooldown>)` 在删账号的事务里删掉它所有用途的名额，否则以后复用同一 id 的账号会继承它们。按地址的名额属于地址，不删；这个账号的 pair 的 digest 不单独指向账号，也不删：它们随周期（最多一天）结束，由 `delete_expired` 清掉，而账号 id 不会复用。每个持有账号行的 store（`MfaStore`、`CooldownStore`、`VerificationTokenStore`、external_auth 的 `ExternalIdentityStore`）都有同名方法，按锁序各调一次。
 - **清理与上限**：`delete_expired(limit)` 删除已经重新空闲的名额行（周期已过的占用，以及占用时留下的空闲占位行），每批最多 256 行，每批一个事务，总数不超过 `limit`，最旧的先删。每批先不加锁读出候选，再在事务里按主键顺序逐个锁住没人持有的候选（按完整主键查找，只锁这一行，`SKIP LOCKED`），只按主键删掉 `available_at` 仍是选中时那个值的行。所以它不等任何占用，加锁顺序也和占用一致，不会和占用死锁：被占用持有的行留到下一次；期间被重新占用的行不会被删，即使占用它的实例时钟比清理慢了超过一个周期也一样。表里只留还被占着的名额和上次清理之后的占位行，不会一直增长；定期运行它。
 - **测试读取**（feature `test-support`）：`slots(purpose, CooldownSubject)` 按周期和编号列出这个用途和主体用过的名额（`AllowanceSlotSnapshot { period_secs, slot, available_at }`），空闲占位行（`available_at` 为 Unix epoch）和被 `delete_expired` 清掉的行不列。重新空闲之后仍然读得到，测试据此断言占用时按锁后读数盖上的时间。主体按同一个 key 摘要后查找，表里仍然没有明文主体。
@@ -793,6 +795,16 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O42 | 寄到没人担保的地址的验证码把它证明了 | 防 | 未核实、待激活、待认领的地址既不提供也不寄验证码；接受的验证码只证明它的目标地址，而且目标必须是账号现在的地址 | `codes_go_only_to_vouched_addresses`、`a_code_to_a_former_address_is_refused` |
 | O43 | 验证码邮件或改邮箱邮件淹没一个邮箱 | 防 | 验证码按账号和按地址同一次判断额度，用完什么都不写；改邮箱的按地址额度见 O36 | `the_allowances_and_attempts_hold`、`a_taken_address_answers_alike` |
 | O44 | 不寄信时注册暴露已被占用的地址 | 接受 | 关闭激活时注册照旧回答"已被使用"（47，2026-12-09） | 文档 |
+| O45 | 用没人核实过的地址建账号（D5） | 防 | 只从 provider 权威的地址（已证明）、报告已核实的地址（已假定）或邮件确认过的地址（K8）建账号；建出的账号没有密码 | `a_vouched_address_creates_the_account`、`a_new_identity_is_judged` |
+| O46 | provider 报告的已核实地址接管已有的本地账号（Drive、Ygg 的 `auto_link_verified_email_enabled`） | 防 | 从不按地址关联：回答"登录你的账号再关联"，什么都不关联；关联在 K8 的关联页、近期登录之后 | `a_new_identity_is_judged` |
+| O47 | 回调期间 provider 被关闭或修改（G1） | 防 | 提交的事务在 `Provider` 阶段共享锁住并重读 provider 行；建账号时再锁一次并重新判断，变了就回滚 | `a_linked_identity_is_judged` |
+| O48 | 通过 provider A 关联的身份经 provider B 登录（同一 namespace 和 subject） | 防 | 身份行的 provider 栅栏：拒绝 | `a_linked_identity_is_judged` |
+| O49 | 地址不在 provider 的域名列表里 | 防 | 拒绝，已关联的身份也一样；没有地址的已关联身份照常登录（m9） | `a_linked_identity_is_judged` |
+| O50 | 用旧的或别人的声明静默证明地址 | 防 | 只认这次登录的声明里 provider 权威的地址，并且等于锁下读到的账号地址 | `a_linked_identity_is_judged` |
+| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里 | `a_callback_is_taken_once_in_its_browser` |
+| O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
+| O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个得到"登录再关联"，不会出错；用户名最多试 5 个 | `two_first_callbacks_create_one_account`（PostgreSQL、MySQL） |
+| O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged` |
 
 ### 4. 数据库只读泄漏（A5）
 

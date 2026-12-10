@@ -1,18 +1,21 @@
 //! The login and pending flow tables and their store: crate-private, used only by the sign-in
 //! kernel.
 #![cfg_attr(
-    not(all(test, feature = "migrations")),
+    not(any(feature = "flows", all(test, feature = "migrations"))),
     expect(
         dead_code,
-        reason = "the sign-in kernel calls these from P12/P13 on; TODO(P13): remove"
+        reason = "only the sign-in kernel (feature `flows`) and the store's tests call these"
     )
 )]
 
+#[cfg(all(test, feature = "migrations"))]
 use std::num::NonZeroU32;
 
 use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, AuthTxn};
-use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::clock::Clock;
+#[cfg(all(test, feature = "migrations"))]
+use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -20,9 +23,10 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, QueryFilter as _,
-    QueryOrder as _, QuerySelect as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, QueryFilter as _, Set,
 };
+#[cfg(all(test, feature = "migrations"))]
+use sea_orm::{QueryOrder as _, QuerySelect as _};
 
 use super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::identities::link::SNAPSHOT_MAX_BYTES;
@@ -41,6 +45,13 @@ const NONCE_MAX_BYTES: usize = 512;
 const PKCE_VERIFIER_MAX_BYTES: usize = 256;
 /// The longest redirect URI or return path, in bytes.
 const URI_MAX_BYTES: usize = 2048;
+#[cfg_attr(
+    not(all(test, feature = "migrations")),
+    expect(
+        dead_code,
+        reason = "the mail step and the link page use it (K8); TODO(K8): remove"
+    )
+)]
 /// Rows [`ExternalAuthFlowStore::delete_expired`] deletes per statement.
 const DELETE_BATCH: u32 = 256;
 
@@ -55,6 +66,13 @@ fn log_flow(operation: &'static str, provider: Option<ProviderId>, outcome: &'st
     );
 }
 
+#[cfg_attr(
+    not(all(test, feature = "migrations")),
+    expect(
+        dead_code,
+        reason = "the mail step and the link page use it (K8); TODO(K8): remove"
+    )
+)]
 /// The outcome of a step on a pending flow that may be closed.
 fn log_pending(operation: &'static str, flow: Option<&PendingFlow>, found: &'static str) {
     log_flow(
@@ -96,6 +114,8 @@ pub(crate) struct LoginFlow {
 }
 
 impl LoginFlow {
+    // TODO(K8): the mail step and the link page call it; until then only the store's tests.
+    #[cfg(all(test, feature = "migrations"))]
     /// The browser that started the sign-in.
     pub(crate) const fn binding(&self) -> &BrowserBinding {
         &self.binding
@@ -121,10 +141,14 @@ impl LoginFlow {
         &self.return_path
     }
 
+    // TODO(K8): the mail step and the link page call it; until then only the store's tests.
+    #[cfg(all(test, feature = "migrations"))]
     pub(crate) const fn created_at(&self) -> DateTime<Utc> {
         self.created_at
     }
 
+    // TODO(K8): the mail step and the link page call it; until then only the store's tests.
+    #[cfg(all(test, feature = "migrations"))]
     pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
     }
@@ -188,6 +212,13 @@ pub(crate) struct PendingFlow {
 /// stay until [`Self::delete_expired`] removes them.
 #[derive(Clone)]
 pub(crate) struct ExternalAuthFlowStore {
+    #[cfg_attr(
+        not(all(test, feature = "migrations")),
+        expect(
+            dead_code,
+            reason = "the mail step and the link page use it (K8); TODO(K8): remove"
+        )
+    )]
     db: DatabaseConnection,
     clock: Clock,
 }
@@ -401,7 +432,8 @@ impl ExternalAuthFlowStore {
     /// Creates the pending flow `flow` for the identity a callback reported, from the login flow
     /// `origin` that callback consumed: it copies the provider, the browser binding and the
     /// return path, so the flow continues only in the browser that started the sign-in. It
-    /// expires `lifetime` after the insert.
+    /// expires `lifetime` after the insert. At any stage: the row's key is a fresh 256-bit hash
+    /// nobody else locks, so the external flows write it after the provider's lock.
     ///
     /// # Errors
     ///
@@ -411,9 +443,9 @@ impl ExternalAuthFlowStore {
     /// [`super::ExternalAuthStoreError::AfterInsert`] after the row was written: the caller's
     /// transaction must roll back (its boundary does on `Err`), and a row committed
     /// anyway keeps its placeholder epoch times, so it is already expired.
-    pub(crate) async fn insert_pending_in<H>(
+    pub(crate) async fn insert_pending_in<S, H>(
         &self,
-        txn: &AuthTxn<'_, Flow, H>,
+        txn: &AuthTxn<'_, S, H>,
         origin: &LoginFlow,
         flow: &FlowHash,
         identity: PendingIdentity<'_>,
@@ -470,6 +502,8 @@ impl ExternalAuthFlowStore {
         Ok(pending(row))
     }
 
+    // TODO(K8): the mail step and the link page call it; until then only the store's tests.
+    #[cfg(all(test, feature = "migrations"))]
     /// Locks the live pending flow `flow` of the browser `binding` and reads it, for a step that
     /// re-checks it before writing elsewhere. `None` for an unknown, consumed or expired flow and
     /// for another browser's. Writes nothing.
@@ -490,6 +524,8 @@ impl ExternalAuthFlowStore {
         Ok(flow)
     }
 
+    // TODO(K8): the mail step and the link page call it; until then only the store's tests.
+    #[cfg(all(test, feature = "migrations"))]
     /// Records `offer` on the live pending flow `flow` of the browser `binding`, replacing an
     /// earlier offer, and returns the flow with it. `None` (the flow is closed) for an unknown,
     /// consumed or expired flow and for another browser's, with nothing written.
@@ -540,6 +576,8 @@ impl ExternalAuthFlowStore {
         Ok(Some(flow))
     }
 
+    // TODO(K8): the mail step and the link page call it; until then only the store's tests.
+    #[cfg(all(test, feature = "migrations"))]
     /// Consumes the live pending flow `flow` of the browser `binding` and returns it as it was
     /// (with its offer, if any). `None` for an unknown, consumed or expired flow and for another
     /// browser's, with nothing written. Of concurrent consumers, exactly one gets the flow.
@@ -574,6 +612,8 @@ impl ExternalAuthFlowStore {
         Ok(Some(flow))
     }
 
+    // TODO(K8): the mail step and the link page call it; until then only the store's tests.
+    #[cfg(all(test, feature = "migrations"))]
     /// Deletes up to `limit` login and pending flows that expired by now, login flows first, in
     /// batches of at most 256 rows, and returns how many it deleted. Each delete commits on its
     /// own, and a batch deletes its login flows before it reads the pending flows that fill the
@@ -679,6 +719,13 @@ impl ExternalAuthFlowStore {
     }
 }
 
+#[cfg_attr(
+    not(all(test, feature = "migrations")),
+    expect(
+        dead_code,
+        reason = "the mail step and the link page use it (K8); TODO(K8): remove"
+    )
+)]
 /// Locks the pending flow `flow` of the browser `binding`, reads the clock under that lock, and
 /// returns the row and the reading if it is neither consumed nor expired.
 async fn lock_live_pending(

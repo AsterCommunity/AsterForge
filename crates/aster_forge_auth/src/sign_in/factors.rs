@@ -76,6 +76,19 @@ impl FirstFactor {
         )
     }
 
+    /// The account signed in through an external provider: one factor, as a password would be.
+    /// **Only `aster_forge_external_auth`'s `ExternalFlows::finish_callback` should supply it**
+    /// (its `ExternalSignIn::SignedIn`), which locked the account, the provider and the identity
+    /// and checked the provider fence: this is the product's word, as [`Self::passkey`] is, and
+    /// the product owns that guarantee.
+    ///
+    /// Pass the account as `finish_callback` read it under the lock: sessions ended since are
+    /// then noticed.
+    #[must_use]
+    pub const fn provider(account: &Account) -> Self {
+        Self::of(account, Factors::FirstOnly)
+    }
+
     /// A password reset just set the account's password, by a mailed link (the account flows'
     /// reset confirmation): one factor, as a password sign-in would be, at the version the reset
     /// moved to.

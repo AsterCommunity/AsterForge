@@ -11,6 +11,7 @@ use aster_forge_db::lock::{
 };
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
@@ -20,9 +21,7 @@ use sea_orm::{
 };
 
 use super::error::{AccountStoreError, Result};
-use super::model::{
-    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount,
-};
+use super::model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewRow};
 use crate::credentials::PasswordHash;
 use crate::{AccountId, AccountPublicId, SessionVersion};
 
@@ -221,7 +220,7 @@ pub(super) enum Insert {
 pub(super) async fn insert(
     txn: &impl InTransaction,
     clock: &Clock,
-    new: NewAccount<'_>,
+    new: NewRow<'_>,
     registration_ends: Option<DateTime<Utc>>,
 ) -> Result<Insert> {
     insert_with_ids(
@@ -241,7 +240,7 @@ const INSERT_ATTEMPTS: usize = 2;
 async fn insert_with_ids(
     txn: &impl InTransaction,
     clock: &Clock,
-    new: NewAccount<'_>,
+    new: NewRow<'_>,
     registration_ends: Option<DateTime<Utc>>,
     mut next_id: impl FnMut() -> AccountPublicId,
 ) -> Result<Insert> {
@@ -262,7 +261,7 @@ async fn insert_with_ids(
 
 /// The row [`insert`] writes, with placeholder times.
 fn new_row(
-    new: NewAccount<'_>,
+    new: NewRow<'_>,
     public_id: AccountPublicId,
     registration_ends: Option<DateTime<Utc>>,
 ) -> ActiveModel {
@@ -273,7 +272,7 @@ fn new_row(
         email_standing: Set(Some(EmailStanding::from(new.standing).as_str().to_owned())),
         email_proven_at: Set(None),
         pending_email: Set(None),
-        password_hash: Set(Some(new.password.as_str().to_owned())),
+        password_hash: Set(new.password.map(|hash| hash.as_str().to_owned())),
         status: Set(AccountStatus::Active.as_str().to_owned()),
         must_change_password: Set(new.must_change_password),
         session_version: Set(1),
@@ -286,12 +285,25 @@ fn new_row(
     }
 }
 
+/// The live account with the address `email`.
+pub(super) async fn find_by_email(
+    conn: &impl ConnectionTrait,
+    email: &NormalizedEmail,
+) -> Result<Option<Account>> {
+    live()
+        .filter(Column::Email.eq(email.as_str()))
+        .one(conn)
+        .await?
+        .map(Account::try_from)
+        .transpose()
+}
+
 /// Which of `new`'s keys a refused insert found taken: the username (any row) first, then the
 /// address. `None` when neither is. Locking reads: on `MySQL` a plain one could miss a row that
 /// committed after the transaction's snapshot. Shared ones: registrations with the same taken
 /// address do not queue behind each other on the owner's row for the read (on `MySQL` the refused
 /// insert's `ON DUPLICATE KEY UPDATE` already locked it exclusively; nothing upgrades a lock).
-async fn taken_key(txn: &impl InTransaction, new: NewAccount<'_>) -> Result<Option<Insert>> {
+async fn taken_key(txn: &impl InTransaction, new: NewRow<'_>) -> Result<Option<Insert>> {
     if exists_shared(txn, Column::Username.eq(new.username.as_str())).await? {
         return Ok(Some(Insert::UsernameTaken));
     }
@@ -314,7 +326,7 @@ pub(in crate::accounts) async fn exists_shared(
 /// Sets the times of the row [`insert`] just wrote and returns it as an account.
 async fn stamp_new(
     clock: &Clock,
-    new: NewAccount<'_>,
+    new: NewRow<'_>,
     registration_ends: Option<DateTime<Utc>>,
     public_id: AccountPublicId,
     inserted: Inserted<'_, Entity>,
@@ -337,7 +349,7 @@ async fn stamp_new(
         email: new.email.as_str().to_owned(),
         standing: EmailStanding::from(new.standing),
         status: AccountStatus::Active,
-        has_password: true,
+        has_password: new.password.is_some(),
         must_change_password: new.must_change_password,
         session_version: SessionVersion::new(1),
         created_at,

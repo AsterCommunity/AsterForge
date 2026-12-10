@@ -44,6 +44,8 @@
 mod error;
 pub mod flow;
 pub mod provider;
+#[cfg(feature = "flows")]
+pub mod sign_in;
 #[cfg(feature = "store")]
 pub mod store;
 #[cfg(all(test, feature = "migrations"))]

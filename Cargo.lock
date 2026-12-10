@@ -813,12 +813,16 @@ name = "aster_forge_external_auth"
 version = "0.1.0-beta.1"
 dependencies = [
  "actix-web",
+ "aster_forge_audit",
  "aster_forge_auth",
+ "aster_forge_cache",
  "aster_forge_crypto",
  "aster_forge_db",
  "aster_forge_db_migration",
  "aster_forge_http",
  "aster_forge_logging",
+ "aster_forge_mail",
+ "aster_forge_tasks",
  "aster_forge_test",
  "aster_forge_tls",
  "aster_forge_utils",
