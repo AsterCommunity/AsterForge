@@ -239,6 +239,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
         .run()
         .await
         .expect("preflight"),
+        (),
     )
     .expect("other store");
     let entry = AuditLogCreate {
@@ -399,6 +400,7 @@ pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Bac
             .run()
             .await
             .expect("preflight"),
+            (),
         )
         .expect("store");
         connections.push((connection, store));

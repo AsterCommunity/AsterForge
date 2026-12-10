@@ -203,7 +203,9 @@ fn backend_status(kind: DavBackendErrorKind) -> StatusCode {
         DavBackendErrorKind::NotFound => StatusCode::NOT_FOUND,
         DavBackendErrorKind::Forbidden => StatusCode::FORBIDDEN,
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
-        DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
+        DavBackendErrorKind::QuotaExceeded | DavBackendErrorKind::StorageLimit => {
+            StatusCode::INSUFFICIENT_STORAGE
+        }
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::NOT_IMPLEMENTED,

@@ -236,8 +236,8 @@ async fn assert_gaps_then_a_complete_schema(db: &DatabaseConnection) {
     .run()
     .await
     .expect("no gap left");
-    Tokens::connect(&ready).expect("tokens");
-    Cooldowns::connect(&ready).expect("cooldowns");
+    Tokens::connect(&ready, ()).expect("tokens");
+    Cooldowns::connect(&ready, ()).expect("cooldowns");
 }
 
 /// `ForgeReady::missing_tables` asks the database, whatever the proof verified (#530): a table
@@ -614,8 +614,8 @@ async fn assert_a_latin1_column_is_refused_mysql(db: &DatabaseConnection) {
     .await
     .expect("utf8mb4 again");
     // The check read the server's packet limit: only the store that needs more is refused.
-    Tokens::connect(&ready).expect("no minimum");
-    let refused = Wide::connect(&ready).expect_err("a minimum above the server's limit");
+    Tokens::connect(&ready, ()).expect("no minimum");
+    let refused = Wide::connect(&ready, ()).expect_err("a minimum above the server's limit");
     let packet = refused.packet_too_small().expect("the limit is the reason");
     assert!(packet.max_allowed_packet >= 1024, "{packet:?}");
     assert_eq!(packet.minimum, Wide::MIN_ALLOWED_PACKET);

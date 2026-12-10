@@ -176,7 +176,7 @@ fn rfc4918_9_3_1_the_backends_refusal_keeps_the_mkcol_statuses() {
             StatusCode::CONFLICT,
         ),
         (
-            DavBackendError::new(DavBackendErrorKind::InsufficientStorage).into(),
+            DavBackendError::new(DavBackendErrorKind::QuotaExceeded).into(),
             StatusCode::INSUFFICIENT_STORAGE,
         ),
         (
@@ -245,4 +245,32 @@ fn rfc9110_13_2_1_mkcol_lock_refusal_precedes_the_preconditions() {
         let response = send(&memory, "/docs/new/", headers);
         assert_eq!(response.status, StatusCode::LOCKED, "{headers:?}");
     }
+}
+
+/// [RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6) names MKCOL among the requests
+/// that answer an exceeded quota with 507 and `DAV:quota-not-exceeded`.
+#[test]
+fn rfc4331_6_a_mkcol_over_quota_is_507_with_quota_not_exceeded() {
+    let mut memory = Memory::new(&["/docs"], &[]);
+    memory.create_failure = Some(DavBackendError::new(DavBackendErrorKind::QuotaExceeded).into());
+    let response = send(&memory, "/docs/new/", &[]);
+    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
+    let DavResponseBody::Bytes(xml) = &response.body else {
+        panic!("a 507 with a precondition carries its XML body");
+    };
+    let xml = String::from_utf8(xml.to_vec()).expect("UTF-8");
+    assert!(xml.contains("<D:quota-not-exceeded/>"), "{xml}");
+    assert!(!memory.has_collection("/docs/new"));
+}
+
+/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a MKCOL refused by a
+/// server limit that is neither quota nor disk is a plain 507, with no precondition body.
+#[test]
+fn rfc4918_11_5_a_mkcol_over_a_storage_limit_is_a_plain_507() {
+    let mut memory = Memory::new(&["/docs"], &[]);
+    memory.create_failure = Some(DavBackendError::new(DavBackendErrorKind::StorageLimit).into());
+    let response = send(&memory, "/docs/new/", &[]);
+    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(matches!(response.body, DavResponseBody::Empty));
+    assert!(!memory.has_collection("/docs/new"));
 }

@@ -28,7 +28,7 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             FIRST_ACCOUNT
         ]
     );
-    let store = AccountStore::connect_with(
+    let store = AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )
@@ -52,7 +52,7 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
     )
     .await
     .expect("no domain");
-    let error = AccountStore::connect_with(
+    let error = AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

@@ -23,7 +23,7 @@ mod names;
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_runtime::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-/// let lease_store = RuntimeLeaseDbStore::connect(&ready)?;
+/// let lease_store = RuntimeLeaseDbStore::connect(&ready, ())?;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {
