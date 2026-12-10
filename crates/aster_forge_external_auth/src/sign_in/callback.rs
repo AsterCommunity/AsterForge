@@ -1,6 +1,6 @@
 //! Deciding a callback with the profile the driver returned: [`ExternalFlows::finish_callback`].
 
-use aster_forge_auth::accounts::{Account, AccountLock, EmailStanding};
+use aster_forge_auth::accounts::AccountLock;
 use aster_forge_auth::sign_in::FirstFactor;
 use aster_forge_auth::stage::{Holder, Identity, NoAccount, Open, Provider};
 use aster_forge_auth::{AuthConnection, AuthTxn};
@@ -57,9 +57,6 @@ pub enum ExternalRejection {
     LinkedThroughAnotherProvider,
     /// The linked account is deleted, disabled or can't sign in: "account unavailable".
     AccountUnavailable,
-    /// The address belongs to an account an administrator prepared: "ask your administrator"
-    /// (claimed in K9).
-    AskYourAdministrator,
     /// The instance takes no new accounts.
     RegistrationClosed,
     /// No free username came of the provider's claims: "try again".
@@ -137,7 +134,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ///   the lock, is proven. Signed in, as [`SignedInHow::Linked`].
     /// - **New identity:** under the provider's lock, an address it doesn't vouch for (or none)
     ///   goes to the mail step; one an account has (any standing) asks its owner to sign in and
-    ///   link (one awaiting a claim: "ask your administrator"); a free one creates the account
+    ///   link; a free one creates the account
     ///   when registration is open and creation immediate (proven if the provider is
     ///   authoritative for it, else assumed), else goes to the mail step. Creating locks the
     ///   provider again and re-checks it. Of two first callbacks at once, one creates the account
@@ -299,16 +296,22 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                     .map(Judged::Answer);
             }
         };
-        // After the provider's lock, the transaction's first read: an account an administrator
-        // prepared under the provider's exclusive lock (K9) is seen.
-        if let Some(owner) = self
+        // After the provider's lock: an account with the address asks its owner to sign in and
+        // link.
+        if self
             .stores
             .accounts
             .find_by_email_in(&auth.transaction(), email)
             .await?
+            .is_some()
         {
             return self
-                .answer_in(&auth, flow, claims, owned(&owner, evidence))
+                .answer_in(
+                    &auth,
+                    flow,
+                    claims,
+                    Verdict::Pending(Pending::Link, evidence),
+                )
                 .await
                 .map(Judged::Answer);
         }
@@ -425,7 +428,8 @@ pub(super) enum Verdict {
 /// The address a new identity reports, judged under the provider's lock: no address, or one the
 /// provider doesn't vouch for, goes to the mail step; one outside the domain list is refused.
 /// `Ok`: the address and how much the provider vouches for it. The judgement and the creation
-/// that finds the address taken (`create_in`) both decide with it, then with [`owned`].
+/// that finds the address taken (`create_in`) both decide with it; a taken address then asks its
+/// owner to sign in and link.
 pub(super) fn vouched<'c>(
     policy: &ProviderPolicy,
     claims: &'c Claims<'_>,
@@ -439,15 +443,5 @@ pub(super) fn vouched<'c>(
     match policy.evidence(claims.profile, email) {
         Evidence::None => Err(Verdict::Pending(Pending::Verify, Evidence::None)),
         evidence => Ok((email, evidence)),
-    }
-}
-
-/// A vouched address another account has (`owner`, read after the provider's lock): its owner
-/// signs in and links; one awaiting a claim is the administrator's to hand over.
-pub(super) fn owned(owner: &Account, evidence: Evidence) -> Verdict {
-    if matches!(owner.standing(), EmailStanding::AwaitingClaim) {
-        Verdict::Refused(ExternalRejection::AskYourAdministrator)
-    } else {
-        Verdict::Pending(Pending::Link, evidence)
     }
 }

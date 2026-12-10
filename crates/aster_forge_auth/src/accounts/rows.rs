@@ -205,8 +205,8 @@ pub(super) enum Insert {
     Inserted(Account, DateTime<Utc>),
     /// A row, live or deleted, has the username.
     UsernameTaken,
-    /// A live account has the address: that account, read with a shared lock.
-    EmailTaken(Account),
+    /// A live account has the address.
+    EmailTaken,
 }
 
 /// Inserts `new` without reading first, so two registrations for one name or address cannot both
@@ -299,19 +299,16 @@ pub(super) async fn find_by_email(
 }
 
 /// Which of `new`'s keys a refused insert found taken: the username (any row) first, then the
-/// address, with the account that has it. `None` when neither is. Locking reads: on `MySQL` a
-/// plain one could miss a row that committed after the transaction's snapshot. Shared ones:
-/// registrations with the same taken address do not queue behind each other on the owner's row
-/// for the read (on `MySQL` the refused insert's `ON DUPLICATE KEY UPDATE` already locked it
-/// exclusively; nothing upgrades a lock).
+/// address. `None` when neither is. Locking reads: on `MySQL` a plain one could miss a row that
+/// committed after the transaction's snapshot. Shared ones: registrations with the same taken
+/// address do not queue behind each other on the owner's row for the read (on `MySQL` the refused
+/// insert's `ON DUPLICATE KEY UPDATE` already locked it exclusively; nothing upgrades a lock).
 async fn taken_key(txn: &impl InTransaction, new: NewRow<'_>) -> Result<Option<Insert>> {
     if exists_shared(txn, Column::Username.eq(new.username.as_str())).await? {
         return Ok(Some(Insert::UsernameTaken));
     }
-    find_shared(txn, Column::Email.eq(new.email.as_str()))
-        .await?
-        .map(|owner| Account::try_from(owner).map(Insert::EmailTaken))
-        .transpose()
+    let email_taken = exists_shared(txn, Column::Email.eq(new.email.as_str())).await?;
+    Ok(email_taken.then_some(Insert::EmailTaken))
 }
 
 /// Whether a row matches `condition`, read with a shared lock where the backend has row locks.
@@ -319,16 +316,11 @@ pub(in crate::accounts) async fn exists_shared(
     txn: &impl InTransaction,
     condition: SimpleExpr,
 ) -> Result<bool> {
-    Ok(find_shared(txn, condition).await?.is_some())
-}
-
-/// The row matching `condition`, read with a shared lock where the backend has row locks.
-async fn find_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Result<Option<Model>> {
     let mut select = Entity::find().filter(condition);
     if supports_row_locks(txn.get_database_backend()) {
         select = select.lock(LockType::Share);
     }
-    Ok(select.one(txn).await?)
+    Ok(select.one(txn).await?.is_some())
 }
 
 /// Sets the times of the row [`insert`] just wrote and returns it as an account.

@@ -9,7 +9,9 @@ use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use aster_forge_validation::identity::username::Username;
 use rand::RngExt as _;
 
-use super::callback::{Claims, ExternalRejection, ExternalSignIn, SignedInHow, owned, vouched};
+use super::callback::{
+    Claims, ExternalRejection, ExternalSignIn, Pending, SignedInHow, Verdict, vouched,
+};
 use super::policy::{AccountCreation, Evidence};
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
 use crate::store::flows::LoginFlow;
@@ -139,16 +141,15 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             {
                 ProviderCreated::Held(held) => break held,
                 ProviderCreated::UsernameTaken(back) => auth = back,
-                ProviderCreated::EmailTaken { auth: back, owner } => {
-                    // Another first callback (or an administrator) took the address since the
-                    // judgement: judged again, as the judgement does, with the owner read under
-                    // its shared lock.
+                ProviderCreated::EmailTaken(back) => {
+                    // Another first callback took the address since the judgement: judged again
+                    // as the judgement does, its owner asked to sign in and link.
                     let back = back.advance::<Provider>();
                     let Some(policy) = self.policy_in(&back, flow).await? else {
                         return Err(Abort::ProviderChanged);
                     };
                     let verdict = match vouched(&policy, claims) {
-                        Ok((_, evidence)) => owned(&owner, evidence),
+                        Ok((_, evidence)) => Verdict::Pending(Pending::Link, evidence),
                         Err(verdict) => verdict,
                     };
                     return Ok(self.answer_in(&back, flow, claims, verdict).await?);

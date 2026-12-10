@@ -60,7 +60,7 @@ async fn first_account(world: &World) {
 /// The first holds its new account, uncommitted, in the profile hook. The second (another
 /// username) judges the identity new, creates its account and waits on the first's uncommitted
 /// address, which the probe sees; once the first commits, the second finds the address taken,
-/// judges again with its owner read under a shared lock, and answers "sign in to link".
+/// judges the address again, and answers "sign in to link".
 pub(super) async fn two_first_callbacks_create_one_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = Arc::new(world_on(db).await);
