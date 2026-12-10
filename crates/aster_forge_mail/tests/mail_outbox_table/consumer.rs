@@ -545,11 +545,12 @@ pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) 
 pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
     let (database, db) = backend.open().await;
     let log = Arc::new(StatementLog::default());
-    let handles = aster_forge_db::Database::connect(&aster_forge_db::DatabaseConfig {
+    let handles = (aster_forge_db::DatabaseConfig {
         url: database.url().into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .metrics(log.clone())
     .open()
     .await

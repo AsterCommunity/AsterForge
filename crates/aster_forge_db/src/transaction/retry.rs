@@ -54,7 +54,11 @@ impl<S: TransactionSource, X> std::fmt::Debug for Attempt<'_, '_, S, X> {
 /// The future a retry callback returns: `Box::pin(async move { .. })`.
 pub type AttemptFuture<'t, T> = Pin<Box<dyn Future<Output = T> + Send + 't>>;
 
-/// Runs a complete transaction boundary with bounded retries selected by the product.
+/// Runs `operation` in a write transaction, and again in a new one while each attempt is known to
+/// have rolled back (a deadlock, a serialization failure), the budget of `config` lasts, and
+/// `should_retry` selects the error. Use it for database-only work that is correct to run again;
+/// with work outside the database use [`with_effects_retry`]. A commit that may have succeeded is
+/// never run again.
 ///
 /// The callback is rerun only after rollback or a commit failure known to have rolled back the
 /// transaction. Any commit error with an uncertain server-side outcome is returned as
@@ -81,7 +85,7 @@ where
     S: TransactionSource<Connection: RootConnection> + Sync,
     F: for<'t> FnMut(Attempt<'t, 'env, S>) -> AttemptFuture<'t, Result<T, E>> + Send,
     T: Send,
-    E: From<DbError> + std::fmt::Display + Send,
+    E: From<DbError> + Send,
     P: Fn(&E) -> bool + Send,
 {
     let span = boundary_span(BoundaryKind::Retry, Location::caller());
@@ -96,7 +100,8 @@ where
     .instrument(span)
 }
 
-/// [`super::with_effects`] with the bounded retries of [`with_transaction_retry`].
+/// [`super::with_effects`] with the bounded retries of [`with_transaction_retry`]: each attempt
+/// runs in its own transaction with its own effects.
 ///
 /// Every attempt gets a fresh collector from `make_effects` and its own
 /// `finish` with that attempt's outcome, so effects recorded by an attempt
@@ -122,7 +127,7 @@ where
     M: FnMut() -> X + Send,
     F: for<'t> FnMut(Attempt<'t, 'env, S, X>) -> AttemptFuture<'t, Result<T, E>> + Send,
     T: Send,
-    E: From<DbError> + std::fmt::Display + Send,
+    E: From<DbError> + Send,
     P: Fn(&E) -> bool + Send,
 {
     let span = boundary_span(BoundaryKind::Retry, Location::caller());

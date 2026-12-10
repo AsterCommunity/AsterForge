@@ -6,7 +6,7 @@ use super::super::{begin_read_snapshot, rollback, with_read_snapshot};
 use super::ProductError;
 use crate::DbError;
 use crate::ExecuteSql as _;
-use crate::connection::{Database, DatabaseConfig, DbHandles};
+use crate::connection::{DatabaseConfig, DbHandles};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 
@@ -18,7 +18,8 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         pool_size: 4,
         retry_count: 0,
     };
-    let mut handles = Database::connect(&cfg)
+    let handles = cfg
+        .opener()
         .open()
         .await
         .expect("sqlite writer should connect");
@@ -30,7 +31,7 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         )
         .await
         .expect("fixture should be created");
-    handles
+    let handles = handles
         .attach_reader()
         .await
         .expect("sqlite reader pool should connect");
@@ -125,7 +126,7 @@ async fn the_reader_pool_rejects_writes_inside_a_snapshot() {
     .await
     .expect_err("query_only reader must reject writes");
 
-    assert!(!error.commit_outcome_is_unknown());
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack);
     assert_eq!(count(handles.writer()).await.expect("count"), 1);
 }
 

@@ -130,7 +130,7 @@ pub struct DbPoolMetric<'a> {
 
 /// Receives database metrics from the connection helpers.
 ///
-/// Handles opened with [`Database::connect(..).metrics(recorder)`](crate::DatabaseOpen::metrics)
+/// Handles opened with [`config.opener().metrics(recorder)`](crate::DatabaseOpen::metrics)
 /// report every query, and native pool snapshots on request, to a `DbMetricsRecorder`. The
 /// recorder decides labels and instruments: `aster_forge_metrics::DbClientMetrics` (feature
 /// `db`) records the shared `db.client.*` instruments, and a product can implement the trait

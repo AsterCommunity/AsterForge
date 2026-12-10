@@ -50,6 +50,24 @@ impl From<aster_forge_db::DbError> for AppError {
     }
 }
 
+impl From<aster_forge_db::DbConfigProblem> for AppError {
+    fn from(problem: aster_forge_db::DbConfigProblem) -> Self {
+        Self::Config(chain(&problem))
+    }
+}
+
+impl From<aster_forge_db::DbOpenError> for AppError {
+    /// Opening the database is startup: a refused configuration is the operator's to fix, the
+    /// rest (unreachable or unsupported server) a database failure.
+    fn from(error: aster_forge_db::DbOpenError) -> Self {
+        match error.kind() {
+            aster_forge_db::DbOpenErrorKind::Misconfigured => Self::Config(chain(&error)),
+            aster_forge_db::DbOpenErrorKind::Unreachable
+            | aster_forge_db::DbOpenErrorKind::UnsupportedServer => Self::Database(chain(&error)),
+        }
+    }
+}
+
 impl From<aster_forge_mail::MailOutboxStoreError> for AppError {
     fn from(error: aster_forge_mail::MailOutboxStoreError) -> Self {
         // The display text names the operation; the classification is in the source chain.

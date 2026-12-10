@@ -89,14 +89,16 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 示例：
 
 ```rust
-use aster_forge_config::system::ConfigKey;
 use aster_forge_mail::{MailTemplateSubject, SmtpHost};
 use aster_forge_utils::setting::Switch;
 
-pub const MAIL_SMTP_HOST: ConfigKey<SmtpHost> = ConfigKey::new("mail_smtp_host", SmtpHost::default);
-pub const MAIL_SECURITY: ConfigKey<Switch> = ConfigKey::new("mail_security", || Switch::from(true));
-pub const PASSWORD_RESET_SUBJECT: ConfigKey<MailTemplateSubject> =
-    ConfigKey::new("mail_template_password_reset_subject", default_password_reset_subject);
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub const MAIL_SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
+    pub const MAIL_SECURITY: Switch = ("mail_security", || Switch::from(true));
+    pub const PASSWORD_RESET_SUBJECT: MailTemplateSubject =
+        ("mail_template_password_reset_subject", default_password_reset_subject);
+}
 ```
 
 ## Cargo

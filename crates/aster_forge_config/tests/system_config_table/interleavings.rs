@@ -7,17 +7,15 @@
 use std::future::Future;
 
 use aster_forge_config::system::{
-    ConfigKey, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
-    SystemConfigStoreConfig, SystemConfigUpsert,
+    ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore, SystemConfigStoreConfig,
+    SystemConfigUpsert,
 };
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 
 use super::common::{Backend, second_connection};
-use super::{
-    COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, seed_checked, seed_value, upsert,
-};
+use super::{COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, seed_value, upsert};
 use sea_orm::DatabaseConnection;
 
 /// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
@@ -31,13 +29,14 @@ pub(super) async fn interleavings(backend: Backend) {
     a_rewrite_decides_on_the_locked_row(backend).await;
 }
 
+aster_forge_config::define_config_registry! {
+    static PROMOTING: ConfigRegistry<Promoting>;
+    const LIMIT: String = (LOCKED_KEY, || "4".to_owned());
+}
+
 /// A store whose registry declares [`LOCKED_KEY`], so its seeding promotes a custom row of that
 /// key to a system row.
 fn promoting_config() -> SystemConfigStoreConfig {
-    const LIMIT: ConfigKey<String> = ConfigKey::new(LOCKED_KEY, || "4".to_owned());
-    aster_forge_config::define_config_registry! {
-        static PROMOTING = [LIMIT.definition()];
-    }
     SystemConfigStoreConfig::new(&PROMOTING, &[])
 }
 
@@ -227,9 +226,7 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
         move || async move {
             with_transaction(&operation_db, async |txn| {
                 rewriter
-                    .rewrite_value_in(txn, KEY, |value| {
-                        Some(seed_checked(KEY, &value.to_uppercase()))
-                    })
+                    .rewrite_value_in(txn, KEY, |value| Some(value.to_uppercase()))
                     .await
             })
             .await

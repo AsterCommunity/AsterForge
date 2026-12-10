@@ -4,8 +4,9 @@
 //! per-test databases ([`MysqlTestContainer::create_database`]) and per-test users
 //! ([`MysqlTestContainer::create_user`]). A product's own account model (its users and grants)
 //! stays with the product test harness, which can also register the databases and users it
-//! creates itself with [`MysqlTestContainer::remember_resource`]: the ones a process of an earlier
-//! run left behind are dropped when a later run starts the container.
+//! creates itself with [`MysqlTestContainer::remember_resource`]: the ones an exited process left
+//! behind are dropped by the server, off the test's path, when a later process starts the
+//! container (#484).
 
 use crate::database::connect_with_retry;
 use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint, TestResource};
@@ -21,6 +22,12 @@ use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};
 pub const MYSQL_TEST_TABLE_DEFINITION_CACHE: u64 = 32_768;
 /// Maximum simultaneous connections for nextest's process-per-test database pools.
 pub const MYSQL_TEST_MAX_CONNECTIONS: u64 = 1_024;
+
+/// The schema that holds the one-shot reclaim events (#484). It holds no tables; it is never
+/// registered, so no cleanup drops it.
+const RECLAIM_SCHEMA: &str = "aster_forge_test_reclaim";
+/// Resources one reclaim event drops.
+const RECLAIM_BATCH: usize = 256;
 
 /// Handle to the suite's shared `MySQL` container.
 pub struct MysqlTestContainer {
@@ -47,8 +54,9 @@ pub struct MysqlTestUser {
 
 impl MysqlTestContainer {
     /// Starts (or reuses) the shared `MySQL` container with `root`/`rootpass` credentials, then
-    /// drops the databases and users registered by processes of earlier runs that no longer exist
-    /// (never a live process's, never a suite-scoped fixture) and forgets them.
+    /// reclaims the databases and users registered by processes that no longer exist, of this
+    /// run or an earlier one (never a live process's, never a suite-scoped fixture), off the
+    /// test's path: the server drops them in a one-shot event while the test goes on (#484).
     ///
     /// # Panics
     ///
@@ -58,13 +66,13 @@ impl MysqlTestContainer {
         crate::reap::reap_orphaned_containers(suite).await;
         let lock = ContainerStateLock::acquire(suite, "mysql");
         let mut state = lock.load();
-        let stale_resources = state.prune_stale_before_current_execution();
+        let stale_resources = state.prune_stale_during_current_execution();
         state.register_current_process();
         for resource in &stale_resources {
             state.remember_current_process_resource(resource);
         }
         let endpoint_identity = format!(
-            "mysql:8.4/table-cache={MYSQL_TEST_TABLE_DEFINITION_CACHE}/max-connections={MYSQL_TEST_MAX_CONNECTIONS}/{}",
+            "mysql:8.4/table-cache={MYSQL_TEST_TABLE_DEFINITION_CACHE}/max-connections={MYSQL_TEST_MAX_CONNECTIONS}/event-scheduler/{}",
             suite.container_name("mysql")
         );
 
@@ -85,7 +93,7 @@ impl MysqlTestContainer {
                     _container: None,
                     _lease: ContainerLease::new(suite.clone(), "mysql"),
                 };
-                fixture.cleanup_resources(&stale_resources).await;
+                fixture.reclaim(&stale_resources).await;
                 return fixture;
             }
             state.clear_endpoint();
@@ -118,6 +126,14 @@ impl MysqlTestContainer {
         ))
         .await
         .expect("failed to configure MySQL test max connections");
+        // The reclaim events run on the event scheduler (#484); it is on by default, and stated
+        // here so the endpoint identity can name it.
+        root.execute_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            "SET GLOBAL event_scheduler = ON",
+        ))
+        .await
+        .expect("failed to start the MySQL event scheduler");
         root.close()
             .await
             .expect("failed to close MySQL readiness probe connection");
@@ -131,7 +147,7 @@ impl MysqlTestContainer {
             _container: Some(container),
             _lease: ContainerLease::new(suite.clone(), "mysql"),
         };
-        fixture.cleanup_resources(&stale_resources).await;
+        fixture.reclaim(&stale_resources).await;
         fixture
     }
 
@@ -374,51 +390,194 @@ impl MysqlTestContainer {
         self.forget_shared_resource(name);
     }
 
-    /// Drops the databases and users of exited processes of earlier runs, forgetting each once it
-    /// is gone. `DROP USER` also revokes the user's grants.
+    /// Reclaims the databases and users of exited processes without waiting for their drops.
     ///
-    /// A drop that fails never stops `start`: the resource stays registered (to this process,
-    /// which `start` made its owner), so the next run retries it, and the failure is reported on
-    /// stderr. A transient failure is cleaned up on a later run; a name `MySQL` can never drop
-    /// costs one failed `DROP` per run and nothing more.
+    /// One query reads which of them still exist: the absent ones (dropped by an earlier reclaim,
+    /// or never created) are forgotten. The rest stay registered to this process and go to the
+    /// server as one-shot events of [`RECLAIM_BATCH`] drops each, which the event scheduler runs
+    /// while the test goes on. When this process has exited, a later `start` finds them gone and
+    /// forgets them, or hands the ones still there to a new event. An event keeps going past a
+    /// drop that fails; the name stays registered and is tried again later.
+    ///
+    /// When the server can't take an event, the drops run here, as before #484, and the failure
+    /// is reported on stderr. A failure to read what exists keeps everything registered.
     #[expect(
         clippy::print_stderr,
-        reason = "test support runs without a logging subscriber; a stale resource it keeps is reported on the test's stderr"
+        reason = "test support runs without a logging subscriber; a reclaim it could not hand off is reported on the test's stderr"
     )]
-    async fn cleanup_resources(&self, resources: &[TestResource]) {
+    async fn reclaim(&self, resources: &[TestResource]) {
         if resources.is_empty() {
             return;
         }
         let root = connect_with_retry(&self.root_url, "MySQL").await;
-        for resource in resources {
-            // A database name a product registered is quoted, never validated; a user name was
-            // validated when `remember_resource` registered it.
-            let (kind, statement) = match resource {
-                TestResource::Database(name) => (
-                    "database",
-                    format!("DROP DATABASE IF EXISTS {}", quote_identifier(name)),
-                ),
-                TestResource::User(name) => (
-                    "user",
-                    format!("DROP USER IF EXISTS {}", user_account(name)),
-                ),
-            };
-            match root
-                .execute_raw(Statement::from_string(DatabaseBackend::MySql, statement))
-                .await
-            {
-                Ok(_) => self.forget_resource(resource),
-                Err(error) => eprintln!(
-                    "aster_forge_test: could not drop stale MySQL test {kind} {:?} \
-                     (kept registered, retried next run): {error}",
-                    resource.name()
-                ),
+        match present(&root, resources).await {
+            Err(error) => eprintln!(
+                "aster_forge_test: could not read which stale MySQL test resources exist \
+                 (kept registered, retried later): {error}"
+            ),
+            Ok(present) => {
+                let gone: Vec<TestResource> = resources
+                    .iter()
+                    .filter(|resource| !present.contains(resource))
+                    .cloned()
+                    .collect();
+                self.forget_resources(&gone);
+                for batch in present.chunks(RECLAIM_BATCH) {
+                    if let Err(error) = schedule_drops(&root, batch).await {
+                        eprintln!(
+                            "aster_forge_test: the MySQL server took no reclaim event, \
+                             dropping {} stale test resources now: {error}",
+                            batch.len()
+                        );
+                        self.drop_now(&root, batch).await;
+                    }
+                }
             }
         }
         root.close()
             .await
             .unwrap_or_else(|error| panic!("failed to close MySQL admin connection: {error}"));
     }
+
+    /// Drops `resources` one statement each, forgetting each once it is gone. A drop that fails
+    /// keeps its resource registered and is reported on stderr.
+    #[expect(
+        clippy::print_stderr,
+        reason = "test support runs without a logging subscriber; a stale resource it keeps is reported on the test's stderr"
+    )]
+    async fn drop_now(&self, root: &DatabaseConnection, resources: &[TestResource]) {
+        for resource in resources {
+            match root
+                .execute_raw(Statement::from_string(
+                    DatabaseBackend::MySql,
+                    drop_statement(resource),
+                ))
+                .await
+            {
+                Ok(_) => self.forget_resource(resource),
+                Err(error) => eprintln!(
+                    "aster_forge_test: could not drop stale MySQL test resource {:?} \
+                     (kept registered, retried later): {error}",
+                    resource.name()
+                ),
+            }
+        }
+    }
+}
+
+/// The statement that drops `resource`: `DROP USER` also revokes the user's grants. A database
+/// name a product registered is quoted, never validated; a user name was validated when
+/// `remember_resource` registered it.
+fn drop_statement(resource: &TestResource) -> String {
+    match resource {
+        TestResource::Database(name) => {
+            format!("DROP DATABASE IF EXISTS {}", quote_identifier(name))
+        }
+        TestResource::User(name) => format!("DROP USER IF EXISTS {}", user_account(name)),
+    }
+}
+
+/// Which of `resources` exist: one query over the schemata and one over the `'name'@'%'` users.
+async fn present(
+    root: &DatabaseConnection,
+    resources: &[TestResource],
+) -> Result<Vec<TestResource>, sea_orm::DbErr> {
+    let databases: Vec<&str> = resources
+        .iter()
+        .filter_map(|resource| match resource {
+            TestResource::Database(name) => Some(name.as_str()),
+            TestResource::User(_) => None,
+        })
+        .collect();
+    let users: Vec<&str> = resources
+        .iter()
+        .filter_map(|resource| match resource {
+            TestResource::User(name) => Some(name.as_str()),
+            TestResource::Database(_) => None,
+        })
+        .collect();
+    let mut found: Vec<TestResource> = existing(
+        root,
+        "SELECT schema_name FROM information_schema.schemata WHERE schema_name IN",
+        &databases,
+    )
+    .await?
+    .into_iter()
+    .map(TestResource::Database)
+    .collect();
+    found.extend(
+        existing(
+            root,
+            "SELECT user FROM mysql.user WHERE host = '%' AND user IN",
+            &users,
+        )
+        .await?
+        .into_iter()
+        .map(TestResource::User),
+    );
+    Ok(resources
+        .iter()
+        .filter(|resource| found.contains(resource))
+        .cloned()
+        .collect())
+}
+
+/// The names of `names` that `select` (a query ending in `IN`) returns; no query for no names.
+async fn existing(
+    root: &DatabaseConnection,
+    select: &str,
+    names: &[&str],
+) -> Result<Vec<String>, sea_orm::DbErr> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    root.query_all_raw(Statement::from_sql_and_values(
+        DatabaseBackend::MySql,
+        format!("{select} ({})", vec!["?"; names.len()].join(", ")),
+        names.iter().map(|name| (*name).into()),
+    ))
+    .await?
+    .into_iter()
+    .map(|row| row.try_get_by_index::<String>(0))
+    .collect()
+}
+
+/// Creates a one-shot event that drops `resources` on the server, past any drop that fails.
+/// `CREATE EVENT` is outside the prepared-statement protocol.
+async fn schedule_drops(
+    root: &DatabaseConnection,
+    resources: &[TestResource],
+) -> Result<(), sea_orm::DbErr> {
+    let drops = resources
+        .iter()
+        .map(|resource| format!(" {};", drop_statement(resource)))
+        .collect::<Vec<_>>()
+        .concat();
+    let event = format!(
+        "{}.{}",
+        quote_identifier(RECLAIM_SCHEMA),
+        quote_identifier(&format!(
+            "reclaim_{}",
+            aster_forge_utils::id::new_uuid().replace('-', "")
+        ))
+    );
+    for sql in [
+        format!(
+            "CREATE DATABASE IF NOT EXISTS {}",
+            quote_identifier(RECLAIM_SCHEMA)
+        ),
+        format!(
+            "CREATE EVENT {event} ON SCHEDULE AT CURRENT_TIMESTAMP ON COMPLETION NOT PRESERVE \
+             DO BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END;{drops} END"
+        ),
+    ] {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "CREATE EVENT is outside the prepared-statement protocol; test support records no query metrics"
+        )]
+        root.execute_unprepared(&sql).await?;
+    }
+    Ok(())
 }
 
 impl MysqlTestDatabase {
