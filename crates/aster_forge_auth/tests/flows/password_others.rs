@@ -8,15 +8,14 @@ use aster_forge_auth::mfa::{ImportedTotp, MfaSecretKeys, TotpImport, TotpImportS
 use aster_forge_auth::sessions::{
     BearerIssue, BearerSessions, PendingToken, Refresh, RefreshRefusal, Sessions,
 };
-use aster_forge_auth::sign_in::EmailCodes;
 use aster_forge_auth::sign_in::{
     ContinuedLock, FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
 };
-use aster_forge_auth::stage::Mfa;
+
 use aster_forge_auth::tokens::{AuthTokenPair, TokenLifetime};
 use sea_orm_migration::SchemaManager;
 
-use super::admin::{LIFETIMES, budget, find_account, mfa, sessions};
+use super::admin::{LIFETIMES, budget, find_account, mfa, sessions, step};
 use super::password::{CURRENT, NEW, change, change_by, proof, with_password};
 use super::reset::signs_in;
 use super::*;
@@ -52,15 +51,10 @@ async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("may sign in");
         };
-        let SignInDecision::Completed(signed_in) = store
-            .second_factor_in(
-                pending.advance::<Mfa>(),
-                SecondFactorInput::None,
-                &budget,
-                &EmailCodes::not_offered_for_tests(),
-            )
-            .await
-            .expect("second factor")
+        let SignInDecision::Completed(signed_in) =
+            step(world, &store, pending, SecondFactorInput::None, &budget)
+                .await
+                .expect("second factor")
         else {
             panic!("both factors");
         };
@@ -82,15 +76,10 @@ async fn bearer(world: &World, sessions: &Sessions, id: i64) -> String {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("may sign in");
         };
-        let SignInDecision::Completed(signed_in) = store
-            .second_factor_in(
-                pending.advance::<Mfa>(),
-                SecondFactorInput::None,
-                &budget,
-                &EmailCodes::not_offered_for_tests(),
-            )
-            .await
-            .expect("second factor")
+        let SignInDecision::Completed(signed_in) =
+            step(world, &store, pending, SecondFactorInput::None, &budget)
+                .await
+                .expect("second factor")
         else {
             panic!("both factors");
         };
@@ -120,13 +109,7 @@ async fn waiting(world: &World, id: i64) -> PendingToken {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("may sign in");
         };
-        match store
-            .second_factor_in(
-                pending.advance::<Mfa>(),
-                SecondFactorInput::None,
-                &budget,
-                &EmailCodes::not_offered_for_tests(),
-            )
+        match step(world, &store, pending, SecondFactorInput::None, &budget)
             .await
             .expect("second factor")
         {

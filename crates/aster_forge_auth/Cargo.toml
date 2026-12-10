@@ -78,7 +78,7 @@ checks = ["clippy", "doc"]
 [[package.metadata.aster-forge.test]]
 name = "mfa"
 no-default-features = true
-features = ["accounts", "mfa", "migrations", "test-support"]
+features = ["accounts", "mfa", "migrations"]
 tests = ["lib", "mfa"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
@@ -375,7 +375,7 @@ required-features = ["accounts", "migrations"]
 [[test]]
 name = "mfa"
 path = "tests/mfa.rs"
-required-features = ["accounts", "mfa", "migrations", "test-support"]
+required-features = ["accounts", "mfa", "migrations"]
 
 [[test]]
 name = "flows"
@@ -395,7 +395,7 @@ required-features = ["accounts", "verification", "migrations", "test-support"]
 [[test]]
 name = "decision_events"
 path = "tests/decision_events.rs"
-required-features = ["accounts", "mfa", "verification", "migrations", "test-support"]
+required-features = ["accounts", "mfa", "verification", "migrations"]
 
 [[test]]
 name = "account_import"

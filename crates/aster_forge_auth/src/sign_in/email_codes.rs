@@ -68,14 +68,6 @@ impl<'a> EmailCodes<'a> {
 }
 
 impl EmailCodes<'_> {
-    /// No email codes, for tests of TOTP and recovery codes that have no account flows to ask
-    /// (feature `test-support`, which a shipping build cannot enable).
-    #[cfg(feature = "test-support")]
-    #[must_use]
-    pub const fn not_offered_for_tests() -> Self {
-        Self::not_offered()
-    }
-
     /// Whether an email code is a second factor of the sign-in's account.
     #[must_use]
     pub const fn offered(&self) -> bool {

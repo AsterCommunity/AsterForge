@@ -4,7 +4,6 @@
 use aster_forge_auth::accounts::{Account, AccountStoreError};
 use aster_forge_auth::sessions::SessionProof;
 use aster_forge_auth::sessions::{SessionTokens, Sessions};
-use aster_forge_auth::sign_in::EmailCodes;
 use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_auth::sign_in::{
     FirstFactor, InPlace, NoSecondFactors, NoSecondFactorsError, PasskeyVerification,
@@ -69,12 +68,10 @@ async fn sign_in(
             return Ok::<_, StepError>("refused");
         };
         let decision = store
-            .mfa
-            .second_factor_in(
-                pending.advance::<Mfa>(),
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
                 input,
                 budget,
-                &EmailCodes::not_offered_for_tests(),
             )
             .await?;
         if let SignInDecision::Completed(signed_in) = &decision {
@@ -423,12 +420,10 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
             panic!("the account may sign in");
         };
         let SignInDecision::Completed(signed_in) = store
-            .mfa
-            .second_factor_in(
-                pending.advance::<Mfa>(),
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
                 SecondFactorInput::None,
                 &budget,
-                &EmailCodes::not_offered_for_tests(),
             )
             .await?
         else {
@@ -470,12 +465,10 @@ async fn reverify(
             return Ok::<_, StepError>("refused");
         };
         let decision: SignInDecision<'_, InPlace> = store
-            .mfa
-            .second_factor_in(
-                pending.advance::<Mfa>(),
+            .step(
+                pending.advance::<aster_forge_auth::stage::Flow>(),
                 input,
                 budget,
-                &EmailCodes::not_offered_for_tests(),
             )
             .await?;
         Ok(match decision {
