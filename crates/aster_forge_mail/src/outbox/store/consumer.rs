@@ -1,15 +1,16 @@
 //! The outbox's dispatcher: a [`TaskConsumer`] over [`MailOutboxStore`] (#452, #100).
 //!
-//! Products run it with `aster_forge_tasks::BackgroundTaskComponent::consumer`, as they run their background
-//! task lanes: capacity-bounded concurrent sending, a wakeup when a mail is enqueued, and idle
-//! backoff between polls when nothing is due. [`MailOutboxConsumer::drain`] sends what is due at
-//! shutdown.
+//! Products run it as its own runtime component (`MailOutboxConsumer::component`, feature
+//! `runtime-component`), like a background task lane: capacity-bounded concurrent sending, a
+//! wakeup when a mail is enqueued, and idle backoff between polls when nothing is due. At
+//! shutdown the component stops the runner and drains what is due.
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_tasks::{TaskConsumer, TaskDispatchOutcome, TaskWakeup};
+use aster_forge_tasks::TaskWakeup;
+use aster_forge_tasks::{TaskConsumer, TaskDispatchOutcome};
 use tokio_util::sync::CancellationToken;
 
 use super::entity::Model;
@@ -18,11 +19,13 @@ use chrono::{DateTime, Utc};
 
 use super::super::dispatch::ClaimPorts;
 use crate::MailSender;
+use crate::outbox::drain_mail_outbox;
+use crate::outbox::{DispatchStats, dispatch_mail_outbox};
 use crate::outbox::{
-    DispatchStats, MailOutboxClaim, MailOutboxDelivery, MailOutboxDispatchConfig,
-    MailOutboxDispatchContext, MailOutboxMark, dispatch_mail_outbox, drain_mail_outbox,
-    log_summary, process_claim,
+    MailOutboxClaim, MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxDispatchContext,
+    MailOutboxMark,
 };
+use crate::outbox::{log_summary, process_claim};
 
 /// How many mails one process sends at once by default ([`MailOutboxHandler::concurrency`]).
 pub const DEFAULT_MAIL_OUTBOX_CONCURRENCY: usize = 4;
@@ -100,10 +103,11 @@ pub trait MailOutboxHandler: Send + Sync {
 /// The mail outbox dispatcher (#452): a [`TaskConsumer`] that claims due rows of
 /// [`MailOutboxStore`] and delivers them through a [`MailOutboxHandler`].
 ///
-/// Run it with `aster_forge_tasks::BackgroundTaskComponent::consumer`. Each claim is one fenced statement and
+/// Run it as its own runtime component, `MailOutboxConsumer::component` (feature
+/// `runtime-component`). Each claim is one fenced statement and
 /// each outcome one more, so a mail costs about two round trips besides its share of the
 /// listing. The runner sends up to [`MailOutboxHandler::concurrency`] mails at once, wakes when
-/// the [`TaskWakeup`] given here is notified, and otherwise polls with idle backoff
+/// its [`TaskWakeup`] ([`Self::wakeup`]) is notified, and otherwise polls with idle backoff
 /// ([`MailOutboxHandler::poll_interval`] up to [`MailOutboxHandler::idle_max_interval`]). The
 /// product notifies that wakeup after a transaction that enqueued mail commits
 /// ([`MailOutboxStore::create_in`]); a wakeup is an optimization, never a prerequisite: polling
@@ -159,38 +163,45 @@ impl std::fmt::Debug for MailOutboxClaimed {
 
 impl<H: MailOutboxHandler> MailOutboxConsumer<H> {
     /// The dispatcher of `store`'s rows: `config` is the outbox's (batch size, drain rounds,
-    /// retry policy), `handler` the product's, and `wakeup` the signal the product notifies
-    /// after an enqueue commits.
+    /// retry policy) and `handler` the product's. The consumer owns its wakeup
+    /// ([`Self::wakeup`]).
     #[must_use]
-    pub fn new(
-        store: MailOutboxStore,
-        config: MailOutboxDispatchConfig,
-        handler: H,
-        wakeup: TaskWakeup,
-    ) -> Self {
+    pub fn new(store: MailOutboxStore, config: MailOutboxDispatchConfig, handler: H) -> Self {
         Self {
             inner: Arc::new(Inner {
                 store,
                 config,
                 handler,
-                wakeup,
+                wakeup: TaskWakeup::default(),
             }),
         }
     }
 
+    /// The signal to notify after a transaction that enqueued mail commits
+    /// ([`MailOutboxStore::create_in`]): the consumer's runner wakes and sends it at once.
+    /// Clone it into whatever enqueues mail; the account flows must get this handle too. A
+    /// handle made elsewhere (`TaskWakeup::default()`) compiles but wakes nothing: that mail
+    /// then waits for the next poll. A notification never reaches another process either:
+    /// polling finds every due row (cross-instance wakeups are #99).
+    #[must_use]
+    pub fn wakeup(&self) -> &TaskWakeup {
+        &self.inner.wakeup
+    }
+
     /// Sends the due rows at shutdown, one pass after another, until a pass claims nothing or
     /// the config's `drain_max_rounds` passes ran. Each pass lists up to the batch size of due
-    /// rows, then claims and sends them one by one, with the runner's rules. Stop the consumer's
-    /// runner first.
+    /// rows, then claims and sends them one by one, with the runner's rules. The component's
+    /// shutdown phase calls it after the runner stopped; product tests step the dispatcher with
+    /// `dispatch_pass` (feature `test-support`) instead.
     ///
     /// # Errors
     ///
     /// Returns the store error of the pass that failed (listing, a claim or an outcome mark).
-    pub async fn drain(&self) -> Result<DispatchStats, MailOutboxStoreError> {
+    pub(crate) async fn drain(&self) -> Result<DispatchStats, MailOutboxStoreError> {
         drain_mail_outbox(&self.inner.config, || self.pass()).await
     }
 
-    /// One pass of a [drain](Self::drain), for product tests that step the dispatcher (feature
+    /// One pass of a drain, for product tests that step the dispatcher (feature
     /// `test-support`, dev-dependencies only): production sends through the consumer's runner.
     ///
     /// # Errors
@@ -300,20 +311,45 @@ impl<H: MailOutboxHandler> ClaimPorts<Model, ClaimFence> for StorePorts<'_, H> {
     }
 }
 
-impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
+/// The consumer as the [`TaskConsumer`] its component runs (#605 review): crate-private, so
+/// [`MailOutboxConsumer::component`] is the only way to run the dispatcher, with its stop, join
+/// and drain. A product cannot put the consumer into a `BackgroundTaskComponent` group of its own,
+/// which would run it without the drain and under another component name.
+pub(crate) struct OutboxRunner<H>(pub(crate) MailOutboxConsumer<H>);
+
+impl<H> Clone for OutboxRunner<H> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<H: MailOutboxHandler + 'static> MailOutboxConsumer<H> {
+    /// Test only (feature `test-support`): the dispatcher as a bare [`TaskConsumer`], so product
+    /// and Forge tests can drive single claims and executions. Production runs it only through
+    /// `component`.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn task_consumer(
+        &self,
+    ) -> impl TaskConsumer<Error = MailOutboxStoreError, Task: std::fmt::Debug> + 'static {
+        OutboxRunner(self.clone())
+    }
+}
+
+impl<H: MailOutboxHandler + 'static> TaskConsumer for OutboxRunner<H> {
     type Task = MailOutboxClaimed;
     type Error = MailOutboxStoreError;
 
     fn concurrency(&self) -> usize {
-        self.inner.handler.concurrency()
+        self.0.inner.handler.concurrency()
     }
 
     fn poll_interval(&self) -> Duration {
-        self.inner.handler.poll_interval()
+        self.0.inner.handler.poll_interval()
     }
 
     fn idle_max_interval(&self) -> Duration {
-        self.inner.handler.idle_max_interval()
+        self.0.inner.handler.idle_max_interval()
     }
 
     fn name(&self) -> &'static str {
@@ -321,7 +357,7 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
     }
 
     fn wakeup(&self) -> &TaskWakeup {
-        &self.inner.wakeup
+        self.0.wakeup()
     }
 
     fn error_kind(&self, error: &Self::Error) -> &'static str {
@@ -337,7 +373,7 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
             config,
             handler,
             ..
-        } = &*self.inner;
+        } = &*self.0.inner;
         let limit = u64::try_from(available)
             .unwrap_or(u64::MAX)
             .min(config.batch_size);
@@ -376,10 +412,10 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
         _cancellation: CancellationToken,
     ) -> Result<TaskDispatchOutcome, Self::Error> {
         let stats = process_claim(
-            &self.inner.config,
-            &self.inner.handler.sender(),
+            &self.0.inner.config,
+            &self.0.inner.handler.sender(),
             task.0,
-            &self.ports(),
+            &self.0.ports(),
         )
         .await?;
         log_summary(stats, "consumer");
@@ -393,7 +429,7 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
 
     async fn release_unstarted(&self, task: Self::Task) -> Result<(), Self::Error> {
         // Due again at once, its attempt count and last error unchanged: nothing was attempted.
-        let _mark = self.inner.store.release_unstarted(task.0.fence).await?;
+        let _mark = self.0.inner.store.release_unstarted(task.0.fence).await?;
         Ok(())
     }
 }

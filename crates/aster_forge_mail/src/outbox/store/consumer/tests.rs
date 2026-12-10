@@ -4,8 +4,6 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use aster_forge_tasks::TaskWakeup;
-
 use crate::{
     DispatchStats, MailOutboxConsumer, MailOutboxDelivery, MailOutboxDispatchConfig,
     MailOutboxDispatchContext, MailOutboxEntry, MailOutboxHandler, MailOutboxStore,
@@ -110,7 +108,7 @@ impl DispatchPass for MailOutboxStore {
             on_failed,
             error: std::marker::PhantomData::<fn() -> E>,
         };
-        MailOutboxConsumer::new(self.clone(), config.clone(), handler, TaskWakeup::default())
+        MailOutboxConsumer::new(self.clone(), config.clone(), handler)
             .pass()
             .await
             .map_err(E::from)

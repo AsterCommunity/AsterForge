@@ -27,10 +27,11 @@ script = "scripts/ci/check-db-runtime-isolation.py"
 toolchain = "msrv"
 
 # The table and its migrations sit behind `store` and `migrations`, which the default-feature
-# run leaves off; the table tests also read rows through `test-support`.
+# run leaves off; the table tests also read rows through `test-support`, and run the consumer
+# as its component (`runtime-component`).
 [[package.metadata.aster-forge.test]]
 name = "migrations"
-features = ["migrations", "test-support"]
+features = ["migrations", "test-support", "runtime-component"]
 tests = ["lib", "mail_outbox_table"]
 checks = ["test", "doctest"]
 
@@ -44,7 +45,7 @@ checks = ["clippy", "doc"]
 # The same contract on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
-features = ["database-container-tests"]
+features = ["database-container-tests", "runtime-component"]
 services = ["postgres", "mysql"]
 tests = ["lib", "mail_outbox_table"]
 checks = ["test"]
@@ -104,16 +105,12 @@ rustls-aws-lc-rs = [
 ]
 native-tls = ["lettre/tokio1-native-tls"]
 openapi = ["dep:utoipa"]
-# The `aster_forge_mail_outbox` table: `MailOutboxStore` (a `ForgeStore`) and its dispatcher,
-# `MailOutboxConsumer` (an `aster_forge_tasks` consumer, #452). It never selects a database TLS
-# backend. Runtime-only consumers enable this alone.
+# The `aster_forge_mail_outbox` table: `MailOutboxStore` (a `ForgeStore`), to enqueue and read
+# mail. It never selects a database TLS backend. Runtime-only consumers enable this alone.
 store = [
     "dep:aster_forge_db",
-    "dep:aster_forge_tasks",
     "dep:chrono",
     "dep:sea-orm",
-    "dep:tokio-util",
-    "aster_forge_tasks/runtime",
 ]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
@@ -125,9 +122,14 @@ migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
 test-support = ["store", "aster_forge_db/test-support"]
 # Test-only: PostgreSQL and MySQL container tests.
 database-container-tests = ["migrations", "test-support"]
+# The dispatcher: `MailOutboxConsumer` (on `aster_forge_tasks`' consumer runner, #452) and its
+# claims and marks, which run only as its own runtime component, `MailOutboxConsumer::component`
+# (#605).
 runtime-component = [
+    "store",
     "dep:aster_forge_runtime",
     "dep:aster_forge_tasks",
+    "dep:tokio-util",
     "aster_forge_tasks/runtime-component",
 ]
 
@@ -173,9 +175,10 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 aster_forge_logging = { workspace = true, features = ["test-support"] }
-# The table tests run `MailOutboxConsumer` as a runtime component.
-aster_forge_runtime.workspace = true
-aster_forge_tasks = { workspace = true, features = ["runtime-component"] }
+# The combined shutdown-order test runs the real audit and database components beside the mail
+# component (#605).
+aster_forge_audit = { workspace = true, features = ["migrations"] }
+aster_forge_runtime = { workspace = true, features = ["db"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 # Tests read the system time directly; the library reads only an injected `Clock`.
@@ -191,4 +194,5 @@ uuid = { workspace = true, features = ["v4"] }
 [[test]]
 name = "mail_outbox_table"
 path = "tests/mail_outbox_table.rs"
-required-features = ["migrations", "test-support"]
+# The consumer tests run `MailOutboxConsumer` as its runtime component.
+required-features = ["migrations", "test-support", "runtime-component"]

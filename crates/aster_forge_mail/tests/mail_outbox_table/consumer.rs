@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use aster_forge_db::DbQueryKind::{Select, Update};
 use aster_forge_db::testing::statement_log::LoggedStatement::Succeeded;
 use aster_forge_db::testing::statement_log::StatementLog;
-use aster_forge_tasks::{
-    BackgroundTaskComponent, TaskConsumer as _, TaskConsumerConfig, TaskRuntimeStatus,
-};
+use aster_forge_runtime::RuntimeComponentRegistry;
+use aster_forge_tasks::{TaskConsumer as _, TaskConsumerConfig, TaskRuntimeStatus};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -87,42 +86,42 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
 }
 
-/// A runtime that runs `consumer` until the returned sender is used, and the runner's status.
-/// The service's end stops claiming; the shutdown lets running deliveries finish and joins the
-/// runner.
-fn spawn_runner(consumer: MailOutboxConsumer<GatedHandler>) -> (Runner, TaskRuntimeStatus) {
-    let component = BackgroundTaskComponent::new("mail_outbox_runner")
-        .consumer(consumer, TaskConsumerConfig::default());
-    let status = component.consumer_statuses().remove(0);
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let run = aster_forge_runtime::AsterRuntime::builder()
-        .component(aster_forge_runtime::RuntimeServiceComponent::new(
-            "service",
-            aster_forge_runtime::RuntimeComponentKind::Core,
-            async move {
-                let _ = stopped.await;
-            },
-            CancellationToken::new(),
-            || async {},
-        ))
-        .component(component)
-        .run();
-    (
-        Runner {
-            stop,
-            run: tokio::spawn(run),
-        },
-        status,
-    )
+/// A runtime that runs `consumer` as its component (#605) until [`Runner::shutdown`], and the
+/// runner's status. The service's end stops claiming; the shutdown lets running deliveries
+/// finish, joins the runner and drains.
+fn spawn_runner(consumer: &MailOutboxConsumer<GatedHandler>) -> (Runner, TaskRuntimeStatus) {
+    let component = consumer.component(TaskConsumerConfig::default(), &[]);
+    let status = component.status();
+    (Runner::run(component), status)
 }
 
-/// A running runtime; [`Runner::shutdown`] ends its service and waits for its shutdown.
+/// A running runtime with a service that ends when [`Self::shutdown`] is called.
 struct Runner {
     stop: tokio::sync::oneshot::Sender<()>,
     run: tokio::task::JoinHandle<Result<(), aster_forge_runtime::AsterRuntimeError>>,
 }
 
 impl Runner {
+    fn run(components: impl aster_forge_runtime::RuntimeComponentBundle + Send + 'static) -> Self {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = aster_forge_runtime::AsterRuntime::builder()
+            .component(aster_forge_runtime::RuntimeServiceComponent::new(
+                "service",
+                aster_forge_runtime::RuntimeComponentKind::Core,
+                async move {
+                    let _ = stopped.await;
+                },
+                CancellationToken::new(),
+                || async {},
+            ))
+            .component(components)
+            .run();
+        Self {
+            stop,
+            run: tokio::spawn(run),
+        }
+    }
+
     async fn shutdown(self) -> Result<(), aster_forge_runtime::AsterRuntimeError> {
         let _ = self.stop.send(());
         self.run.await.expect("runtime task")
@@ -136,14 +135,14 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
     let clock = ManualClock::new(instant());
     let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let sender = memory_sender();
-    let wakeup = TaskWakeup::default();
     let consumer = MailOutboxConsumer::new(
         store.clone(),
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        wakeup.clone(),
     );
-    let (runner, status) = spawn_runner(consumer);
+    // What the product clones into whatever enqueues mail (#605).
+    let wakeup = consumer.wakeup().clone();
+    let (runner, status) = spawn_runner(&consumer);
     until("the runner made its startup claim", || status.ready()).await;
 
     let _queued = enqueue(&store, &db, request("woken@example.com"))
@@ -155,6 +154,240 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
     runner.shutdown().await.expect("clean shutdown");
     assert_eq!(store.count_active().await.expect("count"), 0);
     db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// What the combined test's audit lifecycle entries see: the sender, and the events.
+struct Witness {
+    sender: MemoryMailSender,
+    events: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// The audit component's lifecycle entries in the combined test: the shutdown entry records how
+/// many mails were sent when it was built.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the signature is `aster_forge_audit::LifecycleRecord<Witness>`"
+)]
+fn witness_entry(
+    witness: &Witness,
+    event: aster_forge_audit::ServerLifecycle,
+) -> Option<aster_forge_audit::AuditLogCreate> {
+    if event == aster_forge_audit::ServerLifecycle::Shutdown {
+        witness.events.lock().unwrap().push(format!(
+            "audit shutdown record after {} mails",
+            witness.sender.messages().len()
+        ));
+    }
+    Some(aster_forge_audit::AuditLogCreate {
+        idempotency_key: fresh_key(),
+        user_id: 0,
+        action: "server_lifecycle".into(),
+        entity_type: "system".into(),
+        entity_id: None,
+        entity_name: None,
+        details: None,
+        ip_address: None,
+        user_agent: None,
+    })
+}
+
+/// The mail store and an audit writer over one database migrated for both.
+async fn mail_and_audit(
+    db: &DatabaseConnection,
+) -> (
+    MailOutboxStore,
+    aster_forge_db::DbHandles,
+    Arc<aster_forge_audit::AuditWriter>,
+) {
+    let ready = aster_forge_db_migration::run_product_migrations::<common::NoProduct>(
+        db,
+        aster_forge_db_migration::ForgeMigrations::new()
+            .extend(aster_forge_mail::migrations())
+            .extend(aster_forge_audit::migrations()),
+        &common::lock(),
+        aster_forge_db::clock::Clock::new(Arc::new(ManualClock::new(instant()))),
+    )
+    .await
+    .expect("migrate");
+    let store = MailOutboxStore::connect(&ready, instance()).expect("store");
+    let db_handles = aster_forge_db::DbHandles::single(db.clone());
+    let audit = Arc::new(aster_forge_audit::AuditWriter::new(
+        aster_forge_audit::AuditLogStore::connect(&ready, db_handles.clone()).expect("audit"),
+    ));
+    (store, db_handles, audit)
+}
+
+/// A background-task group whose worker enqueues one last mail as it stops, notifies `wakeup`
+/// after the commit, as a product does, and then stays until `hold` is notified: the mail
+/// component's shutdown cannot begin before that, so a runner that ignored the service's stop
+/// would have the time to claim the last mail.
+fn last_mail_producer(
+    store: &MailOutboxStore,
+    db: &DatabaseConnection,
+    wakeup: &aster_forge_tasks::TaskWakeup,
+    hold: &Arc<tokio::sync::Notify>,
+    events: &Arc<std::sync::Mutex<Vec<String>>>,
+) -> aster_forge_tasks::BackgroundTaskComponent {
+    let (store, db, events) = (store.clone(), db.clone(), Arc::clone(events));
+    let (wakeup, hold) = (wakeup.clone(), Arc::clone(hold));
+    aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
+        .spawn(move |stop| {
+            let mut tasks = aster_forge_tasks::BackgroundTasks::with_shutdown_token(stop.clone());
+            tasks.push(async move {
+                stop.cancelled().await;
+                enqueue(&store, &db, request("last@example.com"))
+                    .await
+                    .expect("enqueue")
+                    .created();
+                wakeup.notify();
+                events.lock().unwrap().push("producer stopped".to_owned());
+                hold.notified().await;
+            });
+            tasks
+        })
+}
+
+/// A component the database component waits for, which records the writer's state when the
+/// close is about to run.
+fn close_witness(
+    registry: &mut RuntimeComponentRegistry,
+    audit: &Arc<aster_forge_audit::AuditWriter>,
+    events: &Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let (audit, events) = (Arc::clone(audit), Arc::clone(events));
+    registry
+        .component("close_witness")
+        .depends_on(aster_forge_audit::AUDIT_COMPONENT)
+        .shutdown("close_witness", None, move || {
+            let writer_state = audit.snapshot().writer.state;
+            events.lock().unwrap().push(format!(
+                "before the database close the writer is {writer_state:?}"
+            ));
+            async { Ok(()) }
+        });
+    registry
+        .component(aster_forge_runtime::DATABASE_COMPONENT)
+        .depends_on("close_witness");
+}
+
+/// The shutdown order across the real components (#605, #606, #608): the background task group
+/// stops (a worker enqueues one last mail as it stops), then the mail component stops claiming,
+/// lets its running delivery finish and drains the last mail, then the audit component records
+/// the shutdown and drains its writer, and only then does the database component close.
+pub(super) async fn the_component_stops_claiming_then_drains_before_its_followers(
+    backend: Backend,
+) {
+    let (database, db) = backend.open().await;
+    let (store, db_handles, audit) = mail_and_audit(&db).await;
+    let sender = memory_sender();
+    // Room for a second delivery: a runner that kept claiming after the stop, or a drain that
+    // ran before the runner was joined, would start the last mail beside the held one.
+    let handler = GatedHandler::new(&sender, 2, false);
+    let (gate, in_flight, most_in_flight) = (
+        Arc::clone(&handler.gate),
+        Arc::clone(&handler.in_flight),
+        Arc::clone(&handler.most_in_flight),
+    );
+    let consumer = MailOutboxConsumer::new(store.clone(), threshold_config(), handler);
+    let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+    let mail = consumer.component(
+        TaskConsumerConfig::default(),
+        &[aster_forge_tasks::BACKGROUND_TASKS_COMPONENT],
+    );
+    let status = mail.status();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let producer = last_mail_producer(&store, &db, consumer.wakeup(), &hold, &events);
+    let audit_component = aster_forge_audit::AuditComponent::new(
+        Arc::clone(&audit),
+        &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
+        Witness {
+            sender: sender.memory.clone(),
+            events: Arc::clone(&events),
+        },
+        witness_entry,
+    );
+    let database_component = aster_forge_runtime::DatabaseRuntimeComponent::new(
+        db_handles,
+        &[
+            aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
+            aster_forge_mail::MAIL_OUTBOX_COMPONENT,
+            aster_forge_audit::AUDIT_COMPONENT,
+        ],
+    );
+    let (close_events, close_audit) = (Arc::clone(&events), Arc::clone(&audit));
+    // The database first, and the audit component before the producers that record: the shutdown
+    // order comes from the dependencies alone.
+    let runner = Runner::run(move |registry: &mut RuntimeComponentRegistry| {
+        registry
+            .register_bundle(database_component)
+            .register_bundle(audit_component)
+            .register_bundle(mail)
+            .register_bundle(producer);
+        close_witness(registry, &close_audit, &close_events);
+        let descriptor = registry
+            .descriptor(aster_forge_mail::MAIL_OUTBOX_COMPONENT)
+            .expect("the mail component");
+        assert_eq!(
+            descriptor.kind,
+            aster_forge_runtime::RuntimeComponentKind::Mail
+        );
+        assert_eq!(
+            descriptor.dependencies,
+            [aster_forge_tasks::BACKGROUND_TASKS_COMPONENT]
+        );
+    });
+
+    // One mail in flight, held by the gate when shutdown begins.
+    until("the runner is ready", || status.ready()).await;
+    let _first = enqueue(&store, &db, request("first@example.com"))
+        .await
+        .expect("enqueue")
+        .created();
+    consumer.wakeup().notify();
+    until("the first delivery started", || {
+        in_flight.load(Ordering::SeqCst) == 1
+    })
+    .await;
+
+    let stopping = tokio::spawn(runner.shutdown());
+    until("the producer stopped", || {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "producer stopped")
+    })
+    .await;
+    until("the runner stopped claiming", || !status.ready()).await;
+    // The woken runner does not claim the last mail after its stop, and the drain waits for the
+    // held delivery's join: one delivery in flight, nothing sent, nothing after mail has run.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(most_in_flight.load(Ordering::SeqCst), 1);
+    assert_eq!(captured(&sender).len(), 0, "nothing sent");
+    assert_eq!(*events.lock().unwrap(), ["producer stopped"]);
+    hold.notify_one();
+    // Still held: the drain waits for the runner's join, which waits for the held delivery.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(most_in_flight.load(Ordering::SeqCst), 1);
+    gate.add_permits(2);
+    stopping
+        .await
+        .expect("shutdown task")
+        .expect("clean shutdown");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            "producer stopped",
+            "audit shutdown record after 2 mails",
+            "before the database close the writer is Stopped",
+        ]
+    );
+    assert!(!status.is_running());
+    // Start, shutdown: both stored before the database closed.
+    assert_eq!(audit.snapshot().writer.persisted, 2);
     database.cleanup().await;
 }
 
@@ -181,13 +414,8 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
         Arc::clone(&handler.in_flight),
         Arc::clone(&handler.most_in_flight),
     );
-    let consumer = MailOutboxConsumer::new(
-        store.clone(),
-        threshold_config(),
-        handler,
-        TaskWakeup::default(),
-    );
-    let (runner, status) = spawn_runner(consumer);
+    let consumer = MailOutboxConsumer::new(store.clone(), threshold_config(), handler);
+    let (runner, status) = spawn_runner(&consumer);
     until("two deliveries started", || {
         in_flight.load(Ordering::SeqCst) == 2
     })
@@ -237,8 +465,8 @@ pub(super) async fn an_unstarted_claim_is_released(backend: Backend) {
         store.clone(),
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        TaskWakeup::default(),
     );
+    let consumer = consumer.task_consumer();
     let claimed = consumer.claim(4).await.expect("claim");
     assert_eq!(claimed.len(), 1);
     assert_eq!(
@@ -281,8 +509,8 @@ pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) 
         store.clone(),
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        TaskWakeup::default(),
-    );
+    )
+    .task_consumer();
     let claimed = first.claim(4).await.expect("claim");
     assert_eq!(claimed.len(), 1);
 
@@ -292,8 +520,8 @@ pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) 
         other,
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        TaskWakeup::default(),
-    );
+    )
+    .task_consumer();
     assert_eq!(second.claim(4).await.expect("takeover").len(), 1);
     let taken = fresh_entry(&db, row.id).await;
     assert_eq!(taken.status, MailOutboxStatus::Processing);
@@ -341,8 +569,8 @@ pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
         store,
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        TaskWakeup::default(),
     );
+    let consumer = consumer.task_consumer();
     log.clear();
     let claimed = consumer.claim(4).await.expect("claim");
     assert_eq!(claimed.len(), 2);
@@ -384,8 +612,8 @@ pub(super) async fn a_send_started_too_late_is_released_unsent(backend: Backend)
         store.clone(),
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        TaskWakeup::default(),
     );
+    let consumer = consumer.task_consumer();
     let mut claimed = consumer.claim(4).await.expect("claim");
     assert_eq!(claimed.len(), 1);
     let claim = claimed.pop().expect("a claim");
@@ -483,8 +711,8 @@ pub(super) async fn a_failed_claim_releases_the_batch_claimed_so_far(backend: Ba
         store,
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        TaskWakeup::default(),
     );
+    let consumer = consumer.task_consumer();
     let scenario = aster_forge_db::testing::interleave::Scenario::new();
     let committed = scenario.arm("mail_outbox_claim.committed").expect("arm");
     let task = {
@@ -556,8 +784,8 @@ async fn a_claim_waits_for_a_write_of_the_same_row(backend: Backend, holder_sql:
         waiter,
         threshold_config(),
         GatedHandler::new(&sender, 4, true),
-        TaskWakeup::default(),
     );
+    let consumer = consumer.task_consumer();
 
     let holder_db = second_connection(&database).await;
     let holder = transaction::begin_write(&holder_db).await.expect("begin");

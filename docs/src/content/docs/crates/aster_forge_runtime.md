@@ -512,8 +512,13 @@ impl RuntimeComponentBundle for DatabaseRuntimeComponent {
 如果产品有多个带资源的子系统，建议让各自业务模块暴露 domain component factory。入口可以按领域列出组件，但不要在入口里手工注册 shutdown phase 或直接操作 root registry：
 
 ```rust
-pub fn mail_runtime_component(state: &AppState) -> impl RuntimeComponentBundle + Send + 'static {
-    mail_outbox_component(MailOutboxRuntimeResources::from_state(state))
+pub fn mail_runtime_component(
+    state: &AppState,
+) -> aster_forge_mail::MailOutboxComponent<ProductMail> {
+    state.mail_outbox.component(
+        aster_forge_tasks::TaskConsumerConfig::default(),
+        &[aster_forge_tasks::BACKGROUND_TASKS_COMPONENT],
+    )
 }
 
 pub fn audit_runtime_component(state: &AppState) -> aster_forge_audit::AuditComponent<AppState> {

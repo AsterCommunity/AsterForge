@@ -5,7 +5,9 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use super::entity::Model;
-use crate::{MailOutboxDispatchRow, MailOutboxStatus, MailTemplateCode, StoredMailPayload};
+#[cfg(feature = "runtime-component")]
+use crate::MailOutboxDispatchRow;
+use crate::{MailOutboxStatus, MailTemplateCode, StoredMailPayload};
 
 /// One stored mail outbox row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +78,7 @@ impl From<Model> for MailOutboxEntry {
 
 /// The listed and claimed rows the dispatcher works with: the model, so the claim can match the
 /// `state_version` the listing read. Delivery receives it as a [`MailOutboxEntry`].
+#[cfg(feature = "runtime-component")]
 impl MailOutboxDispatchRow for Model {
     fn idempotency_key(&self) -> &IdempotencyKey {
         &self.idempotency_key.0
@@ -102,6 +105,7 @@ impl MailOutboxDispatchRow for Model {
     }
 }
 
+#[cfg(feature = "runtime-component")]
 impl MailOutboxDispatchRow for MailOutboxEntry {
     fn idempotency_key(&self) -> &IdempotencyKey {
         &self.idempotency_key
