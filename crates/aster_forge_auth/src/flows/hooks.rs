@@ -67,7 +67,7 @@ pub enum FlowMail<'a> {
     /// ([`AddressNotice::to`]): by its owner's confirmation, or by an administrator. No link.
     EmailChanged(AddressNotice<'a>),
     /// A sign-in's email code, to the account's address
-    /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
+    /// (`AccountFlows::send_email_code_in`, feature `mfa`).
     EmailCode(CodeMail<'a>),
     /// The link that confirms an address for a sign-in through an external provider, to that
     /// address (the external sign-in's mail step, `crate::external`): no account yet. It names
