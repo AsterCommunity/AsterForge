@@ -374,6 +374,10 @@ fn protocol_and_backend_failures_are_mapped_by_forge() {
             StatusCode::INSUFFICIENT_STORAGE,
         ),
         (
+            DavBackendErrorKind::StorageLimit,
+            StatusCode::INSUFFICIENT_STORAGE,
+        ),
+        (
             DavBackendErrorKind::PayloadTooLarge,
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
