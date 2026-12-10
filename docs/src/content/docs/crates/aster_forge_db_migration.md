@@ -337,7 +337,7 @@ feature `name-key` 加上 `NameKeyColumns`（名称键的预检和回填，见�
   `cargo tree -e features -i aster_forge_db`
   ```
 
-- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbError::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 `MigrationLockError::UnsupportedBackend { backend }`。
+- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbConfigProblem::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 `MigrationLockError::UnsupportedBackend { backend }`。
 - 领域 crate 依赖这个 crate 时 `default-features = false`，不开后端；它们的测试在 dev-dependencies 里像产品一样选后端。
 
 **已知上游限制**：sea-orm-migration 2.0.4 依赖 sea-orm 时没有写 `default-features = false`，所以任何带这个 crate 的构建都会带上 sea-orm 的默认 feature（`with-json`、`with-uuid`、`with-time`、`with-rust_decimal`、`stream`、`sqlite-use-returning-for-3_35`）和 `schema-sync`（sea-schema）。实测多 14 个 crate、每个二进制大 0.18 到 0.39 MB；行为上的影响只有 SQLite 的 `RETURNING`，而 `aster_forge_db` 的 `sqlite` feature 已经显式开启它，有没有 migration 都一样。Forge 不用 `[patch]` 绕过：`[patch]` 只对 Forge 自己的 workspace 生效，测试会和产品构建不一致。

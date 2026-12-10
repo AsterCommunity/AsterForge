@@ -294,13 +294,14 @@ fn a_cancelled_statement_is_query_cancelled_and_not_retried() {
         commit_in_flight: false,
     };
     assert!(!error.is_retryable());
-    assert!(!error.commit_outcome_is_unknown());
-    assert!(
+    assert_ne!(error.kind(), aster_forge_db::DbErrorKind::OutcomeUnknown);
+    assert_eq!(
         DbError::PastDeadline {
             deadline: DEADLINE,
             commit_in_flight: true,
         }
-        .commit_outcome_is_unknown()
+        .kind(),
+        aster_forge_db::DbErrorKind::OutcomeUnknown
     );
     assert!(!DatabaseErrorKind::QueryCancelled.is_transient_locking());
 }

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use aster_forge_db::testing::lock_wait::Session;
 use aster_forge_db::transaction::{self, begin};
-use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_db::{DatabaseErrorKind, DbError, DbErrorKind};
 use aster_forge_test::mysql::{MysqlTestContainer, MysqlTestDatabase};
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
@@ -76,7 +76,9 @@ async fn scalar(db: &impl sea_orm::ConnectionTrait, sql: &str) -> Result<i64, Db
     .try_get_by_index::<i64>(0)
 }
 
-/// The next statement's error is a lost connection, and not one `DbError` retries.
+/// The next statement's error is a lost connection, and not one `DbError` retries. Its
+/// [`DbErrorKind`](aster_forge_db::DbErrorKind) is `OutcomeUnknown`: the statement was sent on a
+/// connection that broke, and the driver cannot tell whether the server applied it (#611).
 fn assert_lost(error: DbErr) {
     let error = DbError::from(error);
     assert_eq!(
@@ -84,6 +86,7 @@ fn assert_lost(error: DbErr) {
         Some(DatabaseErrorKind::ConnectionLost),
         "{error:?}"
     );
+    assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
     assert!(!error.is_retryable(), "{error:?}");
 }
 
@@ -157,7 +160,11 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     let commit = transaction::commit(txn)
         .await
         .expect_err("nothing to commit");
-    assert!(!commit.commit_outcome_is_unknown(), "{commit:?}");
+    assert_ne!(
+        commit.kind(),
+        aster_forge_db::DbErrorKind::OutcomeUnknown,
+        "{commit:?}"
+    );
     assert_eq!(
         commit.database_error_kind(),
         Some(DatabaseErrorKind::ConnectionLost),
@@ -166,6 +173,93 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     assert!(!commit.is_retryable(), "{commit:?}");
 
     victim.close().await.expect("close");
+    observer.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Waits until `observer` sees `sql`'s count above zero: the victim's statement is running.
+async fn wait_until_running(observer: &DatabaseConnection, sql: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while scalar(observer, sql).await.expect("running count") == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the statement never started: {sql}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `PostgreSQL` refusing a statement on its own (`statement_timeout`, SQLSTATE `57014`) applied
+/// nothing: `RolledBack`. An autocommit statement whose session is terminated while it runs may
+/// or may not have applied: `OutcomeUnknown` (#611).
+#[tokio::test]
+async fn postgres_a_timeout_is_rolled_back_and_an_autocommit_disconnect_unknown() {
+    let container = PostgresTestContainer::start(&suite()).await;
+    let database = container.create_database("statement_outcomes").await;
+    let observer = database.connect().await;
+    observer
+        .execute_sql("CREATE TABLE outcomes (id BIGINT PRIMARY KEY)")
+        .await
+        .expect("table");
+    let victim = one_connection(database.url()).await;
+    let session = Session::of(&victim).await.expect("session").expect("pg");
+
+    victim
+        .execute_sql("SET statement_timeout = 100")
+        .await
+        .expect("timeout");
+    let timeout = DbError::from(
+        victim
+            .execute_sql("INSERT INTO outcomes SELECT 1 FROM pg_sleep(2)")
+            .await
+            .expect_err("the statement times out"),
+    );
+    assert_eq!(
+        timeout.database_error_kind(),
+        Some(DatabaseErrorKind::QueryCancelled),
+        "{timeout:?}"
+    );
+    assert_eq!(timeout.kind(), DbErrorKind::RolledBack, "{timeout:?}");
+    assert_eq!(
+        scalar(&observer, "SELECT COUNT(*)::bigint FROM outcomes")
+            .await
+            .expect("count"),
+        0,
+        "the refused statement applied nothing"
+    );
+    victim
+        .execute_sql("SET statement_timeout = 0")
+        .await
+        .expect("no timeout");
+
+    let running = tokio::spawn(async move {
+        let error = victim
+            .execute_sql("INSERT INTO outcomes SELECT 2 FROM pg_sleep(10)")
+            .await
+            .expect_err("the session is terminated");
+        victim.close().await.expect("close");
+        error
+    });
+    wait_until_running(
+        &observer,
+        &format!(
+            "SELECT COUNT(*)::bigint FROM pg_stat_activity WHERE pid = {} AND state = 'active'",
+            session.id()
+        ),
+    )
+    .await;
+    scalar(
+        &observer,
+        &format!(
+            "SELECT CAST(pg_terminate_backend({}) AS INTEGER)::bigint",
+            session.id()
+        ),
+    )
+    .await
+    .expect("terminate");
+    let lost = DbError::from(running.await.expect("task"));
+    assert_eq!(lost.kind(), DbErrorKind::OutcomeUnknown, "{lost:?}");
+
     observer.close().await.expect("close");
     database.cleanup().await;
 }
@@ -210,6 +304,35 @@ impl MysqlDatabase {
 /// `KILL CONNECTION` ends the session in its transaction. `MySQL` sends nothing: the next
 /// statement reads end of file on the socket (`UnexpectedEof`), a lost connection that is not
 /// retryable, and the `COMMIT` after it has an unknown outcome, classified as a lost connection.
+#[tokio::test]
+async fn mysql_an_autocommit_statement_killed_while_it_runs_is_unknown() {
+    let database = MysqlDatabase::new().await;
+    let victim = one_connection(database.url()).await;
+    let running = tokio::spawn(async move {
+        let error = victim
+            .execute_sql("DO SLEEP(10)")
+            .await
+            .expect_err("the session is killed");
+        victim.close().await.expect("close");
+        error
+    });
+    // The session running the statement, found by its text.
+    let running_session = "SELECT CAST(COALESCE(MAX(id), 0) AS SIGNED) FROM \
+                           information_schema.processlist WHERE info = 'DO SLEEP(10)'";
+    wait_until_running(&database.root, running_session).await;
+    let id = scalar(&database.root, running_session)
+        .await
+        .expect("session id");
+    database
+        .root
+        .execute_sql(&format!("KILL CONNECTION {id}"))
+        .await
+        .expect("kill");
+    let lost = DbError::from(running.await.expect("task"));
+    assert_eq!(lost.kind(), DbErrorKind::OutcomeUnknown, "{lost:?}");
+    database.cleanup().await;
+}
+
 #[tokio::test]
 async fn mysql_a_killed_session_is_a_lost_connection() {
     let database = MysqlDatabase::new().await;

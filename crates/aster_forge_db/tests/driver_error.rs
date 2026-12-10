@@ -5,7 +5,7 @@ use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 
 use aster_forge_db::{
-    DatabaseConfig, DatabaseErrorKind, DbError, DriverCode, DriverStage, SqlState,
+    DatabaseConfig, DatabaseErrorKind, DbError, DbOpenError, DriverCode, DriverStage, SqlState,
 };
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
@@ -19,7 +19,7 @@ fn test_suite() -> &'static TestContainerSuite {
 }
 
 /// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
-fn rendered(error: &DbError) -> String {
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
     let mut shown = format!("{error:?}");
     let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
     while let Some(error) = next {
@@ -65,8 +65,8 @@ async fn assert_rejected_login(url: &str, user: &str, password: &str, code: Driv
         .open()
         .await
         .expect_err("the login is refused");
-    let DbError::Driver(driver) = &error else {
-        panic!("expected a driver error, got {error:?}");
+    let DbOpenError::Connect(driver) = &error else {
+        panic!("expected a connection error, got {error:?}");
     };
     assert_eq!(driver.stage(), DriverStage::Connect);
     assert_eq!(driver.code(), Some(code), "{error}");

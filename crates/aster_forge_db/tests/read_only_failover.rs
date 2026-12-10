@@ -234,6 +234,9 @@ async fn pool(url: &str) -> DbHandles {
     Box::pin(config.opener().open())
         .await
         .expect("open the pool")
+        .attach_reader()
+        .await
+        .expect("attach the reader")
 }
 
 async fn insert(db: &DatabaseConnection, id: i64) -> Result<(), DbError> {

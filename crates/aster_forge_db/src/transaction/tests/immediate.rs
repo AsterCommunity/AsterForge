@@ -25,6 +25,9 @@ async fn writer_pool(database: &SqliteTestDatabase) -> DatabaseConnection {
     .open()
     .await
     .expect("sqlite writer should connect")
+    .attach_reader()
+    .await
+    .expect("attach the reader")
     .writer()
     .clone()
 }
@@ -90,7 +93,7 @@ async fn a_second_writer_contends_at_begin_before_its_callback_runs() {
         Some(DatabaseErrorKind::LockTimeout),
         "{error}"
     );
-    assert!(!error.commit_outcome_is_unknown());
+    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(
         callbacks.load(Ordering::SeqCst),
         0,
@@ -277,7 +280,7 @@ async fn nested_transactions_stay_savepoints() {
 #[tokio::test]
 async fn a_write_transaction_on_the_reader_fails_at_begin() {
     let database = SqliteTestDatabase::new("immediate-reader");
-    let mut handles = (DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: database.url().into(),
         pool_size: 2,
         retry_count: 0,
@@ -294,7 +297,7 @@ async fn a_write_transaction_on_the_reader_fails_at_begin() {
         )
         .await
         .expect("fixture should be created");
-    handles.attach_reader().await.expect("reader attaches");
+    let handles = handles.attach_reader().await.expect("reader attaches");
     assert!(handles.sqlite_read_write_split());
 
     let callbacks = AtomicUsize::new(0);
@@ -304,7 +307,7 @@ async fn a_write_transaction_on_the_reader_fails_at_begin() {
     })
     .await
     .expect_err("the reader is read-only");
-    assert!(!error.commit_outcome_is_unknown());
+    assert_ne!(error.kind(), crate::DbErrorKind::OutcomeUnknown);
     assert_eq!(callbacks.load(Ordering::SeqCst), 0);
     assert_eq!(
         with_read_snapshot(handles.reader(), async |txn| value(txn).await)

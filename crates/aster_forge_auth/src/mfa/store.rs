@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Asterisk, Expr, Func, Query};
 use sea_orm::{
     ColumnTrait as _, ConnectionTrait as _, DatabaseConnection, DbErr, EntityTrait as _,
-    QueryFilter as _, Set,
+    QueryFilter as _,
 };
 
 use super::budget::{Admission, SecondFactorBudget};
@@ -215,18 +215,18 @@ async fn ensure_factor(
     db: &impl InTransaction,
     account: AccountId,
 ) -> Result<Locked<'_, totp_factor::Model>> {
-    let placeholder = totp_factor::ActiveModel {
-        account_id: Set(account.get()),
-        secret_envelope: Set(None),
-        enabled_at: Set(None),
-        last_used_step: Set(None),
-        pending_envelope: Set(None),
-        pending_expires_at: Set(None),
-        updated_at: Set(DateTime::UNIX_EPOCH),
+    let placeholder = totp_factor::Model {
+        account_id: account.get(),
+        secret_envelope: None,
+        enabled_at: None,
+        last_used_step: None,
+        pending_envelope: None,
+        pending_expires_at: None,
+        updated_at: DateTime::UNIX_EPOCH,
     };
-    lock::ensure_locked(db, placeholder, [totp_factor::Column::AccountId])
+    lock::ensure_locked(db, placeholder)
         .await
-        .map_err(database)
+        .map_err(MfaStoreError::from)
 }
 
 impl MfaStore {

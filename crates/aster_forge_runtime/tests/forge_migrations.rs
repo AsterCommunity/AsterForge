@@ -688,9 +688,9 @@ async fn mysql_forge_migrator() {
 
 /// A product start: open the writer, migrate, attach the reader.
 async fn start(config: &aster_forge_db::DatabaseConfig) -> aster_forge_db::DbHandles {
-    let mut handles = config.opener().open().await.expect("open");
+    let writer = config.opener().open().await.expect("open");
     run_product_migrations::<Product>(
-        handles.writer(),
+        writer.writer(),
         forge(),
         &lock(),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -699,8 +699,7 @@ async fn start(config: &aster_forge_db::DatabaseConfig) -> aster_forge_db::DbHan
     )
     .await
     .expect("migrate");
-    handles.attach_reader().await.expect("attach the reader");
-    handles
+    writer.attach_reader().await.expect("attach the reader")
 }
 
 /// The spans around an event, outermost first: `name{field=value ...}`.
