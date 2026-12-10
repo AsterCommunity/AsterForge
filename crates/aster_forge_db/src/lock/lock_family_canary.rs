@@ -4,6 +4,10 @@
 //! sea-query release that moves the item) would be dropped without a word. Each path is called
 //! here once, under its own `#[expect]`: an entry that no longer resolves leaves its expectation
 //! unfulfilled, and clippy `--all-targets -D warnings` fails. Nothing runs against a database.
+//!
+//! `sea_orm::QuerySelect::lock_exclusive` is not here: it is in the managed block, without
+//! `allow-invalid`, so clippy itself reports that entry if its path stops resolving. Don't add
+//! it.
 
 use sea_orm::sea_query::{Alias, LockBehavior, LockType, PostgresQueryBuilder, Query};
 use sea_orm::{EntityTrait as _, QuerySelect as _, QueryTrait as _};

@@ -58,7 +58,7 @@ pub use in_transaction::{InTransaction, TransactionRef};
 pub use retry::{Attempt, AttemptFuture, with_effects_retry, with_transaction_retry};
 #[cfg(all(test, feature = "sqlite"))]
 use snapshot::begin_read_snapshot;
-pub use snapshot::with_read_snapshot;
+pub use snapshot::{ReadSnapshot, with_read_snapshot};
 pub use source::{Fresh, TransactionSource};
 
 /// A connection that starts **top-level** transactions.

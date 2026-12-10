@@ -404,9 +404,9 @@ impl AccountStore {
     /// ```ignore
     /// with_read_snapshot(&db, async |snapshot| {
     ///     let scope = || role.map(|role| AccountScope::ids(users::Entity::find().filter(users::Column::Role.eq(role)), users::Column::Id));
-    ///     let total = accounts.count_in(&snapshot, &filter, scope()).await?;
-    ///     let page = accounts.page_in(&snapshot, AccountPageQuery { filter: &filter, scope: scope(), order, limit, cursor }).await?;
-    ///     let profiles = users::find_by_ids(&snapshot, &page.ids()).await?;
+    ///     let total = accounts.count_in(snapshot, &filter, scope()).await?;
+    ///     let page = accounts.page_in(snapshot, AccountPageQuery { filter: &filter, scope: scope(), order, limit, cursor }).await?;
+    ///     let profiles = users::find_by_ids(snapshot, &page.ids()).await?;
     ///     Ok((page, total, profiles))
     /// })
     /// .await

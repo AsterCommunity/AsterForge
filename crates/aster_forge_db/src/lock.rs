@@ -30,11 +30,12 @@
 //! ```
 //!
 //! On `SQLite` a locking read locks nothing by itself; the exclusion comes from the
-//! writer lock the transaction took at `BEGIN IMMEDIATE`, so a locked read in a read snapshot
-//! (also a `DatabaseTransaction`) protects nothing. Nothing in the transaction's type records how
-//! it began: begin write transactions through [`crate::transaction`] (the shared clippy contract
-//! refuses `TransactionTrait::begin`), or lock with [`touch_one_for_update`] where a caller's
-//! transaction may have begun `DEFERRED`.
+//! writer lock the transaction took at `BEGIN IMMEDIATE`. A read snapshot holds no writer lock,
+//! so it is not an [`InTransaction`]: its callback gets a
+//! [`ReadSnapshot`](crate::transaction::ReadSnapshot), which no locking read accepts. Nothing in
+//! any other transaction's type records how it began: begin write transactions through
+//! [`crate::transaction`] (the shared clippy contract refuses `TransactionTrait::begin`), or lock
+//! with [`touch_one_for_update`] where a caller's transaction may have begun `DEFERRED`.
 //!
 //! A write to several rows goes through [`KeyOrdered`], which writes them one full primary key at
 //! a time, in key order, so it never waits in a cycle with another writer that does the same.
@@ -184,8 +185,11 @@ impl<M> Held for Locked<'_, M> {}
 /// readers do not. It borrows the transaction (`'t`), so it ends with it.
 ///
 /// It is [`Held`], so the clock may be read after it, but it is not a [`Locked`]: code that
-/// writes the row it holds asks for a `Locked`, and a shared lock upgraded to an exclusive one
-/// deadlocks with any other holder doing the same. The compiler refuses the swap:
+/// writes the row it holds asks for a `Locked`. A row this transaction will write is locked
+/// exclusively from the start ([`LockingSelect::one_for_update`]), never read `for_share` first:
+/// a later exclusive lock on a row this transaction holds shared is an upgrade, which deadlocks
+/// with any other holder doing the same. Nothing refuses that second locking read; the compiler
+/// refuses passing a `Shared` where a `Locked` is asked for:
 ///
 /// ```compile_fail,E0308
 /// use aster_forge_db::lock::{Locked, Shared};
@@ -331,9 +335,11 @@ impl RowLock {
 /// Row locking that adapts to the connection's backend: the one way to lock rows (#622; clippy
 /// refuses sea-orm's and sea-query's lock clauses elsewhere).
 ///
-/// Every form takes `&impl InTransaction` and returns a witness. On `SQLite` each is a plain
-/// read: `SQLite` has no row locks, and the transaction already holds the database's writer lock
-/// from `BEGIN IMMEDIATE`, so no other writer runs until it ends (see the
+/// Every form takes `&impl InTransaction`, a write transaction (a read snapshot's
+/// [`ReadSnapshot`](crate::transaction::ReadSnapshot) is not one), and returns a witness. On
+/// `SQLite` each is a plain read: `SQLite` has no row locks, and the write transaction already
+/// holds the database's writer lock from `BEGIN IMMEDIATE`, so no other writer runs until it
+/// ends (see the
 /// [module documentation](self)). That keeps every form correct there: an exclusive or shared
 /// lock adds nothing to the writer lock, and `SKIP LOCKED` has nothing to skip, since no other
 /// transaction holds a row this one could meet.
@@ -392,8 +398,10 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
     /// a read that must see the latest committed row (a uniqueness check after a refused insert,
     /// where a `MySQL` repeatable-read snapshot could predate the row) and keep it from changing,
     /// without queueing other readers. `None` locks nothing. The witness is [`Shared`], not
-    /// [`Locked`]: write the row only after locking it exclusively. On `SQLite` a plain read under
-    /// the writer lock, which already keeps the row from changing.
+    /// [`Locked`]: for a row that is only read. A row this transaction will write is locked with
+    /// [`Self::one_for_update`] from the start, never read here first: locking it exclusively
+    /// after this read is an upgrade, which deadlocks with another transaction doing the same.
+    /// On `SQLite` a plain read under the writer lock, which already keeps the row from changing.
     ///
     /// # Errors
     ///

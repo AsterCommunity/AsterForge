@@ -5,7 +5,7 @@
 use std::num::NonZeroU32;
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::{InTransaction, with_transaction};
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -77,18 +77,13 @@ pub(in crate::accounts) async fn lock_expired(
     clock: &Clock,
     hold: &ExpiredHold,
 ) -> Result<bool> {
-    let by_name = || Entity::find().filter(Column::Username.eq(hold.username.as_str()));
-    if lock::supports_row_locks(txn.get_database_backend())
-        && by_name()
-            .one_for_update_skip_locked(txn)
-            .await?
-            .into_option()
-            .is_none()
-    {
-        return Ok(false);
-    }
-    // Ours now (or the writer lock's, on `SQLite`): this lock does not wait.
-    let LockedOne::Found(locked) = by_name().one_for_update(txn).await? else {
+    // A held row reads as absent, with no wait; on `SQLite` the writer lock already excludes
+    // every other holder.
+    let LockedOne::Found(locked) = Entity::find()
+        .filter(Column::Username.eq(hold.username.as_str()))
+        .one_for_update_skip_locked(txn)
+        .await?
+    else {
         return Ok(false);
     };
     let now = clock.now(&locked).map_err(AccountStoreError::Clock)?;

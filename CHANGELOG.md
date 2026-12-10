@@ -1863,7 +1863,15 @@ cutover: stop old instances before the new one migrates. (#139)
     waiting), `one_for_share` and `all_for_share` (a shared lock). Each takes
     `&impl InTransaction` and returns a witness; on `SQLite` each is a plain read under the
     transaction's writer lock. The shared forms return the new `lock::Shared<'t, M>`, which is
-    `Held` (the clock reads after it) but not a `Locked`, so a write path cannot take it.
+    `Held` (the clock reads after it) but not a `Locked`, so a write path cannot take it. A row
+    the transaction will write is locked with `one_for_update` from the start, never read
+    `for_share` first (an upgrade deadlocks).
+  - A read snapshot is no longer an `InTransaction`: `transaction::with_read_snapshot`'s callback
+    gets `&transaction::ReadSnapshot` (only `ConnectionTrait`) instead of `&C::Transaction`, so
+    locking reads, `ensure_locked`, `_in` writes, savepoints and nested boundaries refuse it at
+    compile time. On `SQLite` a snapshot holds no writer lock, so a lock there protected nothing;
+    on `PostgreSQL` it failed in the `READ ONLY` transaction. Reads written over
+    `C: ConnectionTrait` take the snapshot unchanged.
   - Clippy refuses the rest of the lock family in Forge: sea-orm `QuerySelect::{lock,
     lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared,
     lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`

@@ -19,8 +19,10 @@ const PAGE_ROWS: u64 = 10_000;
 
 /// Which pass reads a table's rows: the check reads them plainly on any connection; the fill
 /// reads the stored keys too and, on `MySQL`, locks what it reads (`PostgreSQL`'s fill holds a
-/// table lock instead). Only the `_for_fill` entries, which take the fill's transaction, use
-/// [`Pass::Fill`].
+/// table lock instead). Private to this module, and only the `_for_fill` entries build
+/// [`Pass::Fill`]: each takes the fill's transaction (`&impl InTransaction`) and passes it as the
+/// connection along with the pass. The shared readers stay generic over `ConnectionTrait` for the
+/// check, so the type alone does not tie `Fill` to a transaction; this module does.
 #[derive(Clone, Copy)]
 enum Pass {
     Check,
@@ -94,7 +96,7 @@ impl NameKeyTable {
             if lock {
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); only plan_for_fill reaches it, in the fill's transaction (on MySQL; PostgreSQL holds LOCK TABLE instead), and it locks each table's rows in ascending id pages, the tables in the set's order, the same order on every run"
+                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); Pass::Fill is private to this module and built only by plan_for_fill, which passes its &impl InTransaction (the fill's transaction) as db, so the lock is taken there (on MySQL; PostgreSQL holds LOCK TABLE instead); it locks each table's rows in ascending id pages, the tables in the set's order, the same order on every run"
                 )]
                 select.lock(LockType::Update);
             }
@@ -192,7 +194,7 @@ impl NameKeyTable {
             if lock {
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); only names_for_fill reaches it, in the fill's transaction after plan_for_fill locked these rows in ascending id pages, so it takes no lock the plan does not already hold"
+                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); Pass::Fill is private to this module and built only by names_for_fill, which passes its &impl InTransaction (the fill's transaction) as db; it runs after plan_for_fill locked these rows in ascending id pages, so it takes no lock the plan does not already hold"
                 )]
                 select.lock(LockType::Update);
             }
