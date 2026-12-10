@@ -21,7 +21,7 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     )
     .await
     .expect("the config migrations run");
-    let store = SystemConfigStore::connect_with(&ready, CONFIG).expect("the store connects");
+    let store = SystemConfigStore::connect(&ready, CONFIG).expect("the store connects");
 
     let refused = store
         .ensure_system_value_if_missing(PRIMARY_KEY, "value")

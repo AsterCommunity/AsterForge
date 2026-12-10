@@ -152,7 +152,7 @@ Spotlight/Finder 或文件监听器在删除过程中短暂写入目录的情况
 
 唯一 UUID 生成流程通过 `UniqueUuidAttempt` 把“候选冲突”和“成功结果”表达出来。产品侧决定冲突如何查询数据库。
 
-`RuntimeId` 是进程级的 runtime 实例 id（`runtime-` 加 32 位小写十六进制）。`RuntimeId::generate()` 是唯一的生成器：进程启动时调用一次，把同一个值交给所有记录“哪个实例做了这件事”的地方：runtime lease 的 owner（`RuntimeLeaseConfig`）、`LeasedScheduledRuntimeConfig` 的 lease 和 scheduled task claim、邮件 outbox 的 `claimed_by`（`MailOutboxStore::connect_with(&ready, instance)`）。config sync 的通知用同一个值：`build_config_sync_runtime(cfg, namespace, instance)` 收 `RuntimeId`（#613），`ConfigReloadMessage::origin_runtime_id` 也是 `RuntimeId`。`RuntimeId::parse` 校验外部输入的格式（恰好 `RuntimeId::BYTES` = 40 字节），错误 `RuntimeIdError` 不回显输入。
+`RuntimeId` 是进程级的 runtime 实例 id（`runtime-` 加 32 位小写十六进制）。`RuntimeId::generate()` 是唯一的生成器：进程启动时调用一次，把同一个值交给所有记录“哪个实例做了这件事”的地方：runtime lease 的 owner（`RuntimeLeaseConfig`）、`LeasedScheduledRuntimeConfig` 的 lease 和 scheduled task claim、邮件 outbox 的 `claimed_by`（`MailOutboxStore::connect(&ready, instance)`）。config sync 的通知用同一个值：`build_config_sync_runtime(cfg, namespace, instance)` 收 `RuntimeId`（#613），`ConfigReloadMessage::origin_runtime_id` 也是 `RuntimeId`。`RuntimeId::parse` 校验外部输入的格式（恰好 `RuntimeId::BYTES` = 40 字节），错误 `RuntimeIdError` 不回显输入。
 
 ### idempotency_key
 

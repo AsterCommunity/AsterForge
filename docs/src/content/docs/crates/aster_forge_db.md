@@ -45,8 +45,8 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 | --- | --- |
 | `sqlite` | SQLite 驱动（sea-orm 的 `sqlx-sqlite`，含内置的 libsqlite3），并开启 `sqlite-use-returning-for-3_35` |
 | `postgres` | PostgreSQL 驱动（sea-orm 的 `sqlx-postgres`） |
-| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。`Database::open` 连上后读一次 `VERSION()`，低于 8.0.19、MariaDB 或读不出版本都拒绝启动（#536） |
-| 都不开 | 能编译。所有数据库 URL 都在 `DatabaseConfig::validate()`（配置加载时）和 `Database::open` 里、连接之前被拒绝，返回不重试的 `DbError::BackendNotCompiled { backend, feature }`，写明要开启的 feature |
+| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme。最低 MySQL 8.0.19：`CHECK` 约束 8.0.16 起才执行（更早的版本解析后忽略），`aster_forge_db_migration` 的 name-key 回填用到 8.0.19 的派生表行构造。`DatabaseOpen::open` 连上后读一次 `VERSION()`，低于 8.0.19、MariaDB 或读不出版本都拒绝启动（#536） |
+| 都不开 | 能编译。所有数据库 URL 都在 `DatabaseConfig::validate()`（配置加载时）和 `DatabaseOpen::open` 里、连接之前被拒绝，返回 `DbConfigProblem::BackendNotCompiled { backend, feature }`（`open` 里是 `DbOpenError::Config(..)`），写明要开启的 feature |
 
 - **在哪里选**：产品依赖 `aster_forge_db_migration` 时在它上面选（它把同名 feature 转发给这个 crate），否则在这里选。反过来只在这里开了某个后端、`aster_forge_db_migration` 却没开，构建会失败：这个 crate 声明 `links = "aster_forge_db"`，build script 把编进的后端写进 Cargo 的 `links` 元数据，`aster_forge_db_migration` 的 build script 读到自己缺的后端就报 `cargo::error`，写明要在它上面开哪个 feature。
 - 其他 Forge crate 一律 `default-features = false`、不开后端 feature，也不开 sea-orm / sea-orm-migration 的 `sqlx-*` 或 sqlx 的数据库 feature；workspace 里的 `sea-orm`、`sea-orm-migration`、`sqlx` 不带驱动 feature。`scripts/ci/check-db-tls-selection.py` 和 `scripts/ci/check-db-runtime-isolation.py` 检查这一点。测试在 dev-dependencies 里像产品一样选后端。
@@ -62,7 +62,7 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 | `rustls-aws-lc-rs`（默认，推荐） | sqlx 的 rustls，provider 是 aws-lc-rs（`sqlx/tls-rustls-aws-lc-rs`，同时开启 `aster_forge_tls/aws-lc-rs`） |
 | `native-tls` | 平台 native TLS（sqlx 的 `tls-native-tls`，与 sea-orm 的 `runtime-tokio-native-tls` 相同） |
 | 两个同时开 | 编译错误：sqlx 无法按连接选择后端，两者都编译时会静默优先 native-tls。错误信息说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法 |
-| 都不开 | 允许（RFC 0001 OQ1）：只能明文连接（MySQL 8 默认的 `caching_sha2_password` 在明文连接上还需要 sqlx 的 `mysql-rsa`，由产品自己开启）。URL 要求 TLS（PostgreSQL 的 `sslmode=require`、`verify-ca`、`verify-full`；MySQL 的 `ssl-mode=REQUIRED`、`VERIFY_CA`、`VERIFY_IDENTITY`）时，`Database::open` 在连接前返回 `DbError::Tls`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature；不重试 |
+| 都不开 | 允许（RFC 0001 OQ1）：只能明文连接（MySQL 8 默认的 `caching_sha2_password` 在明文连接上还需要 sqlx 的 `mysql-rsa`，由产品自己开启）。URL 要求 TLS（PostgreSQL 的 `sslmode=require`、`verify-ca`、`verify-full`；MySQL 的 `ssl-mode=REQUIRED`、`VERIFY_CA`、`VERIFY_IDENTITY`）时，`DatabaseOpen::open` 在连接前返回 `DbOpenError::Config(DbConfigProblem::TlsNotCompiled(..))`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature；不重试 |
 
 - TLS feature 只在开了网络后端（`postgres` 或 `mysql`）时才作用到 sqlx（`sqlx?/…`）：只开 `sqlite` 的构建不编数据库 TLS。`rustls-aws-lc-rs` 仍然会开启 `aster_forge_tls` 的加密实现。
 - `rustls-aws-lc-rs` 不经过 sea-orm 的 `runtime-tokio-rustls`：sea-orm 2.0.4 没有 aws-lc-rs 的 runtime feature，`runtime-tokio-rustls` 固定映射到 sqlx 的 ring。所以这个 crate 在所有构建里都开启 sea-orm 不带 TLS 的 `runtime-tokio`（没有 TLS 后端时照样能明文连接），`rustls-aws-lc-rs` 再直接在 sqlx 上选 TLS（`Cargo.toml` 里的 `FIXME(TLS)` 写明了移除条件）。默认构建的普通依赖树里因此没有 ring。
@@ -93,7 +93,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 
 核心类型：
 
-- `Database`（入口）和它返回的 builder `DatabaseOpen`
+- `DatabaseConfig::opener()` 返回的 builder `DatabaseOpen`
 - `DatabaseConfig`、`DatabaseConfigInput`、`DatabaseUrl`
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
@@ -103,32 +103,35 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 
 ```rust
 // 不调用 .metrics(..) 就没有 DB 指标，调用处一眼可见。
-let mut db = aster_forge_db::Database::connect(&config.database)
+let writer = config.database.opener()
     .metrics(Arc::new(aster_forge_metrics::DbClientMetrics::new(&provider)?))
     .open()
-    .await?;
-run_migrations(db.writer()).await?;
-db.attach_reader().await?;
+    .await?; // DbWriter
+run_migrations(writer.writer()).await?;
+let db = writer.attach_reader().await?; // DbHandles
 db.record_pool_metrics("main");
 ```
 
-- `open()` 先执行 `DatabaseConfig::validate()`（空 URL、无法合并的凭据、`pool_size` 为 0 都直接返回
-  non-retryable 错误，不进入重试），再按 `retry_count` 连接 writer。URL 只接受 `sqlite:`、`postgres://`、
+- `open()` 返回只有 writer 的 `DbWriter`，失败是 `DbOpenError`（#611，见下文「错误」）。它先执行
+  `DatabaseConfig::validate()`（空 URL、无法合并的凭据、`pool_size` 为 0 都直接返回 `DbOpenError::Config`，
+  不进入重试），再按 `retry_count` 连接 writer，重试用完是 `DbOpenError::Connect`。URL 只接受 `sqlite:`、`postgres://`、
   `postgresql://` 和 `mysql://`（scheme 不区分大小写）；其他 scheme，包括 `mariadb://`（不支持 MariaDB，
-  #174），在连接前返回 `DbError::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
+  #174），在连接前返回 `DbConfigProblem::UnsupportedUrlScheme { scheme }`，错误信息列出支持的 scheme。
 - 连上 MySQL 之后，每次 `open()` 用一条语句读 `VERSION()` 和有没有 Aria 存储引擎（`open_dedicated` 不再读），
-  拒绝 Forge 不支持的服务器（#536），关掉刚建的池，返回不重试的错误：低于 8.0.19 是
-  `DbError::ServerTooOld { found, minimum }`（`ServerVersion`，只有三个数字，不带服务器原文）；MariaDB 是
-  `DbError::ServerUnsupported { server: UnsupportedServer::MariaDb, minimum }`，任何版本都拒绝（#174）：
+  拒绝 Forge 不支持的服务器（#536），关掉刚建的池，返回 `DbOpenError::Server(ServerProblem)`：低于 8.0.19 是
+  `ServerProblem::TooOld { found, minimum }`（`ServerVersion`，只有三个数字，不带服务器原文）；MariaDB 是
+  `ServerProblem::Unsupported { server: UnsupportedServer::MariaDb, minimum }`，任何版本都拒绝（#174）：
   `VERSION()` 带 `-MariaDB` 后缀（MariaDB 文档规定的格式），或者服务器有 Aria 引擎（每个 MariaDB 都有，MySQL
   没有；用 `--version=…` 去掉了后缀的 MariaDB 也认得出）；读不出开头的
-  `major.minor.patch` 是 `DbError::ServerVersionUnreadable { minimum }`。版本号后面跟非数字后缀
+  `major.minor.patch` 是 `ServerProblem::VersionUnreadable { minimum }`。版本号后面跟非数字后缀
   （`8.0.36-0ubuntu0.22.04.1`、Percona 的 `8.0.36-28`）照常识别。PostgreSQL 还没有写下最低版本，不检查；
   SQLite 用内置的 libsqlite3。
-- 打开后 reader 就是 writer。产品跑完 migration 后调用 `attach_reader()`：文件型 SQLite 打开独立的
+- 打开后只有 writer（`DbWriter`：`writer()`、`attach_reader()`、`close()`）。产品跑完 migration 后调用
+  `writer.attach_reader()`，它消耗 `DbWriter`、返回 `DbHandles`（typestate，#611）：文件型 SQLite 打开独立的
   `query_only` reader 池（最多 `pool_size` 个连接，writer 仍是单连接）；其他后端和内存 SQLite 继续经
   writer 读。reader 必须在 migration 之后接上，因为全新安装时只读 reader 无法在数据库文件和 schema
-  存在之前打开。重复调用返回错误。
+  存在之前打开。类型保证只接一次，也保证接上之前没有 `reader()`；reader 连不上时关掉 writer，返回
+  `DbOpenError::Connect`。migration 失败时用 `writer.close()` 关池。
 - PostgreSQL 和 MySQL 的池在交出空闲连接之前检查服务器是否接受写入（#467），代替原来每次取连接时的 ping，
   代价相同（一次往返）：PostgreSQL 读 `current_setting('transaction_read_only')`，MySQL 读
   `@@global.read_only OR @@global.innodb_read_only`（`super_read_only` 会同时置上 `read_only`）。服务器拒绝写入时，
@@ -148,7 +151,7 @@ db.record_pool_metrics("main");
   - 不覆盖：前面有代理（PgBouncer、ProxySQL 等）、代理把新连接继续路由到旧主库的情况。关掉客户端连接不会让代理
     换后端。也不设 `max_lifetime`。
 - 句柄保存打开时的 recorder：查询回调、reader 的回调和 `record_pool_metrics` 都用它。
-  `DbHandles::single(connection)` 包装已有连接，没有 recorder，`attach_reader` 继续经它读。
+  `DbHandles::single(connection)` 包装已有连接（writer 和 reader 是同一个），没有 recorder，也没有配置；只给测试用（feature `test-support`，#611），它跳过 `open()` 的所有检查，所以生产环境的句柄只能来自 `DbWriter::attach_reader`。
 
 指标钩子归本 crate 所有，`aster_forge_db` 不依赖任何指标后端（RFC 0001：L0 不依赖 L1）。
 `DbMetricsRecorder` 只描述 db 产出的事实：每条查询的后端、低基数类型、是否失败和耗时，以及
@@ -181,25 +184,28 @@ db.execute_unprepared_sql(
 ```
 
 - 两个方法都原样返回 SeaORM 的 `DbErr`，记录指标不改变结果和错误分类（`database_error_kind` 照旧）。
-- `execute_unprepared_sql` 的 `metrics` 是 `Database::connect(..).metrics(recorder)` 用的同一个 recorder；
+- `execute_unprepared_sql` 的 `metrics` 是 `DatabaseConfig::opener().metrics(recorder)` 用的同一个 recorder；
   传 `None` 或 `enabled()` 为 `false` 时不记录。它的计时包含取池连接（事务里是事务锁），SeaORM 回调的计时不含。
 - 不要直接调用 `ConnectionTrait::execute_unprepared`：`ExecuteSql` 是 Forge 里唯一的调用点（#191）。
   共享的 clippy 禁用清单会在 aster-automation 合入对应条目后强制这一点（aster-automation#15）。
 - `aster_forge_test` 在 `aster_forge_db` 之下，不能依赖它；它的管理连接（建库、删库）用 `execute_raw`，不记指标。
 
-完整 URL 是正常的配置写法，凭据要自己 percent-encode：
+`DatabaseConfig` 从产品配置段 `DatabaseConfigInput::resolve` 得到（见下一节），或者直接写结构体字面量（#611 起没有 `new` / `with_credentials` 构造函数）。`url` 是 `DatabaseUrl`：完整 URL 是正常的写法，凭据要自己 percent-encode：
 
 ```rust
-let config = aster_forge_db::DatabaseConfig::new(
-    "postgres://user:encoded-password@db.example/app",
-);
+let config = aster_forge_db::DatabaseConfig {
+    url: "postgres://user:encoded-password@db.example/app".into(),
+    pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+    retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+};
+let writer = config.opener().open().await?;
 ```
 
 部署系统提供原始 username/password 时，使用显式分离凭据模式。base URL 不能包含
 userinfo，原始凭据不需要 trim 或预编码：
 
 ```rust
-let config = aster_forge_db::DatabaseConfig::with_credentials(
+let url = aster_forge_db::DatabaseUrl::credentials(
     "postgres://db.example:5432/app?sslmode=require",
     Some("app-user".to_string()),
     Some(raw_password),
@@ -216,12 +222,12 @@ let config = aster_forge_db::DatabaseConfig::with_credentials(
 | `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
 | `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
 
-整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `Database::connect` 和其余消费方不处理“没有 URL”。`DatabaseConfig::new`、`with_credentials` 和输入的默认值共用同一组默认（`pool_size` 10，`retry_count` 3）。
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
 
 ```rust
 // config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
 let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
-let mut db = aster_forge_db::Database::connect(&database).open().await?;
+let writer = database.opener().open().await?;
 ```
 
 `aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
@@ -231,8 +237,8 @@ let mut db = aster_forge_db::Database::connect(&database).open().await?;
 `base_url`、username/password 的结构化输入。结构化输入再次序列化时只保留 `base_url`，
 不会输出原始凭据。
 SQLite 继续使用完整 URL 模式，路径和 reader/writer pool 行为不变。结构化配置错误在进入
-retry loop 前返回不重试的 `DbError::Config(DbConfigProblem)`：`EmptyUrl`、`BaseUrl`（base URL
-接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`。`DatabaseUrl` 的 `Debug` 会脱敏，但产品仍然不能
+retry loop 前返回 `DbConfigProblem`（`validate`、`resolve` 直接返回它，`open` 包在 `DbOpenError::Config` 里）：`EmptyUrl`、`BaseUrl`（base URL
+接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`、`UnsupportedUrlScheme`、`BackendNotCompiled`、`TlsNotCompiled`。`DatabaseUrl` 的 `Debug` 会脱敏，但产品仍然不能
 记录解析后含凭据的 URL 或把它放进 health detail。
 
 使用 `aster_forge_runtime::AsterRuntime` component 模式的产品用 `aster_forge_runtime` 的 `db` feature 把数据库句柄注册成 runtime component（`aster_forge_runtime::database_component_after(...)`，见 `aster_forge_runtime` 文档“数据库组件”）。生命周期适配器在 runtime 一侧，这样 L0 的 db 不依赖 runtime（RFC 0001，#180）。
@@ -249,7 +255,7 @@ db_handles.close().await?;
 
 ## 健康检查
 
-`ping_database(&db)` 是标准数据库 ping 的原语，返回 `DbError`。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`database_health_component(...)`）。
+数据库 ping 就是 sea-orm 的 `db.ping().await.map_err(DbError::from)`（#611 删掉了只转发这一行的 `ping_database`）。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`database_health_component(...)`）。
 
 ## 重试
 
@@ -334,15 +340,34 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 连接错误不再靠字符串替换脱敏：`connection.rs` 里替换 URL 和 userinfo 的代码已删除，驱动文本根本不进入
 `Display`、`Debug` 和日志。
 
-| `DbError` 变体 | 含义 | `is_retryable()` |
+错误分两种（#611）：打开数据库（启动）失败是 `DbOpenError`，运行期失败是 `DbError`。产品按 `kind()` 分支：
+新增变体由 Forge 在 `kind()` 里归类，只按 `kind()` 分支的产品不用改。按 R7（#307）两者都不是 `#[non_exhaustive]`，
+新增变体仍是 breaking change，穷举变体的映射会被编译器要求更新。
+
+| `DbError` 变体 | 含义 | `kind()` | `is_retryable()` |
+| --- | --- | --- | --- |
+| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段只有确知什么也没应用时才是 `RolledBack`（服务器自己返回的数据库错误，例如约束、死锁、`statement_timeout`、`KILL QUERY`，但不含结束会话的那几个码；sea-orm 报零行；sea-orm 在发送前拒绝），其余（IO、TLS、协议错误、驱动 worker 崩溃、`RETURNING` 写入后行解码失败、会话被结束）都是 `OutcomeUnknown`；`BEGIN`/`ROLLBACK`/已知没发出的 `COMMIT` 失败是 `RolledBack`；关池失败是 `OutcomeUnknown`（它对之前的工作不提供任何证据） | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
+| `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | `OutcomeUnknown` | 否 |
+| `PastDeadline { deadline, commit_in_flight }` | 事务超过 `RetryConfig::within` 的截止时间 | `commit_in_flight` 时 `OutcomeUnknown`，否则 `RolledBack` | 否 |
+| `Inferred { kind, what }` | store 推断出的冲突（例如 MySQL 上 `ensure_locked` 的占位行撞了别的唯一键） | `RolledBack` | `kind` 是瞬时锁冲突时为真 |
+
+`DbErrorKind`：`Unavailable`（语句没到服务器：连接失败、取连接超时、池已关闭、取连接时的检查失败；总可以重跑）、
+`RolledBack`（有证据表明没留下任何写入；`is_retryable()` 为真时可以重跑）、`OutcomeUnknown`（可能已经生效：`COMMIT` 结果未知，
+或语句失败时没有服务器的回答，autocommit 写入可能已应用；先读回再决定，不要直接重放）。事务内断线也报 `OutcomeUnknown`，
+虽然服务器会中止未提交的事务：错误转换成 `DbError` 的地方不知道当时是否在事务里，代价只是一次读回，不会重复写入。sea-orm 把取连接的每种失败都映射成
+`DbErr::Conn` / `DbErr::ConnectionAcquire`（`sqlx_conn_acquire_err`），`DriverError::new` 记为 `Connect` 阶段，这是能确定
+"没发出"的唯一信号；语句执行中的 IO 错误不区分发送前后，所以按安全的一边归为 `OutcomeUnknown`。`kind() == OutcomeUnknown` 取代了原来的
+`commit_outcome_is_unknown()`。
+
+| `DbOpenError` 变体 | 含义 | `kind()` |
 | --- | --- | --- |
-| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
-| `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | 否 |
-| `Inferred { kind, what }` | store 推断出的冲突 | `kind` 是瞬时锁冲突时为真 |
-| `Config(DbConfigProblem)` | 连接前拒绝的配置 | 否 |
-| `ReaderAlreadyAttached` | `attach_reader` 调了两次 | 否 |
-| `Tls(TlsNotCompiled)`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }` | 连接前拒绝的 URL | 否 |
-| `ServerTooOld { found, minimum }`、`ServerUnsupported { server, minimum }`、`ServerVersionUnreadable { minimum }` | `open` 连上后拒绝的 MySQL 服务器（#536） | 否 |
+| `Config(DbConfigProblem)` | 连接前拒绝的配置：`EmptyUrl`、`BaseUrl`、`ZeroPoolSize`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }`、`TlsNotCompiled` | `Misconfigured` |
+| `Connect(DriverError)` | 重试用完仍连不上（服务器不可达、拒绝凭据），或会话设置（SQLite PRAGMA、MySQL 读 `VERSION()`）失败；`attach_reader` 连不上 reader 也是它（这时 writer 已关闭）。驱动拒绝 URL 里的选项（sqlx 的 `Error::Configuration`，例如未知的 SQLite 选项、无效的 `sslmode`）也是这个变体，但不重试，`kind()` 是 `Misconfigured` | `Unreachable`；驱动拒绝配置时 `Misconfigured` |
+| `Server(ServerProblem)` | `open` 连上后拒绝的 MySQL 服务器（#536）：`TooOld`、`Unsupported`、`VersionUnreadable` | `UnsupportedServer` |
+
+启动错误都不重试（连接重试在 `open` 内部已经做完），所以 `DbOpenError` 没有 `is_retryable()`。
+`DatabaseConfig::validate`、`DatabaseConfigInput::validate` 和 `resolve` 直接返回 `DbConfigProblem`，
+`DbOpenError: From<DbConfigProblem>`，所以 `?` 两边都能用。
 
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
@@ -360,7 +385,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
   （`DatabaseErrorKind::is_transient_locking()`）。
 - 未分类错误不可重试：没有驱动证据证明操作以可安全重放的方式失败，应立刻让调用方看到
   失败。`DbError::is_retryable()` 遵循同一规则；连接启动路径把连接失败记为
-  `DriverStage::Connect`，PRAGMA 等设置步骤走 `DbError::from` 自动分类，
+  `DriverStage::Connect`，PRAGMA 等设置步骤按语句失败分类，
   因此启动重试只覆盖连接失败和 SQLite 瞬时锁竞争。
 
 ```rust
@@ -451,7 +476,16 @@ aster_forge_db::transaction::commit(txn).await?;
 use aster_forge_db::transaction;
 ```
 
-`with_transaction` 更适合 service/repository 组合调用。它允许回调返回产品错误类型 `E`，并只把 Forge 自己创建的事务边界错误映射成 `E`：
+怎么选（#611 D6，`transaction` 模块文档里有六个入口的完整对照表）：
+
+- **写事务默认用 `with_transaction_retry(db, &RetryConfig::deadlock(), ..)`**（事务外还有工作时用
+  `with_effects_retry`）：PostgreSQL 和 MySQL 上任何写事务都可能被选为死锁牺牲者，它们在确知回滚后重跑整个事务。
+- `with_transaction` / `with_effects` 只用于不能跑两次的工作（提交前就向数据库外发了东西，或第一次就消耗了输入）
+  和只读工作；死锁直接作为错误返回。
+- 多条查询必须一致的只读响应用 `with_read_snapshot`；事务要跨越一个回调时才用 `begin` + `commit` / `rollback`。
+
+`with_transaction` 允许回调返回产品错误类型 `E`，并只把 Forge 自己创建的事务边界错误映射成 `E`。下面的例子只示意错误映射；
+普通写入照上面的规则用 retry 形式：
 
 ```rust
 impl From<aster_forge_db::DbError> for AsterError {
@@ -496,11 +530,11 @@ savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调
 
 - begin、commit、rollback 失败是 Forge DB 边界错误，来源类型是 `DbError`。
 - `with_transaction` 的回调错误是产品或子系统错误，会原样返回，不会包装成 `DbError`。
-- `with_transaction` 的错误类型需要满足 `E: From<DbError> + std::fmt::Display`，这样 commit/begin 失败可以进入产品错误边界；诊断只记录阶段与分类，回调原始错误不进入日志。
+- `with_transaction` 的错误类型需要满足 `E: From<DbError>`，这样 commit/begin 失败可以进入产品错误边界；诊断只记录阶段与分类，回调原始错误不进入日志。
 - 回调失败后 rollback 如果也失败，函数仍然返回原始回调错误，同时记录 rollback 失败日志；不要用 rollback 失败覆盖业务失败。
-- `with_transaction` 不会自动重跑回调。产品需要重试时，应在完整事务边界外重新 begin，
-  并只对 `database_error_kind(...)` 识别出的可重试错误重跑；已经执行外部对象存储、邮件、
-  HTTP 或消息副作用的步骤必须放在事务重试边界之外。
+- `with_transaction` 不会自动重跑回调。需要重试时用 `with_transaction_retry` / `with_effects_retry`（写事务的默认），
+  它们只对 `should_retry` 选中、且确知已回滚的错误重跑；已经执行外部对象存储、邮件、
+  HTTP 或消息副作用的步骤必须放在事务重试边界之外（或交给 `with_effects_retry` 的 effects）。
 
 需要把完整事务边界纳入有限重试时，使用 `with_transaction_retry`。它重新执行的是完整的
 `begin -> callback -> commit`，回调失败后会先 rollback；产品通过 `should_retry` 明确选择
@@ -644,7 +678,7 @@ retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`�
 每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
 
 测试「提交结果未知」时，开启 `test-support` feature，在事务回调里调用
-`transaction::test_support::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
+`testing::commit_failure::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
 执行 `pg_terminate_backend(pg_backend_pid())` 结束自己的会话。客户端看到连接在 COMMIT 中途断开，这正是结果未知的
 那种失败，Forge 报告 `CommitOutcomeUnknown`（`kind()` 为 `ConnectionLost`），副作用收到同样的结局。会话在提交记录之前
 结束，实际没有提交，所以测试应断言报告的结局和副作用，而不是断言写入已持久化；连接池会换一个新连接。**只支持
@@ -659,7 +693,7 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 ```rust
 let error = transaction::with_effects(db, effects, async |txn, effects| {
     asset_repo::delete_on(txn, effects, id).await?;
-    transaction::test_support::fail_commit(txn).await.map_err(AppError::from)
+    testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
 })
 .await
 .unwrap_err();
@@ -807,10 +841,10 @@ A 对账时必须按自己的 token 判断，而不是看到行存在就认为�
 ```rust
 let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
     insert_claim(txn, token).await?;
-    transaction::test_support::fail_commit(txn).await
+    testing::commit_failure::fail_commit(txn).await
 })
 .await;
-if let Err(error) = &claimed && error.commit_outcome_is_unknown() {
+if let Err(error) = &claimed && error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown {
     aster_forge_db::pause_point!("claim.before_reconcile");
     // 重新读取并按 token 对账
 }
@@ -883,7 +917,7 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 | --- | --- | --- |
 | `Locked<'t, M>` | `one_for_update` 找到的行（`LockedOne::Found`）、`all_for_update` 的每一行、`touch_one_for_update` | 是 |
 | `LockedOne::Absent` | 没有匹配的行 | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
-| `Locked<'t, M>`（ensure） | `ensure_locked(txn, placeholder, [key 列])`：`INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = 表.key₀`（不改值），插入占位行或碰一下已有行，再按 key 加锁读出这一行；占位行占了别的行的另一个唯一键时在所有后端都报错，不改任何行（MySQL 的 `ON DUPLICATE KEY` 匹配任意唯一键，所以不能写 `key₀ = VALUES(key₀)`，那会把别的行改成占位行的 key） | 是 |
+| `Locked<'t, M>`（ensure） | `ensure_locked(txn, placeholder)`：占位行是整行 `Model`（不是 `ActiveModel`），key 就是主键，类型保证每个 key 列都有值（#611）。`INSERT … ON CONFLICT (主键) DO UPDATE SET pk₀ = 表.pk₀`（不改值），插入占位行或碰一下已有行，再按主键加锁读出这一行；占位行占了别的行的另一个唯一键时在所有后端都报 `UniqueConstraint`（MySQL 上是 `DbError::Inferred`），不改任何行（MySQL 的 `ON DUPLICATE KEY` 匹配任意唯一键，所以不能写 `pk₀ = VALUES(pk₀)`，那会把别的行改成占位行的 key）。错误是 `DbError` | 是 |
 | `Inserted<'t, E>` | `insert_locked(txn, row)`：写入成功的行（插入持有该行的锁直到事务结束）；`None` 表示某个唯一键已被占用，什么也没写，事务可以继续 | 否：只能经 `Inserted::stamp` 读时钟 |
 
 `insert_locked` 不让被占用的键中止事务：PostgreSQL 和 SQLite 用 `ON CONFLICT DO NOTHING`；MySQL 上生成主键的表用
@@ -949,7 +983,7 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
 
 ### 读时钟：`Clock`
 
-模块：`clock`（`Clock`、`WaitBound`；`test-support` 下另有 `LockAwareClock`）
+模块：`clock`（`Clock`、`WaitBound`；测试用的 `LockAwareClock` 在 `testing::clock`，feature `test-support`）
 
 `Clock` 是 Forge 和产品读墙钟的唯一方式（#286、#404）。先加锁、再检查时间（过期、冷却、claim 截止时间、会话）时，
 时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，插入会记下过时的时间而少活一段，消费会拿过时的 `now`
@@ -1034,7 +1068,7 @@ TRACE 记录 begin、callback、commit/rollback 的单调毫秒数（`elapsed_ms
 Forge 自有表的 store 实现 `schema::ForgeStore`（RFC 0001）：`DOMAIN` 是拥有这些表的领域的反向域名（`ReverseDns`，如 `com.astercosm.forge.audit`，也是它迁移条目的前缀；领域 crate 只定义一次这个常量，store 和迁移集合都引用它），
 `tables()` 用 `TableSpec::of::<Entity>()` 列出它读写的表
 （表名和列都从 entity 读出，不手写列表），`assemble` 接收一个 `Verified<Self>` 和 store 的 `Config`。store 只能经
-trait 提供的 `S::connect_with(&ready, config)` 构造；没有配置的 store（`Config = ()`）用短形式 `S::connect(&ready)`。
+trait 提供的 `S::connect(&ready, config)` 构造；没有配置的 store（`Config = ()`）传 `()`（只有这一个入口，#611）。
 store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在构造时一并传入，store 不会以“配置了一半”的状态存在。
 `ready` 是 `ForgeReady`：
 
@@ -1043,7 +1077,7 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
   那个池。同一张表的多个规格先合并，所有表用一条 catalog 查询读完（#449），证明来自同一次观察。跑迁移的产品从
   `aster_forge_db_migration::run_product_migrations` 拿到它（迁移提交并释放锁之后在 `db` 上只读校验，不受迁移锁保护）；不跑迁移的纯运行时
   消费方用 schema preflight。
-- `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
+- `S::connect(&ready, config)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
   不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
   store 的方法不再检查 schema，也没有“已验证”标志位。
 - `ForgeReady` 还带着所有 store 共用的时钟（#286）：产品启动时建的 `Clock` 句柄，生成 `ForgeReady` 的调用必须传入
@@ -1059,8 +1093,8 @@ let ready = aster_forge_db::schema::SchemaPreflight::new(&db, clock.clone())
     .require::<OtherDbStore>()
     .run()
     .await?;
-let things = ThingDbStore::connect(&ready)?;
-let others = OtherDbStore::connect(&ready)?;
+let things = ThingDbStore::connect(&ready, ())?;
+let others = OtherDbStore::connect(&ready, ())?;
 ```
 
 - 缺口按检查顺序排列：先按 store 被 require 的顺序，再按每个 store 的表顺序（同一张表按第一次出现的位置）；
@@ -1099,7 +1133,7 @@ let others = OtherDbStore::connect(&ready)?;
 
 ## 错误边界
 
-`DbError` 表达共享数据库基础设施失败，包括连接、关闭、超时、配置拒绝和事务边界失败。产品侧应该在启动、service 或协议边界映射成自己的错误类型。`DbError` 的 `Display`、`Debug` 和整条 `source()` 链都不含驱动文本，可以记日志；但脱敏之后它仍是内部错误：阶段、类别、SQLSTATE 或错误码只给日志看，不能出现在任何面向用户的地方。产品把 `DbError` 以及其他所有 Forge 错误映射成自己面向客户端的文案，5xx 响应只带通用文案（相关产品侧问题见 AsterYggdrasil#149）。
+`DbError` 表达运行期的共享数据库基础设施失败（语句、事务边界、关闭）；打开数据库时的配置拒绝、连不上和服务器拒绝是 `DbOpenError`（#611）。产品侧应该在启动、service 或协议边界映射成自己的错误类型。`DbError` 的 `Display`、`Debug` 和整条 `source()` 链都不含驱动文本，可以记日志；但脱敏之后它仍是内部错误：阶段、类别、SQLSTATE 或错误码只给日志看，不能出现在任何面向用户的地方。产品把 `DbError` 以及其他所有 Forge 错误映射成自己面向客户端的文案，5xx 响应只带通用文案（相关产品侧问题见 AsterYggdrasil#149）。
 
 推荐边界：
 
@@ -1107,9 +1141,9 @@ let others = OtherDbStore::connect(&ready)?;
 - service 使用产品错误类型组合 repository、事务、audit 和外部副作用。
 - API handler 把产品错误映射为稳定响应码、状态码、审计字段和本地化文案。
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
-- 数据库 URL 写的后端没有编进来时，`DbError::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
+- 数据库 URL 写的后端没有编进来时，`DbConfigProblem::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::system::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
-- 产品的 `From<DbError>` 按变体映射：`Driver` / `CommitOutcomeUnknown` / `Timeout` / `Inferred` 是内部错误（`is_retryable()`、`database_error_kind()` 决定重试和冲突语义），`Config`、`Tls`、`UnsupportedUrlScheme`、`BackendNotCompiled` 是启动配置错误，`ServerTooOld`、`ServerUnsupported`、`ServerVersionUnreadable` 是部署错误（换服务器），都直接拒绝启动，`ReaderAlreadyAttached` 是产品 bug。不要调用 `DriverError::driver()` 拼文案。
+- 产品的 `From<DbError>` 按 `kind()` 映射（`kind()` 是推荐的分支方式；两个枚举按 R7 不是 `#[non_exhaustive]`，新增变体是 breaking change，穷举变体的映射会被编译器要求更新）：`OutcomeUnknown` 是结果未知（标记出来，不盲目重放），`Unavailable` 是语句没到服务器（可以重试），`RolledBack` 是普通内部错误；`is_retryable()`、`database_error_kind()` 决定重试和冲突语义。`From<DbOpenError>` 也按 `kind()`：`Misconfigured` 是启动配置错误，`Unreachable` 是连接错误，`UnsupportedServer` 是部署错误（换服务器），都直接拒绝启动。不要调用 `DriverError::driver()` 拼文案。
 
 ## 测试要求
 
@@ -1163,7 +1197,7 @@ let others = OtherDbStore::connect(&ready)?;
   metrics recorder，准备完成后 `clear()`，调用之后用 `take()` 按顺序取出每条语句的类型和成败。它数的是语句，不是网络
   往返：`BEGIN`/`COMMIT`/`ROLLBACK`、没传 recorder 的 unprepared SQL、连接池取连接时的 ping、连接初始化语句，以及每个
   连接首次执行某语句时的 prepare 往返都不在其中。
-- 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
+- 领域 store 的 D1 交错测试用 `testing::clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
   `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 
 ## 参考项目

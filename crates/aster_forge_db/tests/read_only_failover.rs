@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db::{Database, DatabaseConfig, DatabaseErrorKind, DbError, DbHandles};
+use aster_forge_db::{DatabaseConfig, DatabaseErrorKind, DbError, DbHandles};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_test::reap::reap_orphaned_containers;
@@ -227,12 +227,16 @@ async fn scalar(db: &DatabaseConnection, sql: &str) -> Result<i64, DbErr> {
 /// A Forge pool of one connection to `url`, as a product opens it.
 async fn pool(url: &str) -> DbHandles {
     let config = DatabaseConfig {
+        url: url.into(),
         pool_size: 1,
-        ..DatabaseConfig::new(url)
+        retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
     };
-    Box::pin(Database::connect(&config).open())
+    Box::pin(config.opener().open())
         .await
         .expect("open the pool")
+        .attach_reader()
+        .await
+        .expect("attach the reader")
 }
 
 async fn insert(db: &DatabaseConnection, id: i64) -> Result<(), DbError> {

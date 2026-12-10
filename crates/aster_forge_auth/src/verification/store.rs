@@ -12,7 +12,7 @@ use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
 };
 
 use super::error::{
@@ -173,26 +173,22 @@ async fn ensure_locked<'t>(
     purpose: &VerificationPurpose,
     subject: &VerificationSubject,
 ) -> Result<Locked<'t, token::Model>> {
-    let placeholder = token::ActiveModel {
-        subject: Set(subject.as_str().to_owned()),
-        purpose: Set(purpose.as_str().to_owned()),
-        kind: Set(LINK.to_owned()),
-        token_hash: Set(random_hash()),
-        target: Set(None),
-        binding: Set(None),
-        attempts_left: Set(0),
-        issue_id: Set(IssueId::generate().as_str().to_owned()),
-        issued_at: Set(DateTime::UNIX_EPOCH),
-        expires_at: Set(DateTime::UNIX_EPOCH),
-        consumed_at: Set(None),
+    let placeholder = token::Model {
+        subject: subject.as_str().to_owned(),
+        purpose: purpose.as_str().to_owned(),
+        kind: LINK.to_owned(),
+        token_hash: random_hash(),
+        target: None,
+        binding: None,
+        attempts_left: 0,
+        issue_id: IssueId::generate().as_str().to_owned(),
+        issued_at: DateTime::UNIX_EPOCH,
+        expires_at: DateTime::UNIX_EPOCH,
+        consumed_at: None,
     };
-    let ensured = lock::ensure_locked(
-        db,
-        placeholder,
-        [token::Column::Subject, token::Column::Purpose],
-    )
-    .await
-    .map_err(database)?;
+    let ensured = lock::ensure_locked(db, placeholder)
+        .await
+        .map_err(VerificationStoreError::Database)?;
     aster_forge_db::pause_point!("verification_tokens.locked");
     Ok(ensured)
 }

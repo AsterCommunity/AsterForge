@@ -1792,7 +1792,7 @@ cutover: stop old instances before the new one migrates. (#139)
   attempt, each finished with that attempt's outcome; an unknown commit
   outcome is never replayed.
 - **Commit failure injection** — The `test-support` feature exposes
-  `transaction::test_support::fail_commit`, which makes a real SQLite or
+  `testing::commit_failure::fail_commit`, which makes a real SQLite or
   PostgreSQL COMMIT fail through a deferred foreign key so products can test
   their effects and error handling for an unknown commit outcome without
   changing repository signatures.
@@ -1988,6 +1988,74 @@ cutover: stop old instances before the new one migrates. (#139)
   | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
   | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
+- **Public API audit, part 4: startup and runtime database errors, and the reader typestate (breaking, #611)** —
+  - `DbError` is runtime-only: `Driver`, `CommitOutcomeUnknown`, `PastDeadline`, `Inferred`.
+    Opening a database fails with the new `DbOpenError`:
+    - `Config(DbConfigProblem)`: every configuration refusal. `UnsupportedUrlScheme`,
+      `BackendNotCompiled` and `Tls` (now `TlsNotCompiled`) moved into `DbConfigProblem`.
+    - `Connect(DriverError)`.
+    - `Server(ServerProblem)`: `TooOld`, `Unsupported`, `VersionUnreadable` (were `DbError::Server*`).
+
+    `DatabaseConfig::validate`, `DatabaseConfigInput::validate` and `resolve` return `DbConfigProblem`.
+  - Classification:
+    - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`:
+      `Unavailable` only when no connection was obtained, so the statement never reached the
+      server; a failed statement is `RolledBack` only on evidence: the server answered it with an
+      error of its own (a statement timeout included), it affected no row, or sea-orm refused it
+      for the backend before sending it; `OutcomeUnknown` otherwise (I/O, TLS or protocol
+      failures, a lost session, a disconnect inside a transaction included), since an autocommit
+      write may have applied) and
+      `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
+      as on `ForgeMigrationsError::kind()`. A URL option the driver refuses (sqlx's
+      `Error::Configuration`: an unknown `SQLite` option, an invalid `sslmode`) is
+      `DbOpenError::Connect` with `kind()` `Misconfigured`, and the connect retry no longer
+      repeats it.
+    - `DbError::commit_outcome_is_unknown()` is removed; use `kind() == DbErrorKind::OutcomeUnknown`.
+  - `DatabaseOpen::open` returns a `DbWriter` (the writer only, for the migrations).
+    `DbWriter::attach_reader(self)` returns the `DbHandles`, so the reader attaches exactly once
+    by type. `DbError::ReaderAlreadyAttached` is removed, and `DbHandles` has no `attach_reader`.
+    `DbWriter::close` closes the pool when startup stops before the reader.
+  - `DbHandles::single(db)` is behind the `test-support` feature: it skipped every check of
+    `open()`, so production handles come only from `DbWriter::attach_reader`. Enable
+    `aster_forge_db/test-support` in `[dev-dependencies]` for tests that wrap a connection.
+  - `lock::ensure_locked(txn, placeholder)` takes the placeholder as a whole `Model` and locks by
+    its primary key. The `ActiveModel` and the key-column array are gone, so a key column can no
+    longer be unset.
+    - It returns `DbError`. On `MySQL`, a placeholder that takes another unique key is
+      `DbError::Inferred { kind: UniqueConstraint }`, as `PostgreSQL` and `SQLite` report it,
+      instead of `DbErr::RecordNotFound`.
+- **Public API audit, part 3: helpers, test tools and the transaction docs (breaking, #611)** —
+  - Test tools are all under `aster_forge_db::testing`: `clock::LockAwareClock` (was
+    `aster_forge_db::clock::LockAwareClock`) and `commit_failure::fail_commit` (was
+    `transaction::test_support::fail_commit`), which now takes `&impl InTransaction`, so it can no
+    longer end an arbitrary pool session.
+  - Removed near-duplicates: `sort::order_by_id` (use `order_by_column`), `ping_database` (use
+    `db.ping().await.map_err(DbError::from)`), `DatabaseConfig::new` and
+    `DatabaseConfig::with_credentials` (build a `DatabaseConfig` with
+    `DatabaseConfigInput::resolve` or a literal, its `url` with `DatabaseUrl::credentials` or
+    `.into()`), and the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
+    `utc_date_time_column`).
+  - `SQLite` FTS5 search is `create_sqlite_fts(manager, &configs)` / `drop_sqlite_fts`, replacing
+    `sqlite_fts_up_statements` / `sqlite_fts_down_statements` + `execute_sqlite_statements(manager,
+    statements, context)` (now crate-private). `create_sqlite_fts` first checks with one query that
+    the `SQLite` has FTS5 and its `trigram` tokenizer (3.34.0) and refuses with a
+    `DbErr::Migration` naming what is missing; a failed statement is the driver's `DbErr`,
+    unchanged, instead of a `DbErr::Custom` string with the caller's context.
+  - The `Database` unit struct is removed: `DatabaseConfig::opener()` returns the `DatabaseOpen`
+    builder, so open with `config.opener().metrics(..).open().await`, not `Database::connect(&config)`,
+    which shared its name with `sea_orm::Database::connect` (and `connect` already means
+    `ForgeStore::connect`).
+  - The transaction boundaries no longer require `E: Display` of the product's error.
+  - The `transaction` module documents which boundary to use: writes default to
+    `with_transaction_retry(RetryConfig::deadlock(), ..)` (any `PostgreSQL`/`MySQL` write may be a
+    deadlock victim); plain `with_transaction` is for work that must not run twice or only reads.
+    A table of the six entry points says what each guarantees, and each boundary's
+    documentation starts with when to use it.
+- **One `ForgeStore::connect` (breaking, #611)** — `connect(&ready, config)` is the one way to
+  build a store; `connect_with` is gone, and a store without configuration (`Config = ()`) passes
+  `()`: `AuditLogStore::connect(&ready, ())`. Migration, for `ForgeStore` calls only (not sqlx's
+  `connect_with` or `NoSecondFactors::connect`): `Store::connect_with(&ready, config)` becomes
+  `Store::connect(&ready, config)`, and `Store::connect(&ready)` becomes `Store::connect(&ready, ())`.
 - **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
   - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
     `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return
@@ -2015,15 +2083,18 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`aster_forge_webdav`: an exceeded quota answers 507 with `DAV:quota-not-exceeded`; the event
   sink leaves the ports; a sabre PATCH's body policy is `Stream` (breaking, #618)** — the two gaps
   left by #618's acceptance check, and the PATCH body policy.
-  - `DavBackendErrorKind::InsufficientStorage` becomes `QuotaExceeded`. PUT, PATCH and MKCOL
+  - `DavBackendErrorKind::InsufficientStorage` splits into `QuotaExceeded` and `StorageLimit`.
+    `StorageLimit` is a server-side storage or resource limit that is neither quota nor disk (a
+    walk limit, a memory budget): a plain 507 (RFC 4918 §11.5) with no RFC 4331 precondition,
+    also in a COPY/MOVE/DELETE 207 entry. For `QuotaExceeded`, PUT, PATCH and MKCOL
     answer it with 507 and `<D:error><D:quota-not-exceeded/></D:error>`
     ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)). A COPY or MOVE step
     reported through `DavMutationStepError::from_backend` becomes the new
     `DavMutationStepError::QuotaExceeded { role }`, and then `DavMutationFailure::quota_exceeded`,
     which carries the same precondition in its 207 entry or its direct 507; a quota refusal the
     enumerator reports while a COPY/MOVE/DELETE lists a member keeps it too. New
-    `DavErrorCondition::QuotaNotExceeded`. `DavMutationStepError::status(role, 507)` is still a
-    507, without the precondition: use it for storage failures that are not quota.
+    `DavErrorCondition::QuotaNotExceeded`. A backend failure of a step goes through
+    `from_backend`, which keeps the quota precondition and gives `StorageLimit` a plain 507.
     `DavMutationFailure::lock_path` is removed: the response composers read the failure's
     precondition themselves, and nothing else called it. There is no kind for physical storage
     that is full (`DAV:sufficient-disk-space`): no backend reports it to WebDAV yet (Drive's WebDAV
@@ -2041,10 +2112,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
   | Before | After |
   | --- | --- |
-  | `DavBackendErrorKind::InsufficientStorage` for a quota refusal | `DavBackendErrorKind::QuotaExceeded` |
-  | `DavBackendErrorKind::InsufficientStorage` for any other limit (a server-side budget) | `DavBackendErrorKind::Internal`, which must not claim `DAV:quota-not-exceeded` |
+  | `DavBackendErrorKind::InsufficientStorage` for a quota refusal | `DavBackendErrorKind::QuotaExceeded` (507 with `DAV:quota-not-exceeded`) |
+  | `DavBackendErrorKind::InsufficientStorage` for a traversal limit or a lock/metadata budget | `DavBackendErrorKind::StorageLimit` (plain 507; from the lock port it converts to `DavLockError::LimitExceeded`, the one representation there) |
+  | `DavBackendErrorKind::InsufficientStorage` for any other failure | `DavBackendErrorKind::Internal` (500) |
   | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
   | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |
+- **No test hook at the logging macros' callsites (`aster_forge_logging`, #490)** — every
+  `info!`/`span!`/`enabled!` expansion called `__private::prepare_callsite()`, which with
+  `test-support` compiled in registered the capture's peer dispatchers. The call and the
+  function are gone: the expansion is the same in every build. `CapturedLogs::new` registers the
+  peers, and every `capture` / `capture_future` call rebuilds the interest cache first, so a
+  callsite first hit before the capture, on any thread, macro or direct `tracing`, is still
+  captured (#375 stays fixed, with one documented residual window: narrower than before for
+  direct `tracing` callsites, slightly wider for the macros'; the rebuild per capture call did
+  not change the middleware test binary's run time, 0.51–0.53 s on both). The test-only
+  `Level::from_tracing` and `RotatedName::stem` /
+  `extension` accessors are gone too. No API change.
 
 - **`aster_forge_config`: one read path, one cache (breaking, #613)** — the public API audit of
   2026-12-09.
@@ -2746,7 +2829,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `TransactionOutcome::RolledBack` on `PostgreSQL` (the server rolls back a failed `COMMIT`) and
   `SQLite` (the transaction stays open and its drop queues the `ROLLBACK` ahead of any later
   statement), instead of `CommitOutcomeUnknown`. `MySQL` has no deferred constraints and keeps
-  "unknown" for any such failure. `transaction::test_support::fail_commit` no longer uses a
+  "unknown" for any such failure. `testing::commit_failure::fail_commit` no longer uses a
   deferred key, which is now a known rollback: it adds a deferred constraint trigger that ends the
   session (`pg_terminate_backend(pg_backend_pid())`) during `COMMIT`, a real unknown outcome
   (`kind()` `ConnectionLost`), and it refuses `SQLite` as well as `MySQL`. Tests of an unknown
@@ -3046,7 +3129,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
   → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
   `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
-  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
+  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are
+  (#611 later moves the last two under `testing`).
   The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
   crate root they were already re-exported at (`aster_forge_db::connection::Database` →
   `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →

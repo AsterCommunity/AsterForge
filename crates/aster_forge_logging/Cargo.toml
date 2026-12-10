@@ -42,6 +42,15 @@ no-default-features = true
 features = ["test-support"]
 checks = ["clippy", "doc"]
 
+# The capture sees callsites registered before and after it, with no hook at the callsite
+# (#490). Its own binary, so the first capture of the process is the test's.
+[[package.metadata.aster-forge.test]]
+name = "capture-registration"
+no-default-features = true
+features = ["test-support"]
+tests = ["capture_registration"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 features = ["fmt", "log", "test-support"]
 
@@ -72,6 +81,11 @@ tracing = { workspace = true, features = ["std"] }
 tracing-appender = { workspace = true, optional = true }
 tracing-log.workspace = true
 tracing-subscriber = { workspace = true, features = ["registry", "std"] }
+
+[[test]]
+name = "capture_registration"
+path = "tests/capture_registration.rs"
+required-features = ["test-support"]
 
 [dev-dependencies]
 serde_json.workspace = true

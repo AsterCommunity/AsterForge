@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::testing::commit_failure::fail_commit;
 use aster_forge_db::testing::interleave::Scenario;
-use aster_forge_db::transaction::test_support::fail_commit;
 use aster_forge_db::transaction::{
     Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
     with_transaction,
@@ -26,11 +26,12 @@ fn suite() -> &'static TestContainerSuite {
 }
 
 async fn pool(url: &str) -> DatabaseConnection {
-    aster_forge_db::Database::connect(&DatabaseConfig {
+    (DatabaseConfig {
         url: url.into(),
         pool_size: 4,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .expect("test database should connect")
@@ -116,7 +117,11 @@ async fn deferred_constraints_are_known_rollbacks(db: &DatabaseConnection) {
         })
         .await
         .expect_err("the deferred constraint fails the commit");
-        assert!(!error.commit_outcome_is_unknown(), "{kind:?}: {error:?}");
+        assert_eq!(
+            error.kind(),
+            aster_forge_db::DbErrorKind::RolledBack,
+            "{kind:?}: {error:?}"
+        );
         assert!(matches!(error, DbError::Driver(_)), "{kind:?}: {error:?}");
         assert_eq!(error.database_error_kind(), Some(kind));
         assert_eq!(
@@ -199,7 +204,11 @@ async fn retry_never_replays_an_unknown_commit(db: &DatabaseConnection) {
     )
     .await
     .expect_err("the commit fails");
-    assert!(error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(
+        error.kind(),
+        aster_forge_db::DbErrorKind::OutcomeUnknown,
+        "{error:?}"
+    );
     assert_eq!(
         attempts, 1,
         "a transaction that may have committed is not replayed"
@@ -251,7 +260,7 @@ async fn claim_and_reconcile(
     .await;
     match claimed {
         Ok(()) => Ok(Reconciled::Committed),
-        Err(error) if error.commit_outcome_is_unknown() => {
+        Err(error) if (error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown) => {
             aster_forge_db::pause_point!("claim.before_reconcile");
             let current = claim_token(&db).await;
             Ok(if current.as_deref() == Some(token) {

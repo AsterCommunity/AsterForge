@@ -158,7 +158,7 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
         .await
         .expect("row");
     let seeding_db = second_connection(&database).await;
-    let seeding = SystemConfigStore::connect_with(
+    let seeding = SystemConfigStore::connect(
         &SchemaPreflight::new(
             &seeding_db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(

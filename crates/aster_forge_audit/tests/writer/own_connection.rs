@@ -4,7 +4,7 @@
 
 use super::*;
 use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
-use aster_forge_db::{Database, DatabaseConfig, DbQueryKind};
+use aster_forge_db::{DatabaseConfig, DbQueryKind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -118,17 +118,21 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     let (server, database) = location.split_once('/').unwrap();
     let address = proxy(server.to_owned(), rules.clone()).await;
     let log = Arc::new(StatementLog::default());
-    let handles = Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: format!("{credentials}@{address}/{database}")
             .as_str()
             .into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .metrics(log.clone())
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     waits_for_a_connection(&handles, &rules, &log).await;
     waits_for_an_unanswered_attempt(db, &handles, &rules).await;
     closes_a_connection_without_an_answer(db, &handles, &rules).await;
@@ -402,14 +406,18 @@ async fn sessions(db: &DatabaseConnection) -> i64 {
 /// A locked audit table: the blocked statement fails by itself after 20 seconds (this test waits
 /// for that), and however many attempts are given up, the server sees no further connection.
 async fn locked_table(db: &DatabaseConnection, url: &str) {
-    let handles = Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: url.into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     let writer = new_writer(&handles).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
@@ -462,14 +470,18 @@ async fn locked_table(db: &DatabaseConnection, url: &str) {
 /// A request whose record takes the overflow slot returns after five seconds while the table
 /// stays locked, and the record is stored once the lock is gone.
 async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
-    let handles = Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: url.into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     let writer = AuditWriter::with_config(
         store(handles.writer()).await,
         &handles,

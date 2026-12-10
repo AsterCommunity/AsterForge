@@ -163,7 +163,7 @@ async fn migrated(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> S
     )
     .await
     .expect("migrate");
-    SystemConfigStore::connect_with(&ready, config).expect("store")
+    SystemConfigStore::connect(&ready, config).expect("store")
 }
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {

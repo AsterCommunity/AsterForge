@@ -15,7 +15,7 @@ use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use std::time::Duration;
 use tokio::time::sleep;
 
-use crate::Result;
+use crate::{DatabaseErrorKind, DbError, DriverError};
 
 /// The retry budget of a transaction runner: how many times to run it again and how long to
 /// back off, and optionally a deadline on the whole transaction.
@@ -90,14 +90,15 @@ impl RetryConfig {
 /// database is not reachable yet; the attempts are bounded, so the WARNs are too. The refusal is
 /// a DEBUG event with its `reason` (`budget_spent`, `not_retryable`); the final error is
 /// returned, not logged.
-pub(crate) async fn with_connect_retry<F, Fut, T>(
+pub(crate) async fn with_connect_retry<F, Fut, T, E>(
     operation: &'static str,
     config: &RetryConfig,
     mut attempt: F,
-) -> Result<T>
+) -> std::result::Result<T, E>
 where
     F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
+    Fut: std::future::Future<Output = std::result::Result<T, E>>,
+    E: ConnectFailure,
 {
     let max_attempts = config.max_retries.saturating_add(1);
     let mut retry = 0_u32;
@@ -132,6 +133,37 @@ where
         );
         sleep(delay).await;
         retry += 1;
+    }
+}
+
+/// A failed connection attempt, as [`with_connect_retry`] classifies and logs it: the connect of
+/// [`DatabaseOpen::open`](crate::DatabaseOpen::open) fails with a [`DriverError`], the tests'
+/// attempts with any [`DbError`].
+pub(crate) trait ConnectFailure: std::error::Error + 'static {
+    /// Whether another attempt may succeed ([`DbError::is_retryable`]).
+    fn is_retryable(&self) -> bool;
+    /// The `error_kind` log field.
+    fn error_kind(&self) -> &'static str;
+}
+
+impl ConnectFailure for DbError {
+    fn is_retryable(&self) -> bool {
+        Self::is_retryable(self)
+    }
+
+    fn error_kind(&self) -> &'static str {
+        Self::error_kind(self)
+    }
+}
+
+impl ConnectFailure for DriverError {
+    fn is_retryable(&self) -> bool {
+        crate::driver_is_retryable(self)
+    }
+
+    fn error_kind(&self) -> &'static str {
+        self.kind()
+            .map_or("unclassified", DatabaseErrorKind::as_str)
     }
 }
 

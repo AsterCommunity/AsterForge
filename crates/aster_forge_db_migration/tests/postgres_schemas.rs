@@ -3,7 +3,7 @@
 //! `other` owns `public.aster_forge_migrations` and grants nothing; role `own` owns schema `own`
 //! and keeps the default `search_path` (`"$user", public`). `run_product_migrations` as `own`
 //! creates and uses `own.aster_forge_migrations`; it used to find `other`'s table and fail with
-//! "permission denied". `test_support::capture_schema` looks in the same schema. A single-schema
+//! "permission denied". `testing::capture_schema` looks in the same schema. A single-schema
 //! database migrates into `public` as before. Needs `database-container-tests`.
 
 use aster_forge_db::ExecuteSql as _;

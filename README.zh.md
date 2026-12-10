@@ -139,7 +139,6 @@ use std::sync::Arc;
 
 use aster_forge_audit::AuditLogStore;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::Database;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::time::{SystemClock, TimeSource};
@@ -147,24 +146,25 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 // 进程唯一的时间来源和唯一的时钟，启动时建一次：store 读 `ForgeReady` 带的时钟，产品留一份自己读。
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
-let db = Database::connect(&config.database).open().await?;
+let writer = config.database.opener().open().await?;
 
 let forge = ForgeMigrations::new()
     .extend(aster_forge_runtime::migrations())
     .extend(aster_forge_audit::migrations());
 
 let ready = run_product_migrations::<Migrator>(
-    db.writer(),
+    writer.writer(),
     forge,
     &MigrationLockOptions::new("my_product:database_migrations"),
     clock.clone(),
 )
 .await?;
 
-let audit = AuditLogStore::connect(&ready)?;
+let audit = AuditLogStore::connect(&ready, ())?;
+let db = writer.attach_reader().await?; // the handles the service reads and writes through
 ```
 
-领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。需要输入的 store（例如邮件 outbox）用 `connect_with(&ready, config)`。
+领域没有 extend 的 store 会在 `connect` 时失败，错误里写明要加哪个领域的迁移。第二个参数是 store 的配置：没有配置的传 `()`，邮件 outbox 传它的 `RuntimeId`。
 
 ### 从服务模板开始
 

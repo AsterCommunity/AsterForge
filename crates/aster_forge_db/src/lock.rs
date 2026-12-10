@@ -255,11 +255,7 @@ impl RowLock {
     }
 
     /// Records how the lock ended: `outcome(&value)`, or `error`.
-    fn end<T>(
-        &self,
-        result: Result<T, DbErr>,
-        outcome: fn(&T) -> &'static str,
-    ) -> Result<T, DbErr> {
+    fn end<T, E>(&self, result: Result<T, E>, outcome: fn(&T) -> &'static str) -> Result<T, E> {
         aster_forge_logging::record!(self.0, outcome = result.as_ref().map_or("error", outcome));
         result
     }

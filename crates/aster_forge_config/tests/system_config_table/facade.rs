@@ -33,7 +33,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     assert_eq!(written.namespace, "");
     assert_eq!(written.updated_by, Some(i64::MAX));
 
-    let reader = SystemConfigStore::connect_with(
+    let reader = SystemConfigStore::connect(
         &SchemaPreflight::new(
             &second_connection(&database).await,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(

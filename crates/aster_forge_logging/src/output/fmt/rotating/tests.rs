@@ -69,39 +69,33 @@ fn names_match_tracing_appenders_fixtures() {
 }
 
 /// For every rotation, the file this output opens now has the name tracing-appender's rolling
-/// appender, given the same prefix and suffix, creates now.
+/// appender creates now, given the prefix and suffix the configured name splits into (written
+/// out here, independently of the output's own split).
 #[test]
 fn names_match_tracing_appenders_rolling_files() {
     use tracing_appender::rolling::{Builder, Rotation as Rolling};
 
-    for (file_name, rotation) in [
-        ("aster.log", Rotation::Daily),
-        ("aster.log", Rotation::Hourly),
-        ("aster", Rotation::Daily),
-        ("aster", Rotation::Hourly),
-        ("aster.log", Rotation::Never),
+    for (file_name, rotation, prefix, suffix) in [
+        ("aster.log", Rotation::Daily, "aster", Some("log")),
+        ("aster.log", Rotation::Hourly, "aster", Some("log")),
+        ("aster", Rotation::Daily, "aster", None),
+        ("aster", Rotation::Hourly, "aster", None),
+        ("aster.log", Rotation::Never, "aster.log", None),
     ] {
         // Retried when an hour boundary passes between the two reads around the appender's.
         let (expected, created) = std::iter::repeat_with(|| {
             let temp = TempDir::new("rotating-names");
             let before = now_seconds();
-            let builder = match RotatedName::new(file_name, rotation) {
-                None => Builder::new()
-                    .rotation(Rolling::NEVER)
-                    .filename_prefix(file_name),
-                Some(name) => {
-                    let builder = Builder::new()
-                        .rotation(if rotation == Rotation::Hourly {
-                            Rolling::HOURLY
-                        } else {
-                            Rolling::DAILY
-                        })
-                        .filename_prefix(name.stem());
-                    match name.extension() {
-                        Some(extension) => builder.filename_suffix(extension),
-                        None => builder,
-                    }
-                }
+            let builder = Builder::new()
+                .rotation(match rotation {
+                    Rotation::Never => Rolling::NEVER,
+                    Rotation::Hourly => Rolling::HOURLY,
+                    Rotation::Daily => Rolling::DAILY,
+                })
+                .filename_prefix(prefix);
+            let builder = match suffix {
+                Some(suffix) => builder.filename_suffix(suffix),
+                None => builder,
             };
             drop(builder.build(temp.path()).expect("appender"));
             let after = now_seconds();

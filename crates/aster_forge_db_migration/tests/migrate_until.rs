@@ -1,4 +1,4 @@
-//! `test_support::run_product_migrations_until`, on `SQLite`, `PostgreSQL` and `MySQL` (the last two
+//! `testing::run_product_migrations_until`, on `SQLite`, `PostgreSQL` and `MySQL` (the last two
 //! need `database-container-tests`): a product's upgrade test stops before or through a named
 //! product migration, writes rows in the old shape and finishes with `run_product_migrations`.
 //! The Forge entries always run first and in full, the stop names a migration rather than a

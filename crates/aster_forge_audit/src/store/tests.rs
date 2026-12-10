@@ -541,7 +541,7 @@ fn batch_errors_show_no_values_or_driver_text() {
     ];
     let expected = [
         "AuditLogBatchError { error: Database { kind: Some(UniqueConstraint), retryable: false, \
-         commit_outcome_unknown: false, .. }, unconfirmed: 2 }",
+         outcome: \"rolled_back\", .. }, unconfirmed: 2 }",
         "AuditLogBatchError { error: IdempotencyConflict, unconfirmed: 2 }",
         "AuditLogBatchError { error: InvalidEntry { field: Action, problem: ContainsNul }, \
          unconfirmed: 2 }",

@@ -55,36 +55,40 @@ pub async fn prepare_database_handles(
     instance: aster_forge_utils::id::RuntimeId,
     clock: aster_forge_db::clock::Clock,
 ) -> Result<PreparedDatabase> {
-    let mut open = aster_forge_db::Database::connect(database);
+    let mut open = database.opener();
     if let Some(provider) = metrics.provider() {
         let db_metrics = aster_forge_metrics::DbClientMetrics::new(&provider)
             .map_err(|error| crate::errors::AppError::Config(error.to_string()))?;
         open = open.metrics(std::sync::Arc::new(db_metrics));
     }
-    let mut db_handles = open.open().await?;
+    let writer = open.open().await?;
 
-    let ready = match {{crate_name}}_migration::run(db_handles.writer(), clock).await {
+    let ready = match {{crate_name}}_migration::run(writer.writer(), clock).await {
         Ok(ready) => ready,
         Err(error) => {
             // The operator needs the migration's own message to act; it goes to stderr only.
             // The returned error keeps its redacted text and ends the process non-zero.
             report_migration_failure(&error, &mut std::io::stderr());
+            // Startup stops here: close the writer's pool rather than drop it open.
+            let _closed = writer.close().await;
             return Err(crate::errors::AppError::Database(crate::errors::chain(
                 &error,
             )));
         }
     };
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
-    let audit =
-        <aster_forge_audit::AuditLogStore as aster_forge_db::schema::ForgeStore>::connect(&ready)
-            .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
+    let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::schema::ForgeStore>::connect(
+        &ready,
+        (),
+    )
+    .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
     let mail_outbox =
-        <aster_forge_mail::MailOutboxStore as aster_forge_db::schema::ForgeStore>::connect_with(
+        <aster_forge_mail::MailOutboxStore as aster_forge_db::schema::ForgeStore>::connect(
             &ready, instance,
         )
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
-    db_handles.attach_reader().await?;
+    let db_handles = writer.attach_reader().await?;
     Ok(PreparedDatabase {
         handles: db_handles,
         audit,

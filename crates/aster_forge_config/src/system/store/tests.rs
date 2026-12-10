@@ -95,7 +95,7 @@ async fn store_on(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> S
     )
     .await
     .expect("the config migrations run");
-    SystemConfigStore::connect_with(&ready, config).expect("the store connects")
+    SystemConfigStore::connect(&ready, config).expect("the store connects")
 }
 
 async fn sqlite_store() -> SystemConfigStore {

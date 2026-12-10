@@ -43,9 +43,9 @@ use aster_forge_cache::{
     RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
-#[cfg(feature = "database-container-tests")]
-use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap, TableSpec};
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::testing::clock::LockAwareClock;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
@@ -583,9 +583,9 @@ async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Sto
         .expect("migrate");
     let keys = keys();
     Stores {
-        mfa: MfaStore::connect_with(&ready, keys.clone()).expect("store"),
+        mfa: MfaStore::connect(&ready, keys.clone()).expect("store"),
         flows: flows_on(db, clock.clone(), keys.clone()).await,
-        accounts: AccountStore::connect_with(
+        accounts: AccountStore::connect(
             &system,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         )

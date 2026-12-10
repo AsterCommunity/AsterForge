@@ -192,10 +192,10 @@ async fn a_packet_limit_below_the_stores_minimum_is_refused() {
     let mut ready = ready_for(&db, Vec::new()).await;
     for accepted in [None, Some(2048)] {
         ready.max_allowed_packet = accepted;
-        assert!(Wide::connect(&ready).is_ok(), "{accepted:?}");
+        assert!(Wide::connect(&ready, ()).is_ok(), "{accepted:?}");
     }
     ready.max_allowed_packet = Some(2047);
-    let Err(refused) = Wide::connect(&ready) else {
+    let Err(refused) = Wide::connect(&ready, ()) else {
         panic!("2047 bytes are too few")
     };
     assert_eq!(
@@ -229,7 +229,7 @@ async fn an_empty_verification_is_ready_but_connects_no_store() {
     let db = memory().await;
     let ready = ready_for(&db, Vec::new()).await;
     assert_eq!(ready.tables(), []);
-    let error = Tokens::connect_with(&ready, 1).expect_err("t_tokens was not verified");
+    let error = Tokens::connect(&ready, 1).expect_err("t_tokens was not verified");
     assert_eq!(error.unverified(), [SchemaGap::Table("t_tokens")]);
 }
 
@@ -346,8 +346,8 @@ async fn every_store_in_the_verified_set_connects() {
     execute(&db, TOKENS).await;
     execute(&db, COOLDOWNS).await;
     let ready = ready_for(&db, Cooldowns::tables()).await;
-    let tokens = Tokens::connect_with(&ready, 1).expect("t_tokens is verified");
-    Cooldowns::connect(&ready).expect("both tables are verified");
+    let tokens = Tokens::connect(&ready, 1).expect("t_tokens is verified");
+    Cooldowns::connect(&ready, ()).expect("both tables are verified");
     tokens
         .db
         .execute_sql("INSERT INTO t_tokens (purpose) VALUES ('x')")
@@ -355,20 +355,18 @@ async fn every_store_in_the_verified_set_connects() {
         .expect("the store uses the verified connection");
 }
 
-/// `connect_with` hands the configuration to `assemble`; a store with `Config = ()` uses the
-/// short `connect`.
+/// `connect` hands the configuration to `assemble`; a store with `Config = ()` passes `()`.
 #[tokio::test]
-async fn connect_with_passes_the_configuration_and_connect_needs_none() {
+async fn connect_passes_the_configuration() {
     let db = memory().await;
     execute(&db, TOKENS).await;
     execute(&db, COOLDOWNS).await;
     let ready = ready_for(&db, Cooldowns::tables()).await;
     for limit in [0, 7, u8::MAX] {
-        let tokens = Tokens::connect_with(&ready, limit).expect("t_tokens is verified");
+        let tokens = Tokens::connect(&ready, limit).expect("t_tokens is verified");
         assert_eq!(tokens.limit, limit);
     }
-    Cooldowns::connect(&ready).expect("no configuration");
-    Cooldowns::connect_with(&ready, ()).expect("the long form works too");
+    Cooldowns::connect(&ready, ()).expect("no configuration");
 }
 
 /// `connect` checks the verified set in memory: with the pool closed, a store whose tables
@@ -381,8 +379,8 @@ async fn connect_checks_the_verified_set_without_touching_the_database() {
     let ready = ready_for(&db, Tokens::tables()).await;
     db.close().await.unwrap();
 
-    Tokens::connect_with(&ready, 1).expect("no database access needed");
-    let error = Cooldowns::connect(&ready).expect_err("t_cooldowns was not verified");
+    Tokens::connect(&ready, 1).expect("no database access needed");
+    let error = Cooldowns::connect(&ready, ()).expect_err("t_cooldowns was not verified");
     assert!(error.store().ends_with("Cooldowns"), "{}", error.store());
     assert_eq!(error.domain().as_str(), "com.example.cooldowns");
     assert_eq!(error.unverified(), [SchemaGap::Table("t_cooldowns")]);
@@ -404,7 +402,7 @@ async fn columns_outside_the_verified_set_are_not_ready() {
     execute(&db, TOKENS).await;
     let ready = ready_for(&db, vec![TableSpec::of::<tokens_narrow::Entity>()]).await;
     assert_eq!(
-        Tokens::connect_with(&ready, 1).expect_err("holder was not checked"),
+        Tokens::connect(&ready, 1).expect_err("holder was not checked"),
         StoreNotReady {
             store: std::any::type_name::<Tokens>(),
             domain: ReverseDns::new("com.example.tokens"),
@@ -449,8 +447,8 @@ async fn a_one_store_preflight_verifies_that_store() {
     .run()
     .await
     .expect("the table matches the entity");
-    Tokens::connect_with(&ready, 1).expect("tokens");
-    Cooldowns::connect(&ready).expect_err("cooldowns was not required");
+    Tokens::connect(&ready, 1).expect("tokens");
+    Cooldowns::connect(&ready, ()).expect_err("cooldowns was not required");
 }
 
 /// Several stores: one error with every gap of every store, in the order the stores were
@@ -507,8 +505,8 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
     .run()
     .await
     .expect("no gap left");
-    Tokens::connect_with(&ready, 1).expect("tokens");
-    Cooldowns::connect(&ready).expect("cooldowns");
+    Tokens::connect(&ready, 1).expect("tokens");
+    Cooldowns::connect(&ready, ()).expect("cooldowns");
 }
 
 /// Requiring a store twice is an assembly error, reported before any catalog query (the

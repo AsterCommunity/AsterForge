@@ -76,10 +76,10 @@ as authoritative for migration coordination and schema helpers.
   (`src/forge/m<date>_<seq>_<table>.rs` here, `src/migrations/` in a domain crate) carrying its
   frozen DDL; the shared helpers (`ddl`, public for domain crates) are frozen too: a new shape is
   a new helper. Names here come only from `aster_forge_db::schema`, never as literals. A schema
-  change is an entity change plus a new entry, in the same PR. `test_support::
+  change is an entity change plus a new entry, in the same PR. `testing::
   assert_schema_equals_entities` (used by `tests/forge_schema.rs` here and by each domain crate,
   on all three backends) fails when the migrated schema and the entities disagree. It compares
-  two captures of the same server's own description of the table (`test_support::capture_schema`:
+  two captures of the same server's own description of the table (`testing::capture_schema`:
   PostgreSQL's deparsers, MySQL's `SHOW CREATE TABLE`, SQLite's stored `CREATE` text), never a
   hand-written catalog model; the expected side is the entity's statement with the `EntityTable`
   declarations (named and unique indexes, `binary_key`, MySQL's `datetime(6)`), and an undeclared
@@ -89,7 +89,7 @@ as authoritative for migration coordination and schema helpers.
   database, and declare only their own entity tables. Never make a Forge entity public for it,
   and never let a table be declared both ways; `tests/product_schema.rs` pins this.
 - Each crate that owns Forge tables commits release schema snapshots, `schema/<backend>/<table>.sql`
-  on all three backends, checked by `test_support::assert_schema_snapshot` (pass every set of the
+  on all three backends, checked by `testing::assert_schema_snapshot` (pass every set of the
   crate). A snapshot lists the set's entries and the table's `SchemaCapture` after them. The
   release-PR workflow (`scripts/ci/stamp-schema-snapshots.py`) marks the entries of each published
   crate `(released)` and records the released schema; after that a change to a released entry's
@@ -131,13 +131,13 @@ as authoritative for migration coordination and schema helpers.
   `&'static [ForgeIndex]` (`idx_aster_forge_` prefix, 63 bytes), both `const fn`s asserting in the
   `const ENTRY`; never add a `&str` overload. What the builders produce at run time (column names,
   `<table>_<column>_seq`, `<table>_<column>_key`, inline indexes and foreign keys) stays with
-  `test_support::assert_forge_identifiers`, which each domain's migration test runs.
+  `testing::assert_forge_identifiers`, which each domain's migration test runs.
 - Entries are **expand-only** and written to be safe for rolling deploys: new tables, nullable
   columns or columns with a default, and indexes. After a release, a new column on a Forge table is
   an `AddForgeColumns` entry appended to the set (never an edit of a shipped entry, never a
   hand-written `MigrationTrait`): `AddedColumn::nullable` / `AddedColumn::with_default(constant)`
   and non-unique `ForgeIndex` (a unique one fails the build) are the only shapes it can express, and the domain's tests run
-  `test_support::assert_expand_only` and `assert_forge_identifiers` on it. Support policy: rolling deploys are guaranteed
+  `testing::assert_expand_only` and `assert_forge_identifiers` on it. Support policy: rolling deploys are guaranteed
   only from Forge 1.0 on, and for a product only from its first stable release; before that a Forge
   or product release may require upgrading all instances together, and must say so in its release
   notes (the `aster_forge_` adoption release is one). Drops, renames, type narrowing and `NOT NULL` without a default
