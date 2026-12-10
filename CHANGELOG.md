@@ -2009,8 +2009,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `DavMutationStepError::QuotaExceeded { role }`, and then `DavMutationFailure::quota_exceeded`,
     which carries the same precondition in its 207 entry or its direct 507; a quota refusal the
     enumerator reports while a COPY/MOVE/DELETE lists a member keeps it too. New
-    `DavErrorCondition::QuotaNotExceeded`. `DavMutationStepError::status(role, 507)` is a plain
-    507, as `from_backend` makes of a `StorageLimit`.
+    `DavErrorCondition::QuotaNotExceeded`. A backend failure of a step goes through
+    `from_backend`, which keeps the quota precondition and gives `StorageLimit` a plain 507.
     `DavMutationFailure::lock_path` is removed: the response composers read the failure's
     precondition themselves, and nothing else called it. There is no kind for physical storage
     that is full (`DAV:sufficient-disk-space`): no backend reports it to WebDAV yet (Drive's WebDAV
@@ -2029,7 +2029,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | Before | After |
   | --- | --- |
   | `DavBackendErrorKind::InsufficientStorage` for a quota refusal | `DavBackendErrorKind::QuotaExceeded` (507 with `DAV:quota-not-exceeded`) |
-  | `DavBackendErrorKind::InsufficientStorage` for a traversal limit or a lock/metadata budget | `DavBackendErrorKind::StorageLimit` (plain 507) |
+  | `DavBackendErrorKind::InsufficientStorage` for a traversal limit or a lock/metadata budget | `DavBackendErrorKind::StorageLimit` (plain 507; from the lock port it converts to `DavLockError::LimitExceeded`, the one representation there) |
   | `DavBackendErrorKind::InsufficientStorage` for any other failure | `DavBackendErrorKind::Internal` (500) |
   | `aster_forge_webdav::ports::event::{DavEvent, ..}` | `aster_forge_webdav::observe::{DavEvent, ..}` |
   | `impl DavEventSink for S`; `publish_non_authoritative(Some(&sink), &event)` | the product's own sink type and call; no Forge trait |

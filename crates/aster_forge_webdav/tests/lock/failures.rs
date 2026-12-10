@@ -22,10 +22,14 @@ fn a_failure_of_the_lock_port_is_answered_by_its_kind() {
         assert_eq!(response.status, status, "{error:?}");
         assert_eq!(memory.calls().len(), 1, "{error:?}");
     }
-    // One representation of a refusal.
+    // One representation of a refusal, and one of a lock-store limit.
     assert_eq!(
         DavLockError::from(DavBackendError::new(DavBackendErrorKind::Forbidden)),
         DavLockError::Forbidden
+    );
+    assert_eq!(
+        DavLockError::from(DavBackendError::new(DavBackendErrorKind::StorageLimit)),
+        DavLockError::LimitExceeded
     );
 }
 
@@ -74,11 +78,23 @@ fn a_backend_failure_is_answered_by_its_kind() {
     }
 }
 
-/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a lock port refusing on
-/// a server limit that is neither quota nor disk (a lock-metadata budget) answers LOCK and UNLOCK
-/// with a plain 507 and no precondition body.
+/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a lock port that
+/// refuses in its transaction on a server limit that is neither quota nor disk (a lock-metadata
+/// budget) answers LOCK with a plain 507 and no precondition body. UNLOCK answers a backend's
+/// storage limit on any of its ports the same way.
 #[test]
 fn rfc4918_11_5_a_lock_over_a_storage_limit_is_a_plain_507() {
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.lock_failure = Some(DavBackendError::new(DavBackendErrorKind::StorageLimit).into());
+    let locked = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
+    assert_eq!(locked.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(
+        matches!(locked.body, DavResponseBody::Empty),
+        "{}",
+        body(&locked)
+    );
+    assert_eq!(memory.calls().len(), 1, "the lock port ran and refused");
+
     let mut memory = Memory::new(&[], &["/a.txt"]);
     memory.hold(held(
         "urn:uuid:alice",
@@ -88,13 +104,6 @@ fn rfc4918_11_5_a_lock_over_a_storage_limit_is_a_plain_507() {
         DavTreeDepth::Zero,
     ));
     memory.failure = Some(DavBackendErrorKind::StorageLimit);
-    let locked = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
-    assert_eq!(locked.status, StatusCode::INSUFFICIENT_STORAGE);
-    assert!(
-        matches!(locked.body, DavResponseBody::Empty),
-        "{}",
-        body(&locked)
-    );
     let unlocked = send_unlock(
         &memory,
         alice(),

@@ -155,6 +155,10 @@ fn rfc4918_11_5_a_listing_over_a_storage_limit_is_a_plain_507() {
         };
         let xml = String::from_utf8(body.to_vec()).unwrap();
         assert!(xml.contains("/webdav/source/deep/"), "{xml}");
+        assert!(port.commands().iter().any(|command| {
+            command.step == DavMutationStepKind::DeleteFile
+                && command.source.as_str() == "/source/sibling.txt"
+        }));
         assert!(xml.contains("HTTP/1.1 507 Insufficient Storage"), "{xml}");
         assert!(!xml.contains("quota-not-exceeded"), "{xml}");
         assert!(!xml.contains("sufficient-disk-space"), "{xml}");
