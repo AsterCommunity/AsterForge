@@ -1,9 +1,10 @@
 //! The stack budget of the flows' futures: the flows contract runs in the 2 MiB test stack, and a
 //! product's request handler nests these futures in its own. Most of each is the audit log's and
 //! the outbox's row writes (about 6.5 KiB, outside this crate); the flows add what they keep
-//! across their awaits. Measured in the build the contract runs in (debug), each bound is the
-//! size reached plus a small margin, at or below what the flow took before the lifecycle
-//! (master): growth fails here, loudly.
+//! across their awaits. Measured in the build the contract runs in (debug, the pinned 1.95.0
+//! toolchain CI runs), each bound is the size reached plus a small margin: growth fails here,
+//! loudly. Newer compilers lay these futures out smaller (stable 1.100: 128 bytes less each);
+//! measured there, each flow is at or below what it took before the lifecycle (master).
 
 use aster_forge_auth::accounts::lifecycle::{AdminChange, NameAfterDeletion};
 use aster_forge_auth::flows::{AccountDeletion, FlowError, NameRelease};
@@ -11,12 +12,13 @@ use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock, Recency};
 
 use super::*;
 
-/// `administer_in`: 7736 bytes reached (master 7800).
-const ADMINISTER: usize = 7800;
-/// `delete_account_in`: 7536 bytes reached (master 7976).
-const DELETE: usize = 7600;
-/// `release_deleted_name_in`: 6744 bytes reached (master 6768).
-const RELEASE: usize = 6800;
+/// `administer_in`: 7864 bytes reached on 1.95.0 (stable 1.100: 7736; master there: 7800).
+const ADMINISTER: usize = 7900;
+/// `delete_account_in`: 7664 bytes reached on 1.95.0 (stable 1.100: 7536; master there: 7976).
+const DELETE: usize = 7700;
+/// `release_deleted_name_in`: 6872 bytes reached on 1.95.0 (stable 1.100: 6744; master there:
+/// 6768).
+const RELEASE: usize = 6900;
 
 pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     let (database, db) = Backend::Sqlite.open().await;
