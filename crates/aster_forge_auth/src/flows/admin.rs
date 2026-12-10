@@ -11,7 +11,7 @@ use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner, SecondFactors};
 use crate::accounts::{AccountStatus, AdminHeld, EmailStanding, Renamed};
 use crate::credentials::NewPasswordHash;
-use crate::stage::{Identity, Mfa, Token};
+use crate::stage::{Cooldown, Identity, Mfa, Token};
 use crate::verification::VerificationSubject;
 
 /// An administrative change of an account, for [`AccountFlows::administer_in`]. Exhaustive: the
@@ -47,6 +47,27 @@ pub enum AdminChange<'a> {
     /// (live or deleted) has, or a registration holds, is taken. An account awaiting activation
     /// is not renamed (its name is held for its registration window): activate it first.
     Rename(&'a Username),
+    /// Deletes the account, step 1 of the two-step deletion (design §2.9), alone in its batch:
+    /// in this one transaction everything that reaches the account goes (its sessions and
+    /// pending sign-ins, second factors, allowance slots, links and codes, and the product's
+    /// credentials through [`AccountHooks::remove_credentials_in`]), the product closes its
+    /// public access and records its purge task ([`AccountHooks::account_deleted_in`]), and the
+    /// row is marked deleted (what signs in or reaches it cleared, the status disabled), keeping
+    /// or releasing the name. The row stays for the keys that point at it. The product's purge
+    /// task then removes the content in batches, each under `AccountStore::lock_deleted`, and
+    /// deletes its profile row last.
+    Delete(NameAfterDeletion),
+}
+
+/// With [`AdminChange::Delete`]: what happens to the deleted account's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameAfterDeletion {
+    /// Kept by the deleted account: nobody registers it again, so history keeps naming one
+    /// account. Released later with `AccountStore::release_name_in`.
+    Reserve,
+    /// Free from the commit on: the deleted account is named `~<id>`, which no username policy
+    /// parses.
+    Release,
 }
 
 /// With [`AdminChange::TemporaryPassword`]: whether the account keeps the other ways in.
@@ -78,6 +99,8 @@ pub enum AdminAction {
     RemoveSecondFactor,
     /// [`AdminChange::Rename`].
     Rename,
+    /// [`AdminChange::Delete`].
+    Delete,
 }
 
 impl AdminAction {
@@ -93,6 +116,7 @@ impl AdminAction {
             Self::Activate => "admin_activated",
             Self::RemoveSecondFactor => "admin_second_factor_removed",
             Self::Rename => "admin_renamed",
+            Self::Delete => "admin_deleted",
         }
     }
 
@@ -108,11 +132,12 @@ impl AdminAction {
             Self::Activate => "admin_activated_refused",
             Self::RemoveSecondFactor => "admin_second_factor_removed_refused",
             Self::Rename => "admin_renamed_refused",
+            Self::Delete => "admin_deleted_refused",
         }
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::RequirePasswordChange,
         Self::TemporaryPassword,
         Self::Enable,
@@ -121,6 +146,7 @@ impl AdminAction {
         Self::Activate,
         Self::RemoveSecondFactor,
         Self::Rename,
+        Self::Delete,
     ];
 }
 
@@ -137,6 +163,7 @@ impl AdminChange<'_> {
             Self::Activate => AdminAction::Activate,
             Self::RemoveSecondFactor => AdminAction::RemoveSecondFactor,
             Self::Rename(_) => AdminAction::Rename,
+            Self::Delete(_) => AdminAction::Delete,
         }
     }
 }
@@ -231,12 +258,20 @@ const fn rank(change: &AdminChange<'_>) -> u8 {
         AdminChange::RequirePasswordChange => 4,
         AdminChange::RemoveSecondFactor => 5,
         AdminChange::EndSessions => 6,
+        AdminChange::Delete(_) => 7,
     }
 }
 
-/// Refuses a batch that names one kind of change twice, or a temporary password together with
-/// disabling (it is refused for a disabled account).
+/// Refuses a batch that names one kind of change twice, a temporary password together with
+/// disabling (it is refused for a disabled account), or a deletion with anything else.
 fn check_batch<E>(changes: &[AdminChange<'_>]) -> Result<(), FlowError<E>> {
+    if changes.len() > 1
+        && changes
+            .iter()
+            .any(|change| matches!(change, AdminChange::Delete(_)))
+    {
+        return Err(FlowError::ConflictingChanges);
+    }
     for (index, change) in changes.iter().enumerate() {
         if changes[..index]
             .iter()
@@ -354,6 +389,9 @@ impl<H: AccountHooks> AccountFlows<H> {
                 });
             }
         };
+        if let [AdminChange::Delete(name)] = ordered.as_slice() {
+            return inner.delete_in(held, *name, context).await;
+        }
         for change in &ordered {
             inner.write_target_in(&mut held, change).await?;
         }
@@ -417,7 +455,8 @@ impl<H: AccountHooks> Inner<H> {
                 }
                 AdminChange::RequirePasswordChange
                 | AdminChange::RemoveSecondFactor
-                | AdminChange::EndSessions => {}
+                | AdminChange::EndSessions
+                | AdminChange::Delete(_) => {}
             }
             write.push(change);
         }
@@ -445,9 +484,63 @@ impl<H: AccountHooks> Inner<H> {
             AdminChange::Status(to) => accounts.set_status_in(held, *to).await?,
             AdminChange::Activate => accounts.activate_in(held).await?,
             AdminChange::Rename(username) => accounts.rename_in(held, username).await?,
-            AdminChange::EndSessions | AdminChange::RemoveSecondFactor => {}
+            // `delete_in` makes a deletion's writes, alone in its batch.
+            AdminChange::EndSessions | AdminChange::RemoveSecondFactor | AdminChange::Delete(_) => {
+            }
         }
         Ok(())
+    }
+
+    /// Deletes the target (step 1 of design §2.9), in the lock order: its sessions and pending
+    /// sign-ins (account stage), its second factors, its allowance slots, its links and codes, the
+    /// product's credentials and its own step 1 (closing public access, recording the purge task),
+    /// then the row marked deleted, and the audit. Any error rolls all of it back, so the purge
+    /// task commits with the deletion or neither does.
+    async fn delete_in<'t>(
+        &self,
+        held: AdminHeld<'t>,
+        name: NameAfterDeletion,
+        context: &H::Context,
+    ) -> Result<Administered<'t>, FlowError<H::Error>> {
+        self.accounts.delete_sessions_in(&held).await?;
+        let mut mfa: AdminHeld<'t, Mfa> = held.advance();
+        self.remove_second_factors_in(&mut mfa).await?;
+        let cooldown: AdminHeld<'t, Cooldown> = mfa.advance();
+        self.cooldowns.delete_account_in(cooldown.auth()).await?;
+        let token: AdminHeld<'t, Token> = cooldown.advance();
+        self.tokens.delete_account_in(token.auth()).await?;
+        let identity: AdminHeld<'t, Identity> = token.advance();
+        self.hooks
+            .remove_credentials_in(identity.auth(), identity.target())
+            .await
+            .map_err(FlowError::Hook)?;
+        self.hooks
+            .account_deleted_in(identity.auth(), identity.target())
+            .await
+            .map_err(FlowError::Hook)?;
+        self.accounts
+            .mark_deleted_in(&identity, name == NameAfterDeletion::Release)
+            .await?;
+        let action = AdminAction::Delete;
+        let key = fresh_key(action.as_str())?;
+        self.audit_in(
+            identity.auth(),
+            &FlowAudit {
+                event: AccountEvent::Administered(action),
+                account: identity.target(),
+                actor: identity.actor(),
+                repeat: false,
+                key: &key,
+            },
+            context,
+        )
+        .await?;
+        Ok(Administered {
+            held: identity,
+            outcome: AdminOutcome::Done,
+            done: vec![action],
+            mailed: false,
+        })
     }
 
     /// What follows the account-stage writes, in the lock order: the second factors, the session

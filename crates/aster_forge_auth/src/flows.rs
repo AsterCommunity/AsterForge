@@ -104,6 +104,7 @@
 //! | [`AdminChange::Activate`] | awaiting activation → unchecked, the window ended | nothing | none |
 //! | [`AdminChange::RemoveSecondFactor`] | the second factors ([`SecondFactors`]) | every session | "second factor removed" |
 //! | [`AdminChange::Rename`] | the username, claimed as a registration claims it | nothing | none |
+//! | [`AdminChange::Delete`] (alone) | the row marked deleted, the name kept or released; sessions, pending sign-ins, second factors, allowance slots, links and codes deleted | everything; the product's credentials and its step 1 ([`AccountHooks::account_deleted_in`]) | none |
 //!
 //! ```ignore
 //! let stores = FlowStores::connect(
@@ -189,7 +190,9 @@ mod worker;
 
 pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
 pub use activation::Activation;
-pub use admin::{AdminAction, AdminChange, AdminOutcome, Administered, OtherWaysIn};
+pub use admin::{
+    AdminAction, AdminChange, AdminOutcome, Administered, NameAfterDeletion, OtherWaysIn,
+};
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail};
 pub use policy::{

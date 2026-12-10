@@ -281,6 +281,11 @@ impl<'t> DeletedHeld<'t> {
         &self.account
     }
 
+    #[cfg(feature = "flows")]
+    pub(super) const fn account_mut(&mut self) -> &mut DeletedAccount {
+        &mut self.account
+    }
+
     /// The witness, for the product's own SQL (its purge batch).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {

@@ -131,6 +131,12 @@ struct Record {
     fail_removal: Mutex<HashSet<AccountId>>,
     /// Accounts whose credentials the product removed, as `remove_credentials_in` was asked.
     credentials_removed: Mutex<Vec<AccountId>>,
+    /// Accounts the product ran its step 1 of a deletion for, as `account_deleted_in` was asked.
+    deleted: Mutex<Vec<AccountId>>,
+    /// `account_deleted_in` records the purge task in `product_purge_tasks`.
+    purge_table: std::sync::atomic::AtomicBool,
+    /// `account_deleted_in` fails after recording the purge task.
+    fail_deletion: std::sync::atomic::AtomicBool,
     /// `may_administer_in` refuses every change.
     refuse_admin: std::sync::atomic::AtomicBool,
     /// `may_administer_in` refuses renames.
@@ -321,6 +327,27 @@ impl AccountHooks for Hooks {
             .expect("removed")
             .push(account.id());
         std::future::ready(Ok(()))
+    }
+
+    async fn account_deleted_in(
+        &self,
+        txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        account: &Account,
+    ) -> Result<(), HookFailed> {
+        self.0.deleted.lock().expect("deleted").push(account.id());
+        if self.0.purge_table.load(Ordering::SeqCst) {
+            txn.transaction()
+                .execute_sql(&format!(
+                    "INSERT INTO product_purge_tasks (account_id) VALUES ({})",
+                    account.id().get()
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+        }
+        if self.0.fail_deletion.load(Ordering::SeqCst) {
+            return Err(HookFailed { retryable: false });
+        }
+        Ok(())
     }
 
     /// Removes nothing of its own (the test product has no rows); a kept account first writes to
@@ -782,6 +809,10 @@ async fn contract(backend: Backend) {
     Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
     Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
     Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
+    Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
+    Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
+    Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
+    Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
     reset::a_reset_past_the_window_is_refused(backend).await;
     Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
     Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
@@ -889,6 +920,8 @@ mod activation;
 mod admin;
 #[path = "flows/admin_batch.rs"]
 mod admin_batch;
+#[path = "flows/deletion.rs"]
+mod deletion;
 #[path = "flows/holds.rs"]
 mod holds;
 #[path = "flows/losses.rs"]

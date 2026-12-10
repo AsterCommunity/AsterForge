@@ -5,7 +5,7 @@ use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, EntityTrait as _};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::entity::{Column, Entity};
 use crate::AccountId;
@@ -88,4 +88,89 @@ pub(in crate::accounts) async fn name_taken(
     username: &str,
 ) -> Result<bool> {
     super::exists_shared(txn, Column::Username.eq(username)).await
+}
+
+/// Marks the account `id`, which the transaction holds, deleted at `now`: what signs in or
+/// reaches it goes (address, standing, hash, pending address, window, review), the status is
+/// disabled, and the name is kept (`released: None`) or replaced by the unparsable `~<id>`.
+/// The row stays, for the keys that point at it (authorship, audit).
+pub(in crate::accounts) async fn mark_deleted(
+    txn: &impl InTransaction,
+    id: AccountId,
+    released: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    let none = || Expr::value(Option::<String>::None);
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .update(txn, |update| {
+            let update = update
+                .col_expr(Column::DeletedAt, Expr::value(now))
+                .col_expr(Column::Email, none())
+                .col_expr(Column::EmailStanding, none())
+                .col_expr(
+                    Column::EmailProvenAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::PendingEmail, none())
+                .col_expr(Column::PasswordHash, none())
+                .col_expr(
+                    Column::Status,
+                    Expr::value(AccountStatus::Disabled.as_str()),
+                )
+                .col_expr(Column::MustChangePassword, Expr::value(false))
+                .col_expr(
+                    Column::RegistrationExpiresAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::AccessReviewDue, Expr::value(false))
+                .col_expr(Column::UpdatedAt, Expr::value(now));
+            match released {
+                Some(name) => update.col_expr(Column::Username, Expr::value(name)),
+                None => update,
+            }
+        })
+        .await?;
+    Ok(())
+}
+
+/// Replaces the kept name of the deleted account `id`, which the transaction holds, by `name`.
+/// Whether it wrote (the name was not released yet).
+pub(in crate::accounts) async fn release_name(
+    txn: &impl InTransaction,
+    id: AccountId,
+    name: &str,
+    now: DateTime<Utc>,
+) -> Result<bool> {
+    let written = KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .recheck(
+            sea_orm::Condition::all()
+                .add(Column::DeletedAt.is_not_null())
+                .add(Column::Username.ne(name)),
+        )
+        .update(txn, |update| {
+            update
+                .col_expr(Column::Username, Expr::value(name))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+        })
+        .await?;
+    Ok(written == 1)
+}
+
+/// Deletes every session and pending sign-in of the account `id`, which the transaction holds:
+/// a deleted account has none (their rows would otherwise stay, keyed to it, until the cleanup).
+pub(in crate::accounts) async fn delete_sessions(
+    txn: &impl InTransaction,
+    id: AccountId,
+) -> Result<u64> {
+    use crate::accounts::entity::{pending_sign_in, session};
+    let sessions =
+        KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(id.get())))
+            .delete(txn)
+            .await?;
+    let pending = KeyOrdered::rows(
+        pending_sign_in::Entity::find().filter(pending_sign_in::Column::AccountId.eq(id.get())),
+    )
+    .delete(txn)
+    .await?;
+    Ok(sessions + pending)
 }

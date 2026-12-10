@@ -405,6 +405,21 @@ pub trait AccountHooks: Send + Sync + 'static {
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
+    /// An administrator deletes `account` ([`AdminChange::Delete`]), at the last stage of the lock
+    /// order, after Forge's rows of it and the product's credentials
+    /// ([`Self::remove_credentials_in`]) are gone and before its row is marked deleted: revoke
+    /// public access (Drive's shares, Yggdrasil's public texture URLs) and insert the product's
+    /// purge task, in this transaction, so the task and the deletion commit together, or neither
+    /// does. **No content work here**: the purge task removes the content later, in batches, each
+    /// under `AccountStore::lock_deleted`, and deletes the profile row last (design §2.9). An error
+    /// rolls the whole deletion back. The lock-order rule of [`Self::remove_credentials_in`]
+    /// applies.
+    fn account_deleted_in(
+        &self,
+        txn: &AuthTxn<'_, IdentityStage>,
+        account: &Account,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
     /// Whether `actor` may make `change` to `target` (design §2.4): the product's rule, read
     /// under the administrator's lock, with the transaction at the `Account` stage. Read the
     /// actor's and the target's profile rows (roles) by id, locking them in ascending id order,
