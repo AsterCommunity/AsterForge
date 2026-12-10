@@ -253,15 +253,15 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
                 pool_size: 1,
                 retry_count: 50,
             },
-            "the database URL is empty",
+            "the database URL (`database.url`) is empty",
         ),
         (
             DatabaseConfig {
-                url: aster_forge_db::DatabaseUrl::credentials(
-                    "postgres://existing@127.0.0.1:1/app",
-                    Some("user".into()),
-                    None,
-                ),
+                url: aster_forge_utils::url::CredentialedUrl::Credentials {
+                    base_url: "postgres://existing@127.0.0.1:1/app".into(),
+                    username: Some("user".into()),
+                    password: None,
+                },
                 pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
                 retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
             },

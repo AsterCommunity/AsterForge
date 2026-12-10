@@ -17,7 +17,7 @@ fn default_config_uses_generated_data_paths() {
             .database
             .url
             .as_ref()
-            .and_then(aster_forge_db::DatabaseUrl::as_url),
+            .and_then(aster_forge_utils::url::CredentialedUrl::as_url),
         Some("sqlite://{{project-name}}.db?mode=rwc")
     );
     assert_eq!(
@@ -53,7 +53,7 @@ fn default_config_file_is_created_under_data_dir() {
             .database
             .url
             .as_ref()
-            .and_then(aster_forge_db::DatabaseUrl::as_url),
+            .and_then(aster_forge_utils::url::CredentialedUrl::as_url),
         Some(expected_database_url.as_str())
     );
     assert!(config_path.exists());
@@ -110,7 +110,7 @@ path = "service.log"
             .database
             .url
             .as_ref()
-            .and_then(aster_forge_db::DatabaseUrl::as_url),
+            .and_then(aster_forge_utils::url::CredentialedUrl::as_url),
         Some(expected_database_url.as_str())
     );
     assert_eq!(

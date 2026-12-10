@@ -12,6 +12,10 @@ use url::{SyntaxViolation, Url};
 
 use crate::{Result, UtilsError, net::is_loopback_host};
 
+mod credentialed;
+
+pub use credentialed::CredentialedUrl;
+
 /// Options for [`normalize_http_base_url`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HttpBaseUrlOptions {

@@ -4,7 +4,7 @@ use super::message::{ConfigReloadWorkerConfig, handle_config_reload_notification
 use super::supervisor::ConfigReloadReconnectPolicy;
 use super::{
     ConfigChangeNotifier, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadSource,
-    ConfigReloadStatus, ConfigSyncBackend, ConfigSyncConfig, ConfigSyncEndpoint, ConfigSyncRuntime,
+    ConfigReloadStatus, ConfigSyncBackend, ConfigSyncConfig, ConfigSyncRuntime,
     InMemoryConfigNotifier, SharedConfigChangeNotifier, build_config_sync_runtime,
 };
 use crate::ConfigCoreError;

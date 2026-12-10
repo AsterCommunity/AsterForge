@@ -116,7 +116,7 @@ fn normalize_paths(config: &mut super::AppConfig, config_path: &Path) -> Result<
         .database
         .url
         .get_or_insert_with(|| super::DEFAULT_DATABASE_URL.into());
-    if let Some(database_url) = database_url.as_url_mut() {
+    if let aster_forge_utils::url::CredentialedUrl::Url(database_url) = database_url {
         *database_url = aster_forge_utils::paths::resolve_config_relative_sqlite_url(
             &base_dir,
             &config_dir,
@@ -176,7 +176,7 @@ mod tests {
             .database
             .url
             .as_ref()
-            .and_then(aster_forge_db::DatabaseUrl::as_url)
+            .and_then(aster_forge_utils::url::CredentialedUrl::as_url)
             .expect("the default URL")
             .to_owned();
         assert!(
@@ -224,11 +224,11 @@ url = { base_url = "postgres://db.example:5432/app", username = "raw-user@exampl
 
         assert_eq!(
             loaded.database.url,
-            Some(aster_forge_db::DatabaseUrl::credentials(
-                "postgres://db.example:5432/app",
-                Some("raw-user@example.com".to_string()),
-                Some("raw#[]{}secret".to_string()),
-            ))
+            Some(aster_forge_utils::url::CredentialedUrl::Credentials {
+                base_url: "postgres://db.example:5432/app".into(),
+                username: Some("raw-user@example.com".to_string()),
+                password: Some("raw#[]{}secret".to_string()),
+            })
         );
 
         let serialized = toml::to_string(&loaded).expect("serialize loaded config");
