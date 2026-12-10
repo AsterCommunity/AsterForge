@@ -5,6 +5,8 @@
 //! string) are refused before anything changes; on `SQLite` and `PostgreSQL` it checks the names
 //! and changes nothing.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::testing::assert_byte_exact_keys;
 use aster_forge_db_migration::{ByteExactColumns, ByteExactColumnsError, ByteExactProblem};

@@ -6,6 +6,12 @@
 //! check runs before any write and the legacy table is never altered. `SQLite` always runs (in
 //! this container test target); `PostgreSQL` and `MySQL` use the shared test services.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 
 use aster_forge_db_migration::legacy::{

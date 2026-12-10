@@ -190,9 +190,9 @@ where
         .iter()
         .rposition(|name| recorded.contains(name.as_str()))
         .unwrap_or(0);
-    let before = &migrations[..last_applied];
-    let missing: Vec<String> = before
+    let missing: Vec<String> = migrations
         .iter()
+        .take(last_applied)
         .filter(|name| !recorded.contains(name.as_str()))
         .cloned()
         .collect();

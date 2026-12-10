@@ -4,6 +4,8 @@
 //! pre-add columns still inserts and reads afterwards (rolling deploys). `PostgreSQL` and `MySQL`
 //! need `database-container-tests`.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::schema::TableSpec;
 
 use aster_forge_db_migration::testing::{

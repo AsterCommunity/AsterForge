@@ -395,6 +395,10 @@ where
     C: ConnectionTrait,
 {
     let backend = db.get_database_backend();
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     let exists_sql = match backend {
         // In `current_schema()`, where `CREATE TABLE` puts the table and sea-orm-migration's own
         // probes look, not along `search_path`: a history table in a later schema of the path
@@ -685,7 +689,7 @@ where
                 if !rows.is_empty() {
                     let count = rows.len();
                     // Set once: this callback runs once.
-                    let _ = found.set(ForeignKeyViolations { violations: rows });
+                    found.get_or_init(|| ForeignKeyViolations { violations: rows });
                     return Err(DbErr::Custom(format!(
                         "{count} SQLite foreign-key violation(s) after the product migrations"
                     )));

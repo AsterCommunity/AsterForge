@@ -148,6 +148,10 @@ where
 
     // `GET_LOCK` and `RELEASE_LOCK` return 1, 0 or `NULL`; the driver decodes the integer as
     // `BIGINT` or `INT` depending on the server version.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the decode error of this one-column scalar only says it had another type, which `UnexpectedResult` states; its text is the driver's"
+    )]
     let value = match row.try_get_by_index::<Option<i64>>(0) {
         Ok(value) => value,
         Err(_) => row

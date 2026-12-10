@@ -97,6 +97,10 @@ async fn require_fts5_trigram(manager: &SchemaManager<'_>) -> Result<(), DbErr> 
 /// Refuses another backend by type, before the probe or any statement: the probe's functions and
 /// the FTS5 statements are `SQLite`'s (on `MySQL`, the drop statements would run and drop
 /// same-named objects).
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: every backend but SQLite is refused, as one sea-orm adds later is"
+)]
 fn require_sqlite(backend: sea_orm_migration::sea_orm::DatabaseBackend) -> Result<(), DbErr> {
     match backend {
         sea_orm_migration::sea_orm::DatabaseBackend::Sqlite => Ok(()),
