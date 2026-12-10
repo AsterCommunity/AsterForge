@@ -5,6 +5,7 @@
 //! statements of a path walk, and stamps each target with the number of the resolution that made
 //! it. The lock reads then show which resolution they were given.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::marker::PhantomData;
@@ -60,24 +61,20 @@ struct Meta {
 }
 
 impl DavMetaData for Meta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(NOW)
     }
 
     fn is_dir(&self) -> bool {
         self.is_dir
     }
 
-    fn etag(&self) -> Option<String> {
-        (!self.is_dir).then(|| "v1".to_owned())
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+    fn etag(&self) -> Option<DavEntityTag> {
+        (!self.is_dir).then(|| DavEntityTag::new("v1").expect("entity tag"))
     }
 }
 
@@ -193,13 +190,8 @@ impl DavFileSystem for Namespace {
 
 /// A listing of a resolved collection: each page starts from the target, never from a path.
 impl DavDirectoryEnumerator for Namespace {
-    type Collection = Counted;
     type Cursor = usize;
     type Entry = Member;
-
-    async fn collection_at(&self, path: &DavPath) -> Result<Counted, DavBackendError> {
-        Ok(self.resolve(path).await?)
-    }
 
     fn read_directory_page<'a>(
         &'a self,
@@ -295,11 +287,10 @@ impl<T: DavTarget> DavLockSystem for Locks<T> {
             Ok(DavLockAcquireResult {
                 lock: DavLock {
                     token: TOKEN.to_owned(),
-                    path: Box::new(request.target().path().clone()),
+                    path: request.target().path().clone(),
                     creator: Some(request.creator().clone()),
                     owner: None,
                     timeout_at: None,
-                    timeout: Some(request.timeout()),
                     scope: request.scope(),
                     depth: request.depth(),
                 },
@@ -370,11 +361,10 @@ fn alice() -> DavPrincipal {
 fn alices_lock(root: &str) -> DavLock {
     DavLock {
         token: TOKEN.to_owned(),
-        path: Box::new(path(root)),
+        path: path(root),
         creator: Some(DavPrincipalId::new("alice").expect("principal id")),
         owner: None,
         timeout_at: None,
-        timeout: None,
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }

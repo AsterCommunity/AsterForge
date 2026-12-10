@@ -12,6 +12,16 @@ use aster_forge_webdav::{
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
 
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 fn snapshot(
     resource: DavResourceState,
     methods: &[DavMethod],
@@ -38,7 +48,7 @@ fn snapshot(
                 ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
             };
     }
-    plan_capabilities(declaration).expect("preference snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("preference snapshot")
 }
 
 fn prefer(value: &'static str) -> HeaderMap {
@@ -163,7 +173,7 @@ fn snapshot_allowing(
                 precondition: aster_forge_webdav::discovery::capability::DavWritePrecondition::Optional,
             };
     }
-    plan_capabilities(declaration)
+    plan_capabilities::<Unlimited>(declaration)
         .unwrap_or_else(|error| panic!("snapshot allowing {method:?}: {error}"))
 }
 

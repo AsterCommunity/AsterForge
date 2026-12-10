@@ -18,7 +18,7 @@ fn options_405_and_dispatch_observe_the_same_snapshot() {
         grammars: &[DavSearchGrammar::BASICSEARCH],
     };
     declaration.compatibility.ms_author_via = true;
-    let snapshot = plan_capabilities(declaration).expect("valid snapshot");
+    let snapshot = plan_capabilities::<Unlimited>(declaration).expect("valid snapshot");
     let options = options_response(&snapshot);
     assert_eq!(options.status, StatusCode::OK);
     assert_eq!(options.headers.get(ALLOW), Some(snapshot.allow_header()));
@@ -63,7 +63,7 @@ fn deltav_resource_states_keep_method_body_property_and_report_discovery_on_one_
             state,
             ..DavVersioningCapabilities::default()
         };
-        let snapshot = plan_capabilities(declaration).expect("DeltaV snapshot");
+        let snapshot = plan_capabilities::<Unlimited>(declaration).expect("DeltaV snapshot");
 
         let options = options_response(&snapshot);
         let rejected = method_not_allowed_response(&snapshot);
@@ -144,7 +144,7 @@ fn deltav_runtime_facts_reject_inapplicable_auto_checkout_and_delete_policy() {
         allow_version_delete: false,
     };
     assert_eq!(
-        plan_capabilities(invalid_state),
+        plan_capabilities::<Unlimited>(invalid_state),
         Err(DavCapabilityPlanError::AutoCheckoutLockNotApplicable)
     );
 
@@ -160,12 +160,12 @@ fn deltav_runtime_facts_reject_inapplicable_auto_checkout_and_delete_policy() {
         allow_version_delete: false,
     };
     assert_eq!(
-        plan_capabilities(invalid_mode.clone()),
+        plan_capabilities::<Unlimited>(invalid_mode.clone()),
         Err(DavCapabilityPlanError::AutoCheckoutLockWithoutApplicableMode)
     );
     invalid_mode.versioning.auto_version = DavAutoVersion::None;
     assert_eq!(
-        plan_capabilities(invalid_mode),
+        plan_capabilities::<Unlimited>(invalid_mode),
         Err(DavCapabilityPlanError::AutoCheckoutLockWithoutApplicableMode)
     );
 
@@ -178,7 +178,7 @@ fn deltav_runtime_facts_reject_inapplicable_auto_checkout_and_delete_policy() {
         ..DavVersioningCapabilities::default()
     };
     assert_eq!(
-        plan_capabilities(invalid_delete),
+        plan_capabilities::<Unlimited>(invalid_delete),
         Err(DavCapabilityPlanError::VersionDeletePolicyNotApplicable)
     );
 
@@ -192,7 +192,7 @@ fn deltav_runtime_facts_reject_inapplicable_auto_checkout_and_delete_policy() {
         ..DavVersioningCapabilities::default()
     };
     assert_eq!(
-        plan_capabilities(write_locked_without_class2),
+        plan_capabilities::<Unlimited>(write_locked_without_class2),
         Err(DavCapabilityPlanError::WriteLockWithoutClass2)
     );
 
@@ -200,14 +200,14 @@ fn deltav_runtime_facts_reject_inapplicable_auto_checkout_and_delete_policy() {
     package_without_target.extensions =
         DavExtensionSet::from_packages(&[DavExtensionPackage::VersionControl]);
     assert_eq!(
-        plan_capabilities(package_without_target),
+        plan_capabilities::<Unlimited>(package_without_target),
         Err(DavCapabilityPlanError::VersionControlWithoutTarget)
     );
 
     let mut target_without_package = declaration(DavResourceState::File, &[DavMethod::Options]);
     target_without_package.versioning.state = DavVersioningState::CheckedIn;
     assert_eq!(
-        plan_capabilities(target_without_package),
+        plan_capabilities::<Unlimited>(target_without_package),
         Err(DavCapabilityPlanError::VersioningTargetWithoutPackage)
     );
 
@@ -221,7 +221,7 @@ fn deltav_runtime_facts_reject_inapplicable_auto_checkout_and_delete_policy() {
             ..DavVersioningCapabilities::default()
         };
         assert_eq!(
-            plan_capabilities(invalid_auto_version),
+            plan_capabilities::<Unlimited>(invalid_auto_version),
             Err(DavCapabilityPlanError::AutoVersionNotApplicable),
             "{state:?}"
         );
@@ -241,7 +241,7 @@ fn unmapped_targets_keep_allow_narrow_while_dispatching_not_found_methods() {
         ],
     );
     declaration.locking = DavLockingCapability::Class2;
-    let snapshot = plan_capabilities(declaration).expect("valid unmapped snapshot");
+    let snapshot = plan_capabilities::<Unlimited>(declaration).expect("valid unmapped snapshot");
 
     assert_eq!(snapshot.allow_header(), "OPTIONS, PUT, MKCOL, LOCK, UNLOCK");
     for method in [
@@ -281,7 +281,7 @@ fn method_sets_follow_their_documented_definitions() {
         state: DavVersioningState::CheckedIn,
         ..DavVersioningCapabilities::default()
     };
-    let snapshot = plan_capabilities(versioned).expect("versioned snapshot");
+    let snapshot = plan_capabilities::<Unlimited>(versioned).expect("versioned snapshot");
     // REPORT comes from the version-control package; this principal is not allowed to use it.
     assert!(snapshot.supports(DavMethod::Report));
     assert!(snapshot.supported_methods().contains(DavMethod::Report));
@@ -290,7 +290,7 @@ fn method_sets_follow_their_documented_definitions() {
     assert!(snapshot.supports(DavMethod::Propfind) && snapshot.allows(DavMethod::Propfind));
     assert_eq!(snapshot.allow_header(), "OPTIONS, PROPFIND");
 
-    let unmapped = plan_capabilities(declaration(
+    let unmapped = plan_capabilities::<Unlimited>(declaration(
         DavResourceState::Unmapped,
         &[DavMethod::Options],
     ))

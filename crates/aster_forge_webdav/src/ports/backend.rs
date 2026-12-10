@@ -199,8 +199,8 @@ pub enum DavResourceKind {
 /// Protocol-visible state used to evaluate one resource referenced by an `If` header.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DavIfResourceState {
-    /// Current entity tag compared against `If` list members.
-    pub etag: Option<String>,
+    /// Current strong entity tag compared against `If` list members.
+    pub etag: Option<DavEntityTag>,
     /// Lock tokens currently held on the resource.
     pub lock_tokens: Vec<String>,
 }
@@ -279,37 +279,92 @@ pub struct DavWriteOptions {
     pub credentials: DavMutationCredentials,
 }
 
-/// Protocol-visible resource metadata supplied by the product adapter.
-pub trait DavMetaData: Send + Sync {
-    /// Representation size in bytes; collections report zero.
-    fn len(&self) -> u64;
-    /// Last modification time of the representation.
+/// A strong entity tag: the opaque value **without its quotes**
+/// ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3):
+/// `opaque-tag = DQUOTE *etagc DQUOTE`).
+///
+/// The one shape a backend gives: [`Self::new`] refuses a quoted or weak (`W/"…"`) tag, since
+/// both contain a `"`, which `etagc` excludes. It also refuses `obs-text`: RFC 9110 §5.5 asks new
+/// fields to use visible US-ASCII, and a header value cannot carry it portably. Forge adds the
+/// quotes when it renders the tag.
+///
+/// ```
+/// use aster_forge_webdav::ports::backend::DavEntityTag;
+/// assert_eq!(DavEntityTag::new("v7").unwrap().as_str(), "v7");
+/// assert!(DavEntityTag::new("\"v7\"").is_err());
+/// assert!(DavEntityTag::new("W/\"v7\"").is_err());
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DavEntityTag(String);
+
+/// A value that is not a bare strong entity tag: it holds a character outside `etagc`
+/// (`%x21 / %x23-7E`), such as a `"` of a quoted or weak tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("an entity tag is the opaque value without quotes, of visible ASCII other than '\"'")]
+pub struct DavEntityTagError;
+
+impl DavEntityTag {
+    /// Checks `opaque` against `etagc` and keeps it.
     ///
     /// # Errors
     ///
-    /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn modified(&self) -> Result<SystemTime, DavBackendError>;
+    /// [`DavEntityTagError`] when a character is not `%x21 / %x23-7E`.
+    pub fn new(opaque: impl Into<String>) -> Result<Self, DavEntityTagError> {
+        let opaque = opaque.into();
+        if opaque
+            .bytes()
+            .all(|byte| byte == 0x21 || (0x23..=0x7e).contains(&byte))
+        {
+            Ok(Self(opaque))
+        } else {
+            Err(DavEntityTagError)
+        }
+    }
+
+    /// The opaque value, without quotes.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The tag as it is sent: `"value"`.
+    #[must_use]
+    pub fn quoted(&self) -> String {
+        format!("\"{}\"", self.0)
+    }
+}
+
+/// Metadata of one resource: the one model the ports return and the property composer reads.
+///
+/// Every value is read from metadata the backend already fetched, so no accessor fails.
+pub trait DavMetaData: Send + Sync {
+    /// Representation size in bytes: `Content-Length` and `DAV:getcontentlength`
+    /// ([RFC 4918 §15.4](https://www.rfc-editor.org/rfc/rfc4918#section-15.4)), defined for a
+    /// non-collection only. Collections report zero.
+    fn content_length(&self) -> u64;
+    /// Last modification time: the `Last-Modified` header
+    /// ([RFC 9110 §8.8.2](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.2)) and
+    /// `DAV:getlastmodified` ([RFC 4918 §15.7](https://www.rfc-editor.org/rfc/rfc4918#section-15.7)).
+    /// `None` defines neither.
+    fn modified(&self) -> Option<SystemTime>;
     /// Reports whether the resource is a `WebDAV` collection.
     fn is_dir(&self) -> bool;
-    /// Current entity tag used for conditional requests, when the adapter provides one.
-    fn etag(&self) -> Option<String>;
-    /// Content type advertised for the representation, when the adapter provides one.
+    /// The strong entity tag of the representation ([`DavEntityTag`]). Forge renders it once,
+    /// the same way, for the `ETag` header, `DAV:getetag`
+    /// ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the
+    /// same) and the comparisons of `If-Match`, `If-None-Match` and `If`.
+    fn etag(&self) -> Option<DavEntityTag>;
+    /// Media type of the representation (`DAV:getcontenttype`, RFC 4918 §15.5).
     fn content_type(&self) -> Option<&str> {
         None
     }
-    /// Creation time of the resource.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn created(&self) -> Result<SystemTime, DavBackendError>;
-    /// Reports whether the representation carries no bytes.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
+    /// Language of the representation (`DAV:getcontentlanguage`, RFC 4918 §15.3).
+    fn content_language(&self) -> Option<&str> {
+        None
     }
-    /// Reports whether the resource is a non-collection resource.
-    fn is_file(&self) -> bool {
-        !self.is_dir()
+    /// Creation time (`DAV:creationdate`, RFC 4918 §15.1).
+    fn created(&self) -> Option<SystemTime> {
+        None
     }
 }
 
@@ -336,8 +391,8 @@ pub trait DavDirectoryEntry: Send {
 /// [`DavDirectoryEnumerator::read_directory_page`] receives a non-zero `maximum_entries` value.
 /// The backend must return no more than that number of entries.
 pub struct DavDirectoryPageRequest<'a, K, C> {
-    /// Collection whose children are enumerated, as the enumerator identifies it
-    /// ([`DavDirectoryEnumerator::Collection`]).
+    /// Collection whose children are enumerated, as the enumerator resolved it
+    /// ([`DavResolve::resolve`], the one resolution port): paging resolves no path.
     pub collection: &'a K,
     /// Continuation cursor from the previous page, if any.
     pub cursor: Option<&'a C>,
@@ -379,35 +434,17 @@ pub struct DavDirectoryPage<E, C> {
 }
 
 /// Product adapter for stable, bounded directory enumeration.
-pub trait DavDirectoryEnumerator: Send + Sync {
-    /// How a page request names its collection: the product's resolved value (for example its
-    /// [`DavTarget`], or a collection handle made from it), so paging resolves no path.
-    type Collection: Send + Sync;
+pub trait DavDirectoryEnumerator: DavResolve {
     /// Opaque, product-owned continuation cursor type.
     type Cursor: Eq + Hash + Send + Sync;
     /// Entry type yielded by pages of this enumerator.
     type Entry: DavDirectoryEntry;
 
-    /// Names the collection at `path` for listing.
-    ///
-    /// The recursive COPY, MOVE and DELETE executor knows only the paths of the collections below
-    /// the request's resource. It calls this once for each collection it lists, never once per
-    /// page.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the collection cannot be resolved; the walk reports it for
-    /// that collection.
-    fn collection_at<'a>(
-        &'a self,
-        path: &'a DavPath,
-    ) -> impl Future<Output = Result<Self::Collection, DavBackendError>> + Send + 'a;
-
     /// Returns one page satisfying the bounds and ordering contract on
     /// [`DavDirectoryPageRequest`] and [`DavDirectoryPage`].
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Target, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     + Send
     + 'a;

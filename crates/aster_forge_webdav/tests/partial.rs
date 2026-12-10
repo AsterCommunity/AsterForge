@@ -28,6 +28,10 @@ use futures::executor::block_on;
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
+
 #[path = "support/memory.rs"]
 #[expect(
     dead_code,
@@ -53,7 +57,7 @@ fn snapshot(writes: DavWriteCapabilities) -> DavCapabilitySnapshot {
     let mut declaration =
         DavCapabilityDeclaration::new(DavResourceState::File, DavMethodSet::from_methods(methods));
     declaration.writes = writes;
-    plan_capabilities(declaration).expect("capability snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("capability snapshot")
 }
 
 fn partial_put(precondition: DavWritePrecondition) -> DavCapabilitySnapshot {

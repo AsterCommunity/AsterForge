@@ -1855,6 +1855,62 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
     `sqlite_fts_up_statements_with_rowid`.
+- **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
+  its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
+  four port shapes had two ways to say one thing, and one of them bypassed a check.
+  - `plan_capabilities::<Provider>(declaration)` is the one entry: it checks the declaration
+    against `Provider::Profile` (compliance classes, RFC packages, partial updates and their
+    range write), then the protocol rules. The unchecked `plan_capabilities(declaration)` was
+    public and was the path a product used for PROPFIND children, so a declaration could
+    advertise past the compile-time profile. `DavCapabilityProvider` keeps only `type Profile`:
+    `capabilities(target, context)`, `DavCapabilityTarget`, `DavCapabilityContext`,
+    `plan_capabilities_with_provider`, `DavCapabilityEvaluationError`,
+    `transport::actix::capability_snapshot` and `capability_evaluation_error_response` are
+    gone. Fail fast: new `validate_capabilities::<Provider>(declarations)` plans every
+    declaration a product can produce; call it at startup and on every configuration reload. A
+    refused declaration a request meets anyway answers 500 through
+    `capability_plan_error_response`, which logs the first refusal of a run at ERROR with the rule
+    it broke.
+  - `DavMetaData` is the one metadata model. `DavLivePropertyValueSnapshot` returns
+    `metadata() -> Option<&Self::Metadata>` and `display_name()`, and
+    `DavLivePropertyMetadata` is gone. `etag()` returns a `DavEntityTag`: the bare opaque value
+    of a strong tag ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3)
+    `etagc`, visible ASCII except `"`), so a quoted, weak or `obs-text` tag is refused where the
+    backend makes it. Forge renders it the same way for the `ETag` header, `DAV:getetag`
+    ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the same)
+    and the `If-Match`, `If-None-Match` and `If` comparisons; `DavConditionalResource::etag` and
+    `DavIfResourceState::etag` carry the same type.
+    `len` is `content_length`; `modified()` and `created()` return `Option<SystemTime>` (reading
+    fetched metadata does not fail; `created` defaults to `None`); `content_language()` is new;
+    `is_empty` and `is_file` are gone. `DavDownloadPlanError::Backend` is gone with the fallible
+    read.
+  - `DavLock` drops `timeout` and stores `path: DavPath` instead of `Box<DavPath>`.
+    `DAV:timeout` is "the number of seconds remaining before a lock expires"
+    ([RFC 4918 §14.29](https://www.rfc-editor.org/rfc/rfc4918#section-14.29)): Forge computes it
+    from `timeout_at` and the lock port's `now()`, saturating at zero, rounded up so a live lock
+    never reads `Second-0`, and at most 2^32-1
+    ([§10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)). LOCK reads the clock before
+    the lock commits, so nothing fails once it has. There is one way to render an `activelock`:
+    `DavLivePropertyValueSnapshot::active_locks` returns `DavActiveLocks::new(&locks, now,
+    prefix)` over `DavLock` values, and `DavLockXml` (now crate-private),
+    `lock_discovery_element`, `dav_lock_discovery_element` and `dav_lock_response_element` are no
+    longer public.
+  - `DavDirectoryEnumerator: DavResolve` pages a resolved `Self::Target`. `type Collection` and
+    `collection_at(&DavPath)` were a second resolution entry; the recursive executor resolves
+    each collection it lists once through `DavResolve::resolve`.
+
+  | Before | After |
+  | --- | --- |
+  | `plan_capabilities(declaration)` / `plan_capabilities_with_provider(&p, &target, &context)` | `plan_capabilities::<P>(declaration)` |
+  | `impl DavCapabilityProvider for P { type Profile = ..; async fn capabilities(..) }` | `impl DavCapabilityProvider for P { type Profile = ..; }`; the declaration is the product's own method |
+  | `fn metadata(&self) -> DavLivePropertyMetadata<'_>` with a quoted etag | `type Metadata = M; fn metadata(&self) -> Option<&M>` + `fn display_name(&self)` |
+  | `fn len / modified -> Result / created -> Result / is_empty / is_file` | `fn content_length / modified -> Option / created -> Option` |
+  | `DavLock { path: Box::new(p), timeout: Some(d), timeout_at, .. }` | `DavLock { path: p, timeout_at, .. }` |
+  | `fn active_locks(&self) -> &[DavLockXml]` built by the product | `fn active_locks(&self) -> DavActiveLocks<'_>`: `DavActiveLocks::new(&locks, now, prefix)` |
+  | `fn etag(&self) -> Option<String>` (bare, quoted or weak) | `fn etag(&self) -> Option<DavEntityTag>` (`DavEntityTag::new(bare)?`) |
+  | runtime-only refusal of a declaration | `validate_capabilities::<P>(every declaration)` at startup and on reload |
+  | `type Collection = C; fn collection_at(&path)` | `DavDirectoryEnumerator: DavResolve`; pages take `&Self::Target` |
+
 - **`aster_forge_webdav`: partial updates run in Forge through one range write; `X-Update-Range`
   moves to PATCH as sabre/dav defines it (breaking, #618)** — the random-write port had no caller
   in Forge: a declared partial update was planned and handed to the product, and

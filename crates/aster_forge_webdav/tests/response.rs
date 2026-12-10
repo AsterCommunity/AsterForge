@@ -1,5 +1,6 @@
 //! Contract tests for response representation: entity tags, timestamps, and header emission.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,6 +38,16 @@ use http::header::{
     CONTENT_TYPE, ETAG, IF_MATCH, IF_NONE_MATCH, IF_RANGE, LAST_MODIFIED, RANGE,
 };
 use http::{HeaderMap, HeaderValue, Uri};
+
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
 
 fn representation_time() -> std::time::SystemTime {
     UNIX_EPOCH + Duration::from_secs(784_111_777)
@@ -161,50 +172,42 @@ impl Drop for DropTrackedStream {
 }
 
 impl DavMetaData for &TestRepresentation {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
+    fn modified(&self) -> Option<SystemTime> {
+        Some(representation_time())
     }
 
     fn is_dir(&self) -> bool {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
-    }
-
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
     }
 }
 
 impl DavMetaData for &MultipartRepresentation {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
+    fn modified(&self) -> Option<SystemTime> {
+        Some(representation_time())
     }
 
     fn is_dir(&self) -> bool {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
     }
 
     fn content_type(&self) -> Option<&str> {
         Some("text/plain")
-    }
-
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
     }
 }
 
@@ -274,28 +277,25 @@ struct Metadata<'a> {
 }
 
 impl DavMetaData for Metadata<'_> {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(self.modified)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(self.modified)
     }
 
     fn is_dir(&self) -> bool {
         false
     }
 
-    fn etag(&self) -> Option<String> {
-        self.etag.map(str::to_owned)
+    fn etag(&self) -> Option<DavEntityTag> {
+        self.etag
+            .map(|etag| DavEntityTag::new(etag).expect("entity tag"))
     }
 
     fn content_type(&self) -> Option<&str> {
         Some(self.content_type)
-    }
-
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(self.modified)
     }
 }
 
@@ -384,7 +384,7 @@ fn plan_open<R: DavRepresentation>(
 }
 
 fn full_capability_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
-    plan_capabilities(DavCapabilityDeclaration {
+    plan_capabilities::<Unlimited>(DavCapabilityDeclaration {
         resource: DavResourceState::File,
         versioning: aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
             state: aster_forge_webdav::discovery::capability::DavVersioningState::CheckedIn,

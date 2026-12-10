@@ -18,7 +18,7 @@ use crate::{
         DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
         DavRangeEvaluation, plan_http_conditionals,
     },
-    ports::backend::{DavDownloadOpenError, DavOpenedDownload, DavRepresentation},
+    ports::backend::{DavDownloadOpenError, DavEntityTag, DavOpenedDownload, DavRepresentation},
     wire::request::DavMethod,
 };
 
@@ -87,18 +87,16 @@ fn plan_representation<R: DavRepresentation>(
     representation: R,
     range_mode: DavRangePlanningMode,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
-    let last_modified = representation
-        .modified()
-        .map_err(DavDownloadPlanError::Backend)?;
+    let last_modified = representation.modified();
     let ResponseShell { response, body } = plan_response_shell(
         headers,
         method,
-        representation.len(),
+        representation.content_length(),
         representation
             .content_type()
             .filter(|content_type| !content_type.is_empty())
             .unwrap_or("application/octet-stream"),
-        representation.etag().as_deref(),
+        representation.etag().as_ref(),
         last_modified,
         range_mode,
     )?;
@@ -143,8 +141,8 @@ fn plan_response_shell(
     method: DavDownloadMethod,
     content_length: u64,
     content_type: &str,
-    etag: Option<&str>,
-    last_modified: SystemTime,
+    etag: Option<&DavEntityTag>,
+    last_modified: Option<SystemTime>,
     range_mode: DavRangePlanningMode,
 ) -> Result<ResponseShell, DavDownloadPlanError> {
     let conditional = plan_http_conditionals(
@@ -156,7 +154,7 @@ fn plan_response_shell(
         DavConditionalResource {
             exists: true,
             etag,
-            last_modified: Some(last_modified),
+            last_modified,
         },
     )
     .map_err(|error| match error {
@@ -548,7 +546,7 @@ fn multipart_boundary() -> String {
     )
 }
 
-fn if_range_matches(headers: &HeaderMap, etag: Option<&str>) -> bool {
+fn if_range_matches(headers: &HeaderMap, etag: Option<&DavEntityTag>) -> bool {
     let Some(value) = headers.get(IF_RANGE) else {
         return true;
     };
@@ -570,7 +568,9 @@ fn if_range_matches(headers: &HeaderMap, etag: Option<&str>) -> bool {
     false
 }
 
-fn strong_if_range_etag_matches(candidate: &str, current: Option<&str>) -> bool {
+/// RFC 9110 §13.1.5: If-Range compares strongly, so a weak candidate never matches; the current
+/// tag is strong by its type ([`DavEntityTag`]).
+fn strong_if_range_etag_matches(candidate: &str, current: Option<&DavEntityTag>) -> bool {
     if candidate
         .get(..2)
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case("W/"))
@@ -584,22 +584,7 @@ fn strong_if_range_etag_matches(candidate: &str, current: Option<&str>) -> bool 
     else {
         return false;
     };
-    let Some(current) = current else {
-        return false;
-    };
-    if current
-        .trim()
-        .get(..2)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("W/"))
-    {
-        return false;
-    }
-    let current = current.trim();
-    let current = current
-        .strip_prefix('"')
-        .and_then(|value| value.strip_suffix('"'))
-        .unwrap_or(current);
-    candidate == current
+    current.is_some_and(|current| candidate == current.as_str())
 }
 
 fn range_not_satisfiable_plan(

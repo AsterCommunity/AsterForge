@@ -1,5 +1,6 @@
 //! Transport-neutral `WebDAV` response model and download response planning.
 
+use aster_forge_logging::FailureEdge;
 use aster_forge_utils::http_range::HttpByteRange;
 use bytes::Bytes;
 use http::header::{ACCEPT_RANGES, ALLOW, CACHE_CONTROL, CONTENT_RANGE, CONTENT_TYPE};
@@ -7,9 +8,7 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::wire::multistatus::DavMultiStatusStream;
 use crate::{
-    discovery::capability::{
-        DavCapabilityEvaluationError, DavCapabilitySnapshot, DavMethodGateError,
-    },
+    discovery::capability::{DavCapabilityPlanError, DavCapabilitySnapshot, DavMethodGateError},
     methods::conditional::DavConditionalPlanError,
     ports::backend::{DavBackendError, DavBackendErrorKind, DavContentStream},
     wire::headers::{DavIfEvaluationError, DavProtocolError, DavProtocolErrorKind},
@@ -216,9 +215,6 @@ impl<R> DavPlannedDownload<R> {
 /// Failure while building a product-neutral download response plan.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavDownloadPlanError {
-    /// The representation's metadata could not be read.
-    #[error(transparent)]
-    Backend(DavBackendError),
     /// The request head violated a protocol contract while parsing download inputs.
     #[error(transparent)]
     Protocol(#[from] DavProtocolError),
@@ -357,15 +353,28 @@ pub fn conditional_plan_error_response(error: &DavConditionalPlanError) -> DavRe
     }
 }
 
-/// Maps provider lookup or invalid product capability declarations to a response.
+/// Answers a declaration that [`plan_capabilities`](crate::discovery::capability::plan_capabilities)
+/// refused: 500, since a product's declarations are static facts and a refused one is its bug.
+///
+/// The first refusal of a run is logged at ERROR with the rule it broke, later ones at DEBUG, so
+/// a misconfigured resource kind does not flood the log. A product that calls
+/// [`validate_capabilities`](crate::discovery::capability::validate_capabilities) at startup and
+/// on reload never gets here.
 #[must_use]
-pub fn capability_evaluation_error_response(error: &DavCapabilityEvaluationError) -> DavResponse {
-    match error {
-        DavCapabilityEvaluationError::Backend(error) => backend_error_response(error),
-        DavCapabilityEvaluationError::Plan(_) => {
-            no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)
-        }
+pub fn capability_plan_error_response(error: &DavCapabilityPlanError) -> DavResponse {
+    static REFUSED: FailureEdge = FailureEdge::new();
+    if REFUSED.failed() {
+        aster_forge_logging::error!(
+            error = error as &dyn std::error::Error,
+            "a WebDAV capability declaration was refused; requests to this resource answer 500"
+        );
+    } else {
+        aster_forge_logging::debug!(
+            error = error as &dyn std::error::Error,
+            "a WebDAV capability declaration was refused"
+        );
     }
+    no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 /// Maps a classified product backend failure to the `WebDAV` status contract.

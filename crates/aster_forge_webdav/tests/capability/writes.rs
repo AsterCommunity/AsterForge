@@ -25,7 +25,7 @@ fn write_capabilities_remain_independent_from_rfc_package_tokens() {
             precondition: DavWritePrecondition::Optional,
         },
     };
-    let snapshot = plan_capabilities(write_declaration).expect("write capabilities");
+    let snapshot = plan_capabilities::<Unlimited>(write_declaration).expect("write capabilities");
     // sabre/dav (https://sabre.io/dav/http-patch/) asks for its token next to the classes.
     assert_eq!(
         snapshot.dav_header().expect("class 1"),
@@ -42,7 +42,7 @@ fn write_capabilities_remain_independent_from_rfc_package_tokens() {
         precondition: DavWritePrecondition::Optional,
     };
     assert_eq!(
-        plan_capabilities(partial_without_put),
+        plan_capabilities::<Unlimited>(partial_without_put),
         Err(DavCapabilityPlanError::PartialPutWithoutPut)
     );
 
@@ -56,7 +56,7 @@ fn write_capabilities_remain_independent_from_rfc_package_tokens() {
             precondition: DavWritePrecondition::Optional,
         };
     assert_eq!(
-        plan_capabilities(private_without_patch),
+        plan_capabilities::<Unlimited>(private_without_patch),
         Err(DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch)
     );
 
@@ -65,7 +65,7 @@ fn write_capabilities_remain_independent_from_rfc_package_tokens() {
         &[DavMethod::Options, DavMethod::Patch],
     );
     assert_eq!(
-        plan_capabilities(patch_without_formats),
+        plan_capabilities::<Unlimited>(patch_without_formats),
         Err(DavCapabilityPlanError::PatchWithoutFormats)
     );
 }
@@ -84,12 +84,10 @@ impl DavPrivateUpdateRangeSupport for CompleteWriteProvider {
 
 impl DavCapabilityProvider for CompleteWriteProvider {
     type Profile = DavWithPrivateUpdateRange<DavWithPartialPut<DavNonDavProfile>>;
+}
 
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
+impl CompleteWriteProvider {
+    fn declaration() -> DavCapabilityDeclaration {
         let mut declaration = DavCapabilityDeclaration::new(
             DavResourceState::File,
             DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put, DavMethod::Patch]),
@@ -102,7 +100,7 @@ impl DavCapabilityProvider for CompleteWriteProvider {
                 precondition: DavWritePrecondition::RequireStrongIfMatch,
             },
         };
-        std::future::ready(Ok(declaration))
+        declaration
     }
 }
 
@@ -158,9 +156,9 @@ impl DavWriteSystem for NoRanges {
     }
 }
 
-/// Declares one partial update, through the one profile wrapper `P`, with a write port that has
-/// no range write.
-struct NoRangeProvider<P>(DavWriteCapabilities, PhantomData<fn() -> P>);
+/// One partial update, through the one profile wrapper `P`, with a write port that has no range
+/// write.
+struct NoRangeProvider<P>(PhantomData<fn() -> P>);
 
 impl<P> DavPartialPutSupport for NoRangeProvider<P> {
     type Writes = NoRanges;
@@ -172,35 +170,21 @@ impl<P> DavPrivateUpdateRangeSupport for NoRangeProvider<P> {
 
 impl<P: DavCapabilityProfile<Self>> DavCapabilityProvider for NoRangeProvider<P> {
     type Profile = P;
-
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
-        // PATCH only with the sabre/dav partial update, so the declaration is otherwise valid.
-        let methods = if self.0.private_update_range == DavPrivateUpdateRangeCapability::Disabled {
-            DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put])
-        } else {
-            DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put, DavMethod::Patch])
-        };
-        let mut declaration = DavCapabilityDeclaration::new(DavResourceState::File, methods);
-        declaration.writes = self.0;
-        std::future::ready(Ok(declaration))
-    }
 }
 
 fn plan_without_range_write<P: DavCapabilityProfile<NoRangeProvider<P>>>(
     writes: DavWriteCapabilities,
-) -> Result<
-    aster_forge_webdav::discovery::capability::DavCapabilitySnapshot,
-    DavCapabilityEvaluationError,
-> {
-    futures::executor::block_on(plan_capabilities_with_provider(
-        &NoRangeProvider::<P>(writes, PhantomData),
-        &DavCapabilityTarget::new(DavPath::new("/file").expect("path"), false),
-        &DavCapabilityContext::default(),
-    ))
+) -> Result<aster_forge_webdav::discovery::capability::DavCapabilitySnapshot, DavCapabilityPlanError>
+{
+    // PATCH only with the sabre/dav partial update, so the declaration is otherwise valid.
+    let methods = if writes.private_update_range == DavPrivateUpdateRangeCapability::Disabled {
+        DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put])
+    } else {
+        DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put, DavMethod::Patch])
+    };
+    let mut declaration = DavCapabilityDeclaration::new(DavResourceState::File, methods);
+    declaration.writes = writes;
+    plan_capabilities::<NoRangeProvider<P>>(declaration)
 }
 
 /// Fail fast: a partial update whose write port has no range write (`RangeHandle =
@@ -228,59 +212,20 @@ fn a_partial_update_without_a_range_write_is_refused_when_declared() {
         let error = error.expect_err("no range write");
         assert_eq!(
             error,
-            DavCapabilityEvaluationError::Plan(
-                DavCapabilityPlanError::PartialUpdateWithoutRangeWrite
-            )
+            DavCapabilityPlanError::PartialUpdateWithoutRangeWrite
         );
         assert!(error.to_string().contains("open_range_write"), "{error}");
     }
     // The same declarations plan with a write port whose range write is real.
     assert!(
-        futures::executor::block_on(plan_capabilities_with_provider(
-            &CompleteWriteProvider,
-            &DavCapabilityTarget::new(DavPath::new("/file").expect("path"), false),
-            &DavCapabilityContext::default(),
-        ))
-        .is_ok()
+        plan_capabilities::<CompleteWriteProvider>(CompleteWriteProvider::declaration()).is_ok()
     );
 }
 
 #[test]
 fn composable_write_profiles_still_compile_without_extension_packages() {
-    let snapshot = futures::executor::block_on(plan_capabilities_with_provider(
-        &CompleteWriteProvider,
-        &DavCapabilityTarget::new(DavPath::new("/file").expect("path"), false),
-        &DavCapabilityContext::default(),
-    ))
-    .expect("write profile");
+    let snapshot = plan_capabilities::<CompleteWriteProvider>(CompleteWriteProvider::declaration())
+        .expect("write profile");
     assert!(snapshot.allows(DavMethod::Put));
     assert!(snapshot.allows(DavMethod::Patch));
-}
-
-struct FailingProvider;
-
-impl DavCapabilityProvider for FailingProvider {
-    type Profile = DavNonDavProfile;
-
-    fn capabilities(
-        &self,
-        _target: &DavCapabilityTarget,
-        _context: &DavCapabilityContext,
-    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> {
-        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Internal)))
-    }
-}
-
-#[test]
-fn provider_backend_failures_remain_distinct_from_plan_failures() {
-    let error = futures::executor::block_on(plan_capabilities_with_provider(
-        &FailingProvider,
-        &DavCapabilityTarget::new(DavPath::new("/file").expect("path"), false),
-        &DavCapabilityContext::default(),
-    ))
-    .expect_err("backend error");
-    assert_eq!(
-        error,
-        DavCapabilityEvaluationError::Backend(DavBackendError::new(DavBackendErrorKind::Internal))
-    );
 }
