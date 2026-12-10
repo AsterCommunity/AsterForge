@@ -66,6 +66,23 @@ pub(super) async fn budget(world: &World) -> SecondFactorBudget {
     )
 }
 
+/// The second-factor step as a product runs it: the test product's flows say whether email codes
+/// are a second factor of the account, then the MFA store decides.
+pub(super) async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
+    world: &World,
+    store: &MfaStore,
+    pending: aster_forge_auth::sign_in::PendingSignIn<'t, aster_forge_auth::stage::Account, P>,
+    input: P::Input<'_>,
+    budget: &SecondFactorBudget,
+) -> Result<SignInDecision<'t, P>, aster_forge_auth::mfa::MfaStoreError> {
+    let (flows, _worker) = world.flows();
+    let pending = pending.advance::<aster_forge_auth::stage::Flow>();
+    let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
+    store
+        .second_factor_in(pending.advance::<Mfa>(), input, budget, &email_codes)
+        .await
+}
+
 pub(super) fn mfa(world: &World) -> MfaStore {
     MfaStore::connect(&world.ready, MfaSecretKeys::new(master())).expect("mfa")
 }
@@ -79,10 +96,10 @@ pub(super) async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (Str
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("the account may sign in");
         };
-        let SignInDecision::Completed(signed_in) = store
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
-            .await
-            .expect("second factor")
+        let SignInDecision::Completed(signed_in) =
+            step(world, &store, pending, SecondFactorInput::None, &budget)
+                .await
+                .expect("second factor")
         else {
             panic!("a passkey with user verification signs in");
         };
