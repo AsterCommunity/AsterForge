@@ -259,6 +259,14 @@ let product = inspect_product_history::<Migrator, _>(db, &lock_options())
 
 表按领域名排序，也就是执行顺序。
 
+复制或检查产品数据库、必须带上 Forge 表的工具（跨后端复制数据库、备份校验）不要手写 `aster_forge_*` 表名，用产品迁移时的同一组集合取：`forge.tables()?` 返回已 extend 的集合声明的表，按执行顺序（领域按运行顺序、被依赖的领域在前，领域内按声明顺序），也就是运行后校验的那些表，不含历史表 `FORGE_MIGRATION_TABLE`。它先做与 `run_product_migrations` 相同的集合检查，集合组装错误时返回同一个 `ForgeMigrationsAssemblyError`，不访问数据库。这样 Forge 新版本加的表会自动出现在列表里，工具不用跟着改。
+
+```rust
+let forge = product_migration::forge_migrations();
+// 产品自己的表在前，Forge 的表按执行顺序接在后面
+let copy_order: Vec<&str> = PRODUCT_TABLES.iter().copied().chain(forge.tables()?).collect();
+```
+
 条目规则：
 
 - 每条都建出表的最终形状和全部索引，**每一步**都幂等：表用 `IF NOT EXISTS`，索引按名称检查。MySQL 没有事务性 DDL，中途失败后整条从头重跑。`down` 删除表，只给本地开发用。

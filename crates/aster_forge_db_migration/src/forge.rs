@@ -154,12 +154,22 @@ impl ForgeMigrations {
         self
     }
 
-    /// The tables every extended set declares, unchecked (`plan` checks the sets).
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn declared_tables(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.sets
-            .iter()
-            .flat_map(|set| set.tables.iter().map(TableSpec::table))
+    /// The tables the extended sets declare, in run order: domain by domain as
+    /// [`run_product_migrations`] runs them (required domains first), each set's tables in the
+    /// order it declares them. These are the tables the run verifies; the history table
+    /// [`FORGE_MIGRATION_TABLE`] is not one of them.
+    ///
+    /// For tools that copy or inspect a product database and must include Forge's tables (a copy
+    /// between backends, a backup check): take the list from the same sets the product migrates
+    /// with, so a table a Forge release adds is in it without the tool changing. Nothing touches
+    /// the database.
+    ///
+    /// # Errors
+    ///
+    /// [`ForgeMigrationsAssemblyError`] when the sets are assembled wrong, as
+    /// [`run_product_migrations`] would report it.
+    pub fn tables(&self) -> Result<Vec<&'static str>, ForgeMigrationsAssemblyError> {
+        Ok(self.plan()?.tables.iter().map(TableSpec::table).collect())
     }
 
     /// Checks the sets and orders them by domain, required domains first, so the order of
