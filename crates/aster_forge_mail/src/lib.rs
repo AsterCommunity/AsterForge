@@ -69,20 +69,22 @@ pub use config::{
     MailTemplateSubject, SmtpHost, SmtpPort, SmtpPortBounds,
 };
 pub use message::{MailMessage, MailRecipient};
+#[cfg(feature = "store")]
+pub use outbox::MailOutboxDelivery;
 #[cfg(feature = "migrations")]
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
-    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
+    DEFAULT_MAIL_OUTBOX_CONCURRENCY, DEFAULT_MAIL_OUTBOX_IDLE_MAX_INTERVAL,
+    DEFAULT_MAIL_OUTBOX_POLL_INTERVAL, DOMAIN, MailOutboxClaimed, MailOutboxConsumer,
+    MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxHandler,
     MailOutboxStore, MailOutboxStoreError,
 };
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
-    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxClaim, MailOutboxDelivery,
-    MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy,
-    MailOutboxStatus, MailTemplateCode, StoredMailPayload, dispatch_mail_outbox, drain_mail_outbox,
-    retry_delay_secs, retry_mark_sent, truncate_error,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
+    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxRetryPolicy, MailOutboxStatus,
+    MailTemplateCode, StoredMailPayload, retry_delay_secs, truncate_error,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,

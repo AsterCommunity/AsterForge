@@ -111,8 +111,10 @@ impl fmt::Display for MailTemplateCode {
 /// code as it is, anything else escaped as a string literal. A row's code is the product's
 /// stored text, and an old row may predate the code rules, so a line break in it cannot forge a
 /// log record.
+#[cfg(feature = "store")]
 pub(super) struct LoggedTemplateCode<'a>(pub(super) &'a str);
 
+#[cfg(feature = "store")]
 impl fmt::Display for LoggedTemplateCode<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         if validate_template_code(self.0.as_bytes()).is_ok() {

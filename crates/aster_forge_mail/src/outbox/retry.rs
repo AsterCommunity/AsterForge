@@ -1,6 +1,7 @@
 //! The outbox's retry decision: what a failed delivery attempt leads to, from its typed
-//! [`MailDeliveryError`] and the attempt count, and the backoff between attempts.
+//! `MailDeliveryError` and the attempt count, and the backoff between attempts.
 
+#[cfg(feature = "store")]
 use crate::MailDeliveryError;
 
 /// Default maximum stored delivery error length.
@@ -12,13 +13,14 @@ pub struct MailOutboxRetryPolicy {
     /// Maximum number of delivery attempts before permanent failure.
     pub max_attempts: i32,
     /// Maximum stored error string length, counted in Unicode scalar values. The stored error
-    /// is the failure's fixed `Display` ([`MailDeliveryError`]), which is already short.
+    /// is the failure's fixed `Display` ([`MailDeliveryError`](crate::MailDeliveryError)), which is already short.
     pub max_error_len: usize,
 }
 
 /// Decision returned after a mail delivery attempt fails.
+#[cfg(feature = "store")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MailOutboxDeliveryFailureDecision {
+pub(crate) enum MailOutboxDeliveryFailureDecision {
     /// The row should be moved to a terminal failure state: the failure is permanent
     /// ([`MailDeliveryError::is_permanent`]), or the row exhausted its delivery attempts.
     PermanentFailure {
@@ -39,10 +41,11 @@ pub enum MailOutboxDeliveryFailureDecision {
     },
 }
 
+#[cfg(feature = "store")]
 impl MailOutboxDeliveryFailureDecision {
     /// The decision as a static `snake_case` string, for the `decision` log field.
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(&self) -> &'static str {
         match self {
             Self::PermanentFailure { .. } => "permanent_failure",
             Self::Retry { .. } => "retry",
@@ -86,8 +89,9 @@ impl MailOutboxRetryPolicy {
     /// `attempt_count` should be the post-delivery attempt count that the
     /// product crate will persist on the outbox row. The decision's `error_message` is
     /// `error`'s `Display`, fixed text that never holds server text or an address.
+    #[cfg(feature = "store")]
     #[must_use]
-    pub fn delivery_failure_decision(
+    pub(crate) fn delivery_failure_decision(
         &self,
         attempt_count: i32,
         error: &MailDeliveryError,
@@ -112,6 +116,7 @@ impl MailOutboxRetryPolicy {
 /// span (which names the row and the attempt): the decision, the attempt budget, the failure's
 /// kind and, for a retry, its delay. Never the error text: the outcome event after the mark has
 /// it.
+#[cfg(feature = "store")]
 pub(super) fn log_decision(
     policy: &MailOutboxRetryPolicy,
     decision: &MailOutboxDeliveryFailureDecision,

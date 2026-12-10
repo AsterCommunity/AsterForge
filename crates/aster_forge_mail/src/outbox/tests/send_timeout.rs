@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
+use super::ports::{deadline_in, dispatch};
 use super::{NonCloneDispatchRow, ProductError, config, row, send};
+use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
-    DEFAULT_MARK_SENT_RETRY_DELAYS_MS, MAIL_OUTBOX_TAKEOVER_MARGIN, MailMessage, MailOutboxClaim,
-    MailOutboxDelivery, MailOutboxMark, MailSendResult, MailSendTimeout, MailSender,
-    MemoryMailSender, dispatch_mail_outbox,
+    DEFAULT_MARK_SENT_RETRY_DELAYS_MS, MAIL_OUTBOX_TAKEOVER_MARGIN, MailMessage,
+    MailOutboxDelivery, MailSendResult, MailSendTimeout, MailSender, MemoryMailSender,
 };
 
 /// A memory sender with its own send timeout, so the dispatcher can only have read it from the
@@ -84,7 +85,7 @@ async fn a_delivery_past_the_send_timeout_is_abandoned_and_retried() {
     let claim_window = Mutex::new(None);
     let retried = Mutex::new(Vec::new());
     let started = tokio::time::Instant::now();
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config,
         &sender,
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
@@ -94,7 +95,7 @@ async fn a_delivery_past_the_send_timeout_is_abandoned_and_retried() {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row: listed,
                     fence: (),
-                    window_left: window,
+                    deadline: deadline_in(window),
                 }))
             }
         },
@@ -133,7 +134,7 @@ async fn a_delivery_past_the_send_timeout_is_abandoned_and_retried() {
 /// A delivery that finishes one tick before the sender's timeout is sent.
 #[tokio::test(start_paused = true)]
 async fn a_delivery_within_the_send_timeout_is_sent() {
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config(),
         &timed_sender(Duration::from_millis(50)),
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
@@ -141,7 +142,7 @@ async fn a_delivery_within_the_send_timeout_is_sent() {
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async {
@@ -166,7 +167,7 @@ async fn a_delivery_within_the_send_timeout_is_sent() {
 async fn send_then(misbehave: Misbehave) -> (crate::DispatchStats, Vec<String>, usize) {
     let sender = timed_sender(Duration::from_millis(50));
     let sent_subjects = Mutex::new(Vec::new());
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config(),
         &sender,
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
@@ -174,7 +175,7 @@ async fn send_then(misbehave: Misbehave) -> (crate::DispatchStats, Vec<String>, 
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| async move {
@@ -247,7 +248,7 @@ async fn a_spawned_delivery_sending_after_the_timeout_is_refused() {
     let sender = timed_sender(Duration::from_millis(50));
     let spawned = Mutex::new(None);
     let retried = Mutex::new(Vec::new());
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         &config(),
         &sender,
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
@@ -255,7 +256,7 @@ async fn a_spawned_delivery_sending_after_the_timeout_is_refused() {
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| {
@@ -315,7 +316,7 @@ async fn claim_with_window_left(
 ) -> (crate::DispatchStats, bool, Vec<(i32, i64, String)>) {
     let delivered = Mutex::new(false);
     let retried = Mutex::new(Vec::new());
-    let stats = dispatch_mail_outbox(
+    let stats = dispatch(
         config,
         &timed_sender(Duration::from_millis(50)),
         |_batch_size| async { Ok::<_, ProductError>(vec![row(2)]) },
@@ -323,7 +324,7 @@ async fn claim_with_window_left(
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
-                window_left,
+                deadline: deadline_in(window_left),
             }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| {
@@ -351,31 +352,45 @@ async fn claim_with_window_left(
     )
 }
 
-/// A claim whose window left covers the send timeout exactly is delivered; one a nanosecond
-/// short is released unsent: due again at once, its attempt count unchanged (2), with the
-/// reason as its error.
+/// A claim whose window left right before the send covers the send, its `mark_sent` retries and
+/// half the takeover margin exactly is delivered; one a nanosecond short is released unsent: due
+/// again at once, its attempt count unchanged (2), with the reason as its error. A window that
+/// covers only the send timeout is short too (#452 review).
 #[tokio::test]
-async fn a_claim_whose_window_cannot_cover_the_send_timeout_is_released_unsent() {
-    let (stats, delivered, retried) =
-        claim_with_window_left(&config(), Duration::from_millis(50)).await;
-    assert!(delivered, "a window that covers the timeout delivers");
+async fn a_claim_whose_window_cannot_cover_a_send_and_its_marks_is_released_unsent() {
+    let needed = config().send_budget(timeout(Duration::from_millis(50)));
+    assert_eq!(
+        needed,
+        Duration::from_millis(50 + 7_600) + crate::MAIL_OUTBOX_TAKEOVER_MARGIN / 2
+    );
+    let (stats, delivered, retried) = claim_with_window_left(&config(), needed).await;
+    assert!(delivered, "a window that covers the budget delivers");
     assert_eq!((stats.claimed, stats.sent, stats.retried), (1, 1, 0));
     assert_eq!(retried, Vec::<(i32, i64, String)>::new());
 
-    let short = Duration::from_millis(50) - Duration::from_nanos(1);
-    let (stats, delivered, retried) = claim_with_window_left(&config(), short).await;
-    assert!(!delivered, "a window short of the timeout never delivers");
-    assert_eq!((stats.claimed, stats.sent, stats.retried), (1, 0, 1));
-    assert_eq!(
-        retried,
-        [(
-            2,
-            0,
-            "mail outbox claim released unsent: 49 ms of its takeover window were left, less \
-             than the 50 ms send timeout"
-                .to_owned()
-        )]
-    );
+    for short in [
+        needed
+            .checked_sub(Duration::from_nanos(1))
+            .expect("a budget"),
+        Duration::from_millis(50),
+    ] {
+        let (stats, delivered, retried) = claim_with_window_left(&config(), short).await;
+        assert!(!delivered, "a window short of the budget never delivers");
+        assert_eq!((stats.claimed, stats.sent, stats.retried), (1, 0, 1));
+        assert_eq!(
+            retried,
+            [(
+                2,
+                0,
+                format!(
+                    "mail outbox claim released unsent: {} ms of its takeover window were left, \
+                     less than the {} ms a send and its marks need",
+                    short.as_millis(),
+                    needed.as_millis()
+                )
+            )]
+        );
+    }
 }
 
 /// The release reason is stored through the retry policy's error cap, like every other error.
@@ -405,7 +420,7 @@ async fn a_spawned_delivery_cannot_send_after_its_pass_was_cancelled() {
     let sender = timed_sender(Duration::from_millis(50));
     let spawned = Mutex::new(None);
     let config = config();
-    let pass = dispatch_mail_outbox(
+    let pass = dispatch(
         &config,
         &sender,
         |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
@@ -413,7 +428,7 @@ async fn a_spawned_delivery_cannot_send_after_its_pass_was_cancelled() {
             Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
-                window_left: window,
+                deadline: deadline_in(window),
             }))
         },
         |delivery: MailOutboxDelivery<NonCloneDispatchRow>| {

@@ -114,6 +114,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          # The bulk write guard reads its own tables at the PR's base commit.
+          fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -149,6 +151,10 @@ jobs:
         run: uv run --locked scripts/ci/check-file-length.py
       - name: Public path policy (RFC 0004)
         run: uv run --locked scripts/ci/check-public-paths.py
+      - name: Bulk write policy (#543)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: uv run --locked scripts/ci/check-bulk-writes.py ${BASE_SHA:+--base-commit "$BASE_SHA"}
 
   crate-tests:
     name: Crate tests

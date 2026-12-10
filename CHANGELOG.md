@@ -63,6 +63,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`lock::KeyOrdered`: writes to several rows in primary-key order (#543)** —
+  `KeyOrdered::rows(select)[.skip_locked()][.recheck(condition)]` then `.delete(txn)` or
+  `.update(txn, |update| …)` reads the primary keys `select` chooses without a lock, sorts them,
+  and writes one full primary key at a time in that order with the recheck condition (with
+  `skip_locked`, each row is first locked with `FOR UPDATE SKIP LOCKED` and a held row is left).
+  A statement by the full key takes a record lock only, so it never waits in a cycle with another
+  key-ordered writer, and on `MySQL` it never scans past the rows it writes. A new guard,
+  `scripts/ci/check-bulk-writes.py`, refuses sea-orm's bulk writes (`Entity::delete_many()`,
+  `update_many()`, `Delete::many`, `Update::many`, sea-query's `Query::delete`/`update`) in every
+  crate's non-test `src/` outside its `EXEMPT` table (one row by its full key under a held lock,
+  or migration time, each with a reason) and its `PENDING` table (today's 56 scopes:
+  `aster_forge_auth` in #543's second PR, the other crates in its third). Both tables only
+  shrink, checked against the PR's base. Raw SQL and macro bodies stay review items.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
   (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
   envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
@@ -1779,6 +1792,53 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
+  ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
+  about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
+  and a poll every few seconds when idle. `MailOutboxConsumer` (feature `store`) is an
+  `aster_forge_tasks::TaskConsumer`: run it with `run_task_consumer` like a background task lane.
+  It sends up to `MailOutboxHandler::concurrency()` mails at once (default 4), wakes when the
+  product notifies its `TaskWakeup` after an enqueue commits, and otherwise polls with idle backoff
+  (`poll_interval()` up to `idle_max_interval()`, default 30 s and 5 min; cross-instance wakeups
+  stay #99). The product implements `MailOutboxHandler`: `sender()`, `deliver`, `on_sent`,
+  `on_failed` and optionally the pace. A claim is now one fenced `UPDATE`, dated by a clock reading
+  just before it. The claim carries its deadline, and right before the send the window left is
+  recomputed: a claim whose rest cannot cover the send timeout, the `mark_sent` retries and half
+  the takeover margin (now `MailOutboxDispatchConfig`'s budget, it was the send timeout alone) is
+  released unsent, so no delay between claim and send lets a takeover race it. A mail costs a claim
+  and a mark besides its share of one listing. A claim the runner never started, and a batch
+  whose claiming failed half way, are released at once, attempt count and last error unchanged.
+  `consumer.drain()` sends what is due at shutdown; `consumer.dispatch_pass()` (feature
+  `test-support`) is one deterministic pass for product tests.
+  - Removed: `MailOutboxStore::dispatch_due` (use the consumer), and the public generic engine
+    `dispatch_mail_outbox`, `drain_mail_outbox`, `retry_mark_sent`, `MailOutboxClaim` and
+    `MailOutboxMark`, which only a product without the shared table would use; none does; and
+    `MailOutboxDeliveryFailureDecision` with `MailOutboxRetryPolicy::delivery_failure_decision`.
+    `MailOutboxDelivery` now needs feature `store`. `store` now enables `aster_forge_tasks/runtime`.
+  - Logging (#100): no per-row "claimed" or "delivery succeeded" DEBUG lines; one DEBUG summary
+    `mail outbox rows processed` per pass or processed row with activity; idle polls stay TRACE;
+    WARN and ERROR lines per failure are unchanged.
+  - **Migration (products):** implement `MailOutboxHandler` on the type that held the
+    `dispatch_due` closures, build `MailOutboxConsumer::new(store, config, handler, wakeup)` once,
+    replace the `MailOutboxDispatch` scheduled task with `run_task_consumer`, call
+    `wakeup.notify()` after a transaction that enqueued mail commits, drain with
+    `consumer.drain()`, and step tests with `consumer.dispatch_pass()` (enable
+    `aster_forge_mail/test-support` in dev-dependencies).
+
+- **A deferred constraint that fails at `COMMIT` is a known rollback; `fail_commit` is PostgreSQL
+  only (breaking, #575)** — `commit` (and every boundary built on it) now reports an integrity
+  constraint at `COMMIT` (`DatabaseErrorKind::is_integrity_constraint`: a `DEFERRABLE INITIALLY
+  DEFERRED` key or unique constraint) as a plain `DbError::Driver` with its kind and
+  `TransactionOutcome::RolledBack` on `PostgreSQL` (the server rolls back a failed `COMMIT`) and
+  `SQLite` (the transaction stays open and its drop queues the `ROLLBACK` ahead of any later
+  statement), instead of `CommitOutcomeUnknown`. `MySQL` has no deferred constraints and keeps
+  "unknown" for any such failure. `transaction::test_support::fail_commit` no longer uses a
+  deferred key, which is now a known rollback: it adds a deferred constraint trigger that ends the
+  session (`pg_terminate_backend(pg_backend_pid())`) during `COMMIT`, a real unknown outcome
+  (`kind()` `ConnectionLost`), and it refuses `SQLite` as well as `MySQL`. Tests of an unknown
+  outcome move to PostgreSQL containers; at the Forge adoption that is
+  AsterDrive `src/services/commit_effects/tests.rs` (`UnknownCommitOutcome` on SQLite lib tests)
+  and AsterYggdrasil `src/services/texture/asset/lifecycle_tests.rs:821`.
 - **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
   were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
   `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC
