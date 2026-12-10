@@ -6,7 +6,7 @@ use super::{
     CONFIG_SYNC_BACKEND_DISABLED, ConfigChangeEvent, ConfigChangeNotifier,
     ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage,
     ConfigReloadReconnectPolicy, ConfigReloadWorkerConfig, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncEndpoint, ConfigSyncRuntime, InMemoryConfigNotifier,
+    ConfigSyncConnectionObservation, ConfigSyncRuntime, InMemoryConfigNotifier,
     SharedConfigChangeNotifier, build_config_sync_runtime,
     build_config_sync_runtime_with_runtime_id, config_reload_reconnect_delay,
     decode_config_reload_transport_payload, handle_config_reload_notification,

@@ -9,7 +9,7 @@ mod supervisor;
 
 pub use check::{CONFIG_CHECK_INTERVAL, ConfigCheck};
 pub use config::{
-    CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS, ConfigSyncConfig, ConfigSyncEndpoint,
+    CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS, ConfigSyncConfig,
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
 };
 pub use message::{

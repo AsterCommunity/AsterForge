@@ -43,10 +43,10 @@ pub use notification::{
     ConfigChangeEvent, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
     ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation,
     ConfigReloadObserver, ConfigReloadSubscription, ConfigReloadWorkerConfig, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncConnectionObserver, ConfigSyncEndpoint,
-    ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
-    build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
-    decode_config_reload_transport_payload, handle_config_reload_notification,
+    ConfigSyncConnectionObservation, ConfigSyncConnectionObserver, ConfigSyncRuntime,
+    InMemoryConfigNotifier, SharedConfigChangeNotifier, build_config_sync_runtime,
+    build_config_sync_runtime_with_runtime_id, decode_config_reload_transport_payload,
+    handle_config_reload_notification,
 };
 pub use record::{PresentedSystemConfig, SystemConfigEntry};
 pub use registry::{

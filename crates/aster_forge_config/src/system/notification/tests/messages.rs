@@ -1,6 +1,7 @@
 //! Notifiers, reload messages and the config sync configuration and runtime.
 
 use super::*;
+use aster_forge_utils::url::CredentialedUrl;
 
 #[tokio::test]
 async fn in_memory_notifier_publish_without_subscribers_is_ok() {
@@ -111,7 +112,7 @@ fn config_sync_config_defaults_to_disabled() {
 
     assert!(!config.enabled());
     assert_eq!(config.backend, CONFIG_SYNC_BACKEND_DISABLED);
-    assert_eq!(config.endpoint, ConfigSyncEndpoint::default());
+    assert_eq!(config.endpoint, CredentialedUrl::default());
 }
 
 #[test]
@@ -125,16 +126,16 @@ fn config_sync_config_deserializes_structured_credentials_and_redacts_debug() {
 
     assert_eq!(
         config.endpoint,
-        ConfigSyncEndpoint::credentials(
-            "redis://cache.example/0",
-            Some(raw_username.to_string()),
-            Some(raw_password.to_string()),
-        )
+        CredentialedUrl::Credentials {
+            base_url: "redis://cache.example/0".into(),
+            username: Some(raw_username.to_string()),
+            password: Some(raw_password.to_string())
+        }
     );
     let debug = format!("{config:?}");
     assert!(!debug.contains(raw_username));
     assert!(!debug.contains(raw_password));
-    assert!(debug.contains("ConfigSyncEndpoint::Credentials(<redacted>)"));
+    assert!(debug.contains("CredentialedUrl::Credentials(<redacted>)"));
 
     let serialized = serde_json::to_string(&config).unwrap();
     assert!(serialized.contains("redis://cache.example/0"));
@@ -203,7 +204,7 @@ fn a_configured_topic_is_refused_with_the_fix() {
             .expect("no topic");
     assert_eq!(
         config.endpoint,
-        ConfigSyncEndpoint::from("redis://cache.example/2")
+        CredentialedUrl::from("redis://cache.example/2")
     );
 }
 
@@ -217,7 +218,7 @@ fn the_reload_topic_derives_from_the_namespace() {
     };
     let redis = ConfigSyncConfig {
         backend: super::super::CONFIG_SYNC_BACKEND_REDIS.to_owned(),
-        endpoint: ConfigSyncEndpoint::from("redis://127.0.0.1:6379/0"),
+        endpoint: CredentialedUrl::from("redis://127.0.0.1:6379/0"),
     };
     let Err(error) = build_config_sync_runtime(&redis, namespace(115)) else {
         panic!("a 129-byte reload topic must be refused");

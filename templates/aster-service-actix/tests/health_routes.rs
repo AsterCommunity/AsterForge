@@ -345,7 +345,7 @@ async fn metrics_route_requires_the_configured_scrape_credential() {
     use aster_forge_config::ValidatableConfig;
     use aster_forge_crypto::{
         PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-        hash_password_with_policy,
+        hash_password,
     };
 
     let policy = PasswordHashPolicy::new(
@@ -359,7 +359,7 @@ async fn metrics_route_requires_the_configured_scrape_credential() {
         Some(aster_forge_metrics::MetricsBasicAuthConfig {
             enabled: true,
             username: "prometheus".to_string(),
-            password_hash: hash_password_with_policy("scrape-secret", &policy)
+            password_hash: hash_password("scrape-secret", &policy)
                 .expect("test hash should build"),
         });
     config

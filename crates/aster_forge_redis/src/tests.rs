@@ -196,9 +196,10 @@ fn a_rejected_url_value_stays_out_of_the_error_chain() {
     );
 }
 
-/// A refused first connection is `Connect` with an unavailability the caller can check.
+/// Building the manager connects nothing; a refused first connection fails the first command with
+/// an unavailability the caller can check, and neither it nor `Connect` shows the credentials.
 #[tokio::test]
-async fn a_refused_connection_is_connect_and_unavailable() {
+async fn a_refused_first_connection_fails_the_first_command_as_unavailable() {
     use std::error::Error as _;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -218,13 +219,14 @@ async fn a_refused_connection_is_connect_and_unavailable() {
         reconnect_max_delay: std::time::Duration::from_millis(1),
         reconnect_retries: 0,
     };
-    let Err(error) = super::connection_manager(client, policy).await else {
+    // The manager connects on its first command; that command fails as the connection did.
+    let mut manager = super::connection_manager(client, policy).expect("a lazy manager");
+    let Err(failure) = redis::cmd("PING").query_async::<String>(&mut manager).await else {
         panic!("nothing listens on port {port}");
     };
-    let RedisClientError::Connect(driver) = &error else {
-        panic!("{error:?}");
-    };
+    let driver = RedisDriverError::from(failure);
     assert!(driver.is_unavailable(), "{driver:?}");
+    let error = RedisClientError::Connect(driver);
     assert!(
         error
             .source()

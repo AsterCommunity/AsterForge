@@ -9,6 +9,7 @@ use aster_forge_events::{
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
 use aster_forge_test::suite::TestContainerSuite;
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::url::CredentialedUrl;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -93,8 +94,16 @@ async fn raw_reserved_password_publishes_and_subscribes() {
     let password = "events#[]{}^+=*@:/?%Special";
     let redis = AuthenticatedRedisTestContainer::start(password).await;
     let topic = unique_topic("com.asterforge.events.auth");
-    let bus = RedisEventBus::from_credentials(redis.base_url(), None, Some(password), topic)
-        .expect("credentialed Redis event bus should build");
+    let bus = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::Credentials {
+            base_url: redis.base_url().to_owned(),
+            username: None,
+            password: Some(password.to_owned()),
+        },
+        "config_sync.endpoint",
+        topic,
+    )
+    .expect("credentialed Redis event bus should build");
     let mut subscription = bus.subscribe().await.expect("subscribe with raw password");
 
     bus.publish("credentialed-event")
@@ -109,10 +118,13 @@ async fn raw_reserved_password_publishes_and_subscribes() {
     );
 
     let wrong_password = "wrong#event-secret";
-    let wrong_bus = RedisEventBus::from_credentials(
-        redis.base_url(),
-        None,
-        Some(wrong_password),
+    let wrong_bus = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::Credentials {
+            base_url: redis.base_url().to_owned(),
+            username: None,
+            password: Some(wrong_password.to_owned()),
+        },
+        "config_sync.endpoint",
         ReverseDns::new("com.asterforge.events.wrong-password"),
     )
     .expect("wrong credentials still form a syntactically valid Redis client");
@@ -142,18 +154,24 @@ async fn publishes_reuse_a_connection_and_survive_its_close() {
     let password = "events-reuse";
     // A server of its own: no other test opens connections on it.
     let server = AuthenticatedRedisTestContainer::start(password).await;
-    let bus = RedisEventBus::from_credentials(
-        server.base_url(),
-        None,
-        Some(password),
+    let bus = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::Credentials {
+            base_url: server.base_url().to_owned(),
+            username: None,
+            password: Some(password.to_owned()),
+        },
+        "config_sync.endpoint",
         unique_topic("com.asterforge.events.reuse"),
     )
     .expect("bus");
-    let client = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Credentials {
-        base_url: server.base_url().to_owned(),
-        username: None,
-        password: Some(password.to_owned()),
-    })
+    let client = aster_forge_redis::client(
+        &CredentialedUrl::Credentials {
+            base_url: server.base_url().to_owned(),
+            username: None,
+            password: Some(password.to_owned()),
+        },
+        "config_sync.endpoint",
+    )
     .expect("client");
     let mut admin = client
         .get_multiplexed_async_connection()
@@ -198,9 +216,13 @@ async fn redis_event_bus_recovers_and_delivers_after_outage() {
     let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
     let topic = unique_topic("com.asterforge.events");
-    let bus = RedisEventBus::from_url(redis.url(), topic)
-        .expect("create Redis event bus")
-        .with_reconnect_policy(test_policy());
+    let bus = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::from(redis.url()),
+        "config_sync.endpoint",
+        topic,
+    )
+    .expect("create Redis event bus")
+    .with_reconnect_policy(test_policy());
     let observations = Arc::new(Mutex::new(Vec::new()));
     let observer_values = observations.clone();
     let observer = move |observation| {
@@ -271,15 +293,19 @@ async fn shutdown_interrupts_reconnect_backoff() {
     let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
     let topic = unique_topic("com.asterforge.events");
-    let bus = RedisEventBus::from_url(redis.url(), topic)
-        .expect("create Redis event bus")
-        .with_reconnect_policy(EventReconnectPolicy {
-            initial_delay: Duration::from_secs(30),
-            max_delay: Duration::from_secs(30),
-            stable_reset_after: Duration::from_secs(30),
-            jitter_min_percent: 100,
-            jitter_max_percent: 100,
-        });
+    let bus = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::from(redis.url()),
+        "config_sync.endpoint",
+        topic,
+    )
+    .expect("create Redis event bus")
+    .with_reconnect_policy(EventReconnectPolicy {
+        initial_delay: Duration::from_secs(30),
+        max_delay: Duration::from_secs(30),
+        stable_reset_after: Duration::from_secs(30),
+        jitter_min_percent: 100,
+        jitter_max_percent: 100,
+    });
     let observations = Arc::new(Mutex::new(Vec::new()));
     let observer_values = observations.clone();
     let observer = move |observation| {
@@ -328,8 +354,12 @@ async fn buses_on_different_databases_do_not_hear_each_other() {
     let redis = RedisTestContainer::start(test_suite()).await;
     let topic = unique_topic("com.asterforge.events.isolation");
     let bus = |database: u32| {
-        RedisEventBus::from_url(&on_database(redis.url(), database), topic.clone())
-            .expect("create Redis event bus")
+        RedisEventBus::open(
+            &aster_forge_utils::url::CredentialedUrl::from(on_database(redis.url(), database)),
+            "config_sync.endpoint",
+            topic.clone(),
+        )
+        .expect("create Redis event bus")
     };
     let (first, second, first_again) = (bus(1), bus(2), bus(1));
     assert_ne!(first.channel(), second.channel());

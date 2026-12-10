@@ -289,8 +289,13 @@ async fn a_tls_endpoint_needs_a_redis_tls_backend() {
     if cfg!(feature = "redis-rustls") {
         assert!(compiled, "redis-rustls compiles a Redis TLS backend");
     }
-    let Err(error) =
-        super::RedisCache::new("rediss://127.0.0.1:1", 60, crate::CacheMetrics::disabled()).await
+    let Err(error) = super::RedisCache::open(
+        &aster_forge_utils::url::CredentialedUrl::from("rediss://127.0.0.1:1"),
+        60,
+        crate::CacheMetrics::disabled(),
+        crate::CacheBackendFailurePolicy::ReturnError,
+    )
+    .await
     else {
         panic!("nothing listens on port 1");
     };

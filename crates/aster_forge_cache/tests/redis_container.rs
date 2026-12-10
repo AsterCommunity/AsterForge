@@ -4,14 +4,33 @@
 //! fake-driver unit tests cover mechanically: a real Redis rejects `SETEX 0`, and a real
 //! `WRONGTYPE` reply is a command error that must not degrade the backend.
 
-use aster_forge_cache::{CacheBackend, RedisCache};
+use aster_forge_cache::CacheBackend;
 use aster_forge_test::{
     redis::{AuthenticatedRedisTestContainer, RedisTestContainer},
     suite::TestContainerSuite,
 };
+use aster_forge_utils::url::CredentialedUrl;
 use redis::AsyncCommands;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, atomic};
+
+/// The Redis cache [`create_cache`](aster_forge_cache::create_cache) builds for `url`: the one
+/// constructor (#614).
+async fn connect_redis(
+    url: &str,
+    default_ttl: u64,
+) -> Result<std::sync::Arc<dyn aster_forge_cache::CacheBackend>, aster_forge_cache::CacheError> {
+    aster_forge_cache::create_cache(
+        &aster_forge_cache::CacheConfig {
+            backend: "redis".to_owned(),
+            endpoint: url.into(),
+            default_ttl,
+        },
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+        aster_forge_cache::CacheMetrics::disabled(),
+    )
+    .await
+}
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
@@ -28,28 +47,45 @@ fn unique_key(name: &str) -> String {
     )
 }
 
-async fn redis_cache() -> (RedisTestContainer, RedisCache) {
+async fn redis_cache() -> (RedisTestContainer, std::sync::Arc<dyn CacheBackend>) {
     let container = RedisTestContainer::start(test_suite()).await;
-    let cache = RedisCache::new(
-        container.url(),
-        60,
+    let cache = connect_redis(container.url(), 60)
+        .await
+        .expect("Redis cache should connect to the test container");
+    (container, cache)
+}
+
+/// The cache [`create_cache`](aster_forge_cache::create_cache) builds from a base URL and raw
+/// credentials under `policy`.
+async fn connect_with_password(
+    container: &AuthenticatedRedisTestContainer,
+    password: &str,
+    policy: aster_forge_cache::CacheBackendFailurePolicy,
+) -> Result<std::sync::Arc<dyn CacheBackend>, aster_forge_cache::CacheError> {
+    aster_forge_cache::create_cache(
+        &aster_forge_cache::CacheConfig {
+            backend: "redis".to_owned(),
+            endpoint: CredentialedUrl::Credentials {
+                base_url: container.base_url().into(),
+                username: None,
+                password: Some(password.to_owned()),
+            },
+            default_ttl: 60,
+        },
+        policy,
         aster_forge_cache::CacheMetrics::disabled(),
     )
     .await
-    .expect("Redis cache should connect to the test container");
-    (container, cache)
 }
 
 #[tokio::test]
 async fn raw_reserved_password_connects_and_round_trips_cache_data() {
     let password = "cache#[]{}^+=*@:/?%Special";
     let container = AuthenticatedRedisTestContainer::start(password).await;
-    let cache = RedisCache::from_credentials(
-        container.base_url(),
-        None,
-        Some(password),
-        60,
-        aster_forge_cache::CacheMetrics::disabled(),
+    let cache = connect_with_password(
+        &container,
+        password,
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
     )
     .await
     .expect("raw Redis password should be encoded by Forge");
@@ -63,22 +99,40 @@ async fn raw_reserved_password_connects_and_round_trips_cache_data() {
         Some(b"credentialed-value".to_vec())
     );
     cache.delete(&key).await;
+}
 
+/// A real `requirepass` server refusing the password, through the lazy connection manager:
+/// Redis answered, so it is a misconfiguration under either policy, never an outage, and
+/// `FallbackToMemory` refuses to start instead of running on the fallback (#388). The
+/// classification is the driver's typed kind (`AuthenticationFailed`), not its message, and the
+/// error never carries the password, raw or percent-encoded.
+#[tokio::test]
+async fn a_wrong_password_refuses_startup_under_either_policy() {
+    let container = AuthenticatedRedisTestContainer::start("cache-right-password").await;
     let wrong_password = "wrong#cache-secret";
-    let result = RedisCache::from_credentials(
-        container.base_url(),
-        None,
-        Some(wrong_password),
-        60,
-        aster_forge_cache::CacheMetrics::disabled(),
-    )
-    .await;
-    let Err(error) = result else {
-        panic!("wrong Redis password should fail cache initialization");
-    };
-    let message = error.to_string();
-    assert!(!message.contains(wrong_password));
-    assert!(!message.contains("wrong%23cache-secret"));
+    for policy in [
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+        aster_forge_cache::CacheBackendFailurePolicy::FallbackToMemory,
+    ] {
+        let Err(error) = connect_with_password(&container, wrong_password, policy).await else {
+            panic!("{policy:?}: a wrong password is a configuration error, not an outage");
+        };
+        assert!(!error.is_unavailable(), "{policy:?}: {error:?}");
+        let aster_forge_cache::CacheError::RedisClient(
+            aster_forge_redis::RedisClientError::Connect(driver),
+        ) = &error
+        else {
+            panic!("{policy:?}: {error:?}");
+        };
+        assert_eq!(
+            driver.kind(),
+            redis::ErrorKind::AuthenticationFailed,
+            "{policy:?}"
+        );
+        let message = format!("{error} {error:?}");
+        assert!(!message.contains(wrong_password), "{message}");
+        assert!(!message.contains("wrong%23cache-secret"), "{message}");
+    }
 }
 
 #[tokio::test]
@@ -191,24 +245,16 @@ async fn redis_cache_satisfies_the_increment_contract() {
         || {
             let url = url.clone();
             async move {
-                let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-                    RedisCache::new(&url, 3_600, aster_forge_cache::CacheMetrics::disabled())
-                        .await
-                        .expect("Redis cache should connect to the test container"),
-                );
+                let cache: std::sync::Arc<dyn CacheBackend> = connect_redis(&url, 3_600)
+                    .await
+                    .expect("Redis cache should connect to the test container");
                 cache
             }
         },
         || async move {
-            let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-                RedisCache::new(
-                    &default_ttl_url,
-                    1,
-                    aster_forge_cache::CacheMetrics::disabled(),
-                )
+            let cache: std::sync::Arc<dyn CacheBackend> = connect_redis(&default_ttl_url, 1)
                 .await
-                .expect("Redis cache should connect to the test container"),
-            );
+                .expect("Redis cache should connect to the test container");
             cache
         },
     )
@@ -350,7 +396,6 @@ async fn limiter_on(cache: &std::sync::Arc<dyn CacheBackend>) -> aster_forge_cac
 #[tokio::test]
 async fn redis_is_shared_scope_and_so_is_its_limiter() {
     let (_container, cache) = redis_cache().await;
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(cache);
     assert_eq!(cache.scope(), aster_forge_cache::CacheScope::Shared);
     let limiter = limiter_on(&cache).await;
     assert_eq!(limiter.scope(), aster_forge_cache::CacheScope::Shared);
@@ -370,10 +415,9 @@ async fn gcra_decides_with_the_redis_server_clock() {
     use aster_forge_cache::{GcraDecision, GcraFallback, GcraSource};
     let container = RedisTestContainer::start(test_suite()).await;
     let url = own_database(container.url(), 14);
-    let cache = RedisCache::new(&url, 60, aster_forge_cache::CacheMetrics::disabled())
+    let cache = connect_redis(&url, 60)
         .await
         .expect("Redis cache should connect to the test container");
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(cache);
     let limiter = limiter_on(&cache).await;
     let mut keys = GcraKeys::new(&url);
     let key = keys.key("gcra-server-clock");
@@ -423,7 +467,6 @@ async fn gcra_decides_with_the_redis_server_clock() {
 async fn gcra_keys_expire_at_the_tat_never_before() {
     use aster_forge_cache::GcraFallback;
     let (container, cache) = redis_cache().await;
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(cache);
     let limiter = limiter_on(&cache).await;
     let client = redis::Client::open(container.url()).expect("redis client should open");
     let mut conn = client
@@ -479,15 +522,9 @@ async fn gcra_burst_over_several_connections_admits_exactly_the_burst() {
     let container = RedisTestContainer::start(test_suite()).await;
     let mut limiters = Vec::new();
     for _ in 0..4 {
-        let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-            RedisCache::new(
-                container.url(),
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )
+        let cache: std::sync::Arc<dyn CacheBackend> = connect_redis(container.url(), 60)
             .await
-            .expect("Redis cache should connect to the test container"),
-        );
+            .expect("Redis cache should connect to the test container");
         limiters.push(limiter_on(&cache).await);
     }
     let mut keys = GcraKeys::new(container.url());
@@ -529,10 +566,9 @@ async fn gcra_corrupt_state_and_invalidation_leave_buckets_alone() {
     use aster_forge_cache::{GcraError, GcraFallback};
     let container = RedisTestContainer::start(test_suite()).await;
     let url = own_database(container.url(), 15);
-    let cache = RedisCache::new(&url, 60, aster_forge_cache::CacheMetrics::disabled())
+    let cache = connect_redis(&url, 60)
         .await
         .expect("Redis cache should connect to the test container");
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(cache);
     let limiter = limiter_on(&cache).await;
     let client = redis::Client::open(url.as_str()).expect("redis client should open");
     let mut conn = client
@@ -631,7 +667,6 @@ async fn admin_connection(container: &RedisTestContainer) -> redis::aio::Multipl
 async fn the_limiter_checks_the_redis_version_and_eviction_setting() {
     use aster_forge_cache::{GcraLimiter, RedisEvictionPolicy};
     let (_container, cache) = redis_cache().await;
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(cache);
     for eviction in [
         RedisEvictionPolicy::RequireNoEviction,
         RedisEvictionPolicy::AcceptEvictionRisk,
@@ -664,11 +699,9 @@ async fn gcra_permission_errors_are_command_errors_and_refused_checks_stop_the_l
 
     let mut keys = GcraKeys::new(container.url());
     let key = keys.key("gcra-acl");
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-        RedisCache::new(&no_get_url, 60, aster_forge_cache::CacheMetrics::disabled())
-            .await
-            .expect("Redis cache should connect"),
-    );
+    let cache: std::sync::Arc<dyn CacheBackend> = connect_redis(&no_get_url, 60)
+        .await
+        .expect("Redis cache should connect");
     let limiter = limiter_on(&cache).await;
     // Plant a value so the script reaches its GET.
     conn.set::<_, _, ()>(gcra_key(&key), "1")
@@ -687,15 +720,9 @@ async fn gcra_permission_errors_are_command_errors_and_refused_checks_stop_the_l
         );
     }
 
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-        RedisCache::new(
-            &no_info_url,
-            60,
-            aster_forge_cache::CacheMetrics::disabled(),
-        )
+    let cache: std::sync::Arc<dyn CacheBackend> = connect_redis(&no_info_url, 60)
         .await
-        .expect("cache construction needs no INFO"),
-    );
+        .expect("cache construction needs no INFO");
     let byte_key = unique_key("gcra-no-info-bytes");
     cache.set_bytes(&byte_key, b"v".to_vec(), Some(60)).await;
     assert_eq!(cache.get_bytes(&byte_key).await, Some(b"v".to_vec()));
@@ -746,15 +773,10 @@ async fn gcra_runs_on_redis_5_without_script_effects_replication() {
         .get_host_port_ipv4(6379.tcp())
         .await
         .expect("the Redis 5.0 port should be mapped");
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-        RedisCache::new(
-            &format!("redis://127.0.0.1:{port}/0"),
-            60,
-            aster_forge_cache::CacheMetrics::disabled(),
-        )
-        .await
-        .expect("Redis cache should connect"),
-    );
+    let cache: std::sync::Arc<dyn CacheBackend> =
+        connect_redis(&format!("redis://127.0.0.1:{port}/0"), 60)
+            .await
+            .expect("Redis cache should connect");
     let limiter = limiter_on(&cache).await;
     let limit = gcra_limit(std::time::Duration::from_secs(30), 2);
     let mut decisions = Vec::new();
@@ -804,15 +826,10 @@ async fn the_redis_eviction_setting_is_checked_against_a_real_redis() {
         .get_host_port_ipv4(6379.tcp())
         .await
         .expect("the Redis port should be mapped");
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-        RedisCache::new(
-            &format!("redis://127.0.0.1:{port}/0"),
-            60,
-            aster_forge_cache::CacheMetrics::disabled(),
-        )
-        .await
-        .expect("an evicting Redis is a fine general-purpose cache"),
-    );
+    let cache: std::sync::Arc<dyn CacheBackend> =
+        connect_redis(&format!("redis://127.0.0.1:{port}/0"), 60)
+            .await
+            .expect("an evicting Redis is a fine general-purpose cache");
     cache.set_bytes("byte", b"v".to_vec(), Some(60)).await;
     assert_eq!(cache.get_bytes("byte").await, Some(b"v".to_vec()));
 
@@ -879,11 +896,9 @@ async fn an_acl_denying_info_memory_stops_only_require_no_eviction() {
         &["-info", "+info|server"],
     )
     .await;
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-        RedisCache::new(&url, 60, aster_forge_cache::CacheMetrics::disabled())
-            .await
-            .expect("Redis cache should connect"),
-    );
+    let cache: std::sync::Arc<dyn CacheBackend> = connect_redis(&url, 60)
+        .await
+        .expect("Redis cache should connect");
 
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let accepted = logs
@@ -931,11 +946,9 @@ async fn a_refused_pexpireat_still_leaves_an_expiring_bucket() {
     let url = acl_user(&mut conn, container.url(), &user, &["-pexpireat"]).await;
     let mut keys = GcraKeys::new(container.url());
     let fresh = keys.key("gcra-acl-pexpireat");
-    let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(
-        RedisCache::new(&url, 60, aster_forge_cache::CacheMetrics::disabled())
-            .await
-            .expect("Redis cache should connect"),
-    );
+    let cache: std::sync::Arc<dyn CacheBackend> = connect_redis(&url, 60)
+        .await
+        .expect("Redis cache should connect");
     let limiter = limiter_on(&cache).await;
     assert_eq!(
         limiter

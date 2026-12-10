@@ -3,6 +3,7 @@ use std::error::Error as _;
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 use super::{RedisEventBus, RedisEventBusError, redis_channel};
+use aster_forge_utils::url::CredentialedUrl;
 
 const EVENTS: ReverseDns = ReverseDns::new("com.astercosm.test.events");
 
@@ -13,12 +14,19 @@ const EVENTS: ReverseDns = ReverseDns::new("com.astercosm.test.events");
 #[test]
 fn a_tls_endpoint_opens_only_with_a_redis_tls_backend() {
     let endpoint = "rediss://cache.example:6380";
-    let compiled =
-        aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())).is_ok();
+    let compiled = aster_forge_redis::client(
+        &CredentialedUrl::Url(endpoint.into()),
+        "config_sync.endpoint",
+    )
+    .is_ok();
     if cfg!(feature = "redis-rustls") {
         assert!(compiled, "redis-rustls compiles a Redis TLS backend");
     }
-    let result = RedisEventBus::from_url(endpoint, EVENTS);
+    let result = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::from(endpoint),
+        "config_sync.endpoint",
+        EVENTS,
+    );
     if compiled {
         result.expect("a Redis TLS backend is compiled in");
         return;
@@ -50,7 +58,12 @@ fn the_channel_is_scoped_by_the_endpoint_database() {
             "com:astercosm:test:events:db15",
         ),
     ] {
-        let bus = RedisEventBus::from_url(url, EVENTS).expect("bus");
+        let bus = RedisEventBus::open(
+            &aster_forge_utils::url::CredentialedUrl::from(url),
+            "config_sync.endpoint",
+            EVENTS,
+        )
+        .expect("bus");
         assert_eq!(bus.channel(), channel, "{url}");
         assert_eq!(bus.topic(), &EVENTS);
     }
@@ -77,7 +90,12 @@ fn the_channel_reads_the_database_of_every_url_form() {
         ]);
     }
     for (url, channel) in forms {
-        let bus = RedisEventBus::from_url(url, EVENTS).expect("bus");
+        let bus = RedisEventBus::open(
+            &aster_forge_utils::url::CredentialedUrl::from(url),
+            "config_sync.endpoint",
+            EVENTS,
+        )
+        .expect("bus");
         assert_eq!(bus.channel(), channel, "{url}");
     }
 }
@@ -90,7 +108,11 @@ fn a_negative_database_is_refused_at_construction() {
         urls.push("unix:///run/redis.sock?db=-2");
     }
     for url in urls {
-        let Err(error) = RedisEventBus::from_url(url, EVENTS) else {
+        let Err(error) = RedisEventBus::open(
+            &aster_forge_utils::url::CredentialedUrl::from(url),
+            "config_sync.endpoint",
+            EVENTS,
+        ) else {
             panic!("{url} must be refused");
         };
         assert!(
@@ -124,10 +146,13 @@ fn channels_are_injective() {
 
 #[test]
 fn credentialed_bus_accepts_reserved_password_characters() {
-    let bus = RedisEventBus::from_credentials(
-        "redis://cache.example:6379/2?protocol=resp3",
-        None,
-        Some("#[]{}^+=*@:/?%\u{5bc6}\u{7801}"),
+    let bus = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::Credentials {
+            base_url: "redis://cache.example:6379/2?protocol=resp3".to_owned(),
+            username: None,
+            password: Some("#[]{}^+=*@:/?%\u{5bc6}\u{7801}".to_owned()),
+        },
+        "config_sync.endpoint",
         EVENTS,
     )
     .unwrap();
@@ -139,10 +164,13 @@ fn credentialed_bus_accepts_reserved_password_characters() {
 #[test]
 fn credentialed_bus_rejects_conflicting_userinfo_without_secret_leak() {
     let raw_password = "raw#event-secret";
-    let result = RedisEventBus::from_credentials(
-        "redis://existing@cache.example:6379/0",
-        Some("replacement"),
-        Some(raw_password),
+    let result = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::Credentials {
+            base_url: "redis://existing@cache.example:6379/0".to_owned(),
+            username: Some("replacement".to_owned()),
+            password: Some(raw_password.to_owned()),
+        },
+        "config_sync.endpoint",
         EVENTS,
     );
     let Err(error) = result else {
@@ -174,10 +202,13 @@ async fn an_unreachable_redis_is_a_typed_unavailable_driver_error() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("address").port();
     drop(listener);
-    let bus = RedisEventBus::from_credentials(
-        &format!("redis://127.0.0.1:{port}/0"),
-        None,
-        Some("hunter2"),
+    let bus = RedisEventBus::open(
+        &aster_forge_utils::url::CredentialedUrl::Credentials {
+            base_url: format!("redis://127.0.0.1:{port}/0"),
+            username: None,
+            password: Some("hunter2".to_owned()),
+        },
+        "config_sync.endpoint",
         EVENTS,
     )
     .expect("a valid endpoint");
