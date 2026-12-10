@@ -250,7 +250,7 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 
 外部认证 secret（OAuth/OIDC `state`、flow token、浏览器绑定 proof）只以 `aster_forge_crypto::TokenHash::of(..)` 的摘要保存和查询（SHA-256，64 位小写 hex，常量时间比较；用法见 [`aster_forge_crypto`](/crates/aster_forge_crypto/) 的「已存 secret 的摘要」一节）。#437 之前它在 `aster_forge_external_auth::normalize` 里，由 `state_hash`、`token_hash` 两个转发函数构造；这些路径已删除，没有 re-export，存储形式不变，不需要数据迁移。
 
-## 自定义 provider
+## Registry 入口与测试替换
 
 registry 的入口（#615）：`ExternalAuthProviderRegistry::new()`（本次构建编译进来的全部内置 driver）或进程级的 `default_registry()`；查找用 `get_driver`、`descriptor_for`、`descriptors`、`supported_kinds`、`contains`、`validate_provider_config`、`driver_for_provider`。provider kind 是封闭的六个值，没有给新 kind 的扩展点，所以原来的 `empty()`、`with_external_registrations`、`add`/`add_arc`、`register_arc`、`ensure_provider_supported`、`oidc()` 和错误 `DriverAlreadyRegistered` 已删除。`register(driver)` 替换某个 kind 的 driver，是产品测试换成假 driver 的方式：
 
