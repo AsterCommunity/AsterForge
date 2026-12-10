@@ -40,14 +40,14 @@ impl RuntimeLeaseStore for StandbyStore {
 
 #[tokio::test]
 async fn healthy_standby_is_ready_and_errors_loss_or_exit_are_not() {
-    let status = crate::TaskRuntimeStatus::default();
+    let status = crate::TaskRuntimeStatus::new();
     let running = status.start();
     let store = ObservedLeaseStore {
         inner: StandbyStore {
             fail: AtomicBool::new(true),
             stall_renewal: AtomicBool::new(false),
         },
-        status: Some(status.clone()),
+        status: status.clone(),
     };
     let claim = RuntimeLeaseClaim {
         lease_id: &aster_forge_utils::reverse_dns::ReverseDns::new("com.example.scheduler"),

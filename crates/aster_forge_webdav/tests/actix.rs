@@ -490,3 +490,16 @@ fn actix_response_drop_propagates_multistatus_cancellation() {
 
     assert!(cancellation.is_cancelled());
 }
+
+/// A streamed body (PUT) reaches the method runner chunk by chunk, never collected.
+#[actix_web::test]
+async fn a_streamed_body_arrives_chunk_by_chunk() {
+    let mut payload = payload_from_chunks(&[b"ab", b"c"]).await;
+    let chunks = aster_forge_webdav::transport::actix::body_stream(&mut payload)
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(
+        chunks,
+        [Ok(Bytes::from_static(b"ab")), Ok(Bytes::from_static(b"c"))]
+    );
+}

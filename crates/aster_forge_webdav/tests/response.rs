@@ -10,9 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aster_forge_webdav::{
     discovery::capability::{
         DavCapabilityDeclaration, DavCompatibilityCapabilities, DavComplianceClasses,
-        DavLockingCapability, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
-        DavResourceState, DavSearchCapabilities, DavWriteCapabilities, DavWritePrecondition,
-        plan_capabilities,
+        DavLockingCapability, DavPrivateUpdateRangeCapability, DavResourceState,
+        DavSearchCapabilities, DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
     },
     methods::conditional::DavConditionalPlanError,
     methods::property::propfind_xml_error_response,
@@ -166,7 +165,7 @@ impl DavMetaData for &TestRepresentation {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 
@@ -178,7 +177,7 @@ impl DavMetaData for &TestRepresentation {
         None
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 }
@@ -188,7 +187,7 @@ impl DavMetaData for &MultipartRepresentation {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 
@@ -204,7 +203,7 @@ impl DavMetaData for &MultipartRepresentation {
         Some("text/plain")
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(representation_time())
     }
 }
@@ -279,7 +278,7 @@ impl DavMetaData for Metadata<'_> {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(self.modified)
     }
 
@@ -295,7 +294,7 @@ impl DavMetaData for Metadata<'_> {
         Some(self.content_type)
     }
 
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::FsError> {
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
         Ok(self.modified)
     }
 }
@@ -385,11 +384,6 @@ fn plan_open<R: DavRepresentation>(
 }
 
 fn full_capability_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {
-    static PATCH_FORMATS: [DavPatchFormat; 1] = [DavPatchFormat {
-        media_type: "application/merge-patch+json",
-        body_policy: DavPatchBodyPolicy::Bounded { maximum: 4096 },
-        precondition: DavWritePrecondition::RequireStrongIfMatch,
-    }];
     plan_capabilities(DavCapabilityDeclaration {
         resource: DavResourceState::File,
         versioning: aster_forge_webdav::discovery::capability::DavVersioningCapabilities {
@@ -421,7 +415,9 @@ fn full_capability_snapshot() -> aster_forge_webdav::discovery::capability::DavC
             ms_author_via: true,
         },
         writes: DavWriteCapabilities {
-            patch: DavPatchCapability::Formats(&PATCH_FORMATS),
+            private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
+                precondition: DavWritePrecondition::RequireStrongIfMatch,
+            },
             ..DavWriteCapabilities::default()
         },
         compliance: DavComplianceClasses {

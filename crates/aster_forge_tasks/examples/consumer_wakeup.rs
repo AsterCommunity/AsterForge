@@ -1,12 +1,14 @@
-//! Run with `RUST_LOG=info,aster_forge_tasks=trace` and `--features runtime`.
+//! Run with `RUST_LOG=info,aster_forge_tasks=trace` and `--features runtime-component`.
 //! The in-memory queue stands in for product persistence; it is not a durable store.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aster_forge_runtime::RuntimeComponentRegistry;
 use aster_forge_tasks::{
-    TaskConsumer, TaskConsumerConfig, TaskDispatchOutcome, TaskRuntimeStatus, TaskWakeup,
-    run_task_consumer,
+    BackgroundTaskComponent, TaskConsumer, TaskConsumerConfig, TaskDispatchOutcome,
+    TaskRuntimeStatus, TaskWakeup,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -18,7 +20,6 @@ struct Queue {
     stop: CancellationToken,
 }
 
-#[async_trait::async_trait]
 impl TaskConsumer for Queue {
     type Task = u64;
     type Error = std::io::Error;
@@ -34,32 +35,41 @@ impl TaskConsumer for Queue {
     fn wakeup(&self) -> &TaskWakeup {
         &self.wakeup
     }
-    async fn claim(&self, available: usize) -> Result<Vec<u64>, Self::Error> {
-        let mut pending = self
-            .pending
-            .lock()
-            .map_err(|_| std::io::Error::other("queue unavailable"))?;
-        Ok(if available > 0 {
-            pending.pop().into_iter().collect()
-        } else {
-            Vec::new()
-        })
+    // An in-memory queue answers at once: plain functions returning a ready future. A store
+    // with I/O writes `async fn`.
+    fn claim(
+        &self,
+        available: usize,
+    ) -> impl Future<Output = Result<Vec<u64>, Self::Error>> + Send {
+        std::future::ready(
+            self.pending
+                .lock()
+                .map_err(|_| std::io::Error::other("queue unavailable"))
+                .map(|mut pending| {
+                    if available > 0 {
+                        pending.pop().into_iter().collect()
+                    } else {
+                        Vec::new()
+                    }
+                }),
+        )
     }
-    async fn execute(
+    fn execute(
         &self,
         task: u64,
         _: CancellationToken,
-    ) -> Result<TaskDispatchOutcome, Self::Error> {
+    ) -> impl Future<Output = Result<TaskDispatchOutcome, Self::Error>> + Send {
         aster_forge_logging::info!(task_id = task, lane = self.name, "example task completed");
         self.stop.cancel();
-        Ok(TaskDispatchOutcome::succeeded())
+        std::future::ready(Ok(TaskDispatchOutcome::succeeded()))
     }
-    async fn release_unstarted(&self, task: u64) -> Result<(), Self::Error> {
-        self.pending
-            .lock()
-            .map_err(|_| std::io::Error::other("queue unavailable"))?
-            .push(task);
-        Ok(())
+    fn release_unstarted(&self, task: u64) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(
+            self.pending
+                .lock()
+                .map_err(|_| std::io::Error::other("queue unavailable"))
+                .map(|mut pending| pending.push(task)),
+        )
     }
 }
 
@@ -83,37 +93,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         wakeup: wakeup.clone(),
         stop: stop.clone(),
     };
-    let statuses = [TaskRuntimeStatus::default(), TaskRuntimeStatus::default()];
-    let producer_statuses = statuses.clone();
-    let producer_queue = second.pending.clone();
-    let producer = async move {
-        while !producer_statuses.iter().all(TaskRuntimeStatus::ready) {
-            tokio::task::yield_now().await;
-        }
-        producer_queue
-            .lock()
-            .map_err(|_| std::io::Error::other("queue unavailable"))?
-            .push(1);
-        wakeup.notify();
-        Ok::<_, std::io::Error>(())
-    };
-    let (archive, fallback, enqueue) = tokio::join!(
-        run_task_consumer(
-            first,
-            stop.clone(),
-            TaskConsumerConfig::default(),
-            statuses[0].clone()
-        ),
-        run_task_consumer(
-            second,
-            stop,
-            TaskConsumerConfig::default(),
-            statuses[1].clone()
-        ),
-        producer,
-    );
-    archive?;
-    fallback?;
-    enqueue?;
+    let component = BackgroundTaskComponent::new("consumers")
+        .consumer(first, TaskConsumerConfig::default())
+        .consumer(second.clone(), TaskConsumerConfig::default());
+    let statuses = component.consumer_statuses();
+    let mut registry = RuntimeComponentRegistry::new();
+    registry.register_bundle(component);
+    while !statuses.iter().all(TaskRuntimeStatus::ready) {
+        tokio::task::yield_now().await;
+    }
+    second
+        .pending
+        .lock()
+        .map_err(|_| std::io::Error::other("queue unavailable"))?
+        .push(1);
+    wakeup.notify();
+    // The fallback lane runs the task, then asks to stop.
+    stop.cancelled().await;
+    if registry.shutdown().await.has_failures() {
+        return Err(std::io::Error::other("consumer shutdown failed").into());
+    }
     Ok(())
 }

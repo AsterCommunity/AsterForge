@@ -106,14 +106,15 @@ struct RecordingVersionControlPort {
     result: Result<DavVersionControlResult, DavWriteError>,
 }
 
-#[async_trait]
 impl DavVersionControlPort for RecordingVersionControlPort {
-    async fn version_control(
+    fn version_control(
         &self,
         plan: DavVersionControlPlan,
-    ) -> Result<DavVersionControlResult, DavWriteError> {
-        self.seen.lock().expect("recording lock").push(plan);
-        self.result.clone()
+    ) -> impl Future<Output = Result<DavVersionControlResult, DavWriteError>> + Send {
+        std::future::ready({
+            self.seen.lock().expect("recording lock").push(plan);
+            self.result.clone()
+        })
     }
 }
 
@@ -139,6 +140,7 @@ fn version_control_executor_passes_the_plan_once_and_preserves_its_error() {
         DavWriteError::from(DavBackendError::new(DavBackendErrorKind::Conflict)),
         DavLockRefusal::TokenNotSubmitted {
             lock_root: DavPath::new("/locked/").expect("lock root"),
+            checked: DavPath::new("/locked/").expect("checked resource"),
         }
         .into(),
     ] {

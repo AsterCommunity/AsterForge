@@ -138,23 +138,38 @@ pub(super) async fn the_allowance_of_new_links_and_repeats(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 1, "assumed", "active").await;
+    // Each mail as it was queued: the next one supersedes it while it is unsent (#149).
+    let mut queued = Vec::new();
     for minute in 0..4 {
         world.clock.set(at(T0 + 60 * minute));
         deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+        let mails = world.mails().await;
+        if mails.len() > queued.len() {
+            queued.push(mails.last().expect("a mail").clone());
+        }
     }
-    let mails = world.mails().await;
     assert_eq!(
-        mails.len(),
+        queued.len(),
         3,
         "a new link, two repeats, then the allowance is used up"
     );
     assert_eq!(
-        mails.iter().map(|sent| sent.repeat).collect::<Vec<_>>(),
+        queued.iter().map(|sent| sent.repeat).collect::<Vec<_>>(),
         [false, true, true]
     );
     assert!(
-        mails.iter().all(|sent| sent.link == mails[0].link),
+        queued.iter().all(|sent| sent.link == queued[0].link),
         "the same link each time"
+    );
+    assert_eq!(
+        world
+            .mails()
+            .await
+            .iter()
+            .map(|sent| sent.superseded)
+            .collect::<Vec<_>>(),
+        [true, true, false],
+        "only the newest is left to send"
     );
     assert_eq!(
         world.reset_slots(1).await,

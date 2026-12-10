@@ -17,10 +17,11 @@ use super::{
     ScheduledTaskClaim, ScheduledTaskClaimRenewal, ScheduledTaskCompletion, ScheduledTaskStore,
 };
 use crate::runtime::loops::panic_payload_message;
-use crate::{RecordedTaskHooks, ScheduledTaskKey, periodic_sleep_duration};
+use crate::runtime::loops::periodic_sleep_duration;
+use crate::{RecordedTaskHooks, ScheduledTaskKey};
 
 /// Configuration for one scheduled periodic runtime task worker.
-pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn> {
+pub(crate) struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn> {
     /// Product task identifier.
     pub name: Name,
     /// The task's namespace and name in the scheduled task catalog.
@@ -56,7 +57,7 @@ pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn
 /// [`scheduled_claim_renew_interval`] ticks, so a task that outlives `claim_ttl` is not reclaimed
 /// and executed twice by another runtime. Renewal failures never abort the task body: a lost
 /// claim only stops the renewal loop, and completion still guards on ownership.
-pub async fn run_scheduled_periodic_task<
+pub(crate) async fn run_scheduled_periodic_task<
     Name,
     State,
     Store,
@@ -129,7 +130,7 @@ pub async fn run_scheduled_periodic_task<
 /// leave one renewal before expiry. The floor keeps `tokio::time::interval`
 /// away from a zero period for pathological TTLs.
 #[must_use]
-pub fn scheduled_claim_renew_interval(claim_ttl: Duration) -> Duration {
+pub(crate) fn scheduled_claim_renew_interval(claim_ttl: Duration) -> Duration {
     (claim_ttl / 3).max(Duration::from_millis(10))
 }
 
@@ -139,7 +140,7 @@ pub fn scheduled_claim_renew_interval(claim_ttl: Duration) -> Duration {
 /// predicate no longer matches (another runtime reclaimed the firing), so the
 /// loop stops; `Err(_)` is logged and retried on the next tick. The loop never
 /// aborts the running task body — completion still guards on ownership.
-pub async fn run_scheduled_claim_renewal_loop<Store>(
+pub(crate) async fn run_scheduled_claim_renewal_loop<Store>(
     store: Store,
     claim: ScheduledTaskClaim,
     claim_ttl: Duration,
