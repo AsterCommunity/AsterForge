@@ -243,8 +243,7 @@ pub(super) async fn an_unstarted_claim_is_released(backend: Backend) {
 pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store =
-        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let row = enqueue(&store, &db, request("taken@example.com"))
         .await
         .expect("enqueue")
