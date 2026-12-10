@@ -269,11 +269,6 @@ impl RowLock {
 ///
 /// See the [module documentation](self) for the `SQLite` semantics.
 pub trait LockingSelect<E: EntityTrait>: Sized {
-    /// Applies `FOR UPDATE` when the backend supports row locks and leaves
-    /// the query unchanged on `SQLite`.
-    #[must_use]
-    fn for_update_on(self, backend: DatabaseBackend) -> Self;
-
     /// Loads at most one row and locks it for the rest of the transaction `txn`; the witness
     /// borrows `txn`.
     ///
@@ -298,24 +293,31 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send;
 }
 
-impl<E: EntityTrait> LockingSelect<E> for Select<E> {
-    fn for_update_on(self, backend: DatabaseBackend) -> Self {
-        if supports_row_locks(backend) {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "the backend-aware locking primitive itself"
-            )]
-            self.lock_exclusive()
-        } else {
-            self
-        }
+/// `query` with `FOR UPDATE` when `backend` takes row locks, unchanged on `SQLite`. Crate-private
+/// (#611): a locking query run anywhere but [`LockingSelect`] would lock without a transaction
+/// and without a witness, so callers outside this crate lock through `one_for_update` and
+/// `all_for_update`, which take `&impl InTransaction` and return [`Locked`].
+pub(crate) fn for_update_on<E: EntityTrait>(
+    query: Select<E>,
+    backend: DatabaseBackend,
+) -> Select<E> {
+    if supports_row_locks(backend) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the backend-aware locking primitive itself"
+        )]
+        query.lock_exclusive()
+    } else {
+        query
     }
+}
 
+impl<E: EntityTrait> LockingSelect<E> for Select<E> {
     fn one_for_update<T: InTransaction>(
         self,
         txn: &T,
     ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
-        let query = self.for_update_on(txn.get_database_backend());
+        let query = for_update_on(self, txn.get_database_backend());
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
         async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
@@ -326,7 +328,7 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
-        let query = self.for_update_on(txn.get_database_backend());
+        let query = for_update_on(self, txn.get_database_backend());
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
         async move {

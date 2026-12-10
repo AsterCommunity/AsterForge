@@ -4,7 +4,7 @@
 //! one method or one rule across methods.
 
 use aster_forge_webdav::ports::backend::DavEntityTag;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -102,7 +102,7 @@ impl DavDirectoryEntry for Entry {
 #[derive(Debug, Default)]
 struct Enumerator {
     entries: BTreeMap<String, Vec<Entry>>,
-    failures: BTreeSet<String>,
+    failures: BTreeMap<String, DavBackendErrorKind>,
     /// Every collection the walk named, in order; a [`Listed`] indexes it.
     named: Mutex<Vec<String>>,
     /// The naming each page request carried.
@@ -122,8 +122,13 @@ impl Enumerator {
         self
     }
 
-    fn failing(mut self, path: &str) -> Self {
-        self.failures.insert(path.to_owned());
+    fn failing(self, path: &str) -> Self {
+        self.refusing(path, DavBackendErrorKind::Internal)
+    }
+
+    /// Reading `path` fails with `kind`.
+    fn refusing(mut self, path: &str, kind: DavBackendErrorKind) -> Self {
+        self.failures.insert(path.to_owned(), kind);
         self
     }
 
@@ -170,8 +175,8 @@ impl DavDirectoryEnumerator for Enumerator {
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     {
         self.pages.lock().unwrap().push(request.collection.naming);
-        if self.failures.contains(request.collection.path.as_str()) {
-            return std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Internal)));
+        if let Some(kind) = self.failures.get(request.collection.path.as_str()) {
+            return std::future::ready(Err(DavBackendError::new(*kind)));
         }
         let entries = self
             .entries

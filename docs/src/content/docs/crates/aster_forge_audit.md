@@ -143,7 +143,7 @@ aster_forge_audit_logs
 表和全部索引由本 crate 的迁移集合创建。产品 extend 它，启动时走 `run_product_migrations`，再用返回的 `ForgeReady` 构造 store：
 
 ```rust
-use aster_forge_db::ForgeStore;
+use aster_forge_db::schema::ForgeStore;
 
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_audit::migrations());

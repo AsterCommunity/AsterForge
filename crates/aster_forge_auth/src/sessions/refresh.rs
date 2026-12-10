@@ -269,14 +269,14 @@ fn judge(
 }
 
 /// What every pair of one session carries.
-struct PairOf<'a> {
-    account: &'a crate::accounts::Account,
-    session: &'a crate::SessionId,
-    restriction: crate::tokens::Restriction,
+pub(super) struct PairOf<'a> {
+    pub(super) account: &'a crate::accounts::Account,
+    pub(super) session: &'a crate::SessionId,
+    pub(super) restriction: crate::tokens::Restriction,
 }
 
 impl PairOf<'_> {
-    fn claims(
+    pub(super) fn claims(
         &self,
         refresh_jti: RefreshJti,
         issued_at: DateTime<Utc>,

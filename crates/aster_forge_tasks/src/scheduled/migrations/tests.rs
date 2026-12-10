@@ -79,7 +79,7 @@ fn the_set_is_the_tasks_domain_with_its_entries() {
     assert_eq!(set.domain().to_string(), "com.astercosm.forge.tasks");
     assert!(
         set.domain()
-            .is_within(&aster_forge_db::schema::ReverseDns::new(
+            .is_within(&aster_forge_utils::reverse_dns::ReverseDns::new(
                 "com.astercosm.forge"
             ))
     );

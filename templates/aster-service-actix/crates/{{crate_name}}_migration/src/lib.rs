@@ -54,7 +54,7 @@ pub fn forge_migrations() -> aster_forge_db_migration::ForgeMigrations {
 pub async fn run(
     db: &sea_orm_migration::sea_orm::DatabaseConnection,
     clock: aster_forge_db::clock::Clock,
-) -> Result<aster_forge_db_migration::ForgeReady, aster_forge_db_migration::ForgeMigrationsError> {
+) -> Result<aster_forge_db::schema::ForgeReady, aster_forge_db_migration::ForgeMigrationsError> {
     aster_forge_db_migration::run_product_migrations::<Migrator>(
         db,
         forge_migrations(),

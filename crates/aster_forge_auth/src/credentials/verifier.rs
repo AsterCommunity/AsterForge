@@ -366,19 +366,50 @@ impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
     }
 }
 
+/// A new password's hash that the verifier made, within the password limit a sign-in checks
+/// ([`CredentialVerifier::hash_new_password`]): the only kind of hash an account's password is set
+/// to (a reset, an administrator's temporary password), so no account gets a password its
+/// sign-in would refuse unhashed. `Debug` hides it. Feature `flows`: only the account flows set a
+/// password.
+#[cfg(feature = "flows")]
+pub struct NewPasswordHash(PasswordHash);
+
+#[cfg(feature = "flows")]
+impl NewPasswordHash {
+    pub(crate) const fn hash(&self) -> &PasswordHash {
+        &self.0
+    }
+}
+
+#[cfg(feature = "flows")]
+impl std::fmt::Debug for NewPasswordHash {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NewPasswordHash(..)")
+    }
+}
+
+#[cfg(feature = "flows")]
 impl<P> CredentialVerifier<P> {
-    /// Hashes a new password with the verifier's runtime and policy, as the account flows' reset
-    /// sets it: `None` when it is longer than the password limit, which a sign-in would refuse
-    /// unhashed too.
-    #[cfg(feature = "flows")]
-    pub(crate) async fn hash_new_password(
+    /// Hashes a new password with the verifier's runtime and policy, outside any lock: `None`
+    /// when it is longer than the password limit, which a sign-in would refuse unhashed too (the
+    /// product checks its own rules, a minimum length say, before). The one way to set an
+    /// account's password: a reset hashes with it, and an administrator's temporary password
+    /// (`AdminChange::TemporaryPassword`) takes its result.
+    ///
+    /// # Errors
+    ///
+    /// The [`PasswordWorkError`] when the hash workers are closed or failed.
+    pub async fn hash_new_password(
         &self,
         password: &str,
-    ) -> Result<Option<PasswordHash>, PasswordWorkError> {
+    ) -> Result<Option<NewPasswordHash>, PasswordWorkError> {
         if !CredentialLimits::within(password, self.limits.max_password_bytes) {
             return Ok(None);
         }
-        self.hasher.hash_password(password).await.map(Some)
+        self.hasher
+            .hash_password(password)
+            .await
+            .map(|hash| Some(NewPasswordHash(hash)))
     }
 }
 

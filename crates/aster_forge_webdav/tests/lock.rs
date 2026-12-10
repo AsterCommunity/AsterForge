@@ -46,10 +46,9 @@ fn bob() -> DavPrincipal {
 
 /// A `method` request to `path` with `headers`, parsed as a transport does.
 fn head(method: DavMethod, path: &str, headers: &[(&str, &str)]) -> DavRequestHead {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     let mut map = HeaderMap::new();
@@ -863,7 +862,7 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
 
     let failed = write_error_response(
         PREFIX,
-        &DavBackendError::new(DavBackendErrorKind::InsufficientStorage).into(),
+        &DavBackendError::new(DavBackendErrorKind::QuotaExceeded).into(),
     );
     assert_eq!(failed.status, StatusCode::INSUFFICIENT_STORAGE);
 }
