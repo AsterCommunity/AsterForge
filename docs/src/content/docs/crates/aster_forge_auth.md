@@ -806,7 +806,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个得到"登录再关联"，不会出错；用户名最多试 5 个 | `two_first_callbacks_create_one_account`（PostgreSQL、MySQL） |
 | O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged` |
 | O55 | 邮件步骤的链接被别处打开（邮件扫描器、另一个浏览器） | 防 | 链接绑定待定流程，确认还要发起浏览器的 cookie；别处回答"在开始的窗口里粘贴"，什么都不写 | `the_confirmation_is_refused` |
-| O56 | 邮件步骤淹没一个邮箱 | 防 | 按身份和按地址各每分钟 1 封、每天 3 封；身份用完回答 429，地址用完回答一样但不铸链接、不寄信。**残余，待 47 接受**：地址额度是所有身份共享的，有三个免费 IdP 账号的人一天内就能让受害者的邮件步骤只回答"已寄出"而收不到信，和 O43 是同一个取舍 | `the_ask_is_refused_and_limited` |
+| O56 | 邮件步骤淹没一个邮箱；共享的地址额度被别人用完 | 防；残余接受 | 按身份和按地址各每分钟 1 封、每天 3 封；身份用完回答 429，地址用完回答一样但不铸链接、不寄信。**残余，接受（47，2026-12-10）**：地址额度是所有身份共享的，有三个免费 IdP 账号的人一天内就能让受害者的邮件步骤只回答"已寄出"而收不到信。最坏情况是一条注册路径晚一天，不会接管账号；和 O43、O57 是同一个取舍 | `the_ask_is_refused_and_limited` |
 | O57 | 邮件步骤暴露地址是否已注册 | 防 | 请求不读账号，回答只取决于身份和流程；只有打开了寄到这个邮箱的链接的人才得知"登录再关联"。两种"已寄出"写入一样（流程都延长），只在时间上不同，最多透露"这个地址的邮件步骤额度用完了" | `the_ask_is_refused_and_limited`、`an_address_with_an_account_signs_in_to_link` |
 | O58 | 邮箱确认把身份关联到已有账号（邮箱即关联） | 防 | 确认只建新账号；地址已有账号时回答登录再关联，链接不消费，什么都不关联 | `an_address_with_an_account_signs_in_to_link` |
 | O59 | 关联页把身份关联到别人的或旧的会话的账号 | 防 | 需要 10 分钟内登录过的会话、发起浏览器里存活的待定流程、能登录的账号（与经 provider 登录同一准入）；provider 有域名列表时，provider 的地址和账号自己的地址都必须在列表里（Drive 的规则）；完成和拒绝只接受带产品 CSRF token 的 POST（`Lax` cookie 会跟着顶层 GET）；给账号地址寄"新的登录方式"通知并记审计 | `a_recent_session_links`、`the_link_is_refused`、`the_account_and_the_flow_must_allow_it` |
