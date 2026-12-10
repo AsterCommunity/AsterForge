@@ -1,5 +1,5 @@
 //! Axum CSRF adapter with explicit product route, source and error boundaries.
-use crate::csrf::{CsrfError, CsrfTokenNames, RequestSourceMode};
+use crate::csrf::{CsrfError, CsrfTokenNames, RequestSourcePolicy};
 use axum::{
     extract::{Request, State},
     middleware::Next,
@@ -7,19 +7,6 @@ use axum::{
 };
 use http::{HeaderMap, header};
 use std::sync::Arc;
-
-/// Runtime source policy supplied by product configuration.
-#[derive(Clone)]
-pub struct RequestSourcePolicy {
-    /// Trusted canonical request scheme (e.g. configured HTTPS), not raw forwarded headers.
-    pub scheme: String,
-    /// Trusted canonical host/authority; product validates proxy provenance before using it.
-    pub host: String,
-    /// Already-normalized public site origins.
-    pub public_site_origins: Vec<String>,
-    /// Whether a trusted Origin/Referer is mandatory.
-    pub mode: RequestSourceMode,
-}
 
 /// Checks that the request's CSRF cookie and header under `names` match
 /// ([`CsrfTokenNames::default`] for the default names), with the shared constant-time
@@ -46,8 +33,9 @@ pub fn ensure_double_submit_token(
     )
 }
 
-/// Checks request source headers against explicit trusted scheme/host and public origins.
-/// Opaque non-UTF8 headers are invalid, including in optional mode.
+/// Checks the source headers of a request against `policy`, the product's trusted request
+/// origin and public origins ([`RequestSourcePolicy`]), like the Actix adapter. Opaque non-UTF-8
+/// headers are invalid, including in optional mode.
 ///
 /// # Errors
 /// Returns a classified error for malformed, missing or untrusted source values.
@@ -55,24 +43,21 @@ pub fn ensure_request_source_allowed(
     headers: &HeaderMap,
     policy: &RequestSourcePolicy,
 ) -> crate::csrf::Result<()> {
-    let origin = crate::csrf::request_origin(&policy.scheme, &policy.host)?;
     let value = |name| {
         headers
             .get(name)
             .map(|value| value.to_str().unwrap_or("\u{fffd}"))
     };
-    crate::csrf::ensure_headers_allowed(
+    crate::csrf::ensure_request_source(
         value("origin"),
         value("referer"),
         value("sec-fetch-site"),
-        &origin,
-        &policy.public_site_origins,
-        policy.mode,
+        policy,
     )
 }
 
 type Predicate = dyn Fn(&Request) -> bool + Send + Sync;
-type SourceResolver = dyn Fn(&Request) -> Result<RequestSourcePolicy, Box<Response>> + Send + Sync;
+type SourceResolver = dyn Fn(&Request) -> Result<RequestSourcePolicy, Response> + Send + Sync;
 type ErrorMapper = dyn Fn(CsrfError) -> Response + Send + Sync;
 
 /// State for `from_fn_with_state(config, csrf)`. Product predicates decide cookie authentication.
@@ -89,7 +74,7 @@ impl CsrfConfig {
     pub fn new<P, S, M>(names: CsrfTokenNames, protect: P, source: S, map_error: M) -> Self
     where
         P: Fn(&Request) -> bool + Send + Sync + 'static,
-        S: Fn(&Request) -> Result<RequestSourcePolicy, Box<Response>> + Send + Sync + 'static,
+        S: Fn(&Request) -> Result<RequestSourcePolicy, Response> + Send + Sync + 'static,
         M: Fn(CsrfError) -> Response + Send + Sync + 'static,
     {
         Self {
@@ -106,7 +91,7 @@ pub async fn csrf(State(config): State<CsrfConfig>, request: Request, next: Next
     if crate::csrf::is_unsafe_method(request.method()) && (config.protect)(&request) {
         let policy = match (config.source)(&request) {
             Ok(policy) => policy,
-            Err(response) => return *response,
+            Err(response) => return response,
         };
         let result = ensure_request_source_allowed(request.headers(), &policy)
             .and_then(|()| ensure_double_submit_token(request.headers(), &config.names));

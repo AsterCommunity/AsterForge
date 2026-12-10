@@ -19,7 +19,7 @@
 //!   emails, or other normalized business keys (see [`NormalizedStringRateLimiter`](crate::rate_limit::NormalizedStringRateLimiter)).
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use actix_web::body::EitherBody;
@@ -31,7 +31,7 @@ use aster_forge_utils::net::TrustedProxies;
 use futures::future::{LocalBoxFuture, Ready, err, ok};
 use governor::clock::{Clock, DefaultClock};
 
-use crate::rate_limit::{RateLimitKey, RateLimitTier};
+use crate::rate_limit::{RateLimitKey, RateLimitRejection, RateLimitTier};
 use crate::rate_limit::{RateLimitRefusal, TierLimiter};
 
 /// Product-neutral contract for deriving a rate-limit key from a request and
@@ -54,14 +54,15 @@ pub trait RateLimitKeyExtractor: Send + Sync + 'static {
     /// error's own response rendering.
     fn extract_key(&self, req: &ServiceRequest) -> Result<Self::Key, Error>;
 
-    /// Builds the response returned when the key exceeds its quota.
-    ///
-    /// `retry_after_seconds` is the rounded-up wait time (always at least 1).
-    /// The provided builder is already initialized with `429 Too Many Requests`;
-    /// implementations may override the status.
+    /// Builds the response returned when the request is refused: the same
+    /// [`RateLimitRejection`] the Axum mapper receives, with its rounded-up wait
+    /// ([`RateLimitRejection::retry_after_seconds`], at least 1) and its reason (the quota is
+    /// spent, or there was no decision: [`RateLimitRejection::reason`]).
+    /// The provided builder is already initialized with `429 Too Many Requests` and
+    /// `Retry-After`; implementations may override the status.
     fn exceed_rate_limit_response(
         &self,
-        retry_after_seconds: u64,
+        rejection: RateLimitRejection,
         response: HttpResponseBuilder,
     ) -> HttpResponse;
 }
@@ -198,10 +199,10 @@ where
         let limiter = Arc::clone(&self.config.limiter);
         Box::pin(async move {
             if let Err(rejection) = limiter.check(&key).await {
-                let retry_after = rejection.retry_after_seconds();
                 let mut response = HttpResponse::TooManyRequests();
-                response.insert_header(("Retry-After", retry_after.to_string()));
-                let response = extractor.exceed_rate_limit_response(retry_after, response);
+                response
+                    .insert_header(("Retry-After", rejection.retry_after_seconds().to_string()));
+                let response = extractor.exceed_rate_limit_response(rejection, response);
                 let (http_req, _) = req.into_parts();
                 return Ok(ServiceResponse::new(http_req, response).map_into_right_body());
             }
@@ -214,7 +215,7 @@ where
 }
 
 type RejectionResponseFactory =
-    dyn Fn(u64, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static;
+    dyn Fn(RateLimitRejection, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static;
 
 /// Trusted-proxy-aware IP key extractor.
 ///
@@ -225,7 +226,8 @@ type RejectionResponseFactory =
 /// chains fall back to the direct peer address.
 ///
 /// Deployments without a peer address (e.g. Unix domain sockets) fall back to
-/// `127.0.0.1`, so every client shares one rate-limit bucket and a single
+/// [`MISSING_PEER_KEY`](crate::client_ip::MISSING_PEER_KEY), as the Axum limiter does, so every
+/// client shares one rate-limit bucket and a single
 /// burst rejects all of them. Products serving over UDS should disable IP
 /// rate limiting or use [`NormalizedStringRateLimiter`](crate::rate_limit::NormalizedStringRateLimiter) business keys instead.
 #[derive(Clone)]
@@ -262,14 +264,14 @@ impl TrustedProxyIpKeyExtractor {
 
     /// Uses a product-provided response factory when the request exceeds its quota.
     ///
-    /// The factory receives the retry delay in whole seconds and the response builder
-    /// initialized with `429 Too Many Requests`. Products can use this to preserve
+    /// The factory receives the [`RateLimitRejection`] (wait and reason, as the Axum mapper does)
+    /// and the response builder initialized with `429 Too Many Requests` and `Retry-After`. Products can use this to preserve
     /// their response envelope and error code without reimplementing trusted-proxy
     /// extraction.
     #[must_use]
     pub fn with_rejection_response<F>(mut self, factory: F) -> Self
     where
-        F: Fn(u64, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
+        F: Fn(RateLimitRejection, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
     {
         self.rejection_response = Some(Arc::new(factory));
         self
@@ -292,24 +294,23 @@ impl RateLimitKeyExtractor for TrustedProxyIpKeyExtractor {
     type Key = IpAddr;
 
     fn extract_key(&self, req: &ServiceRequest) -> Result<Self::Key, Error> {
-        // A localhost fallback is a bucket key, never proof that a proxy sent these headers.
-        Ok(req
-            .peer_addr()
-            .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |socket| {
-                self.real_ip(req, socket.ip())
-            }))
+        // A missing-peer key is a bucket key, never proof that a proxy sent these headers.
+        Ok(
+            crate::client_ip::actix::client_ip(req.request(), &self.trusted)
+                .unwrap_or(crate::client_ip::MISSING_PEER_KEY),
+        )
     }
 
     fn exceed_rate_limit_response(
         &self,
-        retry_after: u64,
+        rejection: RateLimitRejection,
         mut response: HttpResponseBuilder,
     ) -> HttpResponse {
         if let Some(factory) = &self.rejection_response {
-            return factory(retry_after, response);
+            return factory(rejection, response);
         }
+        let retry_after = rejection.retry_after_seconds();
         response
-            .insert_header(("Retry-After", retry_after.to_string()))
             .content_type(ContentType::plaintext())
             .body(format!("Too many requests, retry in {retry_after}s"))
     }
@@ -338,7 +339,7 @@ pub fn build_ip_rate_limit_config_with_rejection_response<F>(
     rejection_response: F,
 ) -> RateLimiterConfig<TrustedProxyIpKeyExtractor>
 where
-    F: Fn(u64, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
+    F: Fn(RateLimitRejection, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
 {
     RateLimiterConfig::new(
         limiter,

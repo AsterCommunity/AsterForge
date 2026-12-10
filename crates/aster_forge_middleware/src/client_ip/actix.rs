@@ -6,8 +6,30 @@
 
 use std::net::IpAddr;
 
+use actix_web::HttpRequest;
 use actix_web::http::header::HeaderMap;
 use aster_forge_utils::net::TrustedProxies;
+
+/// The connection's direct peer (`HttpRequest::peer_addr`), never a header; `None` on a Unix
+/// socket. Middleware on a `ServiceRequest` passes `req.request()`.
+#[must_use]
+pub fn direct_peer(request: &HttpRequest) -> Option<IpAddr> {
+    request.peer_addr().map(|peer| peer.ip())
+}
+
+/// The request's client IP: the direct peer, or behind a trusted proxy the `X-Forwarded-For`
+/// hop; `None` without a peer, whatever the headers say.
+#[must_use]
+pub fn client_ip(request: &HttpRequest, trusted: &TrustedProxies) -> Option<IpAddr> {
+    crate::client_ip::client_ip(
+        direct_peer(request),
+        request
+            .headers()
+            .get_all("x-forwarded-for")
+            .map(|value| value.to_str().ok()),
+        trusted,
+    )
+}
 
 /// Resolves the client IP from Actix headers, a direct peer IP, and the trusted proxy list.
 ///

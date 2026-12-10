@@ -14,7 +14,9 @@ use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
 use aster_forge_middleware::csrf::actix as csrf;
-use aster_forge_middleware::csrf::{CsrfTokenNames, RequestSourceMode, is_unsafe_method};
+use aster_forge_middleware::csrf::{
+    CsrfTokenNames, RequestSourceMode, RequestSourcePolicy, is_unsafe_method,
+};
 use aster_forge_middleware::rate_limit::actix::{
     RateLimit, build_ip_rate_limit_config_with_rejection_response,
 };
@@ -35,7 +37,9 @@ use std::{
 struct AppState {
     cors: RwLock<Arc<RuntimeCorsPolicy>>,
     csrf_names: CsrfTokenNames,
-    public_origins: Vec<String>,
+    /// The trusted request origin and public origins, from configuration: never the request's
+    /// `Host` or forwarded headers.
+    request_source: RequestSourcePolicy,
 }
 
 fn cors_error(error: &CorsMiddlewareError) -> Error {
@@ -65,6 +69,8 @@ fn runtime_cors() -> RuntimeCors {
             |path| path == "/health",
             |error| cors_error(&error),
         )
+        // The service's own origin, from configuration: same-origin requests pass.
+        .request_origin(|_| Ok(Some("http://127.0.0.1:3000".to_owned())))
         .rejection_response(|_| {
             HttpResponse::Forbidden().json(serde_json::json!({"code": "example.cors_denied"}))
         })
@@ -81,13 +87,9 @@ fn protect_write(request: &ServiceRequest) -> Result<(), Error> {
     let state = request
         .app_data::<web::Data<AppState>>()
         .ok_or_else(|| actix_web::error::ErrorInternalServerError("missing example state"))?;
-    csrf::ensure_request_source_allowed(
-        request.request(),
-        &state.public_origins,
-        RequestSourceMode::Required,
-    )
-    .and_then(|()| csrf::ensure_double_submit_token(request.request(), &state.csrf_names))
-    .map_err(|error| actix_web::error::ErrorForbidden(format!("CSRF: {:?}", error.kind())))
+    csrf::ensure_request_source_allowed(request.request(), &state.request_source)
+        .and_then(|()| csrf::ensure_double_submit_token(request.request(), &state.csrf_names))
+        .map_err(|error| actix_web::error::ErrorForbidden(format!("CSRF: {:?}", error.kind())))
 }
 
 #[actix_web::main]
@@ -101,7 +103,12 @@ async fn main() -> io::Result<()> {
         })),
         csrf_names: CsrfTokenNames::new("example_csrf", "X-Example-CSRF")
             .map_err(io::Error::other)?,
-        public_origins: vec!["http://localhost:5173".into()],
+        request_source: RequestSourcePolicy {
+            scheme: "http".into(),
+            host: "127.0.0.1:3000".into(),
+            public_site_origins: vec!["http://localhost:5173".into()],
+            mode: RequestSourceMode::Required,
+        },
     });
     // The process's one time source, built once: the same `Arc` goes to
     // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).
@@ -135,10 +142,12 @@ async fn main() -> io::Result<()> {
         ),
         // A product deserializes this from its configuration; an invalid entry refuses startup.
         TrustedProxies::default(),
-        |wait, mut response| {
-            response
-                .insert_header(("retry-after", wait.to_string()))
-                .json(serde_json::json!({"code": "example_limit", "retry_after": wait}))
+        |rejection, mut response| {
+            // The builder already carries `Retry-After`.
+            response.json(serde_json::json!({
+                "code": "example_limit",
+                "retry_after": rejection.retry_after_seconds(),
+            }))
         },
     );
     HttpServer::new(move || {
@@ -178,14 +187,9 @@ async fn main() -> io::Result<()> {
                 aster_forge_metrics::NoopMetrics::arc(),
             ))
             .wrap(aster_forge_middleware::metrics::actix::MetricsMiddleware);
-        // This direct-listener example trusts no proxy. Clear origin-affecting proxy headers
-        // before connection_info is first read; real products decide trust from the direct peer.
-        app.wrap_fn(|mut request, service| {
-            for name in ["forwarded", "x-forwarded-host", "x-forwarded-proto"] {
-                request.headers_mut().remove(name);
-            }
-            service.call(request)
-        })
+        // No middleware reads `Host` or forwarded headers: the request origin is configuration
+        // (`request_origin`, `RequestSourcePolicy`) and the client IP follows `TrustedProxies`.
+        app
     })
     .bind(("127.0.0.1", 3000))?
     .run()

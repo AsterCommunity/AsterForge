@@ -1,4 +1,5 @@
-use super::{CsrfConfig, CsrfTokenNames, RequestSourceMode, RequestSourcePolicy, csrf};
+use super::{CsrfConfig, CsrfTokenNames, csrf};
+use crate::csrf::{RequestSourceMode, RequestSourcePolicy};
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -23,11 +24,7 @@ async fn product_source_resolver_failure_is_returned_unchanged() {
     let config = CsrfConfig::new(
         CsrfTokenNames::default(),
         |_| true,
-        |_| {
-            Err(Box::new(
-                (StatusCode::SERVICE_UNAVAILABLE, "source policy unavailable").into_response(),
-            ))
-        },
+        |_| Err((StatusCode::SERVICE_UNAVAILABLE, "source policy unavailable").into_response()),
         |_| StatusCode::FORBIDDEN.into_response(),
     );
     let router = Router::new()

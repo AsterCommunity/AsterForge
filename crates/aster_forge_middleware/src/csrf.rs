@@ -267,6 +267,47 @@ pub(crate) fn ensure_headers_allowed(
     ))
 }
 
+/// The trusted origin of a request and the origins it may come from: the product's own
+/// configuration, never the request's `Host`, `Forwarded` or `X-Forwarded-*` headers (#615).
+/// Both adapters take it the same way, so a deployment behind a proxy states its public origin
+/// once, for Actix and Axum alike.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestSourcePolicy {
+    /// The scheme browsers use to reach the service (`https` behind a TLS-terminating proxy).
+    pub scheme: String,
+    /// The host and port browsers use to reach the service.
+    pub host: String,
+    /// Further trusted origins, already normalized (the public site, a separate frontend).
+    pub public_site_origins: Vec<String>,
+    /// Whether a trusted `Origin` or `Referer` is required.
+    pub mode: RequestSourceMode,
+}
+
+/// Checks a request's `Origin`, `Referer` and `Sec-Fetch-Site` values (`None` when absent; an
+/// opaque non-UTF-8 value is passed as `"\u{fffd}"`, which never validates) against `policy`.
+/// The one source check both adapters translate their requests into.
+///
+/// # Errors
+///
+/// Returns [`CsrfError`] when the policy's origin is malformed, or a header is too long,
+/// malformed, missing when required, or untrusted.
+pub fn ensure_request_source(
+    origin: Option<&str>,
+    referer: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    policy: &RequestSourcePolicy,
+) -> Result<()> {
+    let own = request_origin(&policy.scheme, &policy.host)?;
+    ensure_headers_allowed(
+        origin,
+        referer,
+        sec_fetch_site,
+        &own,
+        &policy.public_site_origins,
+        policy.mode,
+    )
+}
+
 /// Logs a CSRF refusal at DEBUG: its reason, never the token or a header value.
 fn logged_refusal(result: Result<()>) -> Result<()> {
     if let Err(error) = &result {

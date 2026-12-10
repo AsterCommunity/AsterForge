@@ -8,7 +8,8 @@ use aster_forge_middleware::cors::axum::{RuntimeCorsConfig, runtime_cors};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::csrf::axum::{CsrfConfig, RequestSourcePolicy, csrf};
+use aster_forge_middleware::csrf::RequestSourcePolicy;
+use aster_forge_middleware::csrf::axum::{CsrfConfig, csrf};
 use aster_forge_middleware::csrf::{CsrfTokenNames, RequestSourceMode};
 use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit};
 use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};

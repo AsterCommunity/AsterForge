@@ -1800,6 +1800,37 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **The Actix and Axum middleware adapters behave alike (breaking, `aster_forge_middleware`,
+  follow-up of #615)** — the behaviour lives in the framework-neutral core and both adapters only
+  translate request parts and responses; a shared test suite (`contract_tests::parity`,
+  `tests/cors_rejection_contract.rs`) runs the same requests through both.
+  - **Trust is explicit on both.** Actix no longer derives the request origin from
+    `connection_info()`, which trusted the request's `Host`, `Forwarded` and `X-Forwarded-*`
+    headers. CORS: `cors::actix::RuntimeCorsConfig::request_origin(resolver)` (default `None`,
+    no same-origin bypass), as on Axum. CSRF: `csrf::actix::ensure_request_source_allowed(
+    &HttpRequest, &RequestSourcePolicy)`, as on Axum; `RequestSourcePolicy { scheme, host,
+    public_site_origins, mode }` moves to `csrf` and `csrf::ensure_request_source` is the check
+    both translate into. AsterDrive `src/api/middleware/auth.rs:80` and
+    `src/api/routes/auth/{external_auth,mfa}.rs`, and AsterYggdrasil
+    `src/api/middleware/csrf/mod.rs:108-128`, build one `RequestSourcePolicy` at startup from their
+    configured public site URL (scheme and host) and public origins, and pass it; their
+    `RuntimeCorsConfig` (Drive `src/api/middleware/cors/mod.rs:19`, Ygg `:52`) adds
+    `.request_origin(|_| Ok(Some(public_origin.clone())))` so the SPA served from that origin
+    keeps passing. Behind a proxy this is the configuration they need; before, any client could
+    claim a same origin by sending `X-Forwarded-Host`.
+  - **The IP rate limit's rejection is the same value.** The Actix rejection factory and
+    `RateLimitKeyExtractor::exceed_rate_limit_response` receive the `RateLimitRejection` (wait and
+    reason: `QuotaExhausted` / `NoDecision`) instead of the seconds, like the Axum mapper; the
+    builder already carries `Retry-After`. AsterDrive and AsterYggdrasil
+    `build_ip_rate_limit_config_with_rejection_response(.., |retry_after, response| ..)` become
+    `|rejection, response| ..` with `rejection.retry_after_seconds()`.
+  - **Client IP:** `client_ip::actix::{direct_peer, client_ip}` join `real_ip_from_headers`, as on
+    Axum, over one core resolution; a request without a peer (a Unix socket) has no client IP and
+    shares the `client_ip::MISSING_PEER_KEY` rate-limit bucket on both.
+  - **One `RequestId`:** `request_id::RequestId` (private field, `as_str()`) replaces
+    `request_id::actix::RequestId(pub String)` and `request_id::axum::RequestId(pub String)`.
+  - Axum resolvers return `Result<_, Response>` (no `Box<Response>`).
+
 - **No test code in the middleware's rate limiter (`aster_forge_middleware`, #615)** — the
   in-process limiter had a `#[cfg(test)]` sweep counter incremented in its production sweep, and
   the tier had `#[cfg(test)]` accessors. Both are gone; every sweep (on the interval, or by
