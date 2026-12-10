@@ -21,6 +21,18 @@ fn reset(to_address: &str, idempotency_key: &str, supersede: MailSupersede) -> M
     }
 }
 
+/// Enqueues `request`, which must queue a new row.
+async fn queued(
+    store: &MailOutboxStore,
+    db: &DatabaseConnection,
+    request: MailOutboxCreate,
+) -> MailOutboxEntry {
+    enqueue(store, db, request)
+        .await
+        .expect("enqueue")
+        .created()
+}
+
 async fn state_version(db: &DatabaseConnection, id: i64) -> i64 {
     db.query_one_raw(Statement::from_string(
         db.get_database_backend(),
@@ -83,15 +95,13 @@ pub(super) async fn an_enqueue_supersedes_the_unsent_mail_before_it(backend: Bac
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
-    let older = enqueue(
+    let older = queued(
         &store,
         &db,
         reset("José@Example.com", "reset:1", MailSupersede::Unsent),
     )
-    .await
-    .expect("older")
-    .created();
-    let other_purpose = enqueue(
+    .await;
+    let other_purpose = queued(
         &store,
         &db,
         MailOutboxCreate {
@@ -99,37 +109,29 @@ pub(super) async fn an_enqueue_supersedes_the_unsent_mail_before_it(backend: Bac
             ..reset("jose\u{301}@example.com", "change:1", MailSupersede::Unsent)
         },
     )
-    .await
-    .expect("other purpose")
-    .created();
-    let other_recipient = enqueue(
+    .await;
+    let other_recipient = queued(
         &store,
         &db,
         reset("someone@example.com", "reset:2", MailSupersede::Unsent),
     )
-    .await
-    .expect("other recipient")
-    .created();
-    let never = enqueue(
+    .await;
+    let unkeyed = queued(
         &store,
         &db,
         reset("josé@example.com", "reset:3", MailSupersede::Never),
     )
-    .await
-    .expect("never")
-    .created();
+    .await;
     let version_before = state_version(&db, older.id).await;
 
     let superseded_at = instant() + Duration::seconds(5);
     clock.set(superseded_at);
-    let newer = enqueue(
+    let newer = queued(
         &store,
         &db,
         reset(" jose\u{301}@EXAMPLE.COM", "reset:4", MailSupersede::Unsent),
     )
-    .await
-    .expect("newer")
-    .created();
+    .await;
 
     let superseded = fresh_entry(&db, older.id).await;
     assert_eq!(
@@ -156,7 +158,7 @@ pub(super) async fn an_enqueue_supersedes_the_unsent_mail_before_it(backend: Bac
         "a claim listed before the supersede is fenced out"
     );
     assert_eq!(
-        statuses(&db, &[&other_purpose, &other_recipient, &never, &newer]).await,
+        statuses(&db, &[&other_purpose, &other_recipient, &unkeyed, &newer]).await,
         [MailOutboxStatus::Pending; 4]
     );
     assert_eq!(store.count_active().await.expect("count"), 4);
@@ -191,14 +193,12 @@ pub(super) async fn a_mail_waiting_for_a_retry_is_superseded(backend: Backend) {
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
-    let older = enqueue(
+    let older = queued(
         &store,
         &db,
         reset("retry@example.com", "reset:1", MailSupersede::Unsent),
     )
-    .await
-    .expect("older")
-    .created();
+    .await;
     let stats = at_time(&store, &clock, instant())
         .dispatch_due(
             &threshold_config(),
@@ -213,14 +213,12 @@ pub(super) async fn a_mail_waiting_for_a_retry_is_superseded(backend: Backend) {
     let failed = fresh_entry(&db, older.id).await;
     assert_eq!(failed.status, MailOutboxStatus::Retry);
 
-    enqueue(
+    queued(
         &store,
         &db,
         reset("retry@example.com", "reset:2", MailSupersede::Unsent),
     )
-    .await
-    .expect("newer")
-    .created();
+    .await;
     let superseded = fresh_entry(&db, older.id).await;
     assert_eq!(
         (
@@ -250,14 +248,12 @@ pub(super) async fn a_claimed_mail_is_not_superseded(backend: Backend) {
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
-    let older = enqueue(
+    let older = queued(
         &store,
         &db,
         reset("claimed@example.com", "reset:1", MailSupersede::Unsent),
     )
-    .await
-    .expect("older")
-    .created();
+    .await;
     let sender = memory_sender();
     let sent_keys = SentKeys::default();
     let scenario = Scenario::new();
@@ -279,14 +275,12 @@ pub(super) async fn a_claimed_mail_is_not_superseded(backend: Backend) {
         .reached()
         .await
         .expect("claimed, before its send");
-    let newer = enqueue(
+    let newer = queued(
         &store,
         &db,
         reset("claimed@example.com", "reset:2", MailSupersede::Unsent),
     )
-    .await
-    .expect("newer")
-    .created();
+    .await;
     assert_eq!(
         statuses(&db, &[&older, &newer]).await,
         [MailOutboxStatus::Processing, MailOutboxStatus::Pending]
@@ -317,14 +311,12 @@ pub(super) async fn a_row_listed_before_it_was_superseded_is_not_claimed(backend
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
-    let older = enqueue(
+    let older = queued(
         &store,
         &db,
         reset("listed@example.com", "reset:1", MailSupersede::Unsent),
     )
-    .await
-    .expect("older")
-    .created();
+    .await;
     let sender = memory_sender();
     let sent_keys = SentKeys::default();
     let scenario = Scenario::new();
@@ -341,14 +333,12 @@ pub(super) async fn a_row_listed_before_it_was_superseded_is_not_claimed(backend
         })
     };
     let paused = read.reached().await.expect("listed, before its claim");
-    enqueue(
+    queued(
         &store,
         &db,
         reset("listed@example.com", "reset:2", MailSupersede::Unsent),
     )
-    .await
-    .expect("newer")
-    .created();
+    .await;
     read.disarm();
     paused.release();
     let stats = pass.join().await.expect("pass task");
@@ -376,14 +366,8 @@ pub(super) async fn a_retry_with_the_same_key_supersedes_nothing(backend: Backen
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = reset("again@example.com", "reset:1", MailSupersede::Unsent);
     let second = reset("again@example.com", "reset:2", MailSupersede::Unsent);
-    let older = enqueue(&store, &db, first.clone())
-        .await
-        .expect("older")
-        .created();
-    let newer = enqueue(&store, &db, second.clone())
-        .await
-        .expect("newer")
-        .created();
+    let older = queued(&store, &db, first.clone()).await;
+    let newer = queued(&store, &db, second.clone()).await;
     let newer_version = state_version(&db, newer.id).await;
 
     for retry in [second, first] {
@@ -427,14 +411,12 @@ pub(super) async fn a_superseding_mail_needs_an_address_that_normalizes(backend:
         "{refused:?}"
     );
     assert_eq!(count_rows(&db, TABLE).await, 0);
-    enqueue(
+    queued(
         &store,
         &db,
         reset("not-an-address", "reset:1", MailSupersede::Never),
     )
-    .await
-    .expect("a mail that supersedes nothing")
-    .created();
+    .await;
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -447,7 +429,7 @@ pub(super) async fn the_dispatch_context_carries_the_idempotency_key(backend: Ba
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
-    let row = enqueue(
+    let row = queued(
         &store,
         &db,
         reset(
@@ -456,9 +438,7 @@ pub(super) async fn the_dispatch_context_carries_the_idempotency_key(backend: Ba
             MailSupersede::Unsent,
         ),
     )
-    .await
-    .expect("row")
-    .created();
+    .await;
     let stats = at_time(&store, &clock, instant())
         .dispatch_due(
             &threshold_config(),
