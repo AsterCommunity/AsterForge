@@ -83,7 +83,7 @@ pub use retry::{
 };
 #[cfg(all(test, feature = "sqlite"))]
 use snapshot::begin_read_snapshot;
-pub use snapshot::with_read_snapshot;
+pub use snapshot::{ReadSnapshot, with_read_snapshot};
 pub use source::{Fresh, TransactionSource};
 
 /// A connection that starts **top-level** transactions.

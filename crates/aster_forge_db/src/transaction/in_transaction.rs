@@ -18,9 +18,9 @@ use std::{future::Future, pin::Pin};
 /// witness lends). `InTransaction` accepts both, and nothing else.
 ///
 /// Sealed: implemented for `sea_orm::DatabaseTransaction` (a transaction or a savepoint in one)
-/// and [`TransactionRef`]. A read snapshot ([`super::with_read_snapshot`]) is a
-/// `DatabaseTransaction` too: writes there fail (`READ ONLY` on `PostgreSQL` and `MySQL`) or are
-/// discarded when the snapshot ends (`SQLite`), so write in a write transaction.
+/// and [`TransactionRef`]. A read snapshot is not one: [`super::with_read_snapshot`] lends its
+/// callback a [`super::ReadSnapshot`], which holds no writer lock on `SQLite` and is `READ ONLY`
+/// on `PostgreSQL` and `MySQL`, so neither an `_in` write nor a lock belongs there.
 ///
 /// A pool, or any connection outside a transaction, is refused:
 ///

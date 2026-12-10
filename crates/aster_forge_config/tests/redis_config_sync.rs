@@ -7,14 +7,14 @@ use std::time::Duration;
 use aster_forge_config::{
     ConfigCoreError,
     system::{
-        AsyncConfigStore, CONFIG_SYNC_BACKEND_REDIS, ConfigCheck, ConfigNotificationSource,
-        ConfigSyncConfig, ConfigSyncConnectionObservation, ConfigSyncEndpoint, SyncRuntimeConfig,
-        SystemConfigEntry, build_config_sync_runtime_with_runtime_id,
+        AsyncConfigStore, ConfigCheck, ConfigSyncBackend, ConfigSyncConfig, ConfigSyncEndpoint,
+        SyncRuntimeConfig, SystemConfigEntry, build_config_sync_runtime,
     },
 };
-use aster_forge_events::EventConnectionState;
+use aster_forge_events::{EventConnectionObservation, EventConnectionState};
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
 use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -37,10 +37,11 @@ impl AsyncConfigStore for NoRows {
 
 /// A periodic check that never finds a change: these tests are about the transport.
 fn no_rows() -> ConfigCheck<'static> {
-    static CACHE: LazyLock<SyncRuntimeConfig> = LazyLock::new(SyncRuntimeConfig::new);
+    static CACHE: LazyLock<std::sync::Arc<SyncRuntimeConfig<()>>> =
+        LazyLock::new(|| SyncRuntimeConfig::load_at_startup(Vec::new()).into_config());
     ConfigCheck {
         store: &NoRows,
-        cache: &CACHE,
+        cache: &**CACHE,
     }
 }
 
@@ -63,7 +64,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
     // Keep this test isolated from the recovery test that stops its Redis server.
     let redis = AuthenticatedRedisTestContainer::start("config-retry-test").await;
     let config = ConfigSyncConfig {
-        backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+        backend: ConfigSyncBackend::Redis,
         endpoint: ConfigSyncEndpoint::credentials(
             redis.base_url(),
             None,
@@ -71,10 +72,9 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
         ),
     };
     let namespace = unique_namespace("com.asterforge.config.retry");
-    let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher")
-            .expect("publisher runtime should build");
-    let subscriber = build_config_sync_runtime_with_runtime_id(&config, namespace, "subscriber")
+    let publisher = build_config_sync_runtime(&config, namespace.clone(), RuntimeId::generate())
+        .expect("publisher runtime should build");
+    let subscriber = build_config_sync_runtime(&config, namespace, RuntimeId::generate())
         .expect("subscriber runtime should build");
     let authoritative = Arc::new(AtomicUsize::new(1));
     let snapshot = Arc::new(AtomicUsize::new(0));
@@ -127,7 +127,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
     );
     authoritative.store(2, Ordering::SeqCst);
     publisher
-        .publish_reload(["changed"], ConfigNotificationSource::Api)
+        .publish_reload(["changed"])
         .await
         .expect("publish exactly one reload hint");
     assert_eq!(
@@ -153,7 +153,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
 }
 
 async fn wait_for_connection_state(
-    observations: &Arc<Mutex<Vec<ConfigSyncConnectionObservation>>>,
+    observations: &Arc<Mutex<Vec<EventConnectionObservation>>>,
     expected: EventConnectionState,
 ) {
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -173,9 +173,7 @@ async fn wait_for_connection_state(
     .unwrap_or_else(|_| panic!("config subscriber did not reach state {expected:?}"));
 }
 
-async fn wait_for_connection_ready(
-    observations: &Arc<Mutex<Vec<ConfigSyncConnectionObservation>>>,
-) {
+async fn wait_for_connection_ready(observations: &Arc<Mutex<Vec<EventConnectionObservation>>>) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let ready = observations
@@ -198,7 +196,7 @@ async fn wait_for_connection_ready(
     .expect("config subscriber did not become ready");
 }
 
-fn clear_observations(observations: &Arc<Mutex<Vec<ConfigSyncConnectionObservation>>>) {
+fn clear_observations(observations: &Arc<Mutex<Vec<EventConnectionObservation>>>) {
     observations
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -210,7 +208,7 @@ async fn raw_reserved_password_delivers_config_reload() {
     let password = "config#[]{}^+=*@:/?%Special";
     let redis = AuthenticatedRedisTestContainer::start(password).await;
     let config = ConfigSyncConfig {
-        backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+        backend: ConfigSyncBackend::Redis,
         endpoint: ConfigSyncEndpoint::credentials(
             redis.base_url(),
             None,
@@ -218,12 +216,10 @@ async fn raw_reserved_password_delivers_config_reload() {
         ),
     };
     let namespace = unique_namespace("com.asterforge.config.auth");
-    let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher-auth")
-            .expect("credentialed publisher should build");
-    let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, namespace, "subscriber-auth")
-            .expect("credentialed subscriber should build");
+    let publisher = build_config_sync_runtime(&config, namespace.clone(), RuntimeId::generate())
+        .expect("credentialed publisher should build");
+    let subscriber = build_config_sync_runtime(&config, namespace, RuntimeId::generate())
+        .expect("credentialed subscriber should build");
     let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
     let observations = Arc::new(Mutex::new(Vec::new()));
     let worker_observations = observations.clone();
@@ -255,7 +251,7 @@ async fn raw_reserved_password_delivers_config_reload() {
 
     wait_for_connection_ready(&observations).await;
     publisher
-        .publish_reload(["credentialed"], ConfigNotificationSource::Api)
+        .publish_reload(["credentialed"])
         .await
         .expect("publish credentialed reload");
     let message = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
@@ -277,15 +273,13 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
     let redis = RedisTestContainer::start(test_suite()).await;
     let namespace = unique_namespace("com.asterforge.config.recovery");
     let config = ConfigSyncConfig {
-        backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+        backend: ConfigSyncBackend::Redis,
         endpoint: redis.url().into(),
     };
-    let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher-runtime")
-            .expect("publisher runtime should build");
-    let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, namespace, "subscriber-runtime")
-            .expect("subscriber runtime should build");
+    let publisher = build_config_sync_runtime(&config, namespace.clone(), RuntimeId::generate())
+        .expect("publisher runtime should build");
+    let subscriber = build_config_sync_runtime(&config, namespace, RuntimeId::generate())
+        .expect("subscriber runtime should build");
 
     let reconciles = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let worker_reconciles = reconciles.clone();
@@ -327,7 +321,7 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
     wait_for_connection_ready(&observations).await;
     clear_observations(&observations);
     publisher
-        .publish_reload(["before_outage"], ConfigNotificationSource::Api)
+        .publish_reload(["before_outage"])
         .await
         .expect("publish before outage");
     let before = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
@@ -347,7 +341,7 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
     );
 
     publisher
-        .publish_reload(["after_outage"], ConfigNotificationSource::Cli)
+        .publish_reload(["after_outage"])
         .await
         .expect("publish after outage");
     let after = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
@@ -374,15 +368,13 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     let redis = RedisTestContainer::start(test_suite()).await;
     let namespace = unique_namespace("com.asterforge.config.legacy");
     let config = ConfigSyncConfig {
-        backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+        backend: ConfigSyncBackend::Redis,
         endpoint: redis.url().into(),
     };
-    let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher-legacy")
-            .expect("publisher runtime should build");
-    let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "subscriber-legacy")
-            .expect("subscriber runtime should build");
+    let publisher = build_config_sync_runtime(&config, namespace.clone(), RuntimeId::generate())
+        .expect("publisher runtime should build");
+    let subscriber = build_config_sync_runtime(&config, namespace.clone(), RuntimeId::generate())
+        .expect("subscriber runtime should build");
     let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
     let observations = Arc::new(Mutex::new(Vec::new()));
     let worker_observations = observations.clone();
@@ -433,7 +425,7 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
         .await
         .expect("publish the legacy hint");
     publisher
-        .publish_reload(["current"], ConfigNotificationSource::Api)
+        .publish_reload(["current"])
         .await
         .expect("publish a current hint");
     let message = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
@@ -472,18 +464,18 @@ async fn deployments_on_different_databases_do_not_hear_each_other() {
     let on_database = |database: u32| {
         let (server, _) = redis.url().rsplit_once('/').expect("a database path");
         ConfigSyncConfig {
-            backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+            backend: ConfigSyncBackend::Redis,
             endpoint: format!("{server}/{database}").into(),
         }
     };
     let subscriber =
-        build_config_sync_runtime_with_runtime_id(&on_database(1), namespace.clone(), "subscriber")
+        build_config_sync_runtime(&on_database(1), namespace.clone(), RuntimeId::generate())
             .expect("subscriber on database 1");
     let other_deployment =
-        build_config_sync_runtime_with_runtime_id(&on_database(2), namespace.clone(), "other")
+        build_config_sync_runtime(&on_database(2), namespace.clone(), RuntimeId::generate())
             .expect("publisher on database 2");
     let same_deployment =
-        build_config_sync_runtime_with_runtime_id(&on_database(1), namespace, "same")
+        build_config_sync_runtime(&on_database(1), namespace, RuntimeId::generate())
             .expect("publisher on database 1");
     let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
     let observations = Arc::new(Mutex::new(Vec::new()));
@@ -516,11 +508,11 @@ async fn deployments_on_different_databases_do_not_hear_each_other() {
     wait_for_connection_ready(&observations).await;
 
     other_deployment
-        .publish_reload(["elsewhere"], ConfigNotificationSource::Api)
+        .publish_reload(["elsewhere"])
         .await
         .expect("publish on database 2");
     same_deployment
-        .publish_reload(["here"], ConfigNotificationSource::Api)
+        .publish_reload(["here"])
         .await
         .expect("publish on database 1");
     let message = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())

@@ -19,7 +19,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
 use super::common::{Backend, migrate_config, second_connection};
-use super::{COORDINATION_TIMEOUT, SEED_CONFIG, seed_checked, seed_value, upsert};
+use super::{COORDINATION_TIMEOUT, SEED_CONFIG, seed_value, upsert};
 use aster_forge_test::database::TestDatabase;
 
 /// 2027-01-15T08:00:00Z.
@@ -123,7 +123,7 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
     let ensuring_store = store.clone();
     let mut ensuring = tokio::spawn(async move {
         ensuring_store
-            .ensure_system_value_if_missing(&seed_checked("site_name", "waited"))
+            .ensure_system_value_if_missing("site_name", "waited")
             .await
     });
     wait_for_lock_waiter(

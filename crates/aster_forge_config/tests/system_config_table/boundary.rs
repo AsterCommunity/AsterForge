@@ -97,7 +97,10 @@ enum WriteError {
 /// What the write registry makes of `value` under `key` through the one write entry, with
 /// `enabled` on for the dependency validator.
 fn write_value(key: &str, value: &str) -> StorageValue {
-    let enabled = std::collections::HashMap::from([("enabled".to_owned(), "true".to_owned())]);
+    let enabled = WRITE_REGISTRY.lookup(std::collections::HashMap::from([(
+        "enabled".to_owned(),
+        "true".to_owned(),
+    )]));
     WRITE_REGISTRY
         .value_to_storage_for_key(&enabled, key, &ConfigValue::from(value))
         .expect("the write registry takes the value")
@@ -111,12 +114,19 @@ enum Failure {
     Commit,
 }
 
+/// The runtime id of the instance that writes in these tests.
+fn writer() -> aster_forge_utils::id::RuntimeId {
+    static WRITER: std::sync::LazyLock<aster_forge_utils::id::RuntimeId> =
+        std::sync::LazyLock::new(aster_forge_utils::id::RuntimeId::generate);
+    WRITER.clone()
+}
+
 /// The write-boundary state on a migrated database: a fresh table with seeded rows, the product's
 /// audit table and a runtime snapshot of the rows.
 struct WriteFixture<'a> {
     db: &'a DatabaseConnection,
     store: &'a SystemConfigStore,
-    runtime: SyncRuntimeConfig<SystemConfigEntry>,
+    runtime: std::sync::Arc<SyncRuntimeConfig<WriteRegistry>>,
 }
 
 impl<'a> WriteFixture<'a> {
@@ -129,8 +139,8 @@ impl<'a> WriteFixture<'a> {
                 .await
                 .expect("seed");
         }
-        let runtime = SyncRuntimeConfig::new();
-        runtime.replace(store.list_all().await.expect("list"));
+        let runtime =
+            SyncRuntimeConfig::load_at_startup(store.list_all().await.expect("list")).into_config();
         Self { db, store, runtime }
     }
 
@@ -227,9 +237,8 @@ impl<'a> WriteFixture<'a> {
         notifier
             .publish_reload(ConfigReloadMessage::new(
                 aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
-                "writer",
+                writer(),
                 [key],
-                ConfigNotificationSource::Api,
             ))
             .await?;
         Ok(saved)
@@ -238,13 +247,13 @@ impl<'a> WriteFixture<'a> {
     async fn assert_unchanged(
         &self,
         rows: &[SystemConfigEntry],
-        snapshot: &aster_forge_config::system::SyncConfigSnapshot,
-        subscription: &mut ConfigNotification,
+        snapshot: &aster_forge_config::system::SyncConfigSnapshot<WriteRegistry>,
+        subscription: &mut PublishedReloads,
     ) {
         assert_eq!(self.store.list_all().await.expect("list"), rows);
         assert_eq!(&self.runtime.snapshot(), snapshot);
         assert_eq!(self.audit_values().await, Vec::<String>::new());
-        assert!(subscription.recv().now_or_never().is_none());
+        assert!(subscription.try_next().is_none());
     }
 }
 
@@ -263,7 +272,7 @@ pub(super) async fn writes_are_verbatim(db: &DatabaseConnection, store: &SystemC
     for value in ["not-a-number", "61", "secret:v1:opaque-envelope", ""] {
         assert!(
             WRITE_REGISTRY
-                .normalize_value(&|_: &str| None, "ttl", value)
+                .normalize_value(&WRITE_REGISTRY.lookup(|_: &str| None), "ttl", value)
                 .is_err()
         );
     }
@@ -295,7 +304,7 @@ pub(super) async fn validation_failures_change_nothing(
 ) {
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
-    let mut subscription = notifier.subscribe().await.expect("subscribe");
+    let mut subscription = notifier.published();
     let rows = fixture.store.list_all().await.expect("list");
     let snapshot = fixture.runtime.snapshot();
     for value in [
@@ -313,7 +322,12 @@ pub(super) async fn validation_failures_change_nothing(
             .assert_unchanged(&rows, &snapshot, &mut subscription)
             .await;
     }
-    let mut disabled = fixture.runtime.get_model("enabled").expect("enabled");
+    let mut disabled = fixture
+        .store
+        .find("enabled")
+        .await
+        .expect("find")
+        .expect("enabled");
     "false".clone_into(&mut disabled.value);
     fixture.runtime.apply(disabled);
     let snapshot = fixture.runtime.snapshot();
@@ -338,7 +352,7 @@ pub(super) async fn failures_stay_inside_the_transaction(
 ) {
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
-    let mut subscription = notifier.subscribe().await.expect("subscribe");
+    let mut subscription = notifier.published();
     let rows = fixture.store.list_all().await.expect("list");
     let snapshot = fixture.runtime.snapshot();
     let mut failures = vec![Failure::Prepare, Failure::Audit];
@@ -378,6 +392,11 @@ pub(super) async fn failures_stay_inside_the_transaction(
         .await;
 }
 
+aster_forge_config::define_config_registry! {
+    static TAKEOVER: ConfigRegistry<Takeover>;
+    const LABEL: String = ("custom.label", || "default label".to_owned());
+}
+
 /// The audit redacts by the saved row's sensitivity: an overwrite of a sensitive custom row with
 /// `sensitivity: None` (the row stays sensitive), and a write to a sensitive custom row that a
 /// registry key declaring it not sensitive took over, are both redacted; a plain custom row is
@@ -386,10 +405,6 @@ pub(super) async fn audit_redaction_follows_the_saved_row(
     db: &DatabaseConnection,
     store: &SystemConfigStore,
 ) {
-    const LABEL: ConfigKey<String> = ConfigKey::new("custom.label", || "default label".to_owned());
-    aster_forge_config::define_config_registry! {
-        static TAKEOVER = [LABEL.definition()];
-    }
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
     store
@@ -459,14 +474,12 @@ struct ObservingNotifier<'a> {
 #[async_trait::async_trait]
 impl ConfigChangeNotifier for ObservingNotifier<'_> {
     async fn publish_reload(&self, message: ConfigReloadMessage) -> aster_forge_config::Result<()> {
-        for key in &message.keys {
-            let committed = self.fixture.store.find(key).await.expect("find");
-            assert_eq!(
-                self.fixture.runtime.get_model(key),
-                committed,
-                "publish must follow the commit and the snapshot update"
-            );
-        }
+        assert!(!message.keys.is_empty(), "a save names its key");
+        assert_eq!(
+            self.fixture.runtime.snapshot(),
+            SyncConfigSnapshot::from_configs(self.fixture.store.list_all().await.expect("list")),
+            "publish must follow the commit and the snapshot update"
+        );
         assert_eq!(self.fixture.audit_values().await, [ConfigValue::REDACTED]);
         self.inner.publish_reload(message).await
     }
@@ -498,7 +511,7 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
 ) {
     let fixture = WriteFixture::new(db, store).await;
     let notifier = InMemoryConfigNotifier::default();
-    let mut subscription = notifier.subscribe().await.expect("subscribe");
+    let mut subscription = notifier.published();
     let observing = ObservingNotifier {
         fixture: &fixture,
         inner: &notifier,
@@ -517,22 +530,21 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
         fixture.store.find("ttl").await.expect("find").as_ref(),
         Some(&saved)
     );
-    assert_eq!(fixture.runtime.get_model("ttl"), Some(saved));
+    assert_eq!(
+        fixture.runtime.snapshot(),
+        SyncConfigSnapshot::from_configs(fixture.store.list_all().await.expect("list")),
+        "the cache holds the saved row"
+    );
     assert_eq!(fixture.audit_values().await, [ConfigValue::REDACTED]);
     assert_eq!(
-        subscription
-            .recv()
-            .now_or_never()
-            .expect("published")
-            .expect("event"),
-        ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+        subscription.try_next().expect("published"),
+        ConfigReloadMessage::new(
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
-            "writer",
-            ["ttl"],
-            ConfigNotificationSource::Api
-        ))
+            writer(),
+            ["ttl"]
+        )
     );
-    assert!(subscription.recv().now_or_never().is_none());
+    assert!(subscription.try_next().is_none());
 
     let saved = fixture
         .save(
@@ -547,19 +559,18 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
         fixture.store.find("restart_ttl").await.expect("find"),
         Some(saved)
     );
-    assert_eq!(fixture.runtime.get("restart_ttl").as_deref(), Some("5"));
     assert_eq!(
-        subscription
-            .recv()
-            .now_or_never()
-            .expect("published")
-            .expect("event"),
-        ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+        RESTART_TTL_SETTING.read(&*fixture.runtime).expect("read"),
+        Bounded::secs::<5>(),
+        "held until restart"
+    );
+    assert_eq!(
+        subscription.try_next().expect("published"),
+        ConfigReloadMessage::new(
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
-            "writer",
-            ["restart_ttl"],
-            ConfigNotificationSource::Api
-        )),
+            writer(),
+            ["restart_ttl"]
+        ),
         "the reload names the restart-only key"
     );
 
@@ -584,5 +595,8 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
             .value,
         "30"
     );
-    assert_eq!(fixture.runtime.get("ttl").as_deref(), Some("30"));
+    assert_eq!(
+        TTL_SETTING.read(&*fixture.runtime).expect("read"),
+        Bounded::secs::<30>()
+    );
 }

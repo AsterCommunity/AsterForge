@@ -5,10 +5,9 @@
 use std::num::NonZeroU32;
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::{InTransaction, with_transaction};
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{LockBehavior, LockType};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait, DatabaseConnection, EntityTrait as _,
     QueryFilter as _, QueryOrder as _, QuerySelect as _,
@@ -78,18 +77,13 @@ pub(in crate::accounts) async fn lock_expired(
     clock: &Clock,
     hold: &ExpiredHold,
 ) -> Result<bool> {
-    let by_name = || Entity::find().filter(Column::Username.eq(hold.username.as_str()));
-    if lock::supports_row_locks(txn.get_database_backend())
-        && by_name()
-            .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-            .one(txn)
-            .await?
-            .is_none()
-    {
-        return Ok(false);
-    }
-    // Ours now (or the writer lock's, on `SQLite`): this lock does not wait.
-    let LockedOne::Found(locked) = by_name().one_for_update(txn).await? else {
+    // A held row reads as absent, with no wait; on `SQLite` the writer lock already excludes
+    // every other holder.
+    let LockedOne::Found(locked) = Entity::find()
+        .filter(Column::Username.eq(hold.username.as_str()))
+        .one_for_update_skip_locked(txn)
+        .await?
+    else {
         return Ok(false);
     };
     let now = clock.now(&locked).map_err(AccountStoreError::Clock)?;
@@ -166,18 +160,18 @@ async fn delete_batch(
     }
     candidates.sort_unstable();
     with_transaction(db, async |txn| -> Result<u64> {
-        let locking = lock::supports_row_locks(txn.get_database_backend());
         let mut removed = 0;
         for (username, selected) in &candidates {
-            let mut select = Entity::find().filter(Column::Username.eq(username.as_str()));
-            if locking {
-                select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
-            }
             // Still as selected: a hold since the select moved `held_until` forward, never back
             // to the selected value.
-            let Some(Model { held_until, .. }) = select.one(txn).await? else {
+            let LockedOne::Found(row) = Entity::find()
+                .filter(Column::Username.eq(username.as_str()))
+                .one_for_update_skip_locked(txn)
+                .await?
+            else {
                 continue;
             };
+            let Model { held_until, .. } = row.into_row();
             if held_until != *selected {
                 continue;
             }
