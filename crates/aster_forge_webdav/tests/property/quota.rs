@@ -87,9 +87,10 @@ fn rfc4331_3_4_values_are_octets() {
 }
 
 /// RFC 4331 §3 and §4: "The value of this property is protected", and "a 403 Forbidden response
-/// is RECOMMENDED for attempts to write" it. The atomic PROPPATCH plan refuses the whole request:
-/// 403 for the quota property, 424 for the property beside it. The `DAV:cannot-modify-protected-property`
-/// body the same sections ask for ("SHOULD") is not built yet: AsterForge#661.
+/// is RECOMMENDED for attempts to write" it, and "the server SHOULD include an XML error body ...
+/// with the `<DAV:cannot-modify-protected-property/>` precondition tag". The atomic PROPPATCH
+/// plan refuses the whole request: the quota property is protected (403 with the precondition),
+/// the property beside it fails with a bare 424.
 #[test]
 fn rfc4331_3_4_quota_properties_are_protected() {
     let snapshot = live_snapshot();
@@ -99,9 +100,36 @@ fn rfc4331_3_4_quota_properties_are_protected() {
         let plan = plan_atomic_proppatch([protected, false]);
         assert!(!plan.apply, "{quota}");
         assert_eq!(
-            plan.statuses,
-            [StatusCode::FORBIDDEN, StatusCode::FAILED_DEPENDENCY],
+            plan.outcomes,
+            [
+                DavProppatchOutcome::Protected,
+                DavProppatchOutcome::Status(StatusCode::FAILED_DEPENDENCY)
+            ],
             "{quota}"
         );
+        let item = build_proppatch_item(
+            "/documents/".to_owned(),
+            plan.outcomes.into_iter().zip([
+                dav_property_name_element(&dav_property(quota)),
+                dav_property_name_element(&property("color", Some("urn:test"), Some("x"))),
+            ]),
+        );
+        let xml = super::proppatch::multistatus_xml(item);
+        let propstats = super::proppatch::propstats(&xml);
+        assert_eq!(propstats.len(), 2, "{xml}");
+        let forbidden = propstats
+            .iter()
+            .find(|propstat| propstat.contains("403 Forbidden"))
+            .expect("the 403 propstat");
+        assert!(forbidden.contains(&format!("<D:{quota}/>")), "{xml}");
+        assert!(
+            forbidden.contains("<D:error><D:cannot-modify-protected-property/></D:error>"),
+            "{quota}: {xml}"
+        );
+        let dependency = propstats
+            .iter()
+            .find(|propstat| propstat.contains("424 Failed Dependency"))
+            .expect("the 424 propstat");
+        assert!(!dependency.contains("<D:error"), "{quota}: {xml}");
     }
 }
