@@ -21,7 +21,6 @@ use aster_forge_webdav::{
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
         DavDirectoryPage, DavDirectoryPageRequest, DavLockRefusal, DavMetaData, DavResourceKind,
-        FsError,
     },
     wire::headers::{DavOverwrite, DavTreeDepth},
     wire::multistatus::DavMultiStatusLimits,
@@ -39,7 +38,7 @@ impl DavMetaData for Meta {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, FsError> {
+    fn modified(&self) -> Result<SystemTime, DavBackendError> {
         Ok(SystemTime::UNIX_EPOCH)
     }
 
@@ -51,7 +50,7 @@ impl DavMetaData for Meta {
         None
     }
 
-    fn created(&self) -> Result<SystemTime, FsError> {
+    fn created(&self) -> Result<SystemTime, DavBackendError> {
         Ok(SystemTime::UNIX_EPOCH)
     }
 }

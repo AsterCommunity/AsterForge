@@ -300,7 +300,7 @@ impl aster_forge_mail::MailOutboxHandler for ProductMail {
 }
 ```
 
-启动时用 `MailOutboxConsumer::new(store, MAIL_OUTBOX_DISPATCH_CONFIG, ProductMail { .. }, wakeup)` 构造，交给 `aster_forge_tasks::run_task_consumer` 运行（和后台任务的消费者一样，不要再注册一个定时的 mail dispatch 任务）；入队的事务提交之后调用 `wakeup.notify()`；关机组件在 runner 停止后调用 `consumer.drain()`。产品不要再自己拼 claimable 查询、claim 或标记。
+启动时用 `MailOutboxConsumer::new(store, MAIL_OUTBOX_DISPATCH_CONFIG, ProductMail { .. }, wakeup)` 构造，交给 `aster_forge_tasks::BackgroundTaskComponent::consumer` 运行（和后台任务的消费者一样，不要再注册一个定时的 mail dispatch 任务）；入队的事务提交之后调用 `wakeup.notify()`；关机组件在 runner 停止后调用 `consumer.drain()`。产品不要再自己拼 claimable 查询、claim 或标记。
 
 outbox store 读的是生成 `ForgeReady` 时传入的时钟（#445）：产品在启动时建一个 `aster_forge_db::clock::Clock`
 （`Clock::new(time_source.clone())`，`time_source` 是进程唯一的 `Arc<dyn TimeSource>`，见 [`aster_forge_utils` 的 time 模块](/crates/aster_forge_utils/#time)），

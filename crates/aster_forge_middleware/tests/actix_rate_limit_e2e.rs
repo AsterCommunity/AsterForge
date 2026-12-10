@@ -53,10 +53,9 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
         &memory_limiter().await,
         tier(),
         TrustedProxyIpKeyExtractor::new(TrustedProxies::default()).with_rejection_response(
-            move |retry_after, mut response| {
-                response
-                    .insert_header(("Retry-After", retry_after.to_string()))
-                    .body(format!("retry in {retry_after}s"))
+            move |rejection, mut response| {
+                let retry_after = rejection.retry_after_seconds();
+                response.body(format!("retry in {retry_after}s"))
             },
         ),
         clock,

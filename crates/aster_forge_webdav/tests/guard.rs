@@ -12,9 +12,9 @@ use aster_forge_webdav::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
-        DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-        DavLockScope, DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveFuture,
-        DavTarget, DavWriteError, FsError, FsFuture, LsFuture,
+        DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal, DavLockScope,
+        DavLockSystem, DavMetaData, DavRequestResource, DavResolve, DavResolveError, DavTarget,
+        DavWriteError,
     },
     ports::credential::{DavMutationCredentials, DavPrincipalId},
     wire::headers::{
@@ -65,9 +65,11 @@ fn plan_request(
 ) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
     let head = head(method, path, if_header);
     futures::executor::block_on(async {
-        let request = DavRequestResource::resolve(filesystem, &head)
+        let target = filesystem
+            .resolve(head.target())
             .await
             .expect("these backends resolve every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         plan_conditionals_with_backends(filesystem, locks, &request, "/webdav", headers, resource)
             .await
     })
@@ -81,9 +83,11 @@ async fn enforce(
     if_header: Option<&IfHeader>,
 ) -> Result<(), DavIfEvaluationError> {
     let head = head(DavMethod::Put, path, if_header);
-    let request = DavRequestResource::resolve(filesystem, &head)
+    let target = filesystem
+        .resolve(head.target())
         .await
         .expect("these backends resolve every path");
+    let request = DavRequestResource::bind(&head, target).expect("the request's own path");
     enforce_if_header_with_backends(filesystem, locks, &request, "/webdav").await
 }
 
@@ -98,7 +102,7 @@ impl DavMetaData for TestMeta {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, FsError> {
+    fn modified(&self) -> Result<SystemTime, DavBackendError> {
         Ok(SystemTime::UNIX_EPOCH)
     }
 
@@ -110,7 +114,7 @@ impl DavMetaData for TestMeta {
         self.etag.clone()
     }
 
-    fn created(&self) -> Result<SystemTime, FsError> {
+    fn created(&self) -> Result<SystemTime, DavBackendError> {
         Ok(SystemTime::UNIX_EPOCH)
     }
 }
@@ -119,40 +123,50 @@ impl DavMetaData for TestMeta {
 struct TestFileSystem {
     etags: HashMap<String, String>,
     directories: HashSet<String>,
-    failures: HashMap<String, FsError>,
+    failures: HashMap<String, DavBackendErrorKind>,
 }
 
 impl DavResolve for TestFileSystem {
     type Target = PathTarget;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
-        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(PathTarget(path.clone())))
     }
 }
 
 impl DavFileSystem for TestFileSystem {
-    fn metadata<'a>(&'a self, target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
-        let path = target.path();
-        Box::pin(async move {
-            if let Some(error) = self.failures.get(path.as_str()) {
-                return Err(*error);
+    type Metadata = TestMeta;
+
+    fn metadata(
+        &self,
+        target: &PathTarget,
+    ) -> impl Future<Output = Result<TestMeta, DavBackendError>> + Send {
+        std::future::ready('port: {
+            let path = target.path();
+            if let Some(kind) = self.failures.get(path.as_str()) {
+                break 'port Err(DavBackendError::new(*kind));
             }
             let is_dir = self.directories.contains(path.as_str());
             let etag = self.etags.get(path.as_str()).cloned();
             let exists = etag.is_some();
             if !is_dir && !exists {
-                return Err(FsError::NotFound);
+                break 'port Err(DavBackendError::new(DavBackendErrorKind::NotFound));
             }
-            Ok(Box::new(TestMeta { etag, is_dir }) as Box<dyn DavMetaData>)
+            Ok(TestMeta { etag, is_dir })
         })
     }
 
-    fn create_dir<'a>(
-        &'a self,
-        _path: &'a DavPath,
+    fn create_dir(
+        &self,
+        _target: &PathTarget,
         _credentials: DavMutationCredentials,
-    ) -> LsFuture<'a, Result<(), DavWriteError>> {
-        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Internal).into()) })
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(Err(
+            DavBackendError::new(DavBackendErrorKind::Internal).into()
+        ))
     }
 }
 
@@ -169,65 +183,60 @@ impl DavLockSystem for TestLockSystem {
         Ok(SystemTime::UNIX_EPOCH)
     }
 
-    fn prepare_lock<'a>(
-        &'a self,
-        _target: &'a PathTarget,
-    ) -> LsFuture<'a, Result<(), DavLockPreflightError>> {
-        Box::pin(async { Ok(()) })
-    }
-
     fn lock(
         &self,
         _request: DavLockAcquireRequest<'_, PathTarget>,
-    ) -> LsFuture<'_, Result<DavLockAcquireResult, DavLockError>> {
-        Box::pin(async { Err(DavLockError::Backend) })
+    ) -> impl Future<Output = Result<DavLockAcquireResult, DavLockError>> + Send {
+        std::future::ready(Err(
+            DavBackendError::new(DavBackendErrorKind::Internal).into()
+        ))
     }
 
-    fn unlock<'a>(
-        &'a self,
-        _removal: DavLockRemoval<'a, PathTarget>,
-    ) -> LsFuture<'a, Result<(), DavLockError>> {
-        Box::pin(async { Err(DavLockError::TokenMismatch) })
+    fn unlock(
+        &self,
+        _removal: DavLockRemoval<'_, PathTarget>,
+    ) -> impl Future<Output = Result<(), DavLockError>> + Send {
+        std::future::ready(Err(DavLockError::TokenMismatch))
     }
 
-    fn refresh<'a>(
-        &'a self,
-        _renewal: DavLockRenewal<'a, PathTarget>,
-        _timeout: Option<Duration>,
-    ) -> LsFuture<'a, Result<DavLock, DavLockError>> {
-        Box::pin(async { Err(DavLockError::TokenMismatch) })
+    fn refresh(
+        &self,
+        _renewal: DavLockRenewal<'_, PathTarget>,
+    ) -> impl Future<Output = Result<DavLock, DavLockError>> + Send {
+        std::future::ready(Err(DavLockError::TokenMismatch))
     }
 
-    fn discover<'a>(
-        &'a self,
-        target: &'a PathTarget,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        let path = target.path();
-        let failure = self.discovery_failure;
-        let discovered = self
-            .discovered
-            .iter()
-            .filter(|lock| lock.path.as_str() == path.as_str())
-            .cloned()
-            .collect();
-        Box::pin(async move {
-            failure.map_or_else(|| Ok(discovered), |kind| Err(DavBackendError::new(kind)))
+    fn discover(
+        &self,
+        target: &PathTarget,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready('port: {
+            let path = target.path();
+            if let Some(kind) = self.discovery_failure {
+                break 'port Err(DavBackendError::new(kind));
+            }
+            Ok(self
+                .discovered
+                .iter()
+                .filter(|lock| lock.path.as_str() == path.as_str())
+                .cloned()
+                .collect())
         })
     }
 
-    fn discover_members<'a>(
-        &'a self,
-        _collection: &'a PathTarget,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
+    fn discover_members(
+        &self,
+        _collection: &PathTarget,
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Unsupported)))
     }
 
-    fn conflicting_locks<'a>(
-        &'a self,
-        _target: &'a PathTarget,
+    fn conflicting_locks(
+        &self,
+        _target: &PathTarget,
         _depth: DavTreeDepth,
-    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
+    ) -> impl Future<Output = Result<Vec<DavLock>, DavBackendError>> + Send {
+        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Unsupported)))
     }
 }
 
@@ -275,7 +284,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
 
     filesystem
         .failures
-        .insert(path.to_owned(), FsError::GeneralFailure);
+        .insert(path.to_owned(), DavBackendErrorKind::Internal);
     let error = plan_request(
         &filesystem,
         &locks,
@@ -380,7 +389,7 @@ fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
     let path = "/a.txt";
     futures::executor::block_on(async {
         let failing = TestFileSystem {
-            failures: HashMap::from([("/a.txt".to_owned(), FsError::Forbidden)]),
+            failures: HashMap::from([("/a.txt".to_owned(), DavBackendErrorKind::Forbidden)]),
             ..TestFileSystem::default()
         };
         let error = enforce(
@@ -441,7 +450,7 @@ fn parent_collection_guard_covers_root_collection_missing_and_backend_boundaries
         let filesystem = TestFileSystem {
             directories: HashSet::from(["/folder/".to_owned()]),
             etags: HashMap::from([("/file/".to_owned(), "etag-file".to_owned())]),
-            failures: HashMap::from([("/private/".to_owned(), FsError::Forbidden)]),
+            failures: HashMap::from([("/private/".to_owned(), DavBackendErrorKind::Forbidden)]),
         };
 
         let root_error = parent_collection(&filesystem, "/")

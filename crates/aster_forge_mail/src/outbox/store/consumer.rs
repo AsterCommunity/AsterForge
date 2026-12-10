@@ -1,6 +1,6 @@
 //! The outbox's dispatcher: a [`TaskConsumer`] over [`MailOutboxStore`] (#452, #100).
 //!
-//! Products run it with `aster_forge_tasks::run_task_consumer`, as they run their background
+//! Products run it with `aster_forge_tasks::BackgroundTaskComponent::consumer`, as they run their background
 //! task lanes: capacity-bounded concurrent sending, a wakeup when a mail is enqueued, and idle
 //! backoff between polls when nothing is due. [`MailOutboxConsumer::drain`] sends what is due at
 //! shutdown.
@@ -100,7 +100,7 @@ pub trait MailOutboxHandler: Send + Sync {
 /// The mail outbox dispatcher (#452): a [`TaskConsumer`] that claims due rows of
 /// [`MailOutboxStore`] and delivers them through a [`MailOutboxHandler`].
 ///
-/// Run it with `aster_forge_tasks::run_task_consumer`. Each claim is one fenced statement and
+/// Run it with `aster_forge_tasks::BackgroundTaskComponent::consumer`. Each claim is one fenced statement and
 /// each outcome one more, so a mail costs about two round trips besides its share of the
 /// listing. The runner sends up to [`MailOutboxHandler::concurrency`] mails at once, wakes when
 /// the [`TaskWakeup`] given here is notified, and otherwise polls with idle backoff
@@ -191,7 +191,7 @@ impl<H: MailOutboxHandler> MailOutboxConsumer<H> {
     }
 
     /// One pass of a [drain](Self::drain), for product tests that step the dispatcher (feature
-    /// `test-support`, dev-dependencies only): production sends through `run_task_consumer`.
+    /// `test-support`, dev-dependencies only): production sends through the consumer's runner.
     ///
     /// # Errors
     ///
@@ -300,7 +300,6 @@ impl<H: MailOutboxHandler> ClaimPorts<Model, ClaimFence> for StorePorts<'_, H> {
     }
 }
 
-#[async_trait::async_trait]
 impl<H: MailOutboxHandler + 'static> TaskConsumer for MailOutboxConsumer<H> {
     type Task = MailOutboxClaimed;
     type Error = MailOutboxStoreError;

@@ -329,3 +329,62 @@ fn the_request_origin_is_bounded_and_normalized() {
         CsrfErrorKind::RequestSchemeInvalid
     );
 }
+
+/// The own origin is the configured one, or the host the request arrived with: under
+/// `RequestHost` the `Host` header (the URI authority without one) is the service's own over
+/// `http` or `https`; under `Configured` that `Host` means nothing.
+#[test]
+fn the_own_origin_is_configured_or_the_arrival_host() {
+    let request_host = RequestSourcePolicy {
+        own_origin: OwnOrigin::RequestHost,
+        public_site_origins: Vec::new(),
+        mode: RequestSourceMode::Required,
+    };
+    let configured = RequestSourcePolicy {
+        own_origin: OwnOrigin::Configured {
+            scheme: "https".to_owned(),
+            host: "forge.example.com".to_owned(),
+        },
+        ..request_host.clone()
+    };
+    let check = |policy: &RequestSourcePolicy, origin: &str, host: Option<&str>| {
+        ensure_request_source(Some(origin), None, None, policy, host).map_err(|error| error.kind())
+    };
+    let host = super::arrival_host(Some(b"evil.example".as_slice()), Some("forge.example.com"));
+    assert_eq!(host, Some("evil.example"), "the Host header wins");
+    assert_eq!(
+        super::arrival_host(None, Some("forge.example.com")),
+        Some("forge.example.com")
+    );
+
+    for origin in ["https://forge.example.com", "http://forge.example.com"] {
+        assert_eq!(
+            check(&request_host, origin, Some("forge.example.com")),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        check(
+            &request_host,
+            "https://evil.example",
+            Some("forge.example.com")
+        ),
+        Err(CsrfErrorKind::RequestOriginUntrusted)
+    );
+    assert_eq!(
+        check(&request_host, "https://forge.example.com", None),
+        Err(CsrfErrorKind::RequestOriginUntrusted)
+    );
+    assert_eq!(
+        check(
+            &configured,
+            "https://forge.example.com",
+            Some("evil.example")
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        check(&configured, "https://evil.example", Some("evil.example")),
+        Err(CsrfErrorKind::RequestOriginUntrusted)
+    );
+}

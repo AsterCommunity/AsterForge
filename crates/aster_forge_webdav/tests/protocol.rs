@@ -2,23 +2,21 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use aster_forge_webdav::{
     path::{DavPath, DavPathError, child_relative_path, href_for_relative, parent_relative_path},
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavIfResourceState, DavIfStateResolver,
-        DavRequestResource, DavResolve, DavResolveFuture, DavTarget,
+        DavRequestResource, DavResolve, DavResolveError, DavTarget,
     },
     wire::headers::{
         DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, Depth, IfHeader,
         IfStateCondition, destination_relative_path, enforce_if_header, parse_copy_depth,
-        parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
-        parse_lock_token_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
+        parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite,
+        parse_propfind_depth,
     },
     wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
 };
-use async_trait::async_trait;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Uri};
 
@@ -67,9 +65,11 @@ fn evaluate(
     let mut head = head.clone();
     head.if_header = if_header.cloned();
     futures::executor::block_on(async {
-        let resource = DavRequestResource::resolve(resolver, &head)
+        let target = resolver
+            .resolve(head.target())
             .await
             .map_err(DavBackendError::from)?;
+        let resource = DavRequestResource::bind(&head, target).expect("the request's own path");
         enforce_if_header(resolver, &resource, "/webdav").await
     })
 }
@@ -84,26 +84,30 @@ struct MockIfStateResolver {
 impl DavResolve for MockIfStateResolver {
     type Target = PathTarget;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
-        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(PathTarget(path.clone())))
     }
 }
 
-#[async_trait]
 impl DavIfStateResolver for MockIfStateResolver {
-    async fn resolve_if_state(
+    fn resolve_if_state(
         &self,
         target: &PathTarget,
-    ) -> Result<DavIfResourceState, DavBackendError> {
-        let path = target.path();
-        self.calls
-            .lock()
-            .expect("call log lock should not be poisoned")
-            .push(path.as_str().to_string());
-        if self.fail_path.as_deref() == Some(path.as_str()) {
-            return Err(DavBackendError::new(DavBackendErrorKind::Internal));
-        }
-        Ok(self.states.get(path.as_str()).cloned().unwrap_or_default())
+    ) -> impl Future<Output = Result<DavIfResourceState, DavBackendError>> + Send {
+        std::future::ready('port: {
+            let path = target.path();
+            self.calls
+                .lock()
+                .expect("call log lock should not be poisoned")
+                .push(path.as_str().to_string());
+            if self.fail_path.as_deref() == Some(path.as_str()) {
+                break 'port Err(DavBackendError::new(DavBackendErrorKind::Internal));
+            }
+            Ok(self.states.get(path.as_str()).cloned().unwrap_or_default())
+        })
     }
 }
 
@@ -291,11 +295,6 @@ fn depth_rules_remain_method_specific() {
         Depth::Zero
     );
     assert!(parse_copy_depth(&headers("Depth", "1")).is_err());
-    assert_eq!(
-        parse_lock_depth(&HeaderMap::new()).expect("default lock depth"),
-        Depth::Infinity
-    );
-    assert!(parse_lock_depth(&headers("Depth", "1")).is_err());
     assert_eq!(
         parse_move_depth(&headers("Depth", "0")).expect("move depth"),
         Depth::Zero
@@ -593,75 +592,6 @@ fn if_evaluator_separates_protocol_and_backend_failures() {
     ));
 }
 
-#[test]
-fn lock_timeout_uses_bounded_server_policy() {
-    let maximum = Duration::from_hours(168);
-    assert_eq!(
-        parse_lock_timeout(&HeaderMap::new(), maximum).expect("missing timeout should use maximum"),
-        maximum
-    );
-    assert_eq!(
-        parse_lock_timeout(&headers("Timeout", "Infinite"), maximum)
-            .expect("Infinite should use maximum"),
-        maximum
-    );
-    assert_eq!(
-        parse_lock_timeout(&headers("Timeout", "Second-3600"), maximum)
-            .expect("bounded timeout should parse"),
-        Duration::from_hours(1)
-    );
-    assert_eq!(
-        parse_lock_timeout(&headers("Timeout", "Second-604800"), maximum)
-            .expect("exact maximum should parse"),
-        maximum
-    );
-    assert_eq!(
-        parse_lock_timeout(&headers("Timeout", "Extension, Second-60"), maximum)
-            .expect("unknown candidate should not hide a valid timeout"),
-        Duration::from_mins(1)
-    );
-
-    for value in ["Second-604801", "Second-18446744073709551615"] {
-        assert_eq!(
-            parse_lock_timeout(&headers("Timeout", value), maximum)
-                .expect("an oversized numeric timeout should be clamped"),
-            maximum
-        );
-    }
-    assert!(parse_lock_timeout(&headers("Timeout", "Extension"), maximum).is_err());
-
-    let mut non_utf8 = HeaderMap::new();
-    non_utf8.insert(
-        HeaderName::from_static("timeout"),
-        HeaderValue::from_bytes(&[0xff]).expect("test header value"),
-    );
-    assert!(parse_lock_timeout(&non_utf8, maximum).is_err());
-}
-
-#[test]
-fn lock_token_header_requires_one_nonempty_angle_bracketed_token() {
-    assert_eq!(
-        parse_lock_token_header(&headers("Lock-Token", " <urn:uuid:lock> "))
-            .expect("valid lock token should parse"),
-        "urn:uuid:lock"
-    );
-
-    for value in ["", "<>", "urn:uuid:lock", "<<urn:uuid:lock>>", "<one><two>"] {
-        assert!(
-            parse_lock_token_header(&headers("Lock-Token", value)).is_err(),
-            "{value:?} should be rejected"
-        );
-    }
-    assert!(parse_lock_token_header(&HeaderMap::new()).is_err());
-
-    let mut non_utf8 = HeaderMap::new();
-    non_utf8.insert(
-        HeaderName::from_static("lock-token"),
-        HeaderValue::from_bytes(&[0xff]).expect("test header value"),
-    );
-    assert!(parse_lock_token_header(&non_utf8).is_err());
-}
-
 /// RFC 4918 §10.6: `Overwrite` is `T` or `F`, and an absent header means `T`.
 #[test]
 fn rfc4918_10_6_overwrite_defaults_to_t() {
@@ -718,6 +648,27 @@ fn request_head_parses_method_specific_contract() {
     );
 }
 
+/// A parsed head keeps only the headers Forge reads, so logging it never prints the client's
+/// credentials.
+#[test]
+fn a_request_head_keeps_no_credentials() {
+    let uri: Uri = "/webdav/a.txt".parse().expect("valid request URI");
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    let mut request_headers = headers("Authorization", "Basic c2VjcmV0");
+    request_headers.insert("Cookie", HeaderValue::from_static("session=secret"));
+    request_headers.insert("Timeout", HeaderValue::from_static("Second-60"));
+    let head = DavRequestHead::parse_known_method(DavMethod::Lock, &target, &request_headers)
+        .expect("request head");
+    let shown = format!("{head:?}");
+    assert!(!shown.contains("c2VjcmV0"), "{shown}");
+    assert!(!shown.contains("session=secret"), "{shown}");
+    assert!(shown.contains("Second-60"), "{shown}");
+}
+
 #[test]
 fn request_head_exercises_every_method_specific_depth_parser() {
     let uri: Uri = "/webdav/source".parse().expect("valid request URI");
@@ -732,7 +683,6 @@ fn request_head_exercises_every_method_specific_depth_parser() {
         (DavMethod::Copy, "0", Depth::Zero),
         (DavMethod::Move, "infinity", Depth::Infinity),
         (DavMethod::Delete, "infinity", Depth::Infinity),
-        (DavMethod::Lock, "0", Depth::Zero),
     ] {
         let mut request_headers = headers("Depth", depth);
         if matches!(method, DavMethod::Copy | DavMethod::Move) {
@@ -745,6 +695,13 @@ fn request_head_exercises_every_method_specific_depth_parser() {
             .unwrap_or_else(|error| panic!("{method:?} depth should parse: {error}"));
         assert_eq!(request.depth, Some(expected), "method {method:?}");
     }
+
+    // RFC 4918 §9.10.2: "A server MUST ignore the Depth header on a LOCK refresh", and only the
+    // body says whether a LOCK is one, so the head leaves a LOCK's Depth to the LOCK runner.
+    let request =
+        DavRequestHead::parse_known_method(DavMethod::Lock, &target, &headers("Depth", "1"))
+            .expect("a LOCK head parses whatever its Depth");
+    assert_eq!(request.depth, None);
 }
 
 #[test]

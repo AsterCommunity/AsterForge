@@ -18,23 +18,31 @@ struct Backend<'l> {
 impl DavResolve for Backend<'_> {
     type Target = PathTarget;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
-        Box::pin(async move { Ok(on(path)) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(on(path)))
     }
 }
 
 impl DavFileSystem for Backend<'_> {
-    fn metadata<'a>(&'a self, _target: &'a PathTarget) -> FsFuture<'a, Box<dyn DavMetaData>> {
-        Box::pin(async { Err(FsError::NotFound) })
+    type Metadata = NoMeta;
+
+    fn metadata(
+        &self,
+        _target: &PathTarget,
+    ) -> impl Future<Output = Result<NoMeta, DavBackendError>> + Send {
+        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::NotFound)))
     }
 
-    fn create_dir<'a>(
-        &'a self,
-        path: &'a DavPath,
+    fn create_dir(
+        &self,
+        target: &PathTarget,
         credentials: DavMutationCredentials,
-    ) -> LsFuture<'a, Result<(), DavWriteError>> {
-        Box::pin(async move {
-            let parent = path.parent().expect("MKCOL target has a parent");
+    ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready('port: {
+            let parent = target.path().parent().expect("MKCOL target has a parent");
             let parent = parent.segments().collect::<Vec<_>>();
             for lock in self.locks {
                 let root = lock.path.segments().collect::<Vec<_>>();
@@ -42,7 +50,9 @@ impl DavFileSystem for Backend<'_> {
                 if let Some(blocking) =
                     credentials.blocking_lock(&parent, DavTreeDepth::Zero, &facts, NOW)
                 {
-                    return Err(blocking.refusal(&lock.path).into());
+                    break 'port Err(blocking
+                        .refusal(&lock.path, &target.path().parent().expect("a parent"))
+                        .into());
                 }
             }
             Ok(())
@@ -73,8 +83,9 @@ fn a_lock_first_seen_by_the_mkcol_transaction_answers_like_the_check_before_it()
 
         assert_eq!(check(&before), Ok(()));
         let backend = Backend { locks: &after.held };
-        let in_transaction = block_on(backend.create_dir(request.target(), credentials.clone()))
-            .expect_err("the new lock refuses the MKCOL");
+        let in_transaction =
+            block_on(backend.create_dir(&on(request.target()), credentials.clone()))
+                .expect_err("the new lock refuses the MKCOL");
         let earlier = check(&after).expect_err("the check sees the lock now");
 
         let (status, headers, body) = parts(write_error_response("/webdav", &in_transaction));
