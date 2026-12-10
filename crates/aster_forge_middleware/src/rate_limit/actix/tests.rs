@@ -90,7 +90,7 @@ async fn allows_requests_within_burst_and_rejects_the_next_one() {
     use governor::clock::FakeRelativeClock;
 
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(3).unwrap(),
         )
@@ -136,7 +136,7 @@ async fn allows_requests_within_burst_and_rejects_the_next_one() {
 #[actix_web::test]
 async fn burst_of_one_rejects_every_request_after_the_first() {
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -164,7 +164,7 @@ async fn burst_of_one_rejects_every_request_after_the_first() {
 #[actix_web::test]
 async fn distinct_keys_never_share_quota_state() {
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -208,7 +208,7 @@ async fn quota_refills_after_the_period_elapses() {
 
     let clock = FakeRelativeClock::default();
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(1).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -245,7 +245,7 @@ async fn default_rejection_is_plaintext_with_retry_after_header() {
     // The plaintext default is the TrustedProxyIpKeyExtractor behavior;
     // requests without a peer address fall back to the loopback bucket key.
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(30).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -291,7 +291,7 @@ async fn default_rejection_is_plaintext_with_retry_after_header() {
 #[actix_web::test]
 async fn failed_extraction_does_not_consume_quota() {
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(3600).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -331,7 +331,7 @@ async fn failed_extraction_does_not_consume_quota() {
 #[actix_web::test]
 async fn key_extraction_errors_are_propagated_untouched() {
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -362,7 +362,7 @@ async fn key_extraction_errors_are_propagated_untouched() {
 #[actix_web::test]
 async fn cloned_configs_consume_the_same_allowance_across_worker_apps() {
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(3600).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -413,7 +413,7 @@ async fn custom_rejection_response_preserves_product_envelope() {
     let config = RateLimiterConfig::with_clock(
         &memory_limiter(),
         test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -459,7 +459,7 @@ async fn trusted_proxy_extractor_uses_client_ip_from_forwarded_chain_as_key() {
     let config = crate::rate_limit::actix::build_ip_rate_limit_config(
         &memory_limiter(),
         test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -519,7 +519,7 @@ fn build_from_config(
     json: &str,
 ) -> serde_json::Result<RateLimiterConfig<TrustedProxyIpKeyExtractor>> {
     let config = serde_json::from_str::<NetworkTrustConfig>(json)?;
-    let limit = crate::rate_limit::GcraLimitConfig::new(
+    let limit = aster_forge_cache::GcraLimitConfig::new(
         NonZeroU64::new(60).unwrap(),
         NonZeroU32::new(1).unwrap(),
     )
@@ -695,7 +695,7 @@ fn header_config(
 ) {
     let clock = governor::clock::FakeRelativeClock::default();
     let quota = test_tier(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(seconds_per_request).unwrap(),
             NonZeroU32::new(burst).unwrap(),
         )

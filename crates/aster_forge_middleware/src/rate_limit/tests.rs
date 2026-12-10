@@ -6,7 +6,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 fn quota_refills_at_the_exact_boundary_without_sleep() {
     let clock = FakeRelativeClock::default();
     let quota = rate_limit_quota(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(2).unwrap(),
             NonZeroU32::new(2).unwrap(),
         )
@@ -97,7 +97,7 @@ async fn normalized_string_limiter_can_be_disabled() {
         false,
         &memory_limiter(),
         test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -135,7 +135,7 @@ impl Probed {
 fn fake_limiter(seconds_per_request: u64, burst: u32) -> (FakeRelativeClock, Probed) {
     let clock = FakeRelativeClock::default();
     let quota = rate_limit_quota(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(seconds_per_request).unwrap(),
             NonZeroU32::new(burst).unwrap(),
         )
@@ -153,7 +153,7 @@ fn fake_limiter(seconds_per_request: u64, burst: u32) -> (FakeRelativeClock, Pro
 #[test]
 fn sweep_interval_is_the_replenish_period_floored_at_one_second() {
     let per_minute = rate_limit_quota(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(5).unwrap(),
         )
@@ -161,7 +161,7 @@ fn sweep_interval_is_the_replenish_period_floored_at_one_second() {
     );
     assert_eq!(sweep_interval(per_minute), Duration::from_mins(1));
     let per_second = rate_limit_quota(
-        crate::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(1).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
@@ -414,7 +414,7 @@ async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
         true,
         &memory_limiter(),
         test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -451,7 +451,7 @@ async fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
         true,
         &memory_limiter(),
         test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -479,7 +479,7 @@ async fn disabled_normalized_limiter_tracks_nothing() {
         false,
         &memory_limiter(),
         test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(1).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -501,7 +501,7 @@ async fn normalized_string_limiter_trims_and_lowercases_keys() {
         true,
         &memory_limiter(),
         test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )

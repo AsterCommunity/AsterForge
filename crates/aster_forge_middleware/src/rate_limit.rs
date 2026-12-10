@@ -12,8 +12,7 @@
 //! attacker-controlled keys such as client IPs or usernames cannot grow memory
 //! without bound and products do not need a maintenance task. `retain_recent()` stays available for explicit control.
 //! A shared cache bounds its buckets itself (each expires once it would be full again).
-pub use aster_forge_cache::GcraLimitConfig;
-use aster_forge_cache::GcraLimiter;
+use aster_forge_cache::{GcraLimitConfig, GcraLimiter};
 use governor::clock::{Clock, DefaultClock, QuantaInstant, Reference};
 use governor::middleware::NoOpMiddleware;
 use governor::state::keyed::DefaultKeyedStateStore;

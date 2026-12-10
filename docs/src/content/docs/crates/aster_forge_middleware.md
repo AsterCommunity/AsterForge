@@ -165,7 +165,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 - `RateLimiterConfig::retain_recent()`：立即清理已过期的进程内 key bucket；请求路径已自动清理，产品无需调用，仅用于显式控制；共享 cache 上什么也不做
 - `sweep_interval(quota)` / `MIN_SWEEP_INTERVAL`：自动清理间隔
 - `RateLimit::new(&config)`：Actix middleware（`.wrap(...)` / `Condition` 内使用，支持下游 body-transforming middleware）
-- `GcraLimitConfig`（来自 `aster_forge_cache`，此处重导出）：限额参数 `{ seconds_per_request, burst_size }`
+- `aster_forge_cache::GcraLimitConfig`：限额参数 `{ seconds_per_request, burst_size }`。从 `aster_forge_cache` 导入，middleware 不重导出（RFC 0004，#615）
 - `rate_limit_quota(limit)`
 - `build_ip_rate_limit_config(&gcra_limiter, tier, trusted: TrustedProxies)`
 - `build_ip_rate_limit_config_with_rejection_response(...)`
@@ -238,7 +238,8 @@ use aster_forge_cache::{GcraFallback, GcraLimiter};
 use aster_forge_middleware::rate_limit::actix::{
     RateLimit, build_ip_rate_limit_config_with_rejection_response,
 };
-use aster_forge_middleware::rate_limit::{GcraLimitConfig, RateLimitMetrics, RateLimitTier};
+use aster_forge_cache::GcraLimitConfig;
+use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 const API_TIER: ReverseDns = ReverseDns::new("com.example.product.rate-limit.api");
@@ -282,10 +283,8 @@ RateLimit 外层（Actix 中后添加的 `.wrap(...)` 先执行）；放在 Rate
 典型协议端点接入：
 
 ```rust
-use aster_forge_cache::GcraFallback;
-use aster_forge_middleware::rate_limit::{
-    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitMetrics, RateLimitTier,
-};
+use aster_forge_cache::{GcraFallback, GcraLimitConfig};
+use aster_forge_middleware::rate_limit::{NormalizedStringRateLimiter, RateLimitMetrics, RateLimitTier};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 let limit: GcraLimitConfig = config.rate_limit.auth; // { seconds_per_request = 60, burst_size = 1 }

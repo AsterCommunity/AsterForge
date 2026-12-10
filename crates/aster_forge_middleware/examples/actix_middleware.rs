@@ -4,6 +4,7 @@ use actix_web::{
     dev::{Service, ServiceRequest},
     web,
 };
+use aster_forge_cache::GcraLimitConfig;
 use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
     RedisEvictionPolicy, create_cache,
@@ -18,7 +19,7 @@ use aster_forge_middleware::csrf::actix::CsrfTokenNames;
 use aster_forge_middleware::rate_limit::actix::{
     RateLimit, build_ip_rate_limit_config_with_rejection_response,
 };
-use aster_forge_middleware::rate_limit::{GcraLimitConfig, RateLimitMetrics, RateLimitTier};
+use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_middleware::request_id::actix::RequestIdMiddleware;
 use aster_forge_middleware::security_headers::actix::default_headers;
 use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};

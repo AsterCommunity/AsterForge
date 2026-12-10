@@ -32,7 +32,7 @@ fn ip_app(enabled: bool, burst: u32, trusted: &[&str]) -> Router {
         enabled,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(burst).unwrap(),
             )
@@ -149,7 +149,7 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
         true,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -191,7 +191,7 @@ async fn disabled_ip_limit_never_extracts_the_peer() {
         false,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -247,7 +247,7 @@ fn keyed_app(enabled: bool) -> Router {
         enabled,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
@@ -351,7 +351,7 @@ fn fake_ip_config(
         true,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(seconds_per_request).unwrap(),
                 NonZeroU32::new(burst).unwrap(),
             )
@@ -501,7 +501,7 @@ async fn keyed_limit_sweeps_expired_keys_without_a_product_call() {
         true,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
-            crate::rate_limit::GcraLimitConfig::new(
+            aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
             )
