@@ -7,7 +7,7 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Set};
 
 use super::digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
 use super::entity::{ActiveModel, Column, Entity, KeyColumn, TruncationColumn};

@@ -10,10 +10,8 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, TimeDelta};
-use sea_orm::sea_query::{LockBehavior, LockType};
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
-    QuerySelect as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _, Set,
 };
 
 use super::{

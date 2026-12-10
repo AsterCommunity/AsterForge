@@ -53,6 +53,10 @@ impl NameKeyTable {
                 .order_by(Alias::new(self.id), Order::Asc)
                 .limit(PAGE_ROWS);
             if lock {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); only the fill's own with_transaction passes `lock` (on MySQL, where PostgreSQL takes LOCK TABLE instead), and it locks each table's rows in ascending id pages, the tables in the set's order, the same order on every run"
+                )]
                 select.lock(LockType::Update);
             }
             let rows = db.query_all_raw(backend.build(&select)).await?;
@@ -126,6 +130,10 @@ impl NameKeyTable {
                 .from(Alias::new(self.table))
                 .and_where(Expr::col(Alias::new(self.id)).is_in(chunk.iter().copied()));
             if lock {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); only the fill's own with_transaction passes `lock`, after the plan locked these rows in ascending id pages, so it takes no lock the plan does not already hold"
+                )]
                 select.lock(LockType::Update);
             }
             for row in db.query_all_raw(backend.build(&select)).await? {

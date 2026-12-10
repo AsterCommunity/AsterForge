@@ -8,7 +8,6 @@ use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::{InTransaction, with_transaction};
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{LockBehavior, LockType};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait, DatabaseConnection, EntityTrait as _,
     QueryFilter as _, QueryOrder as _, QuerySelect as _,

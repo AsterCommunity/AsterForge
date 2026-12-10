@@ -97,8 +97,11 @@ use crate::transaction::InTransaction;
 // The canary of the Forge-local bulk-write entries in clippy.toml (#543).
 #[cfg(test)]
 mod bulk_write_canary;
+// The canary of the Forge-local lock-family entries in clippy.toml (#622).
 mod insert;
 mod key_ordered;
+#[cfg(test)]
+mod lock_family_canary;
 
 pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
 pub use key_ordered::KeyOrdered;
