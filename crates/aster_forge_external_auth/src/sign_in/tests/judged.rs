@@ -162,7 +162,7 @@ pub(super) async fn a_taken_address_is_judged_again(backend: Backend) {
 /// five-character policy), and answers "try again" with nothing written (O53).
 pub(super) async fn exhausted_usernames_answer_try_again(backend: Backend) {
     let (database, db) = backend.open().await;
-    let world = world_with(db, UsernamePolicy::new(4, 5, "-_")).await;
+    let world = world_with(db, UsernamePolicy::new(4, 5, "-_"), Arc::new(SystemClock)).await;
     world
         .db
         .execute_sql("UPDATE aster_forge_auth_accounts SET username = 'alice' WHERE id = 1")

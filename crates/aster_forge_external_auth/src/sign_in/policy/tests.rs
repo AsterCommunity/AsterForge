@@ -14,6 +14,7 @@ fn policy(kind: ExternalAuthProviderKind) -> ProviderPolicy {
         allowed_domains: None,
         authoritative_domains: vec!["corp.example".to_owned()],
         trusted_tenant: None,
+        display_name: "Provider".to_owned(),
     }
 }
 

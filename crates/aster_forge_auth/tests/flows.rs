@@ -198,7 +198,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 17] = [
+const EVENTS: [AccountEvent; 18] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -216,6 +216,7 @@ const EVENTS: [AccountEvent; 17] = [
     AccountEvent::EmailCodeSent,
     AccountEvent::CreatedThroughProvider,
     AccountEvent::ProvenThroughProvider,
+    AccountEvent::IdentityLinked,
 ];
 
 /// Every event, the administrative ones of each action included.

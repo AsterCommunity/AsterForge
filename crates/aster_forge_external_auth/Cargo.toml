@@ -163,6 +163,7 @@ migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
 flows = [
     "store",
     "aster_forge_auth/flows",
+    "dep:aster_forge_tasks",
     "dep:aster_forge_validation",
     "dep:rand",
 ]
@@ -173,6 +174,7 @@ database-container-tests = ["migrations"]
 # Same layer (RFC 0001): `AccountId`, `AuthTxn` and the account lock its writes take
 # (`accounts`).
 aster_forge_auth = { workspace = true, optional = true }
+aster_forge_tasks = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, features = ["sha256"], optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }

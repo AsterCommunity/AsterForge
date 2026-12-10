@@ -1,40 +1,6 @@
-//! Stored offers, expired-flow deletion and value limits.
+//! Expired-flow deletion and value limits.
 
 use super::*;
-
-/// An offer of a shape this store does not write (an unknown basis, a confirmed-email offer
-/// without an email or with an empty one, a password offer with an email) reads as no offer:
-/// fail closed.
-pub(super) async fn stored_offers_fail_closed(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let clock = SecondsClock::at(T0);
-    let (_, store) = stores(&db, clock.clone()).await;
-    let (flow, _) = pending_flow(&db, &store, "tampered").await;
-    for (basis, email) in [
-        ("magic", "NULL"),
-        ("confirmed_email", "NULL"),
-        ("confirmed_email", "''"),
-        ("password", "'owner@example.com'"),
-    ] {
-        db.execute_sql(&format!(
-            "UPDATE {PENDING_TABLE} SET offer_account_id = 7, offer_basis = '{basis}', \
-             offer_email = {email} WHERE flow_hash = '{}'",
-            flow.as_str()
-        ))
-        .await
-        .expect("tamper");
-        assert_eq!(
-            lock_pending(&db, &store, &flow, &browser())
-                .await
-                .expect("live")
-                .offer,
-            None,
-            "{basis} with {email}"
-        );
-    }
-    db.close().await.expect("close");
-    database.cleanup().await;
-}
 
 /// `delete_expired` deletes at most `limit` expired flows, login flows first, and never a live
 /// one.

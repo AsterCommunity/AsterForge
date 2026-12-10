@@ -686,7 +686,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **`account_deleted_in` 只做两件事**：关掉公开访问（Drive 的分享、Ygg 的公开材质 URL），插入产品的清理任务行。**不做内容工作**。产品自己的锁（例如 Drive 的命名空间守卫）在这里拿，排在账号锁之后。它在删除的事务里，所以任务行和 `deleted_at` 一起提交，或者都不提交；它出错整个删除回滚。
 - **第二步，产品的清理任务**：持久化的任务分批删内容，每批 `lock_deleted` 锁住已删除的账号（`DeletedHeld` 是唯一的证明，存活账号拿不到），最后删产品自己的 profile 行。Forge 的账号行永远留着，指向它的键（审计、作者）不会悬空。
 - **释放保留的名字**：`AccountFlows::release_deleted_name_in(held, ctx) -> NameRelease::{Released, AlreadyReleased, Refused}`，`held` 来自 `lock_deleted_for_admin(auth, &Actor, id, Recency)`（操作者和已删除的目标按 id 升序加锁，操作者的会话和 `lock_for_admin` 一样在锁下判断，存活或不存在的目标是 `NotDeleted`）。产品由 `may_release_name_in(txn, actor, &DeletedAccount)` 判断；释放把名字改成 `~<id>`（任何用户名策略都解析不了），记 `Administered(ReleaseName)` 审计（`AuditedAccount::Deleted`）；已经释放过的回答 `AlreadyReleased`，什么都不写。
-- **完整性**：测试读出所有 crate 的 schema 快照里的每一张表，每张都必须显式归类，没归类的新表直接失败：账号自己的数据（列出列和去向：会话、pending sign-in、TOTP、恢复码、链接和验证码（`subject`）、账号的发送名额（`subject_digest`）由第一步删除；外部身份和待定链接提议（`offer_account_id`、`offer_email`）由产品的 `remove_credentials_in` 经 `ExternalIdentityStore::delete_account_in` 删除；账号行本身标记保留；发件箱按地址记录投递、里面的链接已随 token 失效，保留）；把账号当作操作者引用的（审计日志的 `user_id`、`entity_id`，配置的 `updated_by`：历史，保留）；不含账号数据的（首个账号标记、用户名保留、外部登录流程、运行时租约、定时任务）。归类里的列改名或删掉也会失败。
+- **完整性**：测试读出所有 crate 的 schema 快照里的每一张表，每张都必须显式归类，没归类的新表直接失败：账号自己的数据（列出列和去向：会话、pending sign-in、TOTP、恢复码、链接和验证码（`subject`）、账号的发送名额（`subject_digest`）由第一步删除；外部身份由产品的 `remove_credentials_in` 经 `ExternalIdentityStore::delete_account_in` 删除；账号行本身标记保留；发件箱按地址记录投递、里面的链接已随 token 失效，保留）；把账号当作操作者引用的（审计日志的 `user_id`、`entity_id`，配置的 `updated_by`：历史，保留）；不含账号数据的（首个账号标记、用户名保留、外部登录流程和待定流程、运行时租约、定时任务）。归类里的列改名或删掉也会失败。
 - **不会自己删除或转交账号**：Forge 没有任何定时任务删除存活、停用或已删除的账号行，只有从未激活、过了注册窗口的账号会被 `delete_unactivated` 删除（见上）。id 和公开 id 不复用；已删除账号的地址可以注册新账号，得到的是新 id，旧账号保持已删除；保留的用户名只有管理员经 `release_deleted_name_in` 才释放。
 
 
@@ -785,7 +785,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O32 | 被盗的会话改密码，把主人锁在外面 | 防 | 要求近期登录（不近期回答 `SignInAgain`，产品让用户 reverify），而且在校验当前密码之前就判断，不消耗主人的退避额度；当前密码经验证器校验（带退避）；过不了什么都不写 | `a_refused_change_writes_nothing`、`a_stale_session_spends_no_backoff` |
 | O33 | 改密码之后，之前发出的重置链接还能用 | 防 | 同一个事务里按用途结束重置链接；其他用途的链接保留 | `a_change_keeps_this_session_and_ends_the_rest` |
 | O34 | 改密码之后，其他设备仍然登录着 | 防 | 会话版本加一，其他浏览器会话、启动器的 bearer 会话、等第二因子的登录和产品绑定版本的凭据都结束，只有改密码的会话接续到新版本；旧的 refresh token 回答"已结束"，不会被当作重放把接续的会话撤掉；在改之前会话已被结束的证明不能再改 | `a_change_keeps_this_session_and_ends_the_rest`、`a_change_ends_every_other_way_in`、`a_change_after_sessions_ended_is_refused` |
-| O35 | 被盗的会话把地址改成攻击者的，再去重置密码 | 防 | 新地址要求近期登录；确认要新地址邮箱里的链接，并且在同一个账号的会话里打开；确认后给旧地址寄通知。剩余：登录 10 分钟内被盗、而且攻击者控制新地址邮箱的会话仍能改，主人从通知里得知。自助改邮箱时让会话版本加一挡不住这个剩余风险（攻击者就在当前会话里），真正起作用的是寄给旧地址的通知 | `a_new_address_needs_a_recent_sign_in`、`only_the_accounts_session_confirms`、`a_change_is_confirmed_in_the_accounts_session` |
+| O35 | 被盗的会话把地址改成攻击者的，再去重置密码 | 防；残余接受 | 新地址要求近期登录；确认要新地址邮箱里的链接，并且在同一个账号的会话里打开；确认后给旧地址寄通知。**残余接受（47，2026-12-10）**：登录 10 分钟内被盗、而且攻击者控制新地址邮箱的会话仍能改，主人从通知里得知。自助改邮箱时让会话版本加一挡不住这个剩余风险（攻击者就在当前会话里），真正起作用的是寄给旧地址的通知 | `a_new_address_needs_a_recent_sign_in`、`only_the_accounts_session_confirms`、`a_change_is_confirmed_in_the_accounts_session` |
 | O36 | 用改邮箱探测某个地址是否已注册 | 防 | 空闲和被占用的地址回答一样；写入一样（同一种按地址计的额度槽、待确认地址、一条链接），只有邮件内容不同，地址主人收到的通知不提任何账号；申请时判断是否被占用用不加锁的读，主人账号行被锁着时申请也不会等，耗时与是否被占用无关。这个读可能是旧的：竞争时链接可能寄到一个刚被别人拿走的地址，但链接对那个地址的主人没用（确认需要申请人的会话，并用加锁的读再查一次） | `a_taken_address_answers_alike`、`a_held_owner_row_does_not_delay_a_request` |
 | O37 | 待确认的改邮箱占住别人的地址 | 防 | 待确认地址不占用任何东西（没有索引），确认时才用加锁的读检查是否空闲 | `an_address_taken_meanwhile_spends_the_link` |
 | O38 | 入侵者开始的改邮箱活过主人的重置 | 防 | 重置清掉待确认地址和所有链接，并调用产品的 `account_recovered_in` 清掉产品自己的待办 | `a_reset_ends_a_pending_change` |
@@ -805,6 +805,15 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
 | O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个等前一个未提交的地址，之后得到"登录再关联"，不会出错；建账号期间身份被别的回调关联了，回滚并经那个关联登录；用户名最多试 5 个，都被占用回答"再试一次"，什么都不写。MySQL 上一个建号事务未结束时，另一个无关的建号会等它：影响吞吐，不影响正确性，#663 跟踪 | `two_first_callbacks_create_one_account`、`an_identity_linked_meanwhile_signs_in_through_the_link`（PostgreSQL、MySQL，等待由锁视图确认）、`exhausted_usernames_answer_try_again` |
 | O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_of_an_unavailable_account_is_refused`（待激活、停用、已删除） |
+| O55 | 邮件步骤的链接被别处打开（邮件扫描器、另一个浏览器） | 防 | 链接绑定待定流程，确认还要发起浏览器的 cookie；别处回答"在开始的窗口里粘贴"，什么都不写 | `the_confirmation_is_refused` |
+| O56 | 邮件步骤淹没一个邮箱；共享的地址额度被别人用完 | 防；残余接受 | 按身份和按地址各每分钟 1 封、每天 3 封；身份用完回答 429，地址用完回答一样但不铸链接、不寄信。**残余，接受（47，2026-12-10）**：地址额度是所有身份共享的，有三个免费 IdP 账号的人一天内就能让受害者的邮件步骤只回答"已寄出"而收不到信。最坏情况是一条注册路径晚一天，不会接管账号；和 O43、O57 是同一个取舍 | `the_ask_is_refused_and_limited` |
+| O57 | 邮件步骤暴露地址是否已注册 | 防 | 请求不读账号，回答只取决于身份和流程；只有打开了寄到这个邮箱的链接的人才得知"登录再关联"。两种"已寄出"写入一样（流程都延长），只在时间上不同，最多透露"这个地址的邮件步骤额度用完了" | `the_ask_is_refused_and_limited`、`an_address_with_an_account_signs_in_to_link` |
+| O58 | 邮箱确认把身份关联到已有账号（邮箱即关联） | 防 | 确认只建新账号；地址已有账号时回答登录再关联，链接不消费，什么都不关联 | `an_address_with_an_account_signs_in_to_link` |
+| O59 | 关联页把身份关联到别人的或旧的会话的账号 | 防 | 需要 10 分钟内登录过的会话、发起浏览器里存活的待定流程、能登录的账号（与经 provider 登录同一准入）；provider 有域名列表时，provider 的地址和账号自己的地址都必须在列表里（Drive 的规则）；完成和拒绝只接受带产品 CSRF token 的 POST（`Lax` cookie 会跟着顶层 GET）；给账号地址寄"新的登录方式"通知并记审计 | `a_recent_session_links`、`the_link_is_refused`、`the_account_and_the_flow_must_allow_it` |
+| O60 | 关联或确认期间 provider 被关闭或修改（G1） | 防 | 两步都在 `Provider` 阶段锁并重读 provider；确认的建账号事务里关闭、注册关闭、不在域名列表里都回滚 | `the_link_is_refused`、`the_confirmation_is_refused` |
+| O61 | 邮箱快照被当成关联依据，或显示过时的地址 | 防 | 快照只显示，每次登录跟着 provider 刷新（没有报告就是 `NULL`），从不比较、从不按它找账号 | `the_snapshot_follows_and_never_links` |
+| O62 | 关联请求重复（丢了响应）写两次、寄两封 | 防 | 流程已消费且身份已关联到这个账号时回答 `AlreadyLinked`，什么都不写（G2） | `a_recent_session_links` |
+| O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用；到上限时 token store 读到的时间已过流程的新期限，回答"重新开始"，什么都不写 | `an_extension_stops_at_the_cap`、`the_ask_at_the_cap_starts_again` |
 
 ### 4. 数据库只读泄漏（A5）
 

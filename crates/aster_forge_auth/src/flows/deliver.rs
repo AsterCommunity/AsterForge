@@ -95,7 +95,7 @@ impl Stage {
 }
 
 /// The stage a delivery reached, shared with the deadline that may cut it.
-struct Progress(AtomicU8);
+pub(super) struct Progress(AtomicU8);
 
 impl Progress {
     const fn new() -> Self {
@@ -393,12 +393,12 @@ impl<H: AccountHooks> Inner<H> {
             key: &key,
         });
         self.queue_mail_and_audit(
-            token.auth(),
+            &token,
             &mail,
             AccountEvent::AddressTakenNoticed,
             false,
             context,
-            progress,
+            Some(progress),
         )
         .await?;
         Ok(Some(false))
@@ -478,12 +478,12 @@ impl<H: AccountHooks> Inner<H> {
             key: &key,
         });
         self.queue_mail_and_audit(
-            token.auth(),
+            &token,
             &mail,
             AccountEvent::mailed(flow),
             repeat,
             context,
-            progress,
+            Some(progress),
         )
         .await?;
         Ok(Some(repeat))
@@ -491,23 +491,27 @@ impl<H: AccountHooks> Inner<H> {
 
     /// The mail's outbox row and its audit row (`event`), composed by the product and written by
     /// Forge in the delivery's transaction, under the delivery's own key.
-    async fn queue_mail_and_audit(
+    pub(super) async fn queue_mail_and_audit<S>(
         &self,
-        txn: &AuthTxn<'_, Token>,
+        held: &Held<'_, S>,
         mail: &FlowMail<'_>,
         event: AccountEvent,
         repeat: bool,
         context: &H::Context,
-        progress: &Progress,
+        progress: Option<&Progress>,
     ) -> Result<(), FlowError<H::Error>> {
-        progress.reach(Stage::Mail);
-        self.queue_mail_in(txn, mail, context).await?;
-        progress.reach(Stage::Audit);
+        if let Some(progress) = progress {
+            progress.reach(Stage::Mail);
+        }
+        self.queue_mail_in(held.auth(), mail, context).await?;
+        if let Some(progress) = progress {
+            progress.reach(Stage::Audit);
+        }
         self.audit_in(
-            txn,
+            held.auth(),
             &FlowAudit {
                 event,
-                account: AuditedAccount::Live(mail.account()),
+                account: AuditedAccount::Live(held.account()),
                 actor: None,
                 repeat,
                 key: mail.idempotency_key(),
@@ -519,9 +523,9 @@ impl<H: AccountHooks> Inner<H> {
 
     /// The mail's outbox row, composed by the product and written by Forge in `txn`, under the
     /// mail's own key and to the account's address as read under its lock.
-    pub(super) async fn queue_mail_in<S>(
+    pub(super) async fn queue_mail_in<S, W>(
         &self,
-        txn: &AuthTxn<'_, S>,
+        txn: &AuthTxn<'_, S, W>,
         mail: &FlowMail<'_>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {

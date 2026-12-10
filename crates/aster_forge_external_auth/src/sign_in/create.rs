@@ -123,7 +123,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Err(Abort::ProviderChanged);
         };
         let mut auth = auth;
-        let mut names = usernames(&self.usernames, claims);
+        let mut names = usernames(&self.usernames, claim_hints(claims));
         let held = loop {
             let Some(username) = names.next() else {
                 return Ok(ExternalSignIn::Rejected(ExternalRejection::TryAgain));
@@ -203,26 +203,17 @@ const fn evidence_of(evidence: ProviderEvidence) -> Evidence {
     }
 }
 
-/// The usernames a creation tries: one from the claims (the preferred username, the display
-/// name, the address's local part, "user"), then that one with a random four-digit suffix.
-fn usernames<'a>(
-    policy: &'a aster_forge_validation::identity::username::UsernamePolicy,
-    claims: &Claims<'_>,
-) -> impl Iterator<Item = Username> + 'a {
-    let hints = [
-        claims.profile.preferred_username.clone(),
-        claims.profile.display_name.clone(),
-        claims.email.as_ref().and_then(|email| {
-            email
-                .as_str()
-                .split_once('@')
-                .map(|(local, _)| local.to_owned())
-        }),
-        Some("user".to_owned()),
-    ];
+/// The usernames a creation tries: one from the first of `hints` the policy can derive one from
+/// (the claims' preferred username, display name, the address's local part), else "user", then
+/// that one with a random four-digit suffix.
+pub(super) fn usernames(
+    policy: &aster_forge_validation::identity::username::UsernamePolicy,
+    hints: impl IntoIterator<Item = Option<String>>,
+) -> impl Iterator<Item = Username> + '_ {
     let base = hints
         .into_iter()
         .flatten()
+        .chain(Some("user".to_owned()))
         .find_map(|hint| policy.derive(&hint));
     let first = base.clone();
     let suffixed = (1..USERNAME_TRIES).filter_map(move |_| {
@@ -231,4 +222,18 @@ fn usernames<'a>(
             .and_then(|base| policy.with_suffix(base, &suffix))
     });
     first.into_iter().chain(suffixed)
+}
+
+/// The username hints of a callback's claims.
+fn claim_hints(claims: &Claims<'_>) -> [Option<String>; 3] {
+    [
+        claims.profile.preferred_username.clone(),
+        claims.profile.display_name.clone(),
+        claims.email.as_ref().and_then(|email| {
+            email
+                .as_str()
+                .split_once('@')
+                .map(|(local, _)| local.to_owned())
+        }),
+    ]
 }

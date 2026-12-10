@@ -29,6 +29,8 @@ pub enum AccountCreation {
 pub struct ProviderPolicy {
     /// Whether sign-ins through it are on.
     pub enabled: bool,
+    /// Its name as the product labels it, for the mails that name it.
+    pub display_name: String,
     /// Its kind: Microsoft and QQ never count as verifying an address.
     pub kind: ExternalAuthProviderKind,
     /// When a first sign-in creates an account.

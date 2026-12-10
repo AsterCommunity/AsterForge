@@ -20,7 +20,7 @@ use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::stage::{Account as AccountStage, Flow, Holder, Identity};
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
-    CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
+    CooldownPeriod, CooldownStore, Lifetime, TokenKeys, TokenTtl, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_cache::{CacheMetrics, MemoryCache};
@@ -49,6 +49,8 @@ use crate::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash}
 use crate::testing::{Backend, NoProduct, lock, seed_accounts};
 
 mod judged;
+mod link;
+mod mail_step;
 #[cfg(feature = "database-container-tests")]
 mod race;
 
@@ -61,8 +63,19 @@ struct State {
     policy: Mutex<Option<ProviderPolicy>>,
     created: Mutex<Vec<(AccountId, Option<String>)>>,
     provider_locks: AtomicUsize,
+    /// The mails the flows composed: their kind, recipient, link and pending id.
+    mails: Mutex<Vec<Sent>>,
     /// While set, the first `account_created_in` tells `reached` and waits for `release`.
     pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+}
+
+/// A mail as the test product composed it.
+#[derive(Clone, Debug)]
+struct Sent {
+    kind: &'static str,
+    to: String,
+    link: Option<String>,
+    pending: Option<String>,
 }
 
 /// The test product: one implementation of both hook traits, its state shared by every clone.
@@ -105,10 +118,34 @@ impl AccountHooks for Product {
 
     fn flow_mail(
         &self,
-        _mail: &FlowMail<'_>,
+        mail: &FlowMail<'_>,
         _context: &&'static str,
     ) -> Result<MailOutboxCreate, Failed> {
-        Err(Failed)
+        let sent = match mail {
+            FlowMail::ExternalMailStep(step) => Sent {
+                kind: "external_mail_step",
+                to: step.to().to_owned(),
+                link: Some(step.link().expose().to_owned()),
+                pending: Some(step.pending().to_owned()),
+            },
+            FlowMail::SignInMethodAdded(_) => Sent {
+                kind: "sign_in_method_added",
+                to: mail.recipient().to_owned(),
+                link: None,
+                pending: None,
+            },
+            _ => return Err(Failed),
+        };
+        let row = MailOutboxCreate {
+            idempotency_key: mail.idempotency_key().clone(),
+            template_code: aster_forge_mail::MailTemplateCode::new(sent.kind),
+            to_address: sent.to.clone(),
+            to_name: None,
+            payload_json: serde_json::json!({}).to_string().into(),
+            supersede: aster_forge_mail::MailSupersede::Never,
+        };
+        self.0.mails.lock().expect("mails").push(sent);
+        Ok(row)
     }
 
     fn flow_audit(
@@ -250,6 +287,7 @@ impl ExternalHooks for Product {
 fn open_policy() -> ProviderPolicy {
     ProviderPolicy {
         enabled: true,
+        display_name: "Example IdP".to_owned(),
         kind: ExternalAuthProviderKind::Oidc,
         account_creation: AccountCreation::Immediate,
         registration_open: true,
@@ -268,6 +306,11 @@ struct World {
 
 /// The tables of the accounts, their flows (verification, mail, audit) and external auth.
 async fn migrate_all(db: &DatabaseConnection) -> ForgeReady {
+    migrate_at(db, Arc::new(SystemClock)).await
+}
+
+/// As [`migrate_all`], its stores reading `clock`.
+async fn migrate_at(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> ForgeReady {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new()
@@ -277,7 +320,7 @@ async fn migrate_all(db: &DatabaseConnection) -> ForgeReady {
             .extend(aster_forge_audit::migrations())
             .extend(crate::store::migrations()),
         &lock(),
-        aster_forge_db::clock::Clock::new(Arc::new(SystemClock) as Arc<dyn TimeSource>),
+        aster_forge_db::clock::Clock::new(clock),
     )
     .await
     .expect("migrate")
@@ -318,11 +361,16 @@ fn flow_policy() -> FlowPolicy {
 }
 
 async fn world_on(db: DatabaseConnection) -> World {
-    world_with(db, UsernamePolicy::ASCII_4_TO_16).await
+    world_with(db, UsernamePolicy::ASCII_4_TO_16, Arc::new(SystemClock)).await
 }
 
-/// The world on `db` (migrated, accounts 1–9 seeded), its accounts created with `usernames`.
-async fn world_with(db: DatabaseConnection, usernames: UsernamePolicy) -> World {
+/// The world on `db` (migrated, accounts 1–9 seeded), its accounts created with `usernames`, the
+/// external flows' token store reading `token_clock`.
+async fn world_with(
+    db: DatabaseConnection,
+    usernames: UsernamePolicy,
+    token_clock: Arc<dyn TimeSource>,
+) -> World {
     let ready = migrate_all(&db).await;
     seed_accounts(&db, 1..=9).await.expect("accounts");
     if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
@@ -339,7 +387,7 @@ async fn world_with(db: DatabaseConnection, usernames: UsernamePolicy) -> World 
         AccountStore::connect(&ready, RegistrationWindow::secs::<3600>()).expect("account store");
     let product = Product::default();
     *product.0.policy.lock().expect("policy") = Some(open_policy());
-    let flows = flows_on(&db, &ready, &product, usernames).await;
+    let flows = flows_on(&db, &ready, &product, usernames, token_clock).await;
     World {
         db,
         product,
@@ -355,10 +403,16 @@ async fn flows_on(
     ready: &ForgeReady,
     product: &Product,
     usernames: UsernamePolicy,
+    token_clock: Arc<dyn TimeSource>,
 ) -> ExternalFlows<Product> {
+    let token_ready = migrate_at(db, token_clock).await;
     let master = MasterKey::generate();
     let accounts =
         AccountStore::connect(ready, RegistrationWindow::secs::<3600>()).expect("account store");
+    let tokens = VerificationTokenStore::connect(&token_ready, TokenKeys::derive(&master))
+        .expect("token store");
+    let cooldowns =
+        CooldownStore::connect(ready, CooldownKey::derive(&master)).expect("cooldown store");
     let stores = FlowStores::connect(
         ready,
         RegistrationWindow::secs::<3600>(),
@@ -393,7 +447,15 @@ async fn flows_on(
         TaskWakeup::default(),
     );
     ExternalFlows::new(
-        ExternalStores::connect(db, ready, accounts).expect("external stores"),
+        ExternalStores::connect(
+            db,
+            ready,
+            accounts,
+            tokens,
+            cooldowns,
+            TaskWakeup::default(),
+        )
+        .expect("external stores"),
         account_flows,
         Arc::new(product.clone()),
         usernames,
@@ -775,6 +837,8 @@ async fn contract(backend: Backend) {
     Box::pin(judged::the_creation_judges_again(backend)).await;
     Box::pin(judged::a_taken_address_is_judged_again(backend)).await;
     Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;
+    Box::pin(mail_step::contract(backend)).await;
+    Box::pin(link::contract(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

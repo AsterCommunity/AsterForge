@@ -1,4 +1,4 @@
-//! Pending flows: pools, browsers, expiry and clock reads.
+//! Pending flows: pools, browsers, expiry, its extension and clock reads.
 
 use super::*;
 
@@ -109,8 +109,7 @@ pub(super) async fn independent_pools_consume_once(backend: Backend) {
 }
 
 /// A pending flow copies the login flow's provider, browser binding and return path; it is locked
-/// and consumed only by that browser; an offer is recorded and replaced while it is live, and an
-/// offer or consumption after the consumption finds it closed.
+/// and consumed only by that browser, once.
 pub(super) async fn pending_flows_follow_their_browser(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
@@ -119,7 +118,6 @@ pub(super) async fn pending_flows_follow_their_browser(backend: Backend) {
     assert_eq!(created.binding, browser());
     assert_eq!(created.provider, GITHUB);
     assert_eq!(created.return_path, "/files");
-    assert_eq!(created.offer, None);
     assert_eq!(created.expires_at, at(T0 + i64::from(PENDING_TTL)));
     assert_eq!(
         lock_pending(&db, &store, &flow, &browser()).await,
@@ -128,29 +126,6 @@ pub(super) async fn pending_flows_follow_their_browser(backend: Backend) {
     assert_eq!(
         lock_pending(&db, &store, &flow, &other_browser()).await,
         None
-    );
-    let password = LinkOffer::Password { account: ALICE };
-    assert_eq!(
-        offer(&db, &store, &flow, &other_browser(), password.clone())
-            .await
-            .expect("other browser"),
-        None,
-        "another browser's offer finds the flow closed"
-    );
-    let offered = offer(&db, &store, &flow, &browser(), password)
-        .await
-        .expect("offer")
-        .expect("a live flow takes an offer");
-    assert_eq!(offered.offer, Some(LinkOffer::Password { account: ALICE }));
-    let confirmed = LinkOffer::ConfirmedEmail {
-        account: AccountId::new(8),
-        email: "owner@example.com".to_owned(),
-    };
-    assert!(
-        offer(&db, &store, &flow, &browser(), confirmed.clone())
-            .await
-            .expect("replace")
-            .is_some()
     );
     assert_eq!(
         consume_pending(&db, &store, &flow, &other_browser())
@@ -163,7 +138,6 @@ pub(super) async fn pending_flows_follow_their_browser(backend: Backend) {
         .await
         .expect("consume")
         .expect("live");
-    assert_eq!(consumed.offer, Some(confirmed));
     assert_eq!(consumed.namespace.as_str(), "https://github.com");
     assert_eq!(
         consumed.provider_email.as_deref(),
@@ -174,19 +148,6 @@ pub(super) async fn pending_flows_follow_their_browser(backend: Backend) {
             .await
             .expect("again"),
         None
-    );
-    assert_eq!(
-        offer(
-            &db,
-            &store,
-            &flow,
-            &browser(),
-            LinkOffer::Password { account: ALICE }
-        )
-        .await
-        .expect("closed"),
-        None,
-        "an offer after the consumption finds the flow closed"
     );
     db.close().await.expect("close");
     database.cleanup().await;
@@ -346,6 +307,67 @@ pub(super) async fn a_pending_insert_reads_the_clock_after_the_insert(backend: B
         Some(created),
         "stored as returned, live for its whole lifetime after the wait"
     );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Asking for mail moves a live flow's expiry to 15 minutes from now, never earlier than it was
+/// and never past 60 minutes after its creation (O63); a flow at its cap, consumed, or another
+/// browser's moves nothing.
+pub(super) async fn an_extension_stops_at_the_cap(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let (_, store) = stores(&db, clock.clone()).await;
+    let (flow, created) = pending_flow(&db, &store, "extended").await;
+    assert_eq!(created.expires_at, at(T0 + i64::from(PENDING_TTL)));
+    clock.set(T0 + 100);
+    assert_eq!(
+        extend(&db, &store, &flow, &browser()).await,
+        Some(created.expires_at),
+        "never earlier"
+    );
+    assert_eq!(extend(&db, &store, &flow, &other_browser()).await, None);
+    clock.set(T0 + 1500);
+    assert_eq!(
+        extend(&db, &store, &flow, &browser()).await,
+        Some(at(T0 + 2400))
+    );
+    clock.set(T0 + 2300);
+    assert_eq!(
+        extend(&db, &store, &flow, &browser()).await,
+        Some(at(T0 + 3200))
+    );
+    clock.set(T0 + 3100);
+    assert_eq!(
+        extend(&db, &store, &flow, &browser()).await,
+        Some(at(T0 + 3600)),
+        "capped at 60 minutes"
+    );
+    clock.set(T0 + 3599);
+    assert_eq!(
+        extend(&db, &store, &flow, &browser()).await,
+        Some(at(T0 + 3600)),
+        "at the cap"
+    );
+    assert_eq!(
+        lock_pending(&db, &store, &flow, &browser())
+            .await
+            .map(|flow| flow.expires_at),
+        Some(at(T0 + 3600)),
+        "stored"
+    );
+    clock.set(T0 + 3600);
+    assert_eq!(
+        extend(&db, &store, &flow, &browser()).await,
+        None,
+        "dead at the cap"
+    );
+    clock.set(T0 + 10);
+    let (fresh, _) = pending_flow(&db, &store, "consumed").await;
+    let _consumed = consume_pending(&db, &store, &fresh, &browser())
+        .await
+        .expect("consume");
+    assert_eq!(extend(&db, &store, &fresh, &browser()).await, None);
     db.close().await.expect("close");
     database.cleanup().await;
 }
