@@ -90,6 +90,10 @@ pub(super) async fn hold(
     username: &str,
     until: DateTime<Utc>,
 ) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     let held = Entity::update_many()
         .col_expr(Column::HeldUntil, sea_orm::sea_query::Expr::value(until))
         .filter(Column::Username.eq(username))

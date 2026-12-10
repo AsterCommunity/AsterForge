@@ -6,7 +6,7 @@ use super::ports::{deadline_in, dispatch};
 use crate::outbox::{MailOutboxClaim, MailOutboxMark};
 use crate::{
     DEFAULT_ERROR_MAX_LEN, MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxDispatchRow,
-    MailOutboxRetryPolicy, MailRuntimeSettings, RenderedMail, memory_sender,
+    MailOutboxRetryPolicy, MailRuntimeSettings, RenderedMail,
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
@@ -112,7 +112,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
         let stats = logs
             .capture_future(dispatch(
                 &config(),
-                &memory_sender(),
+                &crate::testing::MemoryMailSender::default().sender(),
                 move |_| async move {
                     Ok::<_, ProductError>(vec![StoredRow {
                         template_code: "template\nforged".to_string(),
@@ -195,7 +195,7 @@ async fn an_idle_tick_logs_at_trace_only() {
     let stats = logs
         .capture_future(dispatch(
             &config(),
-            &memory_sender(),
+            &crate::testing::MemoryMailSender::default().sender(),
             |_| async { Ok::<Vec<StoredRow>, ProductError>(Vec::new()) },
             |row, window| async move {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
@@ -241,7 +241,7 @@ async fn no_address_or_subject_at_any_level() {
                 mark_sent_retry_delays_ms: &[0, 0],
                 ..config()
             },
-            &memory_sender(),
+            &crate::testing::MemoryMailSender::default().sender(),
             |_| async { Ok::<_, ProductError>(vec![row(0), StoredRow { id: 8, ..row(1) }]) },
             |row, window| async move {
                 Ok::<_, ProductError>(Some(MailOutboxClaim {
@@ -309,7 +309,7 @@ async fn the_retry_events_carry_the_fields() {
         let stats = logs
             .capture_future(dispatch(
                 &config(),
-                &memory_sender(),
+                &crate::testing::MemoryMailSender::default().sender(),
                 move |_| async move { Ok::<_, ProductError>(vec![row(attempt_count)]) },
                 |row, window| async move {
                     Ok::<_, ProductError>(Some(MailOutboxClaim {

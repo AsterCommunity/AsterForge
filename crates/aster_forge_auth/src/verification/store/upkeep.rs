@@ -78,6 +78,10 @@ impl VerificationTokenStore {
         };
         let now = self.clock.now(&row).map_err(clock_error)?;
         let row = row.into_row();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         token::Entity::delete_many()
             .filter(key(subject, purpose))
             .exec(db)
@@ -95,6 +99,10 @@ impl VerificationTokenStore {
     ///
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database); return it from the callback.
     pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Token>) -> Result<u64> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let removed = token::Entity::delete_many()
             .filter(token::Column::Subject.eq(VerificationSubject::encoded_account(txn.account())))
             .exec(&txn.transaction())

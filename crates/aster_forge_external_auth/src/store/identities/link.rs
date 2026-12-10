@@ -245,6 +245,10 @@ impl ExternalIdentityStore {
                 .now(&row)
                 .map_err(|_| ExternalAuthStoreError::Clock)?;
             let row = row.into_row();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "pending #543 PR3: one identity by id"
+            )]
             let mut update = identity::Entity::update_many()
                 .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
                 .col_expr(identity::Column::UpdatedAt, Expr::value(now));

@@ -115,6 +115,10 @@ impl MfaStore {
         let secret = TotpSecret::generate();
         let envelope = self.seal(account, Slot::Pending, &secret)?;
         let expires_at = stored_after(now.at, TOTP_ENROLLMENT_TTL)?;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         totp_factor::Entity::update_many()
             .col_expr(
                 totp_factor::Column::PendingEnvelope,
@@ -182,6 +186,10 @@ impl MfaStore {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             let active = self.seal(account, Slot::Active, &secret)?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+            )]
             let updated = totp_factor::Entity::update_many()
                 .col_expr(
                     totp_factor::Column::SecretEnvelope,
@@ -258,6 +266,10 @@ impl MfaStore {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             aster_forge_db::pause_point!("mfa_totp.verify.matched");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+            )]
             let mut update = totp_factor::Entity::update_many()
                 .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
                 .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at));

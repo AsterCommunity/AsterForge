@@ -1,7 +1,6 @@
 //! The send timeout is the sender's (#239): it bounds each delivery, and the takeover window
 //! derives from it.
 
-use std::any::Any;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,9 +9,10 @@ use async_trait::async_trait;
 use super::ports::{deadline_in, dispatch};
 use super::{NonCloneDispatchRow, ProductError, config, row, send};
 use crate::outbox::{MailOutboxClaim, MailOutboxMark};
+use crate::testing::MemoryMailSender;
 use crate::{
     DEFAULT_MARK_SENT_RETRY_DELAYS_MS, MAIL_OUTBOX_TAKEOVER_MARGIN, MailMessage,
-    MailOutboxDelivery, MailSendResult, MailSendTimeout, MailSender, MemoryMailSender,
+    MailOutboxDelivery, MailSendResult, MailSendTimeout, MailSender,
 };
 
 /// A memory sender with its own send timeout, so the dispatcher can only have read it from the
@@ -31,21 +31,40 @@ impl MailSender for TimedSender {
     fn send_timeout(&self) -> MailSendTimeout {
         self.timeout
     }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
 }
 
 fn timeout(duration: Duration) -> MailSendTimeout {
     MailSendTimeout::new(duration).expect("a valid send timeout")
 }
 
-fn timed_sender(duration: Duration) -> Arc<dyn MailSender> {
-    Arc::new(TimedSender {
-        timeout: timeout(duration),
-        inner: MemoryMailSender::default(),
-    })
+/// A [`TimedSender`] and the list its memory sender fills.
+struct Timed {
+    sender: Arc<dyn MailSender>,
+    mailbox: MemoryMailSender,
+}
+
+impl std::ops::Deref for Timed {
+    type Target = Arc<dyn MailSender>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sender
+    }
+}
+
+fn timed_sender(duration: Duration) -> Timed {
+    let mailbox = MemoryMailSender::default();
+    Timed {
+        sender: Arc::new(TimedSender {
+            timeout: timeout(duration),
+            inner: mailbox.clone(),
+        }),
+        mailbox,
+    }
+}
+
+/// Every message a [`timed_sender`] captured.
+fn captured(sender: &Timed) -> Vec<MailMessage> {
+    sender.mailbox.messages()
 }
 
 /// The window is the send timeout, plus every `mark_sent` retry delay, plus the margin: past it
@@ -202,13 +221,7 @@ async fn send_then(misbehave: Misbehave) -> (crate::DispatchStats, Vec<String>, 
     )
     .await
     .expect("dispatch");
-    let captured = sender
-        .as_any()
-        .downcast_ref::<TimedSender>()
-        .expect("the timed sender")
-        .inner
-        .messages()
-        .len();
+    let captured = captured(&sender).len();
     (
         stats,
         sent_subjects.into_inner().expect("subjects"),
@@ -298,13 +311,7 @@ async fn a_spawned_delivery_sending_after_the_timeout_is_refused() {
         )),
         "the late send is refused"
     );
-    let captured = sender
-        .as_any()
-        .downcast_ref::<TimedSender>()
-        .expect("the timed sender")
-        .inner
-        .messages()
-        .len();
+    let captured = captured(&sender).len();
     assert_eq!(captured, 0, "nothing reached the sender");
 }
 
@@ -465,12 +472,6 @@ async fn a_spawned_delivery_cannot_send_after_its_pass_was_cancelled() {
         )),
         "the send after the cancelled pass is refused"
     );
-    let captured = sender
-        .as_any()
-        .downcast_ref::<TimedSender>()
-        .expect("the timed sender")
-        .inner
-        .messages()
-        .len();
+    let captured = captured(&sender).len();
     assert_eq!(captured, 0, "nothing reached the sender");
 }
