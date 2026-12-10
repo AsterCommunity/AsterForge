@@ -329,8 +329,10 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
     let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &first_factor).await? else {
         return Ok(SignIn::Refused);
     };
-    // 产品自己的流程行（如果有）：pending.advance::<Flow>()，再用 .auth()
-    let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget, &EmailCodes::NOT_USED).await? {
+    // 产品自己的流程行（如果有）在 Flow 阶段；邮件验证码是否可用由产品的 hook 回答
+    let pending = pending.advance::<Flow>();
+    let email_codes = flows.email_codes_in(&pending).await?;
+    let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget, &email_codes).await? {
         SignInDecision::Completed(signed_in) => signed_in,
         SignInDecision::SecondFactorNeeded => return Ok(SignIn::AskForTheCode),
         SignInDecision::Rejected => return Ok(SignIn::WrongCode),
@@ -476,7 +478,9 @@ let answer = with_transaction(&AuthConnection::new(&db), async |auth| {
         return Ok(Answer::SignInAgain);
     };
     let input = SecondFactorInput::Totp(&code); // 第一次请求是 SecondFactorInput::None
-    Ok(match store.second_factor_in(pending.advance::<Mfa>(), input, &login_budget, &EmailCodes::NOT_USED).await? {
+    let pending = pending.advance::<Flow>();
+    let email_codes = flows.email_codes_in(&pending).await?;
+    Ok(match store.second_factor_in(pending.advance::<Mfa>(), input, &login_budget, &email_codes).await? {
         SignInDecision::Completed(signed_in) => Answer::Session(sessions.issue_in(signed_in, lifetimes).await?.1),
         SignInDecision::SecondFactorNeeded(pending_token) => Answer::AskForCode(pending_token),
         SignInDecision::Rejected => Answer::Unauthorized,          // 提交：尝试次数已经扣掉
@@ -701,7 +705,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 
 ### 邮件验证码（第二因子，`flows` + `mfa`，K6b，设计 §3.4）
 
-- **谁有**：`AccountFlows::email_codes_in(&PendingSignIn<Flow, P>) -> EmailCodes` 在账号锁下、`Flow` 阶段判断：只对新会话和继续的登录（在原地确认身份不提供，47 待定的默认）、只对地址已假定（`Assumed`）或已证明（`Proven`）的账号（R10：未核实或待激活、待认领的地址永远不寄验证码）、并且产品的 `email_code_factor_in(txn, account)` 说是。没有邮件验证码的产品传 `EmailCodes::NOT_USED`；产品的 hook 说是却传 `NOT_USED`，等于绕过产品自己的规则。
+- **谁有**：`AccountFlows::email_codes_in(&PendingSignIn<Flow, P>) -> EmailCodes` 在账号锁下、`Flow` 阶段判断：只对新会话和继续的登录（在原地确认身份不提供，47 待定的默认）、只对地址已假定（`Assumed`）或已证明（`Proven`）的账号（R10：未核实或待激活、待认领的地址永远不寄验证码）、并且产品的 `email_code_factor_in(txn, account)` 说是。`EmailCodes` 只能由 `email_codes_in` 得到（crate 外构造不了，`compile_fail` 文档测试为证），所以第二因子步骤总是带着产品自己的回答：没有邮件验证码的产品让 hook 返回 `false`，照样调用 `email_codes_in`，得到"不提供"。`mfa` 因此蕴含 `flows`。只测 TOTP 和恢复码的测试用 `EmailCodes::not_offered_for_tests()`（feature `test-support`，发布构建开不了）。
 - **第二因子步骤**：`MfaStore::second_factor_in(pending, input, &budget, &email_codes)` 仍是唯一的步骤。邮件验证码可用时：没有 TOTP 的新登录给 `None` 会被要求验证码（`SecondFactorNeeded`），不再直接完成；继续的登录没有 TOTP 也不会被要求重新登录。`SecondFactorInput::EmailCode(code)` 先扣共享的 `SecondFactorBudget` 一次（`Limited` 时什么都不读），再查 `EMAIL_CODE` 目的的有效验证码（令牌表里的带密钥 HMAC）：错了扣这条验证码自己的一次尝试并回答 `Rejected`，**提交事务**；对了，但验证码寄去的地址已经不是账号现在的地址，也拒绝；对了而且地址是已假定的，就把它记为已证明（验证码到了那个邮箱）。邮件验证码不可用时，`EmailCode` 扣一次尝试后拒绝，和没有 TOTP 时给 TOTP 验证码一样。
 - **寄验证码**：`AccountFlows::send_email_code_in(PendingSignIn<Flow, Continued>, ctx) -> EmailCodeSend::{Sent { expires_at }, Limited { retry_after }, NotOffered}`，在产品的事务里：账号和它的地址的额度（`EmailCodePolicy`，同一次判断，任何一个用完都什么不写），一条新的验证码（目标是这个地址，替换旧的，且和旧的不同），邮件 `FlowMail::EmailCode(CodeMail)`（`supersede: Unsent`，替换还没寄出的旧验证码邮件），记 `EmailCodeSent` 审计。提交后产品唤醒发信（同 `administer_in`）。
 - **锁顺序**：验证码在 `Mfa` 阶段检查，然后在同一阶段完成登录（`SignedIn` 持有 `Held<Mfa>`）。账号主体的令牌行只会在持有这个账号锁时被锁（每个 store 都检查持有者），所以它在锁顺序里的位置不会让两个事务死锁。

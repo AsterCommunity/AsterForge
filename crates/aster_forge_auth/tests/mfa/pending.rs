@@ -48,7 +48,7 @@ pub(super) async fn started(
                 pending.advance::<Mfa>(),
                 SecondFactorInput::None,
                 &budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await?
         {
@@ -121,7 +121,7 @@ async fn continued_from(
                 pending.advance::<Mfa>(),
                 input,
                 &budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await?;
         Ok(decision.as_str())
@@ -239,7 +239,12 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
             };
             let decision = store
                 .mfa
-                .second_factor_in(pending.advance::<Mfa>(), input, &one, &EmailCodes::NOT_USED)
+                .second_factor_in(
+                    pending.advance::<Mfa>(),
+                    input,
+                    &one,
+                    &EmailCodes::not_offered_for_tests(),
+                )
                 .await?;
             Ok::<_, StepError>(decision.as_str())
         })

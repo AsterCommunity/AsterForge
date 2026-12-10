@@ -76,9 +76,8 @@ impl MfaStore {
     /// with a password alone ([`SignInDecision::SecondFactorNeeded`]) or a recovery code; one
     /// without confirms with a password or a passkey, never with a code.
     ///
-    /// **Email codes** (`email_codes`, from `AccountFlows::email_codes_in`, features `flows` and
-    /// `mfa`; [`EmailCodes::NOT_USED`] otherwise): when offered, they are a second factor of the
-    /// account. A new session or a continued sign-in without TOTP then needs a code too (`None`
+    /// **Email codes** (`email_codes`, which only `AccountFlows::email_codes_in` makes, from the
+    /// product's own answer): when offered, they are a second factor of the account. A new session or a continued sign-in without TOTP then needs a code too (`None`
     /// asks for it instead of completing, and a continued sign-in does not start over), and
     /// [`SecondFactorInput::EmailCode`] passes when it is the live code mailed to the account's
     /// current address, with one attempt of `budget` taken first and one of the code's own spent
@@ -176,7 +175,6 @@ async fn check_email_code<P: SignInPurpose>(
     if let Some(limited) = crate::mfa::admit(budget, account).await? {
         return Ok(limited);
     }
-    #[cfg(feature = "flows")]
     {
         use crate::accounts::EmailStanding;
         use crate::verification::{CodeVerdict, VerificationSubject};
@@ -209,11 +207,6 @@ async fn check_email_code<P: SignInPurpose>(
             offered.accounts.prove_address_in(&mut pending.held).await?;
         }
         Ok(SecondFactorOutcome::Accepted)
-    }
-    #[cfg(not(feature = "flows"))]
-    {
-        let _ = (email_codes, code);
-        Ok(SecondFactorOutcome::Rejected)
     }
 }
 

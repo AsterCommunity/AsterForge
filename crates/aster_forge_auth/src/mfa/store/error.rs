@@ -81,13 +81,11 @@ pub enum MfaStoreError {
     Database(#[from] DbError),
     /// Checking an email code failed otherwise than in the database or the clock (which are
     /// [`Self::Database`] and [`Self::Clock`]): a store refused the account's subject or its row.
-    #[cfg(feature = "flows")]
     #[error("the email code could not be checked")]
     EmailCode(#[source] EmailCodeError),
 }
 
 /// Why checking an email code failed, for [`MfaStoreError::EmailCode`].
-#[cfg(feature = "flows")]
 #[derive(Debug, thiserror::Error)]
 pub enum EmailCodeError {
     /// The token store refused the account's subject.
@@ -98,7 +96,6 @@ pub enum EmailCodeError {
     Accounts(#[source] crate::accounts::AccountStoreError),
 }
 
-#[cfg(feature = "flows")]
 impl From<crate::verification::VerificationStoreError> for MfaStoreError {
     fn from(error: crate::verification::VerificationStoreError) -> Self {
         use crate::verification::VerificationStoreError as E;
@@ -110,7 +107,6 @@ impl From<crate::verification::VerificationStoreError> for MfaStoreError {
     }
 }
 
-#[cfg(feature = "flows")]
 impl From<crate::accounts::AccountStoreError> for MfaStoreError {
     fn from(error: crate::accounts::AccountStoreError) -> Self {
         match error {

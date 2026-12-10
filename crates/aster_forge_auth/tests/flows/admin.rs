@@ -85,7 +85,7 @@ pub(super) async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (Str
                 pending.advance::<Mfa>(),
                 SecondFactorInput::None,
                 &budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await
             .expect("second factor")

@@ -344,7 +344,7 @@ async fn check_in(
                 pending.advance::<Mfa>(),
                 input,
                 budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await?
         {

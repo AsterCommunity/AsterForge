@@ -340,7 +340,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
                         pending.advance::<Mfa>(),
                         SecondFactorInput::Totp("canary"),
                         &budget,
-                        &EmailCodes::NOT_USED,
+                        &EmailCodes::not_offered_for_tests(),
                     )
                     .await
                     .map(|decision| decision.as_str())

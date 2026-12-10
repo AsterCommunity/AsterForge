@@ -57,7 +57,7 @@ async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
                 pending.advance::<Mfa>(),
                 SecondFactorInput::None,
                 &budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await
             .expect("second factor")
@@ -87,7 +87,7 @@ async fn bearer(world: &World, sessions: &Sessions, id: i64) -> String {
                 pending.advance::<Mfa>(),
                 SecondFactorInput::None,
                 &budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await
             .expect("second factor")
@@ -125,7 +125,7 @@ async fn waiting(world: &World, id: i64) -> PendingToken {
                 pending.advance::<Mfa>(),
                 SecondFactorInput::None,
                 &budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await
             .expect("second factor")

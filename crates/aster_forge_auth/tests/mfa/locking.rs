@@ -310,12 +310,13 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
                     .expect("replace the secret");
                     paused.release();
                 };
+                let email_codes = EmailCodes::not_offered_for_tests();
                 let (decision, ()) = tokio::join!(
                     store.second_factor_in(
                         pending.advance::<Mfa>(),
                         SecondFactorInput::Totp(&code),
                         &budget,
-                        &EmailCodes::NOT_USED,
+                        &email_codes,
                     ),
                     replace
                 );

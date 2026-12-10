@@ -8,8 +8,8 @@
 //! second factors). An account with TOTP needs a code or a recovery code, whatever the first
 //! factor, except a passkey asserted with user verification ([`PasskeyVerification`]), which
 //! counts as both. Forge does not verify `WebAuthn` assertions (#529): the product does. An
-//! account whose second factors include email codes (`AccountFlows::email_codes_in`, features
-//! `flows` and `mfa`) needs a code too.
+//! account whose second factors include email codes (`AccountFlows::email_codes_in`, feature
+//! `mfa`) needs a code too.
 //!
 //! [`FirstFactor`] (password, passkey) starts a sign-in only; it is no session.
 //! [`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor) locks the
@@ -21,7 +21,7 @@
 //!     return Ok(SignIn::Refused);
 //! };
 //! // The product's own flow row, if it has one, at the `Flow` stage, and whether email codes are a
-//! // second factor of the account (`EmailCodes::NOT_USED` for a product without them):
+//! // second factor of the account (the product's hook answers; `false` without email codes):
 //! let pending = pending.advance::<Flow>();
 //! let email_codes = flows.email_codes_in(&pending).await?;
 //! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget, &email_codes).await? {
@@ -181,7 +181,7 @@ impl<S, P: SignInPurpose> PendingSignIn<'_, S, P> {
     }
 }
 
-#[cfg(all(feature = "mfa", feature = "flows"))]
+#[cfg(feature = "mfa")]
 impl<'t, S, P> PendingSignIn<'t, S, P> {
     /// The account's lock: for a step that does not complete the sign-in (mailing its code).
     pub(crate) fn into_held(self) -> Held<'t, S> {

@@ -47,7 +47,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// confirmation in place), of an account whose address is assumed or proven (never unchecked
     /// or awaiting: a code is only mailed to an address someone vouched for), when the product's
     /// [`AccountHooks::email_code_factor_in`] says so. Read under the account's lock, at the
-    /// `Flow` stage, before the step.
+    /// `Flow` stage, before the step. It is the only way to the `EmailCodes` the step takes, so the
+    /// step always runs with the product's answer: a product without email codes returns `false`
+    /// from the hook.
     ///
     /// ```ignore
     /// let pending = pending.advance::<Flow>();
@@ -67,7 +69,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         if !PendingSignIn::<'_, Flow, P>::takes_email_codes()
             || !self.has_email_codes_in(pending).await?
         {
-            return Ok(EmailCodes::NOT_USED);
+            return Ok(EmailCodes::not_offered());
         }
         let inner = &self.inner;
         Ok(EmailCodes::offer(

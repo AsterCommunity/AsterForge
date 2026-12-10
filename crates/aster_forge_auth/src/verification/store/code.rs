@@ -95,7 +95,7 @@ impl VerificationTokenStore {
     /// second-factor step checks an email code at the `Mfa` stage, then completes the sign-in
     /// there. An account subject's rows are locked only under that account's lock (every store
     /// checks the holder), so where they sit in the lock order cannot deadlock two transactions.
-    #[cfg(all(feature = "mfa", feature = "flows"))]
+    #[cfg(feature = "mfa")]
     pub(crate) async fn consume_account_code_in<S>(
         &self,
         txn: &AuthTxn<'_, S, crate::stage::AccountHeld>,

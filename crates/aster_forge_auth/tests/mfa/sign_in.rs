@@ -74,7 +74,7 @@ async fn sign_in(
                 pending.advance::<Mfa>(),
                 input,
                 budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await?;
         if let SignInDecision::Completed(signed_in) = &decision {
@@ -428,7 +428,7 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
                 pending.advance::<Mfa>(),
                 SecondFactorInput::None,
                 &budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await?
         else {
@@ -475,7 +475,7 @@ async fn reverify(
                 pending.advance::<Mfa>(),
                 input,
                 budget,
-                &EmailCodes::NOT_USED,
+                &EmailCodes::not_offered_for_tests(),
             )
             .await?;
         Ok(match decision {

@@ -29,7 +29,6 @@ mod totp;
 
 use error::database;
 
-#[cfg(feature = "flows")]
 pub use error::EmailCodeError;
 pub(crate) use error::Result;
 pub use error::{MfaField, MfaFieldProblem, MfaStoreError};

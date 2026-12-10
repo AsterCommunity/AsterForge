@@ -85,7 +85,6 @@ pub use import::{
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
 pub use recovery::{DEFAULT_RECOVERY_CODES, RECOVERY_CODE_CHARS, RecoveryCodes};
-#[cfg(feature = "flows")]
 pub use store::EmailCodeError;
 pub use store::{
     MAX_TOTP_LABEL_BYTES, MFA_DOMAIN, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys,
