@@ -273,17 +273,23 @@ fn a_blank_redis_endpoint_refuses_startup_naming_the_field() {
             backend: super::super::CONFIG_SYNC_BACKEND_REDIS.to_owned(),
             endpoint,
         };
-        for error in [
-            config.validate().expect_err("validate"),
-            build_config_sync_runtime(&config, TEST_NAMESPACE)
-                .err()
-                .expect("build refuses it"),
-        ] {
-            assert!(
-                matches!(&error, ConfigCoreError::InvalidSetting { field: refused, .. } if *refused == field),
-                "{field}: {error:?}"
-            );
-            assert!(!format!("{error} {error:?}").contains("secret"));
-        }
+        let error = config.validate().expect_err("validate");
+        assert!(
+            matches!(&error, ConfigCoreError::InvalidSetting { field: refused, .. } if *refused == field),
+            "{field}: {error:?}"
+        );
+        // Building the runtime refuses it too: the endpoint's own check names the key.
+        let error = build_config_sync_runtime(&config, TEST_NAMESPACE)
+            .err()
+            .expect("build refuses it");
+        let chain = std::iter::successors(Some(&error as &dyn std::error::Error), |error| {
+            error.source()
+        })
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+        assert!(chain.contains("config_sync.endpoint"), "{chain}");
+        assert!(chain.contains("must not be empty"), "{chain}");
+        assert!(!chain.contains("secret"), "{chain}");
     }
 }

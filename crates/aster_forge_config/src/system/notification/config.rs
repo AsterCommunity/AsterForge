@@ -230,15 +230,9 @@ fn build_redis_config_sync_runtime(
     runtime_id: String,
     topic: ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
-    let notifier = match &config.endpoint {
-        CredentialedUrl::Credentials { base_url, .. } if base_url.trim().is_empty() => {
-            return Err(invalid("config_sync.endpoint.base_url", ENDPOINT_REQUIRED));
-        }
-        endpoint if endpoint.is_blank() => {
-            return Err(invalid("config_sync.endpoint", ENDPOINT_REQUIRED));
-        }
-        endpoint => RedisConfigChangeNotifier::open(endpoint, "config_sync.endpoint", topic)?,
-    };
+    // A blank endpoint is refused here too, naming `config_sync.endpoint` (`resolve`).
+    let notifier =
+        RedisConfigChangeNotifier::open(&config.endpoint, "config_sync.endpoint", topic)?;
     Ok(ConfigSyncRuntime::new(
         namespace,
         runtime_id,

@@ -357,7 +357,7 @@ pub async fn create_cache(
             .await?;
             aster_forge_logging::info!(
                 backend = "redis",
-                endpoint_host = redis_endpoint_host(&config.endpoint),
+                endpoint_host = redis_endpoint_host(&config.endpoint).as_deref(),
                 "cache backend selected"
             );
             Ok(Arc::new(cache))

@@ -1863,7 +1863,11 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_redis::RedisEndpoint`, `aster_forge_cache::CacheEndpoint` and
   `aster_forge_config::ConfigSyncEndpoint` were one shape, `Url(String) | Credentials { base_url,
   username, password }`, with four redacting `Debug`s and four resolutions. They are one type,
-  with no aliases: serde untagged (utils feature `serde`; credentials never serialized), a
+  with no aliases: serde (utils feature `serde`: a string or a table; the table refuses any key
+  but `base_url`, `username` and `password`, naming it, so a misspelled `pasword` no longer
+  connects without a password; the `Credentials` form never serializes its username or
+  password, the `Url` form serializes as written, so a loaded configuration must never be
+  serialized into output), a
   redacting `Debug`, `Default` (an empty `Url`), `From<String>` / `From<&str>`, `as_url()`,
   `is_blank()` and `resolve(field)`. **Configuration files and environment variables are
   unchanged**: the same string or inline table, the same keys.

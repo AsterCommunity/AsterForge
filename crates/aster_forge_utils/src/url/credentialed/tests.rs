@@ -131,3 +131,64 @@ fn serde_reads_both_forms_and_never_writes_credentials() {
         assert!(!written.contains(secret), "{written}");
     }
 }
+
+/// A misspelled or unknown key in the credentials table is refused naming the key, never a
+/// value: `pasword` would otherwise leave the password out and connect without one (#626).
+#[cfg(feature = "serde")]
+#[test]
+fn an_unknown_credentials_key_is_refused_naming_the_key() {
+    let error = serde_json::from_str::<CredentialedUrl>(
+        r#"{"base_url":"postgres://db.internal/app","username":"app","pasword":"hunter2"}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("unknown field `pasword`"), "{error}");
+    assert!(error.contains("`password`"), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+    assert!(!error.contains("did not match any variant"), "{error}");
+
+    // Inside a configuration section, the error also names the section's key.
+    #[derive(serde::Deserialize, Debug)]
+    struct Section {
+        #[expect(dead_code, reason = "only the error matters")]
+        url: CredentialedUrl,
+    }
+    let error = serde_json::from_str::<Section>(
+        r#"{"url":{"base_url":"postgres://db/app","pasword":"hunter2"}}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("pasword"), "{error}");
+    assert!(!error.contains("hunter2"), "{error}");
+
+    let missing = serde_json::from_str::<CredentialedUrl>(r#"{"password":"hunter2"}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("missing field `base_url`"), "{missing}");
+    assert!(!missing.contains("hunter2"), "{missing}");
+    let wrong_type = serde_json::from_str::<CredentialedUrl>("42")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        wrong_type.contains("a URL string, or a table"),
+        "{wrong_type}"
+    );
+}
+
+/// The serialization contract, exactly: the `Credentials` form writes its base URL and never
+/// its username or password; the `Url` form writes the string as given, credentials included,
+/// because that is the operator's text (redacting it would make a round trip drop them).
+#[cfg(feature = "serde")]
+#[test]
+fn a_url_serializes_as_written_and_credentials_never() {
+    let url = CredentialedUrl::from("postgres://user:pass@db.internal/app");
+    assert_eq!(
+        serde_json::to_string(&url).unwrap(),
+        r#""postgres://user:pass@db.internal/app""#
+    );
+    let written = serde_json::to_string(&credentials()).unwrap();
+    assert_eq!(
+        written,
+        r#"{"base_url":" postgres://db.internal:5432/app "}"#
+    );
+}

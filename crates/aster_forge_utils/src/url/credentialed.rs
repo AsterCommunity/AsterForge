@@ -15,10 +15,21 @@ use crate::Result;
 /// ```
 ///
 /// Credentials never leave it by accident: `Debug` prints only the variant, there is no
-/// `Display`, and serialization writes the base URL but neither the username nor the password.
-/// [`Self::resolve`] is the one way to the URL with credentials, for the connection itself.
+/// `Display`, and [`Self::resolve`] is the one way to the URL with credentials, for the
+/// connection itself.
+///
+/// Serialization (feature `serde`) writes the configuration back as the operator wrote it, with
+/// one exception: the `Credentials` form writes its `base_url` and never its `username` or
+/// `password`. The `Url` form writes the string as given, **including any `user:pass@`**: it is
+/// the operator's text, and redacting it would make a round trip silently drop the password. So
+/// a loaded configuration must never be serialized into output (logs, health details, API
+/// responses); Forge's configuration writers edit the file text and never serialize a section.
+///
+/// Deserialization takes a string (`Url`) or a table with `base_url` and optionally `username`
+/// and `password` (`Credentials`). Any other key is refused, naming the key and never a value,
+/// so a misspelled `pasword` cannot leave the password out silently.
 #[derive(Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum CredentialedUrl {
     /// A complete URL, credentials (if any) already percent-encoded in it.
@@ -120,6 +131,9 @@ impl std::fmt::Debug for CredentialedUrl {
         }
     }
 }
+
+#[cfg(feature = "serde")]
+mod de;
 
 #[cfg(test)]
 mod tests;

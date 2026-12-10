@@ -511,9 +511,13 @@ fn redis_endpoint_host_is_the_host_alone() {
         ("not-a-url", None),
         ("redis:///0", None),
         ("redis+unix:///run/redis.sock", None),
+        // An unencoded `/` in the username ends the authority: the parser's "host" is part of
+        // the username, so no host is logged at all.
+        ("redis://us/er:secret@cache.internal:6379/0", None),
+        ("redis://user:se#cret@cache.internal", None),
     ] {
         assert_eq!(
-            super::redis_endpoint_host(&CredentialedUrl::from(url)),
+            super::redis_endpoint_host(&CredentialedUrl::from(url)).as_deref(),
             host,
             "{url}"
         );
@@ -524,7 +528,7 @@ fn redis_endpoint_host_is_the_host_alone() {
         password: Some("secret".to_owned()),
     };
     assert_eq!(
-        super::redis_endpoint_host(&credentials),
+        super::redis_endpoint_host(&credentials).as_deref(),
         Some("cache.example")
     );
 }
@@ -648,5 +652,35 @@ async fn a_blank_redis_endpoint_refuses_startup_naming_the_field() {
         .join(": ");
         assert!(chain.contains("cache.endpoint"), "{chain}");
         assert!(chain.contains("must not be empty"), "{chain}");
+    }
+}
+
+/// A credential with an unencoded `#` makes the URL parser end the authority inside the
+/// username, and redis-rs connects to that "host". The cache must not log that fragment as the
+/// host: the startup line carries no part of the userinfo (#626).
+#[cfg(feature = "redis")]
+#[tokio::test]
+async fn the_startup_log_carries_no_fragment_of_a_malformed_userinfo() {
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    let config = CacheConfig {
+        backend: "redis".to_owned(),
+        endpoint: CredentialedUrl::from("redis://alicename#bobpart:hunter2@127.0.0.1:1/0"),
+        default_ttl: 60,
+    };
+    let result = logs
+        .capture_future(super::create_cache(
+            &config,
+            CacheBackendFailurePolicy::FallbackToMemory,
+            crate::CacheMetrics::disabled(),
+        ))
+        .await;
+    let text = logs.text();
+    assert!(
+        text.contains("cache backend selected"),
+        "{:?} {text}",
+        result.err()
+    );
+    for fragment in ["alicename", "bobpart", "hunter2"] {
+        assert!(!text.contains(fragment), "{fragment} in {text}");
     }
 }

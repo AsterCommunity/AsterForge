@@ -249,23 +249,25 @@ impl aster_forge_config::ValidatableConfig for CacheConfig {
     }
 }
 
-/// The host of a Redis endpoint, for the `endpoint_host` log field: the URL's host alone, without
-/// userinfo, port, path or query (an IPv6 host keeps its brackets). `None` when the URL names no
-/// host (a malformed URL, a Unix socket path).
+/// The host of a Redis endpoint, for the `endpoint_host` log field: the parsed URL's host alone,
+/// without userinfo, port, path or query (an IPv6 host keeps its brackets). `None` when the URL
+/// names no host (a malformed URL, a Unix socket path), or when it holds an `@` the parser did
+/// not read as userinfo: an unencoded `/`, `?` or `#` in a credential (`redis://us/er@host`) ends
+/// the authority early, and the "host" would be part of the username.
 #[cfg(feature = "redis")]
-fn redis_endpoint_host(endpoint: &aster_forge_utils::url::CredentialedUrl) -> Option<&str> {
-    let url = match endpoint {
+fn redis_endpoint_host(endpoint: &aster_forge_utils::url::CredentialedUrl) -> Option<String> {
+    let text = match endpoint {
         aster_forge_utils::url::CredentialedUrl::Url(url) => url,
         aster_forge_utils::url::CredentialedUrl::Credentials { base_url, .. } => base_url,
     };
-    let (_scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = match host_port.find(']') {
-        Some(end) if host_port.starts_with('[') => &host_port[..=end],
-        _ => host_port.split(':').next().unwrap_or_default(),
-    };
-    (!host.is_empty()).then_some(host)
+    let url = aster_forge_utils::url::parse_url(text.trim(), "cache.endpoint").ok()?;
+    let userinfo_parsed = !url.username().is_empty() || url.password().is_some();
+    if text.contains('@') && !userinfo_parsed {
+        return None;
+    }
+    url.host_str()
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]

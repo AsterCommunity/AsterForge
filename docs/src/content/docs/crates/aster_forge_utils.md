@@ -376,7 +376,9 @@ url = "postgres://user:pass@db.internal/app"
 url = { base_url = "postgres://db.internal:5432/app", username = "RAW", password = "RAW" }
 ```
 
-- serde（`serde` feature）：untagged，字符串或 inline table 两种写法；序列化只写 `base_url`，从不写 username/password。配置文件和 `ASTER__*` 环境变量的写法不变。
+- serde（`serde` feature）：字符串（`Url`）或 inline table（`Credentials`）两种写法，配置文件和 `ASTER__*` 环境变量的写法不变。
+  - 反序列化：table 只接受 `base_url`、`username`、`password`，其他键（如拼错的 `pasword`）被拒绝，错误写出这个键，不含任何值；不会退化成“没有匹配的变体”。
+  - 序列化：`Credentials` 只写 `base_url`，从不写 username/password；`Url` 按原样写出字符串，**包括其中的 `user:pass@`**（这是运维写的原文，脱敏会让来回一次悄悄丢掉密码）。所以加载后的配置绝不能序列化到输出（日志、health detail、API 响应）；Forge 的配置写回器只改文件文本，从不序列化配置段。
 - `Debug` 只打印变体（`CredentialedUrl::Url(<redacted>)`），没有 `Display`。
 - `From<String>` / `From<&str>`（`Url` 变体），`Default` 是空的 `Url`，即“没有配置”。
 - `as_url()`：是完整 URL 时返回它。`is_blank()`：URL 或 base URL 为空或只有空白。
