@@ -157,7 +157,7 @@ A product shouldn't enable sea-orm's `sqlx-*` features itself either. Forge comp
 
 ### 4. No backend: it builds, and every URL fails at startup
 
-A build without any backend compiles: intermediate crates, docs.rs and `cargo publish` verification build `aster_forge_db` without one, so there is no `compile_error!`. `DatabaseConfig::validate()` refuses a URL whose backend isn't compiled with `DbConfigProblem::BackendNotCompiled { backend, feature }` (`DbError::BackendNotCompiled` before #611), which names the feature to enable. That happens at configuration load (`aster_forge_config` runs it too) and again in `Database::open`, before any connection. This is rule 4's shape, applied to backends.
+A build without any backend compiles: intermediate crates, docs.rs and `cargo publish` verification build `aster_forge_db` without one, so there is no `compile_error!`. `DatabaseConfig::validate()` refuses a URL whose backend isn't compiled with `DbConfigProblem::BackendNotCompiled { backend, feature }` (`DbError::BackendNotCompiled` before #611), which names the feature to enable. That happens at configuration load (`aster_forge_config` runs it too) and again in `DatabaseOpen::open`, before any connection. This is rule 4's shape, applied to backends.
 
 ### 5. Known upstream limitation: sea-orm-migration's default features
 
