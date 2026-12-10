@@ -1,6 +1,7 @@
 #[cfg(feature = "memory")]
 use super::CacheBackendFailurePolicy;
-use super::{CacheConfig, CacheEndpoint, CacheError};
+use super::{CacheConfig, CacheError};
+use aster_forge_utils::url::CredentialedUrl;
 
 #[test]
 fn counters_parse_only_canonical_non_negative_decimals_up_to_i64_max() {
@@ -37,7 +38,7 @@ fn cache_config_default_uses_memory_backend() {
     let config = CacheConfig::default();
 
     assert_eq!(config.backend, "memory");
-    assert_eq!(config.endpoint, CacheEndpoint::default());
+    assert_eq!(config.endpoint, CredentialedUrl::default());
     assert_eq!(config.default_ttl, 3600);
 }
 
@@ -57,7 +58,7 @@ fn cache_config_deserializes_endpoint_field() {
     .expect("cache config should accept the endpoint field");
 
     assert_eq!(config.backend, "redis");
-    assert_eq!(config.endpoint, CacheEndpoint::url("redis://127.0.0.1/"));
+    assert_eq!(config.endpoint, CredentialedUrl::from("redis://127.0.0.1/"));
     assert_eq!(config.default_ttl, 30);
 }
 
@@ -69,7 +70,7 @@ fn cache_config_accepts_legacy_redis_url_alias() {
     .expect("cache config should accept legacy redis_url config files");
 
     assert_eq!(config.backend, "redis");
-    assert_eq!(config.endpoint, CacheEndpoint::url("redis://127.0.0.1/"));
+    assert_eq!(config.endpoint, CredentialedUrl::from("redis://127.0.0.1/"));
     assert_eq!(config.default_ttl, 30);
 }
 
@@ -127,9 +128,10 @@ fn counting_metrics() -> (
 /// compiles one, and in a workspace build another crate may compile one too, so the tests probe
 /// the client builder instead of this crate's features.
 pub(crate) fn redis_tls_compiled() -> bool {
-    match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(
-        "rediss://127.0.0.1:1".into(),
-    )) {
+    match aster_forge_redis::client(
+        &CredentialedUrl::Url("rediss://127.0.0.1:1".into()),
+        "cache.endpoint",
+    ) {
         Ok(_) => true,
         Err(aster_forge_redis::RedisClientError::Tls(_)) => false,
         Err(other) => panic!("{other:?}"),
@@ -178,14 +180,14 @@ const fn refused(
 /// Every configuration error kind this build can produce, as a configuration.
 #[cfg(feature = "memory")]
 fn refused_configs() -> Vec<RefusedConfig> {
-    let config = |backend: &str, endpoint: CacheEndpoint| CacheConfig {
+    let config = |backend: &str, endpoint: CredentialedUrl| CacheConfig {
         backend: backend.to_owned(),
         endpoint,
         default_ttl: 60,
     };
     let mut cases = vec![refused(
         "unknown backend",
-        config("memcached", CacheEndpoint::default()),
+        config("memcached", CredentialedUrl::default()),
         |error| {
             matches!(
                 error,
@@ -199,7 +201,7 @@ fn refused_configs() -> Vec<RefusedConfig> {
     #[cfg(not(feature = "redis"))]
     cases.push(refused(
         "backend not compiled",
-        config("redis", CacheEndpoint::url("redis://127.0.0.1:1")),
+        config("redis", CredentialedUrl::from("redis://127.0.0.1:1")),
         |error| {
             matches!(
                 error,
@@ -215,7 +217,7 @@ fn refused_configs() -> Vec<RefusedConfig> {
         use aster_forge_redis::RedisClientError;
         cases.push(refused(
             "invalid URL",
-            config("redis", CacheEndpoint::url("not a redis url")),
+            config("redis", CredentialedUrl::from("not a redis url")),
             |error| {
                 matches!(
                     error,
@@ -227,11 +229,11 @@ fn refused_configs() -> Vec<RefusedConfig> {
             "invalid endpoint",
             config(
                 "redis",
-                CacheEndpoint::credentials(
-                    "redis://user@127.0.0.1:1/0",
-                    None,
-                    Some("secret".to_owned()),
-                ),
+                CredentialedUrl::Credentials {
+                    base_url: "redis://user@127.0.0.1:1/0".into(),
+                    username: None,
+                    password: Some("secret".to_owned()),
+                },
             ),
             |error| {
                 matches!(
@@ -243,7 +245,7 @@ fn refused_configs() -> Vec<RefusedConfig> {
         if redis_tls_compiled() {
             cases.push(refused(
                 "plaintext server behind rediss://",
-                config("redis", CacheEndpoint::url(plaintext_redis_url())),
+                config("redis", CredentialedUrl::from(plaintext_redis_url())),
                 |error| {
                     matches!(
                         error,
@@ -255,7 +257,7 @@ fn refused_configs() -> Vec<RefusedConfig> {
         } else {
             cases.push(refused(
                 "TLS not compiled",
-                config("redis", CacheEndpoint::url("rediss://127.0.0.1:1")),
+                config("redis", CredentialedUrl::from("rediss://127.0.0.1:1")),
                 |error| matches!(error, CacheError::RedisClient(RedisClientError::Tls(_))),
             ));
         }
@@ -298,7 +300,7 @@ async fn fallback_to_memory_returns_every_configuration_error() {
 async fn fallback_to_memory_covers_an_unreachable_redis_only() {
     let unreachable = CacheConfig {
         backend: "redis".to_owned(),
-        endpoint: CacheEndpoint::url("redis://127.0.0.1:1"),
+        endpoint: CredentialedUrl::from("redis://127.0.0.1:1"),
         default_ttl: 60,
     };
     let (metrics, taken) = counting_metrics();
@@ -368,9 +370,10 @@ fn cache_errors_classify_unavailability_by_kind() {
         assert!(!CacheError::RedisClient(RedisClientError::Connect(auth())).is_unavailable());
         assert!(CacheError::RedisHealthCheck(io()).is_unavailable());
         assert!(!CacheError::RedisHealthCheck(auth()).is_unavailable());
-        let Err(invalid_url) = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(
-            "not a redis url".to_owned(),
-        )) else {
+        let Err(invalid_url) = aster_forge_redis::client(
+            &CredentialedUrl::Url("not a redis url".to_owned()),
+            "cache.endpoint",
+        ) else {
             panic!("not a URL");
         };
         assert!(!CacheError::RedisClient(invalid_url).is_unavailable());
@@ -494,16 +497,16 @@ fn redis_endpoint_host_is_the_host_alone() {
         ("redis+unix:///run/redis.sock", None),
     ] {
         assert_eq!(
-            super::redis_endpoint_host(&CacheEndpoint::url(url)),
+            super::redis_endpoint_host(&CredentialedUrl::from(url)),
             host,
             "{url}"
         );
     }
-    let credentials = CacheEndpoint::credentials(
-        "redis://cache.example/0",
-        Some("user".to_owned()),
-        Some("secret".to_owned()),
-    );
+    let credentials = CredentialedUrl::Credentials {
+        base_url: "redis://cache.example/0".into(),
+        username: Some("user".to_owned()),
+        password: Some("secret".to_owned()),
+    };
     assert_eq!(
         super::redis_endpoint_host(&credentials),
         Some("cache.example")
@@ -521,16 +524,16 @@ fn cache_config_deserializes_structured_credentials_and_redacts_debug() {
 
     assert_eq!(
         config.endpoint,
-        CacheEndpoint::credentials(
-            "redis://cache.example/0",
-            Some(raw_username.to_string()),
-            Some(raw_password.to_string()),
-        )
+        CredentialedUrl::Credentials {
+            base_url: "redis://cache.example/0".into(),
+            username: Some(raw_username.to_string()),
+            password: Some(raw_password.to_string())
+        }
     );
     let debug = format!("{config:?}");
     assert!(!debug.contains(raw_username));
     assert!(!debug.contains(raw_password));
-    assert!(debug.contains("CacheEndpoint::Credentials(<redacted>)"));
+    assert!(debug.contains("CredentialedUrl::Credentials(<redacted>)"));
 
     let serialized = serde_json::to_string(&config).unwrap();
     assert!(serialized.contains("redis://cache.example/0"));

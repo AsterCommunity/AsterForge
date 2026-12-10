@@ -5,10 +5,11 @@
 //! stay aligned with production dependencies.
 
 use aster_forge_cache::{
-    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheExt, create_cache,
+    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheExt, create_cache,
 };
 #[cfg(feature = "redis")]
 use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
+use aster_forge_utils::url::CredentialedUrl;
 use std::sync::Arc;
 #[cfg(feature = "redis")]
 use tokio::time::{Duration, Instant, sleep};
@@ -27,7 +28,7 @@ async fn configured_cache(config: &CacheConfig) -> Arc<dyn CacheBackend> {
 fn cache_config(backend: &str, default_ttl: u64) -> CacheConfig {
     CacheConfig {
         backend: backend.to_string(),
-        endpoint: CacheEndpoint::default(),
+        endpoint: CredentialedUrl::default(),
         default_ttl,
     }
 }
@@ -213,11 +214,11 @@ async fn test_redis_backend_with_a_wrong_password_does_not_fall_back() {
     let Err(error) = create_cache(
         &CacheConfig {
             backend: "redis".to_string(),
-            endpoint: CacheEndpoint::credentials(
-                container.base_url(),
-                None,
-                Some("cache-wrong-password".to_owned()),
-            ),
+            endpoint: CredentialedUrl::Credentials {
+                base_url: container.base_url().into(),
+                username: None,
+                password: Some("cache-wrong-password".to_owned()),
+            },
             default_ttl: 60,
         },
         CacheBackendFailurePolicy::FallbackToMemory,

@@ -8,9 +8,9 @@
 //! Cache groups have their own rules (see `groups`).
 
 use crate::{
-    CacheBackend, CacheEndpoint, CacheError, CacheEvent, CacheGroup, CacheMetrics, GcraError,
-    GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource, GcraStartupError,
-    GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result,
+    CacheBackend, CacheError, CacheEvent, CacheGroup, CacheMetrics, GcraError, GcraEvent,
+    GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource, GcraStartupError, GroupFill,
+    GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result,
     backend::memory::MemoryCache,
 };
 use aster_forge_redis::RedisDriverError;
@@ -97,12 +97,7 @@ impl RedisCache {
     ///
     /// Returns [`CacheError`] when the URL is invalid or the initial Redis connection fails.
     pub async fn new(url: &str, default_ttl: u64, metrics: CacheMetrics) -> Result<Self> {
-        Self::connect(
-            &aster_forge_redis::RedisEndpoint::Url(url.to_owned()),
-            default_ttl,
-            metrics,
-        )
-        .await
+        Self::connect(&url.into(), default_ttl, metrics).await
     }
 
     /// Sets how many live GCRA buckets the local fallback keeps (default
@@ -129,7 +124,7 @@ impl RedisCache {
         default_ttl: u64,
         metrics: CacheMetrics,
     ) -> Result<Self> {
-        let endpoint = aster_forge_redis::RedisEndpoint::Credentials {
+        let endpoint = aster_forge_utils::url::CredentialedUrl::Credentials {
             base_url: base_url.to_owned(),
             username: username.map(str::to_owned),
             password: password.map(str::to_owned),
@@ -138,35 +133,19 @@ impl RedisCache {
     }
 
     pub(crate) async fn from_endpoint(
-        endpoint: &CacheEndpoint,
+        endpoint: &aster_forge_utils::url::CredentialedUrl,
         default_ttl: u64,
         metrics: CacheMetrics,
     ) -> Result<Self> {
-        match endpoint {
-            CacheEndpoint::Url(url) => Self::new(url, default_ttl, metrics).await,
-            CacheEndpoint::Credentials {
-                base_url,
-                username,
-                password,
-            } => {
-                Self::from_credentials(
-                    base_url,
-                    username.as_deref(),
-                    password.as_deref(),
-                    default_ttl,
-                    metrics,
-                )
-                .await
-            }
-        }
+        Self::connect(endpoint, default_ttl, metrics).await
     }
 
     async fn connect(
-        endpoint: &aster_forge_redis::RedisEndpoint,
+        endpoint: &aster_forge_utils::url::CredentialedUrl,
         default_ttl: u64,
         metrics: CacheMetrics,
     ) -> Result<Self> {
-        let client = aster_forge_redis::client(endpoint)?;
+        let client = aster_forge_redis::client(endpoint, "cache.endpoint")?;
         let conn =
             aster_forge_redis::connection_manager(client, REDIS_CACHE_CONNECTION_POLICY).await?;
         Ok(Self {

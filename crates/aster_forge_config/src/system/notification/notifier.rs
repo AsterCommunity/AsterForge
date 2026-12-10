@@ -141,32 +141,20 @@ mod redis_transport {
             Ok(Self { bus })
         }
 
-        /// Creates a Redis notifier from a Redis connection URL.
+        /// Opens a Redis notifier at `endpoint`, the configuration key `field`
+        /// ([`aster_forge_events::RedisEventBus::open`]).
         ///
         /// # Errors
         ///
-        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid, or it selects a negative database.
-        pub fn from_url(url: &str, topic: ReverseDns) -> Result<Self> {
-            let bus = aster_forge_events::RedisEventBus::from_url(url, topic)
-                .map_err(ConfigNotificationError::Redis)?;
-            Ok(Self { bus })
-        }
-
-        /// Creates a Redis notifier from a base URL and raw credentials.
-        ///
-        /// # Errors
-        ///
-        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid, or it selects a negative database.
-        pub fn from_credentials(
-            base_url: &str,
-            username: Option<&str>,
-            password: Option<&str>,
+        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the
+        /// endpoint is blank, its credentials do not combine, or it selects a negative database.
+        pub fn open(
+            endpoint: &aster_forge_utils::url::CredentialedUrl,
+            field: &'static str,
             topic: ReverseDns,
         ) -> Result<Self> {
-            let bus = aster_forge_events::RedisEventBus::from_credentials(
-                base_url, username, password, topic,
-            )
-            .map_err(ConfigNotificationError::Redis)?;
+            let bus = aster_forge_events::RedisEventBus::open(endpoint, field, topic)
+                .map_err(ConfigNotificationError::Redis)?;
             Ok(Self { bus })
         }
     }
