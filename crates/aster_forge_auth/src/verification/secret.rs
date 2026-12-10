@@ -31,13 +31,13 @@ const LINK_SECRET_BYTES: usize = 32;
 /// Characters of a link secret: 32 bytes as unpadded base64url.
 pub const LINK_SECRET_CHARS: usize = 43;
 
-/// The HKDF label [`LinkKey::derive`] uses; versioned, so another derivation is a new label.
+/// The HKDF label the link key is derived with ([`TokenKeys::derive`]); versioned, so another derivation is a new label.
 pub const LINK_KEY_LABEL: &str = "aster-forge/verification-link/v1";
 
-/// The HKDF label [`CodeHashKey::derive`] uses; versioned, so another derivation is a new label.
+/// The HKDF label the code key is derived with ([`TokenKeys::derive`]); versioned, so another derivation is a new label.
 pub const CODE_HASH_KEY_LABEL: &str = "aster-forge/verification-code-hash/v1";
 
-/// The secret of a link token: HMAC-SHA-256 under the [`LinkKey`] over the purpose, the subject
+/// The secret of a link token: HMAC-SHA-256 under the link key ([`TokenKeys`]) over the purpose, the subject
 /// and the issue's random [`IssueId`], as 43 unpadded base64url characters, for the link the
 /// product mails. Only its SHA-256 is stored, never the secret or the key, so the table alone
 /// (a copy of the database) gives no link: recomputing one needs the key. The same issue gives
@@ -116,13 +116,13 @@ impl std::fmt::Debug for LinkSecret {
 /// the master key) invalidates outstanding codes only, which live minutes. `Debug` hides
 /// it, and it is zeroed on drop ([`HmacSha256Key`]).
 #[derive(Clone)]
-pub struct CodeHashKey(HmacSha256Key);
+pub(crate) struct CodeHashKey(HmacSha256Key);
 
 impl CodeHashKey {
     /// The key derived from `master`: HKDF-SHA256 with the fixed label [`CODE_HASH_KEY_LABEL`].
     /// Every instance of the product derives the same key.
     #[must_use]
-    pub fn derive(master: &MasterKey) -> Self {
+    pub(crate) fn derive(master: &MasterKey) -> Self {
         Self(HmacSha256Key::derive(master, CODE_HASH_KEY_LABEL))
     }
 
@@ -161,13 +161,13 @@ impl std::fmt::Debug for CodeHashKey {
 /// the derived secret no longer matches; the next request issues a new one. `Debug` hides it,
 /// and it is zeroed on drop ([`HmacSha256Key`]).
 #[derive(Clone)]
-pub struct LinkKey(HmacSha256Key);
+pub(crate) struct LinkKey(HmacSha256Key);
 
 impl LinkKey {
     /// The key derived from `master`: HKDF-SHA256 with the fixed label [`LINK_KEY_LABEL`]. Every
     /// instance of the product derives the same key.
     #[must_use]
-    pub fn derive(master: &MasterKey) -> Self {
+    pub(crate) fn derive(master: &MasterKey) -> Self {
         Self(HmacSha256Key::derive(master, LINK_KEY_LABEL))
     }
 }
@@ -179,7 +179,8 @@ impl std::fmt::Debug for LinkKey {
 }
 
 /// The two keys of a [`super::VerificationTokenStore`]: codes are hashed with the
-/// [`CodeHashKey`], links derived with the [`LinkKey`].
+/// code key, links derived with the link key. Both are derived from the master key, the only
+/// way to build them.
 #[derive(Clone, Debug)]
 pub struct TokenKeys {
     code: CodeHashKey,
@@ -187,7 +188,8 @@ pub struct TokenKeys {
 }
 
 impl TokenKeys {
-    /// Both keys derived from `master` ([`CodeHashKey::derive`], [`LinkKey::derive`]).
+    /// Both keys derived from `master`, by HKDF-SHA256 with [`CODE_HASH_KEY_LABEL`] and
+    /// [`LINK_KEY_LABEL`].
     #[must_use]
     pub fn derive(master: &MasterKey) -> Self {
         Self {

@@ -560,8 +560,8 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 - **表**：主键 `(subject, purpose)`，每个用途和主体只有一行，再次签发就是覆盖（supersede）。`token_hash` 唯一；`subject`、`purpose`、`kind`、`token_hash`、`issue_id` 都是 `binary_key`（MySQL 上 `utf8mb4_0900_bin`，不折叠大小写、不补空格）。另有 `expires_at` 索引用于清理。
 - **主体**：`VerificationSubject::account_of(&AuthTxn<'_, S, AccountHeld>)` 是 `account:<id>`，只能从持有该账号锁的事务构造（id ≤ 0 拒绝）；`flow(&[u8; 32])` 是 `flow:<64 位小写 hex>`（外部登录的 pending flow）；`product_flow(&ReverseDns, id)` 是 `<rdns>#<id>`（产品自己的 flow 行，比如等邮件验证码的登录 flow）。最长 148 字节，列宽 191。所有 `_in` 方法遇到账号主体而事务没持有那个账号（别的账号或没有账号）时返回 `AccountNotHeld`，不写任何东西；`flow:` 主体可以在匿名事务（`NoAccount`）里用，方法对 holder 泛型。
-- **secret 不落库**：链接是 `LinkKey` 下的 HMAC-SHA-256（消息 `link\n<purpose>\n<subject>\n<issue_id>`，`issue_id` 是每次签发的 128 位随机数；43 个 base64url 字符，`LinkSecret::parse` 只接受规范形式），存它的 SHA-256。表里只有哈希，没有 key 算不出链接：单是数据库泄露拿不到任何链接。`LinkKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-link/v1`）或 `LinkKey::new`（32 到 64 字节）；两把 key 合成 `TokenKeys`（`TokenKeys::derive(&MasterKey)` 或 `TokenKeys::new(code, link)`），是 `connect_with` 的配置。换 `LinkKey` 不会让任何链接失效（仍按存储的哈希验证），只是旧链接不再被重发，下一次申请签发新的；验证码 6 到 10 位数字，存 `CodeHashKey` 下的 HMAC-SHA-256（消息 `code\n<purpose>\n<subject>\n<code>`）。`CodeHashKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-code-hash/v1`）或 `CodeHashKey::new`（32 到 64 字节）；换 key 只会让未用的验证码失效。`LinkSecret`、`IssuedCode`、`CodeHashKey`、`LinkKey` 的 `Debug` 都隐藏 secret，`VerificationTarget` 的 `Debug` 只显示长度。
-- **还有效的链接再发一次**：`mail_link_in` 在行锁下、锁之后读时钟，按锁住的这一行判断：链接仍有效、剩余有效期**超过一半**、目标和绑定完全相同、并且由 store 的 `LinkKey` 推导得出时重发（`IssuedLink::is_repeat` 为真，secret 和 `issue_id` 不变；过期时间只会提前：在行锁下写成 `min(已存的过期时间, now + 这次的有效期, not_after)`，所以更短的有效期或更早的上限（flow 提前结束、改密码后的 15 分钟限制）也约束已经发出的链接，更长的从不延长它），否则签发新的。所以别人再申请不会让已经在邮箱里的链接失效，慢到的邮件里的链接仍然能用；目标或绑定一变（比如邮箱变更换了新地址）总是新链接。`plan_link_in`（cooldown 之前调用，不加锁读，`WaitBound::NoLock`，锁序阶段不限，只看它在发送额度之前）用同一条规则预先判断一次，`LinkPlan::is_repeat` 供发送额度区分重发和新链接；它只是给额度的预判，决定以 `mail_link_in` 锁住的行为准。两者只在规划和加锁之间这一行被别的事务改过（只有没有账号锁时才可能，比如 flow 主体）或者链接正好跨过一半有效期时不同：预判新链接、实际重发，多占一个新链接名额（更严）；预判重发、实际新签，这条新链接记在重发名额上。每封邮件都只计一次，所以签发和发送的链接总数不超过新链接和重发两个上限之和。
+- **secret 不落库**：链接是链接 key 下的 HMAC-SHA-256（消息 `link\n<purpose>\n<subject>\n<issue_id>`，`issue_id` 是每次签发的 128 位随机数；43 个 base64url 字符，`LinkSecret::parse` 只接受规范形式），存它的 SHA-256。表里只有哈希，没有 key 算不出链接：单是数据库泄露拿不到任何链接。两把 key（链接的和验证码的）只能从 master key 派生：`TokenKeys::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-link/v1` 和 `aster-forge/verification-code-hash/v1`），没有别的构造方式，也不能单独换其中一把。换 master key 不会让任何链接失效（仍按存储的哈希验证），只是旧链接不再被重发，下一次申请签发新的；已发出的验证码则失效（几分钟内本来也会过期）；验证码 6 到 10 位数字，存验证码 key 下的 HMAC-SHA-256（消息 `code\n<purpose>\n<subject>\n<code>`）。`LinkSecret`、`IssuedCode`、`CodeHashKey`、`LinkKey` 的 `Debug` 都隐藏 secret，`VerificationTarget` 的 `Debug` 只显示长度。
+- **还有效的链接再发一次**：`mail_link_in` 在行锁下、锁之后读时钟，按锁住的这一行判断：链接仍有效、剩余有效期**超过一半**、目标和绑定完全相同、并且由 store 的链接 key 推导得出时重发（`IssuedLink::is_repeat` 为真，secret 和 `issue_id` 不变；过期时间只会提前：在行锁下写成 `min(已存的过期时间, now + 这次的有效期, not_after)`，所以更短的有效期或更早的上限（flow 提前结束、改密码后的 15 分钟限制）也约束已经发出的链接，更长的从不延长它），否则签发新的。所以别人再申请不会让已经在邮箱里的链接失效，慢到的邮件里的链接仍然能用；目标或绑定一变（比如邮箱变更换了新地址）总是新链接。`plan_link_in`（cooldown 之前调用，不加锁读，`WaitBound::NoLock`，锁序阶段不限，只看它在发送额度之前）用同一条规则预先判断一次，`LinkPlan::is_repeat` 供发送额度区分重发和新链接；它只是给额度的预判，决定以 `mail_link_in` 锁住的行为准。两者只在规划和加锁之间这一行被别的事务改过（只有没有账号锁时才可能，比如 flow 主体）或者链接正好跨过一半有效期时不同：预判新链接、实际重发，多占一个新链接名额（更严）；预判重发、实际新签，这条新链接记在重发名额上。每封邮件都只计一次，所以签发和发送的链接总数不超过新链接和重发两个上限之和。
 - **单次、统一回答**：链接只能消费一次；验证码在尝试次数内只能通过一次。未知、过期、已用、被覆盖、被围栏（fence）挡住、次数用尽、用途或主体不对，一律是 `None` 或 `CodeVerdict::Rejected`，不区分。
 - **围栏**：每次签发有新的 `IssueId`（32 位 hex），`IssuedLink`、`IssuedCode`、`VerificationRecord`、`PendingVerification` 上都有。验证码的邮件可以用它做幂等键；链接重发时它不变，邮件幂等键要每封各取一个。`find_link` 拿到的 `FoundLink` 记住它找到的那次签发；之后有重新签发时，`consume_link_in` 什么都不消费。
 - **新码不重复旧码**：签发验证码时在行锁内读出被覆盖的码的哈希，新码与它相同就重新生成，旧邮件里的码不会对新签发生效。
@@ -688,7 +688,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O1 | 登录：响应内容 | 防 | 不存在、已删除、不可登录的账号一律按"不存在"回答 | verifier 测试 |
 | O2 | 登录：响应耗时 | 防 | 不存在的账号照样算一次 dummy hash，和真账号共用同一个排队许可；`verify_password` 用等待语义，不返回 Busy | `credentials/verifier.rs`，crate 文档 §verifier |
 | O2r | 登录：账号还保存着旧哈希参数 | **接受** | 已知的耗时差异，下次登录 rehash 后收敛 | crate 文档"已接受的剩余风险" |
-| O3 | 登录：退避计数 | 防 | 未知账号也计入退避 | `accounts/store.rs:291` |
+| O3 | 登录：退避计数 | 防 | 未知账号也计入退避 | `CredentialVerifier::verify`（未知账号同样记失败）、`credentials` 的退避测试 |
 | O4 | 重置密码、重发激活：响应 | 防 | 请求路径同步入队，不查库，所有地址回答都一样 | `flows.rs` |
 | O5 | 重置密码、重发激活：耗时 | 防 | 同上，请求路径上没有数据库操作 | `flows.rs` |
 | O6 | 注册：邮箱空闲 vs 已被占用的回答 | 防 | 回答相同，两个事务形状相同（一个 upsert，再加一次写） | `flows.rs` 注册段 |
@@ -699,7 +699,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O9 | 注册者能否把这种差别"推"出来（发起请求去占锁、制造积压） | 防 | 投递前先预检窗口；释放时等锁；`limit` 按名字计数 | #585 |
 | O10 | 邮件轰炸受害者 | 防 | 每个流程一个额度槽；"地址已被占用"提醒走独立额度，不消耗主人的激活邮件额度 | verification cooldowns |
 | O11 | 报错里回显输入 | 防 | 报错不带输入（#528），`StrEnumError` | config/macros 测试 |
-| O12 | 猜验证链接 | 防 | 高熵 secret，库里只存 keyed hash；失效链接直接拒绝，不算哈希 | `verification/secret.rs:117` |
+| O12 | 猜验证链接 | 防 | 高熵 secret，库里只存 keyed hash；失效链接直接拒绝，不算哈希 | `LinkSecret`（`LinkSecret::parse`、`VerificationTokenStore::find_link`） |
 | O13 | TOTP 重放 / 猜码 | 防，有剩余风险 | 单调递增的 `last_used_step`；剩余风险等价于一次猜测，受尝试预算约束 | crate 文档 TOTP 段 |
 | O14 | 重新打开首装 | 防 | first_account 只写一行、永不删除，迁移时回填 | #585 |
 | O15 | 会话撤销后仍然可用 | 防 | `Sessions::live` 每次请求都读 session 行 | sessions 测试 |

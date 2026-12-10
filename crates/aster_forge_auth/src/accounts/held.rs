@@ -101,11 +101,7 @@ pub enum Created<'t> {
 /// its username: only [`AccountStore::create`](super::AccountStore::create) gives one.
 /// `AccountFlows::hold_taken_address_in` (feature `flows`) holds the name with it, so registering
 /// the name again answers "username taken" as it would after a registration with a free address.
-/// `Debug` hides the name and the address. The account store's own hold is not public:
-///
-/// ```compile_fail
-/// let _ = aster_forge_auth::accounts::AccountStore::hold_in;
-/// ```
+/// `Debug` hides the name and the address.
 #[must_use = "the name is claimed until the transaction ends; hold it, or answer \"already in use\""]
 pub struct TakenAddress<'t> {
     pub(super) auth: AuthTxn<'t, stage::Open, stage::NoAccount>,

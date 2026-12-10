@@ -57,6 +57,10 @@ impl CredentialAccount for Account {
 /// finishes while the permit is held elsewhere; else 1, once it is shown to finish ahead of a
 /// waiter queued behind it, which keeps the permit it gets. A job that queues a second time would
 /// wait behind that waiter forever: it panics after ten seconds.
+///
+/// It decides by wall-clock waits (200 ms for "finished while held", 50 ms for the waiter to
+/// queue). A machine slower than that can only make a path that takes no permit count 1, a
+/// failure to look into; it never makes a second queueing pass unseen.
 async fn permits<T>(hasher: &PasswordHashRuntime, job: impl Future<Output = T>) -> (T, usize) {
     let budget = hasher.budget_for_tests();
     assert_eq!(budget.available_permits(), 1, "a budget of one permit");

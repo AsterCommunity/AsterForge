@@ -65,6 +65,12 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// until the hold expires. Answer it as registered, and queue the notice to the address's
     /// owner after the commit.
     ///
+    /// The one way to hold the name: the account store's own hold is crate-private.
+    ///
+    /// ```compile_fail
+    /// let _ = aster_forge_auth::accounts::AccountStore::hold_in;
+    /// ```
+    ///
     /// # Errors
     ///
     /// [`FlowError::Disabled`] while password sign-in is off, before anything is written (answer

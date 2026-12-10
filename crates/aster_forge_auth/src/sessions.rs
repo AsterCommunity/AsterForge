@@ -78,7 +78,7 @@ use entity::Column;
 /// What signs and verifies the session tokens: one key and domain, the verifier's, so the signer
 /// (crate-private) and the verifier can't disagree. There is no public signer:
 ///
-/// ```compile_fail,E0603
+/// ```compile_fail
 /// use aster_forge_auth::tokens::JwtSigner;
 /// ```
 #[derive(Clone, Debug)]

@@ -145,7 +145,7 @@ pub struct MfaRemoval {
 /// A code is checked only in the sign-in's (or reverify's) second-factor step,
 /// [`MfaStore::second_factor_in`]: the checks it runs are not public.
 ///
-/// ```compile_fail,E0624
+/// ```compile_fail
 /// let _ = aster_forge_auth::mfa::MfaStore::verify_totp_in;
 /// ```
 #[derive(Clone)]

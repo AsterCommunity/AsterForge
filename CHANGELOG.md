@@ -1790,9 +1790,10 @@ cutover: stop old instances before the new one migrates. (#139)
     clock))?`, and drop the `JwtSigner::new(..)`.
   - `LoginBackoff::new` takes its namespace as a `ReverseDns` (`com.example.product.login`), as
     the crate's other namespaces do. Backoff counters are volatile: a changed prefix starts empty.
-  - `CodeHashKey::new`, `LinkKey::new`, `TokenKeys::new`, `MIN_TOKEN_KEY_BYTES`,
-    `MAX_TOKEN_KEY_BYTES` and `VerificationField::{CodeHashKey, LinkKey}` are removed: the token
-    keys are only derived from the master key (`TokenKeys::derive`).
+  - The token keys are only derived from the master key, `TokenKeys::derive`: `CodeHashKey`,
+    `LinkKey` and their `derive` are no longer public, and `CodeHashKey::new`, `LinkKey::new`,
+    `TokenKeys::new`, `MIN_TOKEN_KEY_BYTES`, `MAX_TOKEN_KEY_BYTES` and
+    `VerificationField::{CodeHashKey, LinkKey}` are removed.
   - `MfaStore::verify_totp_in` and `use_recovery_code_in` are crate-private: a code is checked
     in the sign-in's (or reverify's) second-factor step, `MfaStore::second_factor_in`, the one
     path that marks the sign-in. `confirm_totp_in` (enrolment) stays.
