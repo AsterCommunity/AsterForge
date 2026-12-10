@@ -12,8 +12,11 @@ use sea_orm::{Database, TransactionTrait};
 use tokio::time::{Duration, timeout};
 
 /// Opens the writer only, as these tests need a bare connection.
-async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
-    aster_forge_db::Database::connect(config)
+async fn connect(
+    config: &DatabaseConfig,
+) -> Result<sea_orm::DatabaseConnection, aster_forge_db::DbOpenError> {
+    config
+        .opener()
         .open()
         .await
         .map(|handles| handles.writer().clone())
@@ -45,15 +48,19 @@ async fn pool_metrics_read_native_snapshot_without_inventing_reader() {
         }
     }
     let recorder = std::sync::Arc::new(Capture::default());
-    let handles = aster_forge_db::Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .metrics(recorder.clone())
     .open()
     .await
-    .unwrap();
+    .unwrap()
+    .attach_reader()
+    .await
+    .expect("attach the reader");
     handles.record_pool_metrics("main");
     let snapshots = recorder.0.lock().unwrap();
     assert_eq!(snapshots.len(), 1);
@@ -134,7 +141,7 @@ async fn unsupported_scheme_never_returns_credentials() {
         assert!(
             matches!(
                 &error,
-                aster_forge_db::DbError::UnsupportedUrlScheme { scheme: Some(scheme) }
+                aster_forge_db::DbOpenError::Config(aster_forge_db::DbConfigProblem::UnsupportedUrlScheme { scheme: Some(scheme) })
                     if scheme == "unsupported"
             ),
             "{error:?}"
@@ -162,7 +169,7 @@ async fn retry_diagnostics_redact_separated_credentials() {
     };
     let error = logs.capture_future(connect(&config)).await.unwrap_err();
     assert!(
-        matches!(&error, aster_forge_db::DbError::Driver(driver)
+        matches!(&error, aster_forge_db::DbOpenError::Connect(driver)
             if driver.stage() == aster_forge_db::DriverStage::Connect),
         "{error:?}"
     );

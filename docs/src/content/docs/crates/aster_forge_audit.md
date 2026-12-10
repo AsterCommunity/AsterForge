@@ -147,7 +147,7 @@ use aster_forge_db::schema::ForgeStore;
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_audit::migrations());
 let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let audit = aster_forge_audit::AuditLogStore::connect(&ready)?;
+let audit = aster_forge_audit::AuditLogStore::connect(&ready, ())?;
 ```
 
 - 条目以 `com.astercosm.forge.audit/m20261204_000001_audit_logs` 记录在 `aster_forge_migrations`；领域常量 `aster_forge_audit::DOMAIN` 同时是 store 的 `ForgeStore::DOMAIN`。
@@ -355,7 +355,7 @@ direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平
 它用 `DbHandles::open_dedicated()` 按产品的连接方式打开，指标照常记录；第一次写入时才打开，所以服务器没有空闲连接时是记录被保留，不是启动失败。
 每次写入的事务里，等锁超过 20 s 的语句自行失败；PostgreSQL 上执行超过 30 s 的语句也是，所以单条插入总要 30 s 以上时永远写不成功。
 服务器一分钟没有应答时这次写入记为失败，但仍占着这条连接，下一次写入等它结束，不另开连接，也不占用产品池。五分钟仍没有应答就关掉重连：对端悄悄消失时只能这样恢复。
-写入拿不到这条连接时（例如归还时的检查没有应答）也会关掉它重连。连续关闭时等待时间每次翻倍，最长一小时，因为活着但卡住的服务器（例如 `COMMIT` 在等一台已经下线的同步备库）可能留着被关掉的会话，卡一整天大约留下 27 个，服务器恢复后消失。SQLite 用 store 的连接；`DbHandles::single`（没有连接配置，只给测试用）也是，生产环境用 `Database::connect(..).open()` 得到的 handles。
+写入拿不到这条连接时（例如归还时的检查没有应答）也会关掉它重连。连续关闭时等待时间每次翻倍，最长一小时，因为活着但卡住的服务器（例如 `COMMIT` 在等一台已经下线的同步备库）可能留着被关掉的会话，卡一整天大约留下 27 个，服务器恢复后消失。SQLite 用 store 的连接；`DbHandles::single`（没有连接配置，只给测试用）也是，生产环境用 `DatabaseConfig::opener().open()` 再 `attach_reader()` 得到的 handles。
 
 **MySQL `max_allowed_packet`**：至少要放得下最大的一行（约 72 KB），否则 `AuditLogStore::connect` 返回 `StoreNotReady`。
 
@@ -420,7 +420,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | 删除的 API | 新接入方式 |
 | --- | --- |
 | `aster_forge_db` 的 `audit-log` feature 与 `audit_log` 模块 | `aster_forge_audit` 的 `store` feature |
-| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect(&ready)`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
+| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect(&ready, ())`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
 | `create_audit_log_row` / `create_audit_log_requests` / `create_audit_log_rows` 等自由函数 | `AuditLogStore` 的方法；事务内写入用 `create_in` / `create_many_in` |
 | `AuditLogDbStore::create_many(Vec<ActiveModel>)`、`create_many_requests` | `create_many(Vec<AuditLogCreate>)` |
 | `audit_log::Model`（查询结果） | `AuditLogEntry` |

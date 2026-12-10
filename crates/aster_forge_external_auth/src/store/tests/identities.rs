@@ -30,7 +30,7 @@ use crate::{
     },
 };
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::testing::clock::LockAwareClock;
 
 const TABLE: &str = "aster_forge_external_auth_identities";
 /// 2027-01-15T08:00:00Z.
@@ -183,7 +183,7 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
     )
     .await
     .expect("no domain");
-    let error = ExternalIdentityStore::connect(&bare).expect_err("not verified");
+    let error = ExternalIdentityStore::connect(&bare, ()).expect_err("not verified");
     assert!(error.to_string().contains(TABLE), "{error}");
     stores(&db, SecondsClock::at(T0)).await;
     stores(&db, SecondsClock::at(T0)).await;

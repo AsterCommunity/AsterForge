@@ -473,14 +473,14 @@ use aster_forge_db::schema::ForgeStore;
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_config::system::migrations());
 let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-let system_config_store = SystemConfigStore::connect_with(
+let system_config_store = SystemConfigStore::connect(
     &ready,
     SystemConfigStoreConfig::new(&CONFIG_REGISTRY, DEPRECATED_SYSTEM_CONFIG_KEYS),
 )?;
 system_config_store.ensure_defaults().await?;
 ```
 
-没有 extend 这个领域时，`connect_with` 在启动时失败，错误写明缺哪张表、该 extend 哪个领域；表或列缺失由 `run_product_migrations` 一次报全。`SystemConfigStore` 没有别的构造方式。
+没有 extend 这个领域时，`connect` 在启动时失败，错误写明缺哪张表、该 extend 哪个领域；表或列缺失由 `run_product_migrations` 一次报全。`SystemConfigStore` 没有别的构造方式。
 
 ### 操作
 
@@ -553,7 +553,7 @@ fn map_store_error(error: aster_forge_config::system::SystemConfigStoreError) ->
 | `system_config_migrations()` | `aster_forge_config::system::migrations()`（条目改名为 `m20261204_000001_system_config`，未发布过） |
 | `LegacyImport::system_config()`、`legacy::create_system_config_*` | `aster_forge_config::system::legacy::{import, create_system_config_table, create_system_config_key_unique_index}` |
 | `system_config::{Model, Entity, ActiveModel, Column}`、`StoredConfig` | `SystemConfigEntry`（多了 `namespace`、`updated_at`、`updated_by`）；entity 不再公开 |
-| `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect_with(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
+| `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
 | `find_all` / `find_by_key` / `find_cursor`（`SystemConfigCursorSlice`） | `list_all` / `find` / `list_page`（`aster_forge_api::CursorSlice<SystemConfigEntry>`） |
 | `find_visible_custom(db, include_authenticated)` | `list_visible_custom(ConfigAudience)` |
 | `lock_by_key(db, key)`，以及产品自己的无变化 `update_many` 锁 | `lock_key_in(txn, key)`，返回加锁后的行 |
@@ -1011,7 +1011,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - `RejectedValue { key, source }`：产品的依赖校验器拒绝了值，source 是产品自己的错误（用 `ConfigCoreError::rejected_value(key, error)` 构造），映射时 `downcast_ref` 取回产品错误和它的文案。
 - `UnknownKey { key }` 可以映射为 404 或 400，取决于产品 API 语义；key 来自请求，只在字段里，不进 `Display`。
 - `InvalidDefinition { key, problem }`：registry 定义本身有问题（空 key、重复 key、未允许的 category），是产品接线错误。
-- `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbError`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
+- `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbConfigProblem`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(LoaderError)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并用 `operator_detail()` 把完整原因打印给运维（只到 stderr 或启动日志）。
 - `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是原样透传的传输层错误（#307）：`Channel(RecvError)`（内存 notifier 的 broadcast 通道关闭或订阅者落后），或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::Channel(RecvError::Closed).into()`。
 - `Json(JsonCodecError)` 通常是 validation error，除非发生在内部序列化路径。serde_json 的原文可能引用输入，所以 source 是脱敏的 `aster_forge_utils::json::JsonCodecError`：只显示方向、类别和行列号，原文只能经 `serde_error()` 取，不要记日志。
 

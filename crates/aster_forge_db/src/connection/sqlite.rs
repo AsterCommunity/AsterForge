@@ -9,16 +9,17 @@ use super::{
     connect_error, install_db_metrics, normalize_database_url,
 };
 use crate::metrics::SharedDbMetricsRecorder;
-use crate::{Result, retry};
+use crate::{DriverError, retry};
 
 /// Connects the reader pool for a file-backed `SQLite` URL, retrying as the writer's connection
 /// does; `None` for every other URL (other backends and in-memory `SQLite` read through the
 /// writer).
 pub(super) async fn connect_reader(
     config: &DatabaseConfig,
+    url: &str,
     metrics: Option<&SharedDbMetricsRecorder>,
-) -> Result<Option<DatabaseConnection>> {
-    let url = normalize_database_url(&super::resolve_url(&config.url)?);
+) -> Result<Option<DatabaseConnection>, DriverError> {
+    let url = normalize_database_url(url);
     let split = ReaderPool::of(&url);
     aster_forge_logging::debug!(
         split = split == ReaderPool::Split,
@@ -75,7 +76,7 @@ async fn connect_reader_once(
     cfg: &DatabaseConfig,
     normalized_writer_url: &str,
     metrics: Option<SharedDbMetricsRecorder>,
-) -> Result<DatabaseConnection> {
+) -> Result<DatabaseConnection, DriverError> {
     let reader_url = reader_url(normalized_writer_url);
     let max_connections = cfg.pool_size.max(1);
     aster_forge_logging::debug!(

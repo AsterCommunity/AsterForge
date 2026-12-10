@@ -84,7 +84,7 @@ async fn store(db: &DatabaseConnection) -> AuditLogStore {
     .run()
     .await
     .unwrap();
-    AuditLogStore::connect(&ready).unwrap()
+    AuditLogStore::connect(&ready, ()).unwrap()
 }
 async fn sqlite() -> DatabaseConnection {
     let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
@@ -233,7 +233,7 @@ async fn records_keep_the_time_they_were_accepted() {
                     .run()
                     .await
                     .unwrap();
-            AuditLogStore::connect(&ready).unwrap()
+            AuditLogStore::connect(&ready, ()).unwrap()
         }
     };
     let writer = AuditWriter::with_config(

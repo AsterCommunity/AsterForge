@@ -16,7 +16,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     )
     .await
     .expect("no domain");
-    let error = VerificationTokenStore::connect_with(&ready, key()).expect_err("not extended");
+    let error = VerificationTokenStore::connect(&ready, key()).expect_err("not extended");
     assert_eq!(error.domain(), &VERIFICATION_DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(
@@ -42,13 +42,13 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
         <VerificationTokenStore as ForgeStore>::DOMAIN,
         VERIFICATION_DOMAIN
     );
-    let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");
+    let store = VerificationTokenStore::connect(&ready, key()).expect("store");
     seed_accounts(&db, &[ALICE]).await;
     issue_link(&db, &store, ALICE, &RESET, None).await;
     let rerun = migrate(&db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("rerun");
-    VerificationTokenStore::connect_with(&rerun, key()).expect("store again");
+    VerificationTokenStore::connect(&rerun, key()).expect("store again");
     assert_eq!(row_count(&db).await, 1, "the rerun kept the data");
     db.close().await.expect("close");
     database.cleanup().await;

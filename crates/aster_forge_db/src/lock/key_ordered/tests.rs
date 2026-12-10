@@ -82,11 +82,12 @@ const PAIRS: &str = "CREATE TABLE key_ordered_pairs (
 
 async fn fixture() -> (DatabaseConnection, Arc<StatementLog>) {
     let log = Arc::new(StatementLog::default());
-    let db = crate::Database::connect(&crate::connection::DatabaseConfig {
+    let db = (crate::connection::DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .metrics(log.clone())
     .open()
     .await

@@ -84,7 +84,7 @@ pub(super) async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
 }
 
 pub(super) fn mfa(world: &World) -> MfaStore {
-    MfaStore::connect_with(&world.ready, MfaSecretKeys::new(master())).expect("mfa")
+    MfaStore::connect(&world.ready, MfaSecretKeys::new(master())).expect("mfa")
 }
 
 /// Signs `id` in with a passkey (both factors): its access token, and the restriction.

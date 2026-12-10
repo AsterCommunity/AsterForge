@@ -66,7 +66,7 @@ pub async fn migrate(
 /// nothing to run, so a test can have stores on several clocks).
 pub async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> AccountStore {
     let ready = migrate(db, clock).await.expect("migrate");
-    AccountStore::connect_with(
+    AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )
@@ -346,7 +346,7 @@ pub async fn live_session(
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
-    let accounts = AccountStore::connect_with(
+    let accounts = AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

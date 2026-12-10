@@ -12,7 +12,11 @@ fn message(input: &DatabaseConfigInput) -> String {
             section: "database",
             source,
         }) => {
-            assert!(source.downcast_ref::<aster_forge_db::DbError>().is_some());
+            assert!(
+                source
+                    .downcast_ref::<aster_forge_db::DbConfigProblem>()
+                    .is_some()
+            );
             source.to_string()
         }
         other => panic!("expected an invalid database section, got {other:?}"),

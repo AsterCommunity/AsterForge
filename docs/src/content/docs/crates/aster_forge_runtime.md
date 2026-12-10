@@ -130,7 +130,7 @@ let ready = run_product_migrations::<Migrator>(
     clock.clone(),
 )
 .await?;
-let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
+let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready, ())?;
 ```
 
 不跑 migration 的运行时用 `SchemaPreflight::new(&db, clock.clone()).require::<RuntimeLeaseDbStore>().run().await?`。缺表或缺列在这里失败，错误按名称指出缺失的表或列，并提示先跑 Forge migrations；store 方法里不再有 schema 检查，也没有 `new`、`db()`、`verify_schema()`。store 在启动时建一次，clone 后复用（clone 共享连接池）。
@@ -201,7 +201,7 @@ feature：`db`
 aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db"] }
 ```
 
-`aster_forge_db` 句柄的生命周期适配器：`database_component(...)`、`database_component_after(...)`、`database_health_component(...)`、`DatabaseRuntimeComponent`、`DatabaseHealthComponent`、`check_database_component(...)`、`database_health_options()` 以及组件、shutdown phase 和健康检查的名字（`DATABASE_COMPONENT` = `database`、`DATABASE_CONNECTIONS_SHUTDOWN_PHASE` = `database_connections`、`DATABASE_HEALTH_CHECK` = `database`、`DATABASE_HEALTH_CHECK_TIMEOUT`）。它们以前在 `aster_forge_db` 的 `runtime-component` feature 下；搬到这里让 L0 的 db 不依赖 runtime（RFC 0001，#180）。名字的字符串值没变，产品的 shutdown 顺序不受影响。ping 原语 `aster_forge_db::ping_database` 留在 db。这个 feature 不选数据库 TLS 后端。
+`aster_forge_db` 句柄的生命周期适配器：`database_component(...)`、`database_component_after(...)`、`database_health_component(...)`、`DatabaseRuntimeComponent`、`DatabaseHealthComponent`、`check_database_component(...)`、`database_health_options()` 以及组件、shutdown phase 和健康检查的名字（`DATABASE_COMPONENT` = `database`、`DATABASE_CONNECTIONS_SHUTDOWN_PHASE` = `database_connections`、`DATABASE_HEALTH_CHECK` = `database`、`DATABASE_HEALTH_CHECK_TIMEOUT`）。它们以前在 `aster_forge_db` 的 `runtime-component` feature 下；搬到这里让 L0 的 db 不依赖 runtime（RFC 0001，#180）。名字的字符串值没变，产品的 shutdown 顺序不受影响。ping 直接用 sea-orm 的 `DatabaseConnection::ping`（#611 删掉了 `aster_forge_db::ping_database`）。这个 feature 不选数据库 TLS 后端。
 
 使用 `AsterRuntime` component 模式的产品把数据库句柄注册成 runtime component：
 

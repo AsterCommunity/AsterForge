@@ -288,7 +288,7 @@ default = ["sqlite", "postgres", "mysql", "rustls-aws-lc-rs"]
 # backends"). A product selects them once: on `aster_forge_db_migration` when it depends on it
 # (which forwards them here and refuses to build with fewer than this crate has), otherwise here.
 # Every other crate depends on this one with `default-features = false`. A URL naming a backend
-# that is not compiled fails `DatabaseConfig::validate` with `DbError::BackendNotCompiled`.
+# that is not compiled fails `DatabaseConfig::validate` with `DbConfigProblem::BackendNotCompiled`.
 # `mysql` is MySQL only (MariaDB is not supported, #174). The network backends enable `sqlx`,
 # which the TLS features below configure: a SQLite-only build compiles no database TLS.
 # `sqlite` also takes sea-orm's `RETURNING` path for SQLite inserts and `ActiveModel::update`:
@@ -312,10 +312,10 @@ rustls-aws-lc-rs = ["sqlx?/tls-rustls-aws-lc-rs", "aster_forge_tls/aws-lc-rs"]
 native-tls = ["sqlx?/tls-native-tls"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
 database-container-tests = ["test-support", "postgres", "mysql"]
-# Product test support: commit failure injection (`transaction::test_support`),
+# Product test support: commit failure injection (`testing::commit_failure`),
 # live `pause_point!`s with the `testing::interleave` scenario API, the lock-wait probe
 # (`testing::lock_wait`), the statement counter (`testing::statement_log`) and
-# `clock::LockAwareClock`. Without it, `pause_point!` expands to nothing.
+# `testing::clock::LockAwareClock`. Without it, `pause_point!` expands to nothing.
 test-support = ["tokio/sync"]
 
 [dev-dependencies]

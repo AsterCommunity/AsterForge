@@ -146,7 +146,7 @@ pub enum DavMutationStepError {
     },
     /// The commit failed with a concrete resource status. A quota refusal is
     /// [`Self::QuotaExceeded`] instead: a `Status` of 507 carries no `DAV:quota-not-exceeded`, so
-    /// it says "storage failed" without saying why.
+    /// it is the plain 507 of a [`DavBackendErrorKind::StorageLimit`].
     Status {
         /// Side of the step whose resource failed.
         role: DavMutationTargetRole,
@@ -156,9 +156,9 @@ pub enum DavMutationStepError {
 }
 
 impl DavMutationStepError {
-    /// Creates a status failure of the resource on the `role` side. A quota refusal goes through
-    /// [`Self::from_backend`] or [`Self::QuotaExceeded`], which carry the RFC 4331 precondition;
-    /// `status(role, 507)` does not.
+    /// Creates a status failure of the resource on the `role` side. A backend failure goes through
+    /// [`Self::from_backend`], which keeps the RFC 4331 precondition of a quota refusal and
+    /// answers a [`DavBackendErrorKind::StorageLimit`] with a plain 507.
     #[must_use]
     pub const fn status(role: DavMutationTargetRole, status: u16) -> Self {
         Self::Status { role, status }
@@ -250,7 +250,9 @@ const fn backend_status(kind: DavBackendErrorKind) -> StatusCode {
         DavBackendErrorKind::NotFound => StatusCode::NOT_FOUND,
         DavBackendErrorKind::Forbidden => StatusCode::FORBIDDEN,
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
-        DavBackendErrorKind::QuotaExceeded => StatusCode::INSUFFICIENT_STORAGE,
+        DavBackendErrorKind::QuotaExceeded | DavBackendErrorKind::StorageLimit => {
+            StatusCode::INSUFFICIENT_STORAGE
+        }
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
