@@ -5,7 +5,9 @@
 //! callsite's first registration asks only the registering thread's default, holding no lock,
 //! and stores the answer when it is done: a thread that captures nothing stores "never", and
 //! when that store lands after the first capture's dispatcher rebuilt the cache, the capture
-//! misses the callsite. Each test runs in a fresh child process, where no dispatcher exists yet.
+//! misses the callsite. No callsite carries a test hook (#490): the capture registers its peers
+//! when it is built and re-asks every callsite before each capture call. Each test runs in a
+//! fresh child process, where no dispatcher exists yet.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -122,7 +124,7 @@ fn a_registration_open_while_the_first_capture_is_built_does_not_hide_the_callsi
     );
 }
 
-/// A direct `tracing` callsite, which skips the macros' preparation.
+/// A direct `tracing` callsite, not one of this crate's macros.
 fn direct_probe() {
     tracing::event!(tracing::Level::INFO, "direct probe");
 }

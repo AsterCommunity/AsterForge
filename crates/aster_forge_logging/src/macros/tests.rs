@@ -181,3 +181,20 @@ fn the_message_literal_stays_the_event_body() {
     assert_eq!(event.fields, [("attempt", "2".to_owned())]);
     assert_eq!(event.spans[0].fields, [("attempt", "1".to_owned())]);
 }
+
+/// The macros expand to the same code in every build: no `cfg` and no test-support call in the
+/// macro definitions or in the items their expansions name, so a production callsite carries no
+/// test hook (#490).
+#[test]
+fn no_test_support_reaches_a_callsite() {
+    for (file, source) in [
+        ("macros.rs", include_str!("../macros.rs")),
+        ("__private.rs", include_str!("../__private.rs")),
+    ] {
+        // The module's own `#[cfg(test)] mod tests;` is the one allowed `cfg`.
+        let source = source.replace("#[cfg(test)]\nmod tests;", "");
+        for needle in ["cfg(", "test_support", "test-support"] {
+            assert!(!source.contains(needle), "{file} contains `{needle}`");
+        }
+    }
+}

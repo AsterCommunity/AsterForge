@@ -86,8 +86,8 @@ impl Default for CapturedLogs {
     }
 }
 
-/// Registers two permanent dispatchers that capture nothing, once per process, before the first
-/// callsite of these macros registers and before the first capture is built.
+/// Registers two permanent dispatchers that capture nothing, once per process, when the first
+/// capture is built.
 ///
 /// `tracing-core` caches each callsite's interest. While at most one dispatcher is registered, a
 /// callsite's first registration asks only the registering thread's default and holds no lock
@@ -99,12 +99,27 @@ impl Default for CapturedLogs {
 /// capture lands after it. The peers answer "never" and raise no level, so a callsite no capture
 /// is alive for stays disabled.
 ///
-/// The macros run this before their callsite (`__private::prepare_callsite`), so it covers every
-/// event and span of this crate's macros. A direct `tracing` callsite registering on another
-/// thread while the peers themselves register can still be hidden.
-pub(crate) fn register_peer_dispatchers() {
+/// Only [`CapturedLogs::new`] runs this, so no callsite carries a test hook (#490). From the
+/// first capture on, registrations and rebuilds are ordered by the dispatcher list's lock. A
+/// registration that began earlier, without the lock, can still store its "never" after the
+/// capture was built; so every [`CapturedLogs::capture`] and [`CapturedLogs::capture_future`]
+/// rebuilds the cache before it runs, and re-asks every callsite with the capture registered.
+/// What is left is a registration that began before the process's first capture and is still
+/// open when a capture call starts: it may hide its callsite from that one call.
+fn register_peer_dispatchers() {
     static PEERS: OnceLock<[tracing::Dispatch; 2]> = OnceLock::new();
     PEERS.get_or_init(|| [peer_dispatcher(), peer_dispatcher()]);
+}
+
+/// The [`Level`] of a `tracing` level.
+fn level_of(level: tracing::Level) -> Level {
+    match level {
+        tracing::Level::ERROR => Level::Error,
+        tracing::Level::WARN => Level::Warn,
+        tracing::Level::INFO => Level::Info,
+        tracing::Level::DEBUG => Level::Debug,
+        tracing::Level::TRACE => Level::Trace,
+    }
 }
 
 fn peer_dispatcher() -> tracing::Dispatch {
@@ -120,12 +135,16 @@ impl CapturedLogs {
 
     /// Runs `action` with this capture as the current thread's subscriber.
     pub fn capture<T>(&self, action: impl FnOnce() -> T) -> T {
+        // See `register_peer_dispatchers`: an answer cached before this capture existed is
+        // re-asked before the capture runs.
+        tracing::callsite::rebuild_interest_cache();
         tracing::dispatcher::with_default(&self.dispatch, action)
     }
 
     /// Captures every poll of `future`, wherever it runs. Tasks it spawns are captured when they
     /// are wrapped with [`Instrument::with_current_dispatch`](crate::Instrument).
     pub async fn capture_future<F: Future>(&self, future: F) -> F::Output {
+        tracing::callsite::rebuild_interest_cache();
         tracing::instrument::WithSubscriber::with_subscriber(future, self.dispatch.clone()).await
     }
 
@@ -230,7 +249,7 @@ where
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(CapturedEvent {
-                level: Level::from_tracing(*metadata.level()),
+                level: level_of(*metadata.level()),
                 target: metadata.target().to_owned(),
                 message: fields.message,
                 fields: fields.fields,

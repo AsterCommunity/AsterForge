@@ -1857,6 +1857,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **No test hook at the logging macros' callsites (`aster_forge_logging`, #490)** — every
+  `info!`/`span!`/`enabled!` expansion called `__private::prepare_callsite()`, which with
+  `test-support` compiled in registered the capture's peer dispatchers. The call and the
+  function are gone: the expansion is the same in every build. `CapturedLogs::new` registers the
+  peers, and every `capture` / `capture_future` call rebuilds the interest cache first, so a
+  callsite first hit before the capture, on any thread, macro or direct `tracing`, is still
+  captured (#375 stays fixed). The test-only `Level::from_tracing` and `RotatedName::stem` /
+  `extension` accessors are gone too. No API change.
+
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.
