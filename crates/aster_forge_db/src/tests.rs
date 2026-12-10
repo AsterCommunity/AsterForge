@@ -491,9 +491,36 @@ fn kind_says_whether_the_work_may_have_been_applied() {
             "{stage:?}: {error:?}"
         );
     }
-    // A statement that failed on a live connection wrote nothing that stays.
-    let error = driver(DriverStage::Operation, DbErr::Custom("refused".to_owned()));
-    assert_eq!(error.kind(), DbErrorKind::RolledBack);
+    // A statement failure the server did not answer may have followed an applied write.
+    let sqlx = |error: sea_orm::sqlx::Error| DbErr::Exec(RuntimeErr::SqlxError(Arc::new(error)));
+    for error in [
+        sqlx(sea_orm::sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "keepalive",
+        ))),
+        sqlx(sea_orm::sqlx::Error::Tls("handshake".into())),
+        sqlx(sea_orm::sqlx::Error::Protocol(
+            "unexpected message".to_owned(),
+        )),
+        sqlx(sea_orm::sqlx::Error::WorkerCrashed),
+        DbErr::Type("a RETURNING row that did not decode".to_owned()),
+        DbErr::Custom("unknown".to_owned()),
+    ] {
+        let error = driver(DriverStage::Operation, error);
+        assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
+    }
+    // A statement that affected no row applied nothing.
+    for error in [
+        DbErr::RecordNotInserted,
+        DbErr::RecordNotUpdated,
+        DbErr::BackendNotSupported {
+            db: "SQLite",
+            ctx: "refused before it was sent",
+        },
+    ] {
+        let error = driver(DriverStage::Operation, error);
+        assert_eq!(error.kind(), DbErrorKind::RolledBack, "{error:?}");
+    }
     // A commit whose answer was lost may have committed.
     let error = DbError::CommitOutcomeUnknown(DriverError::new(DriverStage::Commit, lost()));
     assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown);
@@ -528,4 +555,28 @@ async fn an_acquire_timeout_is_unavailable() {
     crate::transaction::rollback(holder)
         .await
         .expect("rollback");
+}
+
+/// A statement the server refused with an error of its own (here `SQLite`'s constraint failure)
+/// applied nothing: `RolledBack`, on a real connection.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_statement_the_server_refused_is_rolled_back() {
+    use crate::ExecuteSql as _;
+
+    let db = sea_orm::Database::connect("sqlite::memory:")
+        .await
+        .expect("sqlite");
+    db.execute_sql("CREATE TABLE refused (id INTEGER PRIMARY KEY)")
+        .await
+        .expect("table");
+    db.execute_sql("INSERT INTO refused (id) VALUES (1)")
+        .await
+        .expect("row");
+    let error = DbError::from(
+        db.execute_sql("INSERT INTO refused (id) VALUES (1)")
+            .await
+            .expect_err("a taken key"),
+    );
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
 }

@@ -346,14 +346,15 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 
 | `DbError` 变体 | 含义 | `kind()` | `is_retryable()` |
 | --- | --- | --- | --- |
-| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段的 `ConnectionLost`（语句发出后连接断了，驱动分不清服务器收没收到）是 `OutcomeUnknown`；其余（语句在活连接上失败、`BEGIN`/`ROLLBACK` 断线、已知没发出的 `COMMIT`、关池失败）是 `RolledBack` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
+| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段只有确知什么也没应用时才是 `RolledBack`（服务器自己返回的数据库错误，例如约束、死锁、`statement_timeout`、`KILL QUERY`，但不含结束会话的那几个码；sea-orm 报零行；sea-orm 在发送前拒绝），其余（IO、TLS、协议错误、驱动 worker 崩溃、`RETURNING` 写入后行解码失败、会话被结束）都是 `OutcomeUnknown`；`BEGIN`/`ROLLBACK`/已知没发出的 `COMMIT`/关池失败是 `RolledBack` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
 | `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | `OutcomeUnknown` | 否 |
 | `PastDeadline { deadline, commit_in_flight }` | 事务超过 `RetryConfig::within` 的截止时间 | `commit_in_flight` 时 `OutcomeUnknown`，否则 `RolledBack` | 否 |
 | `Inferred { kind, what }` | store 推断出的冲突（例如 MySQL 上 `ensure_locked` 的占位行撞了别的唯一键） | `RolledBack` | `kind` 是瞬时锁冲突时为真 |
 
 `DbErrorKind`：`Unavailable`（语句没到服务器：连接失败、取连接超时、池已关闭、取连接时的检查失败；总可以重跑）、
-`RolledBack`（没留下任何写入；`is_retryable()` 为真时可以重跑）、`OutcomeUnknown`（可能已经生效：`COMMIT` 结果未知，
-或语句发出后连接断了，autocommit 写入可能已应用；先读回再决定，不要直接重放）。sea-orm 把取连接的每种失败都映射成
+`RolledBack`（有证据表明没留下任何写入；`is_retryable()` 为真时可以重跑）、`OutcomeUnknown`（可能已经生效：`COMMIT` 结果未知，
+或语句失败时没有服务器的回答，autocommit 写入可能已应用；先读回再决定，不要直接重放）。事务内断线也报 `OutcomeUnknown`，
+虽然服务器会中止未提交的事务：错误转换成 `DbError` 的地方不知道当时是否在事务里，代价只是一次读回，不会重复写入。sea-orm 把取连接的每种失败都映射成
 `DbErr::Conn` / `DbErr::ConnectionAcquire`（`sqlx_conn_acquire_err`），`DriverError::new` 记为 `Connect` 阶段，这是能确定
 "没发出"的唯一信号；语句执行中的 IO 错误不区分发送前后，所以按安全的一边归为 `OutcomeUnknown`。`kind() == OutcomeUnknown` 取代了原来的
 `commit_outcome_is_unknown()`。

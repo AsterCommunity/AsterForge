@@ -1843,8 +1843,9 @@ cutover: stop old instances before the new one migrates. (#139)
   - Classification:
     - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`:
       `Unavailable` only when no connection was obtained, so the statement never reached the
-      server; a connection lost while a statement ran is `OutcomeUnknown`, since it may have
-      applied) and
+      server; a failed statement is `RolledBack` only when the server answered it with an error
+      of its own or it affected no row, and `OutcomeUnknown` otherwise (I/O, TLS or protocol
+      failures, a lost session), since an autocommit write may have applied) and
       `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
       as on `ForgeMigrationsError::kind()`.
     - `DbError::commit_outcome_is_unknown()` is removed; use `kind() == DbErrorKind::OutcomeUnknown`.

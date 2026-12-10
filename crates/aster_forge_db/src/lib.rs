@@ -415,16 +415,22 @@ pub enum DbError {
 /// without reading back first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum DbErrorKind {
-    /// The work wrote nothing that stays: a statement failed (a constraint, a deadlock, a
-    /// cancelled statement, a conflict a store inferred), and the caller returns the error so the
-    /// transaction rolls back; or a lost `BEGIN` or `ROLLBACK` left no transaction; or a pool
-    /// failed to close after the work. Running it again is safe when [`DbError::is_retryable`]
-    /// says the cause is transient.
+    /// The work wrote nothing that stays, on evidence: the server refused a statement with an
+    /// error of its own (a constraint, a deadlock, a statement timeout, `KILL QUERY`) or it
+    /// affected no row, a store inferred a conflict, a lost `BEGIN` or `ROLLBACK` left no
+    /// transaction, `PostgreSQL`'s probe found a `COMMIT` was never sent, or a pool failed to
+    /// close after the work. Return the error so the transaction rolls back; running the work
+    /// again is safe when [`DbError::is_retryable`] says the cause is transient.
     RolledBack,
     /// The work may have been applied: the `COMMIT` failed or a deadline cut it without evidence
-    /// of a rollback, or the connection broke while a statement ran (outside a transaction an
-    /// autocommit write may have applied; the driver cannot tell before the send from after).
-    /// Read back (reconcile) instead of repeating it.
+    /// of a rollback, or a statement failed without a server answer (an I/O, TLS or protocol
+    /// failure, a lost connection, a crashed driver worker, a row that did not decode after a
+    /// `RETURNING` write), so an autocommit write may have applied. Read back (reconcile) instead
+    /// of repeating it.
+    ///
+    /// A connection lost inside a transaction is reported here too, although the server aborts
+    /// the uncommitted transaction: where a driver error becomes a [`DbError`], nothing tells
+    /// whether a transaction was open. The cost is a read-back, never a duplicate.
     OutcomeUnknown,
     /// The statement never reached the server: no connection was obtained (connecting, the pool's
     /// acquire timeout, a closed pool, a failed acquire check). Safe to repeat.
@@ -637,20 +643,21 @@ impl DbError {
     #[must_use]
     pub fn kind(&self) -> DbErrorKind {
         match self {
-            Self::Driver(driver) => match (driver.stage(), driver.kind()) {
+            Self::Driver(driver) => match driver.stage() {
                 // No connection was obtained: every pool acquire failure is `DbErr::Conn` or
                 // `DbErr::ConnectionAcquire` (sea-orm's `sqlx_conn_acquire_err`), which
                 // `DriverError::new` reports at `Connect`. No statement was sent.
-                (DriverStage::Connect, _) => DbErrorKind::Unavailable,
-                // The connection broke while a statement ran: the driver cannot tell whether the
-                // server got it, so an autocommit write may have applied.
-                (DriverStage::Operation, Some(DatabaseErrorKind::ConnectionLost)) => {
-                    DbErrorKind::OutcomeUnknown
-                }
-                // Every other driver failure wrote nothing that stays: the statement failed, or
-                // a lost `BEGIN`, `ROLLBACK` or known-failed `COMMIT` left no transaction, or the
-                // pool closed after the work.
-                _ => DbErrorKind::RolledBack,
+                DriverStage::Connect => DbErrorKind::Unavailable,
+                // A statement failed: `RolledBack` only on evidence that it applied nothing.
+                DriverStage::Operation if statement_refused(driver) => DbErrorKind::RolledBack,
+                DriverStage::Operation => DbErrorKind::OutcomeUnknown,
+                // A lost `BEGIN` or `ROLLBACK` leaves no transaction; a `Driver` error at `COMMIT`
+                // is one known not to have committed (`PostgreSQL`'s probe found the session gone
+                // before `COMMIT` was sent); a failed close comes after the work.
+                DriverStage::Begin
+                | DriverStage::Rollback
+                | DriverStage::Commit
+                | DriverStage::Close => DbErrorKind::RolledBack,
             },
             Self::CommitOutcomeUnknown(_)
             | Self::PastDeadline {
@@ -681,6 +688,28 @@ impl DbError {
             Self::Inferred { kind, .. } => kind.is_transient_locking(),
             Self::CommitOutcomeUnknown(_) | Self::PastDeadline { .. } => false,
         }
+    }
+}
+
+/// Whether a failed statement is known to have applied nothing: the server answered it with an
+/// error of its own (a SQLSTATE or `MySQL` code: a constraint, a deadlock, a statement timeout,
+/// `KILL QUERY`), other than one that ends the session, or sea-orm saw it affect no row, or refused
+/// it for the backend before sending it. Anything
+/// else (an I/O, TLS or protocol failure, a crashed worker, a row that did not decode after a
+/// `RETURNING` write) may have followed an applied write.
+fn statement_refused(driver: &DriverError) -> bool {
+    match driver.driver() {
+        // The statement ran and affected no row, or sea-orm refused it before sending it.
+        sea_orm::DbErr::RecordNotInserted
+        | sea_orm::DbErr::RecordNotUpdated
+        | sea_orm::DbErr::BackendNotSupported { .. } => true,
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+        sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(error))
+        | sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(error)) => {
+            matches!(**error, sea_orm::sqlx::Error::Database(_))
+                && driver.kind() != Some(DatabaseErrorKind::ConnectionLost)
+        }
+        _ => false,
     }
 }
 
