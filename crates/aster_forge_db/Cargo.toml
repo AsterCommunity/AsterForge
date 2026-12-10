@@ -264,7 +264,7 @@ features = []
 [dependencies]
 aster_forge_api = { workspace = true }
 aster_forge_logging.workspace = true
-aster_forge_utils = { workspace = true }
+aster_forge_utils = { workspace = true, features = ["serde"] }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 # sea-orm's tokio runtime without TLS in every build, so a build without a TLS backend still

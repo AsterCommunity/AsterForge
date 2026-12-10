@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aster_forge_cache::{
-    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheError, CacheMetrics,
-    GcraFallback, GcraLimiter, GcraSource, GcraStartupError, RedisEvictionPolicy, create_cache,
+    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheError, CacheMetrics, GcraFallback,
+    GcraLimiter, GcraSource, GcraStartupError, RedisEvictionPolicy, create_cache,
 };
 use aster_forge_test::redis::AuthenticatedRedisTestContainer;
 use aster_forge_utils::time::SystemClock;
+use aster_forge_utils::url::CredentialedUrl;
 
 const PASSWORD: &str = "startup-fallback";
 
@@ -67,11 +68,11 @@ fn authority(url: &str) -> String {
 async fn started_without_redis(port: u16) -> (Arc<dyn CacheBackend>, GcraLimiter) {
     let config = CacheConfig {
         backend: "redis".to_owned(),
-        endpoint: CacheEndpoint::credentials(
-            format!("redis://127.0.0.1:{port}/0"),
-            None,
-            Some(PASSWORD.to_owned()),
-        ),
+        endpoint: CredentialedUrl::Credentials {
+            base_url: format!("redis://127.0.0.1:{port}/0"),
+            username: None,
+            password: Some(PASSWORD.to_owned()),
+        },
         default_ttl: 60,
     };
     let cache = create_cache(

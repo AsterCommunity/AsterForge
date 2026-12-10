@@ -85,7 +85,7 @@ let cache = aster_forge_cache::create_cache(
 
 配置文件里应该使用 `endpoint`。为了不破坏已有部署，`CacheConfig` 反序列化时仍接受历史键 `redis_url` 作为 alias；Rust API 不保留 `redis_url` 字段。
 
-`endpoint` 是 untagged `CacheEndpoint`：旧的完整 URL 字符串仍按原格式反序列化；需要传入
+`endpoint` 是 `aster_forge_utils::url::CredentialedUrl`（untagged，#626 取代了 `CacheEndpoint`）：完整 URL 字符串仍按原格式反序列化；需要传入
 原始 Redis 凭据时使用结构化 inline table：
 
 ```toml
@@ -95,9 +95,9 @@ endpoint = { base_url = "redis://cache.example:6379/0", username = "app", passwo
 default_ttl = 3600
 ```
 
-没有 ACL username 的 Redis 使用 `username = ""` 或在产品映射时构造
-`CacheEndpoint::credentials(base_url, None, Some(password))`。base URL 已带 userinfo 会被拒绝；
-完整 URL 与结构化模式不会互相覆盖或重复编码。`CacheEndpoint` 的 `Debug` 始终脱敏。
+没有 ACL username 的 Redis 省略 `username`，或在产品映射时构造
+`CredentialedUrl::Credentials { base_url, username: None, password: Some(password) }`。base URL 已带 userinfo 会被拒绝；
+完整 URL 与结构化模式不会互相覆盖或重复编码。`Debug` 始终脱敏。`backend = "redis"` 时空白 endpoint 在校验和 `create_cache` 时都被拒绝（错误写出 `cache.endpoint` 或 `cache.endpoint.base_url`），`FallbackToMemory` 也不会因此启动在 fallback 上。
 结构化 endpoint 可以反序列化原始 username/password；再次序列化配置时只保留非敏感的
 `base_url`，不会把凭据写入 JSON、TOML、日志或运行时快照。
 

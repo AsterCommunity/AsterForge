@@ -77,41 +77,23 @@ pub struct RedisEventSubscription {
 }
 
 impl RedisEventBus {
-    /// Creates a bus for `topic` from a Redis URL; the URL's database scopes the channel.
+    /// Opens a bus for `topic` at `endpoint` (a complete Redis URL, or a base URL plus raw
+    /// credentials; `username = None` with a password is the password-only form of Redis without
+    /// ACL users), the configuration key `field` (e.g. `"config_sync.endpoint"`). The URL's
+    /// database scopes the channel. No connection is opened.
     ///
     /// # Errors
     ///
-    /// [`RedisEventBusError::Open`] when the Redis client rejects `url`, and
+    /// [`RedisEventBusError::Open`] when the endpoint is blank (naming `field`), the base URL and
+    /// credentials do not combine, or the Redis client rejects the URL, and
     /// [`RedisEventBusError::NegativeDatabase`] when it selects a negative database.
-    pub fn from_url(url: &str, topic: ReverseDns) -> Result<Self, RedisEventBusError> {
-        let client =
-            aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(url.to_owned()))
-                .map_err(RedisEventBusError::Open)?;
-        Self::from_client(client, topic)
-    }
-
-    /// Creates a bus from a base Redis URL and raw credentials.
-    ///
-    /// The base URL must not contain userinfo. `username = None` with a password creates the
-    /// password-only URL form used by Redis deployments without ACL usernames.
-    ///
-    /// # Errors
-    ///
-    /// [`RedisEventBusError::Open`] when the base URL or credential combination is invalid, or the
-    /// Redis client rejects the resulting URL, and [`RedisEventBusError::NegativeDatabase`] when
-    /// it selects a negative database.
-    pub fn from_credentials(
-        base_url: &str,
-        username: Option<&str>,
-        password: Option<&str>,
+    pub fn open(
+        endpoint: &aster_forge_utils::url::CredentialedUrl,
+        field: &'static str,
         topic: ReverseDns,
     ) -> Result<Self, RedisEventBusError> {
-        let client = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Credentials {
-            base_url: base_url.to_owned(),
-            username: username.map(str::to_owned),
-            password: password.map(str::to_owned),
-        })
-        .map_err(RedisEventBusError::Open)?;
+        let client =
+            aster_forge_redis::client(endpoint, field).map_err(RedisEventBusError::Open)?;
         Self::from_client(client, topic)
     }
 
