@@ -141,9 +141,16 @@ fn takes<T>(from_static: fn(&'static str) -> T, text: &'static str) -> bool {
     std::panic::catch_unwind(|| from_static(text)).is_ok()
 }
 
-/// `from_static` takes exactly the texts the type stores unchanged, and stores them as given.
+/// `from_static` takes exactly the texts the type stores unchanged, and stores them as given
+/// (URLs under a bound that admits the absolute ones, so both shapes are compared).
 #[test]
 fn from_static_takes_exactly_what_parsing_stores_unchanged() {
+    let urls_taken = CANDIDATES
+        .iter()
+        .filter(|text| takes(PublicAssetUrl::<Favicon>::from_static, text))
+        .count();
+    // "", the two paths, the two absolute URLs and the protocol-relative one.
+    assert_eq!(urls_taken, 6);
     for &text in CANDIDATES {
         let parsed = text.parse::<DisplayText<Title>>();
         let unchanged = parsed.as_ref().is_ok_and(|value| value.as_str() == text);
@@ -156,15 +163,18 @@ fn from_static_takes_exactly_what_parsing_stores_unchanged() {
             assert_eq!(DisplayText::<Title>::from_static(text), parsed.unwrap());
         }
 
-        let parsed = text.parse::<PublicAssetUrl<Title>>();
+        let parsed = text.parse::<PublicAssetUrl<Favicon>>();
         let unchanged = parsed.as_ref().is_ok_and(|value| value.as_str() == text);
         assert_eq!(
-            takes(PublicAssetUrl::<Title>::from_static, text),
+            takes(PublicAssetUrl::<Favicon>::from_static, text),
             unchanged,
             "{text:?}"
         );
         if unchanged {
-            assert_eq!(PublicAssetUrl::<Title>::from_static(text), parsed.unwrap());
+            assert_eq!(
+                PublicAssetUrl::<Favicon>::from_static(text),
+                parsed.unwrap()
+            );
         }
     }
 }

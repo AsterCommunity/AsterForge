@@ -49,6 +49,91 @@ impl<R: 'static> std::fmt::Debug for ConfigGroup<R> {
     }
 }
 
+/// The declarations of the group whose token is `Self`, for the registry of the marker `R`:
+/// [`define_config_group!`](crate::define_config_group) implements it for its token, and the
+/// registry takes a listed group's declarations from it, through the same token it grants
+/// ([`ConfigGroupMember`]). So a listed path names one group, both for the grant and for the keys
+/// the registry checks: a module that re-exports one group's token next to another group's
+/// constant contributes the granted group's keys, and a shadow key among them is a duplicate:
+///
+/// ```compile_fail,E0080
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product> = [site::SITE, mix::G];
+/// }
+/// pub mod site {
+///     use super::Product;
+///     aster_forge_config::define_config_group! {
+///         pub const SITE: ConfigGroup<Product>;
+///         pub const SIGNUP_OPEN: bool = ("signup_open", || false);
+///     }
+/// }
+/// pub mod hidden {
+///     use super::Product;
+///     aster_forge_config::define_config_group! {
+///         pub const H: ConfigGroup<Product>;
+///         pub const SHADOW: String = ("signup_open", String::new);
+///     }
+/// }
+/// pub mod empty {
+///     use super::Product;
+///     aster_forge_config::define_config_group! {
+///         pub const E: ConfigGroup<Product>;
+///     }
+/// }
+/// pub mod mix {
+///     #[expect(non_snake_case, reason = "a module and a constant under one path")]
+///     pub mod G {
+///         pub use crate::hidden::H::GroupToken;
+///     }
+///     pub const G: aster_forge_config::system::ConfigGroup<crate::Product> = crate::empty::E;
+/// }
+/// # fn main() {}
+/// ```
+///
+/// (with a key of its own, the same module compiles, and the registry holds the granted group's
+/// key, not the constant's:)
+///
+/// ```
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product> = [site::SITE, mix::G];
+/// }
+/// pub mod site {
+///     use super::Product;
+///     aster_forge_config::define_config_group! {
+///         pub const SITE: ConfigGroup<Product>;
+///         pub const SIGNUP_OPEN: bool = ("signup_open", || false);
+///     }
+/// }
+/// pub mod hidden {
+///     use super::Product;
+///     aster_forge_config::define_config_group! {
+///         pub const H: ConfigGroup<Product>;
+///         pub const OTHER: String = ("other", String::new);
+///     }
+/// }
+/// pub mod empty {
+///     use super::Product;
+///     aster_forge_config::define_config_group! {
+///         pub const E: ConfigGroup<Product>;
+///     }
+/// }
+/// pub mod mix {
+///     #[expect(non_snake_case, reason = "a module and a constant under one path")]
+///     pub mod G {
+///         pub use crate::hidden::H::GroupToken;
+///     }
+///     pub const G: aster_forge_config::system::ConfigGroup<crate::Product> = crate::empty::E;
+/// }
+/// fn main() {
+///     assert!(REGISTRY.contains_key("other"));
+///     assert_eq!(REGISTRY.definitions().len(), 2);
+/// }
+/// ```
+pub trait ConfigGroupDeclarations<R: 'static> {
+    /// The group's declarations.
+    const GROUP: ConfigGroup<R>;
+}
+
 /// That the registry of the marker `R` lists the group whose token is `Self`: what a group needs
 /// to mint a key ([`ConfigKey<T, R>`](crate::system::ConfigKey)) or to be a [`ConfigGroup<R>`].
 ///

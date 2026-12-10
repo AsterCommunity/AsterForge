@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 mod group;
 mod storage_value;
 
-pub use group::{ConfigGroup, ConfigGroupMember, GroupGrant};
+pub use group::{ConfigGroup, ConfigGroupDeclarations, ConfigGroupMember, GroupGrant};
 pub use storage_value::{CheckedValue, CustomValue, StorageValue};
 
 use crate::system::setting::StoredSetting;

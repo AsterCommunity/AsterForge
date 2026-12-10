@@ -66,7 +66,7 @@ pub const fn is_blank(text: &str) -> bool {
 
 /// Whether `text` holds a whitespace character (`char::is_whitespace`).
 #[must_use]
-pub const fn has_whitespace(text: &str) -> bool {
+pub(crate) const fn has_whitespace(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -81,7 +81,7 @@ pub const fn has_whitespace(text: &str) -> bool {
 
 /// Whether `text` holds a control character (`char::is_control`).
 #[must_use]
-pub const fn has_control(text: &str) -> bool {
+pub(crate) const fn has_control(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut index = 0;
     while index < bytes.len() {

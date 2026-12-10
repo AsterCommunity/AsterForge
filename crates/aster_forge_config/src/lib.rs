@@ -321,6 +321,20 @@ pub use error::{
 /// # fn main() {}
 /// ```
 ///
+/// (and two keys of their own in one group:)
+///
+/// ```
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+/// }
+/// aster_forge_config::define_config_group! {
+///     const SETTINGS: ConfigGroup<Product>;
+///     const SETTING: String = ("setting", String::new);
+///     const OTHER: bool = ("other", || false);
+/// }
+/// # fn main() {}
+/// ```
+///
 /// Nor an empty or whitespace-only key:
 ///
 /// ```compile_fail,E0080
@@ -330,6 +344,19 @@ pub use error::{
 /// aster_forge_config::define_config_group! {
 ///     const SETTINGS: ConfigGroup<Product>;
 ///     const SETTING: String = (" \u{3000}", String::new);
+/// }
+/// # fn main() {}
+/// ```
+///
+/// (a key with whitespace around a character compiles:)
+///
+/// ```
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+/// }
+/// aster_forge_config::define_config_group! {
+///     const SETTINGS: ConfigGroup<Product>;
+///     const SETTING: String = (" \u{3000}a", String::new);
 /// }
 /// # fn main() {}
 /// ```
@@ -369,7 +396,11 @@ macro_rules! define_config_registry {
             )*
             $(#[$attribute])*
             pub static $name: $crate::system::ConfigRegistry<$marker> = {
-                const GROUPS: &[$crate::system::ConfigGroup<$marker>] = &[$($($group)::+),*];
+                // Each group's declarations come from the token this registry grants, so no listed
+                // path can be granted for one group's keys and contribute another's.
+                const GROUPS: &[$crate::system::ConfigGroup<$marker>] = &[$(
+                    <$($group)::+::GroupToken as $crate::system::ConfigGroupDeclarations<$marker>>::GROUP
+                ),*];
                 const _: () = $crate::__assert_unique_config_definition_keys(GROUPS);
                 $crate::system::ConfigRegistry::__from_macro(&$marker(()), GROUPS)
             };
@@ -427,11 +458,58 @@ macro_rules! define_config_registry {
 /// # }
 /// ```
 ///
-/// Declare a group at module level, as a registry is: the macro puts the token, the keys and the
-/// group in a module named after the group, which reaches the declaring module's items through
-/// `use super::*` (so a `super::` path in a key's type or default starts one module lower; import
-/// the item instead). The module is public at the group's visibility, so the registry can name
-/// the token; the keys are re-exported next to the group, each at its own visibility.
+/// Declare a group at module level, as a registry is: the macro puts the token in a module named
+/// after the group, public at the group's visibility so the registry can name it, and the keys and
+/// the group's declarations in a module inside it, visible only to the declaring module, which
+/// reaches the declaring module's items through `use super::super::*` (so a `super::` or `self::`
+/// path in a key's type or default starts two modules lower; import the item instead). Each key is
+/// re-exported next to the group at its own visibility, and is reachable at no other. The registry
+/// takes the group's declarations from the token it grants
+/// ([`ConfigGroupDeclarations`](system::ConfigGroupDeclarations)).
+///
+/// A key declared private stays private, even in a public group:
+///
+/// ```compile_fail,E0603
+/// mod product {
+///     aster_forge_config::define_config_registry! {
+///         pub static REGISTRY: ConfigRegistry<Product> = [auth::AUTH];
+///     }
+///     pub mod auth {
+///         use super::Product;
+///         aster_forge_config::define_config_group! {
+///             pub const AUTH: ConfigGroup<Product>;
+///             const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
+///         }
+///     }
+/// }
+/// fn main() {
+///     let _ = product::auth::AUTH::keys::PEPPER_ROTATION.key();
+/// }
+/// ```
+///
+/// (declared public, it is reached where it is declared:)
+///
+/// ```
+/// mod product {
+///     aster_forge_config::define_config_registry! {
+///         pub static REGISTRY: ConfigRegistry<Product> = [auth::AUTH];
+///     }
+///     pub mod auth {
+///         use super::Product;
+///         aster_forge_config::define_config_group! {
+///             pub const AUTH: ConfigGroup<Product>;
+///             pub const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
+///         }
+///     }
+/// }
+/// fn main() {
+///     let _ = product::auth::PEPPER_ROTATION.key();
+/// }
+/// ```
+///
+/// The code written in the declaration (a key's type, default and builder arguments) is part of
+/// the group's declaration and so can make the group's token: the registry trusts the groups it
+/// lists, as it trusts its own declaration.
 #[macro_export]
 macro_rules! define_config_group {
     (
@@ -442,9 +520,13 @@ macro_rules! define_config_group {
                 $(.$method:ident($($argument:expr),* $(,)?))*;
         )*
     ) => {
-        // The token, the keys and the group live in a module of their own, the only place the
-        // token's private field is visible: no other code, in this module or any other, can make
-        // a token, so none can mint a key with this group's grant. Re-exported below.
+        // The token lives in a module named after the group, at the group's visibility, so the
+        // registry can name it (`GROUP::GroupToken`). The keys and the group's declarations live
+        // in a child module, `keys`, visible only to the declaring module: the token's private
+        // field is visible there (and in no other code), so only this declaration makes a token
+        // and mints keys with the grant, and the registry takes the group's declarations from the
+        // same token it grants (`ConfigGroupDeclarations`). Each key is re-exported below at its
+        // own visibility.
         #[doc(hidden)]
         #[expect(
             non_snake_case,
@@ -452,32 +534,48 @@ macro_rules! define_config_group {
                       group's path, and two groups in one module never clash"
         )]
         $vis mod $name {
-            use super::*;
-            // The declarations below name the declaring scope's items through this glob; this
-            // keeps it in use when they name none (`$name` is this module, seen from there).
-            const _: Option<$name::GroupToken> = None;
-
             #[doc = concat!(
                 "The token of [`", stringify!($name), "`]: the registry that lists the group ",
                 "grants it, and only the group's declaration can make one."
             )]
             pub struct GroupToken(());
-            $(
-                $(#[$key_attribute])*
-                pub const $key: $crate::system::ConfigKey<$setting, $marker> =
-                    $crate::system::ConfigKey::__declare(&GroupToken(()), $stored, $default);
-            )*
-            $(#[$attribute])*
-            pub const $name: $crate::system::ConfigGroup<$marker> =
-                $crate::system::ConfigGroup::__from_macro(
-                    &[$($key.declaration()$(.$method($($argument),*))*),*],
-                );
+
+            pub(super) mod keys {
+                use super::super::*;
+                // The declarations below name the declaring scope's items through this glob; this
+                // keeps it in use when they name none (`$name` is the token's module, seen from
+                // there).
+                const _: Option<$name::GroupToken> = None;
+
+                $(
+                    $(#[$key_attribute])*
+                    pub const $key: $crate::system::ConfigKey<$setting, $marker> =
+                        $crate::system::ConfigKey::__declare(
+                            &super::GroupToken(()),
+                            $stored,
+                            $default,
+                        );
+                )*
+
+                impl $crate::system::ConfigGroupDeclarations<$marker> for super::GroupToken {
+                    const GROUP: $crate::system::ConfigGroup<$marker> =
+                        $crate::system::ConfigGroup::__from_macro(
+                            &[$($key.declaration()$(.$method($($argument),*))*),*],
+                        );
+                }
+            }
         }
-        // The group at its visibility, each key at its own. A key the product reads only through
-        // its registry is in use, as the group's declaration uses it.
-        $vis use $name::$name;
+        $(#[$attribute])*
+        $vis const $name: $crate::system::ConfigGroup<$marker> =
+            <$name::GroupToken as $crate::system::ConfigGroupDeclarations<$marker>>::GROUP;
+        // The registry reads the group through its token, so the constant is in use either way.
+        const _: () = {
+            let _ = &$name;
+        };
+        // Each key at its own visibility. A key the product reads only through its registry is in
+        // use, as the group's declaration uses it.
         $(
-            $key_vis use $name::$key;
+            $key_vis use $name::keys::$key;
             const _: () = {
                 let _ = &$key;
             };

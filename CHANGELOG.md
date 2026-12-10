@@ -74,8 +74,8 @@ cutover: stop old instances before the new one migrates. (#139)
   the rule fails to compile; a text constant borrows its `&'static str` (the text types now hold
   a `Cow<'static, str>`). Products replace their `built_in(..)` helpers and the
   `#[expect(clippy::panic)]` on them with constants. `aster_forge_validation::text` holds the const
-  text checks they use (`is_trimmed`, `is_blank`, `has_whitespace`, `has_control`, by the rules
-  of `str::trim` and `char`'s classifiers), and `display::is_public_asset_url` is a `const fn`.
+  text checks other crates use (`is_trimmed`, `is_blank`, by the rules of `str::trim` and
+  `char::is_whitespace`), and `display::is_public_asset_url` is a `const fn`.
 
 - **A mail can supersede the unsent mails of its purpose to its recipient (#149)** —
   `MailOutboxCreate` has a new required field `supersede: MailSupersede { Never, Unsent }`. With
@@ -2017,11 +2017,13 @@ cutover: stop old instances before the new one migrates. (#139)
   private to the module the group macro generates. A group its registry doesn't list, a
   self-made or copied grant, a grant that never yields a value, and a token made outside the
   group's declaration all fail to compile (`compile_fail` doctests E0277, E0423, E0308, E0080,
-  each with a compiling twin). New public items: `ConfigGroup<R>`, `ConfigGroupMember<R>`,
-  `GroupGrant<R, G>`. **Migration:** turn the registry's body into one or more groups
+  each with a compiling twin). The registry takes each group's declarations from the token it grants
+  (`ConfigGroupDeclarations<R>`), so a listed path names one group for both, and a key declared
+  private is reachable only where it is declared. New public items: `ConfigGroup<R>`,
+  `ConfigGroupMember<R>`, `ConfigGroupDeclarations<R>`, `GroupGrant<R, G>`. **Migration:** turn the registry's body into one or more groups
   (`define_config_group! { pub const NAME: ConfigGroup<Product>; <keys> }`) and list them
   (`= [NAME, ..]`); a path in a key's type or default that starts with `super::` or `self::`
-  is imported first, because the group's hidden module is one level down.
+  is imported first, because the group's keys are declared two modules down.
 
 - **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
   #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`
