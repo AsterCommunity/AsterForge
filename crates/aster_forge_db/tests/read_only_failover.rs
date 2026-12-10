@@ -6,6 +6,11 @@
 //! server-wide settings, which a suite's shared server must never see.
 
 #![cfg(feature = "database-container-tests")]
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};

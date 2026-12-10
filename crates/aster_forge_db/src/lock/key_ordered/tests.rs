@@ -1,6 +1,8 @@
 //! `KeyOrdered` on `SQLite`: which rows it writes, in which order, with how many statements.
 //! Lock waits and `SKIP LOCKED` on `PostgreSQL` and `MySQL` are in `tests/key_ordered.rs`.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::sync::Arc;
 
 use sea_orm::sea_query::{Expr, ExprTrait as _};

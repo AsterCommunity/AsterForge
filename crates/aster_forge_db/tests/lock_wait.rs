@@ -5,6 +5,10 @@
 //! `assert_contends` accepts (and refuses a success). The `SQLite` side is in the module's unit
 //! tests.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 #![cfg(feature = "database-container-tests")]
 
 use aster_forge_db::ExecuteSql as _;

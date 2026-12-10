@@ -1,3 +1,8 @@
+#![expect(
+    clippy::future_not_send,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 use super::*;
 #[cfg(feature = "sqlite")]
 use crate::ExecuteSql as _;

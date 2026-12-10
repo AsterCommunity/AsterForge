@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use std::sync::Arc;
 
 use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimestampProblem};

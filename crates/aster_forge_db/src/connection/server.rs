@@ -66,8 +66,9 @@ impl ServerVersion {
             if digits == 0 {
                 return None;
             }
-            *number = rest[..digits].parse().ok()?;
-            rest = &rest[digits..];
+            let (leading, tail) = rest.split_at_checked(digits)?;
+            *number = leading.parse().ok()?;
+            rest = tail;
         }
         let [major, minor, patch] = numbers;
         Some(Self::new(major, minor, patch))

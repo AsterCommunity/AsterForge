@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use crate::ExecuteSql as _;
 mod commit_outcome;
 mod effects;

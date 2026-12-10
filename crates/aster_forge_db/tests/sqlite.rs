@@ -4,6 +4,8 @@
 //! semantics: concurrent transactions are serialized by the pool instead of silently opening
 //! multiple write-capable `SQLite` connections.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::DatabaseConfig;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::temp::{SqliteTestDatabase, TestTempDir, sqlite_database_url};

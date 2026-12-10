@@ -110,7 +110,7 @@ where
         if let Some(refusal) = refusal(retry, config, error.is_retryable()) {
             aster_forge_logging::debug!(
                 operation,
-                attempt = retry + 1,
+                attempt = retry.saturating_add(1),
                 max_attempts,
                 error_kind = error.error_kind(),
                 reason = refusal.as_str(),
@@ -127,7 +127,7 @@ where
             let error: &dyn std::error::Error = &error;
             aster_forge_logging::warn!(
                 operation,
-                attempt = retry + 1,
+                attempt = retry.saturating_add(1),
                 max_attempts,
                 delay_ms,
                 error_kind,
@@ -136,7 +136,7 @@ where
             );
         }
         sleep(delay).await;
-        retry += 1;
+        retry = retry.saturating_add(1);
     }
 }
 

@@ -1,6 +1,8 @@
 //! Real driver errors carry values, SQL and connection details in their text; a `DbError` prints
 //! none of it (#305, #261). `SQLite` is covered by the crate's unit tests.
 
+#![expect(clippy::string_slice, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 
