@@ -730,7 +730,15 @@ mod tests {
                     .any(|line| line.starts_with("process_cpu_time_seconds_total "))
             );
             #[cfg(feature = "allocator-metrics")]
-            assert!(output.contains("aster_process_heap_bytes{kind=\"allocated\"}"));
+            {
+                // Each `AllocStats` field the build has is its own series, never relabelled: the
+                // system allocator reports a peak, jemalloc-stats a resident size (#614).
+                assert!(output.contains("aster_process_heap_bytes{kind=\"allocated\"}"));
+                let peak = output.contains("aster_process_heap_bytes{kind=\"peak\"}");
+                let resident = output.contains("aster_process_heap_bytes{kind=\"resident\"}");
+                assert!(peak != resident, "{output}");
+                assert!(!output.contains("peak_or_resident"), "{output}");
+            }
         }
 
         logs.capture(|| {
