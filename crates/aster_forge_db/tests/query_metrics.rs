@@ -1,8 +1,8 @@
 //! `(..).opener().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
 //! `aster_forge_db`'s own recorder trait, with no metrics backend involved.
 use aster_forge_db::{
-    DatabaseConfig, DbHandles, DbMetricBackend, DbMetricsRecorder, DbOpenError, DbOpenErrorKind,
-    DbQueryKind, DbQueryMetric, ExecuteSql as _,
+    DatabaseConfig, DbHandles, DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric,
+    ExecuteSql as _,
 };
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, Statement};
@@ -270,8 +270,11 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
         assert!(config.validate().is_err());
         let started = std::time::Instant::now();
         let error = config.opener().open().await.unwrap_err();
-        assert!(matches!(error, DbOpenError::Config(_)), "{error}");
-        assert_eq!(error.kind(), DbOpenErrorKind::Misconfigured);
+        assert!(
+            matches!(error, aster_forge_db::DbOpenError::Config(_)),
+            "{error}"
+        );
+        assert_eq!(error.kind(), aster_forge_db::DbOpenErrorKind::Misconfigured);
         let text = std::error::Error::source(&error)
             .map_or_else(|| error.to_string(), ToString::to_string);
         assert!(text.contains(expected), "{text}");
