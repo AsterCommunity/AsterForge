@@ -498,7 +498,10 @@ pub const fn __assert_unique_config_definition_keys<R>(groups: &[system::ConfigG
         let mut index = 0;
         while index < declarations.len() {
             let key = declarations[index].definition().key();
-            assert!(!is_blank(key), "config definition key cannot be empty");
+            assert!(
+                !aster_forge_validation::text::is_blank(key),
+                "config definition key cannot be empty"
+            );
 
             // The rest of this group, then every later group.
             let mut other_group = group;
@@ -519,32 +522,6 @@ pub const fn __assert_unique_config_definition_keys<R>(groups: &[system::ConfigG
         }
         group += 1;
     }
-}
-
-/// Whether `key` is empty or only whitespace (`str::trim` would leave nothing), in const.
-const fn is_blank(key: &str) -> bool {
-    let bytes = key.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        // `key` is UTF-8: decode one scalar value from its lead byte and continuation bytes.
-        let lead = bytes[index] as u32;
-        let (width, mut scalar) = match lead {
-            0x00..=0x7f => (1, lead),
-            0xc0..=0xdf => (2, lead & 0x1f),
-            0xe0..=0xef => (3, lead & 0x0f),
-            _ => (4, lead & 0x07),
-        };
-        let mut continuation = 1;
-        while continuation < width {
-            scalar = (scalar << 6) | (bytes[index + continuation] as u32 & 0x3f);
-            continuation += 1;
-        }
-        match char::from_u32(scalar) {
-            Some(character) if character.is_whitespace() => index += width,
-            _ => return false,
-        }
-    }
-    true
 }
 
 const fn const_str_eq(left: &str, right: &str) -> bool {

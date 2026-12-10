@@ -332,6 +332,34 @@ impl FiniteF32 {
     /// The name in a [`SettingError`].
     const NAME: &'static str = "number";
 
+    /// `value`, a constant: `const SCALE: FiniteF32 = FiniteF32::constant(11.5);`. In a `const`
+    /// item (or a `const { }` block) an infinity or NaN does not compile, so a built-in default
+    /// needs no runtime check:
+    ///
+    /// ```compile_fail,E0080
+    /// use aster_forge_utils::setting::FiniteF32;
+    /// const SCALE: FiniteF32 = FiniteF32::constant(f32::INFINITY);
+    /// # fn main() { let _ = SCALE; }
+    /// ```
+    ///
+    /// (a finite value compiles:)
+    ///
+    /// ```
+    /// use aster_forge_utils::setting::FiniteF32;
+    /// const SCALE: FiniteF32 = FiniteF32::constant(11.5);
+    /// # fn main() { assert_eq!(SCALE.get(), 11.5); }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When `value` is not finite: evaluated in a constant, a compile error. A value known only
+    /// at run time is converted ([`TryFrom<f32>`]) or parsed instead.
+    #[must_use]
+    pub const fn constant(value: f32) -> Self {
+        assert!(value.is_finite(), "a FiniteF32 constant must be finite");
+        Self(value)
+    }
+
     /// The value.
     #[must_use]
     pub const fn get(self) -> f32 {
