@@ -1,3 +1,8 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
