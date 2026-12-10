@@ -230,7 +230,7 @@ pub fn format_copy_name_with_limit(
     let max_base_len = max_len.saturating_sub(suffix.len() + ext.len());
     let mut base = utf8_prefix(&template.base_name, max_base_len).to_owned();
     if base.is_empty() {
-        base = utf8_prefix(COPY_FALLBACK_STEM, max_base_len).to_owned();
+        utf8_prefix(COPY_FALLBACK_STEM, max_base_len).clone_into(&mut base);
     }
 
     format!("{base}{suffix}{ext}")

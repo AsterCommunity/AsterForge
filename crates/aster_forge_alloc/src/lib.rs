@@ -44,12 +44,12 @@ static PEAK: AtomicUsize = AtomicUsize::new(0);
 ///
 /// | Build | `allocated_bytes` | `peak_bytes` | `resident_bytes` |
 /// | --- | --- | --- | --- |
-/// | system allocator with [`TrackingAlloc`] | tracked | tracked | `None` |
+/// | system allocator with `TrackingAlloc` | tracked | tracked | `None` |
 /// | `jemalloc-stats` | jemalloc `stats.allocated` | `None` | jemalloc `stats.resident` |
 /// | `jemalloc` alone | `None` | `None` | `None` |
 ///
 /// A jemalloc read that fails is `None` too. The system counters only move when the product
-/// installs [`TrackingAlloc`] as its `#[global_allocator]`.
+/// installs `TrackingAlloc` (system-allocator builds) as its `#[global_allocator]`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AllocStats {
     /// Bytes currently allocated.
