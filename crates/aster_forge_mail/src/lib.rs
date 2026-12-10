@@ -95,7 +95,7 @@ pub use sender::{
 };
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,
-    MailTemplateRegistry, MailTemplateRegistryError, RenderedMail, TemplatePlaceholderSet,
+    MailTemplateCatalogError, RenderedMail, TemplatePlaceholderSet,
     TemplateVariableGroup, TemplateVariableItem, TemplateVariableSpec, html_to_text,
     render_placeholders, render_template,
 };

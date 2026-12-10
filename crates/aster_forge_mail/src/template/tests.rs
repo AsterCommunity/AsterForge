@@ -1,6 +1,6 @@
 use super::{
-    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistry,
-    MailTemplateRegistryError, TemplatePlaceholderSet, TemplateVariableSpec, html_to_text,
+    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCatalogError,
+    MailTemplateDefinition, TemplatePlaceholderSet, TemplateVariableSpec, html_to_text,
     render_placeholders, render_template,
 };
 use crate::MailTemplateCode;
@@ -19,14 +19,14 @@ const DEFINITIONS: &[MailTemplateDefinition] = &[MailTemplateDefinition::new(
     "welcome_label",
     VARIABLES,
 )];
-// A single definition is a `static`: the code's `Cow` keeps a `const` from being promoted to
-// `&'static` at `register(&...)`.
-static SECOND_DEFINITION: MailTemplateDefinition = MailTemplateDefinition::new(
+// A single definition is a one-element `static` array: the code's `Cow` keeps a `const` from
+// being promoted to `&'static`.
+static SECOND_DEFINITION: [MailTemplateDefinition; 1] = [MailTemplateDefinition::new(
     PASSWORD_RESET,
     "mail_template",
     "password_reset_label",
     VARIABLES,
-);
+)];
 const DUPLICATE_CODE_DEFINITIONS: &[MailTemplateDefinition] = &[
     MailTemplateDefinition::new(WELCOME, "mail_template", "welcome_label", VARIABLES),
     MailTemplateDefinition::new(WELCOME, "mail_template", "welcome_label", VARIABLES),
@@ -42,65 +42,17 @@ const DUPLICATE_VARIABLE_DEFINITIONS: &[MailTemplateDefinition] = &[MailTemplate
     DUPLICATE_VARIABLES,
 )];
 
-#[test]
-fn registry_returns_variable_groups_in_definition_order() {
-    let registry = MailTemplateRegistry::new(DEFINITIONS);
-
-    let groups = registry.variable_groups();
-
-    assert_eq!(groups.len(), 1);
-    assert_eq!(groups[0].category, "mail_template");
-    assert_eq!(groups[0].template_code, "welcome");
-    assert_eq!(groups[0].label_i18n_key, "welcome_label");
-    assert_eq!(groups[0].variables[0].token, "{{username}}");
-    assert_eq!(
-        registry.get("welcome").map(|definition| &definition.code),
-        Some(&WELCOME)
-    );
-    assert!(registry.get("missing").is_none());
-    registry.validate().unwrap();
-}
-
-#[test]
-fn catalog_builder_registers_multiple_sources_in_order() {
-    let mut builder = MailTemplateCatalog::builder();
+fn register_welcome(builder: &mut MailTemplateCatalogBuilder) {
     builder.register_all(DEFINITIONS);
-    builder.register(&SECOND_DEFINITION);
-    let catalog = builder.build().unwrap();
-
-    let codes = catalog
-        .definitions()
-        .iter()
-        .map(|definition| definition.code.as_str())
-        .collect::<Vec<_>>();
-
-    assert_eq!(codes, vec!["welcome", "password_reset"]);
-    assert_eq!(
-        catalog
-            .variable_groups()
-            .into_iter()
-            .map(|group| group.template_code)
-            .collect::<Vec<_>>(),
-        vec!["welcome", "password_reset"]
-    );
-    assert_eq!(
-        catalog
-            .get("password_reset")
-            .map(|definition| &definition.code),
-        Some(&PASSWORD_RESET)
-    );
 }
 
+fn register_password_reset(builder: &mut MailTemplateCatalogBuilder) {
+    builder.register_all(&SECOND_DEFINITION);
+}
+
+/// Registrars run in order; lookups, definitions and variable groups follow it.
 #[test]
-fn catalog_can_be_built_from_registrars() {
-    fn register_welcome(builder: &mut MailTemplateCatalogBuilder) {
-        builder.register_all(DEFINITIONS);
-    }
-
-    fn register_password_reset(builder: &mut MailTemplateCatalogBuilder) {
-        builder.register(&SECOND_DEFINITION);
-    }
-
+fn catalog_keeps_registration_order_across_registrars() {
     let catalog =
         MailTemplateCatalog::from_registrars(&[register_welcome, register_password_reset]).unwrap();
 
@@ -112,27 +64,55 @@ fn catalog_can_be_built_from_registrars() {
             .collect::<Vec<_>>(),
         vec!["welcome", "password_reset"]
     );
+    let groups = catalog.variable_groups();
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| group.template_code.as_str())
+            .collect::<Vec<_>>(),
+        vec!["welcome", "password_reset"]
+    );
+    assert_eq!(groups[0].category, "mail_template");
+    assert_eq!(groups[0].label_i18n_key, "welcome_label");
+    assert_eq!(groups[0].variables[0].token, "{{username}}");
+    assert_eq!(
+        catalog
+            .get("password_reset")
+            .map(|definition| &definition.code),
+        Some(&PASSWORD_RESET)
+    );
+    assert!(catalog.get("missing").is_none());
 }
 
+/// The catalog validates when it is built: a code registered twice, by one registrar or across
+/// two, refuses it.
 #[test]
-fn registry_validation_rejects_duplicate_template_codes() {
-    let registry = MailTemplateRegistry::new(DUPLICATE_CODE_DEFINITIONS);
-
+fn catalog_rejects_duplicate_template_codes() {
+    fn duplicates(builder: &mut MailTemplateCatalogBuilder) {
+        builder.register_all(DUPLICATE_CODE_DEFINITIONS);
+    }
     assert_eq!(
-        registry.validate(),
-        Err(MailTemplateRegistryError::DuplicateTemplateCode { code: WELCOME })
+        MailTemplateCatalog::from_registrars(&[duplicates]),
+        Err(MailTemplateCatalogError::DuplicateTemplateCode { code: WELCOME })
+    );
+    let twice = MailTemplateCatalog::from_registrars(&[register_welcome, register_welcome])
+        .unwrap_err();
+    assert_eq!(
+        twice.to_string(),
+        "mail template code `welcome` is registered more than once"
     );
 }
 
 #[test]
 fn catalog_builder_rejects_duplicate_variable_keys() {
-    let mut builder = MailTemplateCatalog::builder();
-    builder.register_all(DUPLICATE_VARIABLE_DEFINITIONS);
-    let error = builder.build().unwrap_err();
+    fn duplicates(builder: &mut MailTemplateCatalogBuilder) {
+        builder.register_all(DUPLICATE_VARIABLE_DEFINITIONS);
+    }
+    let error = MailTemplateCatalog::from_registrars(&[duplicates]).unwrap_err();
 
     assert_eq!(
         error,
-        MailTemplateRegistryError::DuplicateVariableKey {
+        MailTemplateCatalogError::DuplicateVariableKey {
             template_code: WELCOME,
             key: "username",
         }

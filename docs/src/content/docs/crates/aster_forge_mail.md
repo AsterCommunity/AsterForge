@@ -491,18 +491,17 @@ let message = MailMessage {
 
 产品侧仍然负责错误映射、审计、metrics、outbox 状态和业务投递策略。
 
-## Template Registry
+## Template Catalog
 
 源码：`src/template.rs`（`template/catalog.rs`、`template/render.rs`、`template/text.rs`）（模块私有，条目从 crate 根导出）
 
 主要类型和函数：
 
 - `MailTemplateDefinition`
-- `MailTemplateRegistry`
-- `MailTemplateCatalog`
-- `MailTemplateCatalogBuilder`
-- `MailTemplateRegistrar`
-- `MailTemplateRegistryError`
+- `MailTemplateCatalog::from_registrars(&[MailTemplateRegistrar])`：唯一的模板注册表，构造时校验
+- `MailTemplateCatalogBuilder::register_all(&'static [MailTemplateDefinition])`：registrar 拿到的参数
+- `MailTemplateRegistrar`（`fn(&mut MailTemplateCatalogBuilder)`）
+- `MailTemplateCatalogError`
 - `TemplateVariableSpec`
 - `TemplateVariableGroup`
 - `TemplateVariableItem`
@@ -512,11 +511,14 @@ let message = MailMessage {
 - `render_placeholders(template, values)`（单遍扫描替换：值里出现的 `{{key}}` 不会被二次展开，未知或未闭合的 token 保持字面）
 - `html_to_text(html)`（head/script/style/title 内容剔除，闭合标签弹到最近匹配项以容错误嵌套；HTML 实体单遍解码，`&amp;` 最后处理避免双重解码）
 
-Forge 不定义任何产品模板 code，也不解析产品 payload。产品侧把自己的模板注册成静态定义：
+模板注册表只有一个（#615）：`MailTemplateCatalog`，构造即校验。原来的 `MailTemplateRegistry`（静态 slice，构造时不校验，要另外调 `validate()`）、`MailTemplateCatalog::builder()`、`MailTemplateCatalogBuilder::new()`/`register()`/`build()` 已删除，`MailTemplateRegistryError` 改名为 `MailTemplateCatalogError`（thiserror）。
+
+Forge 不定义任何产品模板 code，也不解析产品 payload。每个子系统把自己的模板写成静态定义，导出一个 registrar；产品启动时构造一次 catalog，注册有误就拒绝启动：
 
 ```rust
 use aster_forge_mail::{
-    MailTemplateCode, MailTemplateDefinition, MailTemplateRegistry, TemplateVariableSpec,
+    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCode, MailTemplateDefinition,
+    TemplateVariableSpec,
 };
 
 const USERNAME: TemplateVariableSpec = TemplateVariableSpec::new(
@@ -524,74 +526,43 @@ const USERNAME: TemplateVariableSpec = TemplateVariableSpec::new(
     "settings_template_variable_username_label",
     "settings_template_variable_username_desc",
 );
-const SITE_NAME: TemplateVariableSpec = TemplateVariableSpec::new(
-    "site_name",
-    "settings_template_variable_site_name_label",
-    "settings_template_variable_site_name_desc",
-);
-const WELCOME_VARIABLES: &[TemplateVariableSpec] = &[USERNAME, SITE_NAME];
-const DEFINITIONS: &[MailTemplateDefinition] = &[MailTemplateDefinition::new(
+const WELCOME_VARIABLES: &[TemplateVariableSpec] = &[USERNAME];
+const ACCOUNT_TEMPLATES: &[MailTemplateDefinition] = &[MailTemplateDefinition::new(
     MailTemplateCode::new("welcome"),
     "mail_template",
     "settings_mail_template_group_welcome",
     WELCOME_VARIABLES,
 )];
-
-let registry = MailTemplateRegistry::new(DEFINITIONS);
-registry.validate()?;
-let groups = registry.variable_groups();
-```
-
-如果一个产品由多个子系统分别提供模板，可以用 `MailTemplateCatalogBuilder` 做组合注册。这样主程序只负责装配，子系统自己导出自己的静态 definitions：
-
-```rust
-use aster_forge_mail::{MailTemplateCatalog, MailTemplateCode, MailTemplateDefinition};
-
-// 单个定义用 `static`：code 里的 `Cow` 让 `const` 无法在 `register(&...)` 处提升为 `&'static`。
-static ACCOUNT_TEMPLATE: MailTemplateDefinition = MailTemplateDefinition::new(
-    MailTemplateCode::new("account_welcome"),
-    "mail_template",
-    "settings_mail_template_group_account_welcome",
-    &[],
-);
-
-static BILLING_TEMPLATE: MailTemplateDefinition = MailTemplateDefinition::new(
+// 只有一个定义的子系统用一个元素的 `static` 数组：code 里的 `Cow` 让单个 `const` 无法提升为 `&'static`。
+static BILLING_TEMPLATES: [MailTemplateDefinition; 1] = [MailTemplateDefinition::new(
     MailTemplateCode::new("billing_invoice"),
     "mail_template",
     "settings_mail_template_group_billing_invoice",
     &[],
-);
+)];
 
-let mut builder = MailTemplateCatalog::builder();
-builder.register(&ACCOUNT_TEMPLATE);
-builder.register(&BILLING_TEMPLATE);
-let catalog = builder.build()?;
-```
-
-如果子系统导出注册函数，可以让 Forge 统一执行这些 registrar：
-
-```rust
 fn register_account_templates(builder: &mut MailTemplateCatalogBuilder) {
-    builder.register(&ACCOUNT_TEMPLATE);
+    builder.register_all(ACCOUNT_TEMPLATES);
 }
 
 fn register_billing_templates(builder: &mut MailTemplateCatalogBuilder) {
-    builder.register(&BILLING_TEMPLATE);
+    builder.register_all(&BILLING_TEMPLATES);
 }
 
 let catalog = MailTemplateCatalog::from_registrars(&[
     register_account_templates,
     register_billing_templates,
 ])?;
+let groups = catalog.variable_groups();
 ```
 
-`build()` 会校验：
+`from_registrars` 按顺序运行 registrar，然后校验：
 
-- 模板 code 不能重复（code 本身的格式由 `MailTemplateCode` 在构造时保证）；
+- 模板 code 不能重复（code 本身的格式由 `MailTemplateCode` 在构造时保证），跨 registrar 也算；
 - 同一个模板里的变量 key 不能为空；
 - 同一个模板里的变量 key 不能重复。
 
-静态 `MailTemplateRegistry` 适合一个模块集中维护模板列表；`MailTemplateCatalogBuilder` 适合以后 Forge/Yggdrasil/Drive 这种多子系统注册模板的接入方式。
+产品调用点：Ygg `src/services/mail/template.rs` 已经是 `from_registrars(&[register_mail_templates])`，不变；Drive 原来的 `const MAIL_TEMPLATE_REGISTRY: MailTemplateRegistry = MailTemplateRegistry::new(MAIL_TEMPLATE_DEFINITIONS)` 加启动时 `validate_template_registry()`，改为一个 registrar `builder.register_all(MAIL_TEMPLATE_DEFINITIONS)`，启动时 `from_registrars` 一次并放进 state（或 `OnceLock`），查找改用 `catalog.get(code)`。
 
 产品侧仍然负责：
 
