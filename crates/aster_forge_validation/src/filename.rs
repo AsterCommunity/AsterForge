@@ -126,24 +126,20 @@ fn is_windows_reserved_name(name: &str) -> bool {
 /// Returns an error when `blob_key` has fewer than four ASCII bytes, is non-ASCII, contains a
 /// control character, or contains a path separator.
 pub fn storage_path_from_blob_key(blob_key: &str) -> Result<String> {
-    validate_blob_key_for_storage_path(blob_key)?;
+    let [first, second, third, fourth] = validate_blob_key_for_storage_path(blob_key)?;
 
-    Ok(format!(
-        "{}/{}/{}",
-        &blob_key[..2],
-        &blob_key[2..4],
-        blob_key
-    ))
+    Ok(format!("{first}{second}/{third}{fourth}/{blob_key}"))
 }
 
-fn validate_blob_key_for_storage_path(blob_key: &str) -> Result<()> {
+/// Validates `blob_key` and returns its first four characters, the two shard directories.
+fn validate_blob_key_for_storage_path(blob_key: &str) -> Result<[char; 4]> {
     let error = |kind, message| Err(ValidationError::new(kind, BLOB_KEY_FIELD, message));
-    if blob_key.len() < 4 {
+    let &[first, second, third, fourth, ..] = blob_key.as_bytes() else {
         return error(
             ValidationErrorKind::TooShort,
             "blob key must contain at least 4 ASCII characters",
         );
-    }
+    };
     if !blob_key.is_ascii() {
         return error(
             ValidationErrorKind::NonAscii,
@@ -165,44 +161,46 @@ fn validate_blob_key_for_storage_path(blob_key: &str) -> Result<()> {
             "blob key creates an unsafe path component",
         );
     }
-    if blob_key[..2] == *".." || blob_key[2..4] == *".." {
+    if [first, second] == *b".." || [third, fourth] == *b".." {
         return error(
             ValidationErrorKind::ReservedName,
             "blob key creates an unsafe path component",
         );
     }
-    Ok(())
+    // The key is ASCII (checked above), so each byte is its character.
+    Ok([first, second, third, fourth].map(char::from))
 }
 
 /// Parses a name into the template used to generate copy names.
 #[must_use]
 pub fn copy_name_template(name: &str) -> CopyNameTemplate {
-    let (stem, ext) = match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], Some(name[dot..].to_string())),
+    // The extension keeps its dot; a leading dot starts a name, not an extension.
+    let (stem, ext) = match name.rfind('.').and_then(|dot| name.split_at_checked(dot)) {
+        Some((stem, ext)) if !stem.is_empty() => (stem, Some(ext.to_string())),
         _ => (name, None),
     };
 
-    let (base_name, next_copy_number) = if let Some(paren_start) = stem.rfind(" (") {
-        let after_paren = &stem[paren_start + 2..];
-        if let Some(num_str) = after_paren.strip_suffix(')') {
-            if let Ok(n) = num_str.parse::<u32>() {
-                match n.checked_add(1) {
-                    Some(next) => (stem[..paren_start].to_string(), next),
-                    // The copy-number space is exhausted. Keep the full stem and start a
-                    // fresh " (1)" layer on top of it, exactly like the unparseable-suffix
-                    // branches: falling back to "file (1)" would produce a name that very
-                    // likely already exists and could be overwritten by one-shot callers.
-                    None => (stem.to_string(), 1),
+    let (base_name, next_copy_number) =
+        if let Some((before_paren, after_paren)) = stem.rsplit_once(" (") {
+            if let Some(num_str) = after_paren.strip_suffix(')') {
+                if let Ok(n) = num_str.parse::<u32>() {
+                    match n.checked_add(1) {
+                        Some(next) => (before_paren.to_string(), next),
+                        // The copy-number space is exhausted. Keep the full stem and start a
+                        // fresh " (1)" layer on top of it, exactly like the unparseable-suffix
+                        // branches: falling back to "file (1)" would produce a name that very
+                        // likely already exists and could be overwritten by one-shot callers.
+                        None => (stem.to_string(), 1),
+                    }
+                } else {
+                    (stem.to_string(), 1)
                 }
             } else {
                 (stem.to_string(), 1)
             }
         } else {
             (stem.to_string(), 1)
-        }
-    } else {
-        (stem.to_string(), 1)
-    };
+        };
 
     CopyNameTemplate {
         base_name,
@@ -227,7 +225,9 @@ pub fn format_copy_name_with_limit(
     let suffix = format!(" ({copy_number})");
     let ext = template.ext.as_deref().unwrap_or("");
     let ext = bounded_copy_extension(ext, suffix.len(), max_len);
-    let max_base_len = max_len.saturating_sub(suffix.len() + ext.len());
+    let max_base_len = max_len
+        .saturating_sub(suffix.len())
+        .saturating_sub(ext.len());
     let mut base = utf8_prefix(&template.base_name, max_base_len).to_owned();
     if base.is_empty() {
         utf8_prefix(COPY_FALLBACK_STEM, max_base_len).clone_into(&mut base);
@@ -238,7 +238,10 @@ pub fn format_copy_name_with_limit(
 
 /// The longest prefix of `value` of at most `max_len` bytes that ends on a character boundary.
 fn utf8_prefix(value: &str, max_len: usize) -> &str {
-    &value[..value.floor_char_boundary(max_len)]
+    // `floor_char_boundary` returns a boundary within `value`, so the split always succeeds.
+    value
+        .split_at_checked(value.floor_char_boundary(max_len))
+        .map_or("", |(prefix, _)| prefix)
 }
 
 fn bounded_copy_extension(ext: &str, suffix_len: usize, max_len: usize) -> String {

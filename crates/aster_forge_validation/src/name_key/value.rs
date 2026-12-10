@@ -27,6 +27,11 @@ impl TryGetable for NameKey {
 }
 
 impl ValueType for NameKey {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`sea_orm::Value`'s variants follow the sea-query features a product's build \
+                  unifies, so no list compiles in every build; every value but bytes is refused"
+    )]
     fn try_from(value: Value) -> Result<Self, ValueTypeErr> {
         match value {
             Value::Bytes(Some(bytes)) => Self::from_stored(&bytes).ok_or(ValueTypeErr),

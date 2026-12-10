@@ -267,3 +267,23 @@ fn blob_key_errors_are_classified_without_echoing_the_key() {
         assert_log_safe(&error, input);
     }
 }
+
+#[test]
+fn storage_path_errors_name_the_first_rule_broken() {
+    let cases = [
+        ("abc", ValidationErrorKind::TooShort),
+        ("", ValidationErrorKind::TooShort),
+        // Four bytes, but the third and fourth are one character.
+        ("abé", ValidationErrorKind::NonAscii),
+        ("éabc", ValidationErrorKind::NonAscii),
+        ("ab\u{1}d", ValidationErrorKind::ControlChar),
+        ("ab/d", ValidationErrorKind::ForbiddenChar),
+        ("abc:", ValidationErrorKind::ForbiddenChar),
+        ("..cd", ValidationErrorKind::ReservedName),
+        ("ab..", ValidationErrorKind::ReservedName),
+    ];
+    for (input, kind) in cases {
+        let error = storage_path_from_blob_key(input).unwrap_err();
+        assert_eq!(error.kind(), kind, "{input:?}");
+    }
+}
