@@ -6954,6 +6954,10 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **Opening a database is a `Send` future (#688)** — `DatabaseOpen::open`,
+  `DbWriter::attach_reader` and the reader connects held a `&dyn Error` across the retry backoff,
+  so a product could not open its database inside a task a multi-threaded runtime spawns.
+
 - **`CursorPage`'s `next_cursor` is inline and nullable in `OpenAPI`** — it referred to its cursor
   type by name. `ApiResponse` renders a page without its generic arguments, so a `String` cursor
   became an unresolved `#/components/schemas/String` (AsterDrive's audit-log lists), and a named

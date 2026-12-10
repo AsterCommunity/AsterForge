@@ -933,3 +933,26 @@ async fn sqlite_and_single_handles_have_no_dedicated_connection() {
     let single = crate::DbHandles::single(handles.writer().clone());
     assert!(single.open_dedicated().await.unwrap().is_none());
 }
+
+/// Opening the writer and attaching the reader are `Send` futures, so a product can open its
+/// database inside a task a multi-threaded runtime spawns (#688). Compile-time: the functions
+/// below do not compile when either future holds a `!Send` value across an await.
+#[test]
+fn opening_a_database_is_a_send_future() {
+    fn open(opener: super::DatabaseOpen) -> impl Send {
+        opener.open()
+    }
+    fn attach_reader(writer: super::DbWriter) -> impl Send {
+        writer.attach_reader()
+    }
+    fn is_send<T: Send>(_: &T) {}
+    is_send(&open(
+        DatabaseConfig {
+            url: "sqlite::memory:".into(),
+            pool_size: 1,
+            retry_count: 0,
+        }
+        .opener(),
+    ));
+    is_send(&(attach_reader as fn(super::DbWriter) -> _));
+}
