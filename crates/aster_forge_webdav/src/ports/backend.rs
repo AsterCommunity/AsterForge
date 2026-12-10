@@ -153,7 +153,8 @@ pub enum DavLockRefusal {
         /// Root of the lock.
         lock_root: DavPath,
         /// The resource whose check the lock refused: the target or the parent passed to
-        /// [`blocking_lock`](crate::ports::credential::DavMutationCredentials::blocking_lock).
+        /// [`blocking_lock`](crate::ports::credential::DavMutationCredentials::blocking_lock), as
+        /// its path. Only a COPY or MOVE step reads it, for the side it reports the refusal under.
         checked: DavPath,
     },
     /// The request submitted the token, but its principal may not use the lock: another principal
@@ -221,10 +222,13 @@ pub trait DavIfStateResolver: DavResolve {
 /// What a complete write may find at its target when it commits: the state the request's
 /// preconditions were evaluated against ([RFC 9110 §13.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1)).
 ///
-/// Another request can change the target between the evaluation and the commit. RFC 9110
-/// §13.1.1 has `If-Match` for exactly that lost update, so the backend decides the mode atomically
-/// with the write, in `open_write` or in `finish`, and fails with
-/// [`DavWriteError::PreconditionFailed`] (412) when it no longer holds. The preconditions are
+/// Another request can change the target between the evaluation and the commit, also while the
+/// body is uploading. RFC 9110 §13.1.1 has `If-Match` for exactly that lost update, so the backend
+/// checks the mode **in the transaction that commits the write**, in [`DavWriteHandle::finish`],
+/// and fails with [`DavWriteError::PreconditionFailed`] (412) when it no longer holds. A check in
+/// `open_write` only saves the upload of a write that is already refused; it is never the only
+/// one. A handle keeps the version identity it needs for that (for `ReplaceUnchanged`, from the
+/// metadata). The preconditions are
 /// `If-Match`, `If-None-Match`, `If-Unmodified-Since` and the entity tags of the `If` header's
 /// untagged lists ([RFC 4918 §10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)).
 pub enum DavWriteMode<'a, M> {

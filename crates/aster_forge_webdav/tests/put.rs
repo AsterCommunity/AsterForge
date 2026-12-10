@@ -375,35 +375,46 @@ fn the_declared_length_reaches_the_backend() {
 
 /// RFC 9110 §13.1.1: `If-Match` exists to prevent the lost update, so a precondition that held
 /// when it was evaluated must still hold where the write commits. Another request commits v9
-/// between Forge's read of the metadata and the write: the conditional PUT is 412 and writes
-/// nothing; the `If` header's entity tag (RFC 4918 §10.4) binds the same way. A PUT without
-/// preconditions replaces whatever is there.
+/// between Forge's read of the metadata and the write, or while the body uploads (between the last
+/// chunk and `finish`, which only the commit's own check sees): the conditional PUT is 412 and
+/// writes nothing. The `If` header's entity tag (RFC 4918 §10.4) binds the same way. A PUT
+/// without preconditions replaces whatever is there.
 #[test]
 fn rfc9110_13_1_1_a_change_after_the_evaluation_is_412_and_writes_nothing() {
-    for headers in [&[("If-Match", "\"v1\"")][..], &[("If", "([\"v1\"])")][..]] {
+    for during_upload in [false, true] {
+        for headers in [&[("If-Match", "\"v1\"")][..], &[("If", "([\"v1\"])")][..]] {
+            let mut memory = Memory::new(&[], &["/a.txt"]);
+            if during_upload {
+                memory.commit_during_upload = Some("v9");
+            } else {
+                memory.concurrent_commit = Some("v9");
+            }
+            let response = send(&memory, "/a.txt", headers, vec![Ok(b"mine")]);
+            assert_eq!(
+                response.status,
+                StatusCode::PRECONDITION_FAILED,
+                "{headers:?}, during the upload: {during_upload}"
+            );
+            assert_eq!(
+                memory.file("/a.txt"),
+                Some(("v9".to_owned(), b"concurrent".to_vec())),
+                "{headers:?}, during the upload: {during_upload}"
+            );
+        }
+
         let mut memory = Memory::new(&[], &["/a.txt"]);
-        memory.concurrent_commit = Some("v9");
-        let response = send(&memory, "/a.txt", headers, vec![Ok(b"mine")]);
+        if during_upload {
+            memory.commit_during_upload = Some("v9");
+        } else {
+            memory.concurrent_commit = Some("v9");
+        }
+        let response = send(&memory, "/a.txt", &[], vec![Ok(b"mine")]);
+        assert_eq!(response.status, StatusCode::NO_CONTENT);
         assert_eq!(
-            response.status,
-            StatusCode::PRECONDITION_FAILED,
-            "{headers:?}"
-        );
-        assert_eq!(
-            memory.file("/a.txt"),
-            Some(("v9".to_owned(), b"concurrent".to_vec())),
-            "{headers:?}"
+            memory.file("/a.txt").map(|(_, bytes)| bytes),
+            Some(b"mine".to_vec())
         );
     }
-
-    let mut memory = Memory::new(&[], &["/a.txt"]);
-    memory.concurrent_commit = Some("v9");
-    let response = send(&memory, "/a.txt", &[], vec![Ok(b"mine")]);
-    assert_eq!(response.status, StatusCode::NO_CONTENT);
-    assert_eq!(
-        memory.file("/a.txt").map(|(_, bytes)| bytes),
-        Some(b"mine".to_vec())
-    );
 }
 
 /// RFC 9110 §13.2.1: "failures that can be detected before significant processing occurs take

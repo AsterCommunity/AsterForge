@@ -141,6 +141,9 @@ pub struct Memory {
     /// Another request's write that commits this entity tag after Forge read the target's
     /// metadata and before the write opens: the race RFC 9110 §13.1.1 guards against.
     pub concurrent_commit: Option<&'static str>,
+    /// The same, committing while the body uploads: after the last chunk, before `finish`.
+    pub commit_during_upload: Option<&'static str>,
+    next_version: Arc<Mutex<u32>>,
 }
 
 fn key(path: &DavPath) -> String {
@@ -184,6 +187,8 @@ impl Memory {
             create_failure: None,
             finish_failure: None,
             concurrent_commit: None,
+            commit_during_upload: None,
+            next_version: Arc::new(Mutex::new(1)),
         }
     }
 
@@ -447,10 +452,43 @@ impl Memory {
 pub struct MemoryWrite {
     key: String,
     buffer: Vec<u8>,
+    /// What the target must still be at the commit, from the write's mode.
+    expected: Expected,
     files: Arc<Mutex<BTreeMap<String, String>>>,
     contents: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     calls: Arc<Mutex<Vec<Call>>>,
+    next_version: Arc<Mutex<u32>>,
     finish_failure: Option<DavWriteError>,
+    commit_during_upload: Option<&'static str>,
+}
+
+/// A [`DavWriteMode`] as the handle keeps it for the commit: the version identity, not a borrow.
+enum Expected {
+    Anything,
+    Missing,
+    Existing,
+    Etag(Option<String>),
+}
+
+impl Expected {
+    fn of(mode: DavWriteMode<'_, Meta>) -> Self {
+        match mode {
+            DavWriteMode::CreateOrReplace => Self::Anything,
+            DavWriteMode::CreateOnly => Self::Missing,
+            DavWriteMode::ReplaceOnly => Self::Existing,
+            DavWriteMode::ReplaceUnchanged(evaluated) => Self::Etag(evaluated.etag.clone()),
+        }
+    }
+
+    /// RFC 9110 §13.1.1, §13.1.2: whether the mode holds for the file's current entity tag.
+    fn holds(&self, current: Option<&String>) -> bool {
+        match self {
+            Self::Anything => true,
+            Self::Missing => current.is_none(),
+            Self::Existing => current.is_some(),
+            Self::Etag(etag) => current.is_some() && current == etag.as_ref(),
+        }
+    }
 }
 
 impl DavWriteHandle for MemoryWrite {
@@ -472,7 +510,22 @@ impl DavWriteHandle for MemoryWrite {
             return std::future::ready(Err(error));
         }
         let mut files = self.files.lock().expect("files");
-        let version = files.len() + 2;
+        if let Some(etag) = self.commit_during_upload {
+            files.insert(self.key.clone(), etag.to_owned());
+            self.contents
+                .lock()
+                .expect("contents")
+                .insert(self.key.clone(), b"concurrent".to_vec());
+        }
+        // The commit's transaction: the mode is checked here, where the write becomes visible.
+        if !self.expected.holds(files.get(&self.key)) {
+            return std::future::ready(Err(DavWriteError::PreconditionFailed));
+        }
+        let version = {
+            let mut next = self.next_version.lock().expect("version");
+            *next += 1;
+            *next
+        };
         files.insert(self.key.clone(), format!("v{version}"));
         self.contents
             .lock()
@@ -516,26 +569,21 @@ impl Memory {
                 .expect("contents")
                 .insert(key(path), b"concurrent".to_vec());
         }
-        let current = self.lookup(path);
-        // RFC 9110 §13.1.1, §13.1.2: the mode holds at the commit, not only when it was evaluated.
-        let holds = match mode {
-            DavWriteMode::CreateOrReplace => true,
-            DavWriteMode::CreateOnly => current.is_none(),
-            DavWriteMode::ReplaceOnly => current.is_some(),
-            DavWriteMode::ReplaceUnchanged(evaluated) => {
-                current.is_some_and(|current| !current.is_dir && current.etag == evaluated.etag)
-            }
-        };
-        if !holds {
+        let expected = Expected::of(mode);
+        // An early refusal only saves the upload; `finish` checks again where it commits.
+        if !expected.holds(self.files.lock().expect("files").get(&key(path))) {
             return Err(DavWriteError::PreconditionFailed);
         }
         Ok(MemoryWrite {
             key: key(path),
             buffer: Vec::new(),
+            expected,
             files: Arc::clone(&self.files),
             contents: Arc::clone(&self.contents),
             calls: Arc::clone(&self.calls),
+            next_version: Arc::clone(&self.next_version),
             finish_failure: self.finish_failure.clone(),
+            commit_during_upload: self.commit_during_upload,
         })
     }
 }

@@ -270,8 +270,10 @@ impl DavBlockingLock {
     }
 
     /// Returns the refusal to report for this lock, whose root is `lock_root`, found when
-    /// checking `checked` (the target passed to [`DavMutationCredentials::blocking_lock`]). A COPY
-    /// or MOVE step reports it under the side `checked` belongs to (RFC 4918 §9.8.5, §9.9.4).
+    /// checking `checked`: the path of the target passed to
+    /// [`DavMutationCredentials::blocking_lock`], also for a product whose hierarchy is its own
+    /// ids. A COPY or MOVE step reports it under the side `checked` belongs to (RFC 4918 §9.8.5,
+    /// §9.9.4); nothing else reads it.
     ///
     /// If the request submitted the token, the principal may not use the lock, and asking the
     /// client for the token (`DAV:lock-token-submitted`) would mislead it.
