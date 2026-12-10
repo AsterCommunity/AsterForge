@@ -85,6 +85,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         evidence: Evidence,
         context: &H::Context,
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
+        // Between the judgement and the claim: the claim locks the account and reads its
+        // preparation again, so a preparation changed or removed meanwhile claims nothing.
+        aster_forge_db::pause_point!("external_auth.claim.judged");
         let hooks = &self.hooks;
         let claimed = with_transaction_retry(
             &AuthConnection::new(&self.stores.db),

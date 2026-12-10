@@ -793,6 +793,8 @@ async fn postgres_sign_in() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(race::a_preparation_changed_after_the_judgement_claims_nothing(Backend::Postgres))
+        .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -800,4 +802,5 @@ async fn postgres_sign_in() {
 async fn mysql_sign_in() {
     contract(Backend::MySql).await;
     Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
+    Box::pin(race::a_preparation_changed_after_the_judgement_claims_nothing(Backend::MySql)).await;
 }

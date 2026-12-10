@@ -16,7 +16,7 @@ use crate::sign_in::{ClaimMethod, ExternalFlowError, SignedInHow, Unworkable};
 const ISSUER: &str = "https://idp.example";
 
 /// A profile of `subject` whose claim id is `subject` at the test issuer.
-fn claiming(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
+pub(super) fn claiming(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
     ExternalAuthProfile {
         claim_id: Some(ExternalId {
             kind: IdKind::OidcSub,
@@ -27,7 +27,7 @@ fn claiming(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthP
     }
 }
 
-fn by_id(id: &str) -> ClaimMethod {
+pub(super) fn by_id(id: &str) -> ClaimMethod {
     ClaimMethod::ExternalId {
         provider: PROVIDER,
         id: id.to_owned(),
@@ -35,7 +35,7 @@ fn by_id(id: &str) -> ClaimMethod {
 }
 
 /// Prepares `name` / `email` claimed by `method`: the account, or the flows' error.
-async fn prepare(
+pub(super) async fn prepare(
     world: &World,
     name: &str,
     email: &str,
