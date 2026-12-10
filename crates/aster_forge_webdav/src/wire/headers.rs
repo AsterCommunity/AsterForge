@@ -520,6 +520,10 @@ fn tagged_dav_path(
 /// Negotiates the lock lifetime from the `Timeout` header
 /// ([RFC 4918 §10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7)): the first value
 /// Forge understands, at most `maximum`. An absent header and `Infinite` get `maximum`.
+///
+/// §10.7 says the server "is not required to honor or even consider" the header, so a value it
+/// cannot read could be ignored or refused. **Chosen: refused, 400**: ignoring it would grant a
+/// lifetime the client did not ask for.
 pub(crate) fn parse_lock_timeout(
     headers: &HeaderMap,
     maximum: Duration,

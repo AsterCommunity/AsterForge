@@ -50,8 +50,9 @@ use crate::{
 ///    challenge before calling this ([RFC 9110 §15.5.2](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.2)).
 /// 2. The `Timeout` header is negotiated down to `maximum_timeout`
 ///    ([§10.7](https://www.rfc-editor.org/rfc/rfc4918#section-10.7): the server "is not required to
-///    honor" it). A value Forge cannot read is 400; the RFC leaves ignoring it open, and a client
-///    that sent one would otherwise get a lifetime it did not ask for.
+///    honor or even consider" it). The RFC leaves open what a value the server cannot read gets:
+///    ignoring it or refusing the request. **Chosen: 400.** Ignoring it would grant a lifetime the
+///    client did not ask for.
 /// 3. The body is the `DAV:lockinfo` of §14.11. A refresh "MUST NOT have a body" and names
 ///    exactly one lock token in `If` (§9.10.2), or the request is 400. A new lock reads `Depth`:
 ///    0 or infinity, infinity when absent (§9.10.3). A refresh ignores `Depth`, as it MUST.
