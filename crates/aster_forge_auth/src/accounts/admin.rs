@@ -34,7 +34,7 @@ impl AccountStore {
     }
 
     /// Sets a temporary password on the target, with a password change due: an account awaiting
-    /// a claim becomes unchecked (the administrator vouches for nobody's address).
+    /// a claim becomes assumed (an administrator can waive the proof of the address, not supply it).
     pub(crate) async fn set_temporary_password_in<S>(
         &self,
         held: &mut AdminHeld<'_, S>,
@@ -45,8 +45,9 @@ impl AccountStore {
         let account = held.held_mut();
         account.has_password = true;
         account.must_change_password = true;
+        // An administrator can waive the proof of the address, not supply it (design §1.3).
         if claimed {
-            account.standing = EmailStanding::Unchecked;
+            account.standing = EmailStanding::Assumed;
         }
         Ok(())
     }
@@ -62,12 +63,13 @@ impl AccountStore {
         Ok(())
     }
 
-    /// Activates the target, which awaits activation: unchecked (an administrator does not prove
-    /// the address), out of its registration window, so the removal leaves it alone.
+    /// Activates the target, which awaits activation: assumed (an administrator can waive the proof
+    /// of the address, not supply it), out of its registration window, so the removal leaves it
+    /// alone.
     pub(crate) async fn activate_in<S>(&self, held: &mut AdminHeld<'_, S>) -> Result<()> {
         write(held, &RowWrite::Activate).await?;
         let account = held.held_mut();
-        account.standing = EmailStanding::Unchecked;
+        account.standing = EmailStanding::Assumed;
         account.registration_expires_at = None;
         Ok(())
     }
