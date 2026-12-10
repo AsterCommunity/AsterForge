@@ -9,10 +9,11 @@
 use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 
+use aster_forge_db::DatabaseConfig;
 use aster_forge_db::schema::verify;
-use aster_forge_db::{
-    DatabaseConfig, ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
-    TableSpec, Utf8Gap, Verified,
+use aster_forge_db::schema::{
+    ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError, TableSpec,
+    Utf8Gap, Verified,
 };
 use aster_forge_test::{
     mysql::{MysqlTestContainer, MysqlTestDatabase},

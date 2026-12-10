@@ -11,7 +11,7 @@ use super::{
 };
 use crate::coordination::MigrationLockError;
 
-/// Forge entries not applied yet, from [`verify_forge_migrations_applied`](super::verify_forge_migrations_applied).
+/// Forge entries a finished run left unrecorded ([`ForgeMigrationsError::UnrecordedAfterRun`]).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ForgeMigrationsPending {
     /// Entries the history does not record yet, in run order.
@@ -27,8 +27,7 @@ pub struct UnknownForgeMigrations {
 
 /// Failure of [`run_product_migrations`](super::run_product_migrations),
 /// [`inspect_forge_history`](super::inspect_forge_history),
-/// [`inspect_product_history`](super::inspect_product_history) or
-/// [`verify_forge_migrations_applied`](super::verify_forge_migrations_applied); each variant
+/// or [`inspect_product_history`](super::inspect_product_history); each variant
 /// names the step that failed, and the cause is its typed source. A migration's own error (a failed statement, a product migration's
 /// `DbErr`, a refused legacy import) is a [`DriverError`], which prints only its stage, codes and
 /// kind: its `driver()` returns the raw error for an operator console, never for a log or a
@@ -47,17 +46,9 @@ pub enum ForgeMigrationsError {
         .0.unknown
     )]
     UnknownHistory(UnknownForgeMigrations),
-    /// [`verify_forge_migrations_applied`](super::verify_forge_migrations_applied) found Forge
-    /// entries that have not run. Nothing was changed.
-    #[error(
-        "verifying the Forge migration history found migrations not applied: {:?}; run the \
-         migrations through run_product_migrations",
-        .0.not_applied
-    )]
-    Pending(ForgeMigrationsPending),
     /// [`run_product_migrations`](super::run_product_migrations) ran, but its final check under
     /// the lock found Forge entries the history does not record: an entry did not record itself.
-    /// What the run applied is committed (unlike [`Self::Pending`], something changed).
+    /// What the run applied is committed.
     #[error(
         "the migrations ran, but the Forge migration history does not record {:?}; check \
          {FORGE_MIGRATION_TABLE} before starting again",
@@ -226,7 +217,6 @@ impl ForgeMigrationsError {
     pub const fn kind(&self) -> ForgeMigrationsErrorKind {
         match self {
             Self::UnknownHistory(_)
-            | Self::Pending(_)
             | Self::BelowUpgradeFloor(_)
             | Self::UnanchoredProductHistory(_)
             | Self::UnknownProductHistory(_)

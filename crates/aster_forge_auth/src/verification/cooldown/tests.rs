@@ -47,7 +47,7 @@ async fn subjects_encode_as_the_table_says() {
         format!("flow:{}", "ab".repeat(32))
     );
     let product_flow = VerificationSubject::product_flow(
-        &aster_forge_db::schema::ReverseDns::new("com.astercosm.drive.mfa-login"),
+        &aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.drive.mfa-login"),
         7,
     )
     .expect("product flow");

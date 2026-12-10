@@ -86,9 +86,9 @@ async fn a_rediss_client_handshakes_without_an_installed_provider() {
         "nothing installs a rustls provider"
     );
     let (port, root_cert, commands) = server().await;
-    let client = aster_forge_redis::redis::Client::build_with_tls(
+    let client = redis::Client::build_with_tls(
         format!("rediss://localhost:{port}/"),
-        aster_forge_redis::redis::TlsCertificates {
+        redis::TlsCertificates {
             client_tls: None,
             root_cert: Some(root_cert),
         },
@@ -98,7 +98,7 @@ async fn a_rediss_client_handshakes_without_an_installed_provider() {
         .get_multiplexed_async_connection()
         .await
         .expect("TLS handshake with the process default provider");
-    let pong: String = aster_forge_redis::redis::cmd("PING")
+    let pong: String = redis::cmd("PING")
         .query_async(&mut connection)
         .await
         .expect("PING");

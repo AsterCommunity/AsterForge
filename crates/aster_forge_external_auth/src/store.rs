@@ -22,7 +22,7 @@
 
 use aster_forge_db::DbError;
 use aster_forge_db::lock::StampError;
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 use crate::ExternalAuthFieldProblem;
 

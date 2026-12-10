@@ -1713,7 +1713,7 @@ cutover: stop old instances before the new one migrates. (#139)
   - Runtime lease ids and scheduled task ids, namespaces and names compare byte for byte on MySQL
     (`utf8mb4_0900_bin`).
   - `RuntimeLeaseStoreError::SchemaOutdated` now carries an
-    `aster_forge_db::SchemaGap` naming the missing table or columns. It checks
+    `aster_forge_db::schema::SchemaGap` naming the missing table or columns. It checks
     every column the store uses and names no migration.
   - A runtime-only consumer depends on `aster_forge_db` alone; CI checks that
     no table feature pulls in the migration crate or `sea-orm-migration`.
@@ -1850,12 +1850,12 @@ cutover: stop old instances before the new one migrates. (#139)
   the test-only escape hatch `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`
   (exactly `1`; changing it reruns the check). Dev-derived profiles are not
   guarded; aster-automation's dependency-graph guard covers them.
-- **Read snapshots** — `transaction::with_read_snapshot` /
-  `begin_read_snapshot` run several reads against one committed snapshot
+- **Read snapshots** — `transaction::with_read_snapshot` runs several reads against one committed
+  snapshot
   (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on
-  SQLite) and always release it with a rollback.
+  SQLite) and always releases it with a rollback.
 - **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
-  `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
+  `all_for_update`) applies `FOR UPDATE` on PostgreSQL/MySQL
   and relies on the single-connection SQLite writer otherwise.
 - **Prometheus scrape Basic auth** — `aster_forge_middleware` gains a
   `metrics-auth` feature with `actix::metrics_auth::MetricsBasicAuth` and
@@ -1974,6 +1974,64 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`, `aster_forge_xml`: both WebDAV transports take the origin the same way,
+  and XML refuses every DTD with no switch (breaking, #619)** — the Actix transport took the
+  request's origin from `connection_info()`, which trusts `Forwarded` and `X-Forwarded-*`, while the
+  Axum transport read `X-Forwarded-Proto`; the two dropped or refused a response header they could
+  not carry differently; the XML DTD switch was never enabled or tested; and three WebDAV-only
+  error variants lived in the generic XML crate.
+  - `transport::{actix, axum}::{request_head, request_target}` take `origin:
+    Option<&DavRequestOrigin>`: the product's configured origin, else the request's own target
+    authority or its one `Host` ([RFC 9110 §7.2](https://www.rfc-editor.org/rfc/rfc9110#section-7.2);
+    none, two or an invalid one is 400 per [RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)).
+    `Forwarded` and `X-Forwarded-*` are never read
+    ([RFC 7239 §8](https://www.rfc-editor.org/rfc/rfc7239#section-8)). `DavRequestOrigin` is
+    parsed once from `"https://dav.example"` (`FromStr`, `DavRequestOriginError`); its fields are
+    private, and the absolute URIs of `Destination` (RFC 4918 §10.3) and `If` (§10.4) are compared
+    with it (scheme and host without case, default ports). `wire::headers::destination_relative_path`
+    takes `&DavRequestOrigin` instead of a scheme and host.
+  - Both adapters carry every response header line, repeated ones included, and answer 500 for a
+    header the framework cannot carry (Actix dropped it). One suite, `tests/transport.rs`, runs
+    each case through both.
+  - `aster_forge_xml`: `ParseOptions::allow_dtd`, `XmlSafetyPolicy::reject_doctype` and
+    `XmlStreamEvent::DocType` are gone; a document type declaration is always
+    `XmlSafetyError::ExternalEntity`, which WebDAV answers with `DAV:no-external-entities`
+    ([RFC 4918 §20.6](https://www.rfc-editor.org/rfc/rfc4918#section-20.6)).
+    `XmlDataProblem::{ConflictingNamespaceBinding, ConflictingDefaultNamespace, InvalidStatusCode}`
+    move into `aster_forge_webdav`, which alone produced them.
+
+  | Before | After |
+  | --- | --- |
+  | `transport::actix::request_target(&req, prefix)` (origin from `connection_info()`) | `transport::actix::request_target(&req, prefix, Some(&origin))` or `None` for the request's `Host` |
+  | `transport::axum::request_head(&req, prefix)` (scheme from `X-Forwarded-Proto`) | `transport::axum::request_head(&req, prefix, Some(&origin))` |
+  | `DavRequestOrigin { scheme, host }` | `"https://dav.example".parse::<DavRequestOrigin>()?` |
+  | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
+  | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
+
+- **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
+  - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
+    `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return
+    the `Locked` witness. The rest of the sea-orm / sea-query lock family (`lock`,
+    `lock_with_behavior`, `lock_shared`, `lock_with_tables*`, `SelectStatement::lock_exclusive`)
+    still bypasses the witness; #622 tracks closing it.
+  - One path per item: `aster_forge_db::schema` is a public module (no longer `doc(hidden)`) and
+    the crate root no longer re-exports its types; use `aster_forge_db::schema::{ForgeReady,
+    ForgeStore, TableSpec, Verified, SchemaPreflight, StoreNotReady, …}`.
+  - No cross-crate re-exports: `aster_forge_db::schema::ReverseDns` (use
+    `aster_forge_utils::reverse_dns::ReverseDns`), `aster_forge_db::sort::SortOrder` (use
+    `aster_forge_api::SortOrder`), `aster_forge_db_migration::ForgeReady` (use
+    `aster_forge_db::schema::ForgeReady`), `aster_forge_redis::redis` and
+    `aster_forge_redis::ConnectionManager` (use the `redis` crate) are removed.
+  - `retry::with_retry`, its `attempt_timeout` and `DbError::Timeout` are removed: Forge retries
+    whole transactions only. `RetryConfig` is the transaction runners' budget, with
+    `base_delay` / `max_delay` as `Duration` (were `base_delay_ms` / `max_delay_ms`);
+    `RetryConfig::connection()` and its `Default` are crate-private. The startup connect retry's
+    WARN and DEBUG no longer carry an `outcome` field: without the attempt timeout it was always
+    `failed`.
+  - Removed for having no caller: `transaction::begin_read_snapshot` (use `with_read_snapshot`),
+    `aster_forge_db_migration::verify_forge_migrations_applied` with the
+    `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
+    `sqlite_fts_up_statements_with_rowid`.
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.

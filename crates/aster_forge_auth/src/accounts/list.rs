@@ -1,7 +1,7 @@
 //! Lists of accounts: what a product filters them by, a set of ids it contributes, the order and
 //! cursor of a page, and what a page and a label hold.
 
-use aster_forge_db::sort::SortOrder;
+use aster_forge_api::SortOrder;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{IntoColumnRef, SelectStatement};
 use sea_orm::{Condition, EntityTrait, QuerySelect as _, QueryTrait as _, Select};
