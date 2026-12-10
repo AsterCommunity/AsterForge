@@ -64,6 +64,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Constant constructors for bounded setting values (#PRNUM)** — built-in defaults without a
+  runtime parse: `FiniteF32::constant(11.5)` (`aster_forge_utils`),
+  `DisplayText::from_static("Aster")` and `PublicAssetUrl::from_static("/favicon.svg")`
+  (`aster_forge_validation`), and `MailFromName::from_static`, `MailTemplateSubject::from_static`
+  and `MailTemplateBody::from_static` (`aster_forge_mail`) are `const fn`s. Each takes exactly
+  the values its `FromStr` stores unchanged (a text already trimmed, within its bound, with
+  `\n` line breaks for a body), and in a `const` item or a `const { }` block a value that breaks
+  the rule fails to compile; a text constant borrows its `&'static str` (the text types now hold
+  a `Cow<'static, str>`). Products replace their `built_in(..)` helpers and the
+  `#[expect(clippy::panic)]` on them with constants. `aster_forge_validation::text` holds the const
+  text checks they use (`is_trimmed`, `is_blank`, `has_whitespace`, `has_control`, by the rules
+  of `str::trim` and `char`'s classifiers), and `display::is_public_asset_url` is a `const fn`.
+
 - **A mail can supersede the unsent mails of its purpose to its recipient (#149)** —
   `MailOutboxCreate` has a new required field `supersede: MailSupersede { Never, Unsent }`. With
   `Unsent`, `create_in` marks the unsent rows (pending or retry) with the same template code and
@@ -1989,6 +2002,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A registry spans modules: `define_config_group!` (breaking, #PRNUM)** — a product with many
+  settings declares each domain's keys next to the code that reads them instead of in one file.
+  `define_config_registry!` declares the marker and lists the groups,
+  `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, auth::AUTH, mail::MAIL];`,
+  and each domain module declares its keys with `define_config_group!` (`use super::Product;`,
+  then `pub const AUTH: ConfigGroup<Product>;` and the keys, written as before). The registry holds
+  every group's definitions in the listed order and refuses, at compile time, a duplicate key
+  within a group or across groups and a blank key. Keys can no longer be written inside
+  `define_config_registry!`: a small registry lists one group declared beside it. The seal of
+  #613 holds across modules: a group mints keys only with the registry's grant
+  (`ConfigGroupMember<R>`, whose `GroupGrant<R, Self>` is made only from a marker value, so only
+  the registry's declaration grants, and only the groups it lists) and only with its own token,
+  private to the module the group macro generates. A group its registry doesn't list, a
+  self-made or copied grant, a grant that never yields a value, and a token made outside the
+  group's declaration all fail to compile (`compile_fail` doctests E0277, E0423, E0308, E0080,
+  each with a compiling twin). New public items: `ConfigGroup<R>`, `ConfigGroupMember<R>`,
+  `GroupGrant<R, G>`. **Migration:** turn the registry's body into one or more groups
+  (`define_config_group! { pub const NAME: ConfigGroup<Product>; <keys> }`) and list them
+  (`= [NAME, ..]`); a path in a key's type or default that starts with `super::` or `self::`
+  is imported first, because the group's hidden module is one level down.
+
 - **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
   #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`
   and the chained setters; `safety_margin` unset is one fifth of the TTL (no zero sentinel).
@@ -2282,17 +2316,18 @@ cutover: stop old instances before the new one migrates. (#139)
     is a `DerivedConfig`. `SyncRuntimeConfig::snapshot` is `test-support` only (a production build
     cannot enable the feature); Drive's tests that read through `get_model`
     (`tests/storage/azure_cors.rs`, `obs_cors.rs`) read the setting's `ConfigKey`.
-  - A setting is declared only in `define_config_registry!`, and is bound to its registry:
-    `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
+  - A setting is declared only in a `define_config_group!` its registry lists (the groups entry
+    above), and is bound to its registry:
+    `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [..];` declares the registry and its marker
     type `Product` (in a hidden module the macro generates, so declare a registry at module
     level, not in a function body), and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
-    declares `pub const SITE_NAME: ConfigKey<String, Product>`. A key reads only
+    in a group declares `pub const SITE_NAME: ConfigKey<String, Product>`. A key reads only
     `ConfigValueLookup<Product>`: `SyncRuntimeConfig<Product>`, `SyncConfigSnapshot<Product>` and
     `CONFIG_REGISTRY.lookup(test_data)` (the `HashMap` / `BTreeMap` / closure lookups are gone),
     so a key that another registry declares over the same stored key, with another type, does not
-    read this cache. `ConfigKey::new` is no longer public; the macro's `ConfigKey::__declare` and
-    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a marker value that only the
-    registry's declaration can make. Validators and key-taking helpers name the marker; the store,
+    read this cache. `ConfigKey::new` is no longer public; the macros' `ConfigKey::__declare` and
+    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a group token the registry granted and
+    a marker value, which only the declarations can make. Validators and key-taking helpers name the marker; the store,
     the sync runtime and `DerivedConfig<D>` do not. Validators are `ConfigDependencyValidator<R>`; the definition's builder
     methods (`in_category`, `validated_with`, ...) are on `ConfigDeclaration<R>`, and
     `ConfigDefinition` holds the metadata; `ConfigRegistry::definitions()` is an iterator. The list
@@ -2300,7 +2335,7 @@ cutover: stop old instances before the new one migrates. (#139)
     removed. `ConfigCheck::cache` takes `&*arc` of the cache. **Migration:** declare the registry
     as `ConfigRegistry<Product>`, alias the cache and the snapshot (`type RuntimeConfig =
     SyncRuntimeConfig<Product>;`), move each `const KEY: ConfigKey<T> = ConfigKey::new(key,
-    default);` into the macro as `const KEY: T = (key, default)` with its builder calls, and wrap
+    default);` into a group as `const KEY: T = (key, default)` with its builder calls, and wrap
     test data in `CONFIG_REGISTRY.lookup(..)`. AsterDrive's `CONFIG_REGISTRY = ALL_CONFIGS` (its
     `ConfigKey` adoption, AF #523, is still to come) is written in this form when it adopts.
     `DerivedConfig<D>` and `SystemConfigStore` are unchanged.

@@ -92,14 +92,23 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 use aster_forge_mail::{MailTemplateSubject, SmtpHost};
 use aster_forge_utils::setting::Switch;
 
-aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+// src/config/definitions/mail.rs：邮件领域的设置，由 registry（`[.., mail::MAIL, ..]`）列出。
+use super::Product;
+
+/// 内置的主题：常量，编译期检查（`FromStr` 原样存下的文本才通过）。
+const DEFAULT_PASSWORD_RESET_SUBJECT: MailTemplateSubject =
+    MailTemplateSubject::from_static("Reset your password");
+
+aster_forge_config::define_config_group! {
+    pub const MAIL: ConfigGroup<Product>;
     pub const MAIL_SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     pub const MAIL_SECURITY: Switch = ("mail_security", || Switch::from(true));
     pub const PASSWORD_RESET_SUBJECT: MailTemplateSubject =
-        ("mail_template_password_reset_subject", default_password_reset_subject);
+        ("mail_template_password_reset_subject", || DEFAULT_PASSWORD_RESET_SUBJECT);
 }
 ```
+
+`MailFromName`、`MailTemplateSubject`、`MailTemplateBody` 的内置默认值都用 `from_static` 写成常量（模板正文可以是 `include_str!`，换行要是 `\n`）：放在 `const` 项里，不合规则的文本编译不过，不需要运行时解析的辅助函数。
 
 ## Cargo
 

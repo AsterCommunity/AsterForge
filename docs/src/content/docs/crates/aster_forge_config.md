@@ -261,8 +261,9 @@ if let Some(collision) = environment.collisions().next() {
 
 - `ConfigKey<T, R>`：一个运行时设置的唯一声明：key、类型 `T`、默认值（#512），`R` 是声明它的 registry 的标记类型（#613）。读取（`read`）只认同一个 `R` 的缓存和快照，见[设置声明](#设置声明-configkey)。
 - `SettingValue`：设置能持有的类型：`FromStr`（错误不含输入）、`Display`（存储形式）和 `VALUE_TYPE`。Forge 为 `Bounded<B>`、`FiniteF32`、`Switch`、`bool`、`String`、`MultilineText`、`StringList` 实现了它。
-- `ConfigDefinition`：一个系统配置项的注册定义（元数据），由 `define_config_registry!` 里的声明构造；声明时的 builder 方法在 `ConfigDeclaration<R>` 上（它还带着读同一个 registry 的跨字段校验）。
-- `ConfigRegistry<R>`：配置定义注册表，`R` 是宏声明的标记类型，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
+- `ConfigDefinition`：一个系统配置项的注册定义（元数据），由 `define_config_group!` 里的声明构造；声明时的 builder 方法在 `ConfigDeclaration<R>` 上（它还带着读同一个 registry 的跨字段校验）。
+- `ConfigGroup<R>`：一个领域模块的设置（`define_config_group!` 声明），由 registry 列出；`ConfigGroupMember<R>` / `GroupGrant<R, G>` 是 registry 给它列出的 group 的授权，只有 registry 的声明造得出。
+- `ConfigRegistry<R>`：配置定义注册表，`R` 是宏声明的标记类型，持有它列出的所有 group 的定义，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
 - `ConfigValue`：API-facing 配置值，当前支持 scalar string 和 string array，并提供存储转换、展示脱敏和读取容错。
 - `ConfigValueType`：存储值类型，包括 `string`、`multiline`、`string_array`、`string_enum`、`string_enum_set`、`number`、`boolean`。`number` 的结构校验要求有限数值——`NaN`/`inf`/`-inf` 字面量虽然能被 f64 解析，但会被拒绝，防止非有限值传播进读取方的算术。
 - `parse_single_string_enum_selection()`：给产品单选类型的 `FromStr` 用，解析 `string_enum`，并兼容历史单元素 JSON array。
@@ -300,14 +301,30 @@ impl Bounds for RetentionDays {
 }
 impl CountBounds for RetentionDays {}
 
+// src/config/definitions/mod.rs：registry 只声明标记类型并列出各领域的 group。
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, storage::STORAGE];
+}
+
+// src/config/definitions/site.rs：每个领域模块声明自己的设置。
+use super::Product;
+
+aster_forge_config::define_config_group! {
+    pub const SITE: ConfigGroup<Product>;
 
     pub const SITE_NAME: String = ("site_name", || "Aster".to_owned())
         .i18n("settings_site_name_label", "settings_site_name_desc")
         .in_category("site.branding")
         .described("Application name shown in public UI contexts")
         .visible_to(ConfigVisibility::Public);
+}
+
+// src/config/definitions/storage.rs
+use super::Product;
+
+aster_forge_config::define_config_group! {
+    pub const STORAGE: ConfigGroup<Product>;
+
     pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
         ("trash_retention_days", Bounded::new::<7>)
             .in_category("storage")
@@ -315,9 +332,18 @@ aster_forge_config::define_config_registry! {
 }
 ```
 
-每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`。`pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` 同时声明 registry 和它的标记类型 `Product`，宏再为每个设置声明 `pub const SITE_NAME: ConfigKey<String, Product>` 和它在 registry 里的定义。标记类型、key 和 registry 都生成在宏自己的一个隐藏子模块里（经 `use super::*` 看到声明模块的条目），再重新导出；标记类型的私有字段只在那个子模块里可见。所以 registry 要声明在模块层（产品本来就是这样）：声明在函数体里的话，子模块看不到函数体里的条目，编译不过。
+registry 横跨多个模块：`pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, storage::STORAGE];` 声明 registry 和它的标记类型 `Product`，并列出各领域模块的 group；每个领域模块用 `define_config_group!` 声明自己的设置，`ConfigGroup<Product>` 用导入的路径（或 `crate::` 路径）写出它属于哪个 registry。registry 按列出的顺序、每个 group 内按声明顺序持有所有定义（`definitions()`、默认值 seed 都按这个顺序），并在编译期检查所有 group 的 key 合起来不重复、不为空。小 registry 也一样写：一个 registry 加一个声明在旁边的 group，没有第二种写法。
 
-**key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。`ConfigKey::new` 是 crate 私有；宏用的 `ConfigKey::__declare` 和 `ConfigRegistry::__from_macro` 是 `#[doc(hidden)]`，而且都要一个标记类型的值，只有宏生成的子模块造得出来：声明 registry 的模块自己、它的子模块、兄弟模块都造不出（`compile_fail,E0423` doctest 各一个），所以除了 registry 的声明，任何代码都造不出这个 registry 的 key，也造不出带它 id 的 registry。
+每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`，宏为它声明 `pub const SITE_NAME: ConfigKey<String, Product>` 和它在 group 里的定义。registry 的标记类型、授权和 registry 本身生成在宏的一个隐藏子模块里；group 的 token、key 和 group 生成在一个和 group 常量同名的子模块里（`SITE`，可见性同 group，registry 经它找到 `SITE::GroupToken`）。两个子模块都经 `use super::*` 看到声明模块的条目，所以 registry 和 group 都要声明在模块层，路径里的 `super::`、`self::` 会从下一层算起：导入后再用。
+
+**key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。
+
+**只有 registry 的所有者能造 key**：`ConfigKey::new` 是 crate 私有；宏用的 `ConfigKey::__declare`（以及 `ConfigGroup::__from_macro`）是 `#[doc(hidden)]`，要同时满足两件事：
+
+- 一个 group token 的值：token 的私有字段只在 group 宏生成的子模块里可见，声明 group 的模块、它的子模块、兄弟模块、别的 crate 都造不出（`compile_fail,E0423` doctest 各一个，旁边各有一个能编译的对照）；
+- registry 对这个 token 的授权 `ConfigGroupMember<R>`：它的 `GRANT: GroupGrant<R, Self>` 只能用 `R` 的值造（`GroupGrant::__grant(&R)`），而 `R` 的值只有 registry 的声明造得出，所以只有 registry 能为它列出的 group 写这个 impl。registry 没列出的 group 编译不过（`compile_fail,E0277`）；别的代码给自己写 impl 造不出 `R`（`E0423`），抄一个已列出 group 的授权类型对不上（`GroupGrant<R, 那个 token>`，`E0308`），写一个永远不产出值的授权（`panic!`、`loop {}`）也不行：造 key 和 group 时会读这个授权，编译期求值失败（`E0080`）。
+
+所以 key 只能出自 registry 所有者授权过的 group 声明；`ConfigRegistry::__from_macro` 同样要标记类型的值，别的代码造不出带这个 registry id 的 registry。
 
 要写出标记类型的只有两处，这是绑定本身决定的：跨字段校验（`fn(&dyn ConfigValueLookup<Product>, ..)`）和接收 key 的辅助函数（`fn f<T>(key: &ConfigKey<T, Product>)`）。store（`SystemConfigStore`）、同步 runtime（`ConfigSyncRuntime`、`ConfigCheck`）和 `DerivedConfig<D>` 都不带它；缓存和快照各用一个别名。
 
@@ -360,16 +386,21 @@ impl SettingValue for SiteName {
 }
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [SITE];
+}
+aster_forge_config::define_config_group! {
+    pub const SITE: ConfigGroup<Product>;
     pub const SITE_NAME: SiteName = ("site_name", || SiteName("Aster".to_owned()));
 }
 ```
 
 产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
-registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复的、空的或只有空白的 key，并给 registry 一个 `RegistryId`：标记类型的 `TypeId`。构造 registry 要一个标记类型的值，只有 registry 的声明能造，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），只剩上面的声明写法。`default_seed_records()` 入口仍做一次运行时校验。
+registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝它所有 group 里重复的（同一 group 内或跨 group）、空的或只有空白的 key，并给 registry 一个 `RegistryId`：标记类型的 `TypeId`。构造 registry 要一个标记类型的值，只有 registry 的声明能造，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），把设置直接写在 `define_config_registry!` 里的写法也已删除：设置只在 `define_config_group!` 里声明。`default_seed_records()` 入口仍做一次运行时校验。
 
-需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
+需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面：更靠前的 group，或同一个 group 里更靠前。跨 group 读没有限制，校验函数读的是整个 registry 的值。
+
+内置默认值用常量构造，编译期检查：`FiniteF32::constant(11.5)`、`DisplayText::from_static("Aster")`、`PublicAssetUrl::from_static("/favicon.svg")`、`MailFromName::from_static(..)`、`MailTemplateSubject::from_static(..)`、`MailTemplateBody::from_static(..)`。写在 `const` 项（或 `const { }` 块）里，不合规则的值编译不过，不需要运行时解析和 `expect`。它们只接受 `FromStr` 原样存下的值（已去首尾空白等），在运行时调用时不合规则会 panic，所以运行时得到的文本用 `parse`。
 
 ### 结构校验与完整校验
 
@@ -654,7 +685,10 @@ impl aster_forge_config::system::SettingValue for TexturePreviewEngine {
 }
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [TEXTURES];
+}
+aster_forge_config::define_config_group! {
+    pub const TEXTURES: ConfigGroup<Product>;
     /// The texture preview renderer.
     pub const TEXTURE_PREVIEW_ENGINE: TexturePreviewEngine =
         ("texture_preview_engine", || TexturePreviewEngine::Skin3d);
@@ -780,7 +814,10 @@ use aster_forge_auth::tokens::TokenLifetime;
 use aster_forge_config::system::{ConfigReadError, SyncConfigSnapshot};
 
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [AUTH];
+}
+aster_forge_config::define_config_group! {
+    pub const AUTH: ConfigGroup<Product>;
     pub const AUTH_ACCESS_TOKEN_TTL_SECS: TokenLifetime =
         ("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
     pub const AUTH_REFRESH_TOKEN_TTL_SECS: TokenLifetime =

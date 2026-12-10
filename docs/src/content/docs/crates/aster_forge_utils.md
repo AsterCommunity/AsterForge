@@ -73,7 +73,7 @@ feature：
 规则写在类型里的设置（#475、#478）。配置值在加载或保存时解析成这个类型，不合规时返回 `SettingError`：`Display` 写明设置名和规则，从不包含被拒的文本；`is_for::<S>()` 按类型判断是哪个设置（`S` 是设置类型本身：`Bounded<…>`、auth 的 `TokenLifetime`、`Switch`、`FiniteF32`，由密封的 `Setting` trait 限定）。
 
 - `Bounded<B: Bounds>`：范围内的整数。范围和名字由一个标记类型给出（`impl Bounds { MIN, MAX, NAME }`，再选 `DurationBounds` 或 `CountBounds`）。常量用 `secs::<N>()`（时长）或 `new::<N>()`（数量）构造，越界编译不过；配置值用 `FromStr`（十进制，忽略首尾空白）、`TryFrom<u64>` 或 serde（feature `serde`）。`as_secs()` 是 u64 秒数；`get::<T>()` 按任意装得下整个范围的整数类型读取，装不下的编译不过（compile_fail doctest）。Forge 自带 `Positive`（1 起）和 `NonNegative`（0 起）两个范围；auth 的 `TokenLifetime` 等是同一个类型加 auth 的标记。
-- `FiniteF32`：有限的 `f32`，拒绝无穷大和 NaN。
+- `FiniteF32`：有限的 `f32`，拒绝无穷大和 NaN。内置默认值写成常量 `FiniteF32::constant(11.5)`：放在 `const` 项（或 `const { }` 块）里，非有限值编译不过；运行时得到的值用 `TryFrom<f32>` 或 `parse`。
 - `Switch`：开关，接受 `true`/`1`/`yes`/`on` 和 `false`/`0`/`no`/`off`（不分大小写，忽略首尾空白），写回 `true` 或 `false`。只接受 `true`/`false` 的设置直接用 `bool`。原来的 `bool_like::parse_bool_like` 已删除，用 `Switch`。
 
 运行时设置声明成 `aster_forge_config::system::ConfigKey<T>`，用这些类型读取，保存时按同一个类型检查并规范化（#512）。
