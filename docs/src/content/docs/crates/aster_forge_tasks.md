@@ -37,8 +37,8 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 可选 feature：
 
 - `openapi`：给 step/status 等类型派生 OpenAPI schema。
-- `runtime`：启用 runtime worker、leased background tasks、periodic task 和 scheduled task runner。
-- `runtime-component`：启用 `background_task_component(...)`、`background_task_component_with_definitions(...)` 以及从 `AsterRuntime` shutdown token 生成 worker 的 component factory，并自动启用 `runtime`。
+- `runtime`：启用 `TaskConsumer`、`BackgroundTasks`、periodic task 和 leased scheduled runtime（`LeasedScheduledRuntimeConfig`）。
+- `runtime-component`：启用 `BackgroundTaskComponent`（后台任务组和 `TaskConsumer` 作为一个 runtime component，#604、#607），并自动启用 `runtime`。
 - `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`，`ScheduledTaskStore` 的数据库实现）、`ScheduledTaskStoreError` 和 `DOMAIN`，自动启用 `runtime`。只读写表、不跑 migration 的运行时只开这个。
 - `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
@@ -50,11 +50,11 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 持久任务队列（`queue/`，产品自己的任务表）：
 
-- `queue::consumer`：独立的持久化队列消费、持续补位、状态与两阶段关闭（`runtime` feature）。
+- `queue::consumer`：`TaskConsumer`、`TaskConsumerConfig`、`TaskRuntimeStatus`；runner 本身是 crate 私有的，由 `BackgroundTaskComponent::consumer` 运行（`runtime` feature）。
 - `queue::dispatch`：原子 lane claim 契约、并发执行、dispatch stats、手动 drain。
 - `queue::ensure`：`ensure_active_task(...)`、`TaskLifecycleState`、`LifecycleTaskRecord`、`TaskEnqueueOutcome`、`EnsuredTask`。
 - `queue::execution`：claimed task 的完整执行生命周期。
-- `queue::heartbeat`：lease heartbeat loop。
+- `queue::heartbeat`：`TaskHeartbeatStore`、`spawn_task_heartbeat_with_interval`。
 - `queue::lease`：`TaskLease`、`TaskLeaseGuard`、`TaskExecutionContext`。
 - `queue::registry`：`TaskRecord` 和 `task_registry!`。
 - `queue::retry`：`TaskRetryClass` 和默认 retry delay。
@@ -65,14 +65,14 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 - `scheduled::dedupe`：`scheduled_task_dedupe_key(...)`，返回共享的 `aster_forge_utils::idempotency_key::IdempotencyKey`。
 - `scheduled::metadata`：`RuntimeTaskDefinition`、`RegisteredRuntimeTaskKind`、`RuntimeTaskName<K>` 和 `runtime_task_registry!`。
-- `scheduled::schedule`：`ScheduledTaskStore`、`ScheduledPeriodicTask`、`run_scheduled_periodic_task`、`run_scheduled_claim_renewal_loop`。需要 `runtime` feature。
+- `scheduled::schedule`：`ScheduledTaskStore`、`LeasedScheduledRuntimeConfig`、`ScheduledRuntimeTaskGroup`。需要 `runtime` feature。
 - `scheduled::key`：`ScheduledTaskKey`、`ScheduledTaskName`。
 - `scheduled::store`、`scheduled::migrations`：见下文「Scheduled task 表」（feature `store`、`migrations`）。
 
 进程里跑任务的部分（`runtime/`）：
 
-- `runtime::loops`：periodic task、dispatch worker、`BackgroundTasks`。需要 `runtime` feature。
-- `runtime::component`：`background_task_component(...)` 等 runtime component（`runtime-component` feature）。
+- `runtime::loops`：`run_periodic_task`、`BackgroundTasks`。需要 `runtime` feature。
+- `runtime::component`：`BackgroundTaskComponent`（`runtime-component` feature）。
 - `runtime::wakeup`：`TaskWakeup`（`runtime` feature）。
 - `runtime::temp`：任务临时目录布局和准备/清理：`task_temp_dir(temp_root, task_id)`（`<temp_root>/tasks/<task_id>`）、
   `task_token_temp_dir(temp_root, lease)`（再加 `/<processing_token>`）、`prepare_task_temp_dir_in_root`、
@@ -248,11 +248,11 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 | 入口 | Forge 给什么 | 谁读时钟、读来做什么 |
 | --- | --- | --- |
 | `claim_due_for_lane(store, lane, slots, lease_ttl, task_lane)` → `TaskClaimRequest { lane, max_claim, lease_ttl }` | `LeaseTtl` | claim store 在锁住额度行之后 `clock.now(&quota)`，由这一个读数推出到期行（`<= now`）、可回收行（`lease_ttl.stale_before(now)`）和新 lease 的到期时间（`lease_ttl.expires_at(now)`） |
-| `TaskHeartbeatStore::touch_task_heartbeat(lease, lease_ttl)`；`run_task_heartbeat_loop` / `spawn_task_heartbeat_with_interval(.., lease_ttl)` | `LeaseTtl` | heartbeat store：一条带围栏的 `UPDATE`，`now_unlocked(WaitBound::RowLocksOf(..))`，写 heartbeat 时间和 `lease_ttl.expires_at(now)`；读数因等待变旧只会让 lease 变短 |
+| `TaskHeartbeatStore::touch_task_heartbeat(lease, lease_ttl)`；`spawn_task_heartbeat_with_interval(.., lease_ttl)` | `LeaseTtl` | heartbeat store：一条带围栏的 `UPDATE`，`now_unlocked(WaitBound::RowLocksOf(..))`，写 heartbeat 时间和 `lease_ttl.expires_at(now)`；读数因等待变旧只会让 lease 变短 |
 | `TaskRetryUpdate { retry_delay, .. }` | 重试延迟 | `mark_task_retry`：一次读数决定 `retry.retry_at(now)`、`updated_at` 和失败步骤的时间 |
 | `TaskPermanentFailure`（不带时间） | 无 | `mark_task_failed`：一次读数决定 `finished_at`、`updated_at`、保留期 `expires_at` 和失败步骤的时间 |
 | `ClaimedTaskExecutionConfig::new(heartbeat_interval, lease_ttl, retry_delay_secs)` | 无时钟 | 内存续约超时由 `lease_ttl.renewal_timeout(heartbeat_interval)` 推出；心跳间隔为零、超过半个 lease，或不短于这个超时（第一次心跳在一个间隔之后，会让健康的任务超时）时返回 `TaskCoreError::HeartbeatTooSlow`：心跳至多每半个 lease 一次 |
-| `PeriodicTask.clock: Clock`、`run_recorded_task_iteration(name, task_name, state, &hooks, &Clock, &FailureEdge)` | Forge 自己读 | 任务体的开始/结束时间（`now_unlocked(WaitBound::NoLock)`，交给 record hook）；读数不可存时跳过记录，按边沿记日志（第一次 WARN，持续 DEBUG，恢复 INFO）。scheduled task 缺开始时间只跳过记录，仍用结束时间完成这次 firing |
+| `PeriodicTask.clock: Clock` | Forge 自己读 | 任务体的开始/结束时间（`now_unlocked(WaitBound::NoLock)`，交给 record hook）；读数不可存时跳过记录，按边沿记日志（第一次 WARN，持续 DEBUG，恢复 INFO）。scheduled task 缺开始时间只跳过记录，仍用结束时间完成这次 firing |
 | `ScheduledTaskStore::clock()`（`ScheduledTaskDbStore` 返回 `ForgeReady` 带来的那个） | Forge 自己读 | scheduled task 任务体的开始/结束时间，与 store 自己的时间同源；completion 的 `finished_at`（存为 `last_finished_at`），`next_run_at` 由 store 自己的读数加 `interval` 算出（#418）；`LeasedScheduledRuntimeConfig::new` 不再接收时钟 |
 | `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `at: DateTime<Utc>`） | 纯函数 | 调用方用自己锁之后的那次读数 |
 
@@ -264,25 +264,41 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 
 `ScheduledTaskStore` 的实现自己读时钟：`ScheduledTaskDbStore` 用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
 
-AsterDrive 常驻消费使用 `TaskConsumer`/`run_task_consumer`，手动 drain 使用 batch primitives。
+AsterDrive 常驻消费把 `TaskConsumer` 交给 `BackgroundTaskComponent::consumer`，手动 drain 使用 batch primitives。
 两者共享 `claim_due_for_lane`、`process_claimed_task`、Forge `TaskLease`/`TaskExecutionContext`。Drive 只保留 SeaORM store、
 稳定 API error code 映射、metrics，以及 task context 到产品 storage cancellation 的适配。
 
 ## 独立消费者与原子认领（强制迁移）
 
-普通任务消费与调度领导权分开。每个 worker 为每条 lane 启动 `run_task_consumer`，
-共享调度组仅负责定时 firing。单机把两者组合进同一个进程，不维护第二套 handler。
+普通任务消费与调度领导权分开。每条 lane 是一个 `TaskConsumer`，产品把它们加进一个
+`BackgroundTaskComponent`，Forge 为每个 consumer 起一个 runner；共享调度组仅负责定时 firing。
+单机把两者组合进同一个进程，不维护第二套 handler。产品不调用 runner，也不为 consumer 建
+cancellation token（#604）。
 
 ```rust
-let report = aster_forge_tasks::run_task_consumer(
-    product_lane_consumer,
-    stop_claiming,
-    aster_forge_tasks::TaskConsumerConfig::default(),
-    lane_health_status,
-).await?;
+let consumers = TASK_LANES.into_iter().fold(
+    aster_forge_tasks::BackgroundTaskComponent::new("task_consumers"),
+    |component, lane| component.consumer(ProductLaneConsumer { state: state.clone(), lane }, consumer_config),
+);
+// 每个 consumer 一个 status，按加入顺序；产品把它们聚合成角色级 readiness/liveness。
+let lane_statuses = consumers.consumer_statuses();
+let runtime = aster_forge_runtime::AsterRuntime::builder()
+    .component(http_component(.., lane_statuses))
+    .component(consumers);
 ```
 
-每条 lane 和 scheduler group 必须使用独立的 `TaskRuntimeStatus`。status 属于单个 runner；产品层将多个 runner 和 scheduler 的健康状态聚合为角色级 readiness/liveness。禁止 runner 间、runner 与 scheduler 间共享 status，因为任何一个 runner 停止都会清空该实例的 active/running 状态。
+`TaskRuntimeStatus` 只能由 Forge 创建：每个 consumer 的 runner 一个（`consumer_statuses()`），每个
+`LeasedScheduledRuntimeConfig` 一个（`config.status()`）。产品读它，不能新建或在 runner 之间共享，
+所以“一个 status 对应一个 runner”由类型保证。产品测试需要一个永不启动的 status 时用
+`TaskRuntimeStatus::unstarted()`（feature `test-support`）。
+
+关机：组件的停止 token 是 runtime 的 shutdown token，服务停止时取消；consumer 立即停止 claim，在
+`drain_timeout` 内等运行中的任务结束，之后请求协作取消，再等 `cancellation_timeout`。组件的关机阶段
+`BACKGROUND_TASKS_SHUTDOWN_PHASE` 取消 token 并 join 每个 worker，所以把这个组件列为依赖的组件
+（mail 的 drain、audit 的关机记录、数据库）只会在所有 claim 停止、所有运行中的任务结束之后才关闭。
+`TaskConsumerConfig` 的总预算超过 24 小时时，该 consumer 不会运行，组件注册一个必需的启动阶段
+`task_consumer_config`，返回 `TaskCoreError::ShutdownBudgetTooLong`，runtime 不会启动。runner 停止时在
+INFO 记一行完整统计（`claimed`、`succeeded`、`retried`、`failed`、`canceled`、各类错误数和 abandoned 数）。
 
 `TaskConsumer` 的 `concurrency()` 是本进程上限；runner 按空槽 claim，单个任务完成即可补位。claim、release 和 handler 分别由 runner 内部的 JoinSet 持有；慢存储调用不会阻塞其他工作或 shutdown deadline。claim 在 shutdown 期间完成时，未启动的 lease 会 fenced release；release 也受最终关闭期限约束。最终期限到达后全部 abort 并 join，再允许关闭 audit/DB；未知结果的 claim 只能等待 lease 到期。runner 被丢弃时也会 abort 自己持有的任务，避免后台继续认领。空队列和 claim 错误保留轮询退避。
 不允许先 claim 再等 semaphore，也不等待整批最慢任务。定时轮询保证最终发现，
@@ -307,13 +323,15 @@ wakeup.notify();
 可运行的双 consumer 示例（内存队列仅作适配演示）：
 
 ```bash
-RUST_LOG=info,aster_forge_tasks=trace cargo run -p aster_forge_tasks --features runtime --example consumer_wakeup
+RUST_LOG=info,aster_forge_tasks=trace cargo run -p aster_forge_tasks --features runtime-component --example consumer_wakeup
 ```
 
 新订阅不会重放旧通知；runner 每次启动必做 claim，因此启动前入队不会等计时器。
 它是进程内优化，不是跨进程消息总线或队列权威；其他进程写入仍通过有界 polling 发现。
-产品给 `TaskConsumer::name()` 提供静态 lane 名，`error_kind()` 提供安全、有界的错误分类。
-不要用用户输入、payload 或原始错误字符串作诊断字段。
+产品必须给 `TaskConsumer::name()` 提供静态 lane 名（没有默认值），`error_kind()` 提供安全、有界的错误分类。
+`TaskConsumer::Error` 是 `std::error::Error`：runner 在 DEBUG 记录它的错误链（`EscapedChain` 转义；文本属于产品，
+可能含个人数据），WARN 只带 `error_kind`。不要用用户输入、payload 作诊断字段。trait 方法返回
+`impl Future + Send`，实现里直接写 `async fn`，不需要 `async_trait`。
 
 不需要 OTLP collector 即可使用本地 tracing。定向过滤示例：
 
@@ -393,39 +411,32 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 
 ## Runtime worker
 
-`BackgroundTasks` 管理 tokio task handles 和 shutdown token。`run_periodic_task`、`run_dispatch_worker` 适合产品 runtime 层接入。
+`BackgroundTasks` 管理 tokio task handles 和 shutdown token。产品 runtime 层接入用 `run_periodic_task`、
+`TaskConsumer`（交给 `BackgroundTaskComponent::consumer`）和 `LeasedScheduledRuntimeConfig`。
+它们之下的零件（dispatch 退避、scheduled runner、heartbeat loop、jitter 计算）是 crate 私有的；
+`run_dispatch_worker`、`run_leased_background_tasks`、`dispatch_lanes` 和 `boxed_task_future` 已删除，没有产品调用
+（API 审计，#604）。
 
 接入时注意：
 
 - `BACKGROUND_TASKS_COMPONENT` 是稳定组件名，默认 API 可用，方便 database、mail、audit 这类 crate 声明 shutdown 依赖而不启用 runtime worker。
-- `BackgroundTasks`、`run_dispatch_worker(...)`、`run_leased_background_tasks(...)` 和 scheduled task runner 需要 `runtime` feature。
-- `background_task_component(...)`、`background_task_component_with_definitions(...)`、`background_task_component_from_shutdown(...)` 和 `background_task_component_with_definitions_from_shutdown(...)` 需要 `runtime-component` feature。
-- 产品启动时保存 `BackgroundTasks`。
-- 如果产品已经使用 `aster_forge_runtime::AsterRuntime` component 模式，优先使用 `background_task_component_with_definitions_from_shutdown(...)`，让 Forge 把 runtime shutdown token 传给 worker spawner。只有产品已经提前创建好 `BackgroundTasks` 时，才直接用 `background_task_component()` 或 `background_task_component_with_definitions()`。
-- 还没迁移到 component 模式的应用才需要直接调用 `shutdown().await`。
+- `BackgroundTasks`、`run_periodic_task` 和 leased scheduled runtime 需要 `runtime` feature；`BackgroundTaskComponent` 需要 `runtime-component` feature。
+- 一个组件一个名字：`BackgroundTaskComponent::new(name)`，再链式加 `.spawn(|stop| tasks)`（产品 worker，可多次）、
+  `.consumer(consumer, config)`（可多次）、`.definitions(iter)`（静态任务描述，可过滤：
+  `.definitions(TASKS.iter().filter(|task| task.kind == Kind::Cleanup))`）和 `.after_service()`。旧的四个
+  `background_task_component*` 构造器及其四个类型已删除（#607）。
+- 注册到 `AsterRuntime::builder().component(..)` 时 worker 立即启动，停止 token 是 runtime 的 shutdown token；
+  `.after_service()` 换成组件自己的 token，到组件关机阶段才取消，给服务停止期间仍要运行的进程维护任务用。
+  产品测试可以把同一个组件 `register_bundle` 进一个 `RuntimeComponentRegistry` 来检查组件图，没有服务，
+  worker 在关机阶段停止。
 - periodic task 的记录逻辑由产品传入 hook。
 - panic outcome 由产品决定如何持久化。
-- `periodic_sleep_duration` 对零间隔钳到 1 秒下限（与 dispatch worker 的 `effective_dispatch_base_interval` 一致），防止配置事故让 runner 热 spin、scheduled 版打爆数据库；非零的亚秒间隔不干预（快速测试、内存轮询是合法用法）。
+- periodic 和 scheduled 的睡眠时长对零间隔钳到 1 秒下限，防止配置事故让 runner 热 spin、scheduled 版打爆数据库；非零的亚秒间隔不干预（快速测试、内存轮询是合法用法）。
 - `BackgroundTasks::shutdown` 会 drain 所有 worker 句柄：panic 退出的 worker 逐条记 `aster_forge_logging::error!`（panic hook 之外补一层任务组上下文）；被 `abort_all` 取消的 worker 不逐条记日志，但 grace 超时时 shutdown 会记录一次组级 `aster_forge_logging::warn!`。
 
-多实例服务如果有一组 process-level singleton worker，优先使用
-`run_leased_background_tasks(...)`，不要在产品侧重复手写
-`run_runtime_lease_supervisor(..., |tasks| tasks.shutdown())` 胶水：
-
-```rust
-aster_forge_tasks::run_leased_background_tasks(
-    lease_store.clone(),
-    // `instance`：进程启动时 `RuntimeId::generate()` 生成一次的 runtime id。
-    aster_forge_runtime::RuntimeLeaseConfig::new(BACKGROUND_TASKS_LEASE, instance), // `ReverseDns`
-    shutdown_token,
-    move |leased_shutdown_token, fence| {
-        spawn_singleton_runtime_background_tasks(state.clone(), leased_shutdown_token, fence)
-    },
-)
-.await;
-```
-
-产品仍然负责 lease id、owner id、store、具体 worker 列表和每个 worker 的业务函数。Forge 只保证获得 lease 后启动 `BackgroundTasks`，并在失去 lease、本地 deadline 到达或进程 shutdown 时按统一规则关闭这组 worker。start 闭包收到的 `RuntimeLeaseFence` 属于本次获得，破坏性 worker 用它保护写入（见 [`aster_forge_runtime` 文档“用 fence 保护破坏性任务”](/crates/aster_forge_runtime/#用-fence-保护破坏性任务)）。
+多实例服务的 process-level singleton worker 和定时任务都走 `LeasedScheduledRuntimeConfig::run`（见下文
+「Scheduled task」）：它获得 runtime lease 后启动 `BackgroundTasks`，失去 lease、本地 deadline 到达或进程
+shutdown 时按统一规则关闭这组 worker。
 
 ## Dedupe Key
 
@@ -538,12 +549,12 @@ assert!(!runner.take());
 
 ## Scheduled Task Catalog
 
-`run_scheduled_periodic_task` 是比普通 `run_periodic_task` 更适合多实例服务的周期任务入口。它会：
+`LeasedScheduledRuntimeConfig` 里每个 `runtime.scheduled(...)` 任务由 Forge 的 scheduled runner（crate 私有）执行，是比普通 `run_periodic_task` 更适合多实例服务的周期任务入口。它会：
 
 - runner 启动时通过 `ScheduledTaskStore::ensure_scheduled_task` 确保 catalog row 存在（失败则下一 tick 重试），之后不再每个 tick 都确认（#449）。claim 没拿到时再确认一次：row 被删掉的话会重新插入，并在同一个 tick 里认领。
 - 用 `ScheduledTaskStore::claim_scheduled_task` 原子 claim 当前 due firing。
 - 只有 claim 成功的进程执行业务函数。
-- 业务函数执行期间，runner 按 `scheduled_claim_renew_interval(claim_ttl)`（TTL 的三分之一，下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
+- 业务函数执行期间，runner 按 claim TTL 的三分之一（下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
 - 记录结果后用 `complete_scheduled_task` 推进 `next_run_at`（store 完成时的读数加上任务的 interval）并释放 claim。
 - 如果进程在执行中崩溃，续约随之停止，其他进程会在 `claim_ttl` 过期后重新 claim——崩溃恢复语义不变。
 
@@ -590,6 +601,8 @@ let config = aster_forge_tasks::LeasedScheduledRuntimeConfig::new(
 .lease_ttl(Duration::from_secs(30))
 .lease_renew_interval(Duration::from_secs(10))
 .lease_standby_retry_interval(Duration::from_secs(5));
+// The group's runner status, for the product's role health (one per group, made by Forge).
+let scheduler_status = config.status();
 
 config
     .run(shutdown_token, |runtime| {
@@ -631,7 +644,7 @@ group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一
 
 `runtime.singleton_worker(...)` 只用于确实需要全局单 owner 的常驻维护。普通持久化任务消费者必须独立启动，不能放进这个组，否则扩副本仍然只有一个进程消费。`runtime.scheduled(...)` 适合 mail outbox dispatch、audit cleanup、health check 这类固定周期任务。
 
-`run_scheduled_periodic_task` 是低阶 primitive，只有在产品已经自己管理 runtime lease 和 `BackgroundTasks` group 时才应该直接用。常规产品入口不要手写 owner id、lease supervisor、scheduled task registrar 这类 glue。
+scheduled runner 不再公开（`run_scheduled_periodic_task`、`ScheduledPeriodicTask`、`run_scheduled_claim_renewal_loop`、`scheduled_claim_renew_interval` 都是 crate 私有的）：产品入口不要手写 owner id、lease supervisor、scheduled task registrar 这类 glue。
 
 ### Scheduled task 表
 
@@ -734,31 +747,20 @@ Drive 那类更复杂的后台生成任务，比如缩略图、预览、离线�
 推荐入口形态：
 
 ```rust
-fn register_runtime_task_descriptors(registry: &mut aster_forge_runtime::RuntimeComponentRegistry) {
-    for task in registered_system_runtime_tasks() {
-        registry.component_task(
-            aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
-            aster_forge_runtime::RuntimeComponentKind::Tasks,
-            task.wire_value,
-            task.display_name,
-        );
-    }
-}
-
 aster_forge_runtime::AsterRuntime::builder()
-    .component(aster_forge_tasks::background_task_component_with_definitions_from_shutdown(
-        registered_runtime_tasks(),
-        |shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token),
-    ));
+    .component(
+        aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
+            .definitions(registered_runtime_tasks())
+            .spawn(move |stop| spawn_runtime_background_tasks(state.clone(), stop)),
+    );
 ```
 
 这让 Forge 持有通用生命周期：组件名、shutdown phase、取消 token、等待 worker 退出、超时 abort 和 shutdown report。产品只保留任务目录、调度策略、具体 worker body 和运行结果持久化。
 
 如果产品需要在 runtime descriptor 里暴露任务目录，应该先用
-`runtime_task_registry!` 生成 `RuntimeTaskDefinition` 目录，再接
-`background_task_component_with_definitions_from_shutdown(...)`。不要在产品侧再写一层只循环
-`wire_value/display_name` 的 registrar，也不要为了拿 runtime shutdown token 自己实现
-`AsterRuntimeComponent`。
+`runtime_task_registry!` 生成 `RuntimeTaskDefinition` 目录，再交给 `.definitions(..)`（一个组只挂目录的一部分时
+在迭代器上过滤）。不要在产品侧再写一层只循环 `wire_value/display_name` 的 registrar，也不要为了拿 runtime
+shutdown token 自己实现 `AsterRuntimeComponent`。
 
 ## Step 状态
 

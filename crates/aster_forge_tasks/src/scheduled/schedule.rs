@@ -6,10 +6,7 @@ mod observed_lease_store;
 mod run;
 
 pub use leased::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
-pub use run::{
-    ScheduledPeriodicTask, run_scheduled_claim_renewal_loop, run_scheduled_periodic_task,
-    scheduled_claim_renew_interval,
-};
+pub(crate) use run::{ScheduledPeriodicTask, run_scheduled_periodic_task};
 
 use std::time::Duration;
 

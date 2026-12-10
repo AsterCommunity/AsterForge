@@ -216,7 +216,7 @@ pub fn claim_limit_to_u64(limit: usize) -> u64 {
 ///
 /// Claimed task batches are already capacity-checked by lane claiming. This helper only preserves
 /// the product's requested upper bound while letting independent task futures finish out of order.
-pub async fn run_with_concurrency_limit<T, O, F, Fut>(
+pub(crate) async fn run_with_concurrency_limit<T, O, F, Fut>(
     items: Vec<T>,
     limit: usize,
     handler: F,
@@ -231,51 +231,6 @@ where
         .await
 }
 
-/// Runs lane dispatchers concurrently and aggregates lane statistics.
-///
-/// If one or more lanes fail, the first error is returned after all lanes have completed. This
-/// mirrors the existing Yggdrasil and Drive behavior: independent lanes are allowed to finish, then
-/// the dispatch pass reports the first lane failure to the caller.
-///
-/// # Errors
-///
-/// Returns the dispatcher error from the first lane that does not complete successfully.
-pub async fn dispatch_lanes<Kind, Lane, Error, F, Fut>(
-    lane_configs: Vec<TaskLaneConfig<Kind, Lane>>,
-    lane_parallelism: usize,
-    dispatch_lane: F,
-) -> std::result::Result<DispatchStats, Error>
-where
-    Kind: Send + Sync + 'static,
-    Lane: Send + Sync,
-    F: FnMut(TaskLaneConfig<Kind, Lane>) -> Fut,
-    Fut: Future<Output = std::result::Result<DispatchStats, Error>>,
-{
-    let lane_results = stream::iter(lane_configs.into_iter().map(dispatch_lane))
-        .buffer_unordered(lane_parallelism.max(1))
-        .collect::<Vec<_>>()
-        .await;
-    let mut stats = DispatchStats::default();
-    let mut first_error = None;
-
-    for result in lane_results {
-        match result {
-            Ok(lane_stats) => stats.add(lane_stats),
-            Err(error) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-        }
-    }
-
-    if let Some(first_error) = first_error {
-        return Err(first_error);
-    }
-
-    Ok(stats)
-}
-
 /// Runs an already claimed task batch and aggregates task execution outcomes.
 ///
 /// The batch is sorted before execution so products can preserve stable created-at/id ordering
@@ -284,7 +239,7 @@ where
 /// # Errors
 ///
 /// Returns the handler error from a claimed task that does not complete successfully.
-pub async fn run_claimed_task_batch<T, SortKey, Error, SortFn, HandlerFn, HandlerFut>(
+pub(crate) async fn run_claimed_task_batch<T, SortKey, Error, SortFn, HandlerFn, HandlerFut>(
     mut claimed_tasks: Vec<T>,
     sort_key: SortFn,
     handler: HandlerFn,

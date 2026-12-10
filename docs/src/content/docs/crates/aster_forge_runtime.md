@@ -337,7 +337,7 @@ runtime 负责补上 phase 名称：报告里 `StartupPhaseStatus::Failed` / `Sk
 
 更专门的公共 crate 可以在此基础上继续提供领域组件，例如：
 
-- `aster_forge_tasks::background_task_component_with_definitions_from_shutdown(...)`
+- `aster_forge_tasks::BackgroundTaskComponent`
 - `aster_forge_runtime::database_component_after(...)`
 
 entrypoint 里可以直接注册这些 component：
@@ -345,10 +345,11 @@ entrypoint 里可以直接注册这些 component：
 ```rust
 AsterRuntime::builder()
     .component(http_component)
-    .component(aster_forge_tasks::background_task_component_with_definitions_from_shutdown(
-        registered_runtime_tasks(),
-        |shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token),
-    ))
+    .component(
+        aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
+            .definitions(registered_runtime_tasks())
+            .spawn(|shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token)),
+    )
     .component(mail_outbox)
     .component(aster_forge_runtime::database_component_after(...));
 ```
@@ -412,7 +413,7 @@ registry.component_shutdown_once(
 );
 ```
 
-这些 shortcut 是给 shared crate 实现 component 时使用的低层 API。产品侧优先调用 `aster_forge_runtime::database_component_after(...)`、`aster_forge_tasks::background_task_component_with_definitions_from_shutdown(...)` 这类领域 component factory，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
+这些 shortcut 是给 shared crate 实现 component 时使用的低层 API。产品侧优先调用 `aster_forge_runtime::database_component_after(...)`、`aster_forge_tasks::BackgroundTaskComponent` 这类领域 component，不要在入口里重复写 shutdown 注册逻辑，也不要为了拿 runtime shutdown token 自己实现一层 `AsterRuntimeComponent`。
 
 边界约定：
 

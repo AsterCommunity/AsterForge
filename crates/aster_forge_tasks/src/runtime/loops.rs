@@ -22,150 +22,6 @@ use tokio_util::sync::CancellationToken;
 
 /// Default grace period used when shutting down background workers.
 pub const BACKGROUND_TASK_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
-/// Minimum backoff used after a dispatch iteration returns an error.
-pub const BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP: Duration = Duration::from_secs(5);
-
-/// Reason a dispatch loop is about to run an iteration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BackgroundTaskDispatchTrigger {
-    /// Initial run immediately after worker startup.
-    Startup,
-    /// Regular timer-based polling.
-    Timer,
-    /// Product wakeup signal, usually emitted after enqueueing a task.
-    Wakeup,
-}
-
-impl BackgroundTaskDispatchTrigger {
-    /// Returns the stable lowercase name logged as `trigger`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Startup => "startup",
-            Self::Timer => "timer",
-            Self::Wakeup => "wakeup",
-        }
-    }
-}
-
-/// Activity summary returned by one dispatch iteration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackgroundTaskDispatchIteration {
-    has_activity: bool,
-    failed: bool,
-}
-
-impl BackgroundTaskDispatchIteration {
-    /// Creates an idle dispatch iteration.
-    #[must_use]
-    pub const fn idle() -> Self {
-        Self {
-            has_activity: false,
-            failed: false,
-        }
-    }
-
-    /// Creates a dispatch iteration that claimed or completed work.
-    #[must_use]
-    pub const fn active() -> Self {
-        Self {
-            has_activity: true,
-            failed: false,
-        }
-    }
-
-    /// Creates a dispatch iteration that failed.
-    #[must_use]
-    pub const fn failed() -> Self {
-        Self {
-            has_activity: false,
-            failed: true,
-        }
-    }
-
-    /// Returns whether the iteration performed task work.
-    #[must_use]
-    pub const fn has_activity(self) -> bool {
-        self.has_activity
-    }
-
-    /// Returns whether the iteration failed.
-    #[must_use]
-    pub const fn failed_to_dispatch(self) -> bool {
-        self.failed
-    }
-
-    /// Returns the stable lowercase name logged as the iteration's `outcome`: `"failed"`,
-    /// `"active"` or `"idle"`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        if self.failed {
-            "failed"
-        } else if self.has_activity {
-            "active"
-        } else {
-            "idle"
-        }
-    }
-}
-
-/// Adaptive idle backoff for background task dispatch workers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BackgroundTaskDispatchBackoff {
-    idle_interval: Duration,
-    last_error: bool,
-}
-
-impl BackgroundTaskDispatchBackoff {
-    /// Creates a dispatch backoff state using the current runtime intervals.
-    #[must_use]
-    pub fn new(base_interval: Duration, max_interval: Duration) -> Self {
-        Self {
-            idle_interval: effective_dispatch_base_interval(base_interval, max_interval),
-            last_error: false,
-        }
-    }
-
-    /// Returns the sleep duration for the next dispatch loop wait.
-    #[must_use]
-    pub fn sleep_duration(&self, base_interval: Duration, max_interval: Duration) -> Duration {
-        let base_interval = effective_dispatch_base_interval(base_interval, max_interval);
-        let max_interval = effective_dispatch_max_interval(base_interval, max_interval);
-        if self.last_error {
-            return base_interval.max(BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP);
-        }
-        self.idle_interval.max(base_interval).min(max_interval)
-    }
-
-    /// Records the last dispatch iteration and updates the idle/error backoff state.
-    pub fn record_iteration(
-        &mut self,
-        trigger: BackgroundTaskDispatchTrigger,
-        iteration: BackgroundTaskDispatchIteration,
-        base_interval: Duration,
-        max_interval: Duration,
-    ) {
-        let base_interval = effective_dispatch_base_interval(base_interval, max_interval);
-        let max_interval = effective_dispatch_max_interval(base_interval, max_interval);
-        if iteration.failed {
-            self.idle_interval = base_interval;
-            self.last_error = true;
-            return;
-        }
-        if iteration.has_activity || matches!(trigger, BackgroundTaskDispatchTrigger::Wakeup) {
-            self.idle_interval = base_interval;
-            self.last_error = false;
-            return;
-        }
-        self.idle_interval = self
-            .idle_interval
-            .max(base_interval)
-            .saturating_mul(2)
-            .min(max_interval);
-        self.last_error = false;
-    }
-}
-
 /// Shutdown-aware collection of spawned background workers.
 pub struct BackgroundTasks {
     shutdown_token: CancellationToken,
@@ -272,37 +128,6 @@ impl Default for BackgroundTasks {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Runs a singleton background task group behind a Forge runtime lease.
-///
-/// This helper keeps the repeated product glue in one place: acquire a
-/// process-level singleton lease, start a [`BackgroundTasks`] group with the
-/// lease-scoped shutdown token, and shut that group down when the lease is lost,
-/// its local deadline passes, or the process is terminating. The start closure
-/// also receives the acquisition's [`aster_forge_runtime::RuntimeLeaseFence`]
-/// for workers that guard destructive writes with it. Products still own the
-/// lease id, lease store, worker list, and runtime owner id.
-pub async fn run_leased_background_tasks<Store, StartFn>(
-    store: Store,
-    config: aster_forge_runtime::RuntimeLeaseConfig,
-    shutdown_token: CancellationToken,
-    start_background_tasks: StartFn,
-) where
-    Store: aster_forge_runtime::RuntimeLeaseStore,
-    StartFn:
-        FnMut(CancellationToken, aster_forge_runtime::RuntimeLeaseFence) -> BackgroundTasks + Send,
-{
-    aster_forge_runtime::run_runtime_lease_supervisor(
-        store,
-        config,
-        shutdown_token,
-        start_background_tasks,
-        |background_tasks| async move {
-            background_tasks.shutdown().await;
-        },
-    )
-    .await;
 }
 
 /// Product callbacks used by panic-protected recorded task iterations.
@@ -432,7 +257,7 @@ pub async fn run_periodic_task<
 /// edge-triggered on `clock_failures` (one per task loop: WARN at the first, DEBUG while it lasts,
 /// INFO once readable again), and the outcome is not recorded; the iteration itself still runs.
 /// The iteration runs inside a `periodic_task` span named by `task_name`.
-pub async fn run_recorded_task_iteration<
+pub(crate) async fn run_recorded_task_iteration<
     Name,
     State,
     TaskFn,
@@ -492,106 +317,6 @@ pub async fn run_recorded_task_iteration<
     .await;
 }
 
-/// Runs a wakeable dispatch loop with adaptive idle backoff.
-///
-/// Product crates provide the wakeup future and one dispatch iteration closure. The iteration
-/// closure is responsible for claim/execute logic, panic recovery if desired, metrics, and
-/// persistence of runtime task history.
-pub async fn run_dispatch_worker<State, BaseFn, MaxFn, WakeFn, WakeFut, DispatchFn, DispatchFut>(
-    task_name: &'static str,
-    shutdown_token: CancellationToken,
-    state: State,
-    base_interval_fn: BaseFn,
-    max_interval_fn: MaxFn,
-    wakeup: WakeFn,
-    dispatch_iteration: DispatchFn,
-) where
-    State: Clone + Send + Sync + 'static,
-    BaseFn: Fn(&State) -> Duration + Send + Sync + 'static,
-    MaxFn: Fn(&State) -> Duration + Send + Sync + 'static,
-    WakeFn: Fn(State) -> WakeFut + Send + Sync + 'static,
-    WakeFut: Future<Output = ()> + Send,
-    DispatchFn: Fn(State, CancellationToken) -> DispatchFut + Send + Sync + 'static,
-    DispatchFut: Future<Output = BackgroundTaskDispatchIteration> + Send,
-{
-    let mut backoff =
-        BackgroundTaskDispatchBackoff::new(base_interval_fn(&state), max_interval_fn(&state));
-    if shutdown_token.is_cancelled() {
-        return;
-    }
-    let iteration = run_dispatch_iteration(
-        task_name,
-        dispatch_iteration(state.clone(), shutdown_token.clone()),
-    )
-    .await;
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Startup,
-        iteration,
-        base_interval_fn(&state),
-        max_interval_fn(&state),
-    );
-
-    loop {
-        let sleep_duration =
-            backoff.sleep_duration(base_interval_fn(&state), max_interval_fn(&state));
-        let trigger = tokio::select! {
-            biased;
-            () = shutdown_token.cancelled() => break,
-            () = wakeup(state.clone()) => BackgroundTaskDispatchTrigger::Wakeup,
-            () = tokio::time::sleep(sleep_duration) => BackgroundTaskDispatchTrigger::Timer,
-        };
-
-        if shutdown_token.is_cancelled() {
-            break;
-        }
-
-        let iteration = run_dispatch_iteration(
-            task_name,
-            dispatch_iteration(state.clone(), shutdown_token.clone()),
-        )
-        .await;
-        backoff.record_iteration(
-            trigger,
-            iteration,
-            base_interval_fn(&state),
-            max_interval_fn(&state),
-        );
-    }
-}
-
-/// Runs one dispatch iteration inside its `periodic_task` span and logs how it ended.
-async fn run_dispatch_iteration(
-    task_name: &'static str,
-    iteration: impl Future<Output = BackgroundTaskDispatchIteration>,
-) -> BackgroundTaskDispatchIteration {
-    async {
-        let started = Instant::now();
-        let iteration = iteration.await;
-        let elapsed_ms = duration_to_u64_millis_saturating(started.elapsed());
-        // An idle poll repeats every interval: TRACE (#294 P6).
-        if iteration.has_activity() || iteration.failed_to_dispatch() {
-            aster_forge_logging::debug!(
-                outcome = iteration.as_str(),
-                elapsed_ms,
-                "periodic task iteration finished"
-            );
-        } else {
-            aster_forge_logging::trace!(
-                outcome = iteration.as_str(),
-                elapsed_ms,
-                "periodic task iteration finished"
-            );
-        }
-        iteration
-    }
-    .instrument(aster_forge_logging::span!(
-        INFO,
-        "periodic_task",
-        task = task_name
-    ))
-    .await
-}
-
 /// Returns a periodic delay with bounded positive jitter.
 ///
 /// A zero base interval would hot-spin the runner loop — and, for scheduled
@@ -601,7 +326,10 @@ async fn run_dispatch_iteration(
 /// choice (fast tests, high-frequency in-memory polls), not the accident this
 /// floor guards against.
 #[must_use]
-pub fn periodic_sleep_duration(base_interval: Duration, jitter_cap: Option<Duration>) -> Duration {
+pub(crate) fn periodic_sleep_duration(
+    base_interval: Duration,
+    jitter_cap: Option<Duration>,
+) -> Duration {
     let base_interval = if base_interval.is_zero() {
         Duration::from_secs(1)
     } else {
@@ -624,31 +352,10 @@ pub fn periodic_sleep_duration(base_interval: Duration, jitter_cap: Option<Durat
 
 /// Returns the effective jitter cap for one periodic interval.
 #[must_use]
-pub fn effective_jitter_cap(base_interval: Duration, jitter_cap: Duration) -> Duration {
+pub(crate) fn effective_jitter_cap(base_interval: Duration, jitter_cap: Duration) -> Duration {
     let bounded_ms =
         u128_to_u64_saturating(base_interval.as_millis().min(u128::from(u64::MAX))) / 10;
     jitter_cap.min(Duration::from_millis(bounded_ms))
-}
-
-/// Returns the effective dispatch base interval, enforcing a one-second minimum.
-#[must_use]
-pub fn effective_dispatch_base_interval(
-    base_interval: Duration,
-    _max_interval: Duration,
-) -> Duration {
-    if base_interval.is_zero() {
-        return Duration::from_secs(1);
-    }
-    base_interval
-}
-
-/// Returns the effective maximum dispatch interval.
-#[must_use]
-pub fn effective_dispatch_max_interval(
-    base_interval: Duration,
-    max_interval: Duration,
-) -> Duration {
-    max_interval.max(base_interval)
 }
 
 pub(crate) fn panic_payload_message(panic: &Box<dyn Any + Send>) -> String {
