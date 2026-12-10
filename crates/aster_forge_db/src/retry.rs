@@ -65,7 +65,7 @@ impl RetryConfig {
     /// once, even when every pool connection is waiting. From the deadline on the attempt never
     /// commits: it rolls back even if its callback returns `Ok` (it swallowed the cancelled
     /// statement's error, or it waited off the database), and the runner returns
-    /// [`DbError::PastDeadline`] and retries no more. The cancel reaches only this transaction's
+    /// [`crate::DbError::PastDeadline`] and retries no more. The cancel reaches only this transaction's
     /// session: the runner holds its connection until the transaction ends. Each cancel opens a
     /// connection of its own, so the server needs headroom: room for as many cancels as
     /// transactions with a deadline may be cut at once, above the sum of every process's pool
