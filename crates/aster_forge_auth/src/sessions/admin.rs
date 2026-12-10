@@ -115,7 +115,8 @@ impl AccountStore {
     /// Locks a deleted account for an administrator, and the account acting on it, in ascending
     /// id order, judging the actor exactly as [`Self::lock_for_admin`] does: for the release of
     /// its name (`AccountFlows::release_deleted_name_in`). A live or unknown target is
-    /// [`DeletedAdminLock::NotDeleted`].
+    /// [`DeletedAdminLock::NotDeleted`]; a live one stays locked until the transaction ends (in
+    /// the same order, so no cycle): end it promptly.
     ///
     /// # Errors
     ///

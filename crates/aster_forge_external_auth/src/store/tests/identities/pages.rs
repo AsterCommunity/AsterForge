@@ -173,3 +173,81 @@ pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
 }
 
 // --- Backends ------------------------------------------------------------------------------------
+
+/// An offer another sign-in holds (its pending flow locked, as a step locks it) is skipped, not
+/// waited for: the account's deletion goes on at once and leaves that offer to expire (it links
+/// nobody: a link needs the live account's lock). `PostgreSQL` and `MySQL`; on `SQLite` the
+/// writer lock serializes the two transactions anyway.
+pub(super) async fn a_held_offer_is_skipped(backend: Backend) {
+    use super::super::flows::{PENDING_TABLE, pending_flow};
+    use crate::testing::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let (store, flows) = stores(&db, clock.clone()).await;
+    let (flow, _) = pending_flow(&db, &flows, "held-offer").await;
+    db.execute_sql(&format!(
+        "UPDATE {PENDING_TABLE} SET offer_account_id = {}, offer_basis = 'password' \
+         WHERE flow_hash = '{}'",
+        ALICE.get(),
+        flow.as_str()
+    ))
+    .await
+    .expect("offer");
+    let other = independent_connections(&database, 1)
+        .await
+        .pop()
+        .expect("a second pool");
+    let (locked, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let holder = tokio::spawn({
+        let (locked, release, flow) = (locked.clone(), release.clone(), flow.clone());
+        async move {
+            let held: Outcome<()> = with_transaction(&AuthConnection::new(&other), async |auth| {
+                let txn = auth.transaction();
+                txn.execute_sql(&format!(
+                    "SELECT flow_hash FROM {PENDING_TABLE} WHERE flow_hash = '{}' FOR UPDATE",
+                    flow.as_str()
+                ))
+                .await
+                .expect("lock the flow");
+                locked.notify_one();
+                release.notified().await;
+                Ok(())
+            })
+            .await;
+            held.expect("the holder");
+            other.close().await.expect("close");
+        }
+    });
+    locked.notified().await;
+    let accounts = accounts_of(&db).await;
+    let deleted = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        with_transaction(&AuthConnection::new(&db), async |auth| {
+            let held = hold(&accounts, auth, ALICE).await.advance::<Identity>();
+            store.delete_account_in(held.auth()).await
+        }),
+    )
+    .await
+    .expect("the deletion does not wait for the held offer");
+    deleted.expect("delete account");
+    release.notify_one();
+    holder.await.expect("holder");
+    let offers = db
+        .query_all_raw(sea_orm::Statement::from_string(
+            db.get_database_backend(),
+            format!("SELECT flow_hash FROM {PENDING_TABLE} WHERE offer_account_id IS NOT NULL"),
+        ))
+        .await
+        .expect("offers");
+    assert_eq!(
+        offers.len(),
+        1,
+        "the held offer was skipped, left to expire"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

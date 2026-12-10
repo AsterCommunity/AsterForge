@@ -119,6 +119,27 @@ pub(super) const TABLES: [(&str, Class); 17] = [
     ),
 ];
 
+/// Columns named like an account key that are not one: a runtime instance, a task's or a mail's
+/// claimer, a provider's subject.
+const NOT_ACCOUNTS: [(&str, &str); 5] = [
+    ("aster_forge_runtime_leases", "owner_id"),
+    ("aster_forge_scheduled_tasks", "claim_owner_id"),
+    ("aster_forge_mail_outbox", "claimed_by"),
+    ("aster_forge_external_auth_identities", "subject"),
+    ("aster_forge_external_auth_pending_flows", "subject"),
+];
+
+/// Whether `column` is named like a key of an account.
+fn looks_like_an_account(column: &str) -> bool {
+    column == "account_id"
+        || column.ends_with("_account_id")
+        || column == "user_id"
+        || column.ends_with("_by")
+        || column.ends_with("owner_id")
+        || column.starts_with("subject")
+        || column == "entity_id"
+}
+
 /// Every table in every crate's `SQLite` schema snapshot, with its columns.
 fn snapshot_tables() -> BTreeMap<String, BTreeSet<String>> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -179,4 +200,44 @@ fn every_table_is_classified() {
             );
         }
     }
+}
+
+/// A column named like an account key in a classified table is one of its classified columns, or
+/// known not to be an account's: a new account column of an existing table fails here.
+#[test]
+fn every_account_like_column_is_classified() {
+    let tables = snapshot_tables();
+    let classified: BTreeMap<&str, &[&str]> = TABLES
+        .iter()
+        .map(|(table, class)| {
+            let columns = match class {
+                Class::AccountOwned(columns, _) | Class::ReferencesAccountAsActor(columns, _) => {
+                    *columns
+                }
+                Class::NoAccountData(_) => &[][..],
+            };
+            (*table, columns)
+        })
+        .collect();
+    let mut found = 0;
+    for (table, columns) in &tables {
+        for column in columns
+            .iter()
+            .filter(|column| looks_like_an_account(column))
+        {
+            found += 1;
+            let listed = classified
+                .get(table.as_str())
+                .is_some_and(|listed| listed.contains(&column.as_str()))
+                || NOT_ACCOUNTS.contains(&(table.as_str(), column.as_str()));
+            assert!(
+                listed,
+                "{table}.{column} looks like an account's: classify it"
+            );
+        }
+    }
+    assert!(
+        found >= 10,
+        "the scan finds the known account-like columns ({found})"
+    );
 }
