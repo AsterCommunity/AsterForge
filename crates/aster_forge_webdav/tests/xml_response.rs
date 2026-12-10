@@ -30,10 +30,12 @@ fn multistatus_preserves_response_propstat_and_property_order() {
                                 dav_element("displayname").into(),
                                 dav_element("getetag").into(),
                             ],
+                            error: None,
                         },
                         DavPropStat {
                             status: StatusCode::NOT_FOUND.as_u16(),
                             properties: vec![dav_element("quota-used-bytes").into()],
+                            error: None,
                         },
                     ],
                 ),
