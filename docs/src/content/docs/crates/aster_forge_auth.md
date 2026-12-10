@@ -784,7 +784,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O33 | 改密码之后，之前发出的重置链接还能用 | 防 | 同一个事务里按用途结束重置链接；其他用途的链接保留 | `a_change_keeps_this_session_and_ends_the_rest` |
 | O34 | 改密码之后，其他设备仍然登录着 | 防 | 会话版本加一，其他浏览器会话、启动器的 bearer 会话、等第二因子的登录和产品绑定版本的凭据都结束，只有改密码的会话接续到新版本；旧的 refresh token 回答"已结束"，不会被当作重放把接续的会话撤掉；在改之前会话已被结束的证明不能再改 | `a_change_keeps_this_session_and_ends_the_rest`、`a_change_ends_every_other_way_in`、`a_change_after_sessions_ended_is_refused` |
 | O35 | 被盗的会话把地址改成攻击者的，再去重置密码 | 防 | 新地址要求近期登录；确认要新地址邮箱里的链接，并且在同一个账号的会话里打开；确认后给旧地址寄通知。剩余：登录 10 分钟内被盗、而且攻击者控制新地址邮箱的会话仍能改，主人从通知里得知。自助改邮箱时让会话版本加一挡不住这个剩余风险（攻击者就在当前会话里），真正起作用的是寄给旧地址的通知 | `a_new_address_needs_a_recent_sign_in`、`only_the_accounts_session_confirms`、`a_change_is_confirmed_in_the_accounts_session` |
-| O36 | 用改邮箱探测某个地址是否已注册 | 防 | 空闲和被占用的地址回答一样；写入一样（同一种按地址计的额度槽、待确认地址、一条链接），只有邮件内容不同，地址主人收到的通知不提任何账号；申请时判断是否被占用用不加锁的读，主人账号行被锁着时申请也不会等，耗时与是否被占用无关 | `a_taken_address_answers_alike`、`a_held_owner_row_does_not_delay_a_request` |
+| O36 | 用改邮箱探测某个地址是否已注册 | 防 | 空闲和被占用的地址回答一样；写入一样（同一种按地址计的额度槽、待确认地址、一条链接），只有邮件内容不同，地址主人收到的通知不提任何账号；申请时判断是否被占用用不加锁的读，主人账号行被锁着时申请也不会等，耗时与是否被占用无关。这个读可能是旧的：竞争时链接可能寄到一个刚被别人拿走的地址，但链接对那个地址的主人没用（确认需要申请人的会话，并用加锁的读再查一次） | `a_taken_address_answers_alike`、`a_held_owner_row_does_not_delay_a_request` |
 | O37 | 待确认的改邮箱占住别人的地址 | 防 | 待确认地址不占用任何东西（没有索引），确认时才用加锁的读检查是否空闲 | `an_address_taken_meanwhile_spends_the_link` |
 | O38 | 入侵者开始的改邮箱活过主人的重置 | 防 | 重置清掉待确认地址和所有链接，并调用产品的 `account_recovered_in` 清掉产品自己的待办 | `a_reset_ends_a_pending_change` |
 | O39 | 别人确认了改邮箱的链接（邮件扫描器、没有这个账号会话的浏览器、别的账号） | 防 | 确认需要链接所属账号自己的会话 | `only_the_accounts_session_confirms` |
