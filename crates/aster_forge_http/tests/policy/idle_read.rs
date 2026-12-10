@@ -191,7 +191,7 @@ async fn with_both_timers_disabled_a_stalled_body_waits() {
     let mut next = Box::pin(response.chunk());
     let mut context = Context::from_waker(Waker::noop());
     assert!(next.as_mut().poll(&mut context).is_pending());
-    tokio::time::advance(Duration::from_secs(3600)).await;
+    tokio::time::advance(Duration::from_hours(1)).await;
     assert!(
         next.as_mut().poll(&mut context).is_pending(),
         "an hour later, still waiting"
