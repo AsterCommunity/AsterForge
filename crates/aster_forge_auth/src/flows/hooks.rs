@@ -1,5 +1,6 @@
 //! What the product does inside a flow's transaction: [`AccountHooks`].
 
+use crate::accounts::lifecycle::{AccountEvent, AdminChange, ExpiredRegistration, Permission};
 use std::future::Future;
 
 use aster_forge_audit::AuditLogCreate;
@@ -8,7 +9,6 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
-use super::admin::{AdminAction, AdminChange};
 use crate::accounts::{Account, DeletedAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
@@ -44,6 +44,16 @@ impl MailFlow {
             Self::EmailChange => "email_change",
         }
     }
+
+    /// The audited event of a mail of this flow.
+    pub(super) const fn event(self) -> AccountEvent {
+        match self {
+            Self::PasswordReset => AccountEvent::ResetMailed,
+            Self::Activation => AccountEvent::ActivationMailed,
+            Self::AddressTaken => AccountEvent::AddressTakenNoticed,
+            Self::EmailChange => AccountEvent::EmailChangeRequested,
+        }
+    }
 }
 
 /// A mail for [`AccountHooks::flow_mail`] to compose into the product's outbox row. Exhaustive,
@@ -67,7 +77,7 @@ pub enum FlowMail<'a> {
     /// ([`AddressNotice::to`]): by its owner's confirmation, or by an administrator. No link.
     EmailChanged(AddressNotice<'a>),
     /// A sign-in's email code, to the account's address
-    /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
+    /// (`AccountFlows::send_email_code_in`, feature `mfa`).
     EmailCode(CodeMail<'a>),
     /// The link that confirms an address for a sign-in through an external provider, to that
     /// address (the external sign-in's mail step, `crate::external`): no account yet. It names
@@ -295,112 +305,6 @@ impl std::fmt::Debug for CodeMail<'_> {
             .field("account", &self.account.id())
             .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
-    }
-}
-
-/// What [`AccountHooks::flow_audit`] composes an audit entry of. Exhaustive, as [`MailFlow`] is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccountEvent {
-    /// A password reset link was mailed.
-    ResetMailed,
-    /// An activation link was mailed.
-    ActivationMailed,
-    /// The owner of an address was told someone tried to register with it.
-    AddressTakenNoticed,
-    /// An account awaiting activation was activated: its address is proven.
-    Activated,
-    /// An activation link was tried with a wrong password (bounded by the sign-in backoff).
-    ActivationFailed,
-    /// A live activation link was refused (the account is no longer awaiting activation, is
-    /// disabled, has another address now, or the product does not admit it).
-    ActivationRefused,
-    /// The password was reset by a mailed link: the address is proven, the session version
-    /// moved, and the access review is due.
-    PasswordReset,
-    /// A reset removed what gave access without a sign-in (the account was unproven): the
-    /// product's [`AccountHooks::remove_credentials_in`] ran. Written with
-    /// [`Self::PasswordReset`].
-    CredentialsRemoved,
-    /// A reset link found live before the lock was refused under it (the account is disabled,
-    /// has another address now, is past its registration window, has no profile, the product
-    /// does not admit it, or password sign-in is off). The link is not
-    /// checked again before the refusal: it may have been spent or expired meanwhile.
-    ResetRefused,
-    /// The account changed its own password in one of its sessions
-    /// ([`AccountFlows::change_password`](super::AccountFlows::change_password)): every other
-    /// session and the reset links ended. The owner acted: [`FlowAudit::actor`] is `None`, as for
-    /// every event the owner causes, and the audit's account is who.
-    PasswordChanged,
-    /// An email change was asked for
-    /// ([`AccountFlows::request_email_change`](super::AccountFlows::request_email_change)): the
-    /// link went to the new address, or the notice to its owner, or nothing (that address's
-    /// allowance used up). One event for all three, as the answer is.
-    EmailChangeRequested,
-    /// A pending email change was cancelled by its account.
-    EmailChangeCancelled,
-    /// The account's address changed by its owner's confirmation: the new address is proven.
-    EmailChanged,
-    /// An external provider created the account (the external sign-in, `crate::external`),
-    /// without a password: proven when the provider is authoritative for the address, else
-    /// assumed.
-    CreatedThroughProvider,
-    /// A sign-in through a provider authoritative for the account's address, reporting it in this
-    /// sign-in's claims, proved it.
-    ProvenThroughProvider,
-    /// An external provider's identity was linked to the account, on the link page after a recent
-    /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail.
-    IdentityLinked,
-    /// A sign-in's email code was mailed
-    /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
-    EmailCodeSent,
-    /// An email change's link was refused under the lock (the account has another address or
-    /// change pending now, or the new address was taken meanwhile).
-    EmailChangeRefused,
-    /// An administrator changed the account ([`AccountFlows::administer_in`](super::AccountFlows::administer_in));
-    /// [`FlowAudit::actor`] is who.
-    Administered(AdminAction),
-    /// An administrative change was refused: the product's
-    /// [`AccountHooks::may_administer_in`] declined it, or the account takes no such change
-    /// (a temporary password for a disabled account). Nothing else was written.
-    AdministrationRefused(AdminAction),
-}
-
-impl AccountEvent {
-    /// A stable `snake_case` name for logs and metrics labels.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::ResetMailed => "reset_mailed",
-            Self::ActivationMailed => "activation_mailed",
-            Self::AddressTakenNoticed => "address_taken_noticed",
-            Self::Activated => "activated",
-            Self::ActivationFailed => "activation_failed",
-            Self::ActivationRefused => "activation_refused",
-            Self::PasswordReset => "password_reset",
-            Self::CredentialsRemoved => "credentials_removed",
-            Self::ResetRefused => "reset_refused",
-            Self::PasswordChanged => "password_changed",
-            Self::EmailChangeRequested => "email_change_requested",
-            Self::EmailChangeCancelled => "email_change_cancelled",
-            Self::EmailChanged => "email_changed",
-            Self::EmailChangeRefused => "email_change_refused",
-            Self::EmailCodeSent => "email_code_sent",
-            Self::CreatedThroughProvider => "created_through_provider",
-            Self::ProvenThroughProvider => "proven_through_provider",
-            Self::IdentityLinked => "identity_linked",
-            Self::Administered(action) => action.as_str(),
-            Self::AdministrationRefused(action) => action.refused_as_str(),
-        }
-    }
-
-    /// The event of a mail of `flow`.
-    pub(super) const fn mailed(flow: MailFlow) -> Self {
-        match flow {
-            MailFlow::PasswordReset => Self::ResetMailed,
-            MailFlow::Activation => Self::ActivationMailed,
-            MailFlow::AddressTaken => Self::AddressTakenNoticed,
-            MailFlow::EmailChange => Self::EmailChangeRequested,
-        }
     }
 }
 
@@ -641,15 +545,15 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// account table are `RESTRICT`): its profile row and anything else of the product's; write
     /// nothing new. Async, with the transaction, because only the product knows its own rows; it
     /// runs within the removal's deadline (the policy's
-    /// [`DeliveryDeadline`](super::DeliveryDeadline)). `false` keeps the account (something
-    /// was granted to it): the transaction rolls back, whatever the hook wrote. A kept account
-    /// stays awaiting activation for good: its window has ended, so no activation link is mailed
-    /// or accepted any more; an administrator activates or deletes it.
+    /// [`DeliveryDeadline`](super::DeliveryDeadline)). [`ExpiredRegistration::Keep`] keeps the
+    /// account (something was granted to it): the transaction rolls back, whatever the hook
+    /// wrote. A kept account stays awaiting activation for good: its window has ended, so no
+    /// activation link is mailed or accepted any more; an administrator activates or deletes it.
     fn remove_unactivated_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<ExpiredRegistration, Self::Error>> + Send;
 
     /// Removes what gives access to `account` without a sign-in, when a password reset of an
     /// unproven account completes, in its transaction at the last stage of the lock order
@@ -743,25 +647,25 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// Whether `actor` may delete `target`
     /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), as
     /// [`Self::may_administer_in`] decides a change: the product's rule (the last administrator,
-    /// an administrator), read under the administrator's lock. `false` refuses it: audited, and
-    /// nothing else written.
+    /// an administrator), read under the administrator's lock. [`Permission::Refused`] refuses
+    /// it: audited, and nothing else written.
     fn may_delete_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         target: &Account,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
 
     /// Whether `actor` may release the name of the deleted account `target`
     /// ([`AccountFlows::release_deleted_name_in`](super::AccountFlows::release_deleted_name_in)),
-    /// read under the administrator's lock. `false` refuses it: audited, and nothing else
-    /// written.
+    /// read under the administrator's lock. [`Permission::Refused`] refuses it: audited, and
+    /// nothing else written.
     fn may_release_name_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         target: &DeletedAccount,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
 
     /// Whether `actor` may make `change` to `target` (design §2.4): the product's rule, read
     /// under the administrator's lock, with the transaction at the `Account` stage. Read the
@@ -770,15 +674,16 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// sentinel lock, then a locking count), team or quota rules. `actor` is `None` for the
     /// server's command line, which access to the database authorizes. Asked once for each
     /// change of a batch, before any write, so `target` is the account as locked, not as the
-    /// batch's earlier changes leave it. One `false` refuses the whole batch: each refused change
-    /// is audited ([`AccountEvent::AdministrationRefused`]) and nothing else is written.
+    /// batch's earlier changes leave it. One [`Permission::Refused`] refuses the whole batch: each
+    /// refused change is audited ([`AccountEvent::AdministrationRefused`]) and nothing else is
+    /// written.
     fn may_administer_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         target: &Account,
         change: &AdminChange<'_>,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
 
     /// Whether running the whole transaction again may cure `error` (a deadlock in the product's
     /// statements, say). Three retries at most.

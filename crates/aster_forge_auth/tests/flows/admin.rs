@@ -1,12 +1,13 @@
 //! Administration (§3.7): every change under the administrator's lock, with the product's say,
 //! the session version, the reset links, the notices and the audit.
 
+use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_auth::credentials::{DEFAULT_MAX_PASSWORD_BYTES, NewPasswordHash};
-use aster_forge_auth::flows::{AdminOutcome, FlowError, OtherWaysIn};
+use aster_forge_auth::flows::{AdminOutcome, FlowError};
 use aster_forge_auth::mfa::{RecoveryCodeCount, SecondFactorBudget};
 use aster_forge_auth::sessions::{
     Actor, AdminLock, PasswordChangeProof, Recency, SessionProof, SessionTokens, Sessions,

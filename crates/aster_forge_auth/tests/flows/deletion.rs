@@ -2,12 +2,11 @@
 //! nothing that reaches the account, the product's purge task commits with it or not at all, the
 //! name is kept or released, and nothing deletes or hands over an account by itself.
 
+use aster_forge_auth::accounts::lifecycle::NameAfterDeletion;
 use std::num::NonZeroU32;
 
 use aster_forge_auth::accounts::{AccountStatus, DeletedAccount, DeletedLock};
-use aster_forge_auth::flows::{
-    AccountDeletion, FlowError, NameAfterDeletion, NameRelease, PasswordReset,
-};
+use aster_forge_auth::flows::{AccountDeletion, FlowError, NameRelease, PasswordReset};
 use aster_forge_auth::mfa::RecoveryCodeCount;
 use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock, Recency};
 use aster_forge_auth::stage::Mfa;
@@ -387,6 +386,11 @@ pub(super) async fn a_kept_name_is_released_on_demand(backend: Backend) {
             AccountEvent::Administered(AdminAction::ReleaseName),
         ],
         "each decision audited, a release once"
+    );
+    assert_eq!(
+        *world.hooks.0.audited_deleted.lock().expect("audited"),
+        [(AdminAction::ReleaseName, "~24".to_owned())],
+        "the release's audit names the account as released"
     );
     super::registration::registered(&world, "user24").await;
     let new = super::registration::find(&world, "user24")

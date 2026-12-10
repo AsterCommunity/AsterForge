@@ -76,13 +76,10 @@ impl TotpSecret {
     fn code_at(&self, step: u64) -> Option<Zeroizing<String>> {
         let tag = hmac_sign(HmacAlgorithm::Sha1, &self.0, &step.to_be_bytes()).ok()?;
         let digest = tag.as_bytes();
-        let offset = usize::from(digest[digest.len() - 1] & 0x0f);
-        let binary = u32::from_be_bytes([
-            digest[offset] & 0x7f,
-            digest[offset + 1],
-            digest[offset + 2],
-            digest[offset + 3],
-        ]);
+        let (last, _) = digest.split_last()?;
+        let offset = usize::from(last & 0x0f);
+        let &[first, second, third, fourth] = digest.get(offset..)?.first_chunk::<4>()?;
+        let binary = u32::from_be_bytes([first & 0x7f, second, third, fourth]);
         Some(Zeroizing::new(format!("{:06}", binary % 1_000_000)))
     }
 
@@ -115,18 +112,19 @@ pub(crate) fn parse_code_chars(
     characters: impl IntoIterator<Item = char>,
 ) -> Option<Zeroizing<[u8; TOTP_DIGITS]>> {
     let mut code = Zeroizing::new([0_u8; TOTP_DIGITS]);
-    let mut digits = 0;
+    let mut slots = code.iter_mut();
     for character in characters {
         if character.is_whitespace() {
             continue;
         }
-        if !character.is_ascii_digit() || digits == TOTP_DIGITS {
+        if !character.is_ascii_digit() {
             return None;
         }
-        code[digits] = u8::try_from(character).ok()?;
-        digits += 1;
+        // No slot left: a seventh digit.
+        *slots.next()? = u8::try_from(character).ok()?;
     }
-    (digits == TOTP_DIGITS).then_some(code)
+    let full = slots.next().is_none();
+    full.then_some(code)
 }
 
 /// The step `code` is accepted for within [`TOTP_SKEW_STEPS`] of the step containing

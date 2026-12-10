@@ -1,0 +1,177 @@
+//! The audit events of the account flows and the administrative actions they name.
+
+/// Which administrative change, for the audit ([`AccountEvent::Administered`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdminAction {
+    /// `AdminChange::RequirePasswordChange`.
+    RequirePasswordChange,
+    /// `AdminChange::TemporaryPassword`.
+    TemporaryPassword,
+    /// `AdminChange::Status` to active.
+    Enable,
+    /// `AdminChange::Status` to disabled.
+    Disable,
+    /// `AdminChange::EndSessions`.
+    EndSessions,
+    /// `AdminChange::Activate`.
+    Activate,
+    /// `AdminChange::RemoveSecondFactor`.
+    RemoveSecondFactor,
+    /// `AdminChange::Rename`.
+    Rename,
+    /// `AdminChange::Email`.
+    Email,
+    /// The account's deletion (`AccountFlows::delete_account_in`).
+    Delete,
+    /// The release of a deleted account's name (`AccountFlows::release_deleted_name_in`).
+    ReleaseName,
+}
+
+impl AdminAction {
+    /// A stable `snake_case` name for logs, metrics labels and audit actions.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RequirePasswordChange => "admin_password_change_required",
+            Self::TemporaryPassword => "admin_temporary_password_set",
+            Self::Enable => "admin_enabled",
+            Self::Disable => "admin_disabled",
+            Self::EndSessions => "admin_sessions_ended",
+            Self::Activate => "admin_activated",
+            Self::RemoveSecondFactor => "admin_second_factor_removed",
+            Self::Rename => "admin_renamed",
+            Self::Email => "admin_email_changed",
+            Self::Delete => "admin_deleted",
+            Self::ReleaseName => "admin_name_released",
+        }
+    }
+
+    /// The name of its refusal ([`AccountEvent::AdministrationRefused`]).
+    #[must_use]
+    pub const fn refused_as_str(self) -> &'static str {
+        match self {
+            Self::RequirePasswordChange => "admin_password_change_required_refused",
+            Self::TemporaryPassword => "admin_temporary_password_set_refused",
+            Self::Enable => "admin_enabled_refused",
+            Self::Disable => "admin_disabled_refused",
+            Self::EndSessions => "admin_sessions_ended_refused",
+            Self::Activate => "admin_activated_refused",
+            Self::RemoveSecondFactor => "admin_second_factor_removed_refused",
+            Self::Rename => "admin_renamed_refused",
+            Self::Email => "admin_email_changed_refused",
+            Self::Delete => "admin_deleted_refused",
+            Self::ReleaseName => "admin_name_released_refused",
+        }
+    }
+
+    /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
+    pub const ALL: [Self; 11] = [
+        Self::RequirePasswordChange,
+        Self::TemporaryPassword,
+        Self::Enable,
+        Self::Disable,
+        Self::EndSessions,
+        Self::Activate,
+        Self::RemoveSecondFactor,
+        Self::Rename,
+        Self::Email,
+        Self::Delete,
+        Self::ReleaseName,
+    ];
+}
+
+/// What `AccountHooks::flow_audit` composes an audit entry of. Exhaustive, as `MailFlow` is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountEvent {
+    /// A password reset link was mailed.
+    ResetMailed,
+    /// An activation link was mailed.
+    ActivationMailed,
+    /// The owner of an address was told someone tried to register with it.
+    AddressTakenNoticed,
+    /// An account awaiting activation was activated: its address is proven.
+    Activated,
+    /// An activation link was tried with a wrong password (bounded by the sign-in backoff).
+    ActivationFailed,
+    /// A live activation link was refused (the account is no longer awaiting activation, is
+    /// disabled, has another address now, or the product does not admit it).
+    ActivationRefused,
+    /// The password was reset by a mailed link: the address is proven, the session version
+    /// moved, and the access review is due.
+    PasswordReset,
+    /// A reset removed what gave access without a sign-in (the account was unproven): the
+    /// product's `AccountHooks::remove_credentials_in` ran. Written with
+    /// [`Self::PasswordReset`].
+    CredentialsRemoved,
+    /// A reset link found live before the lock was refused under it (the account is disabled,
+    /// has another address now, is past its registration window, has no profile, the product
+    /// does not admit it, or password sign-in is off). The link is not
+    /// checked again before the refusal: it may have been spent or expired meanwhile.
+    ResetRefused,
+    /// The account changed its own password in one of its sessions
+    /// (`AccountFlows::change_password`): every other
+    /// session and the reset links ended. The owner acted: `FlowAudit::actor` is `None`, as for
+    /// every event the owner causes, and the audit's account is who.
+    PasswordChanged,
+    /// An email change was asked for
+    /// (`AccountFlows::request_email_change`): the
+    /// link went to the new address, or the notice to its owner, or nothing (that address's
+    /// allowance used up). One event for all three, as the answer is.
+    EmailChangeRequested,
+    /// A pending email change was cancelled by its account.
+    EmailChangeCancelled,
+    /// The account's address changed by its owner's confirmation: the new address is proven.
+    EmailChanged,
+    /// An external provider created the account (the external sign-in, `crate::external`),
+    /// without a password: proven when the provider is authoritative for the address, else
+    /// assumed.
+    CreatedThroughProvider,
+    /// A sign-in through a provider authoritative for the account's address, reporting it in this
+    /// sign-in's claims, proved it.
+    ProvenThroughProvider,
+    /// An external provider's identity was linked to the account, on the link page after a recent
+    /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail.
+    IdentityLinked,
+    /// A sign-in's email code was mailed
+    /// (`AccountFlows::send_email_code_in`).
+    EmailCodeSent,
+    /// An email change's link was refused under the lock (the account has another address or
+    /// change pending now, or the new address was taken meanwhile).
+    EmailChangeRefused,
+    /// An administrator changed the account (`AccountFlows::administer_in`);
+    /// `FlowAudit::actor` is who.
+    Administered(AdminAction),
+    /// An administrative change was refused: the product's
+    /// `AccountHooks::may_administer_in` declined it, or the account takes no such change
+    /// (a temporary password for a disabled account). Nothing else was written.
+    AdministrationRefused(AdminAction),
+}
+
+impl AccountEvent {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ResetMailed => "reset_mailed",
+            Self::ActivationMailed => "activation_mailed",
+            Self::AddressTakenNoticed => "address_taken_noticed",
+            Self::Activated => "activated",
+            Self::ActivationFailed => "activation_failed",
+            Self::ActivationRefused => "activation_refused",
+            Self::PasswordReset => "password_reset",
+            Self::CredentialsRemoved => "credentials_removed",
+            Self::ResetRefused => "reset_refused",
+            Self::PasswordChanged => "password_changed",
+            Self::EmailChangeRequested => "email_change_requested",
+            Self::EmailChangeCancelled => "email_change_cancelled",
+            Self::EmailChanged => "email_changed",
+            Self::EmailChangeRefused => "email_change_refused",
+            Self::EmailCodeSent => "email_code_sent",
+            Self::CreatedThroughProvider => "created_through_provider",
+            Self::ProvenThroughProvider => "proven_through_provider",
+            Self::IdentityLinked => "identity_linked",
+            Self::Administered(action) => action.as_str(),
+            Self::AdministrationRefused(action) => action.refused_as_str(),
+        }
+    }
+}

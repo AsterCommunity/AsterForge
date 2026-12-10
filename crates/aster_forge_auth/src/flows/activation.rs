@@ -1,5 +1,6 @@
 //! The activation of an account awaiting it: [`AccountFlows::confirm_activation`].
 
+use crate::accounts::lifecycle::AccountEvent;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, MailFlow};
+use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 

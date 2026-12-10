@@ -1,0 +1,369 @@
+//! The executor: the only code that writes what the lifecycle decided ([`Effects`], a
+//! refusal's audits). It runs the effects stage by stage in the lock order, as [`Effects`] lays
+//! them out, so no transition can write out of order.
+
+use std::future::Future;
+
+use super::Inner;
+use super::deliver::fresh_key;
+use super::error::FlowError;
+use super::hooks::{AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
+use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
+
+use crate::accounts::lifecycle::{
+    Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links, Live, Notice, Sessions,
+    State, Transition,
+};
+use crate::accounts::{AccountStore, AddressWrite, DeletedAccount, DeletedAdminHeld, Held};
+use crate::stage::{Cooldown, Identity, Mfa, Token};
+use crate::verification::VerificationSubject;
+use crate::{AccountId, AuthTxn};
+
+/// How far the stages up to the links got.
+pub(super) enum Reached<'t> {
+    /// The account stays, locked at the last stage.
+    Identity(Held<'t, Identity>),
+    /// The account's row was deleted for good.
+    Removed,
+    /// The account's row was found gone: nothing written after the links.
+    Gone,
+}
+
+/// What executing a transition left.
+#[derive(Debug)]
+pub(super) enum Executed<'t> {
+    /// The account stays, locked at the last stage.
+    Kept {
+        held: Held<'t, Identity>,
+        /// Whether a notice went to the outbox: notify the outbox consumer after the commit.
+        mailed: bool,
+    },
+    /// The account was marked deleted: what is left of it.
+    Deleted(DeletedAccount),
+    /// The account's row was deleted for good.
+    Removed,
+    /// The account's row was found gone: nothing written after the links.
+    Gone,
+}
+
+impl<H: AccountHooks> Inner<H> {
+    /// Writes `run` for the account `held` locks, `actor` acting (audited as such), stage by
+    /// stage, and checks the account is then in the state the decision named. `context` is the
+    /// product's, for the audits and their notices; `None` where the flow has none (the upkeep's
+    /// removal), which then audits nothing.
+    ///
+    /// # Errors
+    ///
+    /// A store's or a hook's error; [`FlowError::LifecycleMismatch`] for an audit without a
+    /// context, or an account the writes left in another state than the decision's.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub(super) fn execute_in<'f, 't: 'f>(
+        &'f self,
+        mut held: Held<'t>,
+        actor: Option<AccountId>,
+        transition: Transition<'f>,
+        context: Option<&'f H::Context>,
+    ) -> impl Future<Output = Result<Executed<'t>, FlowError<H::Error>>> + 'f {
+        // A plain `fn` around an `async move` block, as `finish_in`.
+        async move {
+            // The account stage in a block, so its locks and the address are gone from this future
+            // before the rest's await.
+            let rest = {
+                let former = held.account().email().to_owned();
+                self.write_account_in(&mut held, &transition.effects)
+                    .await?;
+                let mut mfa: Held<'t, Mfa> = held.advance();
+                if transition.effects.second_factors == FactorRemoval::Remove {
+                    self.remove_second_factors_in(&mut mfa).await?;
+                }
+                let reached = self
+                    .through_links_in(mfa, &transition.effects, transition.state)
+                    .await?;
+                match reached {
+                    Reached::Identity(identity) => {
+                        self.finish_in(identity, actor, former, transition, context)
+                    }
+                    Reached::Removed => return Ok(Executed::Removed),
+                    Reached::Gone => return Ok(Executed::Gone),
+                }
+            };
+            rest.await
+        }
+    }
+
+    /// The account stage of `effects`: the row's writes, and a deletion's sessions.
+    pub(super) async fn write_account_in(
+        &self,
+        held: &mut Held<'_>,
+        effects: &Effects<'_>,
+    ) -> Result<(), FlowError<H::Error>> {
+        if effects.sessions == Some(Sessions::Delete) {
+            self.accounts.delete_sessions_in(held).await?;
+        }
+        for write in &effects.writes {
+            if self.accounts.write_in(held, write).await? == AddressWrite::Taken {
+                return Err(FlowError::AddressTakenMeanwhile);
+            }
+        }
+        Ok(())
+    }
+
+    /// The last stages, at the account's last lock (`identity`, which
+    /// [`Self::through_links_in`] reached): the product's hooks, the audits and their notices
+    /// (`former` is the address before the event), the end; then the check of the state. Its own
+    /// future, apart from the earlier stages', so their locks are not kept beside the audits'.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub(super) fn finish_in<'f, 't: 'f>(
+        &'f self,
+        identity: Held<'t, Identity>,
+        actor: Option<AccountId>,
+        former: String,
+        run: Transition<'f>,
+        context: Option<&'f H::Context>,
+    ) -> impl Future<Output = Result<Executed<'t>, FlowError<H::Error>>> + 'f {
+        // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice in
+        // its future (as passed, and moved into a local), and this future nests in every flow's.
+        async move {
+            let effects = &run.effects;
+            let expected = run.state;
+            for hook in &effects.hooks {
+                let (auth, account) = (identity.auth(), identity.account());
+                match hook {
+                    Hook::RemoveCredentials => {
+                        self.hooks.remove_credentials_in(auth, account).await
+                    }
+                    Hook::AccountDeleted => self.hooks.account_deleted_in(auth, account).await,
+                }
+                .map_err(FlowError::Hook)?;
+            }
+            let mut mailed = false;
+            if !effects.audits.is_empty() {
+                let context = context.ok_or(FlowError::LifecycleMismatch)?;
+                let account = identity.account();
+                // Each notice and audit under its own key, inline: the outbox's and the audit
+                // log's writes are the largest futures here, and a layer around them would add
+                // its own arguments to every flow's future.
+                for audit in &effects.audits {
+                    let key = fresh_key(audit.event.as_str())?;
+                    if let Some(notice) = audit.notice {
+                        let mail = match notice {
+                            Notice::PasswordChanged => {
+                                FlowMail::PasswordChanged(NoticeMail { account, key: &key })
+                            }
+                            Notice::SecondFactorRemoved => {
+                                FlowMail::SecondFactorRemoved(NoticeMail { account, key: &key })
+                            }
+                            Notice::EmailChanged => FlowMail::EmailChanged(AddressNotice {
+                                account,
+                                to: &former,
+                                key: &key,
+                            }),
+                        };
+                        self.queue_mail_in(identity.auth(), &mail, context).await?;
+                        mailed = true;
+                    }
+                    let entry = FlowAudit {
+                        event: audit.event,
+                        account: AuditedAccount::Live(account),
+                        actor,
+                        repeat: false,
+                        key: &key,
+                    };
+                    self.audit_in(identity.auth(), &entry, context).await?;
+                }
+            }
+            match effects.end {
+                End::MarkDeleted { release_name } => {
+                    let name = if release_name {
+                        DeletedName::Released
+                    } else {
+                        DeletedName::Reserved
+                    };
+                    if expected != State::Deleted(name) {
+                        return Err(FlowError::LifecycleMismatch);
+                    }
+                    Ok(Executed::Deleted(
+                        self.accounts
+                            .mark_deleted_in(identity, release_name)
+                            .await?,
+                    ))
+                }
+                End::Keep | End::ReleaseHold => {
+                    if expected != State::Live(Live::of(identity.account(), identity.locked_at())) {
+                        return Err(FlowError::LifecycleMismatch);
+                    }
+                    if effects.end == End::ReleaseHold {
+                        AccountStore::delete_hold_in(
+                            identity.auth(),
+                            identity.account().username(),
+                        )
+                        .await?;
+                    }
+                    Ok(Executed::Kept {
+                        held: identity,
+                        mailed,
+                    })
+                }
+                End::Remove | End::ReleaseName => Err(FlowError::LifecycleMismatch),
+            }
+        }
+    }
+
+    /// The stages after the second factors up to the links: the session version, the
+    /// allowances, the links, and an upkeep's removal. It never applies `second_factors` (the
+    /// caller removed them, or they were a [`Need`](crate::accounts::lifecycle::Need)), nor the
+    /// row's writes ([`Self::write_account_in`]).
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub(super) fn through_links_in<'f, 't: 'f>(
+        &'f self,
+        mfa: Held<'t, Mfa>,
+        effects: &'f Effects<'_>,
+        expected: State,
+    ) -> impl Future<Output = Result<Reached<'t>, FlowError<H::Error>>> + 'f {
+        async move {
+            let mut mfa = mfa;
+            if effects.sessions == Some(Sessions::Every) {
+                self.accounts.bump_session_version(&mut mfa).await?;
+            }
+            let cooldown: Held<'t, Cooldown> = mfa.advance();
+            if effects.allowances == Allowances::Delete {
+                self.cooldowns.delete_account_in(cooldown.auth()).await?;
+            }
+            let token: Held<'t, Token> = cooldown.advance();
+            for links in &effects.links {
+                self.end_links_in(token.auth(), *links).await?;
+            }
+            if effects.end != End::Remove {
+                return Ok(Reached::Identity(token.advance()));
+            }
+            if expected != State::Absent {
+                return Err(FlowError::LifecycleMismatch);
+            }
+            if !AccountStore::remove_unactivated_in(&token).await? {
+                return Ok(Reached::Gone);
+            }
+            AccountStore::delete_hold_in(token.auth(), token.account().username()).await?;
+            Ok(Reached::Removed)
+        }
+    }
+
+    /// Writes `effects` where no account is held: a name no account has. Only its hold goes.
+    ///
+    /// # Errors
+    ///
+    /// The account store's error; [`FlowError::LifecycleMismatch`] for anything else.
+    pub(super) async fn execute_unheld_in<S, A>(
+        &self,
+        auth: &AuthTxn<'_, S, A>,
+        username: &str,
+        run: &Transition<'_>,
+    ) -> Result<(), FlowError<H::Error>> {
+        let effects = &run.effects;
+        if effects.end != End::ReleaseHold
+            || !only(effects, &Effects::default())
+            || run.state != State::Absent
+        {
+            return Err(FlowError::LifecycleMismatch);
+        }
+        AccountStore::delete_hold_in(auth, username).await?;
+        Ok(())
+    }
+
+    /// Writes `run` for the deleted account `held` locks: its name's release, then the audits
+    /// (which name it as released), and checks it is then in `run`'s state.
+    ///
+    /// # Errors
+    ///
+    /// A store's error; [`FlowError::LifecycleMismatch`] for a write a deleted account doesn't
+    /// take, or a name the release left otherwise.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub(super) fn execute_deleted_in<'f>(
+        &'f self,
+        held: &'f mut DeletedAdminHeld<'_>,
+        run: Transition<'f>,
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<(), FlowError<H::Error>>> + 'f {
+        // A plain `fn` around an `async move` block, as `finish_in`.
+        async move {
+            let effects = &run.effects;
+            if !matches!(effects.end, End::Keep | End::ReleaseName)
+                || !only(
+                    effects,
+                    &Effects {
+                        audits: effects.audits.clone(),
+                        ..Effects::default()
+                    },
+                )
+            {
+                return Err(FlowError::LifecycleMismatch);
+            }
+            // The name first: the audit names the account as released.
+            if effects.end == End::ReleaseName {
+                self.accounts.release_name_in(held.deleted_mut()).await?;
+            }
+            let name = if held.target().name_released() {
+                DeletedName::Released
+            } else {
+                DeletedName::Reserved
+            };
+            if run.state != State::Deleted(name) {
+                return Err(FlowError::LifecycleMismatch);
+            }
+            for audit in &effects.audits {
+                let key = fresh_key(audit.event.as_str())?;
+                let entry = FlowAudit {
+                    event: audit.event,
+                    account: AuditedAccount::Deleted(held.target()),
+                    actor: held.actor(),
+                    repeat: false,
+                    key: &key,
+                };
+                self.audit_in(held.auth(), &entry, context).await?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Ends `links` of the account `auth` holds.
+    async fn end_links_in(
+        &self,
+        auth: &AuthTxn<'_, Token>,
+        links: Links,
+    ) -> Result<(), FlowError<H::Error>> {
+        let purpose = match links {
+            Links::All => {
+                self.tokens.delete_account_in(auth).await?;
+                return Ok(());
+            }
+            Links::PasswordReset => &PASSWORD_RESET,
+            Links::EmailChange => &EMAIL_CHANGE,
+        };
+        let subject = VerificationSubject::account_of(auth)?;
+        self.tokens.revoke_in(auth, purpose, &subject).await?;
+        Ok(())
+    }
+}
+
+/// Whether `effects` writes nothing beyond `allowed` (its fields set, or empty).
+fn only(effects: &Effects<'_>, allowed: &Effects<'_>) -> bool {
+    (effects.writes.is_empty() || !allowed.writes.is_empty())
+        && (effects.sessions.is_none() || allowed.sessions.is_some())
+        && (effects.second_factors == FactorRemoval::Keep
+            || effects.second_factors == allowed.second_factors)
+        && (effects.allowances == Allowances::Keep || effects.allowances == allowed.allowances)
+        && (effects.links.is_empty() || !allowed.links.is_empty())
+        && (effects.hooks.is_empty() || !allowed.hooks.is_empty())
+        && (effects.audits.is_empty() || !allowed.audits.is_empty())
+}

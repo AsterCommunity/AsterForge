@@ -2,6 +2,7 @@
 //! them ([`AccountFlows::email_codes_in`], for `MfaStore::second_factor_in`), and mailing one
 //! ([`AccountFlows::send_email_code_in`]).
 
+use crate::accounts::lifecycle::AccountEvent;
 use std::time::Duration;
 
 use aster_forge_validation::email::NormalizedEmail;
@@ -10,7 +11,7 @@ use chrono::{DateTime, Utc};
 use super::AccountFlows;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
+use super::hooks::{AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
 use super::policy::EMAIL_CODE;
 use crate::accounts::{Account, AccountStoreError, EmailStanding};
 use crate::sign_in::{Continued, EmailCodes, PendingSignIn, SignInPurpose};
