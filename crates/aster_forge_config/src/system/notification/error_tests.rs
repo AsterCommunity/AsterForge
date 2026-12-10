@@ -140,32 +140,47 @@ async fn a_closed_in_memory_channel_is_the_typed_source() {
     ));
 }
 
-/// Config-sync settings are refused with the setting's name and the rule, never its value.
+/// Config-sync settings are refused with the setting's name and the rule, never its value. A
+/// backend other than exactly `"disabled"` or `"redis"` is refused when the configuration is
+/// read, naming the two; the removed spellings `""` and `"none"` are refused too (#613).
 #[test]
 fn config_sync_settings_are_refused_by_name_and_rule() {
     use crate::{
-        ConfigCoreError, ConfigSettingProblem, ValidatableConfig, system::ConfigSyncConfig,
+        ConfigCoreError, ValidatableConfig,
+        system::{ConfigSyncBackend, ConfigSyncConfig},
     };
 
-    let unknown = ConfigSyncConfig {
-        backend: "secret-broker".to_owned(),
-        ..ConfigSyncConfig::default()
-    };
-    let error = unknown.validate().unwrap_err();
-    assert!(matches!(
-        error,
-        ConfigCoreError::InvalidSetting {
-            field: "config_sync.backend",
-            problem: ConfigSettingProblem::Unsupported
-        }
-    ));
-    assert_eq!(error.to_string(), "config_sync.backend is not supported");
+    for backend in ["secret-broker", "none", "", "Redis", " redis"] {
+        let error =
+            serde_json::from_str::<ConfigSyncConfig>(&format!(r#"{{"backend":"{backend}"}}"#))
+                .expect_err(backend)
+                .to_string();
+        assert!(
+            error.contains(r#"config_sync.backend must be "disabled" or "redis""#),
+            "{backend:?}: {error}"
+        );
+        assert!(!error.contains("secret"), "{error}");
+    }
+    for (text, backend) in [
+        ("disabled", ConfigSyncBackend::Disabled),
+        ("redis", ConfigSyncBackend::Redis),
+    ] {
+        let config: ConfigSyncConfig =
+            serde_json::from_str(&format!(r#"{{"backend":"{text}"}}"#)).expect(text);
+        assert_eq!(config.backend, backend);
+        assert_eq!(backend.as_str(), text);
+    }
+    let default: ConfigSyncConfig = serde_json::from_str("{}").expect("all defaults");
+    assert_eq!(default.backend, ConfigSyncBackend::Disabled);
+    assert!(!default.enabled());
 
     let redis = ConfigSyncConfig {
-        backend: "redis".to_owned(),
+        backend: ConfigSyncBackend::Redis,
         ..ConfigSyncConfig::default()
     };
+    assert!(redis.enabled());
     let error = redis.validate().unwrap_err();
+    assert!(matches!(error, ConfigCoreError::InvalidSetting { .. }));
     #[cfg(feature = "redis-pubsub")]
     assert_eq!(
         error.to_string(),

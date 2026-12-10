@@ -1,3 +1,4 @@
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::url::CredentialedUrl;
 use serde::{Deserialize, Serialize};
@@ -19,7 +20,7 @@ const fn invalid(field: &'static str, problem: ConfigSettingProblem) -> ConfigCo
 /// An endpoint the Redis backend needs is missing.
 #[cfg(feature = "redis-pubsub")]
 const ENDPOINT_REQUIRED: ConfigSettingProblem = ConfigSettingProblem::RequiredForBackend {
-    backend: CONFIG_SYNC_BACKEND_REDIS,
+    backend: ConfigSyncBackend::Redis.as_str(),
 };
 
 /// `config_sync.backend = "redis"` in a build without the `redis-pubsub` feature.
@@ -31,17 +32,50 @@ const REDIS_NOT_COMPILED: ConfigCoreError = invalid(
     },
 );
 
-/// Disabled config-sync backend name.
-pub const CONFIG_SYNC_BACKEND_DISABLED: &str = "disabled";
-/// Redis pub/sub config-sync backend name.
-pub const CONFIG_SYNC_BACKEND_REDIS: &str = "redis";
+/// The config-sync transport, `[config_sync].backend`: `"disabled"` (the default, one instance)
+/// or `"redis"` (Redis pub/sub, feature `redis-pubsub`). Any other value refuses startup with an
+/// error naming the two (#613).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", try_from = "String")]
+pub enum ConfigSyncBackend {
+    /// No cross-process sync: a single instance.
+    #[default]
+    Disabled,
+    /// Redis pub/sub through `aster_forge_events`.
+    Redis,
+}
+
+impl ConfigSyncBackend {
+    /// The configuration value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::Redis => "redis",
+        }
+    }
+}
+
+/// A `[config_sync].backend` that is neither `"disabled"` nor `"redis"`. The value is never
+/// included: configuration text reaches logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("config_sync.backend must be \"disabled\" or \"redis\"")]
+pub struct UnknownConfigSyncBackend;
+
+impl TryFrom<String> for ConfigSyncBackend {
+    type Error = UnknownConfigSyncBackend;
+
+    /// Exactly `"disabled"` or `"redis"`: no other spelling, no empty value.
+    fn try_from(value: String) -> std::result::Result<Self, UnknownConfigSyncBackend> {
+        match value.as_str() {
+            "disabled" => Ok(Self::Disabled),
+            "redis" => Ok(Self::Redis),
+            _ => Err(UnknownConfigSyncBackend),
+        }
+    }
+}
 
 /// Static configuration for cross-process config reload synchronization.
-///
-/// The field names describe a generic broker contract instead of a Redis-only
-/// shape. Current services can map `backend = "redis"` to Redis pub/sub, while
-/// future `RabbitMQ`, NATS, or other transports can reuse the same product config
-/// surface and add backend-specific interpretation behind the notifier factory.
 ///
 /// There is no topic setting. The reload topic is `<namespace>.config_reload` for the product
 /// namespace the runtime is built with, and the Redis channel is derived from it and the logical
@@ -52,8 +86,8 @@ pub const CONFIG_SYNC_BACKEND_REDIS: &str = "redis";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "ConfigSyncConfigInput")]
 pub struct ConfigSyncConfig {
-    /// Transport backend name, for example `disabled` or `redis`.
-    pub backend: String,
+    /// The transport.
+    pub backend: ConfigSyncBackend,
     /// Broker endpoint: a complete URL, or a base URL plus raw credentials. Redis uses a Redis
     /// URL; its database number scopes the reload channel.
     pub endpoint: CredentialedUrl,
@@ -62,7 +96,7 @@ pub struct ConfigSyncConfig {
 impl Default for ConfigSyncConfig {
     fn default() -> Self {
         Self {
-            backend: Self::default_backend(),
+            backend: ConfigSyncBackend::Disabled,
             endpoint: CredentialedUrl::default(),
         }
     }
@@ -72,8 +106,8 @@ impl Default for ConfigSyncConfig {
 /// it is refused instead of silently ignored.
 #[derive(Deserialize)]
 struct ConfigSyncConfigInput {
-    #[serde(default = "ConfigSyncConfig::default_backend")]
-    backend: String,
+    #[serde(default)]
+    backend: ConfigSyncBackend,
     #[serde(default)]
     endpoint: CredentialedUrl,
     /// Whether the key is present, whatever its value (`null` included).
@@ -129,27 +163,18 @@ fn reload_topic(namespace: &ReverseDns) -> Result<ReverseDns> {
 }
 
 impl ConfigSyncConfig {
-    /// Returns the default disabled backend name.
-    #[must_use]
-    pub fn default_backend() -> String {
-        CONFIG_SYNC_BACKEND_DISABLED.to_string()
-    }
-
     /// Returns whether cross-process sync is enabled.
     #[must_use]
-    pub fn enabled(&self) -> bool {
-        !matches!(
-            self.backend.trim().to_ascii_lowercase().as_str(),
-            "" | "disabled" | "none"
-        )
+    pub const fn enabled(&self) -> bool {
+        matches!(self.backend, ConfigSyncBackend::Redis)
     }
 }
 
 impl crate::ValidatableConfig for ConfigSyncConfig {
     fn validate(&self) -> Result<()> {
-        match self.backend.trim().to_ascii_lowercase().as_str() {
-            "" | "disabled" | "none" => Ok(()),
-            CONFIG_SYNC_BACKEND_REDIS => {
+        match self.backend {
+            ConfigSyncBackend::Disabled => Ok(()),
+            ConfigSyncBackend::Redis => {
                 #[cfg(not(feature = "redis-pubsub"))]
                 return Err(REDIS_NOT_COMPILED);
                 #[cfg(feature = "redis-pubsub")]
@@ -163,63 +188,34 @@ impl crate::ValidatableConfig for ConfigSyncConfig {
                     _ => Ok(()),
                 }
             }
-            _ => Err(invalid(
-                "config_sync.backend",
-                ConfigSettingProblem::Unsupported,
-            )),
         }
     }
 }
 
 /// Builds a namespaced config-sync runtime from static config.
 ///
-/// This common backend factory owns backend dispatch, runtime ID generation, and the reload topic
-/// (`<namespace>.config_reload`). Product crates only pass their reverse-DNS namespace and provide
-/// their callbacks to [`ConfigSyncRuntime::reload_subscription`].
+/// This common backend factory owns backend dispatch and the reload topic
+/// (`<namespace>.config_reload`). Product crates pass their reverse-DNS namespace and the
+/// process's runtime id (generated once at startup and shared with the lease owner and the mail
+/// outbox), and provide their callbacks to [`ConfigSyncRuntime::reload_subscription`].
 ///
 /// # Errors
 ///
-/// As for [`build_config_sync_runtime_with_runtime_id`].
+/// Returns [`ConfigCoreError`] when the endpoint or its credentials are invalid, or the `redis`
+/// backend is not compiled in, or [`ConfigCoreError::ReloadTopic`] when
+/// `<namespace>.config_reload` would be longer than a reverse-DNS name may be (`namespace` over
+/// 114 bytes; a product asserts `PRODUCT_NAMESPACE.join("config_reload")` in a test).
 pub fn build_config_sync_runtime(
     config: &ConfigSyncConfig,
     namespace: ReverseDns,
+    runtime_id: RuntimeId,
 ) -> Result<ConfigSyncRuntime> {
-    build_config_sync_runtime_with_runtime_id(
-        config,
-        namespace,
-        aster_forge_utils::id::RuntimeId::generate().to_string(),
-    )
-}
-
-/// Builds a namespaced config-sync runtime with an explicit runtime ID.
-///
-/// Products normally use [`build_config_sync_runtime`]. This variant is useful when the product
-/// already has a stable process identity or when tests need deterministic self-origin filtering.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when the sync backend, endpoint, credentials, or runtime id is
-/// invalid, or [`ConfigCoreError::ReloadTopic`] when `<namespace>.config_reload` would be longer
-/// than a reverse-DNS name may be (`namespace` over 114 bytes; a product asserts
-/// `PRODUCT_NAMESPACE.join("config_reload")` in a test).
-pub fn build_config_sync_runtime_with_runtime_id(
-    config: &ConfigSyncConfig,
-    namespace: ReverseDns,
-    runtime_id: impl Into<String>,
-) -> Result<ConfigSyncRuntime> {
-    let runtime_id = runtime_id.into();
-    match config.backend.trim().to_ascii_lowercase().as_str() {
-        "" | "disabled" | "none" => Ok(ConfigSyncRuntime::disabled_with_runtime_id(
-            namespace, runtime_id,
-        )),
-        CONFIG_SYNC_BACKEND_REDIS => {
+    match config.backend {
+        ConfigSyncBackend::Disabled => Ok(ConfigSyncRuntime::disabled(namespace, runtime_id)),
+        ConfigSyncBackend::Redis => {
             let topic = reload_topic(&namespace)?;
             build_redis_config_sync_runtime(config, namespace, runtime_id, topic)
         }
-        _ => Err(invalid(
-            "config_sync.backend",
-            ConfigSettingProblem::Unsupported,
-        )),
     }
 }
 
@@ -227,7 +223,7 @@ pub fn build_config_sync_runtime_with_runtime_id(
 fn build_redis_config_sync_runtime(
     config: &ConfigSyncConfig,
     namespace: ReverseDns,
-    runtime_id: String,
+    runtime_id: RuntimeId,
     topic: ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
     // A blank endpoint is refused here too, naming `config_sync.endpoint` (`resolve`).
@@ -244,7 +240,7 @@ fn build_redis_config_sync_runtime(
 fn build_redis_config_sync_runtime(
     _config: &ConfigSyncConfig,
     _namespace: ReverseDns,
-    _runtime_id: String,
+    _runtime_id: RuntimeId,
     _topic: ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
     Err(REDIS_NOT_COMPILED)

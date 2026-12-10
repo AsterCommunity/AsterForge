@@ -4,23 +4,25 @@ use tokio::sync::broadcast;
 
 use crate::{ConfigNotificationError, Result};
 
-#[cfg(feature = "redis-pubsub")]
-use super::message::decode_config_reload_transport_payload;
-use super::message::{ConfigChangeEvent, ConfigReloadMessage};
+use super::message::ConfigReloadMessage;
 
-/// Subscription returned by config notifiers.
+/// Subscription returned by config notifiers. Only this crate reads it
+/// ([`ConfigSyncRuntime::reload_subscription`](crate::system::ConfigSyncRuntime::reload_subscription),
+/// with its check and reconcile, #455): a product cannot run a reload loop of its own (#613).
+/// Tests read what was published with `InMemoryConfigNotifier::published` (feature
+/// `test-support`).
 pub struct ConfigNotification {
     receiver: ConfigNotificationReceiver,
 }
 
 enum ConfigNotificationReceiver {
-    InMemory(broadcast::Receiver<ConfigChangeEvent>),
+    InMemory(broadcast::Receiver<ConfigReloadMessage>),
     #[cfg(feature = "redis-pubsub")]
     Redis(aster_forge_events::RedisEventSubscription),
 }
 
 impl ConfigNotification {
-    pub(super) fn new(receiver: broadcast::Receiver<ConfigChangeEvent>) -> Self {
+    pub(super) fn new(receiver: broadcast::Receiver<ConfigReloadMessage>) -> Self {
         Self {
             receiver: ConfigNotificationReceiver::InMemory(receiver),
         }
@@ -38,7 +40,7 @@ impl ConfigNotification {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the notifier subscription cannot receive the next event.
-    pub async fn recv(&mut self) -> Result<ConfigChangeEvent> {
+    pub(crate) async fn recv(&mut self) -> Result<ConfigReloadMessage> {
         match &mut self.receiver {
             ConfigNotificationReceiver::InMemory(receiver) => receiver
                 .recv()
@@ -50,8 +52,8 @@ impl ConfigNotification {
                     .receive()
                     .await
                     .map_err(ConfigNotificationError::Redis)?;
-                match decode_config_reload_transport_payload(&payload) {
-                    Ok(event) => return Ok(event),
+                match ConfigReloadMessage::decode(&payload) {
+                    Ok(message) => return Ok(message),
                     Err(error) => {
                         aster_forge_logging::warn!(
                             error = &error as &dyn std::error::Error,
@@ -80,7 +82,7 @@ pub type SharedConfigChangeNotifier = Arc<dyn ConfigChangeNotifier>;
 /// In-memory notifier for single-process deployments and tests.
 #[derive(Debug, Clone)]
 pub struct InMemoryConfigNotifier {
-    pub(super) sender: broadcast::Sender<ConfigChangeEvent>,
+    pub(super) sender: broadcast::Sender<ConfigReloadMessage>,
 }
 
 impl InMemoryConfigNotifier {
@@ -89,6 +91,50 @@ impl InMemoryConfigNotifier {
     pub fn new(capacity: usize) -> Self {
         let (sender, _) = broadcast::channel(capacity.max(1));
         Self { sender }
+    }
+}
+
+/// What was published through an [`InMemoryConfigNotifier`] since [`InMemoryConfigNotifier::published`]
+/// was called, for tests (feature `test-support`).
+#[cfg(any(test, feature = "test-support"))]
+pub struct PublishedReloads {
+    receiver: broadcast::Receiver<ConfigReloadMessage>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl InMemoryConfigNotifier {
+    /// The messages published from now on, in order: what a test checks a write published,
+    /// without a subscription of its own (#613).
+    #[must_use]
+    pub fn published(&self) -> PublishedReloads {
+        PublishedReloads {
+            receiver: self.sender.subscribe(),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PublishedReloads {
+    /// The next published message, waiting for it; `None` once the notifier is gone.
+    pub async fn next(&mut self) -> Option<ConfigReloadMessage> {
+        loop {
+            match self.receiver.recv().await {
+                Ok(message) => return Some(message),
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    }
+
+    /// The next message already published, without waiting.
+    pub fn try_next(&mut self) -> Option<ConfigReloadMessage> {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(message) => return Some(message),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => return None,
+            }
+        }
     }
 }
 
@@ -105,7 +151,7 @@ impl ConfigChangeNotifier for InMemoryConfigNotifier {
         // notification nobody is listening to is not an error: the change itself
         // already succeeded, and single-process deployments may legitimately run
         // without a subscription worker.
-        let _ = self.sender.send(ConfigChangeEvent::Reload(message));
+        let _ = self.sender.send(message);
         Ok(())
     }
 

@@ -17,8 +17,9 @@ use crate::{LevelFilter, LoggingConfig, LoggingConfigError, OutputConfig, Startu
 ///
 /// ```no_run
 /// let config = aster_forge_logging::LoggingConfig::default();
-/// // The notes of the startup work that ran before logging (generated secrets, migrations).
-/// let notes = aster_forge_logging::StartupNotes::new();
+/// // The notes of the startup work that ran before logging (generated secrets, migrations), as
+/// // the product's loader returned them; a program without that work has none.
+/// let notes = aster_forge_logging::StartupNotes::without_config_file();
 /// let _logging = aster_forge_logging::Logging::from_config(&config).init(notes)?;
 /// // Keep `_logging` alive until shutdown: dropping it flushes and stops the writers.
 /// # Ok::<(), aster_forge_logging::LoggingInitError>(())

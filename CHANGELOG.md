@@ -2129,6 +2129,127 @@ cutover: stop old instances before the new one migrates. (#139)
   `Level::from_tracing` and `RotatedName::stem` /
   `extension` accessors are gone too. No API change.
 
+- **`aster_forge_config`: one read path, one cache (breaking, #613)** — the public API audit of
+  2026-12-09.
+  - A setting has one read, `ConfigKey::read`. `ConfigValueLookup` is sealed: its method takes a
+    crate-private argument, so a product can neither read a raw string through it nor implement it.
+    `SyncRuntimeConfig::{get, get_model}` and `SyncConfigSnapshot::{get, get_model, values}` are no
+    longer public. Products drop their `impl ConfigValueLookup for RuntimeConfig` and pass the
+    `SyncRuntimeConfig` (or a snapshot) to `ConfigKey::read` and to the registry; a cross-field
+    validator reads its sibling settings with `ConfigKey::read(lookup)`; "keep the last valid value"
+    is a `DerivedConfig`. `SyncRuntimeConfig::snapshot` is `test-support` only (a production build
+    cannot enable the feature); Drive's tests that read through `get_model`
+    (`tests/storage/azure_cors.rs`, `obs_cors.rs`) read the setting's `ConfigKey`.
+  - A setting is declared only in `define_config_registry!`, and is bound to its registry:
+    `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
+    type `Product` (in a hidden module the macro generates, so declare a registry at module
+    level, not in a function body), and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
+    declares `pub const SITE_NAME: ConfigKey<String, Product>`. A key reads only
+    `ConfigValueLookup<Product>`: `SyncRuntimeConfig<Product>`, `SyncConfigSnapshot<Product>` and
+    `CONFIG_REGISTRY.lookup(test_data)` (the `HashMap` / `BTreeMap` / closure lookups are gone),
+    so a key that another registry declares over the same stored key, with another type, does not
+    read this cache. `ConfigKey::new` is no longer public; the macro's `ConfigKey::__declare` and
+    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a marker value that only the
+    registry's declaration can make. Validators and key-taking helpers name the marker; the store,
+    the sync runtime and `DerivedConfig<D>` do not. Validators are `ConfigDependencyValidator<R>`; the definition's builder
+    methods (`in_category`, `validated_with`, ...) are on `ConfigDeclaration<R>`, and
+    `ConfigDefinition` holds the metadata; `ConfigRegistry::definitions()` is an iterator. The list
+    form (`static R = [A.definition(), ..];`) and the slice form (`static R = SLICE;`) are
+    removed. `ConfigCheck::cache` takes `&*arc` of the cache. **Migration:** declare the registry
+    as `ConfigRegistry<Product>`, alias the cache and the snapshot (`type RuntimeConfig =
+    SyncRuntimeConfig<Product>;`), move each `const KEY: ConfigKey<T> = ConfigKey::new(key,
+    default);` into the macro as `const KEY: T = (key, default)` with its builder calls, and wrap
+    test data in `CONFIG_REGISTRY.lookup(..)`. AsterDrive's `CONFIG_REGISTRY = ALL_CONFIGS` (its
+    `ConfigKey` adoption, AF #523, is still to come) is written in this form when it adopts.
+    `DerivedConfig<D>` and `SystemConfigStore` are unchanged.
+  - `SyncRuntimeConfig` is the only runtime cache and holds `SystemConfigEntry`: removed
+    `AsyncRuntimeConfig`, `AsyncConfigSnapshot`, `RuntimeConfigRecord` and the row-type parameter
+    of `SyncRuntimeConfig`, `SyncConfigSnapshot`, `Loaded`, `RuntimeConfigChange` and
+    `DerivedConfig` (the cache's parameter is now its registry's marker, above, not
+    `SystemConfigEntry`). `AsyncConfigStore` stays, for `ConfigCheck`.
+  - `SyncRuntimeConfig::new` and `Default` are removed: the cache is made only by
+    `load_at_startup`. A test's empty cache is
+    `SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()`.
+  - One reload path, `ConfigSyncRuntime::reload_subscription` with its check and reconcile
+    (#455): `ConfigReloadWorkerConfig`, `handle_config_reload_notification` and
+    `ConfigSyncRuntime::worker_config` are no longer public, and
+    `decode_config_reload_transport_payload` is removed (use `ConfigReloadMessage::decode`).
+  - `ConfigSyncRuntime` has two constructors, `new(namespace, runtime_id, notifier)` and
+    `disabled(namespace, runtime_id)`, and `build_config_sync_runtime(config, namespace,
+    runtime_id)` takes the process's runtime id: the runtime id is an
+    `aster_forge_utils::id::RuntimeId` everywhere, `ConfigReloadMessage.origin_runtime_id`
+    included (decoding validates it). Removed: `ConfigSyncRuntime::{disabled_for_test,
+    with_notifier_for_test, disabled_with_runtime_id}` and
+    `build_config_sync_runtime_with_runtime_id`. Tests pass `RuntimeId::generate()`.
+  - A reload message has no `source`: `ConfigNotificationSource` is removed (no receiver read
+    it), `publish_reload(keys)` takes only the keys, and a subscription yields the
+    `ConfigReloadMessage` (`ConfigChangeEvent`, an enum of one variant, is removed). Drive's
+    `Other("storage_topology")` / `Other("user_policy_group")` and every `Api` / `Cli` argument go.
+  - A notification is read only by `reload_subscription`: `ConfigNotification::recv` and
+    `ConfigSyncRuntime::notifier()` are no longer public. A test reads what a write published with
+    `InMemoryConfigNotifier::published()` (feature `test-support`), a `PublishedReloads` with
+    `next().await` and `try_next()`. Drive's CLI tests (`subscribe()` + `recv()` +
+    `reload_message()`) and its `SubscriptionProbe` move to `published()`; a test double that
+    records published keys (`RecordingNotifier`) still implements `ConfigChangeNotifier`.
+  - `[config_sync].backend` is `ConfigSyncBackend { Disabled, Redis }`: exactly `"disabled"` (the
+    default) or `"redis"`. Any other value, including `""` and `"none"`, which were read as
+    disabled, refuses startup with `config_sync.backend must be "disabled" or "redis"` (the value
+    is never quoted). `CONFIG_SYNC_BACKEND_DISABLED`, `CONFIG_SYNC_BACKEND_REDIS` and
+    `ConfigSyncConfig::default_backend` are removed.
+  - Observations: `ConfigReloadObservation.source` and `.status` are the enums
+    `ConfigReloadSource { Notification, PeriodicCheck }` and `ConfigReloadStatus { Ok, Error }`
+    (their `as_label()` gives the old `pubsub` / `periodic_check` and `ok` / `error`). The
+    connection observer is `aster_forge_events::EventConnectionObserver` with
+    `EventConnectionObservation` (`backoff` is a `Duration`); `ConfigSyncConnectionObservation`
+    and `ConfigSyncConnectionObserver` are removed.
+  - Write entries (#613). `ConfigRegistry::storage_value(lookup, key, &str)` is the write entry
+    for a stored string, registered key or custom: the helper both products wrote
+    (`contains_key ? normalize_value : custom_value`, AsterDrive and AsterYggdrasil
+    `src/config/system_config.rs`), moved into Forge; delete it there.
+    `SystemConfigUpsert.value` is an owned `StorageValue` (`SystemConfigUpsert` has no lifetime),
+    so a test helper can return an upsert. `rewrite_value_in`'s closure returns the rewritten
+    storage string (`Option<String>`), which the store checks with its registry in the
+    transaction: a refusal is `SystemConfigStoreError::RefusedValue` instead of a value the
+    closure could only drop with `.ok()`. `ensure_system_value_if_missing(key, value)` takes the
+    key and the storage string and checks it in its own transaction, reading the stored rows only
+    when the setting has a dependency validator, so a product no longer reads the whole table for
+    one seed. `ConfigRegistry::custom_value` is no longer public: `storage_value` makes a custom
+    key's value. Removed: `ConfigRegistry::validate_value_structure` (only a structure check; use
+    `validate_storage_value(value_type, value)`), `ConfigRegistry::value_to_normalized_storage`
+    (use `value_to_storage_for_key`), `SystemConfigStoreError::RewriteKeyMismatch`.
+  - A registry key that is empty or only whitespace (as `str::trim` sees it) no longer compiles:
+    `define_config_registry!`'s check used `is_empty` while the runtime check used
+    `trim().is_empty()`, so `" "` compiled and refused startup. The runtime check is gone with
+    `ConfigRegistry::validate_unique_keys`, and `ConfigDefinitionProblem::{EmptyKey,
+    DuplicateKey}` with it.
+  - One way to present a value and one audit string: `SystemConfigEntry::present` and
+    `config_value_audit_string`. `present_config_value`, `ConfigValue::from_storage_lossy` and
+    `ConfigValue::to_audit_string` are no longer public (AsterYggdrasil's one
+    `to_audit_string()` in `services/ops/config/system.rs` becomes `config_value_audit_string`).
+  - `GeneratedSecret::generate` is a `fn() -> String` and `SectionTransform::transform` (the
+    `TransformFn` type) a `fn(&mut dyn TableLike) -> Result<(), TransformRefusal>`: a declaration
+    is a constant whose function captures nothing. Pass the function or a non-capturing closure
+    without `&` (AsterYggdrasil `src/config/loader.rs`).
+  - No test code in the production paths (#613): the `config.toml` write path takes its test
+    hooks through a crate-private trait whose production implementation does nothing (the
+    `#[cfg(test)]` directory-sync failure field and branch are gone), and the reload
+    subscription's reconnect policy is a constructor argument instead of a `#[cfg(test)]`
+    setter. No public API change.
+  - Startup notes flow from the loader to `Logging::init`, with no way to start empty next to a
+    loader (#613; both products' adoption made the notes reach only stderr by creating their own
+    collector in the loader and an empty one at `init`). `migrate_config` returns the
+    `StartupNotes`; `migrate_config_read_only` returns `ReadOnlyConfig { content, notes }`;
+    `ensure_generated_secrets` takes the notes by value (run it after `migrate_config`) and its
+    `GeneratedSecretsReport` hands them back with the content, `into_parts() -> (String,
+    StartupNotes)`, the one way to take the report apart (`content()` and `into_notes()` are
+    gone), so a loader that loads the content holds the notes. No function takes `&mut
+    StartupNotes` any more. `StartupNotes` is `must_use`, and `StartupNotes::new()` / `Default`
+    are removed: a product's loader returns the notes with its config, and `main` passes them to
+    `Logging::init`. A program that does no configuration file work (an example, a tool) uses
+    `StartupNotes::without_config_file()`. The stderr-on-drop backstop is unchanged.
+    `GeneratedSecretsReport` is no longer `Clone`.
+  - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
+    `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
 - **One credentialed URL type, `aster_forge_utils::url::CredentialedUrl` (breaking,
   `aster_forge_utils`, `aster_forge_db`, `aster_forge_redis`, `aster_forge_cache`,
   `aster_forge_events`, `aster_forge_config`, #626)** — `aster_forge_db::DatabaseUrl`,
@@ -2747,6 +2868,17 @@ cutover: stop old instances before the new one migrates. (#139)
   outcome move to PostgreSQL containers; at the Forge adoption that is
   AsterDrive `src/services/commit_effects/tests.rs` (`UnknownCommitOutcome` on SQLite lib tests)
   and AsterYggdrasil `src/services/texture/asset/lifecycle_tests.rs:821`.
+- **MySQL test leftovers are dropped off the test's path (#484)** — `MysqlTestContainer::start`
+  no longer drops the databases and users of exited processes one by one before returning (in
+  AsterYggdrasil one MySQL test once waited 712 s for 224 of them). One query reads which still
+  exist; the absent ones are forgotten, and the rest go to the server as one-shot events
+  (`aster_forge_test_reclaim` schema, 256 `DROP … IF EXISTS` each, continuing past a failure)
+  that run while the test goes on; a later `start` forgets them once they are gone. MySQL now
+  reclaims the current nextest run's exited processes too, as PostgreSQL does, instead of leaving
+  them all to the next run: measured on 200 schemas of 20 tables, creating them while an event
+  drops 200 others took 26.7 s against 32.1 s with no drops. The container setup turns the event
+  scheduler on (part of the endpoint identity). If the server takes no event, `start` drops them
+  itself as before and reports it on stderr.
 - **One Unicode normalizer in `aster_forge_validation` (#513)** — file names and email addresses
   were composed with the `unicode-normalization` crate while the name key (#474) folds with ICU4X
   `icu_normalizer`, so the paths could disagree on the Unicode version. Every NFC, NFD and NFKC

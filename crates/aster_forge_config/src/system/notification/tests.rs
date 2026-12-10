@@ -1,17 +1,15 @@
 use aster_forge_events::EventConnectionState;
 
-#[cfg(not(feature = "redis-pubsub"))]
-use super::CONFIG_SYNC_BACKEND_REDIS;
+use super::message::{ConfigReloadWorkerConfig, handle_config_reload_notification};
+use super::supervisor::ConfigReloadReconnectPolicy;
 use super::{
-    CONFIG_SYNC_BACKEND_DISABLED, ConfigChangeEvent, ConfigChangeNotifier,
-    ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage,
-    ConfigReloadReconnectPolicy, ConfigReloadWorkerConfig, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncRuntime, InMemoryConfigNotifier,
-    SharedConfigChangeNotifier, build_config_sync_runtime,
-    build_config_sync_runtime_with_runtime_id, config_reload_reconnect_delay,
-    decode_config_reload_transport_payload, handle_config_reload_notification,
+    ConfigChangeNotifier, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadSource,
+    ConfigReloadStatus, ConfigSyncBackend, ConfigSyncConfig, ConfigSyncRuntime,
+    InMemoryConfigNotifier, SharedConfigChangeNotifier, build_config_sync_runtime,
 };
 use crate::ConfigCoreError;
+use aster_forge_events::EventConnectionObservation;
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use std::collections::VecDeque;
 use std::sync::{
@@ -27,15 +25,24 @@ pub(super) const TEST_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.tes
 /// Another product's namespace, which a worker ignores.
 pub(super) const OTHER_NAMESPACE: ReverseDns = ReverseDns::new("com.example.other");
 
-/// A runtime of `namespace` and `runtime_id` that subscribes through `notifier`.
+/// The runtime id the tests call `name`: the same name is the same id, two names are two ids.
+pub(super) fn rid(name: &str) -> RuntimeId {
+    use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
+    let (high, low) = (hasher.hash_one(name), hasher.hash_one((name, 1_u8)));
+    RuntimeId::parse(&format!("runtime-{high:016x}{low:016x}")).expect("a runtime id")
+}
+
+/// A runtime of `namespace` and the runtime id called `runtime_id` that subscribes through
+/// `notifier`.
 pub(super) fn runtime<N: ConfigChangeNotifier + 'static>(
     notifier: Arc<N>,
     namespace: ReverseDns,
     runtime_id: &str,
 ) -> ConfigSyncRuntime {
-    ConfigSyncRuntime::with_notifier_for_test(
+    ConfigSyncRuntime::new(
         namespace,
-        runtime_id,
+        rid(runtime_id),
         notifier as SharedConfigChangeNotifier,
     )
 }
@@ -59,7 +66,7 @@ async fn wait_for_subscriber(notifier: &InMemoryConfigNotifier) {
 
 pub(super) enum SubscribeStep {
     Fail,
-    Channel(broadcast::Sender<ConfigChangeEvent>),
+    Channel(broadcast::Sender<ConfigReloadMessage>),
     Pending,
 }
 
@@ -83,11 +90,11 @@ impl ScriptedConfigNotifier {
 
 #[async_trait::async_trait]
 impl ConfigChangeNotifier for ScriptedConfigNotifier {
-    async fn publish_reload(&self, _message: ConfigReloadMessage) -> super::Result<()> {
+    async fn publish_reload(&self, _message: ConfigReloadMessage) -> crate::Result<()> {
         Ok(())
     }
 
-    async fn subscribe(&self) -> super::Result<super::ConfigNotification> {
+    async fn subscribe(&self) -> crate::Result<super::ConfigNotification> {
         self.subscribe_attempts.fetch_add(1, Ordering::SeqCst);
         let step = self
             .steps
@@ -110,19 +117,38 @@ impl ConfigChangeNotifier for ScriptedConfigNotifier {
 
 #[derive(Default)]
 pub(super) struct TestConnectionObserver {
-    observations: Mutex<Vec<ConfigSyncConnectionObservation>>,
+    observations: Mutex<Vec<EventConnectionObservation>>,
 }
 
-impl super::ConfigSyncConnectionObserver for TestConnectionObserver {
-    fn observe_config_sync_connection(&self, observation: ConfigSyncConnectionObservation) {
+impl aster_forge_events::EventConnectionObserver for TestConnectionObserver {
+    fn observe_event_connection(&self, observation: EventConnectionObservation) {
         self.observations.lock().unwrap().push(observation);
     }
 }
 
 impl TestConnectionObserver {
-    pub(super) fn snapshot(&self) -> Vec<ConfigSyncConnectionObservation> {
+    pub(super) fn snapshot(&self) -> Vec<EventConnectionObservation> {
         self.observations.lock().unwrap().clone()
     }
+}
+
+/// The subscription `runtime.reload_subscription(check, reconcile, reload)` builds, reconnecting
+/// with `policy` instead of the production one.
+pub(super) fn with_policy<'a, R, F>(
+    runtime: &ConfigSyncRuntime,
+    check: super::ConfigCheck<'a>,
+    reconcile: R,
+    reload: F,
+    policy: ConfigReloadReconnectPolicy,
+) -> super::ConfigReloadSubscription<'a, R, F> {
+    super::ConfigReloadSubscription::new(
+        runtime.notifier().cloned(),
+        runtime.worker_config(),
+        check,
+        reconcile,
+        reload,
+        policy,
+    )
 }
 
 fn zero_reconnect_policy() -> ConfigReloadReconnectPolicy {

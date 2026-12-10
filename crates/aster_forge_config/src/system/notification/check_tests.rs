@@ -2,11 +2,10 @@
 //! failures, and what it costs. Time is paused, so every wait is exact.
 
 use super::tests::{
-    ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver, runtime,
+    ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver, rid, runtime,
 };
 use super::{
-    CONFIG_CHECK_INTERVAL, ConfigChangeEvent, ConfigCheck, ConfigNotificationSource,
-    ConfigReloadMessage,
+    CONFIG_CHECK_INTERVAL, ConfigCheck, ConfigReloadMessage, ConfigReloadSource, ConfigReloadStatus,
 };
 use crate::{
     ConfigCoreError, Result,
@@ -46,7 +45,7 @@ fn unavailable() -> ConfigCoreError {
 /// The stored table, this process's cache of it, and what the supervisor did with them.
 pub(super) struct Table {
     rows: Mutex<Vec<SystemConfigEntry>>,
-    cache: SyncRuntimeConfig,
+    cache: SyncRuntimeConfig<()>,
     reads: Mutex<usize>,
     failing_reads: Mutex<bool>,
     failing_reconciles: Mutex<bool>,
@@ -59,7 +58,7 @@ impl Default for Table {
     fn default() -> Self {
         Self {
             rows: Mutex::default(),
-            cache: SyncRuntimeConfig::new(),
+            cache: SyncRuntimeConfig::<()>::new(),
             reads: Mutex::default(),
             failing_reads: Mutex::default(),
             failing_reconciles: Mutex::default(),
@@ -136,7 +135,7 @@ struct Subscriber {
     table: Arc<Table>,
     calls: Arc<Mutex<Calls>>,
     observer: Arc<TestReloadObserver>,
-    notifications: broadcast::Sender<ConfigChangeEvent>,
+    notifications: broadcast::Sender<ConfigReloadMessage>,
     shutdown: CancellationToken,
     logs: CapturedLogs,
     task: tokio::task::JoinHandle<Result<()>>,
@@ -205,12 +204,11 @@ impl Subscriber {
     /// Another instance's notification for `key`, handled.
     async fn notify(&self, key: &str) {
         self.notifications
-            .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+            .send(ConfigReloadMessage::new(
                 TEST_NAMESPACE,
-                "remote",
+                rid("remote"),
                 [key],
-                ConfigNotificationSource::Api,
-            )))
+            ))
             .unwrap();
         sleep(Duration::from_millis(1)).await;
     }
@@ -263,16 +261,18 @@ async fn a_change_without_a_notification_is_applied_within_the_interval() {
         assert_eq!(calls.reconciles, 1, "only the changed keys are reloaded");
         assert_eq!(calls.reloads[0].namespace, TEST_NAMESPACE);
         assert_eq!(
-            calls.reloads[0].source,
-            ConfigNotificationSource::Other("periodic_check".to_string())
+            calls.reloads[0].origin_runtime_id,
+            rid("local"),
+            "the check's reload carries this process's own id"
         );
     }
     let observations = subscriber.observer.snapshot();
     assert_eq!(observations.len(), 1);
-    assert_eq!(observations[0].source, "periodic_check");
+    assert_eq!(observations[0].source, ConfigReloadSource::PeriodicCheck);
+    assert_eq!(observations[0].source.as_label(), "periodic_check");
     assert_eq!(
         (observations[0].status, observations[0].changed_keys),
-        ("ok", 3)
+        (ConfigReloadStatus::Ok, 3)
     );
 
     sleep(CONFIG_CHECK_INTERVAL * 5).await;
@@ -323,7 +323,7 @@ async fn an_undone_change_is_found_when_only_the_undo_was_lost() {
     subscriber.table.commit(entry("cors", "*"));
     subscriber.table.commit(entry("added", "1"));
     subscriber.notify("cors").await;
-    assert_eq!(subscriber.table.cache.get("cors").as_deref(), Some("*"));
+    assert_eq!(subscriber.table.cache.snapshot().get("cors"), Some("*"));
 
     subscriber.table.commit(entry("cors", "https://a.example"));
     subscriber.table.delete("added");
@@ -333,10 +333,10 @@ async fn an_undone_change_is_found_when_only_the_undo_was_lost() {
         [vec!["cors"], vec!["added", "cors"]]
     );
     assert_eq!(
-        subscriber.table.cache.get("cors").as_deref(),
+        subscriber.table.cache.snapshot().get("cors"),
         Some("https://a.example")
     );
-    assert_eq!(subscriber.table.cache.get("added"), None);
+    assert_eq!(subscriber.table.cache.snapshot().get("added"), None);
     subscriber.stop().await;
 }
 
@@ -348,7 +348,7 @@ async fn another_instances_undo_of_a_local_write_is_found() {
     one_interval().await;
     assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
     assert_eq!(
-        subscriber.table.cache.get("cors").as_deref(),
+        subscriber.table.cache.snapshot().get("cors"),
         Some("https://a.example")
     );
     subscriber.stop().await;

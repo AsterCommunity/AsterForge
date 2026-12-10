@@ -6,20 +6,105 @@ use aster_forge_logging::{Level, StartupNotes};
 use aster_forge_test::temp::TestTempDir;
 
 use super::*;
+use crate::file::write::{lock_path, parent_dir};
 
 const ENV: &[&str] = &["auth", "mfa_secret_key"];
 
-fn fixed(value: &'static str) -> impl Fn() -> String {
-    move || value.to_string()
+/// A generator of the fixed `value`: a closure that captures nothing, so a function pointer.
+macro_rules! fixed {
+    ($value:literal) => {
+        || $value.to_string()
+    };
 }
 
 fn no_env(_: &[&str]) -> bool {
     false
 }
 
+/// The pause points of a test's write, and a directory sync that fails: the test's
+/// [`RewriteHooks`].
+#[derive(Default)]
+pub(super) struct Pauses<'a> {
+    /// After the lock-free read found something to write, before the lock.
+    pub(super) before_lock: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the temporary file is written and synced, before it is renamed or linked into place.
+    pub(super) before_publish: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the file is in place, before the directory sync, while the lock is held.
+    pub(super) after_rename: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the directory sync, before the lock is released.
+    pub(super) after_sync: Option<Box<dyn FnOnce() + 'a>>,
+    /// On the read path, when the shared lock was found held by a writer, before waiting for it.
+    pub(super) shared_lock_contended: Option<Box<dyn FnOnce() + 'a>>,
+    /// Makes every directory sync fail, to test both failure policies.
+    pub(super) fail_directory_sync: bool,
+}
+
+fn run(pause: &mut Option<Box<dyn FnOnce() + '_>>) {
+    if let Some(pause) = pause.take() {
+        pause();
+    }
+}
+
+impl RewriteHooks for Pauses<'_> {
+    fn shared_lock_contended(&mut self) {
+        run(&mut self.shared_lock_contended);
+    }
+
+    fn before_lock(&mut self) {
+        run(&mut self.before_lock);
+    }
+
+    fn before_publish(&mut self) {
+        run(&mut self.before_publish);
+    }
+
+    fn after_rename(&mut self) {
+        run(&mut self.after_rename);
+    }
+
+    fn after_sync(&mut self) {
+        run(&mut self.after_sync);
+    }
+
+    fn sync_directory(&self, directory: &std::path::Path) -> std::io::Result<()> {
+        if self.fail_directory_sync {
+            return Err(std::io::Error::other("injected directory sync failure"));
+        }
+        NoHooks.sync_directory(directory)
+    }
+}
+
+/// [`ensure_generated_secrets`] with the notes kept in `notes`, as a test reads them: the notes
+/// it was given and its own are back in `notes` after a success, and printed to stderr after an
+/// error, as in production.
+fn ensure_noting(
+    path: &std::path::Path,
+    secrets: &[GeneratedSecret<'_>],
+    template: &str,
+    env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
+) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
+    ensure_noting_with_hooks(path, secrets, template, env_sets_key, notes, &mut NoHooks)
+}
+
+/// [`ensure_noting`] with `hooks`.
+fn ensure_noting_with_hooks(
+    path: &std::path::Path,
+    secrets: &[GeneratedSecret<'_>],
+    template: &str,
+    env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
+    hooks: &mut dyn RewriteHooks,
+) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
+    let given = std::mem::replace(notes, StartupNotes::without_config_file());
+    let mut report = ensure_with_hooks(path, secrets, template, env_sets_key, given, hooks)?;
+    *notes = std::mem::replace(&mut report.notes, StartupNotes::without_config_file());
+    Ok(report)
+}
+
 const NO_NOTES: [(Level, String); 0] = [];
 
-fn mfa(generate: &dyn Fn() -> String) -> GeneratedSecret<'_> {
+fn mfa(generate: fn() -> String) -> GeneratedSecret<'static> {
     GeneratedSecret {
         table: &["auth"],
         key: "mfa_secret_key",

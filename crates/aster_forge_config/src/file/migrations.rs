@@ -21,9 +21,9 @@
 //! durable replace, links and read-only files refused).
 //!
 //! [`migrate_config`] runs before the configuration is loaded, so before logging is set up from
-//! it, and it logs nothing: what it did goes into the caller's
-//! [`StartupNotes`], each applied migration by key path (never
-//! a value) and the backup's path, which `aster_forge_logging::Logging::init` takes and emits. A
+//! it, and it logs nothing: what it did goes into the [`StartupNotes`] it returns, each applied
+//! migration by key path (never a value) and the backup's path, which
+//! `aster_forge_logging::Logging::init` takes and emits. A
 //! load that must not change the file (a read-only CLI check) uses [`migrate_config_read_only`],
 //! which reads the file and migrates its content in memory.
 //!
@@ -42,7 +42,7 @@ use std::path::{Path, PathBuf};
 use aster_forge_logging::StartupNotes;
 use toml_edit::{DocumentMut, Entry, Key, TableLike};
 
-use crate::file::write::{self, ConfigFileError, Pauses, Rewrite};
+use crate::file::write::{self, ConfigFileError, NoHooks, Rewrite};
 
 mod logging;
 
@@ -94,8 +94,9 @@ impl std::fmt::Debug for ConfigMigration {
     }
 }
 
-/// The function a [`ConfigMigration::Transform`] runs on its table.
-pub type TransformFn = dyn Fn(&mut dyn TableLike) -> Result<(), TransformRefusal>;
+/// The function a [`ConfigMigration::Transform`] runs on its table: a function pointer, as a
+/// declaration is a constant that captures nothing (#613).
+pub type TransformFn = fn(&mut dyn TableLike) -> Result<(), TransformRefusal>;
 
 /// A table rewrite: it applies when `table` holds any of `keys`, and must leave none of them.
 pub struct SectionTransform {
@@ -108,7 +109,7 @@ pub struct SectionTransform {
     pub replacement: &'static str,
     /// Rewrites the table, standard or inline. It removes every key of `keys` it finds, or
     /// refuses with the key it cannot carry over; a refusal leaves the file unchanged.
-    pub transform: &'static TransformFn,
+    pub transform: TransformFn,
 }
 
 impl std::fmt::Debug for SectionTransform {
@@ -353,9 +354,11 @@ pub enum DeclarationProblem {
 /// environment. `clock` names the backup. A missing
 /// file needs no migration. Blocks while another process holds the configuration's lock.
 ///
-/// It logs nothing (logging is not set up yet). It adds to `notes`, for the operator: at INFO, each
-/// applied migration (by key path, never a value) and the backup; at WARN, a failed directory sync
-/// before using a file another start wrote. Pass `notes` on to `aster_forge_logging::Logging::init`.
+/// It logs nothing (logging is not set up yet). It returns the startup notes for the operator: at
+/// INFO, each applied migration (by key path, never a value) and the backup; at WARN, a failed
+/// directory sync before using a file another start wrote. Pass them on, to
+/// `generated_secrets::ensure_generated_secrets` when it runs next and then to
+/// `aster_forge_logging::Logging::init` (#613): they are the only way a product gets notes.
 ///
 /// # Errors
 ///
@@ -369,9 +372,9 @@ pub fn migrate_config(
     plan: &ConfigMigrations<'_>,
     env_sets_key: impl Fn(&[&str]) -> bool,
     clock: &dyn aster_forge_utils::time::TimeSource,
-    notes: &mut StartupNotes,
-) -> Result<(), ConfigMigrationError> {
+) -> Result<StartupNotes, ConfigMigrationError> {
     let migrated = run_migrations(path, plan, env_sets_key, clock)?;
+    let mut notes = StartupNotes::__from_config_loader();
     let file = path.display();
     for change in &migrated.applied {
         notes.info(format!("migrated {file}: {change}"));
@@ -382,7 +385,7 @@ pub fn migrate_config(
     if let Some(kind) = migrated.unsynced_directory {
         notes.warn(write::unsynced_directory_notice(path, kind));
     }
-    Ok(())
+    Ok(notes)
 }
 
 fn run_migrations(
@@ -393,7 +396,7 @@ fn run_migrations(
 ) -> Result<Migrated, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
-    let rewritten = write::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
+    let rewritten = write::rewrite(path, &Migrations(plan), Some(clock), &mut NoHooks)?;
     Ok(Migrated {
         applied: rewritten.applied.unwrap_or_default(),
         backup: rewritten.backup,
@@ -406,8 +409,8 @@ fn run_migrations(
 /// file, such as a read-only CLI check, so it reads an old file as the next start will migrate
 /// it. `None` when there is no file at `path`; the product decides whether that is an error. The
 /// same refusals as [`migrate_config`] apply, and the file is read the same way, so a read-only
-/// mount or a linked file is fine. Each migration the next start will apply is added to `notes`
-/// at INFO.
+/// mount or a linked file is fine. Each migration the next start will apply is a note at INFO in
+/// the returned [`ReadOnlyConfig`].
 ///
 /// ```no_run
 /// use aster_forge_config::file::migrations::{ConfigMigrations, migrate_config_read_only};
@@ -415,9 +418,11 @@ fn run_migrations(
 ///
 /// # fn load(path: &std::path::Path, plan: &ConfigMigrations<'_>) -> Result<(), Box<dyn std::error::Error>> {
 /// let keys = EnvironmentKeys::from_process(plan.env_prefix);
-/// let mut notes = aster_forge_logging::StartupNotes::new();
+/// let read = migrate_config_read_only(path, plan, |key| keys.sets(key))?;
 /// // `None`: no file; load from the environment only, or refuse with the product's error.
-/// let content = migrate_config_read_only(path, plan, |key| keys.sets(key), &mut notes)?;
+/// let content = read.content;
+/// // A command that starts logging passes `read.notes` to `Logging::init`.
+/// # drop(read.notes);
 /// // Load `content` (config-rs: `File::from_str(&content, FileFormat::Toml)`).
 /// # Ok(())
 /// # }
@@ -433,17 +438,23 @@ pub fn migrate_config_read_only(
     path: &Path,
     plan: &ConfigMigrations<'_>,
     env_sets_key: impl Fn(&[&str]) -> bool,
-    notes: &mut StartupNotes,
-) -> Result<Option<String>, ConfigMigrationError> {
+) -> Result<ReadOnlyConfig, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
+    let mut notes = StartupNotes::__from_config_loader();
     let Some(write::ConfigFile { content, .. }) = write::read_config(path)? else {
-        return Ok(None);
+        return Ok(ReadOnlyConfig {
+            content: None,
+            notes,
+        });
     };
     let mut document = write::parse(path, &content)?;
     let applied = Migrations(plan).run(&mut document, path)?;
     if applied.is_empty() {
-        return Ok(Some(content));
+        return Ok(ReadOnlyConfig {
+            content: Some(content),
+            notes,
+        });
     }
     let file = path.display();
     for change in &applied {
@@ -451,7 +462,33 @@ pub fn migrate_config_read_only(
             "{file} has a key the next start migrates: {change}"
         ));
     }
-    Ok(Some(document.to_string()))
+    Ok(ReadOnlyConfig {
+        content: Some(document.to_string()),
+        notes,
+    })
+}
+
+/// What [`migrate_config_read_only`] read: the content as the next start will migrate it (`None`
+/// when there is no file; the product decides whether that is an error), and the notes for the
+/// operator. Pass the notes on to `aster_forge_logging::Logging::init`, or take them for a
+/// command that reports them itself (#613).
+#[must_use = "load the content, and pass the notes to Logging::init or take them"]
+pub struct ReadOnlyConfig {
+    /// The migrated content, `None` without a file.
+    pub content: Option<String>,
+    /// The migrations the next start applies, at INFO.
+    pub notes: StartupNotes,
+}
+
+/// The content can hold secrets: `Debug` shows only whether there is one.
+impl std::fmt::Debug for ReadOnlyConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ReadOnlyConfig")
+            .field("content", &self.content.as_ref().map(|_| "<redacted>"))
+            .field("notes", &self.notes)
+            .finish()
+    }
 }
 
 /// The declared migrations as one [`Rewrite`].
