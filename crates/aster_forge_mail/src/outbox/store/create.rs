@@ -1,13 +1,13 @@
 //! The create path: a request, its validated stored form, and the idempotent insert.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::insert_locked;
+use aster_forge_db::lock::{KeyOrdered, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
-use sea_orm::{ActiveEnum, ColumnTrait, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::{ActiveEnum, ColumnTrait, Condition, EntityTrait, QueryFilter, QuerySelect, Set};
 
 use super::digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
 use super::entity::{ActiveModel, Column, Entity, KeyColumn};
@@ -221,49 +221,60 @@ pub(super) async fn create_row(
 
 /// Marks the unsent rows (pending or retry) with `key`, other than the new row `id`, as
 /// superseded (#149): payload cleared, claim fields cleared, state version moved on, stamped
-/// `now`. One `UPDATE` in the create's transaction; a claimed row is not touched, and a claim
-/// racing this statement matches nothing once the status and version moved.
+/// `now`. Written through [`KeyOrdered`] (#543) in the create's transaction: the keys, then one
+/// `UPDATE` per row in id order, each rechecking under the row's lock that the row is still
+/// unsent. A claimed row is not touched, and a claim racing this write matches nothing once the
+/// status and version moved.
 async fn supersede_unsent(
     txn: &impl InTransaction,
     id: i64,
     key: &[u8; SUPERSEDE_KEY_BYTES],
     now: DateTime<Utc>,
 ) -> Result<()> {
-    let superseded = Entity::update_many()
-        .col_expr(
-            Column::Status,
-            Expr::value(MailOutboxStatus::Superseded.to_value()),
-        )
-        .col_expr(
-            Column::PayloadJson,
-            Expr::value(StoredMailPayload::CLEARED_JSON),
-        )
-        .col_expr(
-            Column::ProcessingStartedAt,
-            Expr::value(Option::<DateTime<Utc>>::None),
-        )
-        .col_expr(
-            Column::ClaimStaleAt,
-            Expr::value(Option::<DateTime<Utc>>::None),
-        )
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        // The next version of each row, wrapping like `next_state_version`.
-        .col_expr(
-            Column::StateVersion,
-            Expr::case(Expr::col(Column::StateVersion).eq(i64::MAX), i64::MIN)
-                .finally(Expr::col(Column::StateVersion).add(1))
-                .into(),
-        )
-        .filter(Column::SupersedeKey.eq(key.to_vec()))
-        .filter(Column::Status.is_in([MailOutboxStatus::Pending, MailOutboxStatus::Retry]))
-        .filter(Column::Id.ne(id))
-        .exec(txn)
-        .await
-        .map_err(database)?;
-    if superseded.rows_affected > 0 {
+    let unsent = || {
+        Condition::all()
+            .add(Column::Status.is_in([MailOutboxStatus::Pending, MailOutboxStatus::Retry]))
+    };
+    let superseded = KeyOrdered::rows(
+        Entity::find()
+            .filter(Column::SupersedeKey.eq(key.to_vec()))
+            .filter(unsent())
+            .filter(Column::Id.ne(id)),
+    )
+    .recheck(unsent())
+    .update(txn, |update| {
+        update
+            .col_expr(
+                Column::Status,
+                Expr::value(MailOutboxStatus::Superseded.to_value()),
+            )
+            .col_expr(
+                Column::PayloadJson,
+                Expr::value(StoredMailPayload::CLEARED_JSON),
+            )
+            .col_expr(
+                Column::ProcessingStartedAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            )
+            .col_expr(
+                Column::ClaimStaleAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            )
+            .col_expr(Column::UpdatedAt, Expr::value(now))
+            // The next version of the row, wrapping like `next_state_version`.
+            .col_expr(
+                Column::StateVersion,
+                Expr::case(Expr::col(Column::StateVersion).eq(i64::MAX), i64::MIN)
+                    .finally(Expr::col(Column::StateVersion).add(1))
+                    .into(),
+            )
+    })
+    .await
+    .map_err(database)?;
+    if superseded > 0 {
         aster_forge_logging::debug!(
             mail_outbox_id = id,
-            superseded = superseded.rows_affected,
+            superseded,
             "an enqueued mail superseded unsent mail outbox rows"
         );
     }
