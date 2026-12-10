@@ -82,30 +82,7 @@ ALLOWED_PAIRS: dict[tuple[str, str, str], str] = {
 
 # (file, re-exported item) -> the issue that removes the finding (rules 1 to 3). Frozen: only
 # shrinks (test_check_public_paths.py holds the set at #616).
-PENDING_REEXPORTS: dict[tuple[str, str], int] = {
-    **{
-        ("crates/aster_forge_db/src/lib.rs", item): 611
-        for item in (
-            "ForgeReady",
-            "ForgeStore",
-            "NotUtf8",
-            "PacketTooSmall",
-            "SchemaCheckError",
-            "SchemaGap",
-            "SchemaOutdated",
-            "SchemaPreflight",
-            "SchemaPreflightError",
-            "StoreNotReady",
-            "TableSpec",
-            "Utf8Gap",
-            "Verified",
-        )
-    },
-    ("crates/aster_forge_db/src/schema.rs", "ReverseDns"): 611,
-    ("crates/aster_forge_db/src/sort.rs", "SortOrder"): 611,
-    ("crates/aster_forge_db_migration/src/lib.rs", "ForgeReady"): 611,
-    ("crates/aster_forge_redis/src/lib.rs", "ConnectionManager"): 611,
-}
+PENDING_REEXPORTS: dict[tuple[str, str], int] = {}
 
 HOW = "RFC 0004 (docs/src/content/docs/en/rfcs/0004-public-paths-and-module-layout.md)"
 

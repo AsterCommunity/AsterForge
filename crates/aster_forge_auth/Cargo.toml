@@ -209,6 +209,7 @@ login-backoff-redis-tests = ["credentials", "aster_forge_cache/redis"]
 # auth writes (`shared::AuthTxn`) over a transaction a boundary begins on a
 # `shared::AuthConnection`. Never selects a database TLS backend.
 accounts = [
+    "dep:aster_forge_api",
     "dep:aster_forge_db",
     "dep:sea-orm",
     "credentials",
@@ -289,6 +290,8 @@ database-container-tests = [
 ]
 
 [dependencies]
+# `SortOrder` of the account list (`accounts`).
+aster_forge_api = { workspace = true, optional = true }
 aster_forge_audit = { workspace = true, optional = true }
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
