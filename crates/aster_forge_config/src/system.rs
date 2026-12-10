@@ -36,26 +36,25 @@ mod value;
 
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
+#[cfg(feature = "test-support")]
+pub use notification::PublishedReloads;
 #[cfg(feature = "redis-pubsub")]
 pub use notification::RedisConfigChangeNotifier;
 pub use notification::{
-    CONFIG_CHECK_INTERVAL, CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS,
-    ConfigChangeEvent, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
-    ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation,
-    ConfigReloadObserver, ConfigReloadSubscription, ConfigReloadWorkerConfig, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncConnectionObserver, ConfigSyncEndpoint,
-    ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
-    build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
-    decode_config_reload_transport_payload, handle_config_reload_notification,
+    CONFIG_CHECK_INTERVAL, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
+    ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation, ConfigReloadObserver,
+    ConfigReloadSource, ConfigReloadStatus, ConfigReloadSubscription, ConfigSyncBackend,
+    ConfigSyncConfig, ConfigSyncEndpoint, ConfigSyncRuntime, InMemoryConfigNotifier,
+    SharedConfigChangeNotifier, UnknownConfigSyncBackend, build_config_sync_runtime,
 };
 pub use record::{PresentedSystemConfig, SystemConfigEntry};
 pub use registry::{
-    CheckedValue, ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
-    ConfigValueLookup, CustomValue, RegistryId, StorageValue,
+    CheckedValue, ConfigDeclaration, ConfigDefinition, ConfigDependencyValidator, ConfigRegistry,
+    ConfigSeedRecord, ConfigValueLookup, CustomValue, RegistryId, RegistryLookup, StorageValue,
 };
 pub use runtime::{
-    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
-    Loaded, RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
+    AsyncConfigStore, ConfigReadError, DerivedConfig, Loaded, RuntimeConfigChange,
+    SyncConfigSnapshot, SyncRuntimeConfig,
 };
 pub use setting::{ConfigKey, MultilineText, SealedSecret, SettingValue, StringList};
 #[cfg(feature = "store")]
@@ -66,6 +65,5 @@ pub use store::{
 };
 pub use value::{
     ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
-    parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,
-    validate_storage_value,
+    parse_single_string_enum_selection, parse_string_enum_set_selection, validate_storage_value,
 };

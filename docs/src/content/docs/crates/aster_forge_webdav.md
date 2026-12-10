@@ -527,7 +527,7 @@ Forge 负责：
 - `DavEvent::completed` 从 request head 生成脱敏完成事件；`DavOperationObservations` 只携带可选 bytes、range/resource/backend count、failure class 和 stream outcome，不携带 `If` token、凭据、object key 或正文。
 - PROPFIND、PROPPATCH、LOCK、REPORT、VERSION-CONTROL 的 XML 安全校验、QName 语法和未知扩展处理。
 - PROPFIND 的 allprop/include/propname/prop selector、去重和 200/404 propstat 分组。
-- PROPPATCH 的状态分组、PROPFIND/PROPPATCH XML error mapping、finite-depth 与 207 response composition。
+- PROPPATCH 的状态分组、PROPFIND/PROPPATCH XML error mapping、finite-depth 与 207 response composition。`plan_atomic_proppatch` 给出 typed `DavProppatchOutcome`：受保护属性是 `Protected`，在它的 `propstat` 里、status 之后带 `<D:error><D:cannot-modify-protected-property/></D:error>`（RFC 4918 §9.2.1、§14.22、§16；RFC 4331 §3/§4 用于 quota 属性）；其他结果是 `Status(..)`，产品自己的 403 也不带前置条件，并单独成一个 `propstat`。
 - typed REPORT AST、Depth 默认/显式值、snapshot gate、requested-property-driven `version-tree`
   propstat、bounded `expand-property` traversal 与 VERSION-CONTROL plan/port/response。
 - 已知 request grammar 直接遍历 `aster_forge_xml` 的 source-backed arena，不先重复 validation，也不复制整棵通用 DOM；需要持久化或回显的 owner/property 子树取成 `DavXmlFragment`（已校验的文本），不建树；`DavXmlElement` 只用于服务端自己组装的 XML。

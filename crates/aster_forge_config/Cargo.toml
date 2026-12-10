@@ -156,7 +156,6 @@ aster_forge_crypto = { workspace = true, features = ["secret-envelope-format"] }
 # `SettingValue` for its text settings (`DisplayText`, `PublicAssetUrl`, `EmailPolicyList`, #512).
 aster_forge_validation.workspace = true
 chrono.workspace = true
-futures.workspace = true
 redis = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }

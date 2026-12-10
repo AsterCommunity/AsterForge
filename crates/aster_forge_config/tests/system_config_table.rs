@@ -38,13 +38,12 @@ use aster_forge_config::system::config_value_audit_string;
 use aster_forge_config::{
     ConfigCoreError, ConfigNotificationError,
     system::{
-        CheckedValue, ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigDefinition,
-        ConfigKey, ConfigNotification, ConfigNotificationSource, ConfigReloadMessage,
+        ConfigAudience, ConfigChangeNotifier, ConfigNotification, ConfigReloadMessage,
         ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
-        ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport,
-        Seeded, StorageValue, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest,
-        SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
-        migrations,
+        ConfigVisibility, DOMAIN, InMemoryConfigNotifier, PublishedReloads,
+        SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, StorageValue, SyncConfigSnapshot,
+        SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
+        SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
     },
 };
 use aster_forge_db::DbError;
@@ -61,7 +60,6 @@ use aster_forge_db_migration::{
 };
 use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds};
 use common::{Backend, NoProduct, lock, migrate_config, second_connection};
-use futures::FutureExt;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::SchemaManager;
 use tokio::sync::{broadcast::error::RecvError, oneshot};
@@ -87,35 +85,29 @@ impl DurationBounds for TtlBounds {}
 struct RequiresEnabled;
 
 fn require_enabled(
-    lookup: &dyn ConfigValueLookup,
+    lookup: &dyn ConfigValueLookup<WriteRegistry>,
     key: &str,
     _: &str,
 ) -> aster_forge_config::Result<()> {
-    if lookup.get_config_value("enabled").as_deref() != Some("true") {
+    if !matches!(ENABLED.read(lookup), Ok(true)) {
         return Err(ConfigCoreError::rejected_value(key, RequiresEnabled));
     }
     Ok(())
 }
 
-const TTL_SETTING: ConfigKey<Bounded<TtlBounds>> = ConfigKey::new("ttl", Bounded::secs::<5>);
-const RESTART_TTL_SETTING: ConfigKey<Bounded<TtlBounds>> =
-    ConfigKey::new("restart_ttl", Bounded::secs::<5>);
-
-/// A sensitive bounded number with a dependency on the custom key `enabled`: the write
-/// boundary's subject. Its rows are written by the tests, never seeded.
-const TTL: ConfigDefinition = TTL_SETTING
-    .definition()
-    .sensitive()
-    .validated_with(require_enabled);
 aster_forge_config::define_config_registry! {
-    static WRITE_REGISTRY = [
-        TTL,
-        RESTART_TTL_SETTING
-            .definition()
-            .sensitive()
-            .validated_with(require_enabled)
-            .restart_required(),
-    ];
+    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry>;
+    /// A sensitive bounded number with a dependency on `enabled`: the write boundary's subject.
+    /// Its rows are written by the tests, never seeded.
+    const TTL_SETTING: Bounded<TtlBounds> = ("ttl", Bounded::secs::<5>)
+        .sensitive()
+        .validated_with(require_enabled);
+    const RESTART_TTL_SETTING: Bounded<TtlBounds> = ("restart_ttl", Bounded::secs::<5>)
+        .sensitive()
+        .validated_with(require_enabled)
+        .restart_required();
+    /// The switch the dependency reads.
+    const ENABLED: bool = ("enabled", || false);
 }
 const WRITE_CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&WRITE_REGISTRY, &[]);
 
@@ -123,55 +115,38 @@ fn site_name() -> String {
     "Aster".to_owned()
 }
 
-const SITE_NAME_SETTING: ConfigKey<String> = ConfigKey::new("site_name", site_name);
-const SITE_SECRET_SETTING: ConfigKey<String> = ConfigKey::new("site_secret", site_name);
-
 aster_forge_config::define_config_registry! {
     /// Plain seeded definitions, and a deprecated key the seeding deletes.
-    static SEED_REGISTRY = [
-        SITE_NAME_SETTING
-            .definition()
-            .in_category("site")
-            .described("The site name")
-            .visible_to(ConfigVisibility::Public),
-        SITE_SECRET_SETTING
-            .definition()
-            .in_category("site")
-            .described("A secret")
-            .sensitive(),
-    ];
+    static SEED_REGISTRY: ConfigRegistry<SeedRegistry>;
+    const SITE_NAME_SETTING: String = ("site_name", site_name)
+        .in_category("site")
+        .described("The site name")
+        .visible_to(ConfigVisibility::Public);
+    const SITE_SECRET_SETTING: String = ("site_secret", site_name)
+        .in_category("site")
+        .described("A secret")
+        .sensitive();
 }
 const SEED_CONFIG: SystemConfigStoreConfig =
     SystemConfigStoreConfig::new(&SEED_REGISTRY, &["retired_key"]);
 
 // --- Helpers ----------------------------------------------------------------------------------
 
-/// The seed registry's checked value of a registered key.
-fn seed_checked(key: &str, value: &str) -> CheckedValue {
-    SEED_REGISTRY
-        .normalize_value(
-            &std::collections::HashMap::<String, String>::new(),
-            key,
-            value,
-        )
-        .expect("the write check takes the value")
-}
-
 /// What the seed registry makes of `value` under `key` through the one write entry: a registered
 /// key's checked value or a custom key's value.
 fn seed_value(key: &str, value: &str) -> StorageValue {
     SEED_REGISTRY
         .value_to_storage_for_key(
-            &std::collections::HashMap::<String, String>::new(),
+            &SEED_REGISTRY.lookup(std::collections::HashMap::<String, String>::new()),
             key,
             &ConfigValue::from(value),
         )
         .expect("the seed registry takes the value")
 }
 
-fn upsert(value: &StorageValue) -> SystemConfigUpsert<'_> {
+fn upsert(value: &StorageValue) -> SystemConfigUpsert {
     SystemConfigUpsert {
-        value,
+        value: value.clone(),
         visibility: None,
         sensitivity: None,
         updated_by: None,

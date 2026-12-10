@@ -2,8 +2,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use super::{ConfigReadError, Loaded, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig};
-use crate::system::SystemConfigEntry;
+use super::{ConfigReadError, Loaded, SyncConfigSnapshot, SyncRuntimeConfig};
 
 /// A value built from one [`SyncRuntimeConfig`] by one function, and built again only after that
 /// configuration changed: an authentication policy or a parsed CORS policy that request handlers
@@ -17,16 +16,19 @@ use crate::system::SystemConfigEntry;
 ///
 /// ```
 /// use aster_forge_config::system::{
-///     ConfigKey, ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig,
-///     SystemConfigEntry,
+///     ConfigReadError, DerivedConfig, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
 /// };
 /// use aster_forge_utils::setting::Switch;
 /// use std::sync::Arc;
 ///
-/// const SIGNUP_OPEN: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY: ConfigRegistry<Product>;
+///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
+/// }
+/// type Values = SyncConfigSnapshot<Product>;
 ///
 /// struct RuntimeConfig {
-///     values: Arc<SyncRuntimeConfig>,
+///     values: Arc<SyncRuntimeConfig<Product>>,
 ///     signup_open: DerivedConfig<bool>,
 /// }
 ///
@@ -42,11 +44,13 @@ use crate::system::SystemConfigEntry;
 ///     }
 /// }
 ///
-/// fn signup_open(values: &SyncConfigSnapshot) -> Result<bool, ConfigReadError> {
+/// fn signup_open(values: &Values) -> Result<bool, ConfigReadError> {
 ///     Ok(SIGNUP_OPEN.read(values)?.get())
 /// }
+/// # fn main() {
 /// # let config = RuntimeConfig::load_at_startup(Vec::new()).unwrap();
 /// # assert!(!*config.signup_open.get());
+/// # }
 /// ```
 ///
 /// # Freshness
@@ -56,7 +60,7 @@ use crate::system::SystemConfigEntry;
 /// [`remove`](SyncRuntimeConfig::remove) that changed a value has returned, every later `get`
 /// returns a value built from the new configuration, or the last good value if the new one is
 /// refused. Only a change those calls report counts: a row whose bookkeeping alone moved
-/// ([`RuntimeConfigRecord::same_config_as`]) and a change held until a restart do not.
+/// (`updated_at`, `updated_by`) and a change held until a restart do not.
 ///
 /// # One build per change
 ///
@@ -75,9 +79,9 @@ use crate::system::SystemConfigEntry;
 /// is logged at INFO, naming the refused key. The first build that succeeds again logs once at INFO. A build stops at its first refused
 /// value, so a second one is reported after the first is fixed. Each `DerivedConfig` reports for
 /// itself: a key two of them read warns in each.
-pub struct DerivedConfig<D, T = SystemConfigEntry> {
-    config: Arc<SyncRuntimeConfig<T>>,
-    build: fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>,
+pub struct DerivedConfig<D> {
+    /// The cache and the build function, typed by the cache's registry `R`.
+    source: Box<dyn Source<D>>,
     /// Held only to copy the value out or to store a new one.
     built: RwLock<Built<D>>,
     /// Held while `build` runs.
@@ -99,10 +103,55 @@ struct Refused {
     stored: Option<String>,
 }
 
-impl<D, T> DerivedConfig<D, T>
-where
-    T: RuntimeConfigRecord,
-{
+/// The cache a [`DerivedConfig`] reads and its build function, both typed by the registry marker
+/// `R` of the cache (#613). A trait object, crate-internal, so that `DerivedConfig<D>` has no
+/// registry parameter: products name derived values far more often than their cache (one
+/// alias), and the build function's type names `R`, so neither a function pointer nor a
+/// `&'static` registry can stand in for it. One allocation per derived value, at startup; a box,
+/// as nothing else holds it.
+trait Source<D>: Send + Sync {
+    /// The cache's revision.
+    fn revision(&self) -> u64;
+
+    /// A build from the current snapshot.
+    fn build(&self) -> Build<D>;
+}
+
+/// One build: the revision of the snapshot it read, its result, and for a refusal the stored text
+/// of the refused key.
+struct Build<D> {
+    revision: u64,
+    result: Result<D, ConfigReadError>,
+    refused_stored: Option<String>,
+}
+
+/// The [`Source`] of a cache of the registry `R`.
+struct Typed<R, D> {
+    config: Arc<SyncRuntimeConfig<R>>,
+    build: fn(&SyncConfigSnapshot<R>) -> Result<D, ConfigReadError>,
+}
+
+impl<R, D> Source<D> for Typed<R, D> {
+    fn revision(&self) -> u64 {
+        self.config.revision()
+    }
+
+    fn build(&self) -> Build<D> {
+        let (revision, snapshot) = self.config.versioned_snapshot();
+        let result = (self.build)(&snapshot);
+        let refused_stored = result
+            .as_ref()
+            .err()
+            .and_then(|error| snapshot.get(error.key()).map(str::to_owned));
+        Build {
+            revision,
+            result,
+            refused_stored,
+        }
+    }
+}
+
+impl<D: 'static> DerivedConfig<D> {
     /// Derives a value with `build` from the cache `loaded` holds, built now from the rows a
     /// starting instance loaded.
     ///
@@ -122,16 +171,20 @@ where
     ///
     /// Returns the [`ConfigReadError`] of the first loaded value that does not parse: the
     /// startup refusal. Nothing is logged.
-    pub fn new(
-        loaded: &Loaded<T>,
-        build: fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>,
+    pub fn new<R: 'static>(
+        loaded: &Loaded<R>,
+        build: fn(&SyncConfigSnapshot<R>) -> Result<D, ConfigReadError>,
     ) -> Result<Self, ConfigReadError> {
-        let config = loaded.config().clone();
-        let (revision, snapshot) = config.versioned_snapshot();
-        let value = Arc::new(build(&snapshot)?);
-        Ok(Self {
-            config,
+        let source = Typed {
+            config: loaded.config().clone(),
             build,
+        };
+        let Build {
+            revision, result, ..
+        } = source.build();
+        let value = Arc::new(result?);
+        Ok(Self {
+            source: Box::new(source),
             built: RwLock::new(Built {
                 revision,
                 value,
@@ -154,8 +207,11 @@ where
         }
         // The value is stored under the revision of the snapshot it is built from. A change
         // during the build leaves that revision behind, so the next `get` builds again.
-        let (revision, snapshot) = self.config.versioned_snapshot();
-        let result = (self.build)(&snapshot);
+        let Build {
+            revision,
+            result,
+            refused_stored,
+        } = self.source.build();
         let mut built = self.built.write().unwrap_or_else(PoisonError::into_inner);
         built.revision = revision;
         let report = match result {
@@ -169,7 +225,7 @@ where
             Err(error) => {
                 let refused = Refused {
                     key: error.key(),
-                    stored: snapshot.get(error.key()).map(str::to_owned),
+                    stored: refused_stored,
                 };
                 let new = built.refused.as_ref() != Some(&refused);
                 built.refused = Some(refused);
@@ -186,7 +242,7 @@ where
 
     /// The kept value, if it was built (or kept) for the current configuration.
     fn current(&self) -> Option<Arc<D>> {
-        let revision = self.config.revision();
+        let revision = self.source.revision();
         let built = self.built.read().unwrap_or_else(PoisonError::into_inner);
         (built.revision == revision).then(|| built.value.clone())
     }
@@ -234,7 +290,7 @@ impl Report {
     }
 }
 
-impl<D, T> std::fmt::Debug for DerivedConfig<D, T> {
+impl<D> std::fmt::Debug for DerivedConfig<D> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The value may hold secrets.
         formatter

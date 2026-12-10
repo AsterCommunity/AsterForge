@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// `report.content()` is the file, never the environment: with a value in the
+/// `report.content` is the file, never the environment: with a value in the
 /// file and an override set, the content holds the file's value, so the
 /// product must still apply its environment overrides after loading it.
 #[test]
@@ -10,20 +10,17 @@ fn the_report_holds_the_file_value_not_the_override() {
     let dir = TestTempDir::new("generated-secrets-env-content");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\nmfa_secret_key = \"file-value\"\n").unwrap();
-    let generate = fixed("generated");
-    let report = ensure_generated_secrets(
+    let generate = fixed!("generated");
+    let report = ensure_noting(
         &path,
-        &[mfa(&generate)],
+        &[mfa(generate)],
         "",
         |key| key == ENV,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
-    assert_eq!(
-        report.content(),
-        "[auth]\nmfa_secret_key = \"file-value\"\n"
-    );
+    assert_eq!(report.content, "[auth]\nmfa_secret_key = \"file-value\"\n");
 }
 
 /// Review regression (Major): when a write-back cannot sync the directory,
@@ -35,13 +32,13 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     let dir = TestTempDir::new("generated-secrets-dir-sync-writer");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
-    let generate = fixed("generated-value");
-    let error = ensure_with_pauses(
+    let generate = fixed!("generated-value");
+    let error = ensure_noting_with_hooks(
         &path,
-        &[mfa(&generate)],
+        &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
         &mut Pauses {
             fail_directory_sync: true,
             ..Pauses::default()
@@ -66,16 +63,16 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
             .unwrap()
             .contains("generated-value")
     );
-    let restart = ensure_generated_secrets(
+    let restart = ensure_noting(
         &path,
-        &[mfa(&fixed("other"))],
+        &[mfa(fixed!("other"))],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(restart.written(), [] as [&str; 0]);
-    assert!(restart.content().contains("generated-value"));
+    assert!(restart.content.contains("generated-value"));
 }
 
 /// A start that only reads keys another start wrote keeps going when its own
@@ -86,21 +83,21 @@ fn a_failed_directory_sync_before_reading_is_reported() {
     let dir = TestTempDir::new("generated-secrets-dir-sync-reader");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
-    ensure_generated_secrets(
+    let _report = ensure_noting(
         &path,
-        &[mfa(&fixed("written"))],
+        &[mfa(fixed!("written"))],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
-    let mut notes = StartupNotes::new();
+    let mut notes = StartupNotes::without_config_file();
     let report = logs
         .capture(|| {
-            ensure_with_pauses(
+            ensure_noting_with_hooks(
                 &path,
-                &[mfa(&fixed("must-not-generate"))],
+                &[mfa(fixed!("must-not-generate"))],
                 "",
                 no_env,
                 &mut notes,
@@ -112,7 +109,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
         })
         .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
-    assert!(report.content().contains("written"));
+    assert!(report.content.contains("written"));
     let notes = notes.take();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, Level::Warn);
@@ -127,10 +124,10 @@ fn a_failed_directory_sync_before_reading_is_reported() {
     assert_eq!(logs.text(), "");
 
     // The same read without a sync failure has nothing to report.
-    let mut quiet = StartupNotes::new();
-    ensure_generated_secrets(
+    let mut quiet = StartupNotes::without_config_file();
+    let _report = ensure_noting(
         &path,
-        &[mfa(&fixed("must-not-generate"))],
+        &[mfa(fixed!("must-not-generate"))],
         "",
         no_env,
         &mut quiet,
@@ -154,12 +151,12 @@ fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
     std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let privileged = std::fs::write(config_dir.join("probe"), "").is_ok();
-    let result = ensure_generated_secrets(
+    let result = ensure_noting(
         &path,
-        &[mfa(&fixed("generated"))],
+        &[mfa(fixed!("generated"))],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     );
     std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -217,12 +214,12 @@ fn umask_child() {
     // be created 0400 (secrets) and the owner could not rewrite them.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o277));
     let path = Path::new(&dir).join("config.toml");
-    ensure_generated_secrets(
+    let _report = ensure_noting(
         &path,
-        &[mfa(&fixed("generated"))],
+        &[mfa(fixed!("generated"))],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
 }

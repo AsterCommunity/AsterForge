@@ -258,7 +258,7 @@ impl ConfigValue {
     ///
     /// Products should still validate writes strictly. This helper is for read/presentation paths
     /// where a single bad database row should not break the entire admin config page.
-    pub fn from_storage_lossy(
+    pub(crate) fn from_storage_lossy(
         value_type: impl Into<ConfigValueType>,
         value: String,
         on_invalid: impl FnOnce(&ConfigCoreError),
@@ -326,7 +326,7 @@ impl ConfigValue {
 
     /// Converts the value into an audit-friendly string.
     #[must_use]
-    pub fn to_audit_string(&self) -> String {
+    pub(crate) fn to_audit_string(&self) -> String {
         match self {
             Self::String(value) => value.clone(),
             Self::StringArray(values) => serde_json::to_string(values)
@@ -359,12 +359,11 @@ impl From<Vec<String>> for ConfigValue {
     }
 }
 
-/// Builds a configuration value for API presentation.
-///
-/// Sensitive values are redacted and malformed historical storage values fall back to an empty
-/// value for the declared type. Products should use this in API read/list paths instead of
-/// repeating redaction and lossy parsing logic in each service.
-pub fn present_config_value(
+/// A configuration value for API presentation: redacted when sensitive, and an empty value of the
+/// declared type for a malformed historical value. Products present a row with
+/// [`SystemConfigEntry::present`](crate::system::SystemConfigEntry::present), the one public way
+/// (#613).
+pub(crate) fn present_config_value(
     value_type: impl Into<ConfigValueType>,
     value: String,
     is_sensitive: bool,

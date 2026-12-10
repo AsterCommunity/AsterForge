@@ -25,7 +25,7 @@ pub const LEGACY_LOGGING_OUTPUTS: ConfigMigration = ConfigMigration::Transform(S
     table: &["logging"],
     keys: &["format", "file", "enable_rotation", "max_backups"],
     replacement: "[[logging.outputs]]",
-    transform: &reshape,
+    transform: reshape,
 });
 
 fn reshape(section: &mut dyn TableLike) -> Result<(), TransformRefusal> {
