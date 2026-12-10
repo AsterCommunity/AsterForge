@@ -336,13 +336,6 @@ impl CacheExt for dyn CacheBackend {
 /// [`CacheBackendFailurePolicy::FallbackToMemory`] the Redis cache starts on its local fallback
 /// and reconnects by itself when Redis answers.
 #[cfg(feature = "memory")]
-#[cfg_attr(
-    not(feature = "redis"),
-    expect(
-        clippy::unused_async,
-        reason = "The Redis feature awaits its first PING; keep one factory API across feature sets."
-    )
-)]
 pub async fn create_cache(
     config: &CacheConfig,
     failure_policy: CacheBackendFailurePolicy,

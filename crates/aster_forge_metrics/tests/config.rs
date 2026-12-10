@@ -20,7 +20,7 @@ fn disabled_exporters_do_not_require_deployment_identity() {
     let config = ObservabilityConfig::default();
     assert_eq!(config.environment, "production");
     assert!(ValidatableConfig::validate(&config).is_ok());
-    let provider = config.create_provider(identity(), None).unwrap();
+    let provider = config.create_provider(&identity(), None).unwrap();
     assert!(!provider.enabled());
 }
 
@@ -30,7 +30,7 @@ fn enabled_uncompiled_exporter_is_rejected() {
     config.prometheus.enabled = true;
     if !cfg!(feature = "backend-prometheus") {
         assert!(ValidatableConfig::validate(&config).is_err());
-        assert!(config.create_provider(identity(), None).is_err());
+        assert!(config.create_provider(&identity(), None).is_err());
     }
 
     config.prometheus.enabled = false;
@@ -47,7 +47,7 @@ fn an_invalid_identity_is_refused_before_building_provider() {
     if config.prometheus.enabled {
         let mut invalid = identity();
         invalid.role.clear();
-        assert!(config.create_provider(invalid, None).is_err());
+        assert!(config.create_provider(&invalid, None).is_err());
     }
 }
 
@@ -118,7 +118,7 @@ fn identity_validation_reports_the_invalid_field() {
             },
             ..Default::default()
         }
-        .create_provider(invalid.clone(), None)
+        .create_provider(&invalid, None)
         .err()
         .unwrap();
         if cfg!(feature = "backend-prometheus") {
@@ -153,7 +153,7 @@ fn provider_preserves_section_diagnostics() {
         ..Default::default()
     };
     let expected = config.validate().unwrap_err().to_string();
-    let actual = config.create_provider(identity(), None).err().unwrap();
+    let actual = config.create_provider(&identity(), None).err().unwrap();
     if cfg!(feature = "backend-prometheus") {
         assert_eq!(actual.to_string(), "the metrics configuration is invalid");
         assert!(error_chain(&actual).contains(&expected));
@@ -180,7 +180,7 @@ fn provider_preserves_section_diagnostics() {
 fn a_missing_exporter_feature_is_reported_as_such() {
     let mut config = ObservabilityConfig::default();
     config.otlp_metrics.enabled = true;
-    let error = config.create_provider(identity(), None).err();
+    let error = config.create_provider(&identity(), None).err();
     if !cfg!(feature = "otlp") {
         let error = error.expect("OTLP without its feature is refused");
         assert!(
@@ -222,11 +222,11 @@ fn otlp_configuration_retains_field_diagnostics_without_secret_values() {
     let mut config = ObservabilityConfig::default();
     config.otlp_metrics.enabled = true;
     config.otlp_metrics.timeout_seconds = 0;
-    let message = error_chain(&config.create_provider(identity(), None).err().unwrap());
+    let message = error_chain(&config.create_provider(&identity(), None).err().unwrap());
     assert!(message.contains("otlp_metrics.timeout"));
     config.otlp_metrics.timeout_seconds = 5;
     config.otlp_metrics.endpoint = "https://user:do-not-expose@collector.test/v1/metrics".into();
-    let message = error_chain(&config.create_provider(identity(), None).err().unwrap());
+    let message = error_chain(&config.create_provider(&identity(), None).err().unwrap());
     assert!(message.contains("otlp_metrics.endpoint"));
     assert!(!message.contains("do-not-expose"));
 }
@@ -303,7 +303,7 @@ async fn the_outbound_http_argument_configures_the_otlp_exporter() {
     config.otlp_metrics.timeout_seconds = 5;
     let outbound =
         aster_forge_http::HttpClient::builder().proxy(reqwest::Proxy::all(&proxy_url).unwrap());
-    let provider = config.create_provider(identity(), Some(outbound)).unwrap();
+    let provider = config.create_provider(&identity(), Some(outbound)).unwrap();
     let recorder =
         aster_forge_metrics::InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
     aster_forge_metrics::MetricsRecorder::record_http_request(

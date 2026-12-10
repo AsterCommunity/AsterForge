@@ -254,7 +254,7 @@ impl ObservabilityConfig {
     /// initialize.
     pub fn create_provider(
         &self,
-        identity: MetricsIdentity,
+        identity: &MetricsIdentity,
         otlp_outbound_http: Option<OtlpOutboundHttp>,
     ) -> MetricResult<MetricsProvider> {
         // A missing feature is checked first: the configuration's own validation refuses the same
@@ -277,7 +277,7 @@ impl ObservabilityConfig {
         if !self.prometheus.enabled && !self.otlp_metrics.enabled {
             return MetricsProvider::builder().build();
         }
-        validate_identity(&identity).map_err(config_error)?;
+        validate_identity(identity).map_err(config_error)?;
         let builder = MetricsProvider::builder().with_resource(MetricsResource {
             service_name: identity.service_name.clone(),
             service_version: identity.service_version.clone(),

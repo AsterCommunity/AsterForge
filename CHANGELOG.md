@@ -1828,7 +1828,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `allocated`, `peak` or `resident`, one series per present field (the `peak_or_resident` label is
   gone).
 - **One metrics provider constructor (breaking, `aster_forge_metrics`, #614)** —
-  `ObservabilityConfig::create_provider(identity, otlp_outbound_http)` is the one way to build a
+  `ObservabilityConfig::create_provider(&identity, otlp_outbound_http)` is the one way to build a
   provider from configuration. Its new second argument, `Option<OtlpOutboundHttp>`, is the
   product's outbound HTTP builder for the OTLP exporter (proxy, trust roots, user agent), which
   the old constructor could not take: with the `otlp` feature `OtlpOutboundHttp` is
@@ -1836,8 +1836,8 @@ cutover: stop old instances before the new one migrates. (#139)
   in every build. `MetricsProvider::create_from_source`, `MetricsProvider::create_recorder`, the
   `ObservabilityConfigSource` trait and `MetricConfigProblem::Missing` are removed (no caller);
   wrap the provider in `InfrastructureMetricsRecorder::new` as before. AsterDrive
-  `src/config/metrics.rs:40` and AsterYggdrasil `src/config/metrics.rs` add `, None` (or their
-  outbound builder) to `.create_provider(identity)`.
+  `src/config/metrics.rs:40` and AsterYggdrasil `src/config/metrics.rs` pass the identity by reference
+  and add `, None` (or their outbound builder): `.create_provider(&identity, None)`.
 - **One password hash/verify pair, always with a policy (breaking, `aster_forge_crypto`, #614)**
   — `verify_password(password, hash)` returned only `bool`, so its callers never saw
   `needs_rehash` and never upgraded old hashes. The pair is now
