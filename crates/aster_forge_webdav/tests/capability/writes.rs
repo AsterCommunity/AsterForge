@@ -21,7 +21,6 @@ fn write_capabilities_remain_independent_from_rfc_package_tokens() {
         partial_put: DavPartialPutCapability::ContentRangeBytes {
             precondition: DavWritePrecondition::RequireStrongIfMatch,
         },
-        patch: DavPatchCapability::Disabled,
         private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
             precondition: DavWritePrecondition::Optional,
         },
@@ -71,26 +70,6 @@ fn write_capabilities_remain_independent_from_rfc_package_tokens() {
     );
 }
 
-/// Product-declared RFC 5789 formats have no port yet (`AsterForge#631`): a declaration naming any
-/// is refused, with or without PATCH, so no PATCH is left for a product to run itself.
-#[test]
-fn product_patch_formats_are_refused_until_their_port_exists() {
-    for methods in [
-        &[DavMethod::Options, DavMethod::Patch][..],
-        &[DavMethod::Options][..],
-    ] {
-        for formats in [&PATCH_FORMATS[..], &[]] {
-            let mut declaration = declaration(DavResourceState::File, methods);
-            declaration.writes.patch = DavPatchCapability::Formats(formats);
-            assert_eq!(
-                plan_capabilities(declaration),
-                Err(DavCapabilityPlanError::PatchFormatsWithoutPort),
-                "{methods:?}"
-            );
-        }
-    }
-}
-
 /// The write port of [`CompleteWriteProvider`]'s partial updates: the memory backend, whose range
 /// write is real.
 struct CompleteWriteProvider;
@@ -99,14 +78,12 @@ impl DavPartialPutSupport for CompleteWriteProvider {
     type Writes = Memory;
 }
 
-impl DavPatchSupport for CompleteWriteProvider {}
-
 impl DavPrivateUpdateRangeSupport for CompleteWriteProvider {
     type Writes = Memory;
 }
 
 impl DavCapabilityProvider for CompleteWriteProvider {
-    type Profile = DavWithPrivateUpdateRange<DavWithPatch<DavWithPartialPut<DavNonDavProfile>>>;
+    type Profile = DavWithPrivateUpdateRange<DavWithPartialPut<DavNonDavProfile>>;
 
     fn capabilities(
         &self,
@@ -121,7 +98,6 @@ impl DavCapabilityProvider for CompleteWriteProvider {
             partial_put: DavPartialPutCapability::ContentRangeBytes {
                 precondition: DavWritePrecondition::RequireStrongIfMatch,
             },
-            patch: DavPatchCapability::Disabled,
             private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
                 precondition: DavWritePrecondition::RequireStrongIfMatch,
             },

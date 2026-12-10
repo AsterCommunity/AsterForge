@@ -12,12 +12,11 @@ use aster_forge_webdav::{
         DavClass1Support, DavClass2And3Profile, DavClass2Support, DavClass3Profile,
         DavClass3Support, DavCollectionSyncExtension, DavCollectionSyncSupport,
         DavLockingCapability, DavMethodGateError, DavNonDavProfile, DavPartialPutCapability,
-        DavPartialPutSupport, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
-        DavPatchSupport, DavPreferExtension, DavPreferSupport, DavPrivateUpdateRangeCapability,
-        DavPrivateUpdateRangeSupport, DavQuotaExtension, DavQuotaSupport, DavResourceState,
-        DavSearchCapabilities, DavSearchExtension, DavSearchGrammar, DavSearchSupport,
-        DavVersionControlExtension, DavVersionControlSupport, DavVersionHistorySupport,
-        DavVersioningCapabilities, DavVersioningState, DavWithPartialPut, DavWithPatch,
+        DavPartialPutSupport, DavPreferExtension, DavPreferSupport,
+        DavPrivateUpdateRangeCapability, DavPrivateUpdateRangeSupport, DavQuotaExtension,
+        DavQuotaSupport, DavResourceState, DavSearchCapabilities, DavSearchExtension,
+        DavSearchGrammar, DavSearchSupport, DavVersionControlExtension, DavVersionControlSupport,
+        DavVersionHistorySupport, DavVersioningCapabilities, DavVersioningState, DavWithPartialPut,
         DavWithPrivateUpdateRange, DavWorkspaceExtension, DavWorkspaceSupport,
         DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
         plan_capabilities_with_provider,
@@ -72,19 +71,6 @@ fn declaration(resource: DavResourceState, methods: &[DavMethod]) -> DavCapabili
     declaration.compliance.class1 = true;
     declaration
 }
-
-static PATCH_FORMATS: [DavPatchFormat; 2] = [
-    DavPatchFormat {
-        media_type: "application/merge-patch+json",
-        body_policy: DavPatchBodyPolicy::Bounded { maximum: 4096 },
-        precondition: DavWritePrecondition::RequireStrongIfMatch,
-    },
-    DavPatchFormat {
-        media_type: "application/example-patch; version=1",
-        body_policy: DavPatchBodyPolicy::Stream,
-        precondition: DavWritePrecondition::Optional,
-    },
-];
 
 #[path = "capability/catalog.rs"]
 mod catalog;

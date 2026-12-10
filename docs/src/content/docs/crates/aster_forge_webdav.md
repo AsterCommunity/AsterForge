@@ -225,7 +225,7 @@ RFC 4331 quota 语义固定为：
 - 未声明 partial PUT 时，任何 PUT `Content-Range` 都在正文和存储写入前规划为 `400 Bad Request`。
 - 未声明私有兼容能力时，PUT `X-Update-Range` 同样规划为 `400`，不会被当作普通 PUT 忽略。
 - PATCH 只运行 sabre/dav 部分更新这一种格式（见下文）；未声明它时 PATCH 不得出现在 method set，OPTIONS 也不会输出 `Accept-Patch`。
-- 产品自定义的 RFC 5789 patch 格式（`DavPatchCapability::Formats`）在 beta.1 一律被规划拒绝（`DavCapabilityPlanError::PatchFormatsWithoutPort`）：还没有应用 patch document 的端口，Forge 不留任何让产品自己执行的 PATCH 路径。端口 `DavPatchSystem` 在 AsterForge #631（0.1.0-beta.2）跟踪。
+- beta.1 没有产品自定义的 RFC 5789 patch 格式：还没有应用 patch document 的端口，Forge 不留任何让产品自己执行的 PATCH 路径。端口 `DavPatchSystem` 和它的声明在 AsterForge #631（0.1.0-beta.2）一起加入。
 
 ```rust
 use aster_forge_webdav::wire::request::{DavMethod, DavMethodSet};

@@ -133,12 +133,6 @@ pub enum DavCapabilityPlanError {
         "PATCH requires a declared patch format: DavPrivateUpdateRangeCapability::XUpdateRange"
     )]
     PatchWithoutFormats,
-    /// Product-declared RFC 5789 patch document formats are refused: no port applies a patch
-    /// document yet (the `DavPatchSystem` port, `AsterForge#631`, 0.1.0-beta.2), and Forge leaves
-    /// no method for a product to run itself. The sabre/dav partial update is declared with
-    /// `DavPrivateUpdateRangeCapability::XUpdateRange` instead.
-    #[error("product-declared PATCH formats need the DavPatchSystem port (AsterForge #631)")]
-    PatchFormatsWithoutPort,
     /// The sabre/dav `X-Update-Range` partial update is advertised without the PATCH method it
     /// runs on (<https://sabre.io/dav/http-patch/>).
     #[error("X-Update-Range partial updates require the PATCH method")]
@@ -170,9 +164,7 @@ pub enum DavCapabilityPlanError {
     /// Runtime partial PUT advertising exceeds the provider's static profile.
     #[error("runtime partial PUT capability exceeds the provider's static profile")]
     PartialPutExceedsProfile,
-    /// Runtime PATCH advertising exceeds the provider's static profile.
-    #[error("runtime PATCH capability exceeds the provider's static profile")]
-    PatchExceedsProfile,
+
     /// Runtime private range-update advertising exceeds the provider's static profile.
     #[error("runtime private update-range capability exceeds the provider's static profile")]
     PrivateUpdateRangeExceedsProfile,

@@ -266,16 +266,6 @@ fn provider_rejects_every_runtime_axis_above_its_static_profile() {
         DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::PartialPutExceedsProfile)
     );
 
-    let mut patch = DavCapabilityDeclaration::new(
-        DavResourceState::File,
-        DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Patch]),
-    );
-    patch.writes.patch = DavPatchCapability::Formats(&PATCH_FORMATS);
-    assert_eq!(
-        profile_error::<DavNonDavProfile>(patch),
-        DavCapabilityEvaluationError::Plan(DavCapabilityPlanError::PatchExceedsProfile)
-    );
-
     let mut private = DavCapabilityDeclaration::new(
         DavResourceState::File,
         DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put]),

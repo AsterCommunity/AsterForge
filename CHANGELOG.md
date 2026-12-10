@@ -1838,12 +1838,15 @@ cutover: stop old instances before the new one migrates. (#139)
     update whose port has `RangeHandle = DavNoRangeWrite` refuses to build
     (`DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`, naming `open_range_write`), a
     static check instead of a 405 or 500 on every request.
-  - PATCH has one entry, `methods::patch::patch`. `plan_patch_request`, `DavPatchPlan`,
-    `DavPatchPlanError` and `patch_plan_error_response` are gone, and a declaration with
-    `DavPatchCapability::Formats` is refused (`DavCapabilityPlanError::PatchFormatsWithoutPort`,
-    replacing `PatchFormatsWithoutMethod`, `InvalidPatchMediaType` and
-    `DuplicatePatchMediaType`): no port applies a product's patch document yet, and Forge leaves
-    no PATCH for a product to run itself. The port is AsterForge #631 (0.1.0-beta.2).
+  - PATCH has one entry, `methods::patch::patch`, and product-declared RFC 5789 formats are
+    gone until their port: `plan_patch_request`, `DavPatchPlan`, `DavPatchPlanError`,
+    `patch_plan_error_response`, `DavPatchCapability`, `DavPatchFormat`, `DavPatchBodyPolicy`,
+    `DavWriteCapabilities::patch`, `DavPatchSupport`, `DavWithPatch`,
+    `DavCapabilityProfile::PATCH` and the plan errors `PatchFormatsWithoutMethod`,
+    `InvalidPatchMediaType`, `DuplicatePatchMediaType` and `PatchExceedsProfile`. No port applies
+    a product's patch document yet, and Forge leaves no PATCH for a product to run itself. The
+    `DavPatchSystem` port adds the declaration back with a real format (AsterForge #631,
+    0.1.0-beta.2).
   - `DavPutWritePlan::PrivateUpdateRange` and the 501 for declared partial updates are gone.
 
   | Before | After |
@@ -1853,7 +1856,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `PUT` + `X-Update-Range`, product-interpreted | `PATCH` + `Content-Type: application/x-sabredav-partialupdate` + `X-Update-Range`, run by `methods::patch::patch` |
   | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPut` | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` |
   | `impl DavPartialPutSupport for P {}` / `impl DavPrivateUpdateRangeSupport for P {}` | `impl DavPartialPutSupport for P { type Writes = Fs; }` (same for the other) |
-  | `plan_patch_request(&snapshot, &headers, resource)` + product PATCH | none in beta.1; `DavPatchSystem` (#631) |
+  | `DavPatchCapability::Formats(..)`, `plan_patch_request(..)` + product PATCH, `DavWithPatch` | none in beta.1; `DavPatchSystem` (#631) |
 
 - **`aster_forge_webdav`: PUT and MKCOL run in Forge; one resolution serves the whole request; a
   refused COPY or MOVE step names its side from its lock (breaking, #618)** — a product resolved

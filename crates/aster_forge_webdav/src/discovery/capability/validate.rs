@@ -12,7 +12,7 @@ use crate::wire::request::{DavMethod, DavMethodSet};
 use super::error::DavCapabilityPlanError;
 use super::{
     DavAutoVersion, DavCapabilityDeclaration, DavLockingCapability, DavPartialPutCapability,
-    DavPatchCapability, DavPrivateUpdateRangeCapability, DavSearchGrammar, DavVersioningState,
+    DavPrivateUpdateRangeCapability, DavSearchGrammar, DavVersioningState,
 };
 
 pub(super) fn validate_base_methods(
@@ -261,14 +261,12 @@ pub(super) fn validate_writes(
     if update_range && !patch_enabled {
         return Err(DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch);
     }
-    match declaration.writes.patch {
-        // The sabre/dav partial update is the one PATCH format Forge runs.
-        DavPatchCapability::Disabled if patch_enabled && !update_range => {
-            Err(DavCapabilityPlanError::PatchWithoutFormats)
-        }
-        DavPatchCapability::Disabled => Ok(()),
-        DavPatchCapability::Formats(_) => Err(DavCapabilityPlanError::PatchFormatsWithoutPort),
+    // The sabre/dav partial update is the one PATCH format Forge runs. Product-declared RFC 5789
+    // formats come with their port (AsterForge#631).
+    if patch_enabled && !update_range {
+        return Err(DavCapabilityPlanError::PatchWithoutFormats);
     }
+    Ok(())
 }
 
 pub(super) fn render_dav_header(

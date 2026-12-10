@@ -60,7 +60,6 @@ fn partial_put(precondition: DavWritePrecondition) -> DavCapabilitySnapshot {
     snapshot(DavWriteCapabilities {
         partial_put: DavPartialPutCapability::ContentRangeBytes { precondition },
         private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange { precondition },
-        ..DavWriteCapabilities::default()
     })
 }
 
