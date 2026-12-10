@@ -89,17 +89,9 @@ pub(crate) struct LoginFlow {
     pkce_verifier: Option<String>,
     redirect_uri: String,
     return_path: String,
-    created_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
 }
 
 impl LoginFlow {
-    #[cfg(all(test, feature = "migrations"))]
-    /// The browser that started the sign-in.
-    pub(crate) const fn binding(&self) -> &BrowserBinding {
-        &self.binding
-    }
-
     pub(crate) const fn provider(&self) -> ProviderId {
         self.provider
     }
@@ -118,16 +110,6 @@ impl LoginFlow {
 
     pub(crate) fn return_path(&self) -> &str {
         &self.return_path
-    }
-
-    #[cfg(all(test, feature = "migrations"))]
-    pub(crate) const fn created_at(&self) -> DateTime<Utc> {
-        self.created_at
-    }
-
-    #[cfg(all(test, feature = "migrations"))]
-    pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
-        self.expires_at
     }
 }
 
@@ -381,8 +363,6 @@ impl ExternalAuthFlowStore {
             pkce_verifier: row.pkce_verifier,
             redirect_uri: row.redirect_uri,
             return_path: row.return_path,
-            created_at: row.created_at,
-            expires_at: row.expires_at,
         }))
     }
 

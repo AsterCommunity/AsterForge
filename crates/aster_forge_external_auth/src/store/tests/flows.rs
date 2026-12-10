@@ -186,6 +186,17 @@ async fn start_rolled_back(
     .await
 }
 
+/// The login flow `state` as stored (consumed or not), read through the entity: what the store
+/// recorded beyond what a consumption returns.
+async fn stored_login(db: &DatabaseConnection, state: &StateHash) -> login_flow::Model {
+    login_flow::Entity::find()
+        .filter(login_flow::Column::StateHash.eq(state.as_str()))
+        .one(db)
+        .await
+        .expect("read")
+        .expect("a login flow")
+}
+
 async fn set_login_expiry(db: &DatabaseConnection, state: &StateHash, expires_at: DateTime<Utc>) {
     #[expect(
         clippy::disallowed_methods,

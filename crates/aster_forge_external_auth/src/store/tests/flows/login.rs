@@ -30,7 +30,6 @@ pub(super) async fn login_flows_are_bound_and_single_use(backend: Backend) {
         .await
         .expect("consume")
         .expect("live one second before expiry");
-    assert_eq!(consumed.binding(), &binding);
     assert_eq!(consumed.provider(), GITHUB);
     assert_eq!(consumed.nonce(), Some("nonce-1"));
     assert_eq!(consumed.pkce_verifier(), Some("verifier-1"));
@@ -39,8 +38,10 @@ pub(super) async fn login_flows_are_bound_and_single_use(backend: Backend) {
         "https://drive.example.com/api/auth/external/callback"
     );
     assert_eq!(consumed.return_path(), "/files");
-    assert_eq!(consumed.created_at(), at(T0));
-    assert_eq!(consumed.expires_at(), expires_at);
+    let stored = stored_login(&db, &state).await;
+    assert_eq!(stored.browser_binding_hash, binding.as_str());
+    assert_eq!(stored.created_at, at(T0));
+    assert_eq!(stored.expires_at, expires_at);
     assert_eq!(
         consume_login(&db, &store, &state, &binding)
             .await
@@ -207,7 +208,11 @@ pub(super) async fn login_expiry_has_microsecond_precision(backend: Backend) {
         .await
         .expect("consume")
         .expect("live one microsecond before its expiry");
-    assert_eq!(consumed.expires_at(), at(reading) + MICROSECOND);
+    let _ = consumed;
+    assert_eq!(
+        stored_login(&db, &live).await.expires_at,
+        at(reading) + MICROSECOND
+    );
     assert_eq!(
         consume_login(&db, &store, &dead, &binding)
             .await
@@ -272,7 +277,8 @@ pub(super) async fn a_login_insert_reads_the_clock_after_the_insert(backend: Bac
         .await
         .expect("consume")
         .expect("live for its whole lifetime after the wait");
-    assert_eq!(consumed.created_at(), at(T0 + 60));
+    let _ = consumed;
+    assert_eq!(stored_login(&db, &state).await.created_at, at(T0 + 60));
     db.close().await.expect("close");
     database.cleanup().await;
 }
