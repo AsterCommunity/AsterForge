@@ -130,4 +130,4 @@ required-features = ["test-support"]
 
 [[example]]
 name = "consumer_wakeup"
-required-features = ["runtime"]
+required-features = ["runtime-component"]

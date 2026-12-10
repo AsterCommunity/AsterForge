@@ -12,13 +12,12 @@ use aster_forge_webdav::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavIfResourceState, DavIfStateResolver, DavRequestResource, DavResolve,
-        DavResolveFuture, DavTarget,
+        DavResolveError, DavTarget,
     },
     wire::headers::{DavProtocolErrorKind, IfHeader},
     wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
     wire::response::protocol_error_response,
 };
-use async_trait::async_trait;
 use http::header::{
     ETAG, HeaderName, IF_MATCH, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_UNMODIFIED_SINCE,
     LAST_MODIFIED,
@@ -573,18 +572,20 @@ struct FixedResolver(DavIfResourceState);
 impl DavResolve for FixedResolver {
     type Target = PathTarget;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
-        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(PathTarget(path.clone())))
     }
 }
 
-#[async_trait]
 impl DavIfStateResolver for FixedResolver {
-    async fn resolve_if_state(
+    fn resolve_if_state(
         &self,
         _target: &PathTarget,
-    ) -> Result<DavIfResourceState, DavBackendError> {
-        Ok(self.0.clone())
+    ) -> impl Future<Output = Result<DavIfResourceState, DavBackendError>> + Send {
+        std::future::ready(Ok(self.0.clone()))
     }
 }
 
@@ -593,20 +594,24 @@ struct FailingResolver;
 impl DavResolve for FailingResolver {
     type Target = PathTarget;
 
-    fn resolve<'a>(&'a self, path: &'a DavPath) -> DavResolveFuture<'a, PathTarget> {
-        Box::pin(async move { Ok(PathTarget(path.clone())) })
+    fn resolve(
+        &self,
+        path: &DavPath,
+    ) -> impl Future<Output = Result<PathTarget, DavResolveError>> + Send {
+        std::future::ready(Ok(PathTarget(path.clone())))
     }
 }
 
-#[async_trait]
 impl DavIfStateResolver for FailingResolver {
-    async fn resolve_if_state(
+    fn resolve_if_state(
         &self,
         _target: &PathTarget,
-    ) -> Result<DavIfResourceState, DavBackendError> {
-        Err(DavBackendError::new(
-            aster_forge_webdav::ports::backend::DavBackendErrorKind::Internal,
-        ))
+    ) -> impl Future<Output = Result<DavIfResourceState, DavBackendError>> + Send {
+        std::future::ready({
+            Err(DavBackendError::new(
+                aster_forge_webdav::ports::backend::DavBackendErrorKind::Internal,
+            ))
+        })
     }
 }
 

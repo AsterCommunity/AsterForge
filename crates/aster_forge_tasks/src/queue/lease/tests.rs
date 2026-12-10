@@ -307,7 +307,7 @@ async fn pending_heartbeat_rpc_cannot_keep_an_expired_handler_alive() {
         !dropped.is_cancelled(),
         "the heartbeat store is still pending when the handler stops"
     );
-    crate::stop_task_heartbeat(stop, handle).await;
+    crate::queue::heartbeat::stop_task_heartbeat(stop, handle).await;
     assert!(
         dropped.is_cancelled(),
         "shutdown joins and drops the pending heartbeat RPC"

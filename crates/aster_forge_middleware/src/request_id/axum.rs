@@ -7,9 +7,7 @@ use axum::{
 };
 use http::header::{HeaderName, HeaderValue};
 
-#[derive(Clone, Debug)]
-/// Server-generated UUID stored in request extensions.
-pub struct RequestId(pub String);
+use crate::request_id::{REQUEST_ID_HEADER, RequestId};
 
 /// Generates a new UUID v4 per request, ignoring inbound IDs, and returns it in the response.
 ///
@@ -18,7 +16,7 @@ pub struct RequestId(pub String);
 /// carry tokens and identifiers. It declares `account_id = _` for the product to record once it
 /// has authenticated the request.
 pub async fn request_id(request: Request, next: Next) -> Response {
-    let request_id = uuid::Uuid::new_v4().to_string();
+    let request_id = RequestId::generate();
     // The method and route are borrowed and evaluated only when the span is enabled.
     let span = aster_forge_logging::span!(
         INFO,
@@ -32,14 +30,12 @@ pub async fn request_id(request: Request, next: Next) -> Response {
         account_id = _,
     );
     let mut request = request;
-    request
-        .extensions_mut()
-        .insert(RequestId(request_id.clone()));
+    request.extensions_mut().insert(request_id.clone());
     let mut response = next.run(request).instrument(span).await;
-    if let Ok(value) = HeaderValue::from_str(&request_id) {
+    if let Ok(value) = HeaderValue::from_str(request_id.as_str()) {
         response
             .headers_mut()
-            .insert(HeaderName::from_static("x-request-id"), value);
+            .insert(HeaderName::from_static(REQUEST_ID_HEADER), value);
     }
     response
 }
@@ -63,7 +59,8 @@ mod tests {
             .route(
                 "/",
                 get(|Extension(id): Extension<RequestId>| async move {
-                    let mut response = (StatusCode::BAD_REQUEST, id.0).into_response();
+                    let mut response =
+                        (StatusCode::BAD_REQUEST, id.as_str().to_owned()).into_response();
                     response
                         .headers_mut()
                         .insert("x-request-id", HeaderValue::from_static("downstream-id"));

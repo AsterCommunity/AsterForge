@@ -14,14 +14,11 @@ use axum::{
     response::Response,
 };
 use governor::clock::{Clock, DefaultClock};
-use std::{
-    net::{IpAddr, Ipv4Addr},
-    sync::Arc,
-};
+use std::{net::IpAddr, sync::Arc};
 
 type PeerResolver = dyn Fn(&Request) -> Option<IpAddr> + Send + Sync;
 type RejectionMapper = dyn Fn(RateLimitRejection) -> Response + Send + Sync;
-type KeyResolver = dyn Fn(&Request) -> Result<String, Box<Response>> + Send + Sync;
+type KeyResolver = dyn Fn(&Request) -> Result<String, Response> + Send + Sync;
 
 /// State for `from_fn_with_state(config, ip_rate_limit)`. Clones share the same quota buckets.
 pub struct IpRateLimitConfig<C: Clock = DefaultClock> {
@@ -96,6 +93,10 @@ impl<C: Clock> IpRateLimitConfig<C> {
     }
     /// Overrides direct-peer extraction for an alternate trusted transport extension.
     /// This resolver must never infer a peer from unverified request headers.
+    ///
+    /// Axum only: Axum reads the peer from a `ConnectInfo` extension the server may or may not
+    /// install, while Actix always reads it from the connection (`HttpRequest::peer_addr`), so the
+    /// Actix extractor has no counterpart.
     #[must_use]
     pub fn peer_resolver<P>(mut self, peer: P) -> Self
     where
@@ -121,9 +122,17 @@ pub async fn ip_rate_limit<C: Clock>(
     next: Next,
 ) -> Response {
     if config.enabled {
-        let key = (config.peer)(&request).map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| {
-            crate::client_ip::axum::real_ip_from_headers(request.headers(), peer, &config.trusted)
-        });
+        // A missing-peer key is a bucket key, never proof that a proxy sent these headers.
+        let key = crate::client_ip::client_ip(
+            (config.peer)(&request),
+            request
+                .headers()
+                .get_all("x-forwarded-for")
+                .iter()
+                .map(|value| value.to_str().ok()),
+            &config.trusted,
+        )
+        .unwrap_or(crate::client_ip::MISSING_PEER_KEY);
         if let Err(rejection) = config.limiter.check(&key).await {
             return (config.rejection)(rejection);
         }
@@ -152,7 +161,7 @@ impl<C: Clock> KeyedRateLimitConfig<C> {
     /// Supplies a shared limiter, product key extraction, and product rejection response.
     pub fn new<K, F>(limiter: NormalizedStringRateLimiter<C>, key: K, rejection: F) -> Self
     where
-        K: Fn(&Request) -> Result<String, Box<Response>> + Send + Sync + 'static,
+        K: Fn(&Request) -> Result<String, Response> + Send + Sync + 'static,
         F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
     {
         Self {
@@ -176,7 +185,7 @@ pub async fn keyed_rate_limit<C: Clock>(
                     reason = RateLimitRefusal::KeyUnavailable.as_str(),
                     "rate limit refused the request"
                 );
-                return *response;
+                return response;
             }
         };
         if let Some(rejection) = config.limiter.check(&key).await {

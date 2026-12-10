@@ -36,7 +36,6 @@ use aster_forge_webdav::{
     wire::xml::{DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlFragment, DavXmlNode},
 };
 use aster_forge_xml::BorrowedDocument;
-use async_trait::async_trait;
 use futures::executor::block_on;
 use http::StatusCode;
 
@@ -124,16 +123,17 @@ struct CancellingExpandProvider {
     calls: AtomicUsize,
 }
 
-#[async_trait]
 impl DavExpandPropertyProvider for CancellingExpandProvider {
-    async fn property(
+    fn property(
         &self,
         _href: &str,
         _property: &DavRequestedProperty,
-    ) -> Result<Option<DavExpandPropertyValue>, DavBackendError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.cancellation.cancel();
-        Ok(None)
+    ) -> impl Future<Output = Result<Option<DavExpandPropertyValue>, DavBackendError>> + Send {
+        std::future::ready({
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.cancellation.cancel();
+            Ok(None)
+        })
     }
 }
 
@@ -149,17 +149,18 @@ impl ExpandProvider {
     }
 }
 
-#[async_trait]
 impl DavExpandPropertyProvider for ExpandProvider {
-    async fn property(
+    fn property(
         &self,
         href: &str,
         property: &DavRequestedProperty,
-    ) -> Result<Option<DavExpandPropertyValue>, DavBackendError> {
-        self.values
-            .get(&(href.to_owned(), property.name.clone()))
-            .cloned()
-            .unwrap_or(Ok(None))
+    ) -> impl Future<Output = Result<Option<DavExpandPropertyValue>, DavBackendError>> + Send {
+        std::future::ready({
+            self.values
+                .get(&(href.to_owned(), property.name.clone()))
+                .cloned()
+                .unwrap_or(Ok(None))
+        })
     }
 }
 

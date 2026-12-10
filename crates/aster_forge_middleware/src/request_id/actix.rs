@@ -14,11 +14,9 @@ use actix_web::{
 };
 use aster_forge_logging::Instrument;
 use futures::future::{LocalBoxFuture, Ready, ok};
-use std::rc::Rc;
 
-/// Request id value stored in Actix request extensions.
-#[derive(Clone, Debug)]
-pub struct RequestId(pub String);
+use crate::request_id::{REQUEST_ID_HEADER, RequestId};
+use std::rc::Rc;
 
 /// Actix middleware that creates and propagates request ids.
 pub struct RequestIdMiddleware;
@@ -59,7 +57,7 @@ where
 
     fn call(&self, req: ServiceRequest) -> Self::Future {
         let svc = self.service.clone();
-        let request_id = uuid::Uuid::new_v4().to_string();
+        let request_id = RequestId::generate();
 
         // The method and route are evaluated only when the span is enabled: `match_pattern`
         // allocates, and a disabled span must cost nothing per request.
@@ -72,15 +70,15 @@ where
             account_id = _,
         );
 
-        req.extensions_mut().insert(RequestId(request_id.clone()));
+        req.extensions_mut().insert(request_id.clone());
 
         Box::pin(
             async move {
                 let mut resp = svc.call(req).await?;
 
-                if let Ok(val) = HeaderValue::from_str(&request_id) {
+                if let Ok(val) = HeaderValue::from_str(request_id.as_str()) {
                     resp.headers_mut()
-                        .insert(HeaderName::from_static("x-request-id"), val);
+                        .insert(HeaderName::from_static(REQUEST_ID_HEADER), val);
                 }
 
                 Ok(resp)
@@ -92,7 +90,8 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{RequestId, RequestIdMiddleware};
+    use super::RequestIdMiddleware;
+    use crate::request_id::RequestId;
     use actix_web::{HttpMessage, HttpResponse, http::header, test, web};
 
     #[actix_web::test]
@@ -103,7 +102,7 @@ mod tests {
                 let request_id = req
                     .extensions()
                     .get::<RequestId>()
-                    .map(|value| value.0.clone())
+                    .map(|value| value.as_str().to_owned())
                     .unwrap_or_default();
                 HttpResponse::Ok().body(request_id)
             }),
