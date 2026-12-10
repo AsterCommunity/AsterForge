@@ -33,8 +33,8 @@ pub type Result<T> = std::result::Result<T, ExternalAuthError>;
 ///   configuration).
 /// - [`ExternalAuthError::InvalidStored`]: the product's stored flow state or provider value is
 ///   missing or malformed.
-/// - [`ExternalAuthError::HttpClient`] and [`ExternalAuthError::Tls`]: the build or the HTTP
-///   client setup.
+/// - `ExternalAuthError::HttpClient` and `ExternalAuthError::Tls` (with `oauth2` or `oidc`): the
+///   build or the HTTP client setup.
 #[derive(Debug, thiserror::Error)]
 pub enum ExternalAuthError {
     /// A provider setting or a submitted value (`return_path`, `flow_token`) is refused.
