@@ -124,6 +124,22 @@ pub fn convert_header_map(source: &HeaderMap) -> Result<HeaderMap, DavProtocolEr
     Ok(headers)
 }
 
+/// The request content of a method whose body policy is [`DavBodyPolicy::Stream`], as the
+/// stream [`crate::methods::put::put`] writes. A body that fails to read ends it with
+/// [`DavBodyError::ReadFailed`]; one over a length limit layer with
+/// [`DavBodyError::BodyTooLarge`], as [`prepare_request_body`] reports it.
+pub fn body_stream(body: Body) -> impl futures::Stream<Item = Result<bytes::Bytes, DavBodyError>> {
+    body.into_data_stream().map(|chunk| {
+        chunk.map_err(|error| {
+            if is_length_limit_error(&error) {
+                DavBodyError::BodyTooLarge
+            } else {
+                DavBodyError::ReadFailed
+            }
+        })
+    })
+}
+
 /// Collects a request body according to the selected bounded body policy.
 ///
 /// The limit is enforced while the body streams in: a body of exactly `maximum` bytes is

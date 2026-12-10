@@ -140,6 +140,7 @@ fn version_control_executor_passes_the_plan_once_and_preserves_its_error() {
         DavWriteError::from(DavBackendError::new(DavBackendErrorKind::Conflict)),
         DavLockRefusal::TokenNotSubmitted {
             lock_root: DavPath::new("/locked/").expect("lock root"),
+            checked: DavPath::new("/locked/").expect("checked resource"),
         }
         .into(),
     ] {

@@ -11,7 +11,7 @@ use aster_forge_webdav::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavLockError, DavLockRefusal, DavLockScope,
-        DavRequestResource,
+        DavRequestResource, DavResolve,
     },
     ports::credential::{DavPrincipal, DavPrincipalId},
     wire::headers::DavTreeDepth,
@@ -23,6 +23,10 @@ use http::StatusCode;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 
 #[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend's write and MKCOL helpers serve the PUT and MKCOL suites"
+)]
 mod memory;
 
 use memory::{Call, Memory, held};
@@ -67,9 +71,11 @@ fn send_lock(
 ) -> DavResponse {
     let head = head(DavMethod::Lock, path, headers);
     block_on(async {
-        let request = DavRequestResource::resolve(memory, &head)
+        let target = memory
+            .resolve(head.target())
             .await
             .expect("the memory backend resolves every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         lock(
             memory,
             memory,
@@ -91,9 +97,11 @@ fn send_unlock(
 ) -> DavResponse {
     let head = head(DavMethod::Unlock, path, headers);
     block_on(async {
-        let request = DavRequestResource::resolve(memory, &head)
+        let target = memory
+            .resolve(head.target())
             .await
             .expect("the memory backend resolves every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         unlock(memory, memory, &request, principal, PREFIX).await
     })
 }
@@ -831,6 +839,7 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
         PREFIX,
         &DavLockRefusal::TokenNotSubmitted {
             lock_root: path.clone(),
+            checked: path.clone(),
         }
         .into(),
     );
@@ -842,7 +851,11 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
 
     let unusable = write_error_response(
         PREFIX,
-        &DavLockRefusal::NotUsable { lock_root: path }.into(),
+        &DavLockRefusal::NotUsable {
+            lock_root: path.clone(),
+            checked: path,
+        }
+        .into(),
     );
     assert_eq!(unusable.status, StatusCode::LOCKED);
     assert_not_cached(&unusable);
@@ -906,4 +919,27 @@ fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
             "lock on {root}, {depth:?}, against {path}"
         );
     }
+}
+
+/// RFC 9110 §13.2.1: a LOCK that creates a resource under a locked parent is 423 even when its
+/// `If` header is false; the refusal is detectable before the method acts.
+#[test]
+fn rfc9110_13_2_1_a_parent_lock_precedes_the_if_header() {
+    let memory = Memory::new(&["/docs"], &[]);
+    memory.hold(held(
+        "urn:uuid:bob",
+        "/docs/",
+        "bob",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    let response = send_lock(
+        &memory,
+        alice(),
+        "/docs/new.txt",
+        &[("If", "([\"other\"])")],
+        &lockinfo("exclusive"),
+    );
+    assert_eq!(response.status, StatusCode::LOCKED);
+    assert_eq!(memory.calls(), NO_CALLS);
 }

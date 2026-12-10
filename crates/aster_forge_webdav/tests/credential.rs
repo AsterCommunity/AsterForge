@@ -71,7 +71,8 @@ async fn parent_unlocked(
 
 /// The request's own resource, resolved once from its head.
 fn resource(request: &DavRequestHead) -> DavRequestResource<'_, PathTarget> {
-    block_on(DavRequestResource::resolve(&NoFiles, request)).expect("request resource")
+    let target = block_on(NoFiles.resolve(request.target())).expect("request target");
+    DavRequestResource::bind(request, target).expect("request resource")
 }
 
 struct NoFiles;
@@ -124,7 +125,7 @@ impl DavFileSystem for NoFiles {
 
     fn create_dir(
         &self,
-        _path: &DavPath,
+        _target: &PathTarget,
         _credentials: DavMutationCredentials,
     ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
         std::future::ready(Err(
@@ -582,6 +583,7 @@ fn deep_operations_need_the_locks_of_members() {
         check(DavTreeDepth::Infinity),
         Err(DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/tree/member"),
+            checked: path("/tree/"),
         }))
     );
 }
@@ -594,9 +596,11 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
     let refusals = [
         DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/locked/"),
+            checked: path("/locked/member"),
         },
         DavLockRefusal::NotUsable {
             lock_root: path("/locked/"),
+            checked: path("/locked/member"),
         },
     ];
     for (if_header, refusal) in [None, Some(submitted.as_str())].into_iter().zip(refusals) {

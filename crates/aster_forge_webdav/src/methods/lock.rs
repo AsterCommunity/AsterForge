@@ -12,7 +12,9 @@ use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
 
 use crate::methods::resource::{DavParent, is_inside, resolve_parent};
-use crate::ports::credential::{is_expired, resolve_mutation_credentials, submitted_lock_tokens};
+use crate::ports::credential::{
+    is_expired, resolve_mutation_credentials, submitted_credentials, submitted_lock_tokens,
+};
 use crate::wire::headers::{DavIfEvaluationError, DavProtocolErrorKind};
 use crate::wire::multistatus::{DavMultiStatusLimits, dav_multistatus_bytes};
 use crate::wire::response::{
@@ -64,8 +66,10 @@ use crate::{
 ///    infinity MUST NOT be used" says what a client must not send, not what a server answers;
 ///    **Forge chooses 400** for it, as for any malformed header. A refresh ignores `Depth`, as it
 ///    MUST.
-/// 4. The `If` header is evaluated once ([§10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4));
-///    a false one is 412. For a refresh whose token names no active lock that covers the resource
+/// 4. A new lock on an unmapped URL checks the parent's locks first (step 6): RFC 9110 §13.2.1
+///    puts a failure detectable before the method acts ahead of the preconditions. Then the `If`
+///    header is evaluated once ([§10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)); a
+///    false one is 412. For a refresh whose token names no active lock that covers the resource
 ///    (it expired, was removed, or is rooted elsewhere), the 412 carries
 ///    `DAV:lock-token-matches-request-uri`, which §9.10.6 names for exactly that case, whether
 ///    the `If` list that submitted the token was tagged or not.
@@ -107,76 +111,92 @@ where
         Ok(plan) => plan,
         Err(error) => return lock_plan_error_response(error),
     };
-    let credentials =
-        match resolve_mutation_credentials(principal, filesystem, lock_system, request, prefix)
-            .await
-        {
-            Ok(credentials) => credentials,
-            Err(error) => {
-                if let DavLockPlan::Refresh { token, .. } = &plan
-                    && is_precondition_failed(&error)
-                    && matches!(
-                        covering_lock(lock_system, request.target(), token).await,
-                        Err(DavLockError::TokenMismatch)
-                    )
-                {
-                    return lock_condition_response(
-                        StatusCode::PRECONDITION_FAILED,
-                        &DavErrorCondition::LockTokenMatchesRequestUri,
-                    );
-                }
-                return if_evaluation_error_response(&error);
-            }
-        };
     let target = request.target();
-    match plan {
+    let acquire = match plan {
         DavLockPlan::Refresh { token, timeout } => {
-            match refresh_lock(lock_system, target, &token, timeout, &credentials).await {
+            let credentials = match resolve_mutation_credentials(
+                principal,
+                filesystem,
+                lock_system,
+                request,
+                prefix,
+            )
+            .await
+            {
+                Ok(credentials) => credentials,
+                Err(error) => {
+                    // §9.10.6 names the condition for a token whose lock is gone or elsewhere,
+                    // also when that made an untagged `If` false already.
+                    if is_precondition_failed(&error)
+                        && matches!(
+                            covering_lock(lock_system, target, &token).await,
+                            Err(DavLockError::TokenMismatch)
+                        )
+                    {
+                        return lock_condition_response(
+                            StatusCode::PRECONDITION_FAILED,
+                            &DavErrorCondition::LockTokenMatchesRequestUri,
+                        );
+                    }
+                    return if_evaluation_error_response(&error);
+                }
+            };
+            return match refresh_lock(lock_system, target, &token, timeout, &credentials).await {
                 Ok(lock) => lock_success_response(&lock, StatusCode::OK, prefix, false),
                 Err(DavLockError::TokenMismatch) => lock_condition_response(
                     StatusCode::PRECONDITION_FAILED,
                     &DavErrorCondition::LockTokenMatchesRequestUri,
                 ),
                 Err(error) => lock_error_response(prefix, &error),
-            }
+            };
         }
         DavLockPlan::Acquire {
             owner,
             timeout,
             scope,
             depth,
-        } => {
-            match acquire_lock(
-                filesystem,
-                lock_system,
-                target,
-                owner.as_ref(),
-                timeout,
-                scope,
-                depth,
-                &credentials,
-            )
+        } => (owner, timeout, scope, depth),
+    };
+    let (owner, timeout, scope, depth) = acquire;
+    // RFC 9110 §13.2.1: a refusal detectable before the method acts (the parent's locks, 423)
+    // precedes the `If` header's 412; the tokens count as submitted either way (§10.4.1).
+    let submitted = submitted_credentials(principal.clone(), request.head());
+    if let Err(error) = check_parent_of_new_lock(filesystem, lock_system, target, &submitted).await
+    {
+        return match error {
+            AcquireError::Parent(error) => write_error_response(prefix, &error),
+            AcquireError::Lock(error) => lock_error_response(prefix, &error),
+        };
+    }
+    let credentials =
+        match resolve_mutation_credentials(principal, filesystem, lock_system, request, prefix)
             .await
-            {
-                Ok(result) => lock_success_response(
-                    &result.lock,
-                    if result.resource_existed {
-                        StatusCode::OK
-                    } else {
-                        StatusCode::CREATED
-                    },
-                    prefix,
-                    true,
-                ),
-                Err(AcquireError::Parent(error)) => write_error_response(prefix, &error),
-                Err(AcquireError::Lock(DavLockError::Conflict { lock_root }))
-                    if is_inside(target.path().as_str(), lock_root.as_str()) =>
-                {
-                    member_conflict_response(prefix, target.path(), &lock_root)
-                }
-                Err(AcquireError::Lock(error)) => lock_error_response(prefix, &error),
-            }
+        {
+            Ok(credentials) => credentials,
+            Err(error) => return if_evaluation_error_response(&error),
+        };
+    let Some(lock_request) =
+        DavLockAcquireRequest::new(target, owner.as_ref(), timeout, scope, depth, &credentials)
+    else {
+        return lock_error_response(prefix, &DavLockError::Forbidden);
+    };
+    match lock_system.lock(lock_request).await {
+        Ok(result) => lock_success_response(
+            &result.lock,
+            if result.resource_existed {
+                StatusCode::OK
+            } else {
+                StatusCode::CREATED
+            },
+            prefix,
+            true,
+        ),
+        Err(DavLockError::Conflict { lock_root })
+            if is_inside(target.path().as_str(), lock_root.as_str()) =>
+        {
+            member_conflict_response(prefix, target.path(), &lock_root)
         }
+        Err(error) => lock_error_response(prefix, &error),
     }
 }
 
@@ -303,40 +323,32 @@ enum AcquireError {
     Lock(DavLockError),
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the parts of one planned LOCK, each a protocol input the backend stores"
-)]
-async fn acquire_lock<F, L>(
+/// Checks the parent's locks of a LOCK on an unmapped URL, which creates a resource
+/// ([RFC 4918 §7.3](https://www.rfc-editor.org/rfc/rfc4918#section-7.3)) and so a member of the
+/// parent ([§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)). A LOCK of a mapped URL
+/// changes no parent.
+async fn check_parent_of_new_lock<F, L>(
     filesystem: &F,
     lock_system: &L,
     target: &F::Target,
-    owner: Option<&DavXmlFragment>,
-    timeout: Duration,
-    scope: DavLockScope,
-    depth: DavTreeDepth,
     credentials: &DavMutationCredentials,
-) -> Result<crate::ports::backend::DavLockAcquireResult, AcquireError>
+) -> Result<(), AcquireError>
 where
     F: DavFileSystem,
     L: DavLockSystem<Target = F::Target>,
 {
-    // RFC 4918 §7.3, §7.4: a lock on an unmapped URL creates a resource, which changes the parent.
     match filesystem.metadata(target).await {
-        Ok(_) => {}
+        Ok(_) => Ok(()),
         Err(error) if error.kind == DavBackendErrorKind::NotFound => {
             let parent = resolve_parent(filesystem, target)
                 .await
                 .map_err(|error| AcquireError::Lock(DavBackendError::from(error).into()))?;
             enforce_parent_unlocked(lock_system, &parent, credentials)
                 .await
-                .map_err(AcquireError::Parent)?;
+                .map_err(AcquireError::Parent)
         }
-        Err(error) => return Err(AcquireError::Lock(error.into())),
+        Err(error) => Err(AcquireError::Lock(error.into())),
     }
-    let request = DavLockAcquireRequest::new(target, owner, timeout, scope, depth, credentials)
-        .ok_or(AcquireError::Lock(DavLockError::Forbidden))?;
-    lock_system.lock(request).await.map_err(AcquireError::Lock)
 }
 
 /// Whether `If` evaluated to false, rather than failing to parse or to read state.
@@ -439,7 +451,9 @@ pub async fn enforce_unlocked<L: DavLockSystem>(
         .collect::<Vec<_>>();
     let segments = target.path().segments().collect::<Vec<_>>();
     match credentials.blocking_lock(&segments, depth, &facts, now) {
-        Some(blocking) => Err(blocking.refusal(&conflicts[blocking.index()].path).into()),
+        Some(blocking) => Err(blocking
+            .refusal(&conflicts[blocking.index()].path, target.path())
+            .into()),
         None => Ok(()),
     }
 }
@@ -582,7 +596,7 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
 #[must_use]
 pub fn write_error_response(prefix: &str, error: &DavWriteError) -> DavResponse {
     match error {
-        DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted { lock_root }) => {
+        DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted { lock_root, .. }) => {
             lock_condition_response(
                 StatusCode::LOCKED,
                 &DavErrorCondition::LockTokenSubmitted {

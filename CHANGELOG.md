@@ -1800,6 +1800,63 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`: PUT and MKCOL run in Forge; one resolution serves the whole request; a
+  refused COPY or MOVE step names its side from its lock (breaking, #618)** — a product resolved
+  the request's path for its capability snapshot and again for the request resource, and ran the
+  PUT and MKCOL sequences (preconditions, parent, `If`, locks, write, status) in its own handlers.
+  - New `methods::put::put(filesystem, lock_system, &request, principal, &snapshot, body, prefix)
+    -> DavResponse` runs a PUT ([RFC 9110 §9.3.4](https://www.rfc-editor.org/rfc/rfc9110#section-9.3.4),
+    [RFC 4918 §9.7](https://www.rfc-editor.org/rfc/rfc4918#section-9.7)) in the order of
+    RFC 9110 §13.2.1: 405 for an undeclared PUT before any backend read, 409 without a parent
+    collection (§9.7.1), 405 for a collection (§9.7.2), 423 for the resource's or the parent's
+    locks, then the preconditions (`If`, `If-Match`, `If-None-Match`, `If-Unmodified-Since`: 412),
+    then `open_write`, every chunk of `body`, and `finish`; 201 with `Content-Location` or 204. A body that fails to read aborts the write (400). A declared partial
+    update answers 501 until its runner follows. `plan_put_request`, `DavPutPlan`,
+    `DavPutWritePlan`, `DavPartialPutPlan`, `DavPutResourceState`, `DavPutPlanError`,
+    `put_plan_error_response` and `put_success_response` are crate-private.
+  - New `methods::resource::mkcol(filesystem, lock_system, &request, principal, prefix) ->
+    DavResponse` runs a MKCOL ([RFC 4918 §9.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.3)):
+    405 for a mapped URL or the mount root, 409 without a parent collection, 423 for the parent's
+    locks, 412 for `If` and for the RFC 9110 preconditions against the unmapped target (any
+    `If-Match` is false, §13.1.1), then `create_dir`; 201 with `Content-Location`, every response
+    `no-store`. A LOCK that creates a resource now checks the parent's locks (423) before its `If`
+    header (412) too.
+    `validate_collection_create_target` and `collection_created_response` are crate-private.
+  - `DavWriteSystem: DavFileSystem` and `DavRandomWriteSystem: DavFileSystem`; `open_write`,
+    `open_random_write` and `DavFileSystem::create_dir` take the resolved target instead of a path.
+    `DavWriteOptions::checksum` (never read) is removed. `DavWriteMode<'a, M>` is the state the
+    preconditions were evaluated against: `CreateOrReplace`, `CreateOnly`, `ReplaceOnly` (`If-Match:
+    *` alone), or `ReplaceUnchanged(&metadata)`, the metadata Forge read and evaluated `If-Match`,
+    `If-None-Match`, `If-Unmodified-Since` or an untagged `If` entity tag against. The backend
+    commits only if it still holds, else `DavWriteError::PreconditionFailed` (412, RFC 9110
+    §13.1.1), so a write landing between the evaluation and the commit is not lost.
+  - `DavRequestResource::resolve(resolver, &head)` is replaced by
+    `DavRequestResource::bind(&head, target) -> Result<_, DavTargetMismatch>`: the product resolves
+    the request's path once, from `DavRequestTarget::target()`, before the head exists (its
+    capability snapshot needs it), and binds that one target to the parsed head.
+  - `DavMutationStepError::Locked(DavLockRefusal)` no longer takes a side: Forge reads it from the
+    resource whose check the lock refused (RFC 4918 §9.8.5, §9.9.4): a COPY's is the destination's;
+    a MOVE's is the source's when it is the source or its parent (§7.4), else the destination's.
+    `DavMutationStepError::locked(role, refusal)` is removed. `DavLockRefusal`'s variants carry
+    `checked`, the resource whose check the lock refused, which
+    `DavBlockingLock::refusal(&lock_root, &checked)` fills in; Forge reads the side from it, so a
+    shared lock cleared at the source and refusing at the destination is reported under the
+    destination.
+  - New `transport::actix::body_stream(&mut payload)` and `transport::axum::body_stream(body)`: the
+    request content as the stream `put` writes. `transport::actix::parent_collection_error_response`
+    is replaced by `methods::resource::parent_collection_error_response`.
+
+  | Before | After |
+  | --- | --- |
+  | the product's PUT handler (metadata, `plan_put_request`, `resolve_mutation_credentials`, locks, `open_write_with_precondition`, chunk loop, `put_success_response`) | `methods::put::put(&fs, &locks, &resource, principal, &snapshot, transport::actix::body_stream(&mut payload), prefix)` |
+  | the product's MKCOL handler | `methods::resource::mkcol(&fs, &locks, &resource, principal, prefix)` |
+  | `open_write(&path, mode, options)` / `create_dir(&path, credentials)` | `open_write(&target, mode, options)` / `create_dir(&target, credentials)` |
+  | `DavWriteOptions { checksum: None, .. }` | `DavWriteOptions { expected_length, credentials }` |
+  | `DavWriteMode::ReplaceOnly` for any `If-Match` | `DavWriteMode::ReplaceUnchanged(&metadata)` unless `If-Match: *` alone |
+  | `DavRequestResource::resolve(&fs, &head)` | `DavRequestResource::bind(&head, target)` with the target resolved before the head |
+  | `DavMutationStepError::locked(role, refusal)` | `DavMutationStepError::Locked(refusal)` |
+  | `DavLockRefusal::TokenNotSubmitted { lock_root }`, `blocking.refusal(&lock_root)` | `DavLockRefusal::TokenNotSubmitted { lock_root, checked }`, `blocking.refusal(&lock_root, &checked)` |
+
 - **The Actix and Axum middleware adapters behave alike (breaking, `aster_forge_middleware`,
   follow-up of #615)** — the behaviour lives in the framework-neutral core and both adapters only
   translate request parts and responses; a shared test suite (`contract_tests::parity`,

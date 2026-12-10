@@ -393,3 +393,31 @@ async fn body_outcomes_map_to_their_http_status() {
     assert_eq!(cache_control.as_deref(), Some("no-store"));
     assert!(body.is_empty());
 }
+
+/// A streamed body (PUT) reaches the method runner chunk by chunk; a read failure ends it with
+/// `ReadFailed`, and only a real length limit is `BodyTooLarge`.
+#[tokio::test]
+async fn a_streamed_body_arrives_chunk_by_chunk() {
+    use futures::StreamExt;
+    let chunks = aster_forge_webdav::transport::axum::body_stream(chunked(vec![
+        Ok(Bytes::from_static(b"ab")),
+        read_failure(),
+    ]))
+    .collect::<Vec<_>>()
+    .await;
+    assert_eq!(
+        chunks,
+        [Ok(Bytes::from_static(b"ab")), Err(DavBodyError::ReadFailed)]
+    );
+
+    let limited = Body::new(Limited::new(Body::from("abcdef"), 2));
+    let chunks = aster_forge_webdav::transport::axum::body_stream(limited)
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(chunks.last(), Some(&Err(DavBodyError::BodyTooLarge)));
+
+    let impostor = aster_forge_webdav::transport::axum::body_stream(chunked(vec![impostor()]))
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(impostor, [Err(DavBodyError::ReadFailed)]);
+}
