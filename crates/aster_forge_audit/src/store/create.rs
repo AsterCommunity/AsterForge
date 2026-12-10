@@ -2,7 +2,7 @@
 //! create: an insert, then its time stamped under the row's lock.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::insert_locked;
+use aster_forge_db::lock::{LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -282,19 +282,19 @@ pub(super) async fn create_row(
 
 /// The stored row holding `stored`'s key, if it was created from the same request. Runs only
 /// after an insert that wrote nothing, so any failure here leaves nothing written.
-async fn already_present<C>(db: &C, stored: StoredAuditLog) -> Result<AuditLogCreateOutcome>
-where
-    C: ConnectionTrait,
-{
+async fn already_present(
+    txn: &impl InTransaction,
+    stored: StoredAuditLog,
+) -> Result<AuditLogCreateOutcome> {
     // A locking read: inside a `MySQL` repeatable-read transaction a plain read would use the
     // transaction's snapshot, which may predate the row that took the key. (`SQLite` has one
     // writer and no row locks; sea-query renders no lock clause there.)
     let existing = Entity::find()
         .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
-        .lock_shared()
-        .one(db)
+        .one_for_share(txn)
         .await
         .map_err(database)?
+        .map(Shared::into_row)
         .ok_or_else(key_disappeared)?;
     if existing.request_digest.as_slice() != stored.digest.as_slice() {
         return Err(AuditLogStoreError::IdempotencyConflict);

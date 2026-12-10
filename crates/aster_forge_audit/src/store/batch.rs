@@ -12,6 +12,7 @@ use aster_forge_crypto::Sha256Hasher;
 use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use sea_orm::{
@@ -422,15 +423,16 @@ where
     }
     // A locking read, as in `already_present`: the latest committed rows, not a snapshot.
     let stored: Vec<(String, Vec<u8>)> = Entity::find()
-        .select_only()
-        .column(Column::IdempotencyKey)
-        .column(Column::RequestDigest)
         .filter(Column::IdempotencyKey.is_in(digests.keys().map(String::as_str)))
-        .lock_shared()
-        .into_tuple()
-        .all(txn)
+        .all_for_share(txn)
         .await
-        .map_err(database)?;
+        .map_err(database)?
+        .into_iter()
+        .map(|row| {
+            let row = row.into_row();
+            (row.idempotency_key, row.request_digest)
+        })
+        .collect();
     let mut found = 0_usize;
     let mut taken = Vec::new();
     for (key, digest) in stored {

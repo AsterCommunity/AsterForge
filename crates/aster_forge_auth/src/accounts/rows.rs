@@ -125,18 +125,16 @@ pub(crate) async fn lock_unheld(
     txn: &impl InTransaction,
     ids: impl IntoIterator<Item = i64>,
 ) -> Result<Vec<i64>> {
-    let locking = supports_row_locks(txn.get_database_backend());
     let mut ids: Vec<i64> = ids.into_iter().collect();
     ids.sort_unstable();
     ids.dedup();
     let mut held = Vec::with_capacity(ids.len());
     for id in ids {
-        let mut select = Entity::find_by_id(id).select_only().column(Column::Id);
-        if locking {
-            select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
-        }
-        if let Some(locked) = select.into_tuple::<i64>().one(txn).await? {
-            held.push(locked);
+        if let LockedOne::Found(row) = Entity::find_by_id(id)
+            .one_for_update_skip_locked(txn)
+            .await?
+        {
+            held.push(row.id);
         }
     }
     Ok(held)
@@ -301,11 +299,11 @@ async fn taken_key(txn: &impl InTransaction, new: NewAccount<'_>) -> Result<Opti
 
 /// Whether a row matches `condition`, read with a shared lock where the backend has row locks.
 async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Result<bool> {
-    let mut select = Entity::find().filter(condition);
-    if supports_row_locks(txn.get_database_backend()) {
-        select = select.lock(LockType::Share);
-    }
-    Ok(select.one(txn).await?.is_some())
+    Ok(Entity::find()
+        .filter(condition)
+        .one_for_share(txn)
+        .await?
+        .is_some())
 }
 
 /// Sets the times of the row [`insert`] just wrote and returns it as an account.

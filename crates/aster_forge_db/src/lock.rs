@@ -87,7 +87,7 @@ use std::future::Future;
 use std::marker::PhantomData;
 
 use aster_forge_logging::Instrument as _;
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
     Condition, DatabaseBackend, DbErr, EntityTrait, QueryFilter as _, QuerySelect, Select,
 };
@@ -106,7 +106,7 @@ pub use key_ordered::KeyOrdered;
 /// A lock this transaction holds: what [`Clock::now`](crate::clock::Clock::now) needs
 /// before it reads the clock.
 ///
-/// Sealed: implemented by [`Locked`] only, which only this module builds.
+/// Sealed: implemented by [`Locked`] and [`Shared`] only, which only this module builds.
 pub trait Held: sealed::Held {}
 
 mod sealed {
@@ -169,6 +169,54 @@ impl<M> std::ops::Deref for Locked<'_, M> {
 impl<M> sealed::Held for Locked<'_, M> {}
 impl<M> Held for Locked<'_, M> {}
 
+/// A row this transaction read under a shared lock ([`LockingSelect::one_for_share`]):
+/// `SELECT ... FOR SHARE` (`LOCK IN SHARE MODE` on `MySQL`), the writer lock of
+/// `BEGIN IMMEDIATE` on `SQLite`. Writers of the row wait for this transaction, other shared
+/// readers do not. It borrows the transaction (`'t`), so it ends with it.
+///
+/// It is [`Held`], so the clock may be read after it, but it is not a [`Locked`]: code that
+/// writes the row it holds asks for a `Locked`, and a shared lock upgraded to an exclusive one
+/// deadlocks with any other holder doing the same. The compiler refuses the swap:
+///
+/// ```compile_fail,E0308
+/// use aster_forge_db::lock::{Locked, Shared};
+/// fn write<M>(row: Locked<'_, M>) { drop(row) }
+/// fn shared<M>(row: Shared<'_, M>) { write(row) }
+/// ```
+#[derive(Debug)]
+#[must_use]
+pub struct Shared<'t, M> {
+    row: M,
+    txn: PhantomData<&'t ()>,
+}
+
+impl<M> Shared<'_, M> {
+    const fn new(row: M) -> Self {
+        Self {
+            row,
+            txn: PhantomData,
+        }
+    }
+
+    /// The row, giving up the witness: read the clock first.
+    #[must_use]
+    pub fn into_row(self) -> M {
+        self.row
+    }
+}
+
+impl<M> std::ops::Deref for Shared<'_, M> {
+    type Target = M;
+
+    /// The row as read under the shared lock.
+    fn deref(&self) -> &M {
+        &self.row
+    }
+}
+
+impl<M> sealed::Held for Shared<'_, M> {}
+impl<M> Held for Shared<'_, M> {}
+
 /// What a locking read of at most one row found.
 #[derive(Debug)]
 #[must_use]
@@ -211,6 +259,10 @@ impl<'t, M> LockedOne<'t, M> {
 enum LockMode {
     /// `SELECT ... FOR UPDATE` (a plain read on `SQLite`, under the writer lock).
     ForUpdate,
+    /// `SELECT ... FOR UPDATE SKIP LOCKED` (a plain read on `SQLite`).
+    SkipLocked,
+    /// `SELECT ... FOR SHARE` (a plain read on `SQLite`).
+    ForShare,
     /// [`touch_one_for_update`] on `SQLite`: a no-op `UPDATE`, then the read.
     Touch,
     /// [`insert_locked`].
@@ -225,6 +277,8 @@ impl LockMode {
     const fn as_str(self) -> &'static str {
         match self {
             Self::ForUpdate => "for_update",
+            Self::SkipLocked => "for_update_skip_locked",
+            Self::ForShare => "for_share",
             Self::Touch => "touch",
             Self::Insert => "insert",
             Self::Ensure => "ensure",
@@ -265,9 +319,15 @@ impl RowLock {
     }
 }
 
-/// Exclusive row locking that adapts to the connection's backend.
+/// Row locking that adapts to the connection's backend: the one way to lock rows (#622; clippy
+/// refuses sea-orm's and sea-query's lock clauses elsewhere).
 ///
-/// See the [module documentation](self) for the `SQLite` semantics.
+/// Every form takes `&impl InTransaction` and returns a witness. On `SQLite` each is a plain
+/// read: `SQLite` has no row locks, and the transaction already holds the database's writer lock
+/// from `BEGIN IMMEDIATE`, so no other writer runs until it ends (see the
+/// [module documentation](self)). That keeps every form correct there: an exclusive or shared
+/// lock adds nothing to the writer lock, and `SKIP LOCKED` has nothing to skip, since no other
+/// transaction holds a row this one could meet.
 pub trait LockingSelect<E: EntityTrait>: Sized {
     /// Loads at most one row and locks it for the rest of the transaction `txn`; the witness
     /// borrows `txn`.
@@ -291,6 +351,58 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send;
+
+    /// Loads at most one row and locks it, unless another transaction holds it
+    /// (`FOR UPDATE SKIP LOCKED`): a held row reads as [`LockedOne::Absent`], with no wait. For
+    /// work any instance may take (cleanup, a claim) where waiting for the holder gains nothing.
+    /// On `SQLite` a plain read: nothing else holds a row while this transaction holds the
+    /// writer lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns the driver error when the query fails.
+    fn one_for_update_skip_locked<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send;
+
+    /// Loads the matching rows no other transaction holds and locks them
+    /// (`FOR UPDATE SKIP LOCKED`), with no wait: a queue's claim, where each instance takes rows
+    /// the others have not. On `SQLite` a plain read of every matching row, for the same reason
+    /// as [`Self::one_for_update_skip_locked`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the driver error when the query fails.
+    fn all_for_update_skip_locked<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send;
+
+    /// Loads at most one row under a shared lock (`FOR SHARE`, `LOCK IN SHARE MODE` on `MySQL`):
+    /// a read that must see the latest committed row (a uniqueness check after a refused insert,
+    /// where a `MySQL` repeatable-read snapshot could predate the row) and keep it from changing,
+    /// without queueing other readers. `None` locks nothing. The witness is [`Shared`], not
+    /// [`Locked`]: write the row only after locking it exclusively. On `SQLite` a plain read under
+    /// the writer lock, which already keeps the row from changing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the driver error when the query fails, including a lock-wait timeout or deadlock.
+    fn one_for_share<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<Option<Shared<'_, E::Model>>, DbErr>> + Send;
+
+    /// Loads all matching rows under a shared lock, as [`Self::one_for_share`] does for one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the driver error when the query fails, including a lock-wait timeout or deadlock.
+    fn all_for_share<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Shared<'_, E::Model>>, DbErr>> + Send;
 }
 
 /// `query` with `FOR UPDATE` when `backend` takes row locks, unchanged on `SQLite`. Crate-private
@@ -301,14 +413,55 @@ pub(crate) fn for_update_on<E: EntityTrait>(
     query: Select<E>,
     backend: DatabaseBackend,
 ) -> Select<E> {
-    if supports_row_locks(backend) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the backend-aware locking primitive itself"
-        )]
-        query.lock_exclusive()
-    } else {
-        query
+    lock_clause(query, backend, Clause::Exclusive)
+}
+
+/// The lock clause a [`LockingSelect`] read adds.
+#[derive(Clone, Copy)]
+enum Clause {
+    /// `FOR UPDATE`.
+    Exclusive,
+    /// `FOR UPDATE SKIP LOCKED`.
+    SkipLocked,
+    /// `FOR SHARE` (`LOCK IN SHARE MODE` on `MySQL`).
+    Shared,
+}
+
+/// `query` with the lock clause of `mode` where `backend` takes row locks, unchanged on `SQLite`:
+/// the one place Forge writes sea-orm's lock clauses (#622).
+fn lock_clause<E: EntityTrait>(
+    query: Select<E>,
+    backend: DatabaseBackend,
+    clause: Clause,
+) -> Select<E> {
+    if !supports_row_locks(backend) {
+        return query;
+    }
+    match clause {
+        Clause::SkipLocked => {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the backend-aware locking primitive itself"
+            )]
+            let query = query.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
+            query
+        }
+        Clause::Shared => {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the backend-aware locking primitive itself"
+            )]
+            let query = query.lock_shared();
+            query
+        }
+        Clause::Exclusive => {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the backend-aware locking primitive itself"
+            )]
+            let query = query.lock_exclusive();
+            query
+        }
     }
 }
 
@@ -336,6 +489,79 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
                 .all(txn)
                 .await
                 .map(|rows| rows.into_iter().map(Locked::new).collect());
+            lock.end(
+                rows,
+                |rows: &Vec<_>| {
+                    if rows.is_empty() { "absent" } else { "found" }
+                },
+            )
+        }
+        .instrument(span)
+    }
+
+    fn one_for_update_skip_locked<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
+        let query = lock_clause(self, txn.get_database_backend(), Clause::SkipLocked);
+        let lock = RowLock::new::<E>(LockMode::SkipLocked);
+        let span = lock.span();
+        async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
+            .instrument(span)
+    }
+
+    fn all_for_update_skip_locked<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
+        let query = lock_clause(self, txn.get_database_backend(), Clause::SkipLocked);
+        let lock = RowLock::new::<E>(LockMode::SkipLocked);
+        let span = lock.span();
+        async move {
+            let rows = query
+                .all(txn)
+                .await
+                .map(|rows| rows.into_iter().map(Locked::new).collect());
+            lock.end(
+                rows,
+                |rows: &Vec<_>| {
+                    if rows.is_empty() { "absent" } else { "found" }
+                },
+            )
+        }
+        .instrument(span)
+    }
+
+    fn one_for_share<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<Option<Shared<'_, E::Model>>, DbErr>> + Send {
+        let query = lock_clause(self, txn.get_database_backend(), Clause::Shared);
+        let lock = RowLock::new::<E>(LockMode::ForShare);
+        let span = lock.span();
+        async move {
+            lock.end(
+                query.one(txn).await.map(|row| row.map(Shared::new)),
+                |row| {
+                    if row.is_some() { "found" } else { "absent" }
+                },
+            )
+        }
+        .instrument(span)
+    }
+
+    fn all_for_share<T: InTransaction>(
+        self,
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Shared<'_, E::Model>>, DbErr>> + Send {
+        let query = lock_clause(self, txn.get_database_backend(), Clause::Shared);
+        let lock = RowLock::new::<E>(LockMode::ForShare);
+        let span = lock.span();
+        async move {
+            let rows = query
+                .all(txn)
+                .await
+                .map(|rows| rows.into_iter().map(Shared::new).collect());
             lock.end(
                 rows,
                 |rows: &Vec<_>| {

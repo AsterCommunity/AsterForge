@@ -81,9 +81,9 @@ pub(in crate::accounts) async fn lock_expired(
     let by_name = || Entity::find().filter(Column::Username.eq(hold.username.as_str()));
     if lock::supports_row_locks(txn.get_database_backend())
         && by_name()
-            .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-            .one(txn)
+            .one_for_update_skip_locked(txn)
             .await?
+            .into_option()
             .is_none()
     {
         return Ok(false);
@@ -166,18 +166,18 @@ async fn delete_batch(
     }
     candidates.sort_unstable();
     with_transaction(db, async |txn| -> Result<u64> {
-        let locking = lock::supports_row_locks(txn.get_database_backend());
         let mut removed = 0;
         for (username, selected) in &candidates {
-            let mut select = Entity::find().filter(Column::Username.eq(username.as_str()));
-            if locking {
-                select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
-            }
             // Still as selected: a hold since the select moved `held_until` forward, never back
             // to the selected value.
-            let Some(Model { held_until, .. }) = select.one(txn).await? else {
+            let LockedOne::Found(row) = Entity::find()
+                .filter(Column::Username.eq(username.as_str()))
+                .one_for_update_skip_locked(txn)
+                .await?
+            else {
                 continue;
             };
+            let Model { held_until, .. } = row.into_row();
             if held_until != *selected {
                 continue;
             }
