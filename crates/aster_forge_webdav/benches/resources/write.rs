@@ -45,7 +45,13 @@ pub(super) fn put(total: u64) -> Calls {
         total,
         "put: the whole body is written"
     );
-    sink.counters.snapshot()
+    let calls = sink.counters.snapshot();
+    assert_eq!(
+        (calls.full_writes, calls.range_writes),
+        (1, 0),
+        "put: one full write and no range write"
+    );
+    calls
 }
 
 pub(super) fn content_range(total: u64) -> Calls {
@@ -76,7 +82,13 @@ pub(super) fn content_range(total: u64) -> Calls {
         total,
         "content-range: the whole body is written"
     );
-    sink.counters.snapshot()
+    let calls = sink.counters.snapshot();
+    assert_eq!(
+        (calls.full_writes, calls.range_writes),
+        (0, 1),
+        "content-range: one range write and no full write"
+    );
+    calls
 }
 
 pub(super) fn patch(total: u64) -> Calls {
@@ -111,7 +123,13 @@ pub(super) fn patch(total: u64) -> Calls {
         total,
         "patch: the whole body is written"
     );
-    sink.counters.snapshot()
+    let calls = sink.counters.snapshot();
+    assert_eq!(
+        (calls.full_writes, calls.range_writes),
+        (0, 1),
+        "patch: one range write and no full write"
+    );
+    calls
 }
 
 pub(super) fn lock() -> Calls {

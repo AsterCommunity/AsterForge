@@ -39,6 +39,10 @@ pub(super) struct Calls {
     pub(super) discover: usize,
     pub(super) pages: usize,
     pub(super) steps: usize,
+    /// Complete writes opened (`open_write`).
+    pub(super) full_writes: usize,
+    /// Range writes opened (`open_range_write`).
+    pub(super) range_writes: usize,
 }
 
 #[derive(Default)]
@@ -48,6 +52,8 @@ pub(super) struct Counters {
     pub(super) discover: AtomicUsize,
     pub(super) pages: AtomicUsize,
     pub(super) steps: AtomicUsize,
+    pub(super) full_writes: AtomicUsize,
+    pub(super) range_writes: AtomicUsize,
 }
 
 impl Counters {
@@ -58,6 +64,8 @@ impl Counters {
             discover: self.discover.load(Ordering::Relaxed),
             pages: self.pages.load(Ordering::Relaxed),
             steps: self.steps.load(Ordering::Relaxed),
+            full_writes: self.full_writes.load(Ordering::Relaxed),
+            range_writes: self.range_writes.load(Ordering::Relaxed),
         }
     }
 }
@@ -244,6 +252,7 @@ impl DavWriteSystem for Sink {
         _mode: DavWriteMode<'a, Meta>,
         _options: DavWriteOptions,
     ) -> impl Future<Output = Result<CountingWrite, DavWriteError>> + Send + 'a {
+        bump(&self.counters.full_writes);
         std::future::ready(Ok(CountingWrite {
             written: 0,
             length: 0,
@@ -256,6 +265,7 @@ impl DavWriteSystem for Sink {
         _mode: DavWriteMode<'a, Meta>,
         _options: DavWriteOptions,
     ) -> impl Future<Output = Result<CountingWrite, DavWriteError>> + Send + 'a {
+        bump(&self.counters.range_writes);
         std::future::ready(Ok(CountingWrite {
             written: 0,
             length: self.file_length,

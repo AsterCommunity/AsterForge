@@ -1,10 +1,14 @@
-//! Peak heap and wall time of the request paths Forge runs, with backends that store nothing, so
-//! every byte counted is the engine's own.
+//! Peak heap and wall time of the request paths Forge runs, with backends that store nothing.
+//! For PUT, PATCH, GET, LOCK, MKCOL and COPY/MOVE/DELETE every byte counted is the engine's own.
+//! For PROPFIND the bench also plays the product that feeds the streamed 207 (one page of
+//! entries, the item values), so its peak is the engine plus a minimal product driver, and its
+//! resolve count is that driver's.
 //!
 //! `cargo bench -p aster_forge_webdav --bench resources [-- <scenario>...]` prints one line per
 //! scenario: the peak heap above the starting point, the wall time, and the port calls the
 //! request made. A counting global allocator measures the heap; it lives in this bench binary
-//! only.
+//! only. Without `--bench` (`cargo test --all-targets` runs this binary too) it is a smoke run:
+//! the same scenarios and assertions at small sizes.
 //!
 //! Scenarios: `get-1g`, `put-1m`, `put-1g`, `content-range-256m`, `patch-256m`, `lock`, `mkcol`,
 //! `propfind-depth1-10k[-locks]`, `propfind-infinity-10k[-locks]`, `copy-10k`, `move-10k`,
@@ -60,24 +64,54 @@ fn measure(run: impl FnOnce() -> Calls) -> Run {
 
 // --- Driver ----------------------------------------------------------------------------------
 
-/// 10 000 entries: 100 collections of 99 files, plus 99 files at the root.
-fn tree_10k(locks_per_resource: usize) -> Tree {
+/// The sizes of one run. `cargo bench` passes `--bench` and gets the measured sizes; any other
+/// run (`cargo test --all-targets` runs this binary too) is a smoke run with small sizes and the
+/// same assertions.
+#[derive(Clone, Copy)]
+struct Sizes {
+    large_body: u64,
+    small_body: u64,
+    range_body: u64,
+    /// Collections under `/root/`; each holds `files` files, and `files` more sit at the root.
+    collections: usize,
+    files: usize,
+}
+
+const MEASURED: Sizes = Sizes {
+    large_body: GIB,
+    small_body: MIB,
+    range_body: 256 * MIB,
+    collections: 100,
+    files: 99,
+};
+
+const SMOKE: Sizes = Sizes {
+    large_body: 4 * MIB,
+    small_body: 64 * 1024,
+    range_body: MIB,
+    collections: 10,
+    files: 9,
+};
+
+/// `collections` collections of `files` files, plus `files` files at the root: 10 100 resources
+/// at the measured sizes.
+fn tree(sizes: Sizes, locks_per_resource: usize) -> Tree {
     let mut sink = Sink::new(0);
     sink.locks_per_resource = locks_per_resource;
     Tree {
-        collections: 100,
-        files: 99,
+        collections: sizes.collections,
+        files: sizes.files,
         sink,
     }
 }
 
-/// 10 000 members of one collection.
-fn flat_10k(locks_per_resource: usize) -> Tree {
+/// One collection with as many members as `tree` has resources below the root.
+fn flat(sizes: Sizes, locks_per_resource: usize) -> Tree {
     let mut sink = Sink::new(0);
     sink.locks_per_resource = locks_per_resource;
     Tree {
         collections: 0,
-        files: 10_000,
+        files: sizes.collections + sizes.files + sizes.collections * sizes.files,
         sink,
     }
 }
@@ -96,40 +130,63 @@ fn report(name: &str, run: &Run) {
     );
 }
 
+/// A PROPFIND scenario: its calls, after checking that the 207 body was sent.
+fn propfind_run(tree: Tree, infinity: bool) -> Calls {
+    let (calls, sent) = propfind(tree, infinity);
+    assert!(sent > 0, "propfind: the 207 body is sent");
+    calls
+}
+
 fn main() {
-    let selected: Vec<String> = std::env::args()
-        .skip(1)
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let sizes = if arguments.iter().any(|argument| argument == "--bench") {
+        MEASURED
+    } else {
+        println!("smoke run with small sizes; `cargo bench` measures the named sizes");
+        SMOKE
+    };
+    let selected: Vec<&String> = arguments
+        .iter()
         .filter(|argument| !argument.starts_with('-'))
         .collect();
-    let wanted = |name: &str| selected.is_empty() || selected.iter().any(|item| item == name);
     let scenarios: [(&str, &dyn Fn() -> Calls); 14] = [
-        ("get-1g", &|| get(GIB)),
-        ("put-1m", &|| put(MIB)),
-        ("put-1g", &|| put(GIB)),
-        ("content-range-256m", &|| content_range(256 * MIB)),
-        ("patch-256m", &|| patch(256 * MIB)),
+        ("get-1g", &|| get(sizes.large_body)),
+        ("put-1m", &|| put(sizes.small_body)),
+        ("put-1g", &|| put(sizes.large_body)),
+        ("content-range-256m", &|| content_range(sizes.range_body)),
+        ("patch-256m", &|| patch(sizes.range_body)),
         ("lock", &lock),
         ("mkcol", &mkcol),
-        ("propfind-depth1-10k", &|| propfind(&flat_10k(0), false)),
-        ("propfind-depth1-10k-locks", &|| {
-            propfind(&flat_10k(2), false)
+        ("propfind-depth1-10k", &|| {
+            propfind_run(flat(sizes, 0), false)
         }),
-        ("propfind-infinity-10k", &|| propfind(&tree_10k(0), true)),
+        ("propfind-depth1-10k-locks", &|| {
+            propfind_run(flat(sizes, 2), false)
+        }),
+        ("propfind-infinity-10k", &|| {
+            propfind_run(tree(sizes, 0), true)
+        }),
         ("propfind-infinity-10k-locks", &|| {
-            propfind(&tree_10k(2), true)
+            propfind_run(tree(sizes, 2), true)
         }),
         ("copy-10k", &|| {
-            mutation(&tree_10k(0), DavMutationOperation::Copy)
+            mutation(&tree(sizes, 0), DavMutationOperation::Copy)
         }),
         ("move-10k", &|| {
-            mutation(&tree_10k(0), DavMutationOperation::Move)
+            mutation(&tree(sizes, 0), DavMutationOperation::Move)
         }),
         ("delete-10k", &|| {
-            mutation(&tree_10k(0), DavMutationOperation::Delete)
+            mutation(&tree(sizes, 0), DavMutationOperation::Delete)
         }),
     ];
+    for name in &selected {
+        assert!(
+            scenarios.iter().any(|(scenario, _)| scenario == name),
+            "unknown scenario {name}"
+        );
+    }
     for (name, scenario) in scenarios {
-        if wanted(name) {
+        if selected.is_empty() || selected.iter().any(|item| *item == name) {
             report(name, &measure(scenario));
         }
     }
