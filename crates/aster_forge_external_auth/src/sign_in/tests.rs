@@ -442,6 +442,7 @@ fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthPr
         display_name: Some("Alice Example".to_owned()),
         preferred_username: Some("alice".to_owned()),
         tenant: None,
+        domain_owner_verified: false,
     }
 }
 

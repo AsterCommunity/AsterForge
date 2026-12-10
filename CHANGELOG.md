@@ -309,7 +309,7 @@ cutover: stop old instances before the new one migrates. (#139)
   A trusted Microsoft tenant (`ProviderPolicy::trusted_tenant: Option<MicrosoftTenantId>`, only
   from `provider::microsoft::trusted_tenant`, which refuses another kind, `common`,
   `organizations`, `consumers` and a tenant the provider isn't configured with) vouches for the
-  authoritative domains only in tokens it issued (`ExternalAuthProfile::tenant()`, nOAuth).
+  authoritative domains only in tokens it issued to its own members whose domain it verified (`ExternalAuthProfile::tenant()`, `domain_owner_verified()`: no foreign `idp`, `acct` absent or 0, `xms_edov` true; products enable the `xms_edov` optional claim), nOAuth and B2B guests.
   **Breaking for the unreleased API:** the new required hook; products drop
   `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`;
   `ExternalAuthProfile` gains a crate-private `tenant` (build one with `ExternalAuthProfile::new`);

@@ -18,12 +18,22 @@ fn policy(kind: ExternalAuthProviderKind) -> ProviderPolicy {
 }
 
 fn profile(verified: bool, tenant: Option<&str>) -> ExternalAuthProfile {
+    member(verified, tenant, true)
+}
+
+/// A profile from `tenant`, its domain verified by the tenant (`xms_edov` of a member) or not.
+fn member(
+    verified: bool,
+    tenant: Option<&str>,
+    domain_owner_verified: bool,
+) -> ExternalAuthProfile {
     let mut profile = ExternalAuthProfile::new(
         format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
         "subject".to_owned(),
     );
     profile.email_verified = verified;
     profile.tenant = tenant.map(|tenant| MicrosoftTenantId(tenant.to_owned()));
+    profile.domain_owner_verified = domain_owner_verified;
     profile
 }
 
@@ -86,6 +96,11 @@ fn a_trusted_tenant_vouches_only_for_its_own_tokens() {
         microsoft.evidence(&profile(false, None), &corp),
         Evidence::None,
         "no tenant"
+    );
+    assert_eq!(
+        microsoft.evidence(&member(false, Some(TENANT_ID), false), &corp),
+        Evidence::None,
+        "the tenant's token for a guest, or without xms_edov"
     );
     assert_eq!(
         microsoft.evidence(&profile(false, Some(TENANT_ID)), &email("ann@mail.example")),

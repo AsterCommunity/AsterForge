@@ -42,6 +42,7 @@ fn microsoft_profile_overrides_force_email_unverified() {
         display_name: Some("User".to_string()),
         preferred_username: None,
         tenant: None,
+        domain_owner_verified: false,
     };
 
     apply_microsoft_profile_overrides(&mut profile);
@@ -360,6 +361,13 @@ fn a_trusted_tenant_is_the_configured_single_tenant() {
     );
 }
 
+/// The tenant `token_tenant` reads from the compact `token`.
+fn tenant_of(token: &str, issuer: &str) -> Option<MicrosoftTenantId> {
+    verified_payload(token)
+        .as_ref()
+        .and_then(|payload| token_tenant(payload, issuer))
+}
+
 /// The tenant a verified token reports: its `tid`, only when its issuer is that tenant's.
 #[test]
 fn a_token_reports_the_tenant_that_issued_it() {
@@ -376,12 +384,12 @@ fn a_token_reports_the_tenant_that_issued_it() {
     };
     let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
     assert_eq!(
-        token_tenant(&token(serde_json::json!({ "tid": TENANT_ID })), &issuer)
+        tenant_of(&token(serde_json::json!({ "tid": TENANT_ID })), &issuer)
             .map(|tenant| tenant.as_str().to_owned()),
         Some(TENANT_ID.to_owned())
     );
     assert_eq!(
-        token_tenant(
+        tenant_of(
             &token(serde_json::json!({ "tid": TENANT_ID.to_ascii_uppercase() })),
             &issuer
         )
@@ -390,7 +398,7 @@ fn a_token_reports_the_tenant_that_issued_it() {
         "case"
     );
     assert_eq!(
-        token_tenant(
+        tenant_of(
             &token(serde_json::json!({ "tid": OTHER_TENANT_ID })),
             &issuer
         ),
@@ -398,16 +406,50 @@ fn a_token_reports_the_tenant_that_issued_it() {
         "another tenant's tid"
     );
     assert_eq!(
-        token_tenant(&token(serde_json::json!({ "tid": "common" })), &issuer),
+        tenant_of(&token(serde_json::json!({ "tid": "common" })), &issuer),
         None
     );
-    assert_eq!(token_tenant(&token(serde_json::json!({})), &issuer), None);
+    assert_eq!(tenant_of(&token(serde_json::json!({})), &issuer), None);
     assert_eq!(
-        token_tenant(
+        tenant_of(
             &token(serde_json::json!({ "tid": TENANT_ID })),
             "https://login.microsoftonline.com/common/v2.0"
         ),
         None,
         "an issuer of no tenant"
+    );
+}
+
+/// Only the tenant's own member with a domain the tenant verified vouches for the address: a B2B
+/// guest (`idp` of another issuer, or `acct` 1) and a token without `xms_edov` `true` don't.
+#[test]
+fn only_a_member_with_a_verified_domain_vouches() {
+    let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
+    let vouches = |claims: serde_json::Value| member_with_verified_domain(&claims, &issuer);
+    assert!(vouches(serde_json::json!({ "xms_edov": true })), "a member");
+    assert!(
+        vouches(serde_json::json!({ "xms_edov": true, "acct": 0, "idp": issuer })),
+        "a member, the claims explicit"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": true, "idp": "https://sts.windows.net/other/" })),
+        "a guest homed in another tenant"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": true, "idp": "live.com" })),
+        "a guest with a personal account"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": true, "acct": 1 })),
+        "acct 1: a guest"
+    );
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": false })),
+        "not verified"
+    );
+    assert!(!vouches(serde_json::json!({})), "no xms_edov: fails closed");
+    assert!(
+        !vouches(serde_json::json!({ "xms_edov": "true" })),
+        "only the boolean"
     );
 }

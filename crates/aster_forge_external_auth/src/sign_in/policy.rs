@@ -45,8 +45,11 @@ pub struct ProviderPolicy {
     /// addresses without a verified flag (Microsoft sends none): only from
     /// `provider::microsoft::trusted_tenant`, which refuses another kind, a multi-tenant alias
     /// and a tenant the provider isn't configured with. A sign-in counts only when its verified
-    /// token was issued by this tenant ([`ExternalAuthProfile::tenant`]): an address another
-    /// directory asserts never does (nOAuth, O45).
+    /// token was issued by this tenant ([`ExternalAuthProfile::tenant`]) to one of its own
+    /// members whose address's domain the tenant verified
+    /// ([`ExternalAuthProfile::domain_owner_verified`], the `xms_edov` optional claim, which the
+    /// product enables in the app registration): an address another directory asserts, a B2B
+    /// guest's included, never does (nOAuth, O45).
     pub trusted_tenant: Option<MicrosoftTenantId>,
 }
 
@@ -88,7 +91,8 @@ impl ProviderPolicy {
             && self
                 .trusted_tenant
                 .as_ref()
-                .is_some_and(|tenant| profile.tenant() == Some(tenant));
+                .is_some_and(|tenant| profile.tenant() == Some(tenant))
+            && profile.domain_owner_verified();
         if authoritative_domain && (reports_verified || from_trusted_tenant) {
             Evidence::Authoritative
         } else if reports_verified {
