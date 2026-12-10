@@ -910,3 +910,54 @@ async fn repeated_claim_failures_warn_once_and_recovery_logs_info() {
         assert_eq!(event.field("error"), Some("\"database unavailable\""));
     }
 }
+
+/// Execution failures are edge-triggered (#294 P3): the first of a run at WARN, repeats at
+/// DEBUG, and the first success after them at INFO.
+#[tokio::test]
+async fn repeated_execution_failures_warn_once_and_recovery_logs_info() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    const FAILED: &str = "task consumer execution failed";
+    let logs = CapturedLogs::new();
+    let (store, mut entered) = Store::new(&[14, 14, 0], 1);
+    store.gates[14].add_permits(2);
+    store.gates[0].add_permits(1);
+    let stop = CancellationToken::new();
+    let (report, ()) = logs
+        .capture_future(async {
+            tokio::join!(
+                run_task_consumer(
+                    store.clone(),
+                    stop.clone(),
+                    config(),
+                    TaskRuntimeStatus::new()
+                ),
+                async {
+                    for _ in 0..3 {
+                        receive(&mut entered).await;
+                    }
+                    until(|| store.queue.lock().unwrap().is_empty()).await;
+                    // The last task finished before the runner stops.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    stop.cancel();
+                }
+            )
+        })
+        .await;
+    assert_eq!(report.unwrap().execution_errors, 2);
+
+    let events = logs.events();
+    let failures = events
+        .iter()
+        .filter(|event| event.message == FAILED && event.field("error_kind").is_some())
+        .map(|event| event.level)
+        .collect::<Vec<_>>();
+    assert_eq!(failures, [Level::Warn, Level::Debug], "{}", logs.text());
+    let recoveries = events
+        .iter()
+        .filter(|event| event.message == "task consumer executions recovered")
+        .map(|event| event.level)
+        .collect::<Vec<_>>();
+    assert_eq!(recoveries, [Level::Info], "{}", logs.text());
+}

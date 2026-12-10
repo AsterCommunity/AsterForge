@@ -15,6 +15,7 @@ use aster_forge_utils::time::LATEST_STORABLE;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(any(test, feature = "test-support"))]
 use crate::queue::dispatch::run_claimed_task_batch;
 use crate::queue::heartbeat::stop_task_heartbeat;
 use crate::{
@@ -297,11 +298,15 @@ impl<RetryDelayFn> std::fmt::Debug for ClaimedTaskExecutionConfig<RetryDelayFn> 
     }
 }
 
-/// Runs a claimed task batch using the shared lifecycle and aggregates counters.
+/// Test support (feature `test-support`, `[dev-dependencies]` only): runs a claimed task batch
+/// through [`process_claimed_task`] and aggregates counters, for a product test that steps its
+/// queue pass by pass ([`drain_dispatcher`](crate::drain_dispatcher)). Production runs claimed
+/// tasks through a consumer's runner.
 ///
 /// # Errors
 ///
 /// Returns a store error when claimed-task processing or outcome persistence fails.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run_claimed_task_batch_with_store<Store, Task, Kind, SortKey, SortFn, RetryDelayFn>(
     store: Store,
     claimed_tasks: Vec<(Task, TaskLease)>,

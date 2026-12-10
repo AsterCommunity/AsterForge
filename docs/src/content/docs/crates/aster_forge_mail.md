@@ -257,7 +257,9 @@ let consumer = MailOutboxConsumer::new(
     state.mail_outbox_wakeup.clone(),
 );
 // 运行：和后台任务消费者一样；入队的事务提交后 state.mail_outbox_wakeup.notify()。
-let mail_runner = aster_forge_tasks::BackgroundTaskComponent::new("mail_outbox_runner")
+// 在 #605 给它独立 component 之前：放进产品的 BACKGROUND_TASKS_COMPONENT 组，mail_outbox_component 的
+// drain 依赖的正是这个名字。
+let background_tasks = aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
     .consumer(consumer.clone(), consumer_config);
 // 关机：runner 停止之后。
 consumer.drain().await?;

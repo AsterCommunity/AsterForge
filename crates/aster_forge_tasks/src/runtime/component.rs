@@ -116,6 +116,12 @@ impl BackgroundTaskComponent {
     /// A `config` whose budget is over 24 hours is refused: the consumer does not run, and the
     /// component's required startup phase `task_consumer_config` fails, so the runtime does
     /// not start.
+    ///
+    /// Not for the mail outbox: `aster_forge_mail::MailOutboxConsumer` gets a runtime component
+    /// of its own, `MAIL_OUTBOX_COMPONENT` (#605), which runs it, stops its claiming and then
+    /// drains it, so the audit shutdown record that waits for that component waits for the
+    /// mail too. The shutdown order between components follows their names: a component waits
+    /// only for the groups it names as dependencies.
     pub fn consumer<C: TaskConsumer>(mut self, consumer: C, config: TaskConsumerConfig) -> Self {
         let status = TaskRuntimeStatus::new();
         self.statuses.push(status.clone());

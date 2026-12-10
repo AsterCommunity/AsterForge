@@ -44,17 +44,21 @@ pub const BACKGROUND_TASKS_COMPONENT: &str = "background_tasks";
 pub use error::{Result, TaskCodecStep, TaskCoreError};
 #[cfg(feature = "runtime")]
 pub use queue::consumer::{TaskConsumer, TaskConsumerConfig, TaskRuntimeStatus};
+#[cfg(feature = "test-support")]
+pub use queue::dispatch::drain_dispatcher;
 pub use queue::dispatch::{
     ClaimableTaskRecord, ClaimedTask, DispatchLane, DispatchStats, TaskClaimCandidate,
     TaskClaimRequest, TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig, available_lane_capacity,
-    claim_due_for_lane, claim_limit_to_u64, drain_dispatcher, task_claim_candidates,
+    claim_due_for_lane, claim_limit_to_u64, task_claim_candidates,
 };
 pub use queue::ensure::{
     EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, ensure_active_task,
 };
+#[cfg(feature = "test-support")]
+pub use queue::execution::run_claimed_task_batch_with_store;
 pub use queue::execution::{
     ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
-    TaskPermanentFailure, TaskRetryUpdate, process_claimed_task, run_claimed_task_batch_with_store,
+    TaskPermanentFailure, TaskRetryUpdate, process_claimed_task,
 };
 pub use queue::heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,

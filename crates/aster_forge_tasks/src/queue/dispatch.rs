@@ -216,6 +216,7 @@ pub fn claim_limit_to_u64(limit: usize) -> u64 {
 ///
 /// Claimed task batches are already capacity-checked by lane claiming. This helper only preserves
 /// the product's requested upper bound while letting independent task futures finish out of order.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn run_with_concurrency_limit<T, O, F, Fut>(
     items: Vec<T>,
     limit: usize,
@@ -239,6 +240,7 @@ where
 /// # Errors
 ///
 /// Returns the handler error from a claimed task that does not complete successfully.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn run_claimed_task_batch<T, SortKey, Error, SortFn, HandlerFn, HandlerFut>(
     mut claimed_tasks: Vec<T>,
     sort_key: SortFn,
@@ -275,15 +277,19 @@ where
     Ok(stats)
 }
 
-/// Drains a dispatcher until it has no claimed work and no active processing tasks.
+/// Test support (feature `test-support`, `[dev-dependencies]` only): drains a dispatcher pass by
+/// pass until it has no claimed work and no active processing tasks, so a product test steps its
+/// queue deterministically.
 ///
-/// Product crates provide the real dispatch function and processing-count query. The helper keeps
-/// the shared bounded retry loop and aggregate statistics in Forge while leaving storage and status
-/// semantics outside this crate.
+/// Production never drains this way: it claims new work at every pass. A running consumer
+/// ([`BackgroundTaskComponent::consumer`](crate::BackgroundTaskComponent::consumer)) stops
+/// claiming at shutdown, finishes its running tasks and is joined in the component's shutdown
+/// phase.
 ///
 /// # Errors
 ///
 /// Returns an error when dispatching or counting remaining work fails.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn drain_dispatcher<DispatchFn, DispatchFut, CountFn, CountFut, Error>(
     max_rounds: usize,
     processing_poll_interval: Duration,

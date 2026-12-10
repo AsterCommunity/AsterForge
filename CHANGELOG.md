@@ -1819,6 +1819,18 @@ cutover: stop old instances before the new one migrates. (#139)
   `BackgroundTaskDispatch{Backoff,Trigger,Iteration}` and
   `BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP`. None had a caller outside the crate in Forge,
   AsterDrive or AsterYggdrasil.
+- **The pass-by-pass dispatch engine is test support only (breaking, #604 review)** —
+  `drain_dispatcher` and `run_claimed_task_batch_with_store` claimed new work at every pass, so a
+  shutdown drain built on them kept claiming while the process stopped. Production now stops
+  through the consumer's runner (stop claiming, finish running tasks, join, in the
+  `background_tasks` phase). Both remain, behind feature `test-support` (`[dev-dependencies]`
+  only), for product tests that step a queue deterministically. Inside `TaskConsumer::execute`, use
+  `process_claimed_task`.
+- **Worker panics and execution failures log less (#604 review)** — a background worker's panic
+  is logged at ERROR with its `task_id` and `error_kind = "panic"` only; its payload, which may be
+  a product's text, is logged at DEBUG, escaped. A consumer's execution failures are
+  edge-triggered like its claim failures: the first of a run at WARN, repeats at DEBUG, and
+  `task consumer executions recovered` at INFO.
 
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:

@@ -51,7 +51,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 持久任务队列（`queue/`，产品自己的任务表）：
 
 - `queue::consumer`：`TaskConsumer`、`TaskConsumerConfig`、`TaskRuntimeStatus`；runner 本身是 crate 私有的，由 `BackgroundTaskComponent::consumer` 运行（`runtime` feature）。
-- `queue::dispatch`：原子 lane claim 契约、并发执行、dispatch stats、手动 drain。
+- `queue::dispatch`：原子 lane claim 契约、dispatch stats；测试用的按轮 drain（`test-support`）。
 - `queue::ensure`：`ensure_active_task(...)`、`TaskLifecycleState`、`LifecycleTaskRecord`、`TaskEnqueueOutcome`、`EnsuredTask`。
 - `queue::execution`：claimed task 的完整执行生命周期。
 - `queue::heartbeat`：`TaskHeartbeatStore`、`spawn_task_heartbeat_with_interval`。
@@ -223,11 +223,13 @@ payload/result schema。数据库里已有的旧 wire value 也可以继续反�
 
 ## Claimed task execution
 
-如果产品已有“先 claim，再执行，再 mark succeeded/retry/failed”的流程，优先接：
+如果产品已有“先 claim，再执行，再 mark succeeded/retry/failed”的流程，`TaskConsumer::execute` 里接：
 
-- `run_claimed_task_batch_with_store`
+- `process_claimed_task`
 - `ClaimedTaskExecutionStore`
 - `ClaimedTaskExecutionConfig`
+
+（`run_claimed_task_batch_with_store` 跑一整批，只在 `test-support` 下给产品测试用。）
 
 这样可以把 heartbeat、lease lost、shutdown release、retry/permanent failure、failed step 标记这些共享逻辑交给 Forge。
 
@@ -264,7 +266,7 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 
 `ScheduledTaskStore` 的实现自己读时钟：`ScheduledTaskDbStore` 用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
 
-AsterDrive 常驻消费把 `TaskConsumer` 交给 `BackgroundTaskComponent::consumer`，手动 drain 使用 batch primitives。
+AsterDrive 常驻消费把 `TaskConsumer` 交给 `BackgroundTaskComponent::consumer`；测试里按轮推进队列用 `test-support` 的 `drain_dispatcher`。
 两者共享 `claim_due_for_lane`、`process_claimed_task`、Forge `TaskLease`/`TaskExecutionContext`。Drive 只保留 SeaORM store、
 稳定 API error code 映射、metrics，以及 task context 到产品 storage cancellation 的适配。
 
@@ -294,8 +296,10 @@ let runtime = aster_forge_runtime::AsterRuntime::builder()
 
 关机：组件的停止 token 是 runtime 的 shutdown token，服务停止时取消；consumer 立即停止 claim，在
 `drain_timeout` 内等运行中的任务结束，之后请求协作取消，再等 `cancellation_timeout`。组件的关机阶段
-`BACKGROUND_TASKS_SHUTDOWN_PHASE` 取消 token 并 join 每个 worker，所以把这个组件列为依赖的组件
-（mail 的 drain、audit 的关机记录、数据库）只会在所有 claim 停止、所有运行中的任务结束之后才关闭。
+`BACKGROUND_TASKS_SHUTDOWN_PHASE` 取消 token 并 join 每个 worker，所以把这个组件的**名字**列为依赖的组件
+只会在所有 claim 停止、所有运行中的任务结束之后才关闭。组件之间的顺序只按名字：一个组件只等它列为依赖的
+组。mail outbox 的 consumer 不放进这里的组：`MailOutboxConsumer` 有自己的 runtime component
+`MAIL_OUTBOX_COMPONENT`（#605），它运行、停止 claim 并 drain 这个 consumer，audit 的关机记录等的正是它。
 `TaskConsumerConfig` 的总预算超过 24 小时时，该 consumer 不会运行，组件注册一个必需的启动阶段
 `task_consumer_config`，返回 `TaskCoreError::ShutdownBudgetTooLong`，runtime 不会启动。runner 停止时在
 INFO 记一行完整统计（`claimed`、`succeeded`、`retried`、`failed`、`canceled`、各类错误数和 abandoned 数）。
@@ -346,7 +350,7 @@ RUST_LOG=info,aster_forge_tasks=trace,aster_forge_db::transaction=trace
   active/reserved/available、claim sequence、claim start/end/count/耗时、handler 开始。空队列轮询不在
   INFO/DEBUG 刷屏。
 - WARN：边沿触发（#294 P3）——一次故障里 claim、heartbeat（按 lease）和 scheduled task tick（按任务）
-  第一次失败记 WARN，重复记 DEBUG，恢复记 INFO；drain 超时进入取消阶段（`executing`、
+  第一次失败记 WARN，重复记 DEBUG，恢复记 INFO（consumer 的任务执行失败也一样，#604）；drain 超时进入取消阶段（`executing`、
   `drain_timeout_ms`）；lease 丢失或续约超时导致 worker 停止、忽略已执行的旧 worker。仅有界失败类别、
   控制阶段和耗时，不写 callback/SDK 原始错误；heartbeat 的错误以 `&dyn Error` 记录。
 - `claim_due_for_lane` 返回的失败（store 错误、claim 契约被拒）只记 DEBUG，由调用方报告，不会和
@@ -415,7 +419,9 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 `TaskConsumer`（交给 `BackgroundTaskComponent::consumer`）和 `LeasedScheduledRuntimeConfig`。
 它们之下的零件（dispatch 退避、scheduled runner、heartbeat loop、jitter 计算）是 crate 私有的；
 `run_dispatch_worker`、`run_leased_background_tasks`、`dispatch_lanes` 和 `boxed_task_future` 已删除，没有产品调用
-（API 审计，#604）。
+（API 审计，#604）。按轮推进的 pass 引擎 `drain_dispatcher` 和 `run_claimed_task_batch_with_store` 只在
+`test-support` 下提供，给产品测试一步步推进队列：它每一轮都会 claim 新任务，生产的关机不这样排空，
+而是由组件的关机阶段停止 claim、等运行中的任务结束并 join。
 
 接入时注意：
 
@@ -432,7 +438,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 - periodic task 的记录逻辑由产品传入 hook。
 - panic outcome 由产品决定如何持久化。
 - periodic 和 scheduled 的睡眠时长对零间隔钳到 1 秒下限，防止配置事故让 runner 热 spin、scheduled 版打爆数据库；非零的亚秒间隔不干预（快速测试、内存轮询是合法用法）。
-- `BackgroundTasks::shutdown` 会 drain 所有 worker 句柄：panic 退出的 worker 逐条记 `aster_forge_logging::error!`（panic hook 之外补一层任务组上下文）；被 `abort_all` 取消的 worker 不逐条记日志，但 grace 超时时 shutdown 会记录一次组级 `aster_forge_logging::warn!`。
+- `BackgroundTasks::shutdown` 会 drain 所有 worker 句柄：panic 退出的 worker 逐条记 `aster_forge_logging::error!`（只带 `task_id` 和 `error_kind = "panic"`；payload 可能是产品文本，只在 DEBUG 转义记录）；被 `abort_all` 取消的 worker 不逐条记日志，但 grace 超时时 shutdown 会记录一次组级 `aster_forge_logging::warn!`。
 
 多实例服务的 process-level singleton worker 和定时任务都走 `LeasedScheduledRuntimeConfig::run`（见下文
 「Scheduled task」）：它获得 runtime lease 后启动 `BackgroundTasks`，失去 lease、本地 deadline 到达或进程

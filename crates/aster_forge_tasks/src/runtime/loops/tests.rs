@@ -69,9 +69,32 @@ async fn drain_task_handles_counts_panics_and_ignores_cancellation() {
 
     // The panicked worker is the only one reported: the aborted worker ends in
     // cancellation, which is the expected outcome after abort_all.
-    let panicked = drain_task_handles(&mut handles).await;
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    let panicked = logs.capture_future(drain_task_handles(&mut handles)).await;
 
     assert_eq!(panicked, 1);
+    // The payload may be a product's text: only DEBUG carries it, escaped; ERROR has the kind.
+    let events = logs.events();
+    let error = events
+        .iter()
+        .find(|event| event.message == "background task worker panicked")
+        .expect("the panic is reported");
+    assert_eq!(error.level, aster_forge_logging::Level::Error);
+    assert_eq!(error.field("error_kind"), Some("panic"));
+    assert!(error.field("task_id").is_some());
+    assert!(
+        error
+            .fields
+            .iter()
+            .all(|(_, value)| !value.contains("worker exploded")),
+        "{error:?}"
+    );
+    let payload = events
+        .iter()
+        .find(|event| event.message == "background task worker panic payload")
+        .expect("the payload is logged at DEBUG");
+    assert_eq!(payload.level, aster_forge_logging::Level::Debug);
+    assert!(payload.field("error").unwrap().contains("worker exploded"));
 }
 
 #[test]

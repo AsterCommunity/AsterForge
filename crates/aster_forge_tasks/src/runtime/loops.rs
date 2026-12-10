@@ -113,8 +113,15 @@ async fn drain_task_handles(handles: &mut JoinSet<()>) -> usize {
         match result {
             Err(error) if error.is_panic() => {
                 panicked += 1;
+                // The payload is the worker's text, maybe a product's: DEBUG only, escaped.
+                aster_forge_logging::debug!(
+                    task_id = %error.id(),
+                    error = ?aster_forge_logging::EscapedChain::new(&error),
+                    "background task worker panic payload"
+                );
                 aster_forge_logging::error!(
-                    error = &error as &dyn std::error::Error,
+                    task_id = %error.id(),
+                    error_kind = "panic",
                     "background task worker panicked"
                 );
             }

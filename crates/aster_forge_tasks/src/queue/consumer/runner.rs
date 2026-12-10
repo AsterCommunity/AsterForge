@@ -89,6 +89,8 @@ struct ConsumerRuntime<C: TaskConsumer> {
     next_trigger: &'static str,
     concurrency: usize,
     claim_sequence: u64,
+    /// Edge-triggers execution-failure logs across the runner's tasks.
+    execution_failures: aster_forge_logging::FailureEdge,
 }
 
 impl<C: TaskConsumer> ConsumerRuntime<C> {
@@ -102,6 +104,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
             next_trigger: "startup",
             concurrency,
             claim_sequence: 0,
+            execution_failures: aster_forge_logging::FailureEdge::new(),
             consumer,
             status,
             config,
@@ -153,19 +156,27 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
             .active
             .store(self.executing.len(), Ordering::Release);
         match result {
-            Ok(Ok(outcome)) => self.report.stats.add_outcome(outcome),
+            Ok(Ok(outcome)) => {
+                self.report.stats.add_outcome(outcome);
+                if self.execution_failures.recovered() {
+                    aster_forge_logging::info!("task consumer executions recovered");
+                }
+            }
             Ok(Err(error)) => {
                 self.report.execution_errors += 1;
-                // The product's text may hold personal data: DEBUG only, escaped; WARN below
-                // carries only its classification.
+                // The product's text may hold personal data: DEBUG only, escaped; the edge
+                // below carries only its classification (#294 P3: the first failure of a run
+                // at WARN, repeats at DEBUG).
                 aster_forge_logging::debug!(
                     error = ?aster_forge_logging::EscapedChain::new(&error),
                     "task consumer execution failed"
                 );
-                aster_forge_logging::warn!(
-                    error_kind = self.consumer.error_kind(&error),
-                    "task consumer execution failed"
-                );
+                let error_kind = self.consumer.error_kind(&error);
+                if self.execution_failures.failed() {
+                    aster_forge_logging::warn!(error_kind, "task consumer execution failed");
+                } else {
+                    aster_forge_logging::debug!(error_kind, "task consumer execution failed");
+                }
             }
             Err(error) => {
                 self.report.execution_errors += 1;
