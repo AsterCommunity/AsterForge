@@ -106,7 +106,7 @@ pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
         .run()
         .await
         .expect("preflight");
-    let store = AuditLogStore::connect_with(&ready, aster_forge_db::DbHandles::single(db.clone()))
+    let store = AuditLogStore::connect(&ready, aster_forge_db::DbHandles::single(db.clone()))
         .expect("store");
     let new = |name: &str| AuditLogCreate {
         idempotency_key: key(name),
@@ -378,7 +378,7 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     let mut connections = Vec::new();
     for _ in 0..WRITERS {
         let connection = second_connection(&database).await;
-        let store = AuditLogStore::connect_with(
+        let store = AuditLogStore::connect(
             &SchemaPreflight::new(
                 &connection,
                 aster_forge_db::clock::Clock::new(std::sync::Arc::new(

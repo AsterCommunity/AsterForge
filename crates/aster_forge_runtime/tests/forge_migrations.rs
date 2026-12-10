@@ -196,7 +196,7 @@ async fn acquire(db: &DatabaseConnection) -> RuntimeLeaseAcquire {
     .run()
     .await
     .expect("preflight");
-    RuntimeLeaseDbStore::connect(&ready)
+    RuntimeLeaseDbStore::connect(&ready, ())
         .expect("store")
         .try_acquire(RuntimeLeaseClaim {
             lease_id: &aster_forge_utils::reverse_dns::ReverseDns::new("forge.migration.test"),

@@ -726,7 +726,7 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
         .await
         .expect("paused after the bound");
     let writer = second_connection(&database).await;
-    let second = AuditLogStore::connect_with(
+    let second = AuditLogStore::connect(
         &SchemaPreflight::new(
             &writer,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(ManualClock::new(at(100, 0)))),

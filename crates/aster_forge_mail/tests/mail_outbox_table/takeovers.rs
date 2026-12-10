@@ -44,9 +44,9 @@ pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
     let (first_id, second_id) = (&instance(), &instance());
     let first_clock = ManualClock::new(claimed);
     let first_store =
-        MailOutboxStore::connect_with(&ready_at(&db, &first_clock).await, first_id.clone())
+        MailOutboxStore::connect(&ready_at(&db, &first_clock).await, first_id.clone())
             .expect("store");
-    let second_store = MailOutboxStore::connect_with(
+    let second_store = MailOutboxStore::connect(
         &ready_at(&db, &ManualClock::new(takeover_at)).await,
         second_id.clone(),
     )

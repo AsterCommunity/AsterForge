@@ -207,7 +207,7 @@ impl SystemConfigStoreConfig {
 
 /// The system configuration store over `aster_forge_system_config`.
 ///
-/// Built once at startup with `ForgeStore::connect_with(&ready, SystemConfigStoreConfig::new(..))`
+/// Built once at startup with `ForgeStore::connect(&ready, SystemConfigStoreConfig::new(..))`
 /// from the `ForgeReady` that `aster_forge_db_migration::run_product_migrations` (with
 /// `aster_forge_config::system::migrations()` extended) or a `SchemaPreflight` requiring this store
 /// returns, then cloned where it is needed (clones share the pool). Reads and the non-transactional

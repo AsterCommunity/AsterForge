@@ -366,13 +366,13 @@ fn flow_stores(ready: &ForgeReady, db: &DatabaseConnection) -> FlowStores {
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
         aster_forge_utils::id::RuntimeId::generate(),
-        &aster_forge_audit::AuditLogStore::connect_with(
+        &aster_forge_audit::AuditLogStore::connect(
             ready,
             aster_forge_db::DbHandles::single(db.clone()),
         )
         .expect("audit store"),
         SecondFactors::Mfa(
-            MfaStore::connect_with(ready, MfaSecretKeys::new(master())).expect("mfa store"),
+            MfaStore::connect(ready, MfaSecretKeys::new(master())).expect("mfa store"),
         ),
     )
     .expect("stores")
@@ -395,12 +395,12 @@ async fn world(db: DatabaseConnection) -> World {
     let ready = ready_on(&db, &clock).await;
     World {
         credentials: verifier(&clock).await,
-        accounts: AccountStore::connect_with(
+        accounts: AccountStore::connect(
             &ready,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         )
         .expect("accounts"),
-        cooldowns: CooldownStore::connect_with(&ready, CooldownKey::derive(&master()))
+        cooldowns: CooldownStore::connect(&ready, CooldownKey::derive(&master()))
             .expect("cooldowns"),
         db,
         clock,
@@ -670,7 +670,7 @@ async fn memory_db() -> DatabaseConnection {
 async fn connect_refuses_a_ready_without_the_audit_tables() {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let audited = memory_db().await;
-    let audit = aster_forge_audit::AuditLogStore::connect_with(
+    let audit = aster_forge_audit::AuditLogStore::connect(
         &ready_on(&audited, &clock).await,
         aster_forge_db::DbHandles::single(audited.clone()),
     )

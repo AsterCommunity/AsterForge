@@ -267,8 +267,7 @@ async fn recovered_records_replay_with_their_accepted_times() {
                     .run()
                     .await
                     .unwrap();
-            AuditLogStore::connect_with(&ready, aster_forge_db::DbHandles::single(db.clone()))
-                .unwrap()
+            AuditLogStore::connect(&ready, aster_forge_db::DbHandles::single(db.clone())).unwrap()
         }
     };
     // A writer whose every write fails: its table is dropped after the store was connected.

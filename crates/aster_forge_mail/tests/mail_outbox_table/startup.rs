@@ -22,7 +22,7 @@ pub(super) async fn the_mail_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [TABLE]
     );
-    let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready, instance()).expect("store");
     enqueue(&store, &db, request("operator@example.com"))
         .await
         .expect("write")
@@ -38,7 +38,7 @@ pub(super) async fn the_mail_set_makes_the_store_ready(backend: Backend) {
     .run()
     .await
     .expect("preflight");
-    MailOutboxStore::connect_with(&preflight, instance()).expect("store from the preflight");
+    MailOutboxStore::connect(&preflight, instance()).expect("store from the preflight");
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -57,7 +57,7 @@ pub(super) async fn without_the_mail_set_the_table_is_missing(backend: Backend) 
     )
     .await
     .expect("no domain");
-    let error = MailOutboxStore::connect_with(&ready, instance()).expect_err("mail not extended");
+    let error = MailOutboxStore::connect(&ready, instance()).expect_err("mail not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(

@@ -134,7 +134,7 @@ async fn clocked(db: &DatabaseConnection) -> Clocked {
     .await
     .expect("migrate");
     Clocked {
-        store: AuditLogStore::connect_with(&ready, aster_forge_db::DbHandles::single(db.clone()))
+        store: AuditLogStore::connect(&ready, aster_forge_db::DbHandles::single(db.clone()))
             .expect("store"),
         clock,
     }

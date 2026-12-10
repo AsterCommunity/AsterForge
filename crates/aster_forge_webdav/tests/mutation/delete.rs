@@ -120,3 +120,47 @@ fn delete_names_each_collection_once_however_many_pages_it_has() {
         assert_eq!(enumerator.pages(), [0, 1, 1, 1, 1]);
     });
 }
+
+/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a collection whose
+/// listing hits a server limit that is neither quota nor disk (a walk limit in the product's
+/// store) appears in the 207 as a plain 507 under its href, while its siblings are deleted.
+#[test]
+fn rfc4918_11_5_a_listing_over_a_storage_limit_is_a_plain_507() {
+    futures::executor::block_on(async {
+        let enumerator = Enumerator::default()
+            .with(
+                "/source/",
+                vec![Entry::collection("deep"), Entry::file("sibling.txt")],
+            )
+            .refusing("/source/deep/", DavBackendErrorKind::StorageLimit);
+        let port = Port::default();
+        let outcome = execute_recursive_mutation(
+            request(DavMutationOperation::Delete),
+            &enumerator,
+            &port,
+            &DavNeverCancelled,
+            limits(16, 16, 4, 4, 8),
+        )
+        .await;
+
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(outcome.failures[0].path().as_str(), "/source/deep/");
+        assert_eq!(outcome.failures[0].status_code(), 507);
+        let response =
+            mutation_outcome_response("/webdav", &outcome, DavMultiStatusLimits::default())
+                .unwrap();
+        assert_eq!(response.status, StatusCode::MULTI_STATUS);
+        let DavResponseBody::Bytes(body) = response.body else {
+            panic!("a partial DELETE answers a buffered 207");
+        };
+        let xml = String::from_utf8(body.to_vec()).unwrap();
+        assert!(xml.contains("/webdav/source/deep/"), "{xml}");
+        assert!(port.commands().iter().any(|command| {
+            command.step == DavMutationStepKind::DeleteFile
+                && command.source.as_str() == "/source/sibling.txt"
+        }));
+        assert!(xml.contains("HTTP/1.1 507 Insufficient Storage"), "{xml}");
+        assert!(!xml.contains("quota-not-exceeded"), "{xml}");
+        assert!(!xml.contains("sufficient-disk-space"), "{xml}");
+    });
+}
