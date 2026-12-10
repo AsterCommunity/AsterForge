@@ -23,7 +23,8 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest"]
 
-# The validated serde impls (`TrustedProxies`, `ReverseDns`, `IdempotencyKey`, `setting::Bounded`).
+# The validated serde impls (`TrustedProxies`, `ReverseDns`, `IdempotencyKey`, `RuntimeId`,
+# `setting::Bounded`).
 [[package.metadata.aster-forge.test]]
 name = "serde"
 features = ["serde"]

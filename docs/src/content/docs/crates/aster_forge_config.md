@@ -130,27 +130,31 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 use aster_forge_config::file::environment::EnvironmentKeys;
 use aster_forge_config::file::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
 
-let generate_key = || aster_forge_crypto::MasterKey::generate().expose_secret().to_string();
+// 函数指针（#613）：生成器不捕获任何东西。
+fn generate_key() -> String {
+    aster_forge_crypto::MasterKey::generate().expose_secret().to_string()
+}
 // 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
 let environment = EnvironmentKeys::from_process("ASTER");
-// 日志初始化之前的启动工作共用一个收集器，最后交给 `Logging::init`。
-let mut notes = aster_forge_logging::StartupNotes::new();
+// 先跑的 `migrate_config` 返回的说明（见下文），一路传下去，最后交给 `Logging::init`（#613）。
+let notes = migrate_config(/* … */)?;
 let report = ensure_generated_secrets(
     &config_path,
     &[GeneratedSecret {
         table: &["auth"],
         key: "mfa_secret_key",
-        generate: &generate_key,
+        generate: generate_key,
     }],
     // 产品默认配置的文本（含注释，不含上面的密钥），只在文件不存在时使用。
     &default_config_template,
     |key| environment.sets(key),
-    &mut notes,
+    notes,
 )?;
-// 从 report.content() 加载配置，再照常应用环境变量覆盖：
-// content 只含文件里的值，不含环境变量的值。
+// into_parts() 是拆开报告的唯一方式（#613）：拿到内容就同时拿到 notes（must_use），漏不掉。
+// 从 content 加载配置，再照常应用环境变量覆盖：content 只含文件里的值，不含环境变量的值。
 // 这样本次生成的 secret 一定就是已持久化的那个值；被环境变量覆盖的 secret 以环境变量为准，它不写回文件。
-// 给运维的说明在 notes 里，日志装好后由 init 按级别输出。
+// 给运维的说明（迁移的和这一步的）由报告交回，日志装好后由 init 按级别输出。
+let (content, notes) = report.into_parts();
 let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(notes)?;
 ```
 
@@ -197,14 +201,12 @@ const MIGRATIONS: &[ConfigMigration] = &[
 
 // 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
 let environment = EnvironmentKeys::from_process("ASTER");
-// 与 ensure_generated_secrets 共用同一个收集器，最后交给 `Logging::init`。
-let mut notes = aster_forge_logging::StartupNotes::new();
-migrate_config(
+// 返回给运维的说明：交给接着运行的 ensure_generated_secrets，或者直接交给 `Logging::init`（#613）。
+let notes = migrate_config(
     &config_path,
     &ConfigMigrations { env_prefix: "ASTER", migrations: MIGRATIONS },
     |key| environment.sets(key),
     &aster_forge_utils::time::SystemClock,
-    &mut notes,
 )?;
 ```
 
@@ -214,11 +216,13 @@ migrate_config(
 - 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除，启动说明里给出原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
 - 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
 - 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `file::write` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
-- 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行，返回 `()`。给运维的说明放进调用方的 `StartupNotes`：INFO 是每条生效的迁移（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`，key 路径和原因，从不含值）和备份（`saved the previous <file> as <backup>`），WARN 是读取路径上目录 fsync 失败。
-- 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_read_only(path, plan, env_sets_key, &mut notes) -> Result<Option<String>, _>`：读文件，按同样规则在内存里迁移并返回内容，下次启动会生效的迁移逐条作为 INFO 说明放进 notes，不备份、不写文件、不取锁；文件不存在返回 `None`，是否算错误由产品决定；目录等非普通文件是 `ConfigFileError::NotARegularFile`，读失败是 `Io`。产品不再自己读文件、自己处理 `NotFound`。
+- 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行，给运维的说明作为返回值 `StartupNotes` 交回（#613，没有 `&mut StartupNotes` 参数，产品也造不出空的收集器，只能把加载步骤返回的说明传下去）：INFO 是每条生效的迁移（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`，key 路径和原因，从不含值）和备份（`saved the previous <file> as <backup>`），WARN 是读取路径上目录 fsync 失败。
+- 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_read_only(path, plan, env_sets_key) -> Result<ReadOnlyConfig, _>`：读文件，按同样规则在内存里迁移，`ReadOnlyConfig { content, notes }` 交回内容和下次启动会生效的迁移（逐条 INFO 说明），不备份、不写文件、不取锁；文件不存在返回 `None`，是否算错误由产品决定；目录等非普通文件是 `ConfigFileError::NotARegularFile`，读失败是 `Io`。产品不再自己读文件、自己处理 `NotFound`。
 
 ```rust
-let content = migrate_config_read_only(&config_path, &plan, |key| environment.sets(key), &mut notes)?;
+let ReadOnlyConfig { content, notes } =
+    migrate_config_read_only(&config_path, &plan, |key| environment.sets(key))?;
+// 启动日志的命令把 notes 交给 `Logging::init`；自己输出的命令用 `notes.take()`。
 match content {
     Some(content) => builder = builder.add_source(File::from_str(&content, FileFormat::Toml)),
     None if allow_missing => {}
@@ -255,10 +259,10 @@ if let Some(collision) = environment.collisions().next() {
 
 主要 API 分组：
 
-- `ConfigKey<T>`：一个运行时设置的唯一声明：key、类型 `T` 和默认值（#512）。读取（`read`）和注册定义（`definition()`）都从它来，见[设置声明](#设置声明-configkey)。
+- `ConfigKey<T, R>`：一个运行时设置的唯一声明：key、类型 `T`、默认值（#512），`R` 是声明它的 registry 的标记类型（#613）。读取（`read`）只认同一个 `R` 的缓存和快照，见[设置声明](#设置声明-configkey)。
 - `SettingValue`：设置能持有的类型：`FromStr`（错误不含输入）、`Display`（存储形式）和 `VALUE_TYPE`。Forge 为 `Bounded<B>`、`FiniteF32`、`Switch`、`bool`、`String`、`MultilineText`、`StringList` 实现了它。
-- `ConfigDefinition`：一个系统配置项的注册定义，由 `ConfigKey::definition()` 构造，其余元数据用 builder 方法设置。
-- `ConfigRegistry`：配置定义注册表，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
+- `ConfigDefinition`：一个系统配置项的注册定义（元数据），由 `define_config_registry!` 里的声明构造；声明时的 builder 方法在 `ConfigDeclaration<R>` 上（它还带着读同一个 registry 的跨字段校验）。
+- `ConfigRegistry<R>`：配置定义注册表，`R` 是宏声明的标记类型，负责 key 查找、结构验证、按设置类型检查写入值、API value 到 storage value 的预处理、default seed 记录生成和 metadata overlay。
 - `ConfigValue`：API-facing 配置值，当前支持 scalar string 和 string array，并提供存储转换、展示脱敏和读取容错。
 - `ConfigValueType`：存储值类型，包括 `string`、`multiline`、`string_array`、`string_enum`、`string_enum_set`、`number`、`boolean`。`number` 的结构校验要求有限数值——`NaN`/`inf`/`-inf` 字面量虽然能被 f64 解析，但会被拒绝，防止非有限值传播进读取方的算术。
 - `parse_single_string_enum_selection()`：给产品单选类型的 `FromStr` 用，解析 `string_enum`，并兼容历史单元素 JSON array。
@@ -266,12 +270,11 @@ if let Some(collision) = environment.collisions().next() {
 - `StringList`：JSON string array 设置；产品在它之上做 URL、域名、枚举等业务规范化。
 - `ConfigSource`：`system` / `custom` 来源。
 - `ConfigVisibility`：`private` / `public` / `authenticated` 可见性。
-- `present_config_value()`：API 展示用脱敏和 lossy 读取 helper。
+- `SystemConfigEntry::present()`：API 展示一行配置（脱敏、lossy 读取），唯一的展示入口（#613）。
 - `config_value_audit_string()`：审计详情用脱敏和 lossy 字符串 helper。
 - `SystemConfigEntry`：一条系统配置记录，`SystemConfigStore` 读写的、runtime 快照缓存的、管理 API 展示（`present()`）的都是它；测试 fixture 直接构造。
 - `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
-- `AsyncRuntimeConfig` / `AsyncConfigSnapshot`：基于 `tokio::sync::RwLock` 的 async 配置快照和 reload diff。
-- `SyncRuntimeConfig` / `SyncConfigSnapshot`：基于标准库 `RwLock` 的同步热读配置快照。
+- `SyncRuntimeConfig<R>` / `SyncConfigSnapshot<R>`：基于标准库 `RwLock` 的同步热读配置缓存，唯一的 runtime cache（#613）；`R` 是它所存 registry 的标记类型，产品用一个别名 `type RuntimeConfig = SyncRuntimeConfig<Product>;`。
 - `ConfigKey::read` / `ConfigReadError`：按类型读取运行时配置（#478、#512），见[类型化的运行时设置](#类型化的运行时设置)。
 - `ConfigChangeNotifier`：reload 通知抽象。
 - `ConfigReloadMessage`：跨进程 reload 信号载荷。
@@ -297,28 +300,30 @@ impl Bounds for RetentionDays {
 }
 impl CountBounds for RetentionDays {}
 
-pub const SITE_NAME: ConfigKey<String> = ConfigKey::new("site_name", || "Aster".to_owned());
-pub const TRASH_RETENTION_DAYS: ConfigKey<Bounded<RetentionDays>> =
-    ConfigKey::new("trash_retention_days", Bounded::new::<7>);
-
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY = [
-        SITE_NAME
-            .definition()
-            .i18n("settings_site_name_label", "settings_site_name_desc")
-            .in_category("site.branding")
-            .described("Application name shown in public UI contexts")
-            .visible_to(ConfigVisibility::Public),
-        TRASH_RETENTION_DAYS
-            .definition()
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+
+    pub const SITE_NAME: String = ("site_name", || "Aster".to_owned())
+        .i18n("settings_site_name_label", "settings_site_name_desc")
+        .in_category("site.branding")
+        .described("Application name shown in public UI contexts")
+        .visible_to(ConfigVisibility::Public);
+    pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
+        ("trash_retention_days", Bounded::new::<7>)
             .in_category("storage")
-            .described("Days before deleted items are purged"),
-    ];
+            .described("Days before deleted items are purged");
 }
 ```
 
+每个设置写成 `可见性 const 名字: 类型 = (key, 默认值) .builder(...)…;`。`pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` 同时声明 registry 和它的标记类型 `Product`，宏再为每个设置声明 `pub const SITE_NAME: ConfigKey<String, Product>` 和它在 registry 里的定义。标记类型、key 和 registry 都生成在宏自己的一个隐藏子模块里（经 `use super::*` 看到声明模块的条目），再重新导出；标记类型的私有字段只在那个子模块里可见。所以 registry 要声明在模块层（产品本来就是这样）：声明在函数体里的话，子模块看不到函数体里的条目，编译不过。
+
+**key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。`ConfigKey::new` 是 crate 私有；宏用的 `ConfigKey::__declare` 和 `ConfigRegistry::__from_macro` 是 `#[doc(hidden)]`，而且都要一个标记类型的值，只有宏生成的子模块造得出来：声明 registry 的模块自己、它的子模块、兄弟模块都造不出（`compile_fail,E0423` doctest 各一个），所以除了 registry 的声明，任何代码都造不出这个 registry 的 key，也造不出带它 id 的 registry。
+
+要写出标记类型的只有两处，这是绑定本身决定的：跨字段校验（`fn(&dyn ConfigValueLookup<Product>, ..)`）和接收 key 的辅助函数（`fn f<T>(key: &ConfigKey<T, Product>)`）。store（`SystemConfigStore`）、同步 runtime（`ConfigSyncRuntime`、`ConfigCheck`）和 `DerivedConfig<D>` 都不带它；缓存和快照各用一个别名。
+
+剩下的缺口（如实写明）：故意为影子 registry 另建一个 store、从同一张表加载一份 `SyncRuntimeConfig<Shadow>`，能读出原始值：存储的行不带类型。编译器保证的是“一个 key 读不了别的 registry 的缓存”，不是“表只有一种读法”。
+
 - key、值类型（`T::VALUE_TYPE`）、默认值（`T` 的 `Display`）和写入检查（解析成 `T`，存它的 `Display`）都来自 `ConfigKey`，`ConfigDefinition` 的字段是私有的，产品改不了它们。其余元数据用 builder 方法设置：`i18n(label, description)`（前端 i18n key）、`in_category`、`described`、`restart_required`、`sensitive`、`visible_to`、`validated_with`。没设置的默认是 private、系统所有、不需要重启、不敏感。
-- `definition()` 是 `const fn`，要求 `&'static self`：`const` 或 `static` 的 `ConfigKey` 都可以直接放进 `define_config_registry!` 和 `static` 列表。
 - 有自己规则的设置（origin 列表、枚举选择、长度上限）是产品自己的类型：实现 `FromStr`（错误的 `Display` 不能包含输入）、`Display`（存储形式，`FromStr` 要能读回）和 `SettingValue`（`VALUE_TYPE`）。原来挂在定义上的 `normalize_fn` 和 `ConfigNormalizer` 已删除（#512）：同一个设置不能再有两份规则。
 
 ```rust
@@ -354,26 +359,34 @@ impl SettingValue for SiteName {
     const VALUE_TYPE: ConfigValueType = ConfigValueType::String;
 }
 
-pub const SITE_NAME: ConfigKey<SiteName> =
-    ConfigKey::new("site_name", || SiteName("Aster".to_owned()));
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub const SITE_NAME: SiteName = ("site_name", || SiteName("Aster".to_owned()));
+}
 ```
 
 产品类型的 `Display` 必须能被自己的 `FromStr` 读回同一个值，否则保存下来的值下次启动就读不了。每个产品类型在测试里调用一次 `aster_forge_config::testing::assert_setting_round_trips(&SITE_NAME, &["  Aster  ", ""])`（feature `test-support`，只放 `[dev-dependencies]`）：每个样例都能解析，它的 `Display` 符合类型的 `VALUE_TYPE`（boolean 只能是 `true`/`false`，string array 必须是 JSON 字符串数组），并解析回相等的值、再打印出同样的文本，`ConfigKey` 的默认值也一样。样例里放上类型会规范化的输入（首尾空白、别的写法）。
 
-registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复或空的静态 key，并给 registry 一个 `RegistryId`：宏在 registry 的初始化块里声明一个私有标记类型，id 就是它的 `TypeId`。别处的代码叫不出这个类型，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。宏既收定义列表（`static REGISTRY = [A.definition(), B.definition()];`），也收一个定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）。`default_seed_records()` 入口仍做一次运行时校验。
+registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `ConfigRegistry::new`）：宏在编译期拒绝重复的、空的或只有空白的 key，并给 registry 一个 `RegistryId`：标记类型的 `TypeId`。构造 registry 要一个标记类型的值，只有 registry 的声明能造，所以两个 registry 永远不会同一个 id（哪怕包着同一份定义），也没法把一个 registry 的 id 抄给另一个；`RegistryId` 不能从字符串构造，也读不出内容。原来的定义列表（`static REGISTRY = [A.definition(), ..];`）和定义切片（`pub static CONFIG_REGISTRY = ALL_CONFIGS;`）两种写法已删除（#613），只剩上面的声明写法。`default_seed_records()` 入口仍做一次运行时校验。
 
 需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面。
 
 ### 结构校验与完整校验
 
-`ConfigRegistry::validate_value_structure(key, value)` 只检查 key 已注册及其逻辑存储结构，例如有限数值、严格布尔值或 JSON string array。它不解析设置类型，也不执行 dependency validator；TTL `61` 可以通过 number 结构校验，仍然违反设置类型的 `1..=60` 范围。
+写入检查有三个入口（#613），都走同一条完整校验链：
 
-`normalize_value(lookup, key, value)` 是完整校验入口，按顺序执行：查找定义、输入结构校验、解析成设置类型并存它的 `Display`（拒绝时是 `ConfigCoreError::InvalidTypedValue`）、输出结构校验、dependency validator。boolean 类型的定义先去掉首尾空白再解析。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新。`value_to_normalized_storage()` 先转换已注册 key 的 API 值，`value_to_storage_for_key()` 还允许 custom scalar string；已注册 key 随后都走相同的完整校验链。
+- `normalize_value(lookup, key, value)`：已注册 key 的存储字符串（以密封形式存的设置传信封），返回 `CheckedValue`。
+- `storage_value(lookup, key, value)`：任何 key 的存储字符串，管理端按存储形式保存、导入、CLI 用它：已注册 key 走 `normalize_value`，其他 key 走 `custom_value`，返回 `StorageValue`。两个产品原来各自写的 `contains_key ? normalize_value : custom_value` helper 就是它，删掉换成它。
+- `value_to_storage_for_key(lookup, key, &ConfigValue)`：请求里的 API 值，先按注册类型转换再检查，返回 `StorageValue`；以密封形式存的设置直接拒绝。
 
-**写入只收 registry 造的值**（#522）：`normalize_value` / `value_to_normalized_storage` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。store 的每个写入都只收这些类型：`upsert` / `upsert_in` 收 `&StorageValue`，`ensure_system_value_if_missing` 收 `&CheckedValue`，`rewrite_value_in` 的闭包返回 `CheckedValue`。所以已注册设置不经写入检查的保存编译不过，设置类型拒绝的值进不了表，下次启动也不会因为写入路径存下的值而拒绝启动。
+原来只做结构检查的 `validate_value_structure` 和只收已注册 key 的 `value_to_normalized_storage` 已删除（#613）：前者连文档都说不能单独使用，后者是 `value_to_storage_for_key` 的子集。只要结构检查（不解析设置类型、不执行 dependency validator）时用 `validate_storage_value(value_type, value)`。
 
-- **秘密**：以密封形式存的设置用 `SealedSecret` 类型（`SettingValue::SEALED`）：要么未设置（空文本），要么是格式正确的 secret envelope（`aster_forge_crypto::SecretEnvelope`），明文会被写入检查拒绝（`InvalidTypedValue`）。这样的定义自动是 sensitive，请求路径（`value_to_storage_for_key`、`value_to_normalized_storage`）直接拒绝它（`ConfigCoreError::SealedSetting`）。产品先按自己的规则检查明文、密封（`SecretSealer::seal`），再把信封交给 `normalize_value`。
-- **lookup**：在写入的那个事务里读 lookup 再检查：dependency validator 当下就读它，留着以后再写的 `CheckedValue` 带的是旧数据上的判断。请求路径用运行时快照；启动播种与修复用同一事务里的已存行：`SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)`，不另建 lookup 类型。修复时其他还没修复的行读出来仍是旧格式：被别的设置的 validator 依赖的设置先修。
+`normalize_value(lookup, key, value)` 是完整校验，按顺序执行：查找定义、输入结构校验、解析成设置类型并存它的 `Display`（拒绝时是 `ConfigCoreError::InvalidTypedValue`）、输出结构校验、dependency validator。boolean 类型的定义先去掉首尾空白再解析。任一步失败就立即返回，后续阶段不执行。dependency validator 接收规范化后的值，`lookup` 由调用方提供，不会自动包含此次更新；validator 用 `ConfigKey::read(lookup)` 读其他设置。
+
+**写入只收 registry 造的值**（#522）：`normalize_value` 返回 `CheckedValue`（造它的 registry 的 `RegistryId`、定义的序号、key 和存储文本，字段私有，只有 registry 能造），`custom_value(key, value)` 返回 `CustomValue`（registry 拒绝已注册的 key，返回 `ConfigCoreError::RegisteredKeyAsCustom`），`storage_value` 和 `value_to_storage_for_key` 返回二者之一 `StorageValue::{Registered, Custom}`。`upsert` / `upsert_in` 只收 `StorageValue`（`SystemConfigUpsert.value` 持有它，测试 helper 可以直接返回一个 upsert）。`ensure_system_value_if_missing(key, value)` 和 `rewrite_value_in` 的闭包给的是存储字符串，但由 store 用自己的 registry 在自己的事务里检查（#613），拒绝时返回 `SystemConfigStoreError::RefusedValue`，什么都不写。所以已注册设置不经写入检查的保存编译不过，设置类型拒绝的值进不了表，下次启动也不会因为写入路径存下的值而拒绝启动。
+
+- **秘密**：以密封形式存的设置用 `SealedSecret` 类型（`SettingValue::SEALED`）：要么未设置（空文本），要么是格式正确的 secret envelope（`aster_forge_crypto::SecretEnvelope`），明文会被写入检查拒绝（`InvalidTypedValue`）。这样的定义自动是 sensitive，请求路径（`value_to_storage_for_key`）直接拒绝它（`ConfigCoreError::SealedSetting`）。产品先按自己的规则检查明文、密封（`SecretSealer::seal`），再把信封交给 `normalize_value`。
+- **lookup**：在写入的那个事务里读 lookup 再检查：dependency validator 当下就读它，留着以后再写的 `CheckedValue` 带的是旧数据上的判断。请求路径用运行时快照（`SyncRuntimeConfig`）。启动播种（`ensure_system_value_if_missing`）和修复（`rewrite_value_in`）由 store 自己在事务里检查：设置有 dependency validator 时读同一事务里的已存行，没有时什么都不读，所以产品不用为了一个种子值先 `list_all()` 全表。修复时其他还没修复的行读出来仍是旧格式：被别的设置的 validator 依赖的设置先修。
 
 校验和转换不执行数据库写入、审计、快照更新或通知。以密封形式存的配置由产品先检查明文、密封，再把信封交给 `normalize_value` 检查；不要把明文交给只接受信封的设置类型。跨字段规则读取秘密时，产品提供能按规则解码的 lookup；并发更新或批量更新时，产品还需要提供一致的候选值视图和锁定策略，普通 runtime snapshot 不能保证跨字段事务一致性。
 
@@ -401,20 +414,21 @@ custom key 不在 registry 中，通常按产品策略固定为 string 类型，
 
 ```rust
 authorize_config_write(actor, key, visibility)?;
-let lookup = runtime_config.snapshot();
+// The cache is a lookup itself; `snapshot()` is test-support only (#613).
+let lookup: &aster_forge_config::system::SyncRuntimeConfig<Product> = &runtime_config;
 let value: aster_forge_config::system::StorageValue = if is_sealed_secret(key) {
     // Product rules on the plaintext, then the seal; the registry checks the envelope.
     let envelope = seal_config_secret(key, &value)?;
-    CONFIG_REGISTRY.normalize_value(&lookup, key, &envelope)?.into()
+    CONFIG_REGISTRY.normalize_value(lookup, key, &envelope)?.into()
 } else {
-    CONFIG_REGISTRY.value_to_storage_for_key(&lookup, key, &value)?
+    CONFIG_REGISTRY.value_to_storage_for_key(lookup, key, &value)?
 };
 let saved = aster_forge_db::transaction::with_transaction(
     writer_db,
     async |txn| -> Result<aster_forge_config::system::SystemConfigEntry, ProductError> {
         let saved = system_config_store
             .upsert_in(txn, aster_forge_config::system::SystemConfigUpsert {
-                value: &value,
+                value,
                 visibility,
                 sensitivity: None,
                 updated_by: Some(actor.id),
@@ -435,14 +449,14 @@ let saved = aster_forge_db::transaction::with_transaction(
 ).await?;
 // with_transaction 返回成功时，写入与审计已经提交。
 runtime_config.apply(decode_runtime_row(saved.clone())?);
-config_sync.publish_reload([saved.key], aster_forge_config::system::ConfigNotificationSource::Api).await?;
+config_sync.publish_reload([saved.key]).await?;
 ```
 
 值已经校验由类型证明：`upsert_in` / `upsert` 只收 registry 造的 `StorageValue`，把它的文本原样存下；registry 另外提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
 
 提交后的解码、派生状态更新或通知失败不能撤销数据库提交。产品应区分“写入已提交但传播失败”与“写入失败”，记录并恢复传播，不能把通知失败当成事务回滚。针对会拒绝旧值的编码规则，提交前也应确认编码后的记录可解码。完整可执行边界测试见 [`system_config_table.rs`](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_config/tests/system_config_table.rs)（三种数据库）。
 
-API 迁移：原 `ConfigRegistry::validate_value()` 改为 `validate_value_structure()`。
+API 迁移：原 `ConfigRegistry::validate_value()` 后来改名 `validate_value_structure()`，#613 删除，只要结构检查时用 `validate_storage_value(value_type, value)`。
 
 ## 系统配置表
 
@@ -492,12 +506,12 @@ system_config_store.ensure_defaults().await?;
 | `list_all_in(txn)`、`find_in(txn, key)` | 产品事务 | 同 `list_all` / `find`（共用同一个查询），在事务里读，能看到事务自己未提交的写入，不加锁 |
 | `list_visible_custom(ConfigAudience)` | store 的连接 | 客户端能看到的 custom 行，按 key：`Public` 只含 `public`，`Authenticated` 再加 `authenticated`（#172 D9，替代 `include_authenticated: bool`） |
 | `lock_key_in(txn, key)` | 产品事务 | 锁住这一行直到事务结束，返回加锁后读到的行（#172 D3，见下） |
-| `upsert_in(txn, SystemConfigUpsert)` | 产品事务 | 写入 registry 造的一个值（`&StorageValue`），返回写入后的行 |
+| `upsert_in(txn, SystemConfigUpsert)` | 产品事务 | 写入 registry 造的一个值（`StorageValue`），返回写入后的行 |
 | `upsert(SystemConfigUpsert)` | store 的连接，自带事务 | 同上，不和产品数据一起提交 |
 | `delete_custom_in(txn, key)` | 产品事务 | 删除一条 custom 行；system 行拒绝 |
-| `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 返回检查过的新值（`CheckedValue`）才写，返回是否写了；返回别的 key 的值是 `RewriteKeyMismatch`；`updated_at`、`updated_by` 不变（#172 D5） |
+| `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 看锁住的行，返回新的存储字符串才写，store 用自己的 registry 在事务里检查，拒绝是 `RefusedValue`（#613）；返回是否写了；`updated_at`、`updated_by` 不变 |
 | `ensure_defaults()` | store 的连接，自带事务 | 删除 deprecated key、插入缺失默认值、修复 system 行元数据，返回 `SeedReport` |
-| `ensure_system_value_if_missing(&CheckedValue)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}` |
+| `ensure_system_value_if_missing(key, value)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}`；值由 store 在事务里检查，有 dependency validator 才读已存行（#613） |
 
 store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出来的 store 读 reader。需要和产品数据一起提交的写入只有 `_in` 形式，类型上要求事务。
 
@@ -505,7 +519,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 
 **时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`Clock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）。
 
-**写入**。`SystemConfigUpsert { value, visibility, sensitivity, updated_by }`，`value: &StorageValue` 带着 key：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
+**写入**。`SystemConfigUpsert { value, visibility, sensitivity, updated_by }`，`value: StorageValue` 带着 key：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
 
 **锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。不另设命名锁原语。所有 `_in` 方法（`list_all_in`、`find_in`、`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。
 
@@ -521,11 +535,11 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | --- | --- |
 | `KeyNotFound { key }` | `lock_key_in`、`delete_custom_in`、`delete_any`（`test-support`）；`upsert` 冲突后两次都找不到行 |
 | `SystemKeyDeletionForbidden { key }` | `delete_custom_in` 遇到 system 行 |
-| `UnregisteredSystemKey { key }` | `rewrite_value_in` 的 key 不在 store 的 registry 里（什么都没写） |
-| `ForeignCheckedValue { key }` | `upsert*`、`ensure_system_value_if_missing`、`rewrite_value_in` 收到的 `CheckedValue` 不是 store 的 registry 造的（它带的 `RegistryId` 不同，包括同名 key 的另一份定义；产品接线错误，什么都没写）。store 和写入要用同一个 registry |
+| `UnregisteredSystemKey { key }` | `rewrite_value_in` / `ensure_system_value_if_missing` 的 key 不在 store 的 registry 里（什么都没写） |
+| `ForeignCheckedValue { key }` | `upsert*` 收到的 `CheckedValue` 不是 store 的 registry 造的（它带的 `RegistryId` 不同，包括同名 key 的另一个定义；什么都没写） |
+| `RefusedValue(ConfigCoreError)` | `ensure_system_value_if_missing` / `rewrite_value_in` 的值被 store 的 registry 拒绝（来源说明 key 和规则，不含值；什么都没写） |
 | `RegisteredKeyAsCustom { key }` | `upsert*` 收到 store 的 registry 声明的 key 的 `CustomValue`（什么都没写） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
-| `RewriteKeyMismatch { key }` | `rewrite_value_in` 的闭包返回了别的 key 的值（什么都没写） |
 | `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过设置类型的写入检查或依赖校验 |
 | `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 
@@ -564,7 +578,7 @@ fn map_store_error(error: aster_forge_config::system::SystemConfigStoreError) ->
 | `ensure_system_value_if_missing` | 同名，返回 `Seeded` |
 | `present_system_config(model, ..)` / `PresentedSystemConfig::from_model` | `entry.present(..)` |
 | `DbError::SystemConfig(SystemConfigError)`、`DbError::system_config_error()` | `SystemConfigStoreError` 的变体 |
-| `SyncRuntimeConfig<system_config::Model>` | `SyncRuntimeConfig<SystemConfigEntry>`（默认类型参数，可写 `SyncRuntimeConfig`） |
+| `SyncRuntimeConfig<system_config::Model>` | `SyncRuntimeConfig<Product>`（固定存 `SystemConfigEntry`；类型参数是 registry 的标记类型，#613） |
 
 ## API 值和展示脱敏
 
@@ -589,18 +603,15 @@ let value = CONFIG_REGISTRY.value_to_storage_for_key(
 
 如果产品正在实现更底层的 repository 或迁移逻辑，也可以单独使用 `ConfigValue::to_storage_for_type()`。
 
-读取和列表展示路径可以使用 `present_config_value()`：
+读取和列表展示路径用 `SystemConfigEntry::present()`，它是展示一个值的唯一方式（#613；原来的 `present_config_value()` 和 `ConfigValue::from_storage_lossy()` 已改为 crate 私有）：
 
 ```rust
-let value = aster_forge_config::system::present_config_value(
-    value_type,
-    stored_value,
-    is_sensitive,
-    |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"),
-);
+let presented = entry.present(|error| {
+    aster_forge_logging::warn!(error = error as &dyn std::error::Error, "invalid stored config value");
+});
 ```
 
-这个 helper 的边界很明确：
+`present()` 的边界很明确：
 
 - `is_sensitive=true` 时统一返回 `ConfigValue::String("***REDACTED***")`；
 - 非敏感值按 `ConfigValueType` 从存储字符串解析；
@@ -642,9 +653,12 @@ impl aster_forge_config::system::SettingValue for TexturePreviewEngine {
         aster_forge_config::system::ConfigValueType::StringEnum;
 }
 
-/// The texture preview renderer.
-pub const TEXTURE_PREVIEW_ENGINE: aster_forge_config::system::ConfigKey<TexturePreviewEngine> =
-    aster_forge_config::system::ConfigKey::new("texture_preview_engine", || TexturePreviewEngine::Skin3d);
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    /// The texture preview renderer.
+    pub const TEXTURE_PREVIEW_ENGINE: TexturePreviewEngine =
+        ("texture_preview_engine", || TexturePreviewEngine::Skin3d);
+}
 ```
 
 `str_enum!` 的 `FromStr` 只认精确的值：不 trim（`" skin-2d"` 被拒绝），也不接受下面的历史单元素数组。需要兼容旧值的设置保留一层包装类型，在它的 `FromStr` 里用 `parse_single_string_enum_selection`（见下一节），直到 #399 的 TODO(1.0) 迁移改写了旧值。注意两者的差别：包装类型会先 trim，拒绝时返回 `ConfigValueProblem::NotAllowed`；去掉包装后改由 `str_enum!` 解析，不再 trim，拒绝时返回 `StrEnumError`，产品的错误映射要一并调整。
@@ -741,20 +755,15 @@ impl std::str::FromStr for PublicBaseUrls {
 
 Forge 只保证输入必须是 JSON string array。数组项是否允许为空、是否去重、是否要求 HTTPS、是否支持 wildcard，都应该继续由产品类型决定。
 
-解析失败的错误（`ConfigValueProblem`）只描述结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身；key 由读取或检查它的 `ConfigKey` 加上。`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()` / `from_storage_lossy()`（读取、展示与审计路径，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
+解析失败的错误（`ConfigValueProblem`）只描述结构问题（非法 JSON 及其行列、实际的 JSON 类型、第一个非字符串元素的下标与类型），不引用值本身；key 由读取或检查它的 `ConfigKey` 加上。`serde_json` 的原始错误会嵌入值片段（例如被当成数组的裸字符串），而 email allowlist 这类配置值是个人数据，错误文本默认就是日志面。`ConfigValue::from_storage()`（以及展示与审计路径内部的 lossy 读取，错误以值类型为标签）和 `parse_single_string_enum_selection()` 的 legacy 数组分支同理；`parse_string_enum_set_selection()` 对未知或重复条目只报告下标。产品要向管理员展示具体是哪一项，应从它手里的配置值本身组装，而不是依赖错误文本。
 
 ## Runtime Config
 
-Forge 提供两条 runtime cache 路径：
+Forge 只有一个 runtime cache：`SyncRuntimeConfig`（#613），使用标准库 `RwLock`，适合 request handler、middleware、policy builder、task registry 这类需要同步热读配置的路径。原来的 `AsyncRuntimeConfig` / `AsyncConfigSnapshot` 没有任何调用方，已删除；缓存也不再对行类型泛型（`RuntimeConfigRecord` 已删除），固定存 `SystemConfigEntry`。
 
-- `AsyncRuntimeConfig` 使用 `tokio::sync::RwLock`，适合新接入的 async-first 服务。
-- `SyncRuntimeConfig` 使用标准库 `RwLock`，适合 request handler、middleware、policy builder、task registry 这类需要同步热读配置的路径。
+`SyncRuntimeConfig` 只有一个构造入口 `SyncRuntimeConfig::load_at_startup(rows)`，它返回 `Loaded`（`DerivedConfig::new` 要的证明），`into_config()` 取出缓存；没有 `new()` / `Default`，所以不存在跳过启动加载的空缓存。测试用 `SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()` 得到一个空缓存。
 
-已有产品如果已经有大量同步读取配置的 helper，应优先接入 `SyncRuntimeConfig`，不要为了使用公共 runtime cache 把读路径强行改成 async。
-
-`AsyncRuntimeConfig` 会用独立的异步更新锁串行化 `reload`、`apply` 和 `remove`。`reload` 在这条更新序列中完成权威存储读取和快照发布，因此较旧的慢加载不能覆盖后来的更新；快照读取仍然只访问 `RwLock`，不会等待数据库 I/O。加载失败或取消只会释放更新锁，不会发布不完整快照，后续更新可以继续执行。
-
-两条路径都保持同一套 `requires_restart` 语义：如果 key 已经存在，之后收到 `requires_restart=true` 的更新会被忽略（整条记录保留，含标志位本身），直到进程重启后加载新值。这套语义由入站行的标志决定，对所有写入路径一致生效——单行 `apply`、全量 `SyncRuntimeConfig::replace` 和 `AsyncRuntimeConfig::reload`（包括 pub/sub 通知触发的权威 reconcile）；被保留的 key 不会出现在 reload diff 里，监听器不会收到"restart-only 值已变化"的假信号。删除不在这套保护内：`remove` 和全量重载中消失的 key 都立即生效。
+它保持一套 `requires_restart` 语义：如果 key 已经存在，之后收到 `requires_restart=true` 的更新会被忽略（整条记录保留，含标志位本身），直到进程重启后加载新值。这套语义由入站行的标志决定，对所有写入路径一致生效——单行 `apply`、全量 `SyncRuntimeConfig::replace`（包括 pub/sub 通知触发的权威 reconcile）；被保留的 key 不会出现在 reload diff 里，监听器不会收到"restart-only 值已变化"的假信号。删除不在这套保护内：`remove` 和全量重载中消失的 key 都立即生效。
 
 产品如果保留本地 runtime，也应该保持同样语义，避免配置在不同服务中表现不一致。
 
@@ -768,14 +777,17 @@ Forge 提供两条 runtime cache 路径：
 
 ```rust
 use aster_forge_auth::tokens::TokenLifetime;
-use aster_forge_config::system::{ConfigKey, ConfigReadError, SyncConfigSnapshot};
+use aster_forge_config::system::{ConfigReadError, SyncConfigSnapshot};
 
-pub const AUTH_ACCESS_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
-    ConfigKey::new("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
-pub const AUTH_REFRESH_TOKEN_TTL_SECS: ConfigKey<TokenLifetime> =
-    ConfigKey::new("auth_refresh_token_ttl_secs", || DEFAULT_REFRESH);
+aster_forge_config::define_config_registry! {
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub const AUTH_ACCESS_TOKEN_TTL_SECS: TokenLifetime =
+        ("auth_access_token_ttl_secs", || DEFAULT_ACCESS);
+    pub const AUTH_REFRESH_TOKEN_TTL_SECS: TokenLifetime =
+        ("auth_refresh_token_ttl_secs", || DEFAULT_REFRESH);
+}
 
-fn token_lifetimes(values: &SyncConfigSnapshot) -> Result<TokenLifetimes, ConfigReadError> {
+fn token_lifetimes(values: &SyncConfigSnapshot<Product>) -> Result<TokenLifetimes, ConfigReadError> {
     Ok(TokenLifetimes {
         access: AUTH_ACCESS_TOKEN_TTL_SECS.read(values)?,
         refresh: AUTH_REFRESH_TOKEN_TTL_SECS.read(values)?,
@@ -785,11 +797,11 @@ fn token_lifetimes(values: &SyncConfigSnapshot) -> Result<TokenLifetimes, Config
 
 ### 派生值 `DerivedConfig`
 
-每个请求都要用、又要从几个 key 解析出来的值（认证 policy、CORS policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建。构建函数是 `fn(&SyncConfigSnapshot) -> Result<D, ConfigReadError>`，用 `ConfigKey::read` 读设置；不会失败的构建直接返回 `Ok`。
+每个请求都要用、又要从几个 key 解析出来的值（认证 policy、CORS policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建。构建函数是 `fn(&SyncConfigSnapshot<R>) -> Result<D, ConfigReadError>`（`R` 是缓存的 registry；`DerivedConfig<D>` 本身没有 `R`），用 `ConfigKey::read` 读设置；不会失败的构建直接返回 `Ok`。
 
 ```rust
 struct RuntimeConfig {
-    values: Arc<SyncRuntimeConfig>,
+    values: Arc<SyncRuntimeConfig<Product>>,
     token_lifetimes: DerivedConfig<TokenLifetimes>,
 }
 
@@ -822,9 +834,11 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 - 构建函数里 panic 会传到执行它的那次调用，什么都不存；下一次 `get()` 重新构建。非法值要返回 `ConfigReadError`，不要 panic。
 - 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。
 
-`replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
+`replace` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
-`ConfigKey::read` 接收 `ConfigValueLookup`，所以产品可以传 `SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。快照只提供 `get(key)`（存储的字符串）和 `get_model(key)`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 已删除，按类型读用 `ConfigKey::read`。
+一个设置只有一种读法：`ConfigKey::read`（#478、#512、#613），它把存储的字符串解析成设置的类型。`ConfigKey<T, R>::read` 接收同一个 registry 的 `ConfigValueLookup<R>`：`SyncRuntimeConfig<R>`、`SyncConfigSnapshot<R>`；测试数据（`HashMap<String, String>`、`BTreeMap<String, String>` 或 `Fn(&str) -> Option<String>` 闭包）要经 `REGISTRY.lookup(data)` 包一层，这样测试里也照样检查 registry。跨字段校验（`ConfigDependencyValidator<R>`）拿到的是 `&dyn ConfigValueLookup<R>`，读兄弟设置同样用 `ConfigKey::read`。
+
+`ConfigValueLookup` 是密封的：取存储字符串的方法要一个只有本 crate 能构造的参数，所以产品既不能调用它读原始字符串，也不能为自己的类型实现它（`compile_fail,E0603` doctest 证明 `Seal` 在 crate 外叫不出来）。缓存和快照上也没有 `get(key)` / `get_model(key)` / `values()`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 早已删除。产品原来为自己的 `RuntimeConfig` 实现的 `ConfigValueLookup` 删掉，直接传 `SyncRuntimeConfig<Product>`；“上一个有效值”用 `DerivedConfig`，不要自己写。
 
 产品侧仍然保留：
 
@@ -836,21 +850,16 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 
 ## Reload 通知
 
-`ConfigChangeNotifier` 只发布 reload 信号，不携带配置值：
+reload 通知只带信号，不携带配置值。产品在写入提交之后通过 `ConfigSyncRuntime` 发布，消息的 namespace 和发出它的实例由 runtime 填：
 
 ```rust
-const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
-
-let message = ConfigReloadMessage::new(
-    PRODUCT_NAMESPACE,
-    runtime_id,
-    ["site_name"],
-    ConfigNotificationSource::Api,
-);
-notifier.publish_reload(message).await?;
+// The write committed: tell the other instances which keys to reload.
+config_sync.publish_reload(["site_name"]).await?;
 ```
 
-收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
+消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；订阅收到的直接是 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。
+
+订阅只在本 crate 内读（#613）：`ConfigNotification::recv` 和 `ConfigSyncRuntime::notifier()` 是 crate 私有的，读通知的只有 `ConfigSyncRuntime::reload_subscription`（带 check 和 reconcile，#455），产品写不出自己的 reload 循环。`ConfigChangeNotifier::subscribe` 留在 trait 上（产品的测试替身要实现它），但它返回的 `ConfigNotification` 在 crate 外读不了。测试要看一次写入发布了什么，用 `InMemoryConfigNotifier::published()`（feature `test-support`）：返回 `PublishedReloads`，`next().await` 等下一条，`try_next()` 只取已发布的。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
 
 `publish_reload` 在没有订阅者时返回 `Ok`：配置变更本身已经成功，单进程部署不起订阅 worker 是合法形态（Redis PUBLISH 对零接收者本来也不报错，两种 notifier 语义一致）。
 
@@ -862,31 +871,25 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 如果产品需要完整订阅循环，优先使用：
 
-- `CONFIG_SYNC_BACKEND_DISABLED`
-- `CONFIG_SYNC_BACKEND_REDIS`
+- `ConfigSyncBackend`（`Disabled` / `Redis`）
 - `ConfigSyncConfig`
 - `ConfigSyncEndpoint`
-- `ConfigSyncRuntime`
-- `build_config_sync_runtime(config, namespace)`
-- `build_config_sync_runtime_with_runtime_id(config, namespace, runtime_id)`
-- `decode_config_reload_transport_payload(payload)`
-- `ConfigReloadObservation`
+- `ConfigSyncRuntime`（`new(namespace, runtime_id, notifier)` / `disabled(namespace, runtime_id)`）
+- `build_config_sync_runtime(config, namespace, runtime_id)`
+- `ConfigReloadObservation`（`ConfigReloadSource`、`ConfigReloadStatus`）
 - `ConfigReloadObserver`
-- `ConfigSyncConnectionObservation`
-- `ConfigSyncConnectionObserver`
-- `ConfigReloadWorkerConfig`
-- `handle_config_reload_notification()`
+- `aster_forge_events::EventConnectionObservation` / `EventConnectionObserver`（连接状态观测）
 - `ConfigCheck` / `CONFIG_CHECK_INTERVAL`
 - `ConfigSyncRuntime::reload_subscription(check, reconcile, reload)` → `ConfigReloadSubscription`
 
 常规产品接入应该直接持有 `ConfigSyncRuntime`。它把 namespace、进程级 runtime ID、backend notifier、reload 发布和订阅 worker 绑定在一起，产品侧只需要：
 
-1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()`、`ConfigReloadMessage.namespace` 和 `ConfigReloadWorkerConfig.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。
-2. 本地配置写入成功后调用 `runtime.publish_reload(keys, ConfigNotificationSource::Api).await`。
+1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE, runtime_id)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()` 和 `ConfigReloadMessage.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。`runtime_id` 是进程启动时生成一次的 `RuntimeId`（与 runtime lease 的 owner、mail outbox 的 `claimed_by` 同一个值），消息里的 `origin_runtime_id` 也是 `RuntimeId`，解码时校验。
+2. 本地配置写入成功后调用 `runtime.publish_reload(keys).await`。
 3. 后台任务中运行唯一的订阅入口 `runtime.reload_subscription(check, reconcile, reload)`，可选 `.reload_observer(..)` / `.connection_observer(..)`，最后 `.run(shutdown).await`。三个参数都是必填的，所以没有不带定期检查和自愈的订阅：`check` 是 `ConfigCheck { store, cache }`，供下面的定期检查使用，`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig`；`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload` 处理真实 pub/sub 通知和检查发现的变化，并可以按 `replace` 返回的变更做精细缓存失效。
-4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `ConfigSyncConnectionObservation` 映射到产品 recorder。
+4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `aster_forge_events::EventConnectionObservation` 映射到产品 recorder。
 
-产品侧如果需要构造静态配置或测试数据，优先使用 `CONFIG_SYNC_BACKEND_DISABLED` 和 `CONFIG_SYNC_BACKEND_REDIS`，不要在各仓库散写 backend 字符串。
+`[config_sync].backend` 是 `ConfigSyncBackend`：只接受 `"disabled"`（默认）和 `"redis"`。其他任何值（包括原来被当成关闭的 `""` 和 `"none"`、大小写或空格不同的写法）读取配置时就拒绝启动，错误是 `config_sync.backend must be "disabled" or "redis"`，不含配置里的值（#613）。产品构造静态配置或测试数据时用 `ConfigSyncBackend::Disabled` / `ConfigSyncBackend::Redis`。
 
 `ConfigSyncConfig.endpoint` 是 untagged `ConfigSyncEndpoint`，两种写法都是正常配置：完整的 Redis URL 字符串，
 或者用结构化模式写原始凭据：
@@ -907,11 +910,11 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 结构化 endpoint 的 username/password 只用于反序列化与连接构造；再次序列化配置时仅保留
 `base_url`，避免 Secret 被写入配置快照或管理接口输出。
 
-`build_config_sync_runtime_with_runtime_id(...)` 只在产品已有稳定进程 ID 或测试需要固定 origin 过滤时使用。普通服务用 `build_config_sync_runtime(...)` 生成 process-level runtime ID。
+`ConfigSyncRuntime` 只有两个构造函数（#613）：`new(namespace, runtime_id, notifier)` 和 `disabled(namespace, runtime_id)`，测试用 `RuntimeId::generate()` 和 `InMemoryConfigNotifier`。原来的 `disabled_for_test`、`with_notifier_for_test`、`disabled_with_runtime_id` 和 `build_config_sync_runtime_with_runtime_id` 已删除。
 
-底层 `ConfigReloadWorkerConfig`、`handle_config_reload_notification()` 和 `decode_config_reload_transport_payload()` 仍然保留给 transport adapter 或测试使用；普通产品不应该自己拼 reload message、notifier subscribe、namespace 过滤或 backend match。
+唯一的 reload 路径是 `ConfigSyncRuntime::reload_subscription`（带检查和 reconcile，#455）。原来公开的 `ConfigReloadWorkerConfig`、`handle_config_reload_notification()`、`ConfigSyncRuntime::worker_config()` 是一条不带检查和 reconcile 的 reload 路径，已改为 crate 私有；只转发 `ConfigReloadMessage::decode` 的 `decode_config_reload_transport_payload()` 已删除。
 
-这组 API 负责统一静态 config shape、backend factory、runtime ID 生成、namespace/topic 默认值、过滤 namespace、忽略本进程发出的消息、调用产品传入的 reload 回调。底层通过 `aster_forge_events::supervise_event_subscription()` 在订阅建立失败或运行中断线后使用有界指数退避和 50%-100% 抖动自动重连；重连等待、正在建立订阅和接收循环都响应 shutdown cancellation。
+这组 API 负责统一静态 config shape、backend factory、namespace/topic 默认值、过滤 namespace、忽略本进程发出的消息、调用产品传入的 reload 回调。底层通过 `aster_forge_events::supervise_event_subscription()` 在订阅建立失败或运行中断线后使用有界指数退避和 50%-100% 抖动自动重连；重连等待、正在建立订阅和接收循环都响应 shutdown cancellation。
 
 "断线"覆盖三类事件，supervisor 对它们统一走"观测 `disconnected` → 退避 → 重新订阅 → reconcile"的路径：
 
@@ -927,7 +930,7 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 
 - 一次检查结束到下一次开始最多等待 `CONFIG_CHECK_INTERVAL`（180 秒，每次取 80%-100% 抖动），不管 transport 是否连接。数据库可读、worker 没有在执行其他回调时，已提交但没有通知的修改最迟在这个时间（加上读取和 reload 的耗时）内生效。
 - 每次检查是一条读取全部配置行的查询，再和进程内的 `cache` 比较：`SyncRuntimeConfig::replace` 会报告的 key 才算变化。新增、修改和删除都能发现；只有 `updated_at` / `updated_by` 变化、或要等重启才生效的修改不算。改动已生效、随后被撤销而撤销的通知丢失时也能发现。不用 `MAX(updated_at)`：删除不留时间戳，行的时间又来自写入实例的时钟，可能落后于其他实例。
-- 有变化时用变化的 key 调用一次 `reload` 回调（`source` 是 `Other("periodic_check")`，origin 是本实例的 runtime ID），不调用全量 `reconcile`。没有变化时不调用任何回调。
+- 有变化时用变化的 key 调用一次 `reload` 回调（origin 是本实例的 runtime ID），不调用全量 `reconcile`。没有变化时不调用任何回调。
 - `cache` 必须原样保存所有配置行；过滤或改写过的缓存每次检查都会有差异，每次都会 reload。
 - 收到某个 key 的通知后全量加载，也会让其他 key 丢失的修改生效，之后的检查就看不到差异。所以派生缓存要按 `replace` 返回的变更失效（或用会自己比较配置的派生值），不能只看 `message.keys`。
 - 检查也看不到派生状态本身。要在 `replace` 之后从 `cache` 构建派生状态，并和 `replace` 放在同一把锁里；否则并发的本地写入可能让派生状态比 `cache` 更旧。
@@ -937,17 +940,18 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 reload 或 reconcile 读取失败后，supervisor 保留一个待校准状态并重试全量 `reconcile`，无需新通知或重连。读取重试与 transport 重连分别计数，使用相同的 250ms 起始、30s 上限和 50%-100% 抖动；连续通知不会推迟既有重试或重置退避。只有全量 reconcile 成功才清除待校准状态，后续单个 key 的 reload 成功不能证明此前遗漏的配置和派生缓存全部恢复。恢复连接时成功的 reconcile 也会清除既有重试。
 
 重试始终在原有 worker 内串行执行，不创建额外后台任务。shutdown 会中断重试等待及正在执行的 reload/reconcile future；产品回调必须允许取消、重复读取和部分工作完成后的再次执行。重试不会伪造 transport 连接状态，reconcile 不产生 pub/sub reload 观测。
-Forge 不假设 transport 只能是 Redis；后续 RabbitMQ、NATS 或其他 broker 可以实现同一个 `ConfigChangeNotifier` 边界，并通过 `EventSubscriptionSource` 接入共享 supervisor 和 `build_config_sync_runtime()` 的 backend 分支。
 
-transport adapter 接收到原始 payload 时，应该先调用 `decode_config_reload_transport_payload(payload)`。解析失败只记录 warning 并继续监听，不应该让一个 malformed message 杀掉订阅 worker。
+transport 收到的原始 payload 用 `ConfigReloadMessage::decode` 解码。解析失败只记录 warning 并继续监听，不让一个 malformed message 杀掉订阅 worker。
 
 ### Reload 观测
 
 `ConfigReloadObservation` 是 reload worker 发出的低基数观测事件。它包含：
 
-- `source`：`pubsub`（收到通知）或 `periodic_check`（定期检查发现变化；没有变化时不产生观测）。
+- `source`：`ConfigReloadSource::Notification`（收到通知，标签 `pubsub`）或 `PeriodicCheck`（定期检查发现变化，标签 `periodic_check`；没有变化时不产生观测）。
 - `decision`：`reloaded`、`ignored_namespace` 或 `ignored_origin`。
-- `status`：`ok` 或 `error`。
+- `status`：`ConfigReloadStatus::Ok` 或 `Error`（标签 `ok` / `error`）。
+
+三个字段都是枚举，`as_label()` 给出稳定的 metrics 标签。连接状态的观测直接用 `aster_forge_events` 的 `EventConnectionObservation` 和 `EventConnectionObserver`（`backoff` 是 `Duration`），config 不再有自己的翻版（#613）。
 - `changed_keys`：消息中声明的 key 数量，不包含 key 名称。
 - `duration_seconds`：处理该通知的耗时。
 
@@ -958,20 +962,20 @@ Forge 不直接依赖 `aster_forge_metrics`，避免 config crate 反向绑定�
 let metrics = state.metrics().clone();
 let reload_observer = move |observation: aster_forge_config::system::ConfigReloadObservation| {
     metrics.record_config_reload(
-        observation.source,
+        observation.source.as_label(),
         observation.decision.as_label(),
-        observation.status,
+        observation.status.as_label(),
         observation.changed_keys,
         observation.duration_seconds,
     );
 };
 let connection_metrics = state.metrics().clone();
 let connection_observer =
-    move |observation: aster_forge_config::system::ConfigSyncConnectionObservation| {
+    move |observation: aster_forge_events::EventConnectionObservation| {
         connection_metrics.record_config_sync_connection(
             observation.state.as_label(),
             observation.reconnect_attempt,
-            observation.backoff_seconds,
+            observation.backoff.as_secs_f64(),
         );
     };
 
@@ -979,7 +983,7 @@ runtime
     .reload_subscription(
         ConfigCheck {
             store: &system_config_store, // 连接 writer
-            cache: &runtime_values,      // 回调写入的 SyncRuntimeConfig
+            cache: &*runtime_values,     // 回调写入的 SyncRuntimeConfig<Product>（Arc 要解引用）
         },
         move || {
             let state = state.clone();

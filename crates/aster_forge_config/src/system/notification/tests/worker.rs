@@ -33,27 +33,24 @@ async fn reload_worker_reloads_matching_remote_messages_until_cancelled() {
     notifier
         .publish_reload(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-a",
+            rid("node-a"),
             ["local"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
             OTHER_NAMESPACE,
-            "node-b",
+            rid("node-b"),
             ["foreign"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-b",
+            rid("node-b"),
             ["remote"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
@@ -108,18 +105,16 @@ async fn reload_worker_keeps_listening_after_reload_error() {
     notifier
         .publish_reload(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-b",
+            rid("node-b"),
             ["first"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-c",
+            rid("node-c"),
             ["second"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
@@ -177,36 +172,32 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
     notifier
         .publish_reload(ConfigReloadMessage::new(
             OTHER_NAMESPACE,
-            "node-b",
+            rid("node-b"),
             ["foreign"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-a",
+            rid("node-a"),
             ["local"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-b",
+            rid("node-b"),
             ["first"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-c",
+            rid("node-c"),
             ["second", "third"],
-            ConfigNotificationSource::Api,
         ))
         .await
         .unwrap();
@@ -228,20 +219,21 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
         observations[0].decision,
         ConfigReloadDecision::IgnoredNamespace
     );
-    assert_eq!(observations[0].status, "ok");
+    assert_eq!(observations[0].status, ConfigReloadStatus::Ok);
     assert_eq!(observations[0].changed_keys, 1);
     assert_eq!(
         observations[1].decision,
         ConfigReloadDecision::IgnoredOrigin
     );
-    assert_eq!(observations[1].status, "ok");
+    assert_eq!(observations[1].status, ConfigReloadStatus::Ok);
     assert_eq!(observations[2].decision, ConfigReloadDecision::Reloaded);
-    assert_eq!(observations[2].status, "error");
+    assert_eq!(observations[2].status, ConfigReloadStatus::Error);
     assert_eq!(observations[3].decision, ConfigReloadDecision::Reloaded);
-    assert_eq!(observations[3].status, "ok");
+    assert_eq!(observations[3].status, ConfigReloadStatus::Ok);
     assert_eq!(observations[3].changed_keys, 2);
     assert!(observations.iter().all(|observation| {
-        observation.source == "pubsub" && observation.duration_seconds >= 0.0
+        observation.source == ConfigReloadSource::Notification
+            && observation.duration_seconds >= 0.0
     }));
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
