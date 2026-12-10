@@ -9,23 +9,64 @@ use aster_forge_db::bind_limit::items_per_statement;
 use sea_orm_migration::prelude::{Alias, Expr, ExprTrait as _, LockType, Order, Query};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
 
+use aster_forge_db::transaction::InTransaction;
+
 use super::plan::{KeyWrite, StoredRow, TablePlan};
 use super::{NameKeyColumnsError, NameKeyTable};
 
 /// Rows read per statement: bounds what one page holds in memory, names included.
 const PAGE_ROWS: u64 = 10_000;
 
+/// Which pass reads a table's rows: the check reads them plainly on any connection; the fill
+/// reads the stored keys too and, on `MySQL`, locks what it reads (`PostgreSQL`'s fill holds a
+/// table lock instead). Private to this module, and only the `_for_fill` entries build
+/// [`Pass::Fill`]: each takes the fill's transaction (`&impl InTransaction`) and passes it as the
+/// connection along with the pass. The shared readers stay generic over `ConnectionTrait` for the
+/// check, so the type alone does not tie `Fill` to a transaction; this module does.
+#[derive(Clone, Copy)]
+enum Pass {
+    Check,
+    Fill,
+}
+
+impl Pass {
+    const fn key(self) -> bool {
+        matches!(self, Self::Fill)
+    }
+
+    fn lock(self, backend: DatabaseBackend) -> bool {
+        matches!(self, Self::Fill) && backend == DatabaseBackend::MySql
+    }
+}
+
 impl NameKeyTable {
-    /// Folds every row into a [`TablePlan`], reading them in pages ordered by id; with `key`, the
-    /// stored keys too (and the plan collects the writes); with `lock`, every page
-    /// `FOR UPDATE`.
+    /// The check's plan: every row folded into a [`TablePlan`], read in pages ordered by id,
+    /// without the stored keys and without locks.
     pub(super) async fn plan<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
-        key: bool,
-        lock: bool,
     ) -> Result<TablePlan, NameKeyColumnsError> {
+        self.fold_pages(db, backend, Pass::Check).await
+    }
+
+    /// The fill's plan, in its transaction: the stored keys too (the plan collects the writes),
+    /// and on `MySQL` every page `FOR UPDATE`.
+    pub(super) async fn plan_for_fill(
+        &self,
+        txn: &impl InTransaction,
+        backend: DatabaseBackend,
+    ) -> Result<TablePlan, NameKeyColumnsError> {
+        self.fold_pages(txn, backend, Pass::Fill).await
+    }
+
+    async fn fold_pages<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+        pass: Pass,
+    ) -> Result<TablePlan, NameKeyColumnsError> {
+        let (key, lock) = (pass.key(), pass.lock(backend));
         if let Some(id) = self.duplicate_id(db, backend).await? {
             return Err(NameKeyColumnsError::IdNotUnique {
                 table: self.table,
@@ -53,6 +94,10 @@ impl NameKeyTable {
                 .order_by(Alias::new(self.id), Order::Asc)
                 .limit(PAGE_ROWS);
             if lock {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); Pass::Fill is private to this module and built only by plan_for_fill, which passes its &impl InTransaction (the fill's transaction) as db, so the lock is taken there (on MySQL; PostgreSQL holds LOCK TABLE instead); it locks each table's rows in ascending id pages, the tables in the set's order, the same order on every run"
+                )]
                 select.lock(LockType::Update);
             }
             let rows = db.query_all_raw(backend.build(&select)).await?;
@@ -107,16 +152,37 @@ impl NameKeyTable {
             .transpose()?)
     }
 
-    /// The stored names of the rows `ids`, in statements of the backend's bind limit; with
-    /// `lock`, `FOR UPDATE` (`MySQL`'s plain reads see the transaction's first snapshot, not
-    /// the locked rows).
+    /// The check's read of the stored names of the rows `ids`, without locks.
     pub(super) async fn names<C: ConnectionTrait>(
         &self,
         db: &C,
         backend: DatabaseBackend,
         ids: &[i64],
-        lock: bool,
     ) -> Result<BTreeMap<i64, String>, NameKeyColumnsError> {
+        self.read_names(db, backend, ids, Pass::Check).await
+    }
+
+    /// The fill's read of the stored names of the rows `ids`, in its transaction: on `MySQL`
+    /// `FOR UPDATE`, since its plain reads see the transaction's first snapshot, not the locked
+    /// rows.
+    pub(super) async fn names_for_fill(
+        &self,
+        txn: &impl InTransaction,
+        backend: DatabaseBackend,
+        ids: &[i64],
+    ) -> Result<BTreeMap<i64, String>, NameKeyColumnsError> {
+        self.read_names(txn, backend, ids, Pass::Fill).await
+    }
+
+    /// The stored names of the rows `ids`, in statements of the backend's bind limit.
+    async fn read_names<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+        ids: &[i64],
+        pass: Pass,
+    ) -> Result<BTreeMap<i64, String>, NameKeyColumnsError> {
+        let lock = pass.lock(backend);
         let mut names = BTreeMap::new();
         for chunk in ids.chunks(items_per_statement(backend, NonZeroUsize::MIN).get()) {
             let mut select = Query::select();
@@ -126,6 +192,10 @@ impl NameKeyTable {
                 .from(Alias::new(self.table))
                 .and_where(Expr::col(Alias::new(self.id)).is_in(chunk.iter().copied()));
             if lock {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a raw statement on a product table named at run time: no entity, so no Model to witness the lock (#622); Pass::Fill is private to this module and built only by names_for_fill, which passes its &impl InTransaction (the fill's transaction) as db; it runs after plan_for_fill locked these rows in ascending id pages, so it takes no lock the plan does not already hold"
+                )]
                 select.lock(LockType::Update);
             }
             for row in db.query_all_raw(backend.build(&select)).await? {

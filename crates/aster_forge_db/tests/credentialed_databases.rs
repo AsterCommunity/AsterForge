@@ -7,6 +7,7 @@ use aster_forge_db::DatabaseConfig;
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
+use aster_forge_utils::url::CredentialedUrl;
 use url::Url;
 
 /// Opens the writer only, as these tests need a bare connection.
@@ -56,11 +57,11 @@ async fn postgres_connects_with_raw_reserved_password() {
     let username = user.name().to_owned();
 
     let config = DatabaseConfig {
-        url: aster_forge_db::DatabaseUrl::credentials(
-            base_url_without_userinfo(container.admin_url()),
-            Some(username.clone()),
-            Some(RAW_PASSWORD.to_string()),
-        ),
+        url: CredentialedUrl::Credentials {
+            base_url: base_url_without_userinfo(container.admin_url()),
+            username: Some(username.clone()),
+            password: Some(RAW_PASSWORD.to_string()),
+        },
         pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
         retry_count: 0,
     };
@@ -78,11 +79,11 @@ async fn postgres_connects_with_raw_reserved_password() {
 
     let wrong_password = "wrong#postgres-secret";
     let wrong_config = DatabaseConfig {
-        url: aster_forge_db::DatabaseUrl::credentials(
-            base_url_without_userinfo(container.admin_url()),
-            Some(username.clone()),
-            Some(wrong_password.to_string()),
-        ),
+        url: CredentialedUrl::Credentials {
+            base_url: base_url_without_userinfo(container.admin_url()),
+            username: Some(username.clone()),
+            password: Some(wrong_password.to_string()),
+        },
         pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
         retry_count: 0,
     };
@@ -115,11 +116,11 @@ async fn mysql_connects_with_raw_reserved_password() {
     let username = user.name().to_owned();
 
     let config = DatabaseConfig {
-        url: aster_forge_db::DatabaseUrl::credentials(
-            base_url_for_database_without_userinfo(container.root_url(), &database_name),
-            Some(username.clone()),
-            Some(RAW_PASSWORD.to_string()),
-        ),
+        url: CredentialedUrl::Credentials {
+            base_url: base_url_for_database_without_userinfo(container.root_url(), &database_name),
+            username: Some(username.clone()),
+            password: Some(RAW_PASSWORD.to_string()),
+        },
         pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
         retry_count: 0,
     };
@@ -134,11 +135,11 @@ async fn mysql_connects_with_raw_reserved_password() {
 
     let wrong_password = "wrong#mysql-secret";
     let wrong_config = DatabaseConfig {
-        url: aster_forge_db::DatabaseUrl::credentials(
-            base_url_for_database_without_userinfo(container.root_url(), &database_name),
-            Some(username.clone()),
-            Some(wrong_password.to_string()),
-        ),
+        url: CredentialedUrl::Credentials {
+            base_url: base_url_for_database_without_userinfo(container.root_url(), &database_name),
+            username: Some(username.clone()),
+            password: Some(wrong_password.to_string()),
+        },
         pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
         retry_count: 0,
     };

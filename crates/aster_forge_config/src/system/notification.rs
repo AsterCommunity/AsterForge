@@ -9,8 +9,7 @@ mod supervisor;
 
 pub use check::{CONFIG_CHECK_INTERVAL, ConfigCheck};
 pub use config::{
-    ConfigSyncBackend, ConfigSyncConfig, ConfigSyncEndpoint, UnknownConfigSyncBackend,
-    build_config_sync_runtime,
+    ConfigSyncBackend, ConfigSyncConfig, UnknownConfigSyncBackend, build_config_sync_runtime,
 };
 pub use message::{ConfigReloadDecision, ConfigReloadMessage};
 #[cfg(feature = "test-support")]

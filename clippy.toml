@@ -55,6 +55,21 @@ disallowed-methods = [
   { path = "sea_orm::Update::many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::sea_query::Query::delete", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::sea_query::Query::update", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
+  # Forge-local until aster-automation's contract carries them (#622, `since: 0.1.0-beta.1`; the
+  # pin bump then moves them into the managed block): every other way to add a lock clause. A
+  # lock taken outside aster_forge_db::lock::LockingSelect has no `InTransaction` bound and no
+  # witness, so it may run on a pool, where the lock ends with its statement. A raw sea-query
+  # statement with no entity (no Model to witness) carries an `#[expect]` naming its transaction
+  # and lock order. `allow-invalid` and the canary as for #543 (`lock::lock_family_canary`).
+  { path = "sea_orm::QuerySelect::lock", reason = "use aster_forge_db::lock::LockingSelect (#622)", allow-invalid = true },
+  { path = "sea_orm::QuerySelect::lock_shared", reason = "use aster_forge_db::lock::LockingSelect::one_for_share (#622)", allow-invalid = true },
+  { path = "sea_orm::QuerySelect::lock_with_behavior", reason = "use aster_forge_db::lock::LockingSelect::{one,all}_for_update_skip_locked (#622)", allow-invalid = true },
+  { path = "sea_orm::sea_query::SelectStatement::lock", reason = "use aster_forge_db::lock::LockingSelect (#622)", allow-invalid = true },
+  { path = "sea_orm::sea_query::SelectStatement::lock_shared", reason = "use aster_forge_db::lock::LockingSelect::one_for_share (#622)", allow-invalid = true },
+  { path = "sea_orm::sea_query::SelectStatement::lock_exclusive", reason = "use aster_forge_db::lock::LockingSelect (#622)", allow-invalid = true },
+  { path = "sea_orm::sea_query::SelectStatement::lock_with_behavior", reason = "use aster_forge_db::lock::LockingSelect (#622)", allow-invalid = true },
+  { path = "sea_orm::sea_query::SelectStatement::lock_with_tables", reason = "use aster_forge_db::lock::LockingSelect (#622)", allow-invalid = true },
+  { path = "sea_orm::sea_query::SelectStatement::lock_with_tables_behavior", reason = "use aster_forge_db::lock::LockingSelect (#622)", allow-invalid = true },
 ]
 
 # Forge-local (not managed by aster-automation): library error types are thiserror enums and

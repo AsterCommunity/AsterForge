@@ -47,8 +47,12 @@ impl AccountImport {
             let mut lock = Query::select();
             lock.column(Alias::new("id"))
                 .from(Alias::new(self.users))
-                .and_where(Expr::col(Alias::new("id")).eq(account.get()))
-                .lock_exclusive();
+                .and_where(Expr::col(Alias::new("id")).eq(account.get()));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a raw statement on the product's legacy users table, named at run time: no entity, so no Model to witness the lock (#622); it runs in this fix's own with_transaction, and the one row by its id is the only lock that transaction takes"
+            )]
+            lock.lock_exclusive();
             if txn.query_one(&lock).await?.is_none() {
                 return Err(AccountFixError::NotFound { account });
             }

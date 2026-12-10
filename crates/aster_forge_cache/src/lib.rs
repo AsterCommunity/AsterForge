@@ -152,77 +152,6 @@ impl From<aster_forge_redis::RedisClientError> for CacheError {
 const DEFAULT_CACHE_BACKEND: &str = "memory";
 const DEFAULT_CACHE_TTL_SECS: u64 = 3600;
 
-/// Cache backend endpoint input.
-///
-/// Either form is a normal configuration: a complete URL as one string, or a base URL plus raw
-/// credentials that Forge injects safely (no percent-encoding by hand).
-#[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum CacheEndpoint {
-    /// A complete backend URL, credentials percent-encoded in it.
-    Url(String),
-    /// A base URL without userinfo plus raw credentials.
-    Credentials {
-        /// Absolute Redis URL without username or password.
-        base_url: String,
-        /// Raw Redis ACL username.
-        #[serde(default, skip_serializing)]
-        username: Option<String>,
-        /// Raw Redis password.
-        #[serde(default, skip_serializing)]
-        password: Option<String>,
-    },
-}
-
-impl CacheEndpoint {
-    /// Creates a complete-URL endpoint.
-    pub fn url(url: impl Into<String>) -> Self {
-        Self::Url(url.into())
-    }
-
-    /// Creates a base URL plus raw credentials endpoint.
-    pub fn credentials(
-        base_url: impl Into<String>,
-        username: Option<String>,
-        password: Option<String>,
-    ) -> Self {
-        Self::Credentials {
-            base_url: base_url.into(),
-            username,
-            password,
-        }
-    }
-}
-
-impl Default for CacheEndpoint {
-    fn default() -> Self {
-        Self::Url(String::new())
-    }
-}
-
-impl From<String> for CacheEndpoint {
-    fn from(url: String) -> Self {
-        Self::Url(url)
-    }
-}
-
-impl From<&str> for CacheEndpoint {
-    fn from(url: &str) -> Self {
-        Self::Url(url.to_string())
-    }
-}
-
-impl std::fmt::Debug for CacheEndpoint {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Url(_) => formatter.write_str("CacheEndpoint::Url(<redacted>)"),
-            Self::Credentials { .. } => {
-                formatter.write_str("CacheEndpoint::Credentials(<redacted>)")
-            }
-        }
-    }
-}
-
 /// Configuration used to construct a cache backend.
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 pub struct CacheConfig {
@@ -234,7 +163,7 @@ pub struct CacheConfig {
     // load; remove when every product's shipped configuration and documentation uses `endpoint`
     // (#399).
     #[serde(default, alias = "redis_url")]
-    pub endpoint: CacheEndpoint,
+    pub endpoint: aster_forge_utils::url::CredentialedUrl,
     /// Default time-to-live, in seconds, for entries that do not specify an explicit TTL.
     #[serde(default = "CacheConfig::default_ttl")]
     pub default_ttl: u64,
@@ -244,7 +173,7 @@ impl Default for CacheConfig {
     fn default() -> Self {
         Self {
             backend: Self::default_backend(),
-            endpoint: CacheEndpoint::default(),
+            endpoint: aster_forge_utils::url::CredentialedUrl::default(),
             default_ttl: Self::default_ttl(),
         }
     }
@@ -306,12 +235,12 @@ impl aster_forge_config::ValidatableConfig for CacheConfig {
         let (field, problem) = match self.normalized_backend().as_ref() {
             "memory" => return Ok(()),
             "redis" => match &self.endpoint {
-                CacheEndpoint::Url(endpoint) if endpoint.trim().is_empty() => {
-                    ("cache.endpoint", ENDPOINT_REQUIRED)
-                }
-                CacheEndpoint::Credentials { base_url, .. } if base_url.trim().is_empty() => {
+                aster_forge_utils::url::CredentialedUrl::Credentials { base_url, .. }
+                    if base_url.trim().is_empty() =>
+                {
                     ("cache.endpoint.base_url", ENDPOINT_REQUIRED)
                 }
+                endpoint if endpoint.is_blank() => ("cache.endpoint", ENDPOINT_REQUIRED),
                 _ => return Ok(()),
             },
             _ => ("cache.backend", ConfigSettingProblem::Unsupported),
@@ -320,23 +249,25 @@ impl aster_forge_config::ValidatableConfig for CacheConfig {
     }
 }
 
-/// The host of a Redis endpoint, for the `endpoint_host` log field: the URL's host alone, without
-/// userinfo, port, path or query (an IPv6 host keeps its brackets). `None` when the URL names no
-/// host (a malformed URL, a Unix socket path).
+/// The host of a Redis endpoint, for the `endpoint_host` log field: the parsed URL's host alone,
+/// without userinfo, port, path or query (an IPv6 host keeps its brackets). `None` when the URL
+/// names no host (a malformed URL, a Unix socket path), or when it holds an `@` the parser did
+/// not read as userinfo: an unencoded `/`, `?` or `#` in a credential (`redis://us/er@host`) ends
+/// the authority early, and the "host" would be part of the username.
 #[cfg(feature = "redis")]
-fn redis_endpoint_host(endpoint: &CacheEndpoint) -> Option<&str> {
-    let url = match endpoint {
-        CacheEndpoint::Url(url) => url,
-        CacheEndpoint::Credentials { base_url, .. } => base_url,
+fn redis_endpoint_host(endpoint: &aster_forge_utils::url::CredentialedUrl) -> Option<String> {
+    let text = match endpoint {
+        aster_forge_utils::url::CredentialedUrl::Url(url) => url,
+        aster_forge_utils::url::CredentialedUrl::Credentials { base_url, .. } => base_url,
     };
-    let (_scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit('@').next().unwrap_or(authority);
-    let host = match host_port.find(']') {
-        Some(end) if host_port.starts_with('[') => &host_port[..=end],
-        _ => host_port.split(':').next().unwrap_or_default(),
-    };
-    (!host.is_empty()).then_some(host)
+    let url = aster_forge_utils::url::parse_url(text.trim(), "cache.endpoint").ok()?;
+    let userinfo_parsed = !url.username().is_empty() || url.password().is_some();
+    if text.contains('@') && !userinfo_parsed {
+        return None;
+    }
+    url.host_str()
+        .filter(|host| !host.is_empty())
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
