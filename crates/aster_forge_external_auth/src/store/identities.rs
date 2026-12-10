@@ -14,7 +14,7 @@ use sea_orm::{
 };
 
 use super::identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
-use super::{DOMAIN, Result, database, identity};
+use super::{DOMAIN, Result, database, identity, prepared_sign_in};
 
 pub(crate) mod link;
 
@@ -183,7 +183,10 @@ impl ForgeStore for ExternalIdentityStore {
     type Config = ();
 
     fn tables() -> Vec<TableSpec> {
-        vec![TableSpec::of::<identity::Entity>()]
+        vec![
+            TableSpec::of::<identity::Entity>(),
+            TableSpec::of::<prepared_sign_in::Entity>(),
+        ]
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
@@ -203,10 +206,20 @@ impl ExternalIdentityStore {
         namespace: &IdentityNamespace,
         subject: &IdentitySubject,
     ) -> Result<Option<ExternalIdentity>> {
+        self.find_on(&self.db, namespace, subject).await
+    }
+
+    /// As [`Self::find`], on `conn` (a transaction's own connection).
+    pub(crate) async fn find_on(
+        &self,
+        conn: &impl sea_orm::ConnectionTrait,
+        namespace: &IdentityNamespace,
+        subject: &IdentitySubject,
+    ) -> Result<Option<ExternalIdentity>> {
         let row = identity::Entity::find()
             .filter(identity::Column::IdentityNamespace.eq(namespace.as_str()))
             .filter(identity::Column::Subject.eq(subject.as_str()))
-            .one(&self.db)
+            .one(conn)
             .await
             .map_err(database)?;
         Ok(row.map(ExternalIdentity::from))

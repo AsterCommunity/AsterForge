@@ -42,9 +42,9 @@ use aster_forge_auth::credentials::{
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, AuditedAccount,
+    AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, Admission, AuditedAccount,
     DeferredMailWorker, DeliveryDeadline, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
+    FlowStores, MailFlow, MailPolicy, NoSteps, PASSWORD_RESET, PasswordSignIn, RequestRefused,
     SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
@@ -198,7 +198,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 18] = [
+const EVENTS: [AccountEvent; 19] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -217,6 +217,7 @@ const EVENTS: [AccountEvent; 18] = [
     AccountEvent::CreatedThroughProvider,
     AccountEvent::ProvenThroughProvider,
     AccountEvent::IdentityLinked,
+    AccountEvent::Claimed,
 ];
 
 /// Every event, the administrative ones of each action included.
@@ -626,6 +627,7 @@ async fn contract(backend: Backend) {
     Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
     Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
     Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
+    Box::pin(admin_batch::a_reset_of_the_sign_in_needs_its_steps(backend)).await;
     Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
     Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
     Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;

@@ -82,6 +82,72 @@ pub struct ExternalAuthProfile {
     pub display_name: Option<String>,
     /// Optional preferred username snapshot.
     pub preferred_username: Option<String>,
+    /// The immutable id a prepared account may be claimed by (design §2.7). Only the built-in
+    /// drivers set it, and only where the id can't be chosen: OIDC `sub` (discovery only), GitHub
+    /// `id` (with the default subject claim), Entra `oid` (a single tenant, the token's `tid`
+    /// equal to it). Generic `OAuth2`, QQ and a configured subject claim give `None`.
+    pub claim_id: Option<ExternalId>,
+}
+
+/// The kind of an immutable user id a driver reports for a claim (design §2.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdKind {
+    /// An `OpenID` Connect `sub`, from a provider found by discovery.
+    OidcSub,
+    /// A GitHub user `id`.
+    GithubId,
+    /// A Microsoft Entra object id (`oid`) in a single tenant.
+    EntraOid,
+}
+
+impl IdKind {
+    /// The stored, stable name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OidcSub => "oidc_sub",
+            Self::GithubId => "github_id",
+            Self::EntraOid => "entra_oid",
+        }
+    }
+
+    /// The kind of a stored name; `None` for one this crate does not write.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::OidcSub, Self::GithubId, Self::EntraOid]
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
+    }
+}
+
+/// Where a provider's claim ids come from: their kind and issuer ([`crate::provider::claim_source`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ClaimSource {
+    /// The kind of id the driver reports.
+    pub kind: IdKind,
+    /// The issuer (identity namespace) the driver reports with it.
+    pub issuer: String,
+}
+
+/// An immutable user id at one issuer: kind, issuer and id must all match for a claim.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ExternalId {
+    /// What the id is.
+    pub kind: IdKind,
+    /// The issuer (the identity namespace) that assigned it.
+    pub issuer: String,
+    /// The id.
+    pub id: String,
+}
+
+impl fmt::Debug for ExternalId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExternalId")
+            .field("kind", &self.kind)
+            .field("issuer", &self.issuer)
+            .field("id", &REDACTED)
+            .finish()
+    }
 }
 
 impl fmt::Debug for ExternalAuthProfile {
@@ -96,6 +162,7 @@ impl fmt::Debug for ExternalAuthProfile {
                 "preferred_username",
                 &presence(self.preferred_username.as_ref()),
             )
+            .field("claim_id", &self.claim_id)
             .finish()
     }
 }

@@ -9,7 +9,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, MailFlow};
+use super::hooks::{AccountEvent, AccountHooks, Admission, AuditedAccount, FlowAudit, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 
@@ -285,7 +285,12 @@ impl<H: AccountHooks> Inner<H> {
         };
         if !self
             .hooks
-            .admits_in(held.auth(), &account, &profile, MailFlow::Activation)
+            .admits_in(
+                held.auth(),
+                &account,
+                &profile,
+                Admission::Mail(MailFlow::Activation),
+            )
             .await
             .map_err(FlowError::Hook)?
         {

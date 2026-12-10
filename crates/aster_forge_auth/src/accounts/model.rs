@@ -128,7 +128,8 @@ pub(crate) struct NewRow<'a> {
     pub(crate) username: &'a Username,
     pub(crate) email: &'a NormalizedEmail,
     pub(crate) password: Option<&'a PasswordHash>,
-    pub(crate) standing: NewStanding,
+    /// Never `Proven`: a proof is written under the lock afterwards.
+    pub(crate) standing: EmailStanding,
     pub(crate) must_change_password: bool,
 }
 
@@ -138,7 +139,7 @@ impl<'a> From<NewAccount<'a>> for NewRow<'a> {
             username: new.username,
             email: new.email,
             password: Some(new.password),
-            standing: new.standing,
+            standing: EmailStanding::from(new.standing),
             must_change_password: new.must_change_password,
         }
     }

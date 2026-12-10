@@ -29,7 +29,10 @@ use super::endpoint::{
 };
 
 use crate::{
-    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    flow::{
+        ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile, ExternalId,
+        IdKind,
+    },
     provider::{
         ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
         ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
@@ -521,21 +524,24 @@ pub(super) fn profile_from_id_token(
         aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 
+    let identity_namespace =
+        validate_oidc_required_claim(claims.issuer().as_str(), "issuer", OIDC_ISSUER_MAX_LEN)?;
+    let subject =
+        validate_oidc_required_claim(claims.subject().as_str(), "subject", OIDC_SUBJECT_MAX_LEN)?;
+    // Discovery only (the OIDC driver takes no manual endpoints): the issuer's keys signed `sub`.
+    let claim_id = Some(ExternalId {
+        kind: IdKind::OidcSub,
+        issuer: identity_namespace.clone(),
+        id: subject.clone(),
+    });
     Ok(ExternalAuthProfile {
-        identity_namespace: validate_oidc_required_claim(
-            claims.issuer().as_str(),
-            "issuer",
-            OIDC_ISSUER_MAX_LEN,
-        )?,
-        subject: validate_oidc_required_claim(
-            claims.subject().as_str(),
-            "subject",
-            OIDC_SUBJECT_MAX_LEN,
-        )?,
+        identity_namespace,
+        subject,
         email,
         email_verified: claims.email_verified().unwrap_or(false),
         display_name,
         preferred_username,
+        claim_id,
     })
 }
 

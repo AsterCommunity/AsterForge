@@ -17,7 +17,8 @@ use rand::RngExt as _;
 use super::Inner;
 use super::error::FlowError;
 use super::hooks::{
-    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
+    AccountEvent, AccountHooks, Admission, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow,
+    NoticeMail,
 };
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
@@ -335,7 +336,7 @@ impl<H: AccountHooks> Inner<H> {
         };
         progress.reach(Stage::Admission);
         if !hooks
-            .admits_in(held.auth(), &account, &profile, flow)
+            .admits_in(held.auth(), &account, &profile, Admission::Mail(flow))
             .await
             .map_err(FlowError::Hook)?
         {

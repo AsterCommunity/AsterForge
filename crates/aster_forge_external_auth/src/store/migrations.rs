@@ -17,6 +17,7 @@ pub mod legacy;
 mod m20261203_000001_external_auth_identities;
 mod m20261203_000002_external_auth_login_flows;
 mod m20261203_000003_external_auth_pending_flows;
+mod m20261203_000004_external_auth_prepared_sign_ins;
 pub(crate) mod names;
 
 /// The external auth domain's migration set: its entries in order, declaring the identity, login
@@ -36,6 +37,7 @@ pub fn migrations() -> ForgeMigrationSet {
         .entry(m20261203_000001_external_auth_identities::ENTRY)
         .entry(m20261203_000002_external_auth_login_flows::ENTRY)
         .entry(m20261203_000003_external_auth_pending_flows::ENTRY)
+        .entry(m20261203_000004_external_auth_prepared_sign_ins::ENTRY)
 }
 
 #[cfg(test)]

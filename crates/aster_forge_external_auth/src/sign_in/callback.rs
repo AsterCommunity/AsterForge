@@ -56,6 +56,8 @@ pub enum SignedInHow {
     Linked,
     /// The provider created the account in this callback.
     Created,
+    /// The identity claimed an account prepared in advance (design §2.7).
+    Claimed,
 }
 
 /// Why a callback signs nobody in.
@@ -136,6 +138,13 @@ pub(super) enum Judged {
     Answer(ExternalSignIn),
     /// Create the account, with this evidence.
     Create(Evidence),
+    /// Claim the prepared account `account` by `kind`, with this evidence for the reported
+    /// address (K9).
+    Claim {
+        account: aster_forge_auth::AccountId,
+        kind: aster_forge_auth::flows::ClaimKind,
+        evidence: Evidence,
+    },
 }
 
 impl<H: ExternalHooks> ExternalFlows<H> {
@@ -204,6 +213,14 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         match judged {
             Judged::Answer(answer) => Ok(answer),
             Judged::Create(evidence) => self.create(flow, &claims, evidence, context).await,
+            Judged::Claim {
+                account,
+                kind,
+                evidence,
+            } => {
+                self.claim(flow, &claims, account, kind, evidence, context)
+                    .await
+            }
         }
     }
 
@@ -312,6 +329,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 ExternalRejection::ProviderUnavailable,
             )));
         };
+        if let Some(claim) = self.claim_by_id_in(&auth, &policy, claims).await? {
+            return Ok(claim);
+        }
         let Some(email) = &claims.email else {
             return self
                 .pending_in(&auth, flow, claims, Pending::Verify)
@@ -332,9 +352,17 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         }
         if let Some(owner) = owner {
             if matches!(owner.standing(), EmailStanding::AwaitingClaim) {
-                return Ok(Judged::Answer(ExternalSignIn::Rejected(
-                    ExternalRejection::AskYourAdministrator,
-                )));
+                return Ok(
+                    match self
+                        .claim_by_email_in(&auth, flow, claims, owner, evidence)
+                        .await?
+                    {
+                        Some(claim) => claim,
+                        None => Judged::Answer(ExternalSignIn::Rejected(
+                            ExternalRejection::AskYourAdministrator,
+                        )),
+                    },
+                );
             }
             return self
                 .pending_in(&auth, flow, claims, Pending::Link)

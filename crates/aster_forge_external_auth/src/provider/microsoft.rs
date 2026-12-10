@@ -16,7 +16,10 @@ use crate::{
     Result,
 };
 use crate::{
-    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    flow::{
+        ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile, ExternalId,
+        IdKind,
+    },
     provider::{
         ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
         ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
@@ -254,6 +257,10 @@ async fn exchange_microsoft_callback(
             .map_err(id_token_rejected)?;
         let mut profile = profile_from_id_token(claims)?;
         apply_microsoft_profile_overrides(&mut profile);
+        // `sub` stays the identity key (pairwise per application: existing links stay); the
+        // claim id is the tenant's object id instead (design §2.7).
+        profile.claim_id =
+            entra_claim_id(provider, &id_token.to_string(), &profile.identity_namespace)?;
         validate_microsoft_token_issuer(
             provider.require_issuer_url()?,
             &profile.identity_namespace,
@@ -290,6 +297,64 @@ fn microsoft_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
 /// nothing about mailbox ownership, and products must never auto-link accounts on it. The
 /// descriptor already declares `supports_email_verified_claim: false`; enforce it here so
 /// the untrusted claim can never pass through.
+/// Microsoft's claim ids: the Entra object id, only in a single tenant (its issuer).
+pub(super) fn claim_source(
+    provider: &ExternalAuthProviderConfig,
+) -> Result<Option<crate::flow::ClaimSource>> {
+    let issuer = microsoft_effective_issuer_url(provider)?;
+    Ok(issuer
+        .split('/')
+        .nth(3)
+        .is_some_and(is_microsoft_tenant_id)
+        .then(|| crate::flow::ClaimSource {
+            kind: IdKind::EntraOid,
+            issuer: issuer.clone(),
+        }))
+}
+
+/// The Entra object id of a verified token, for claims: only for a provider in a single tenant
+/// (a tenant id, not `common`, `organizations` or `consumers`) and a token whose `tid` is that
+/// tenant; `None` otherwise. `token` is the compact JWT whose signature, issuer, audience and
+/// nonce were checked: only its payload is read here.
+fn entra_claim_id(
+    provider: &ExternalAuthProviderConfig,
+    token: &str,
+    issuer: &str,
+) -> Result<Option<ExternalId>> {
+    use base64::Engine as _;
+    let effective = microsoft_effective_issuer_url(provider)?;
+    let Some(tenant) = effective
+        .split('/')
+        .nth(3)
+        .filter(|tenant| is_microsoft_tenant_id(tenant))
+    else {
+        return Ok(None);
+    };
+    let payload = token
+        .split('.')
+        .nth(1)
+        .and_then(|payload| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(payload)
+                .ok()
+        })
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let Some(payload) = payload else {
+        return Ok(None);
+    };
+    let claim = |name| payload.get(name).and_then(serde_json::Value::as_str);
+    Ok(match (claim("oid"), claim("tid")) {
+        (Some(oid), Some(tid)) if tid.eq_ignore_ascii_case(tenant) && !oid.is_empty() => {
+            Some(ExternalId {
+                kind: IdKind::EntraOid,
+                issuer: issuer.to_owned(),
+                id: oid.to_ascii_lowercase(),
+            })
+        }
+        _ => None,
+    })
+}
+
 fn apply_microsoft_profile_overrides(profile: &mut ExternalAuthProfile) {
     profile.email_verified = false;
 }

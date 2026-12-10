@@ -190,30 +190,34 @@ mod provider;
 mod queue;
 mod registration;
 mod reset;
+mod steps;
 mod unactivated;
 mod worker;
 
 pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
 pub use activation::Activation;
-pub use admin::{AdminAction, AdminChange, AdminOutcome, Administered, OtherWaysIn};
+pub use admin::{AdminAction, AdminChange, AdminOutcome, Administered, OtherWaysIn, Recovery};
 pub use deletion::{AccountDeletion, NameAfterDeletion, NameRelease};
 pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRequest};
 #[cfg(feature = "mfa")]
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{
-    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, CodeMail, ExternalStepMail,
-    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
+    AccountEvent, AccountHooks, AddressNotice, Admission, AuditedAccount, CodeMail,
+    ExternalStepMail, FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, EMAIL_CHANGE, EMAIL_CODE,
     EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
-pub use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
+pub use provider::{
+    ExternalStep, PreparedCreated, ProviderAccount, ProviderCreated, ProviderEvidence,
+};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
 pub use reset::{PasswordReset, ResetDone, ResetPreview};
+pub use steps::{AdminSteps, ClaimKind, NoSteps, StepEvent, seal};
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
 

@@ -4,6 +4,7 @@
 -- entry com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities
 -- entry com.astercosm.forge.external_auth/m20261203_000002_external_auth_login_flows
 -- entry com.astercosm.forge.external_auth/m20261203_000003_external_auth_pending_flows
+-- entry com.astercosm.forge.external_auth/m20261203_000004_external_auth_prepared_sign_ins
 -- current schema
 item KEY `idx_aster_forge_external_auth_pending_flows_expires_at` (`expires_at`)
 item PRIMARY KEY (`flow_hash`)

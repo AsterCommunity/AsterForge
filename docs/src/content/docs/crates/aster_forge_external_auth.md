@@ -120,6 +120,17 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 **产品要删掉的配置**：`auto_link_verified_email_enabled`（Drive、Ygg 的 provider 表）删除，不再按地址自动关联；`auto_provision_enabled` 改名为 `account_creation`（`true` → `Immediate`，`false` → `AfterMailConfirmation`）；`require_email_verified` 不再需要（是否担保由 Forge 按声明和权威域名判断）。
 
+
+## 预建账号、重置登录方式、认领（`flows`，K9）
+
+公司 SSO 的账号可以由管理员提前建好，等员工第一次通过公司的登录认领（设计 §2.7）。
+
+- **认领方式** `ClaimMethod`：`ExternalId { provider, id }`（这个 provider 上员工不可变的 id，地址不参与，任何账号包括管理员都可以）和 `AuthoritativeEmail { provider }`（这个 provider 对地址的精确域名是权威的；只用于普通账号）。kind 和 issuer 来自 `provider::claim_source(&config)`，产品把它放进 `ProviderPolicy::claims`：OIDC 的 `sub`（只走 discovery）、Google 的 `sub`、GitHub 的数字 `id`（默认 subject claim）、Entra 的 `oid`（单租户，token 的 `tid` 相等）；通用 OAuth2、QQ、自定义 subject claim、多租户 Microsoft 不能认领。driver 把同样的东西放进 `ExternalAuthProfile::claim_id`。
+- **预建**：`ExternalFlows::create_prepared_in(auth, username, email, method)` 建待认领、没有密码的账号；在 `Provider` 阶段排他锁住 provider，检查方法能用（provider 开着、有 claim id、权威域名、id 没被关联也没被预建），写预建行（`aster_forge_external_auth_prepared_sign_ins`，`m20261203_000004`，每个外部 id 唯一）；不能用就回滚（`FlowError::ClaimUnworkable`）。管理员表单先调 `claim_method_workable(method, email)`（无锁）给出原因（`Unworkable`）。谁能预建、角色（管理员只能用 `ExternalId`）和审计由产品决定。
+- **认领**：`finish_callback` 里的新身份。claim id 有预建账号的，或这次声明对地址权威、地址的账号待认领且是为这个 provider 和 issuer 预建的，就认领：锁账号（活着、启用、还是这样预建的）→ 产品的 `admits_in(Admission::Claim(kind))` → `ExternalId` 记为已假定（这次声明对账号地址权威时已证明），`AuthoritativeEmail` 记为已证明，会话版本加一 → 删预建行 → 再锁 provider 复核（域名列表、证据、claim issuer；变了回滚）→ 关联身份 → `FlowMail::AccountClaimed` 通知和 `Claimed` 审计 → `SignedIn { how: Claimed }`。其他待认领账号："联系管理员"。
+- **管理员的修改**带上 steps：`administer_in(held, changes, &external.steps(), ctx)`，"重置登录方式"是 `AdminChange::ResetSignIn(kind)` 加 `&external.steps_for(&method)`（单独一批；停用的账号和自己拒绝；移除密码、第二因子、会话、重置和改邮箱链接、`remove_credentials_in` 包括关联身份，然后待认领、写预建行）。临时密码和删除（`delete_account_in(.., &external.steps(), ..)`）删除预建行。没有外部登录的产品传 `NoSteps`。
+- **离线恢复**：`AccountFlows::recover_in(held, hash, Recovery { remove_second_factor, remove_other_ways_in }, &external.steps(), ctx)`：启用、激活、临时密码（待认领的变为已假定、预建行删除），按需移除第二因子和其他入口。产品的 `accounts recover <username>` 命令行接它，并在密码登录关闭时打开它。
+
 ## 核心类型
 
 公开路径是各领域模块（RFC 0004）：`provider`（kind、协议、选项、driver trait、registry、`provider::normalize`，以及按 feature 编译的内置 driver 子模块 `provider::{oidc, oauth2, github, google, microsoft, qq}`）、`flow`（一次登录在产品和 driver 之间传递的值：`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`）、`store`（表、`store::migrations()`、`store::legacy`）。根上只保留整个 crate 共用的错误类型。

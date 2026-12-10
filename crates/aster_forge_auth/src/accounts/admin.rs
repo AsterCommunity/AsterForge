@@ -4,7 +4,7 @@
 
 use aster_forge_validation::identity::username::Username;
 
-use super::held::sealed::HoldsAccount as _;
+use super::held::sealed::HoldsAccount;
 use super::holds::{self, Claim};
 use super::model::{AccountStatus, EmailStanding};
 use super::rows::flow_writes::{self as rows, RowWrite};
@@ -49,6 +49,26 @@ impl AccountStore {
         if claimed {
             account.standing = EmailStanding::Assumed;
         }
+        Ok(())
+    }
+
+    /// "Reset sign-in" on the target: no password (nor a change due), nothing pending, awaiting
+    /// a claim (design §2.7). The account flows remove everything else that gives access.
+    pub(crate) async fn reset_sign_in_in<S>(&self, held: &mut AdminHeld<'_, S>) -> Result<()> {
+        write(held, &RowWrite::ResetSignIn).await?;
+        let account = held.held_mut();
+        account.has_password = false;
+        account.must_change_password = false;
+        account.standing = EmailStanding::AwaitingClaim;
+        account.registration_expires_at = None;
+        Ok(())
+    }
+
+    /// A claim of the held account, which awaits one, through an external identity: assumed
+    /// (`proven` is the account flows' proof instead, when this sign-in proves the address).
+    pub(crate) async fn claim_assumed_in<S>(&self, held: &mut super::Held<'_, S>) -> Result<()> {
+        write(held, &RowWrite::ClaimedAssumed).await?;
+        held.held_mut().standing = EmailStanding::Assumed;
         Ok(())
     }
 
@@ -164,6 +184,6 @@ impl AccountStore {
     }
 }
 
-async fn write<S>(held: &AdminHeld<'_, S>, write: &RowWrite<'_>) -> Result<()> {
+async fn write(held: &impl HoldsAccount, write: &RowWrite<'_>) -> Result<()> {
     rows::write(&held.transaction(), held.held().id(), write, held.read_at()).await
 }

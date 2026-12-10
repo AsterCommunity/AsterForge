@@ -29,7 +29,7 @@ pub(super) enum Fate {
 }
 
 /// Every table of every crate.
-pub(super) const TABLES: [(&str, Class); 17] = [
+pub(super) const TABLES: [(&str, Class); 18] = [
     (
         "aster_forge_audit_logs",
         Class::ReferencesAccountAsActor(
@@ -97,6 +97,13 @@ pub(super) const TABLES: [(&str, Class); 17] = [
         Class::NoAccountData(
             "a sign-in's claims before its identity is linked: no account key (expires within \
              an hour)",
+        ),
+    ),
+    (
+        "aster_forge_external_auth_prepared_sign_ins",
+        Class::AccountOwned(
+            &["account_id"],
+            Fate::DeletedByProductHook("the external flows' steps of delete_account_in"),
         ),
     ),
     (

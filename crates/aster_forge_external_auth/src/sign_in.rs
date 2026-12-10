@@ -32,10 +32,12 @@ use crate::store::{
 };
 
 mod callback;
+mod claim;
 mod create;
 mod link;
 mod mail_step;
 mod policy;
+mod prepared;
 mod start;
 #[cfg(all(test, feature = "migrations"))]
 mod tests;
@@ -44,6 +46,7 @@ pub use callback::{ExternalRejection, ExternalSignIn, PendingLink, SignedInHow};
 pub use link::{LinkCompletion, LinkDescription, NotLinked};
 pub use mail_step::{EXTERNAL_MAIL_STEP, MailStepConfirmation, MailStepRejection, MailStepRequest};
 pub use policy::{AccountCreation, ProviderLock, ProviderPolicy};
+pub use prepared::{ClaimMethod, ClaimSteps, Unworkable};
 pub use start::{BrowserProofs, LoginCallback, LoginStart, MAX_BROWSER_PROOFS};
 
 /// The product's part of the external sign-in, beside its account hooks (one implementation).

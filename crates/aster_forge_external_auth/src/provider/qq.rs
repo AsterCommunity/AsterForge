@@ -298,6 +298,8 @@ impl ExternalAuthProviderDriver for QqProviderDriver {
             email_verified: false,
             display_name: normalize_optional_snapshot(userinfo.nickname),
             preferred_username: None,
+            // An `openid` is per application and can't be looked up: no claims (design §2.7).
+            claim_id: None,
         })
     }
 

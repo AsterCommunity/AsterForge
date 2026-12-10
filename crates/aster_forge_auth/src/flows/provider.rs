@@ -9,10 +9,13 @@ use aster_forge_validation::identity::username::Username;
 use super::AccountFlows;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
+use super::hooks::{
+    AccountEvent, AccountHooks, Admission, ExternalStepMail, FlowMail, MethodNotice,
+};
+use super::steps::{AdminSteps, ClaimKind, StepEvent};
 use crate::AuthTxn;
-use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, NewStanding};
-use crate::stage::{NoAccount, Open};
+use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow};
+use crate::stage::{Flow, Identity, NoAccount, Open, Provider};
 use crate::verification::LinkSecret;
 use chrono::{DateTime, Utc};
 
@@ -75,7 +78,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             username: new.username,
             email: new.email,
             password: None,
-            standing: NewStanding::Assumed,
+            standing: EmailStanding::Assumed,
             must_change_password: false,
         };
         let mut held = match inner.accounts.create_row(auth, row).await? {
@@ -213,6 +216,140 @@ impl<H: AccountHooks> AccountFlows<H> {
                 context,
                 None,
             )
+            .await
+    }
+}
+
+/// What [`AccountFlows::create_prepared_in`] did.
+#[derive(Debug)]
+#[must_use = "the account stays locked until the transaction ends"]
+pub enum PreparedCreated<'t> {
+    /// Created awaiting its claim, its prepared sign-in written: locked, for the product's profile
+    /// row (its role) in the same transaction.
+    Held(Held<'t, Identity>),
+    /// Another account (live or deleted) or a registration has the name: nothing written.
+    UsernameTaken,
+    /// Another live account has the address: nothing written.
+    EmailTaken,
+}
+
+impl<H: AccountHooks> AccountFlows<H> {
+    /// An administrator's account prepared in advance (design §2.7): created awaiting its claim,
+    /// without a password, its prepared sign-in written by `steps` at the `Flow` stage and its
+    /// method checked under the provider's exclusive lock (unworkable:
+    /// [`FlowError::ClaimUnworkable`], rolled back). **Only
+    /// `ExternalFlows::create_prepared_in` should call it**, with its steps. The product decides
+    /// who may prepare, sets the profile (the role: administrators only by an external id) on the
+    /// returned lock, and audits the creation as it audits its other administrative creations.
+    ///
+    /// # Errors
+    ///
+    /// A store's or a hook's error, or [`FlowError::ClaimUnworkable`]; return it so the
+    /// transaction rolls back.
+    pub async fn create_prepared_in<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        username: &Username,
+        email: &NormalizedEmail,
+        steps: &impl AdminSteps<H>,
+    ) -> Result<PreparedCreated<'t>, FlowError<H::Error>> {
+        let new = NewRow {
+            username,
+            email,
+            password: None,
+            standing: EmailStanding::AwaitingClaim,
+            must_change_password: false,
+        };
+        let held = match self.inner.accounts.create_row(auth, new).await? {
+            CreatedRow::Held(created) => created.into_held(),
+            CreatedRow::UsernameTaken(_) => return Ok(PreparedCreated::UsernameTaken),
+            CreatedRow::EmailTaken(_) => return Ok(PreparedCreated::EmailTaken),
+        };
+        let flow = held.advance::<Flow>();
+        steps
+            .at_flow(flow.auth(), flow.account(), StepEvent::Prepared)
+            .await?;
+        let provider = flow.advance::<Provider>();
+        if !steps
+            .at_provider(provider.auth(), provider.account(), StepEvent::Prepared)
+            .await?
+        {
+            return Err(FlowError::ClaimUnworkable);
+        }
+        Ok(PreparedCreated::Held(provider.advance()))
+    }
+
+    /// The claim of the held account, which awaits one, by `kind` (design §2.7): the product's
+    /// [`AccountHooks::admits_in`] with [`Admission::Claim`] decides on the locked profile
+    /// (`None`: refused, nothing written); then the address assumed, or proven when `proven`
+    /// (the claims are authoritative for it), and the session version moved. **Only
+    /// `ExternalFlows`' callback should call it**: it re-checks the provider under its lock,
+    /// links the identity, removes the prepared sign-in and then calls [`Self::claimed_in`], in
+    /// the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// A store's or a hook's error; return it so the transaction rolls back.
+    pub async fn claim_in<'t>(
+        &self,
+        mut held: Held<'t>,
+        kind: ClaimKind,
+        proven: bool,
+    ) -> Result<Option<Held<'t>>, FlowError<H::Error>> {
+        let inner = &self.inner;
+        let account = held.account().clone();
+        if !matches!(account.standing(), EmailStanding::AwaitingClaim) {
+            return Ok(None);
+        }
+        let Some(profile) = inner
+            .hooks
+            .lock_profile_in(held.auth(), &account)
+            .await
+            .map_err(FlowError::Hook)?
+        else {
+            return Ok(None);
+        };
+        if !inner
+            .hooks
+            .admits_in(held.auth(), &account, &profile, Admission::Claim(kind))
+            .await
+            .map_err(FlowError::Hook)?
+        {
+            return Ok(None);
+        }
+        if proven {
+            inner.accounts.prove_address_in(&mut held).await?;
+        } else {
+            inner.accounts.claim_assumed_in(&mut held).await?;
+        }
+        inner.accounts.bump_session_version(&mut held).await?;
+        Ok(Some(held))
+    }
+
+    /// The claim's notice ([`FlowMail::AccountClaimed`], naming the provider `provider` and the
+    /// external account `external_account`) and audit ([`AccountEvent::Claimed`]), after
+    /// [`Self::claim_in`] and the link. **Only `ExternalFlows`' callback should call it.** After
+    /// the commit, wake the outbox's consumer.
+    ///
+    /// # Errors
+    ///
+    /// The hook's or the outbox's error; return it so the transaction rolls back.
+    pub async fn claimed_in<S>(
+        &self,
+        held: &Held<'_, S>,
+        provider: &str,
+        external_account: &str,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let key = fresh_key(AccountEvent::Claimed.as_str())?;
+        let notice = FlowMail::AccountClaimed(MethodNotice {
+            account: held.account(),
+            provider,
+            external_account,
+            key: &key,
+        });
+        self.inner
+            .queue_mail_and_audit(held, &notice, AccountEvent::Claimed, false, context, None)
             .await
     }
 }

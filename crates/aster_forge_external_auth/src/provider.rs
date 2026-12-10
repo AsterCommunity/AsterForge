@@ -25,6 +25,35 @@ pub use kind::{
 pub(crate) use registry::tests_for_transport_config;
 pub use registry::{ExternalAuthProviderRegistry, default_registry};
 
+/// The kind and issuer of the immutable ids the provider `config` reports for claiming prepared
+/// accounts (design §2.7), as its driver will report them: OIDC `sub` (any OIDC provider, found
+/// by discovery), Google `sub`, GitHub `id` (with the default subject claim), Entra `oid` (a
+/// tenant id, not a multi-tenant alias). `None`: the provider can't claim (generic `OAuth2`, QQ,
+/// a configured subject claim, a multi-tenant Microsoft provider, a driver not compiled in).
+/// Products put it into their `ProviderPolicy`; only Forge decides it.
+///
+/// # Errors
+///
+/// [`crate::ExternalAuthError`] for a configuration its driver would refuse.
+pub fn claim_source(
+    config: &ExternalAuthProviderConfig,
+) -> crate::Result<Option<crate::flow::ClaimSource>> {
+    match config.provider_kind {
+        #[cfg(feature = "oidc")]
+        ExternalAuthProviderKind::Oidc => Ok(Some(crate::flow::ClaimSource {
+            kind: crate::flow::IdKind::OidcSub,
+            issuer: config.require_issuer_url()?.to_owned(),
+        })),
+        #[cfg(feature = "google")]
+        ExternalAuthProviderKind::Google => Ok(Some(google::claim_source())),
+        #[cfg(feature = "github")]
+        ExternalAuthProviderKind::GitHub => github::claim_source(config),
+        #[cfg(feature = "microsoft")]
+        ExternalAuthProviderKind::Microsoft => microsoft::claim_source(config),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(feature = "github")]
 pub mod github;
 #[cfg(feature = "google")]

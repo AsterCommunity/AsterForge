@@ -41,6 +41,7 @@ fn microsoft_profile_overrides_force_email_unverified() {
         email_verified: true,
         display_name: Some("User".to_string()),
         preferred_username: None,
+        claim_id: None,
     };
 
     apply_microsoft_profile_overrides(&mut profile);
@@ -307,4 +308,64 @@ fn microsoft_issuer_validation_rejects_mismatches() {
             "{configured} should reject {token}: {error:?}"
         );
     }
+}
+
+/// A compact token whose payload is `claims` (the signature part is a placeholder: the exchange
+/// checks it before `entra_claim_id` reads the payload).
+fn token(claims: &serde_json::Value) -> String {
+    use base64::Engine as _;
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+    format!("eyJhbGciOiJSUzI1NiJ9.{payload}.signature")
+}
+
+fn single_tenant() -> ExternalAuthProviderConfig {
+    ExternalAuthProviderConfig {
+        issuer_url: Some(format!(
+            "https://login.microsoftonline.com/{TENANT_ID}/v2.0"
+        )),
+        ..provider()
+    }
+}
+
+/// The Entra object id claims only in a single tenant, and only from a token of that tenant;
+/// `sub` stays the identity key.
+#[test]
+fn entra_object_ids_claim_in_one_tenant() {
+    let issuer = format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0");
+    let own = token(&serde_json::json!({ "oid": "ABC-1", "tid": TENANT_ID }));
+    assert_eq!(
+        entra_claim_id(&single_tenant(), &own, &issuer).expect("claim"),
+        Some(ExternalId {
+            kind: IdKind::EntraOid,
+            issuer: issuer.clone(),
+            id: "abc-1".to_owned(),
+        })
+    );
+    let other = token(&serde_json::json!({ "oid": "abc-1", "tid": OTHER_TENANT_ID }));
+    assert_eq!(
+        entra_claim_id(&single_tenant(), &other, &issuer).expect("claim"),
+        None
+    );
+    let no_oid = token(&serde_json::json!({ "tid": TENANT_ID }));
+    assert_eq!(
+        entra_claim_id(&single_tenant(), &no_oid, &issuer).expect("claim"),
+        None
+    );
+    assert_eq!(
+        entra_claim_id(&single_tenant(), "not-a-token", &issuer).expect("claim"),
+        None
+    );
+    assert_eq!(
+        entra_claim_id(&provider(), &own, &issuer).expect("claim"),
+        None,
+        "multi-tenant (`common`): no claims"
+    );
+    assert_eq!(
+        claim_source(&single_tenant()).expect("source"),
+        Some(crate::flow::ClaimSource {
+            kind: IdKind::EntraOid,
+            issuer,
+        })
+    );
+    assert_eq!(claim_source(&provider()).expect("source"), None);
 }

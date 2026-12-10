@@ -116,6 +116,14 @@ fn google_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
 }
 
 /// Applies the fixed Google production issuer and claims preset.
+/// Google's claim ids: its `sub`, issued by Google.
+pub(super) fn claim_source() -> crate::flow::ClaimSource {
+    crate::flow::ClaimSource {
+        kind: crate::flow::IdKind::OidcSub,
+        issuer: GOOGLE_ISSUER_URL.to_owned(),
+    }
+}
+
 fn google_oidc_config(provider: &ExternalAuthProviderConfig) -> ExternalAuthProviderConfig {
     let mut provider = provider.clone();
     provider.provider_kind = ExternalAuthProviderKind::Google;

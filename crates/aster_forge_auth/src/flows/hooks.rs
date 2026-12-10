@@ -13,6 +13,8 @@ use crate::accounts::{Account, DeletedAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
 use crate::verification::LinkSecret;
+
+use super::steps::ClaimKind;
 use crate::{AccountId, AccountPublicId, AuthTxn};
 
 /// The flow a deferred request runs.
@@ -76,6 +78,9 @@ pub enum FlowMail<'a> {
     /// A notice that an external provider's identity was linked to the account: a new way to sign
     /// in ("if this wasn't you, …"). No link.
     SignInMethodAdded(MethodNotice<'a>),
+    /// A notice that the prepared account was claimed through an external provider (design
+    /// §2.7). No link.
+    AccountClaimed(MethodNotice<'a>),
 }
 
 impl FlowMail<'_> {
@@ -90,7 +95,9 @@ impl FlowMail<'_> {
             | Self::SecondFactorRemoved(notice) => notice.account.email(),
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.to,
             Self::EmailCode(mail) => mail.account.email(),
-            Self::SignInMethodAdded(notice) => notice.account.email(),
+            Self::SignInMethodAdded(notice) | Self::AccountClaimed(notice) => {
+                notice.account.email()
+            }
             Self::ExternalMailStep(mail) => mail.to,
         }
     }
@@ -106,7 +113,7 @@ impl FlowMail<'_> {
             | Self::SecondFactorRemoved(notice) => notice.key,
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.key,
             Self::EmailCode(mail) => mail.key,
-            Self::SignInMethodAdded(notice) => notice.key,
+            Self::SignInMethodAdded(notice) | Self::AccountClaimed(notice) => notice.key,
             Self::ExternalMailStep(mail) => mail.key,
         }
     }
@@ -126,7 +133,8 @@ impl FlowMail<'_> {
             Self::PasswordChanged(_)
             | Self::SecondFactorRemoved(_)
             | Self::EmailChanged(_)
-            | Self::SignInMethodAdded(_) => MailSupersede::Never,
+            | Self::SignInMethodAdded(_)
+            | Self::AccountClaimed(_) => MailSupersede::Never,
         }
     }
 }
@@ -349,6 +357,8 @@ pub enum AccountEvent {
     /// An external provider's identity was linked to the account, on the link page after a recent
     /// sign-in (`aster_forge_external_auth`'s flows): a new way to sign in, noticed by mail.
     IdentityLinked,
+    /// The prepared account was claimed through an external identity (design §2.7).
+    Claimed,
     /// A sign-in's email code was mailed
     /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
     EmailCodeSent,
@@ -387,6 +397,7 @@ impl AccountEvent {
             Self::CreatedThroughProvider => "created_through_provider",
             Self::ProvenThroughProvider => "proven_through_provider",
             Self::IdentityLinked => "identity_linked",
+            Self::Claimed => "claimed",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }
@@ -401,6 +412,17 @@ impl AccountEvent {
             MailFlow::EmailChange => Self::EmailChangeRequested,
         }
     }
+}
+
+/// What [`AccountHooks::admits_in`] is asked to admit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Admission {
+    /// A mail of this flow.
+    Mail(MailFlow),
+    /// The claim of a prepared account by this method (design §2.7), re-checked under the lock:
+    /// refuse an administrator's account under [`ClaimKind::AuthoritativeEmail`], say. Its notice
+    /// ([`FlowMail::AccountClaimed`]) goes with it.
+    Claim(ClaimKind),
 }
 
 /// A link mail, for [`FlowMail::Link`]. `Debug` hides the link.
@@ -580,16 +602,16 @@ pub trait AccountHooks: Send + Sync + 'static {
         account: &Account,
     ) -> impl Future<Output = Result<Option<Self::Profile>, Self::Error>> + Send;
 
-    /// Whether the product admits `flow` for this account and profile (its email policy, a ban,
-    /// its own status): `false` mails nothing. The taken-address notice is asked for every live
-    /// account, whatever its standing or status (its owner should know): this decides alone
-    /// whether it goes.
+    /// Whether the product admits `what` for this account and profile (its email policy, a ban,
+    /// its own status, its roles): `false` mails nothing, or refuses the claim. The
+    /// taken-address notice is asked for every live account, whatever its standing or status (its
+    /// owner should know): this decides alone whether it goes.
     fn admits_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
         profile: &Self::Profile,
-        flow: MailFlow,
+        what: Admission,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// The outbox row of `mail`: the product's template code and payload (for a link, its URL

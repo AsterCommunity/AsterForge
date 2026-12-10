@@ -13,14 +13,15 @@ use aster_forge_db_migration::{
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{DatabaseBackend, DatabaseConnection, Statement};
 
-use super::names::{identities, login_flows, pending_flows};
+use super::names::{identities, login_flows, pending_flows, prepared_sign_ins};
 use super::{
     legacy, m20261203_000001_external_auth_identities as identities_entry,
     m20261203_000002_external_auth_login_flows as login_entry,
-    m20261203_000003_external_auth_pending_flows as pending_entry, migrations,
+    m20261203_000003_external_auth_pending_flows as pending_entry,
+    m20261203_000004_external_auth_prepared_sign_ins as prepared_entry, migrations,
 };
 use crate::store::ExternalIdentityStore;
-use crate::store::{identity, login_flow, pending_flow};
+use crate::store::{identity, login_flow, pending_flow, prepared_sign_in};
 use crate::testing::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
 
 /// The entities carry their names as literals; the frozen entries use [`super::names`].
@@ -42,13 +43,18 @@ fn the_entities_use_the_migration_names() {
             pending_flows::TABLE,
             pending_flows::COLUMNS,
         ),
+        (
+            TableSpec::of::<prepared_sign_in::Entity>(),
+            prepared_sign_ins::TABLE,
+            prepared_sign_ins::COLUMNS,
+        ),
     ] {
         assert_eq!(spec.table(), table);
         assert_eq!(spec.columns(), columns, "{table} columns, in table order");
     }
 }
 
-/// The set is the external auth domain's, declares all three tables, and its entry names are a
+/// The set is the external auth domain's, declares all four tables, and its entry names are a
 /// persistent contract.
 #[test]
 fn the_set_is_the_external_auth_domain_with_its_entries() {
@@ -78,6 +84,11 @@ fn the_set_is_the_external_auth_domain_with_its_entries() {
             "m20261203_000003_external_auth_pending_flows",
             pending_flows::TABLE,
         ),
+        (
+            &prepared_entry::ENTRY,
+            "m20261203_000004_external_auth_prepared_sign_ins",
+            prepared_sign_ins::TABLE,
+        ),
     ] {
         assert_eq!(entry.name(), name);
         assert_eq!(entry.table(), table);
@@ -91,13 +102,18 @@ fn the_set_is_the_external_auth_domain_with_its_entries() {
     declared.sort();
     assert_eq!(
         declared,
-        [identities::TABLE, login_flows::TABLE, pending_flows::TABLE]
+        [
+            identities::TABLE,
+            login_flows::TABLE,
+            pending_flows::TABLE,
+            prepared_sign_ins::TABLE,
+        ]
     );
 }
 
 /// The tables as the entities describe them, plus the indexes and byte-wise keys the entries
 /// create.
-fn entity_tables() -> [EntityTable; 3] {
+fn entity_tables() -> [EntityTable; 4] {
     use identities as i;
     [
         EntityTable::of::<identity::Entity>()
@@ -130,6 +146,23 @@ fn entity_tables() -> [EntityTable; 3] {
             )
             .binary_key(pending_flows::FLOW_HASH)
             .binary_key(pending_flows::BROWSER_BINDING_HASH),
+        EntityTable::of::<prepared_sign_in::Entity>()
+            .unique_index(
+                prepared_sign_ins::EXTERNAL_ID_INDEX,
+                &[
+                    prepared_sign_ins::ID_KIND,
+                    prepared_sign_ins::IDENTITY_NAMESPACE,
+                    prepared_sign_ins::EXTERNAL_ID,
+                ],
+            )
+            .binary_key(prepared_sign_ins::IDENTITY_NAMESPACE)
+            .binary_key(prepared_sign_ins::EXTERNAL_ID)
+            .foreign_key(ForgeForeignKey::new(
+                prepared_sign_ins::ACCOUNT_KEY,
+                prepared_sign_ins::ACCOUNT_ID,
+                ForgeTableName::new(aster_forge_auth::ACCOUNTS_TABLE),
+                "id",
+            )),
     ]
 }
 

@@ -19,7 +19,7 @@ use crate::store::identities::link::{LinkOutcome, NewIdentity};
 const USERNAME_TRIES: usize = 5;
 
 /// Why a creation's transaction rolls back.
-enum Abort<E> {
+pub(super) enum Abort<E> {
     Failed(ExternalFlowError<E>),
     /// The provider no longer allows the creation under its lock.
     ProviderChanged,

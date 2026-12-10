@@ -5,9 +5,10 @@
 use super::admin::AdminAction;
 use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, AuditedAccount};
+use super::steps::{AdminSteps, StepEvent};
 use super::{AccountFlows, Inner};
 use crate::accounts::{AdminHeld, DeletedAccount, DeletedAdminHeld};
-use crate::stage::{Cooldown, Identity, Mfa, Token};
+use crate::stage::{Cooldown, Flow, Identity, Mfa, Token};
 
 /// With [`AccountFlows::delete_account_in`]: what happens to the deleted account's name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         held: AdminHeld<'_>,
         name: NameAfterDeletion,
+        steps: &impl AdminSteps<H>,
         context: &H::Context,
     ) -> Result<AccountDeletion, FlowError<H::Error>> {
         let inner = &self.inner;
@@ -87,7 +89,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 .await?;
             return Ok(AccountDeletion::Refused);
         }
-        inner.delete_in(held, name, context).await
+        inner.delete_in(held, name, steps, context).await
     }
 
     /// Releases the name of the deleted account `held` locks
@@ -145,10 +147,15 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         held: AdminHeld<'t>,
         name: NameAfterDeletion,
+        steps: &impl AdminSteps<H>,
         context: &H::Context,
     ) -> Result<AccountDeletion, FlowError<H::Error>> {
         self.accounts.delete_sessions_in(&held).await?;
-        let mut mfa: AdminHeld<'t, Mfa> = held.advance();
+        let flow: AdminHeld<'t, Flow> = held.advance();
+        steps
+            .at_flow(flow.auth(), flow.target(), StepEvent::Deleted)
+            .await?;
+        let mut mfa: AdminHeld<'t, Mfa> = flow.advance();
         self.remove_second_factors_in(&mut mfa).await?;
         let cooldown: AdminHeld<'t, Cooldown> = mfa.advance();
         self.cooldowns.delete_account_in(cooldown.auth()).await?;

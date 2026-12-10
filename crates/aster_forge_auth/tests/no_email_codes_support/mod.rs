@@ -13,8 +13,8 @@ use aster_forge_auth::credentials::{
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, AdminChange, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
-    FlowPolicy, FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminChange, Admission, EmailCodePolicy, FlowAudit, FlowError,
+    FlowMail, FlowPolicy, FlowStores, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
@@ -72,7 +72,7 @@ impl AccountHooks for NoEmailCodes {
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
         _profile: &(),
-        _flow: MailFlow,
+        _what: Admission,
     ) -> impl Future<Output = Result<bool, Never>> + Send {
         std::future::ready(Ok(false))
     }

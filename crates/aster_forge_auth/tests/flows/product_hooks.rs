@@ -47,7 +47,7 @@ impl AccountHooks for Hooks {
         _txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
         _profile: &(),
-        _flow: MailFlow,
+        _what: Admission,
     ) -> Result<bool, HookFailed> {
         self.0.admissions_entered.fetch_add(1, Ordering::SeqCst);
         let gate = self.0.admission_gate.lock().expect("gate").clone();
@@ -85,7 +85,8 @@ impl AccountHooks for Hooks {
             | FlowMail::SecondFactorRemoved(_)
             | FlowMail::AddressInUse(_)
             | FlowMail::EmailChanged(_)
-            | FlowMail::SignInMethodAdded(_) => serde_json::json!({}),
+            | FlowMail::SignInMethodAdded(_)
+            | FlowMail::AccountClaimed(_) => serde_json::json!({}),
             FlowMail::ExternalMailStep(step) => serde_json::json!({
                 "link": step.link().expose(),
                 "expires_at": step.expires_at().timestamp(),
@@ -105,6 +106,7 @@ impl AccountHooks for Hooks {
             FlowMail::EmailCode(_) => MailTemplateCode::new("email_code"),
             FlowMail::ExternalMailStep(_) => MailTemplateCode::new("external_mail_step"),
             FlowMail::SignInMethodAdded(_) => MailTemplateCode::new("sign_in_method_added"),
+            FlowMail::AccountClaimed(_) => MailTemplateCode::new("account_claimed"),
         };
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {

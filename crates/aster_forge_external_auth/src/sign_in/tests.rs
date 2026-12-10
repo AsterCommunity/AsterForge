@@ -13,8 +13,8 @@ use aster_forge_auth::credentials::{
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, AdminChange, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminChange, Admission, EmailCodePolicy, FlowAudit, FlowMail,
+    FlowPolicy, FlowStores, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::stage::{Account as AccountStage, Flow, Holder, Identity};
@@ -50,6 +50,7 @@ use crate::testing::{Backend, NoProduct, lock, seed_accounts};
 
 mod link;
 mod mail_step;
+mod prepared;
 #[cfg(feature = "database-container-tests")]
 mod race;
 
@@ -64,6 +65,10 @@ struct State {
     provider_locks: AtomicUsize,
     /// The mails the flows composed: their kind, recipient, link and pending id.
     mails: Mutex<Vec<Sent>>,
+    /// While set, the product refuses every claim (`admits_in` with a claim).
+    refuse_claims: std::sync::atomic::AtomicBool,
+    /// The identity store `remove_credentials_in` deletes through, as a product's would.
+    identities: std::sync::OnceLock<crate::store::ExternalIdentityStore>,
     /// While set, the first `account_created_in` tells `reached` and waits for `release`.
     pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
@@ -110,9 +115,11 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
         _profile: &(),
-        _flow: MailFlow,
+        what: Admission,
     ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(true))
+        let refused =
+            matches!(what, Admission::Claim(_)) && self.0.refuse_claims.load(Ordering::SeqCst);
+        std::future::ready(Ok(!refused))
     }
 
     fn flow_mail(
@@ -127,13 +134,24 @@ impl AccountHooks for Product {
                 link: Some(step.link().expose().to_owned()),
                 pending: Some(step.pending().to_owned()),
             },
+            FlowMail::AccountClaimed(_) => Sent {
+                kind: "account_claimed",
+                to: mail.recipient().to_owned(),
+                link: None,
+                pending: None,
+            },
             FlowMail::SignInMethodAdded(_) => Sent {
                 kind: "sign_in_method_added",
                 to: mail.recipient().to_owned(),
                 link: None,
                 pending: None,
             },
-            _ => return Err(Failed),
+            _ => Sent {
+                kind: "other",
+                to: mail.recipient().to_owned(),
+                link: None,
+                pending: None,
+            },
         };
         let row = MailOutboxCreate {
             idempotency_key: mail.idempotency_key().clone(),
@@ -173,12 +191,18 @@ impl AccountHooks for Product {
         std::future::ready(Ok(false))
     }
 
-    fn remove_credentials_in(
+    async fn remove_credentials_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        txn: &AuthTxn<'_, Identity>,
         _account: &Account,
-    ) -> impl Future<Output = Result<(), Failed>> + Send {
-        std::future::ready(Ok(()))
+    ) -> Result<(), Failed> {
+        if let Some(identities) = self.0.identities.get() {
+            identities
+                .delete_account_in(txn)
+                .await
+                .map_err(|_| Failed)?;
+        }
+        Ok(())
     }
 
     fn account_deleted_in(
@@ -241,7 +265,7 @@ impl AccountHooks for Product {
         _actor: Option<AccountId>,
         _target: &Account,
     ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+        std::future::ready(Ok(true))
     }
 
     fn may_release_name_in(
@@ -260,7 +284,7 @@ impl AccountHooks for Product {
         _target: &Account,
         _change: &AdminChange<'_>,
     ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+        std::future::ready(Ok(true))
     }
 
     fn is_retryable(&self, _error: &Failed) -> bool {
@@ -293,6 +317,10 @@ fn open_policy() -> ProviderPolicy {
         allowed_domains: None,
         authoritative_domains: vec!["corp.example".to_owned()],
         trusted_tenant: false,
+        claims: Some(crate::flow::ClaimSource {
+            kind: crate::flow::IdKind::OidcSub,
+            issuer: "https://idp.example".to_owned(),
+        }),
     }
 }
 
@@ -301,6 +329,8 @@ struct World {
     product: Product,
     flows: ExternalFlows<Product>,
     accounts: AccountStore,
+    /// The verifier the flows hash with, for an administrator's temporary password.
+    passwords: aster_forge_auth::credentials::CredentialVerifier<UsernamePolicy>,
 }
 
 /// The tables of the accounts, their flows (verification, mail, audit) and external auth.
@@ -413,6 +443,7 @@ async fn world_with_token_clock(db: DatabaseConnection, token_clock: Arc<dyn Tim
         .expect("verifier");
     let product = Product::default();
     *product.0.policy.lock().expect("policy") = Some(open_policy());
+    let passwords = verifier.clone();
     let (account_flows, _worker) = AccountFlows::new(
         stores,
         verifier,
@@ -434,11 +465,13 @@ async fn world_with_token_clock(db: DatabaseConnection, token_clock: Arc<dyn Tim
         Arc::new(product.clone()),
         UsernamePolicy::ASCII_4_TO_16,
     );
+    let _set = product.0.identities.set(flows.stores.identities.clone());
     World {
         db,
         product,
         flows,
         accounts,
+        passwords,
     }
 }
 
@@ -483,6 +516,7 @@ fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthPr
         email_verified: verified,
         display_name: Some("Alice Example".to_owned()),
         preferred_username: Some("alice".to_owned()),
+        claim_id: None,
     }
 }
 
@@ -743,6 +777,7 @@ async fn contract(backend: Backend) {
     Box::pin(a_callback_is_taken_once_in_its_browser(backend)).await;
     Box::pin(mail_step::contract(backend)).await;
     Box::pin(link::contract(backend)).await;
+    Box::pin(prepared::contract(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

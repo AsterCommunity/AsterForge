@@ -46,6 +46,9 @@ pub struct ProviderPolicy {
     /// Whether it is a single-tenant directory trusted for its authoritative domains (Microsoft
     /// Entra ID with one tenant): it vouches for those addresses without a verified flag.
     pub trusted_tenant: bool,
+    /// The kind and issuer of the ids it reports for claiming prepared accounts:
+    /// [`crate::provider::claim_source`] of its configuration (`None`: it can't claim).
+    pub claims: Option<crate::flow::ClaimSource>,
 }
 
 /// How much a sign-in's claims vouch for the address they report.

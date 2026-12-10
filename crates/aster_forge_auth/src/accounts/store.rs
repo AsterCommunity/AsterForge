@@ -17,9 +17,8 @@ use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
 };
-#[cfg(feature = "flows")]
 use super::model::EmailStanding;
-use super::model::{Account, LoginAccount, NewAccount, NewRow, NewStanding};
+use super::model::{Account, LoginAccount, NewAccount, NewRow};
 use super::rows;
 use crate::credentials::PasswordHash;
 use crate::shared::setting::RegistrationWindow;
@@ -196,7 +195,7 @@ impl AccountStore {
             };
         let window_end = self.window_end(claimed_at)?;
         let registration_ends =
-            matches!(new.standing, NewStanding::AwaitingActivation).then_some(window_end);
+            matches!(new.standing, EmailStanding::AwaitingActivation).then_some(window_end);
         Ok(
             match rows::insert(&auth.transaction(), &self.clock, new, registration_ends).await? {
                 rows::Insert::Inserted(account, now) => {

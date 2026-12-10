@@ -193,6 +193,21 @@ async fn exchange_github(
     Ok(profile)
 }
 
+/// GitHub's claim ids: its numeric `id`, only with the default subject claim, under the namespace
+/// its profiles carry.
+pub(super) fn claim_source(
+    provider: &ExternalAuthProviderConfig,
+) -> Result<Option<crate::flow::ClaimSource>> {
+    let config = github_oauth2_config(provider);
+    if config.subject_claim.as_deref() != Some("id") {
+        return Ok(None);
+    }
+    Ok(Some(crate::flow::ClaimSource {
+        kind: crate::flow::IdKind::GithubId,
+        issuer: super::oauth2::identity_namespace(&config)?,
+    }))
+}
+
 fn github_oauth2_config(provider: &ExternalAuthProviderConfig) -> ExternalAuthProviderConfig {
     let mut provider = provider.clone();
     provider.provider_kind = ExternalAuthProviderKind::GitHub;
@@ -307,6 +322,32 @@ mod tests {
             #[cfg(any(feature = "oauth2", feature = "oidc"))]
             outbound_http_client: None,
         }
+    }
+
+    /// GitHub's numeric id claims, under the namespace its profiles carry; a configured subject
+    /// claim (a login can be renamed and reused) can't.
+    #[test]
+    fn github_ids_claim_only_with_the_default_subject() {
+        let source = claim_source(&provider())
+            .expect("source")
+            .expect("GitHub claims");
+        assert_eq!(source.kind, crate::flow::IdKind::GithubId);
+        let userinfo = serde_json::json!({ "id": 42, "login": "octo" });
+        let profile = super::super::oauth2::profile_from_userinfo(
+            &github_oauth2_config(&provider()),
+            &userinfo,
+        )
+        .expect("profile");
+        assert_eq!(profile.identity_namespace, source.issuer);
+        assert_eq!(
+            profile.claim_id.map(|id| (id.kind, id.id)),
+            Some((crate::flow::IdKind::GithubId, "42".to_owned()))
+        );
+        let by_login = ExternalAuthProviderConfig {
+            subject_claim: Some("login".to_owned()),
+            ..provider()
+        };
+        assert_eq!(claim_source(&by_login).expect("source"), None);
     }
 
     #[test]

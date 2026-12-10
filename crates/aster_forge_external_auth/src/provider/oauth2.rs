@@ -19,7 +19,10 @@ use crate::{
     Result,
 };
 use crate::{
-    flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile},
+    flow::{
+        ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile, ExternalId,
+        IdKind,
+    },
     provider::{
         ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
         ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
@@ -429,8 +432,18 @@ pub(super) fn profile_from_userinfo(
         aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 
+    let identity_namespace = identity_namespace(provider)?;
+    // GitHub's numeric `id`, and only with the default subject claim: a configured claim, and
+    // every generic OAuth2 provider, can't claim (design §2.7).
+    let claim_id = (provider.provider_kind == ExternalAuthProviderKind::GitHub
+        && provider.subject_claim.as_deref() == Some("id"))
+    .then(|| ExternalId {
+        kind: IdKind::GithubId,
+        issuer: identity_namespace.clone(),
+        id: subject.clone(),
+    });
     Ok(ExternalAuthProfile {
-        identity_namespace: identity_namespace(provider)?,
+        identity_namespace,
         subject,
         email,
         email_verified: extract_claim_bool(
@@ -452,10 +465,11 @@ pub(super) fn profile_from_userinfo(
                 .as_deref()
                 .unwrap_or("preferred_username"),
         )),
+        claim_id,
     })
 }
 
-fn identity_namespace(provider: &ExternalAuthProviderConfig) -> Result<String> {
+pub(super) fn identity_namespace(provider: &ExternalAuthProviderConfig) -> Result<String> {
     if let Some(issuer) = provider
         .issuer_url
         .as_deref()

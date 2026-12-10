@@ -308,6 +308,19 @@ cutover: stop old instances before the new one migrates. (#139)
   `account_created_in` hook, `AccountEvent::{CreatedThroughProvider, ProvenThroughProvider}`.
   **Breaking for the unreleased API:** the new required hook; products drop
   `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`.
+- **Accounts prepared in advance (#230, K9)** — `ExternalFlows::create_prepared_in` creates an
+  account awaiting its claim by `ClaimMethod::{ExternalId, AuthoritativeEmail}`, checked under the
+  provider's exclusive lock (`claim_method_workable` answers the form first); a new identity whose
+  driver-reported claim id (`ExternalAuthProfile::claim_id`, `provider::claim_source`: OIDC and
+  Google `sub`, GitHub `id`, single-tenant Entra `oid`) or authoritative address matches claims it
+  (`SignedInHow::Claimed`, `FlowMail::AccountClaimed`, `AccountEvent::Claimed`). "Reset sign-in"
+  (`AdminChange::ResetSignIn`) removes every way in and prepares the account; a temporary password
+  and a deletion remove the preparation; `AccountFlows::recover_in` is the offline recovery. New
+  table `aster_forge_external_auth_prepared_sign_ins` (entry `m20261203_000004`).
+  **Breaking for the unreleased API:** `administer_in` and `delete_account_in` take
+  `&impl AdminSteps` (`NoSteps`, or `ExternalFlows::steps`/`steps_for`); `admits_in` takes an
+  `Admission` (`Mail(MailFlow)` or `Claim(ClaimKind)`); `ExternalAuthProfile` gains `claim_id`
+  and `ProviderPolicy` gains `claims`; `FlowError::ClaimUnworkable`; `AdminAction::ResetSignIn`.
 - **External mail step and link page (#230, #148)** — `ExternalFlows::request_email_verification`
   mails a link confirming an address the provider doesn't vouch for (reading no account; per
   identity and per address one a minute and three a day; the pending flow kept alive 15 minutes

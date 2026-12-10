@@ -32,6 +32,8 @@ mod identifiers;
 pub(crate) mod identities;
 #[cfg(feature = "migrations")]
 mod migrations;
+#[cfg(feature = "flows")]
+pub(crate) mod prepared;
 
 #[cfg(all(test, feature = "migrations"))]
 mod tests;
@@ -43,7 +45,7 @@ pub use identities::{
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 
-pub(crate) use entity::{identity, login_flow, pending_flow};
+pub(crate) use entity::{identity, login_flow, pending_flow, prepared_sign_in};
 #[cfg(any(feature = "flows", feature = "migrations"))]
 pub(crate) use flows::ExternalAuthFlowStore;
 

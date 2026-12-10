@@ -146,3 +146,37 @@ pub(crate) mod pending_flows {
     pub(crate) const EXPIRES_AT_INDEX: &str =
         "idx_aster_forge_external_auth_pending_flows_expires_at";
 }
+
+/// Accounts prepared in advance, waiting for their claim (K9).
+pub(crate) mod prepared_sign_ins {
+    /// Table name.
+    pub(crate) const TABLE: &str = "aster_forge_external_auth_prepared_sign_ins";
+    /// Account id column, the key (and a key to the account table).
+    pub(crate) const ACCOUNT_ID: &str = "account_id";
+    /// The prepared sign-in's key to the account table.
+    pub(crate) const ACCOUNT_KEY: &str =
+        "fk_aster_forge_external_auth_prepared_sign_ins_account_id";
+    /// Claim method column.
+    pub(crate) const METHOD: &str = "method";
+    /// Provider column (the authoritative-email method's provider).
+    pub(crate) const PROVIDER_ID: &str = "provider_id";
+    /// Id kind column (the external-id method's).
+    pub(crate) const ID_KIND: &str = "id_kind";
+    /// Issuer column (both methods).
+    pub(crate) const IDENTITY_NAMESPACE: &str = "identity_namespace";
+    /// External id column (the external-id method's).
+    pub(crate) const EXTERNAL_ID: &str = "external_id";
+    /// Every column, in table order.
+    #[cfg(test)]
+    pub(crate) const COLUMNS: &[&str] = &[
+        ACCOUNT_ID,
+        METHOD,
+        PROVIDER_ID,
+        ID_KIND,
+        IDENTITY_NAMESPACE,
+        EXTERNAL_ID,
+    ];
+    /// Unique index: one prepared account per external id.
+    pub(crate) const EXTERNAL_ID_INDEX: &str =
+        "idx_aster_forge_external_auth_prepared_sign_ins_external_id";
+}

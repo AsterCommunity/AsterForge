@@ -38,6 +38,10 @@ pub(in crate::accounts) enum RowWrite<'a> {
     Rename(&'a str),
     /// The account changed its own password: its hash, no change due.
     OwnPassword(&'a PasswordHash),
+    /// "Reset sign-in": no password, no change due, nothing pending, awaiting a claim.
+    ResetSignIn,
+    /// A claim through an external identity, without a proof of the address: assumed.
+    ClaimedAssumed,
     /// The address an email change awaits confirmation for, or none.
     PendingEmail(Option<&'a str>),
     /// Another address, nothing pending: proven by its mailbox (`proven_at`), or assumed (an
@@ -116,6 +120,26 @@ pub(in crate::accounts) async fn write(
                             .col_expr(Column::EmailProvenAt, Expr::value(*proven_at))
                     }
                 }
+                RowWrite::ResetSignIn => update
+                    .col_expr(Column::PasswordHash, Expr::value(Option::<String>::None))
+                    .col_expr(Column::MustChangePassword, Expr::value(false))
+                    .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None))
+                    .col_expr(
+                        Column::EmailStanding,
+                        Expr::value(StandingKind::AwaitingClaim.as_str()),
+                    )
+                    .col_expr(
+                        Column::EmailProvenAt,
+                        Expr::value(Option::<DateTime<Utc>>::None),
+                    )
+                    .col_expr(
+                        Column::RegistrationExpiresAt,
+                        Expr::value(Option::<DateTime<Utc>>::None),
+                    ),
+                RowWrite::ClaimedAssumed => update.col_expr(
+                    Column::EmailStanding,
+                    Expr::value(StandingKind::Assumed.as_str()),
+                ),
                 RowWrite::OwnPassword(hash) => update
                     .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
                     .col_expr(Column::MustChangePassword, Expr::value(false)),

@@ -26,7 +26,9 @@ async fn run(
         else {
             panic!("live");
         };
-        let done = flows.administer_in(held, changes, &"admin").await?;
+        let done = flows
+            .administer_in(held, changes, &NoSteps, &"admin")
+            .await?;
         Ok((done.outcome(), done.done().to_vec()))
     })
     .await
@@ -275,7 +277,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
                     panic!("live");
                 };
                 let done = flows
-                    .administer_in(locked, &[AdminChange::Rename(&name)], &"admin")
+                    .administer_in(locked, &[AdminChange::Rename(&name)], &NoSteps, &"admin")
                     .await?;
                 held.notify_one();
                 release.notified().await;
@@ -301,7 +303,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
                 panic!("live");
             };
             let done = flows
-                .administer_in(locked, &[AdminChange::Rename(&name)], &"admin")
+                .administer_in(locked, &[AdminChange::Rename(&name)], &NoSteps, &"admin")
                 .await?;
             Ok::<_, FlowError<HookFailed>>(done.outcome())
         })
@@ -317,6 +319,45 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
             .expect("second")
             .expect("an answer, not an error"),
         AdminOutcome::UsernameTaken
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// "Reset sign-in" stands alone in its batch, is refused for a disabled account, and without the
+/// external flows' steps can't be claimed: rolled back ([`FlowError::ClaimUnworkable`]), the
+/// account as it was. A recovery's batch (enable, activate, a temporary password) applies.
+pub(super) async fn a_reset_of_the_sign_in_needs_its_steps(backend: Backend) {
+    use aster_forge_auth::flows::ClaimKind;
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "proven", "active").await;
+    seed(&world.db, 2, "proven", "disabled").await;
+    let (flows, _worker) = world.flows();
+    let reset = AdminChange::ResetSignIn(ClaimKind::ExternalId);
+    assert!(matches!(
+        run(&world, &flows, 1, &[reset, AdminChange::EndSessions]).await,
+        Err(FlowError::ConflictingChanges)
+    ));
+    assert!(matches!(
+        run(&world, &flows, 1, &[reset]).await,
+        Err(FlowError::ClaimUnworkable)
+    ));
+    let account = find_account(&world, 1).await;
+    assert!(
+        matches!(account.standing(), EmailStanding::Proven { .. }),
+        "rolled back"
+    );
+    assert_eq!(account.session_version().value(), 1);
+    assert_eq!(
+        run(&world, &flows, 2, &[reset]).await.expect("run").0,
+        AdminOutcome::Refused
+    );
+    assert_eq!(
+        admin_events(&world.audits().await),
+        [AccountEvent::AdministrationRefused(
+            AdminAction::ResetSignIn
+        )]
     );
     world.db.close().await.expect("close");
     database.cleanup().await;

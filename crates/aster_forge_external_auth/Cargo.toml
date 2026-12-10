@@ -140,7 +140,7 @@ oauth2 = [
 ]
 github = ["oauth2"]
 google = ["oidc"]
-microsoft = ["oidc"]
+microsoft = ["oidc", "dep:base64"]
 qq = ["oauth2"]
 # The `aster_forge_external_auth_*` tables (domain `com.astercosm.forge.external_auth`): the public
 # `ExternalIdentityStore` (reads and deletes) and the crate-private link, sign-in and flow stores

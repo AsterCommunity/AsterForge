@@ -86,6 +86,12 @@ pub enum FlowError<E> {
     /// A product hook failed.
     #[error("a product hook failed")]
     Hook(#[source] E),
+    /// The claim method of a prepared account, or of a reset of its sign-in, no longer works
+    /// under the provider's exclusive lock (the provider off, no authority for the address, the id
+    /// linked meanwhile): rolled back. Products check the method first, unlocked, to answer the
+    /// administrator (`aster_forge_external_auth`'s `ExternalFlows::claim_method_workable`).
+    #[error("the claim method no longer works")]
+    ClaimUnworkable,
     /// The policy does not take the flow: registering with an activation mail while password
     /// sign-in is off. The product offers no local registration then.
     #[error("the flow is switched off")]
@@ -124,7 +130,8 @@ impl<E> FlowError<E> {
             | Self::Disabled
             | Self::ConflictingChanges
             | Self::AddressTakenMeanwhile
-            | Self::NotAwaitingActivation => false,
+            | Self::NotAwaitingActivation
+            | Self::ClaimUnworkable => false,
             #[cfg(feature = "mfa")]
             Self::Mfa(crate::mfa::MfaStoreError::Database(error)) => error.is_retryable(),
             #[cfg(feature = "mfa")]
