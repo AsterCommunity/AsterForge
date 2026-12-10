@@ -1,0 +1,159 @@
+//! The account's state: every stored dimension a transition reads, as one value.
+
+use chrono::{DateTime, Utc};
+
+use crate::accounts::{Account, AccountStatus, EmailStanding};
+use crate::tokens::Restriction;
+
+/// An account as the lifecycle sees it: none yet, live, or deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum State {
+    /// No account: before a creation, or a name whose account is gone.
+    Absent,
+    /// A live account.
+    Live(Live),
+    /// A deleted account: only its name is left.
+    Deleted(DeletedName),
+}
+
+/// What a deleted account keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeletedName {
+    /// Its name stays reserved (the row keeps it).
+    Reserved,
+    /// Its name was released (`~<id>`).
+    Released,
+}
+
+/// A live account's dimensions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Live {
+    /// Whether an administrator lets it be used.
+    pub status: AccountStatus,
+    /// Who stands behind its address, with the registration window of one awaiting activation.
+    pub standing: Standing,
+    /// Its local password.
+    pub password: Password,
+    /// Whether an email change awaits confirmation.
+    pub pending_email: bool,
+    /// Whether its access review is due.
+    pub review_due: bool,
+}
+
+/// [`EmailStanding`] with the registration window an account awaiting activation has, judged at
+/// one moment (the lock's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Standing {
+    /// Registered and not activated yet.
+    AwaitingActivation(Window),
+    /// Nobody ever vouched for the address.
+    Unchecked,
+    /// The instance's rules accepted the address without a mail to it.
+    Assumed,
+    /// The owner proved the address.
+    Proven,
+}
+
+/// The registration window of an account awaiting activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Window {
+    /// It runs.
+    Open,
+    /// It ended (at or before the moment the state was judged at).
+    Ended,
+    /// None: an imported account awaiting activation.
+    None,
+}
+
+/// The local password, with whether a change is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Password {
+    /// No local password.
+    None,
+    /// A password, no change due.
+    Set,
+    /// A password, and a change due (`Restriction::MustChangePassword`).
+    Temporary,
+    /// No password, yet a change due: an import or a required change of a passwordless account
+    /// leaves it so.
+    NoneMustChange,
+}
+
+impl Password {
+    pub(crate) const fn of(has_password: bool, must_change: bool) -> Self {
+        match (has_password, must_change) {
+            (false, false) => Self::None,
+            (true, false) => Self::Set,
+            (true, true) => Self::Temporary,
+            (false, true) => Self::NoneMustChange,
+        }
+    }
+
+    /// Whether a change is due.
+    #[must_use]
+    pub const fn must_change(self) -> bool {
+        matches!(self, Self::Temporary | Self::NoneMustChange)
+    }
+
+    /// Whether a local password is set.
+    #[must_use]
+    pub const fn is_set(self) -> bool {
+        matches!(self, Self::Set | Self::Temporary)
+    }
+}
+
+impl Live {
+    /// `account`'s dimensions, its window judged at `now` (the lock's time, or for a check before
+    /// the lock, the time it is made at).
+    #[must_use]
+    pub fn of(account: &Account, now: DateTime<Utc>) -> Self {
+        let standing = match account.standing() {
+            EmailStanding::AwaitingActivation => {
+                Standing::AwaitingActivation(match account.registration_expires_at() {
+                    None => Window::None,
+                    Some(end) if end <= now => Window::Ended,
+                    Some(_) => Window::Open,
+                })
+            }
+            EmailStanding::Unchecked => Standing::Unchecked,
+            EmailStanding::Assumed => Standing::Assumed,
+            EmailStanding::Proven { .. } => Standing::Proven,
+        };
+        Self {
+            status: account.status(),
+            standing,
+            password: Password::of(account.has_password(), account.must_change_password()),
+            pending_email: account.has_pending_email(),
+            review_due: account.access_review_due(),
+        }
+    }
+
+    /// Whether the account may sign in and keep sessions: active, and not awaiting activation.
+    #[must_use]
+    pub const fn may_sign_in(&self) -> bool {
+        matches!(self.status, AccountStatus::Active)
+            && !matches!(self.standing, Standing::AwaitingActivation(_))
+    }
+
+    /// The restriction of a session issued now: a due password change first, then a due access
+    /// review.
+    #[must_use]
+    pub const fn restriction(&self) -> Restriction {
+        if self.password.must_change() {
+            Restriction::MustChangePassword
+        } else if self.review_due {
+            Restriction::ReviewAccess
+        } else {
+            Restriction::None
+        }
+    }
+
+    /// Whether the account awaits activation inside a running window.
+    #[must_use]
+    pub const fn registration_pending(&self) -> bool {
+        matches!(
+            self.standing,
+            Standing::AwaitingActivation(Window::Open | Window::Ended)
+        )
+    }
+}

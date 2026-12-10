@@ -8,10 +8,12 @@ use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_db::{DatabaseErrorKind, DbError};
 
 use super::error::FlowError;
+use super::execute::Executed;
 use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner};
-use crate::accounts::{AccountLock, AccountStore, AccountStoreError, ExpiredHold};
-use crate::stage::{Cooldown, NoAccount, Open, Token};
+use crate::accounts::lifecycle::{self, Decision, Event, Live, Need, Reason, Refusal, State};
+use crate::accounts::{AccountLock, AccountStoreError, ExpiredHold};
+use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AuthConnection, AuthTxn};
 
 /// At most this many passes of `limit` placeholders a run deletes.
@@ -351,10 +353,19 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(Outcome::Skipped);
         };
+        let event = |renamed, remove| Event::RemoveUnactivated {
+            named: named.is_some(),
+            renamed,
+            remove,
+        };
         let Some(id) = named else {
-            AccountStore::delete_hold_in(&auth, &hold.username)
+            let Decision::Next(transition) = lifecycle::next(State::Absent, &event(false, None))
+            else {
+                return Err(Abort::Failed(FlowError::LifecycleMismatch));
+            };
+            self.execute_unheld_in(&auth, &hold.username, &transition.effects)
                 .await
-                .map_err(accounts)?;
+                .map_err(Abort::Failed)?;
             return Ok(Outcome::Released);
         };
         // Waits for an activation, a delivery or an administrator that holds the account: none
@@ -367,53 +378,46 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::Skipped);
         };
         aster_forge_db::pause_point!("unactivated.locked");
-        if locked.account().username() != hold.username {
-            // Renamed since the read: this hold is not its name's.
-            return Ok(Outcome::Skipped);
-        }
-        if !AccountStore::window_passed(&locked) {
-            if AccountStore::registration_pending(&locked) {
-                // Never free a name while its account's window runs.
-                return Ok(Outcome::Skipped);
+        let renamed = locked.account().username() != hold.username;
+        let state = State::Live(Live::of(locked.account(), locked.locked_at()));
+        let mut remove = None;
+        let transition = loop {
+            match lifecycle::next(state, &event(renamed, remove)) {
+                Decision::Need(Need::RemoveUnactivated) => {
+                    progress.reach(Stage::Product);
+                    let account = locked.account().clone();
+                    remove = Some(
+                        self.hooks
+                            .remove_unactivated_in(locked.auth(), &account)
+                            .await
+                            .map_err(|error| Abort::Skip(id, FlowError::Hook(error)))?,
+                    );
+                }
+                Decision::Next(transition) => break transition,
+                Decision::Refused(Refusal {
+                    reason: Reason::Kept,
+                    ..
+                }) => return Err(Abort::Kept),
+                Decision::Refused(_) => return Ok(Outcome::Skipped),
+                Decision::Need(_) => return Err(Abort::Failed(FlowError::LifecycleMismatch)),
             }
-            // Activated (or never awaiting): the account keeps the name.
-            AccountStore::delete_hold_in(locked.auth(), &hold.username)
-                .await
-                .map_err(accounts)?;
-            return Ok(Outcome::Released);
+        };
+        let removal = matches!(transition.state, State::Absent);
+        if removal {
+            progress.reach(Stage::Forge);
         }
-        let account = locked.account().clone();
-        progress.reach(Stage::Product);
-        if !self
-            .hooks
-            .remove_unactivated_in(locked.auth(), &account)
+        match self
+            .execute_in(locked, None, &transition.effects, None)
             .await
-            .map_err(|error| Abort::Skip(id, FlowError::Hook(error)))?
         {
-            return Err(Abort::Kept);
-        }
-        progress.reach(Stage::Forge);
-        let cooling = locked.advance::<Cooldown>();
-        self.cooldowns
-            .delete_account_in(cooling.auth())
-            .await
-            .map_err(FlowError::Cooldowns)?;
-        let token = cooling.advance::<Token>();
-        self.tokens
-            .delete_account_in(token.auth())
-            .await
-            .map_err(FlowError::Tokens)?;
-        match AccountStore::remove_unactivated_in(&token).await {
-            Ok(true) => {}
-            Ok(false) => return Err(Abort::Gone),
-            Err(error) if refused(&error) => {
-                return Err(Abort::Skip(id, FlowError::Accounts(error)));
+            Ok(Executed::Removed(true)) => Ok(Outcome::Removed),
+            Ok(Executed::Removed(false)) => Err(Abort::Gone),
+            Ok(Executed::Kept { .. }) => Ok(Outcome::Released),
+            Ok(Executed::Deleted(_)) => Err(Abort::Failed(FlowError::LifecycleMismatch)),
+            Err(FlowError::Accounts(error)) if removal && refused(&error) => {
+                Err(Abort::Skip(id, FlowError::Accounts(error)))
             }
-            Err(error) => return Err(Abort::Failed(FlowError::Accounts(error))),
+            Err(error) => Err(Abort::Failed(error)),
         }
-        AccountStore::delete_hold_in(token.auth(), &hold.username)
-            .await
-            .map_err(accounts)?;
-        Ok(Outcome::Removed)
     }
 }

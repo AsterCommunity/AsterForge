@@ -1,5 +1,6 @@
 //! Changing your own password (47, 2026-12-10): [`AccountFlows::change_password`].
 
+use crate::accounts::lifecycle::AccountEvent;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use super::activation::PasswordCheck;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
+use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner};
 use crate::credentials::NewPasswordHash;

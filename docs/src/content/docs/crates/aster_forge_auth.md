@@ -785,6 +785,283 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 **产品要删掉的配置**：`auto_link_verified_email_enabled`（Drive、Ygg 的 provider 表）删除，不再按地址自动关联；`auto_provision_enabled` 改名为 `account_creation`（`true` → `Immediate`，`false` → `AfterMailConfirmation`）；`require_email_verified` 不再需要（是否担保由 Forge 按声明和权威域名判断）。
 
+## 账号生命周期（`accounts::lifecycle`，#676）
+
+账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱、待复核）和能改变它的每个事件（`Event`）由一个纯函数 `lifecycle::next(state, &event)` 决定，它是转移表唯一的一份。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。执行器是唯一的写入者，按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写。
+
+下表由 `next` 生成（`ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1` 重新生成；测试 `the_table_in_the_docs_is_the_code_s` 比对），不手写。
+
+<!-- lifecycle-table:start -->
+
+#### Administer: RequirePasswordChange
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: None | → password NoneMustChange; write RequirePasswordChange; sessions Every; audit admin_password_change_required |
+| live: Set | → password Temporary; write RequirePasswordChange; sessions Every; audit admin_password_change_required |
+| live: Temporary / NoneMustChange | state unchanged; write RequirePasswordChange; sessions Every; audit admin_password_change_required |
+
+#### Administer: TemporaryPassword(Keep)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, None / Set / NoneMustChange | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, Temporary | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Disabled | refused: NotForThisAccount; audit admin_temporary_password_set_refused |
+
+#### Administer: TemporaryPassword(Remove)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, None / Set / NoneMustChange | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, Temporary | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Disabled | refused: NotForThisAccount; audit admin_temporary_password_set_refused |
+
+#### Administer: Status(Active)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active | refused: NothingToDo |
+| live: Disabled | → Active; write Status(Active); sessions Every; audit admin_enabled |
+
+#### Administer: Status(Disabled)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active | → Disabled; write Status(Disabled); sessions Every; links [PasswordReset]; audit admin_disabled |
+| live: Disabled | refused: NothingToDo |
+
+#### Administer: EndSessions
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | state unchanged; sessions Every; audit admin_sessions_ended |
+
+#### Administer: Activate
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | → Assumed; write Activate; audit admin_activated |
+| live: Unchecked / Assumed / Proven | refused: NothingToDo |
+
+#### Administer: RemoveSecondFactor (some removed)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | state unchanged; sessions Every; second factors removed; audit admin_second_factor_removed with notice SecondFactorRemoved |
+
+#### Administer: RemoveSecondFactor (none there)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: NothingToDo |
+
+#### Administer: Rename (the name is free)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged; write Rename; audit admin_renamed |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) | refused: AwaitsActivation |
+
+#### Administer: Rename (the name is the account's)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(None) / Unchecked / Assumed / Proven | refused: NothingToDo |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) | refused: AwaitsActivation |
+
+#### Administer: Rename (the name is taken)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(None) / Unchecked / Assumed / Proven | refused: UsernameTaken |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) | refused: AwaitsActivation |
+
+#### Administer: Email (the address is free)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Assumed, pending false | state unchanged; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Assumed, pending true | → pending email false; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: Unchecked / Proven, pending false | → Assumed; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+| live: Unchecked / Proven, pending true | → Assumed, → pending email false; write AssumedEmail; sessions Every; links [PasswordReset, EmailChange]; audit admin_email_changed with notice EmailChanged |
+
+#### Administer: Email (the address is the account's)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: NothingToDo |
+
+#### Administer: Email (the address is taken)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: EmailTaken |
+
+#### Administer: any change the product declines
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: ProductRefused; audit admin_password_change_required_refused |
+
+#### Delete, the name reserved
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | → Deleted(Reserved); sessions Delete; second factors removed; allowances cleared; links [All]; hooks [RemoveCredentials, AccountDeleted]; audit admin_deleted; end MarkDeleted { release_name: false } |
+
+#### Delete, the name released
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | → Deleted(Released); sessions Delete; second factors removed; allowances cleared; links [All]; hooks [RemoveCredentials, AccountDeleted]; audit admin_deleted; end MarkDeleted { release_name: true } |
+
+#### Delete, declined by the product
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: ProductRefused; audit admin_deleted_refused |
+
+#### ReleaseName
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: AlreadyReleased |
+| Deleted(Reserved) | → Deleted(Released); audit admin_name_released; end ReleaseName |
+| any live | refused: NoAccount |
+
+#### ReleaseName, declined by the product
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: ProductRefused; audit admin_name_released_refused |
+| Deleted(Reserved) | refused: ProductRefused; audit admin_name_released_refused |
+| any live | refused: NoAccount |
+
+#### RemoveUnactivated: no live account has the name
+
+| State | Outcome |
+| --- | --- |
+| Absent | state unchanged; end ReleaseHold |
+| Deleted(Released) | refused: Skipped |
+| Deleted(Reserved) | refused: Skipped |
+| live: AwaitingActivation(Ended) | needs RemoveUnactivated |
+| live: AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged; end ReleaseHold |
+| live: AwaitingActivation(Open) | refused: Skipped |
+
+#### RemoveUnactivated: the account named, its window over, removal asked
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: Skipped |
+| Deleted(Released) | refused: Skipped |
+| Deleted(Reserved) | refused: Skipped |
+| live: AwaitingActivation(Ended) | needs RemoveUnactivated |
+| live: AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged; end ReleaseHold |
+| live: AwaitingActivation(Open) | refused: Skipped |
+
+#### RemoveUnactivated: the product removes it
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: Skipped |
+| Deleted(Released) | refused: Skipped |
+| Deleted(Reserved) | refused: Skipped |
+| live: AwaitingActivation(Ended) | → Absent; allowances cleared; links [All]; end Remove |
+| live: AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged; end ReleaseHold |
+| live: AwaitingActivation(Open) | refused: Skipped |
+
+#### RemoveUnactivated: the product keeps it
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: Skipped |
+| Deleted(Released) | refused: Skipped |
+| Deleted(Reserved) | refused: Skipped |
+| live: AwaitingActivation(Ended) | refused: Kept |
+| live: AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged; end ReleaseHold |
+| live: AwaitingActivation(Open) | refused: Skipped |
+
+#### RemoveUnactivated: the account was renamed meanwhile
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: Skipped |
+| Deleted(Released) | refused: Skipped |
+| Deleted(Reserved) | refused: Skipped |
+| any live | refused: Skipped |
+
+#### FinishAccessReview
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: review false | refused: NothingToDo |
+| live: review true | → review due false; write FinishAccessReview |
+
+<!-- lifecycle-table:end -->
+
 ## 威胁模型
 
 本节划定 auth 防什么、不防什么，是审查 auth 的边界。"依据"一列指向实现或测试；改动机制时同步更新对应的行。

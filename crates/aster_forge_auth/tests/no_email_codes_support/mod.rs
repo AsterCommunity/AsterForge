@@ -4,6 +4,7 @@
 //! every other hook refuses (no profile, not admitted, may not), and composing a mail or an audit
 //! entry is unreachable.
 
+use aster_forge_auth::accounts::lifecycle::AdminChange;
 use std::sync::Arc;
 
 use aster_forge_audit::AuditLogCreate;
@@ -13,8 +14,8 @@ use aster_forge_auth::credentials::{
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, AdminChange, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
-    FlowPolicy, FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowError, FlowMail, FlowPolicy,
+    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};

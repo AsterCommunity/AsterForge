@@ -184,6 +184,7 @@ mod email_change;
 #[cfg(feature = "mfa")]
 mod email_codes;
 mod error;
+mod execute;
 mod hooks;
 mod password;
 mod policy;
@@ -197,15 +198,15 @@ mod worker;
 
 pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
 pub use activation::Activation;
-pub use admin::{AdminAction, AdminChange, AdminOutcome, Administered, OtherWaysIn};
-pub use deletion::{AccountDeletion, NameAfterDeletion, NameRelease};
+pub use admin::{AdminOutcome, Administered};
+pub use deletion::{AccountDeletion, NameRelease};
 pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRequest};
 #[cfg(feature = "mfa")]
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{
-    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, CodeMail, ExternalStepMail,
-    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
+    AccountHooks, AddressNotice, AuditedAccount, CodeMail, ExternalStepMail, FlowAudit, FlowMail,
+    LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
@@ -220,6 +221,8 @@ pub use reset::{PasswordReset, ResetDone, ResetPreview};
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
 
+#[cfg(doc)]
+use crate::accounts::lifecycle::{AdminChange, OtherWaysIn};
 use queue::{Pushed, Queue, Request, Target};
 
 /// The second factors the administration removes ([`AdminChange::RemoveSecondFactor`]): the

@@ -1,14 +1,13 @@
 //! The password reset by a mailed link: [`AccountFlows::preview_password_reset`] and
 //! [`AccountFlows::confirm_password_reset`].
 
+use crate::accounts::lifecycle::AccountEvent;
 use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 
 use super::deliver::{eligible, fresh_key};
 use super::error::FlowError;
-use super::hooks::{
-    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, MailFlow, NoticeMail,
-};
+use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, MailFlow, NoticeMail};
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AccountLock, AccountStore, Held};

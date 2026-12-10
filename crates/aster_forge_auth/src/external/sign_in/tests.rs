@@ -1,6 +1,7 @@
 //! The external sign-in kernel (K7) on `SQLite`, `PostgreSQL` and `MySQL`: what a callback decides,
 //! the provider's lock, the silent proof, and two first callbacks at once.
 
+use crate::accounts::lifecycle::AdminChange;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -10,8 +11,8 @@ use crate::credentials::{
     PasswordHashRuntime,
 };
 use crate::flows::{
-    AccountFlows, AccountHooks, AdminChange, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
+    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::{Account as AccountStage, Flow, Holder, Identity};

@@ -2,171 +2,19 @@
 //! administrator's lock, with the product's say ([`AccountHooks::may_administer_in`]), the
 //! session version, the reset links, the notices and the audit: [`AccountFlows::administer_in`].
 
-use aster_forge_validation::email::NormalizedEmail;
-use aster_forge_validation::identity::username::Username;
-
-use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{
-    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, NoticeMail,
-};
-use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
+use super::execute::Executed;
+use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner, SecondFactors};
-use crate::accounts::{Account, AccountStatus, AddressWrite, AdminHeld, EmailStanding, Renamed};
-use crate::credentials::NewPasswordHash;
-use crate::stage::{Identity, Mfa, Token};
-use crate::verification::VerificationSubject;
-use aster_forge_utils::idempotency_key::IdempotencyKey;
-
-/// An administrative change of an account, for [`AccountFlows::administer_in`]. Exhaustive: the
-/// product's `may_administer_in` matches every change, so a new one is a compile error there, not
-/// a change it allows unread.
-#[derive(Clone, Copy, Debug)]
-pub enum AdminChange<'a> {
-    /// A password change is due: the account is signed out everywhere (its session version
-    /// moves), its next sessions are restricted to the change (`Restriction::MustChangePassword`;
-    /// `PasswordChangeProof` takes them, nothing else does), and a launcher gets no bearer
-    /// session.
-    RequirePasswordChange,
-    /// A temporary password the administrator chose, hashed outside the lock by the product's
-    /// verifier ([`CredentialVerifier::hash_new_password`](crate::credentials::CredentialVerifier::hash_new_password),
-    /// within the password limit a sign-in checks, so the account can't be locked by an over-long
-    /// one): set, a password change due, signed out everywhere, every
-    /// outstanding reset link ended, and the "password changed" notice mailed.
-    /// [`OtherWaysIn::Remove`] also removes what gives access without a sign-in. The standing
-    /// stays: an account awaiting activation still can't sign in, so batch
-    /// [`AdminChange::Activate`] with it. A disabled account is refused.
-    TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
-    /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
-    /// link. Already in that status: nothing to do.
-    Status(AccountStatus),
-    /// "Sign out everywhere": the session version moves.
-    EndSessions,
-    /// An account awaiting activation becomes assumed (an administrator waives the proof of the
-    /// address) and leaves its registration window. Any other: nothing to do.
-    Activate,
-    /// The account's second factors are removed (its TOTP secret, an enrolment, its recovery
-    /// codes), the session version moves and a notice is mailed. None: nothing to do.
-    RemoveSecondFactor,
-    /// Another username, claimed exactly as a registration claims one: a name another account
-    /// (live or deleted) has, or a registration holds, is taken. An account awaiting activation
-    /// is not renamed (its name is held for its registration window): activate it first.
-    Rename(&'a Username),
-    /// Another address, claimed by a locking read (another live account's is
-    /// [`AdminOutcome::EmailTaken`]): assumed (an administrator can waive the proof, not supply
-    /// it; an account awaiting activation keeps that standing), nothing pending, every
-    /// session ended, the reset and email-change links ended, a notice to the former address
-    /// ([`FlowMail::EmailChanged`]).
-    Email(&'a NormalizedEmail),
-}
-
-/// With [`AdminChange::TemporaryPassword`]: whether the account keeps the other ways in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OtherWaysIn {
-    /// Passkeys, app passwords, linked logins stay.
-    Keep,
-    /// Removed, as on the reset of an unproven account
-    /// ([`AccountHooks::remove_credentials_in`]); second factors stay.
-    Remove,
-}
-
-/// Which administrative change, for the audit ([`AccountEvent::Administered`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AdminAction {
-    /// [`AdminChange::RequirePasswordChange`].
-    RequirePasswordChange,
-    /// [`AdminChange::TemporaryPassword`].
-    TemporaryPassword,
-    /// [`AdminChange::Status`] to active.
-    Enable,
-    /// [`AdminChange::Status`] to disabled.
-    Disable,
-    /// [`AdminChange::EndSessions`].
-    EndSessions,
-    /// [`AdminChange::Activate`].
-    Activate,
-    /// [`AdminChange::RemoveSecondFactor`].
-    RemoveSecondFactor,
-    /// [`AdminChange::Rename`].
-    Rename,
-    /// [`AdminChange::Email`].
-    Email,
-    /// The account's deletion ([`AccountFlows::delete_account_in`]).
-    Delete,
-    /// The release of a deleted account's name ([`AccountFlows::release_deleted_name_in`]).
-    ReleaseName,
-}
-
-impl AdminAction {
-    /// A stable `snake_case` name for logs, metrics labels and audit actions.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::RequirePasswordChange => "admin_password_change_required",
-            Self::TemporaryPassword => "admin_temporary_password_set",
-            Self::Enable => "admin_enabled",
-            Self::Disable => "admin_disabled",
-            Self::EndSessions => "admin_sessions_ended",
-            Self::Activate => "admin_activated",
-            Self::RemoveSecondFactor => "admin_second_factor_removed",
-            Self::Rename => "admin_renamed",
-            Self::Email => "admin_email_changed",
-            Self::Delete => "admin_deleted",
-            Self::ReleaseName => "admin_name_released",
-        }
-    }
-
-    /// The name of its refusal ([`AccountEvent::AdministrationRefused`]).
-    #[must_use]
-    pub const fn refused_as_str(self) -> &'static str {
-        match self {
-            Self::RequirePasswordChange => "admin_password_change_required_refused",
-            Self::TemporaryPassword => "admin_temporary_password_set_refused",
-            Self::Enable => "admin_enabled_refused",
-            Self::Disable => "admin_disabled_refused",
-            Self::EndSessions => "admin_sessions_ended_refused",
-            Self::Activate => "admin_activated_refused",
-            Self::RemoveSecondFactor => "admin_second_factor_removed_refused",
-            Self::Rename => "admin_renamed_refused",
-            Self::Email => "admin_email_changed_refused",
-            Self::Delete => "admin_deleted_refused",
-            Self::ReleaseName => "admin_name_released_refused",
-        }
-    }
-
-    /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 11] = [
-        Self::RequirePasswordChange,
-        Self::TemporaryPassword,
-        Self::Enable,
-        Self::Disable,
-        Self::EndSessions,
-        Self::Activate,
-        Self::RemoveSecondFactor,
-        Self::Rename,
-        Self::Email,
-        Self::Delete,
-        Self::ReleaseName,
-    ];
-}
-
-impl AdminChange<'_> {
-    /// The change's action.
-    #[must_use]
-    pub const fn action(&self) -> AdminAction {
-        match self {
-            Self::RequirePasswordChange => AdminAction::RequirePasswordChange,
-            Self::TemporaryPassword(..) => AdminAction::TemporaryPassword,
-            Self::Status(AccountStatus::Active) => AdminAction::Enable,
-            Self::Status(AccountStatus::Disabled) => AdminAction::Disable,
-            Self::EndSessions => AdminAction::EndSessions,
-            Self::Activate => AdminAction::Activate,
-            Self::RemoveSecondFactor => AdminAction::RemoveSecondFactor,
-            Self::Rename(_) => AdminAction::Rename,
-            Self::Email(_) => AdminAction::Email,
-        }
-    }
-}
+use crate::AccountId;
+#[cfg(doc)]
+use crate::accounts::lifecycle::OtherWaysIn;
+use crate::accounts::lifecycle::{
+    self, AccountEvent, AddressCheck, AdminAction, AdminBatch, AdminChange, Decision, Effects,
+    Event, Live, NameClaim, Need, Reason, State,
+};
+use crate::accounts::{AdminHeld, Held, Renamed};
+use crate::stage::{Identity, Mfa};
 
 /// What [`AccountFlows::administer_in`] did, for the whole batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,92 +97,6 @@ impl<'t> Administered<'t> {
     }
 }
 
-/// The order a batch is applied in, whatever order the product gave: the status and the
-/// activation first (the checks of the later changes read the account as they leave it), then
-/// the name, the address, the password, the second factors and the sessions.
-const fn rank(change: &AdminChange<'_>) -> u8 {
-    match change {
-        AdminChange::Status(_) => 0,
-        AdminChange::Activate => 1,
-        AdminChange::Rename(_) => 2,
-        AdminChange::Email(_) => 3,
-        AdminChange::TemporaryPassword(..) => 4,
-        AdminChange::RequirePasswordChange => 5,
-        AdminChange::RemoveSecondFactor => 6,
-        AdminChange::EndSessions => 7,
-    }
-}
-
-/// Refuses a batch that names one kind of change twice, or a temporary password together with
-/// disabling (it is refused for a disabled account).
-fn check_batch<E>(changes: &[AdminChange<'_>]) -> Result<(), FlowError<E>> {
-    for (index, change) in changes.iter().enumerate() {
-        if changes[..index]
-            .iter()
-            .any(|earlier| rank(earlier) == rank(change))
-        {
-            return Err(FlowError::ConflictingChanges);
-        }
-    }
-    let disables = changes
-        .iter()
-        .any(|change| matches!(change, AdminChange::Status(AccountStatus::Disabled)));
-    let temporary = changes
-        .iter()
-        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)));
-    if disables && temporary {
-        return Err(FlowError::ConflictingChanges);
-    }
-    Ok(())
-}
-
-/// The notice a change mails.
-#[derive(Clone, Copy)]
-enum Notice {
-    PasswordChanged,
-    SecondFactorRemoved,
-    /// To the former address.
-    EmailChanged,
-}
-
-impl Notice {
-    /// The notice's mail: to `account`'s address, or for [`Self::EmailChanged`] to `former`, the
-    /// address the account had before the batch.
-    const fn mail<'a>(
-        self,
-        account: &'a Account,
-        former: &'a str,
-        key: &'a IdempotencyKey,
-    ) -> FlowMail<'a> {
-        match self {
-            Self::PasswordChanged => FlowMail::PasswordChanged(NoticeMail { account, key }),
-            Self::SecondFactorRemoved => FlowMail::SecondFactorRemoved(NoticeMail { account, key }),
-            Self::EmailChanged => FlowMail::EmailChanged(AddressNotice {
-                account,
-                to: former,
-                key,
-            }),
-        }
-    }
-
-    const fn of(change: &AdminChange<'_>) -> Option<Self> {
-        match change {
-            AdminChange::TemporaryPassword(..) => Some(Self::PasswordChanged),
-            AdminChange::RemoveSecondFactor => Some(Self::SecondFactorRemoved),
-            AdminChange::Email(_) => Some(Self::EmailChanged),
-            _ => None,
-        }
-    }
-}
-
-/// How the checks before any write judged a batch.
-enum Checked<'c, 'a> {
-    /// Write these changes, in this order.
-    Write(Vec<&'c AdminChange<'a>>),
-    /// Nothing is written: this is the batch's answer (a refused change named for its audit).
-    Stop(AdminOutcome, Option<AdminAction>),
-}
-
 impl<H: AccountHooks> AccountFlows<H> {
     /// Makes `changes` to the account `held` locks (`AccountStore::lock_for_admin`, with the
     /// recency the product asks for: `Recent` for a temporary password, say), all or nothing, in
@@ -364,257 +126,143 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// transaction so it rolls back.
     pub async fn administer_in<'t>(
         &self,
-        mut held: AdminHeld<'t>,
+        held: AdminHeld<'t>,
         changes: &[AdminChange<'_>],
         context: &H::Context,
     ) -> Result<Administered<'t>, FlowError<H::Error>> {
         let inner = &self.inner;
-        check_batch(changes)?;
-        let mut refused = Vec::new();
-        for change in changes {
-            if !inner
-                .hooks
-                .may_administer_in(held.auth(), held.actor(), held.target(), change)
-                .await
-                .map_err(FlowError::Hook)?
-            {
-                refused.push(change.action());
-            }
-        }
-        if !refused.is_empty() {
-            return inner.refuse_administration(held, &refused, context).await;
-        }
-        let ordered = match inner.check_in(&held, changes).await? {
-            Checked::Write(ordered) => ordered,
-            Checked::Stop(AdminOutcome::Refused, refused) => {
-                return inner
-                    .refuse_administration(held, refused.as_slice(), context)
-                    .await;
-            }
-            Checked::Stop(outcome, _) => {
-                return Ok(Administered {
-                    held: held.advance(),
-                    outcome,
-                    done: Vec::new(),
-                    mailed: false,
-                });
+        let (mut held, actor) = held.into_parts();
+        let state = State::Live(Live::of(held.account(), held.locked_at()));
+        let mut batch = AdminBatch::new(changes);
+        let decided = loop {
+            match lifecycle::next(state, &Event::Administer(batch.clone())) {
+                // Nothing can refuse the batch any more: the row is written first, then the
+                // second factors removed, and whether any were there decides the rest.
+                Decision::Need(Need::RemoveSecondFactors) => break None,
+                Decision::Need(need) => inner.learn_in(&held, actor, &mut batch, need).await?,
+                decision => break Some(decision),
             }
         };
-        let former = held.target().email().to_owned();
-        for change in &ordered {
-            inner.write_target_in(&mut held, change).await?;
-        }
-        inner.finish_in(held, ordered, &former, context).await
-    }
-}
-
-impl<H: AccountHooks> Inner<H> {
-    /// The checks before any write, in the canonical order, on the account as the earlier
-    /// changes of the batch leave it.
-    async fn check_in<'c, 'a>(
-        &self,
-        held: &AdminHeld<'_>,
-        changes: &'c [AdminChange<'a>],
-    ) -> Result<Checked<'c, 'a>, FlowError<H::Error>> {
-        let mut ordered: Vec<&AdminChange<'_>> = changes.iter().collect();
-        ordered.sort_by_key(|change| rank(change));
-        let target = held.target();
-        let mut status = target.status();
-        let mut pending = matches!(target.standing(), EmailStanding::AwaitingActivation)
-            && target.registration_expires_at().is_some();
-        let mut awaiting = matches!(target.standing(), EmailStanding::AwaitingActivation);
-        let mut write = Vec::with_capacity(ordered.len());
-        for change in ordered {
-            match change {
-                AdminChange::Status(to) => {
-                    if status == *to {
-                        continue;
-                    }
-                    status = *to;
-                }
-                AdminChange::Activate => {
-                    if !awaiting {
-                        continue;
-                    }
-                    awaiting = false;
-                    pending = false;
-                }
-                AdminChange::Rename(username) => {
-                    // A registration's name is held until its window ends; moving the hold would
-                    // wait on the removal's hold lock while holding the account (the removal locks
-                    // them the other way round).
-                    if pending {
-                        return Ok(Checked::Stop(AdminOutcome::AwaitsActivation, None));
-                    }
-                    match self.accounts.claim_name_in(held, username).await? {
-                        Renamed::Done => {}
-                        Renamed::Same => continue,
-                        Renamed::Taken => {
-                            return Ok(Checked::Stop(AdminOutcome::UsernameTaken, None));
-                        }
-                    }
-                }
-                AdminChange::Email(address) => {
-                    if held.target().email() == address.as_str() {
-                        continue;
-                    }
-                    if self.accounts.address_taken_in(held, address).await? {
-                        return Ok(Checked::Stop(AdminOutcome::EmailTaken, None));
-                    }
-                }
-                AdminChange::TemporaryPassword(..) => {
-                    if status == AccountStatus::Disabled {
-                        return Ok(Checked::Stop(
-                            AdminOutcome::Refused,
-                            Some(AdminAction::TemporaryPassword),
-                        ));
-                    }
-                }
-                AdminChange::RequirePasswordChange
-                | AdminChange::RemoveSecondFactor
-                | AdminChange::EndSessions => {}
-            }
-            write.push(change);
-        }
-        Ok(if write.is_empty() {
-            Checked::Stop(AdminOutcome::NothingToDo, None)
+        let removing_asked = decided.is_none();
+        let (outcome, effects) = if let Some(decision) = decided {
+            outcome_of(decision)?
         } else {
-            Checked::Write(write)
-        })
-    }
-
-    /// The account-stage write of `change`, if it has one.
-    async fn write_target_in(
-        &self,
-        held: &mut AdminHeld<'_>,
-        change: &AdminChange<'_>,
-    ) -> Result<(), FlowError<H::Error>> {
-        let accounts = &self.accounts;
-        match change {
-            AdminChange::RequirePasswordChange => accounts.require_password_change_in(held).await?,
-            AdminChange::TemporaryPassword(hash, _) => {
-                accounts
-                    .set_temporary_password_in(held, hash.hash())
-                    .await?;
-            }
-            AdminChange::Status(to) => accounts.set_status_in(held, *to).await?,
-            AdminChange::Activate => accounts.activate_in(held).await?,
-            AdminChange::Rename(username) => accounts.rename_in(held, username).await?,
-            AdminChange::Email(address) => {
-                if accounts.set_email_in(held, address, false).await? == AddressWrite::Taken {
-                    return Err(FlowError::AddressTakenMeanwhile);
+            let mut removing = batch.clone();
+            removing.set_second_factors_removed(true);
+            outcome_of(lifecycle::next(state, &Event::Administer(removing)))?
+        };
+        let former = held.account().email().to_owned();
+        inner.write_account_in(&mut held, &effects).await?;
+        let mut mfa = held.advance();
+        let effects = if removing_asked {
+            let removed = inner.remove_second_factors_in(&mut mfa).await?;
+            batch.set_second_factors_removed(removed);
+            match outcome_of(lifecycle::next(state, &Event::Administer(batch)))? {
+                (AdminOutcome::Done, again) if again.writes.len() == effects.writes.len() => again,
+                // Only the removal, and nothing to remove: nothing was written.
+                (AdminOutcome::NothingToDo, _) if effects.writes.is_empty() => {
+                    return Ok(Administered {
+                        held: AdminHeld::from_parts(mfa.advance(), actor),
+                        outcome: AdminOutcome::NothingToDo,
+                        done: Vec::new(),
+                        mailed: false,
+                    });
                 }
+                _ => return Err(FlowError::LifecycleMismatch),
             }
-            AdminChange::EndSessions | AdminChange::RemoveSecondFactor => {}
-        }
-        Ok(())
-    }
-
-    /// What follows the account-stage writes, in the lock order: the second factors, the session
-    /// version once, the reset links, the credentials, then each written change's notice and
-    /// audit.
-    async fn finish_in<'t>(
-        &self,
-        held: AdminHeld<'t>,
-        mut written: Vec<&AdminChange<'_>>,
-        former: &str,
-        context: &H::Context,
-    ) -> Result<Administered<'t>, FlowError<H::Error>> {
-        let mut mfa: AdminHeld<'t, Mfa> = held.advance();
-        if written
-            .iter()
-            .any(|change| matches!(change, AdminChange::RemoveSecondFactor))
-            && !self.remove_second_factors_in(&mut mfa).await?
-        {
-            written.retain(|change| !matches!(change, AdminChange::RemoveSecondFactor));
-            if written.is_empty() {
-                return Ok(Administered {
-                    held: mfa.advance(),
-                    outcome: AdminOutcome::NothingToDo,
-                    done: Vec::new(),
-                    mailed: false,
-                });
-            }
-        }
-        if written
-            .iter()
-            .any(|change| !matches!(change, AdminChange::Activate | AdminChange::Rename(_)))
-        {
-            self.accounts.bump_session_version(&mut mfa).await?;
-        }
-        let token: AdminHeld<'t, Token> = mfa.advance();
-        if written.iter().any(|change| {
-            matches!(
-                change,
-                AdminChange::TemporaryPassword(..)
-                    | AdminChange::Status(AccountStatus::Disabled)
-                    | AdminChange::Email(_)
-            )
-        }) {
-            let subject = VerificationSubject::account_of(token.auth())?;
-            self.tokens
-                .revoke_in(token.auth(), &PASSWORD_RESET, &subject)
-                .await?;
-        }
-        // A new address: the pending change was cleared with it, its link goes too.
-        if written
-            .iter()
-            .any(|change| matches!(change, AdminChange::Email(_)))
-        {
-            let subject = VerificationSubject::account_of(token.auth())?;
-            self.tokens
-                .revoke_in(token.auth(), &EMAIL_CHANGE, &subject)
-                .await?;
-        }
-        let identity: AdminHeld<'t, Identity> = token.advance();
-        if written.iter().any(|change| {
-            matches!(
-                change,
-                AdminChange::TemporaryPassword(_, OtherWaysIn::Remove)
-            )
-        }) {
-            self.hooks
-                .remove_credentials_in(identity.auth(), identity.target())
-                .await
-                .map_err(FlowError::Hook)?;
-        }
-        let mut mailed = false;
-        let mut done = Vec::with_capacity(written.len());
-        for change in written {
-            let action = change.action();
-            let key = fresh_key(action.as_str())?;
-            if let Some(notice) = Notice::of(change) {
-                let mail = notice.mail(identity.target(), former, &key);
-                self.queue_mail_in(identity.auth(), &mail, context).await?;
-                mailed = true;
-            }
-            self.audit_in(
-                identity.auth(),
-                &FlowAudit {
-                    event: AccountEvent::Administered(action),
-                    account: AuditedAccount::Live(identity.target()),
-                    actor: identity.actor(),
-                    repeat: false,
-                    key: &key,
-                },
-                context,
-            )
-            .await?;
-            done.push(action);
-        }
+        } else {
+            effects
+        };
+        let Executed::Kept { held, mailed } = inner
+            .execute_rest_in(mfa, actor, &former, &effects, Some(context))
+            .await?
+        else {
+            return Err(FlowError::LifecycleMismatch);
+        };
+        let done = if outcome == AdminOutcome::Done {
+            administered(&effects)
+        } else {
+            Vec::new()
+        };
         Ok(Administered {
-            held: identity,
-            outcome: AdminOutcome::Done,
+            held: AdminHeld::from_parts(held, actor),
+            outcome,
             done,
             mailed,
         })
+    }
+}
+
+/// A batch's decision as its outcome and what it writes (a refusal: its audits only).
+fn outcome_of<E>(decision: Decision<'_>) -> Result<(AdminOutcome, Effects<'_>), FlowError<E>> {
+    Ok(match decision {
+        Decision::Next(transition) => (AdminOutcome::Done, transition.effects),
+        Decision::Refused(refusal) => {
+            let outcome = match refusal.reason {
+                Reason::ConflictingChanges => return Err(FlowError::ConflictingChanges),
+                Reason::ProductRefused | Reason::NotForThisAccount => AdminOutcome::Refused,
+                Reason::UsernameTaken => AdminOutcome::UsernameTaken,
+                Reason::EmailTaken => AdminOutcome::EmailTaken,
+                Reason::AwaitsActivation => AdminOutcome::AwaitsActivation,
+                _ => AdminOutcome::NothingToDo,
+            };
+            let effects = Effects {
+                audits: refusal.audits,
+                ..Effects::default()
+            };
+            (outcome, effects)
+        }
+        Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+    })
+}
+
+impl<H: AccountHooks> Inner<H> {
+    /// Learns what deciding the batch needs, under the administrator's lock.
+    async fn learn_in(
+        &self,
+        held: &Held<'_>,
+        actor: Option<AccountId>,
+        batch: &mut AdminBatch<'_>,
+        need: Need,
+    ) -> Result<(), FlowError<H::Error>> {
+        let changes = batch.changes();
+        match (need, changes.get(need_index(need))) {
+            (Need::MayAdminister(index), Some(change)) => {
+                let allowed = self
+                    .hooks
+                    .may_administer_in(held.auth(), actor, held.account(), change)
+                    .await
+                    .map_err(FlowError::Hook)?;
+                batch.set_allowed(index, allowed);
+            }
+            (Need::ClaimName(index), Some(AdminChange::Rename(username))) => {
+                let claim = match self.accounts.claim_name_in(held, username).await? {
+                    Renamed::Same => NameClaim::Same,
+                    Renamed::Taken => NameClaim::Taken,
+                    Renamed::Done => NameClaim::Free,
+                };
+                batch.set_claim(index, claim);
+            }
+            (Need::CheckAddress(index), Some(AdminChange::Email(address))) => {
+                let check = if held.account().email() == address.as_str() {
+                    AddressCheck::Same
+                } else if self.accounts.address_taken_in(held, address).await? {
+                    AddressCheck::Taken
+                } else {
+                    AddressCheck::Free
+                };
+                batch.set_address(index, check);
+            }
+            _ => return Err(FlowError::LifecycleMismatch),
+        }
+        Ok(())
     }
 
     /// Removes the target's second factors, if the product has Forge's: whether any was there.
     #[cfg(feature = "mfa")]
     pub(super) async fn remove_second_factors_in(
         &self,
-        held: &mut AdminHeld<'_, Mfa>,
+        held: &mut Held<'_, Mfa>,
     ) -> Result<bool, FlowError<H::Error>> {
         match &self.second_factors {
             SecondFactors::Mfa(store) => {
@@ -630,59 +278,29 @@ impl<H: AccountHooks> Inner<H> {
     #[cfg(not(feature = "mfa"))]
     pub(super) fn remove_second_factors_in(
         &self,
-        _held: &mut AdminHeld<'_, Mfa>,
+        _held: &mut Held<'_, Mfa>,
     ) -> impl Future<Output = Result<bool, FlowError<H::Error>>> {
         let SecondFactors::None(_) = &self.second_factors;
         std::future::ready(Ok(false))
     }
+}
 
-    /// Records each refused change, with nothing else written.
-    async fn refuse_administration<'t>(
-        &self,
-        held: AdminHeld<'t>,
-        refused: &[AdminAction],
-        context: &H::Context,
-    ) -> Result<Administered<'t>, FlowError<H::Error>> {
-        let held: AdminHeld<'t, Identity> = held.advance();
-        for &action in refused {
-            self.audit_admin_in(
-                held.auth(),
-                AccountEvent::AdministrationRefused(action),
-                AuditedAccount::Live(held.target()),
-                held.actor(),
-                context,
-            )
-            .await?;
-        }
-        Ok(Administered {
-            held,
-            outcome: AdminOutcome::Refused,
-            done: Vec::new(),
-            mailed: false,
+/// The index of the batch's change a need is about.
+const fn need_index(need: Need) -> usize {
+    match need {
+        Need::MayAdminister(index) | Need::ClaimName(index) | Need::CheckAddress(index) => index,
+        _ => usize::MAX,
+    }
+}
+
+/// The changes a transition writes, as its audits name them.
+fn administered(effects: &Effects<'_>) -> Vec<AdminAction> {
+    effects
+        .audits
+        .iter()
+        .filter_map(|audit| match audit.event {
+            AccountEvent::Administered(action) => Some(action),
+            _ => None,
         })
-    }
-
-    /// Audits an administrative event `event` of `account` by `actor`, under its own key.
-    pub(super) async fn audit_admin_in<S>(
-        &self,
-        auth: &crate::AuthTxn<'_, S>,
-        event: AccountEvent,
-        account: AuditedAccount<'_>,
-        actor: Option<crate::AccountId>,
-        context: &H::Context,
-    ) -> Result<(), FlowError<H::Error>> {
-        let key = fresh_key(event.as_str())?;
-        self.audit_in(
-            auth,
-            &FlowAudit {
-                event,
-                account,
-                actor,
-                repeat: false,
-                key: &key,
-            },
-            context,
-        )
-        .await
-    }
+        .collect()
 }

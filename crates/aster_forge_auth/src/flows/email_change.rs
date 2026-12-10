@@ -3,6 +3,7 @@
 //! [`AccountFlows::request_email_change`], [`AccountFlows::resend_email_change`],
 //! [`AccountFlows::cancel_email_change`], [`AccountFlows::confirm_email_change`].
 
+use crate::accounts::lifecycle::AccountEvent;
 use std::time::Duration;
 
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
@@ -11,8 +12,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{
-    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, LinkMail,
-    MailFlow,
+    AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow,
 };
 use super::policy::purpose;
 use super::{AccountFlows, Inner};
