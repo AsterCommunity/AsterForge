@@ -1,5 +1,7 @@
 //! Contract tests for client policy: proxy and pinned-DNS precedence, idle-read timers,
 //! TLS trust roots and hostname validation, and blocking-factory identity selection.
+#[path = "policy/idle_read.rs"]
+mod idle_read;
 mod support;
 
 #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
@@ -84,66 +86,6 @@ async fn explicit_proxy_and_pinned_dns_have_an_order_independent_boundary() {
         );
     }
 }
-#[tokio::test]
-async fn idle_read_timer_does_not_become_a_whole_download_deadline() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = [0; 1024];
-        assert!(socket.read(&mut buf).await.unwrap() > 0);
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
-        for byte in b"body" {
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            socket.write_all(&[*byte]).await.unwrap();
-        }
-    });
-    let client = support::builder()
-        .no_proxy()
-        .without_total_timeout()
-        .read_timeout(Duration::from_millis(100))
-        .build()
-        .unwrap();
-    assert_eq!(
-        client.get(url).send().await.unwrap().text().await.unwrap(),
-        "body"
-    );
-    task.await.unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = [0; 1024];
-        assert!(socket.read(&mut buf).await.unwrap() > 0);
-        socket
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n")
-            .await
-            .unwrap();
-        tokio::time::sleep(Duration::from_millis(150)).await;
-    });
-    assert!(
-        client
-            .get(url)
-            .send()
-            .await
-            .unwrap()
-            .text()
-            .await
-            .unwrap_err()
-            .is_timeout()
-    );
-    task.await.unwrap();
-    // Upload protocols can explicitly disable the header-read timer and own progress cancellation.
-    let _client = support::builder()
-        .without_read_timeout()
-        .without_total_timeout()
-        .build()
-        .unwrap();
-}
-
 #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 fn certificate() -> (
     reqwest::Certificate,
