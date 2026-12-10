@@ -1849,8 +1849,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - `RefusalReport` and `REFUSAL_REPORT_LINES` (new, public) write a refusal into
     `DbErr::Migration`: the summary, one line per refused item (control characters escaped, so
     a stored value cannot forge a line), at most 100, then how many more. `NameKeyColumnsError`
-    reports through it; its text is unchanged. `aster_forge_auth`'s account import moves onto
-    both in a follow-up.
+    reports through it; its text is unchanged. `aster_forge_auth`'s account import checks its
+    configured names with `is_plain_identifier` (lowercase on top), and the account and TOTP
+    imports write their refusal reports through `RefusalReport`. No visible change: their values
+    were already written escaped, so the report's escaping is defense in depth.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
