@@ -42,9 +42,10 @@ pub fn report_migration_failure(
     );
 }
 
-/// Connects the writer, runs the migrations on it, builds the Forge stores from the verified
-/// result, then attaches the reader. `instance` is the process's runtime id; `clock` is the
-/// process's one clock, which the stores read.
+/// Connects the writer, runs the migrations on it, attaches the reader, then builds the Forge
+/// stores from the verified result (the audit store keeps the handles its writer connects
+/// from). `instance` is the process's runtime id; `clock` is the process's one clock, which the
+/// stores read.
 ///
 /// DB metrics are recorded when the shared recorder has a provider (the `metrics` feature with
 /// Prometheus enabled); otherwise the handles record none.
@@ -75,6 +76,7 @@ pub async fn prepare_database_handles(
             )));
         }
     };
+    let db_handles = writer.attach_reader().await?;
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
     // The audit writer opens its own connection from the handles the store is connected with.
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::schema::ForgeStore>::connect(
@@ -88,7 +90,6 @@ pub async fn prepare_database_handles(
         )
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
 
-    let db_handles = writer.attach_reader().await?;
     Ok(PreparedDatabase {
         handles: db_handles,
         audit,
