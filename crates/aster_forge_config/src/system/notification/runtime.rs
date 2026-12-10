@@ -121,7 +121,7 @@ impl ConfigSyncRuntime {
     /// use tokio_util::sync::CancellationToken;
     ///
     /// aster_forge_config::define_config_registry! {
-    ///     static REGISTRY: ConfigRegistry<Product>;
+    ///     static REGISTRY: ConfigRegistry<Product> = [];
     /// }
     ///
     /// async fn sync(

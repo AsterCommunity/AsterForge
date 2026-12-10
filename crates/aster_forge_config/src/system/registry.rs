@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
 
+mod group;
 mod storage_value;
 
+pub use group::{ConfigGroup, ConfigGroupMember, GroupGrant};
 pub use storage_value::{CheckedValue, CustomValue, StorageValue};
 
 use crate::system::setting::StoredSetting;
@@ -147,7 +149,10 @@ pub type ConfigDependencyValidator<R> =
 /// # use aster_forge_config::system::ConfigVisibility;
 /// # use aster_forge_utils::setting::Switch;
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product>;
+///     static REGISTRY: ConfigRegistry<Product> = [AUTH];
+/// }
+/// aster_forge_config::define_config_group! {
+///     const AUTH: ConfigGroup<Product>;
 ///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
 ///         .i18n("signup_open_label", "signup_open_desc")
 ///         .in_category("auth")
@@ -421,24 +426,37 @@ pub struct ConfigSeedRecord {
 pub struct RegistryId(core::any::TypeId);
 
 /// Static registry of product configuration definitions, of the registry marker type `R`. Built
-/// only by [`define_config_registry!`](crate::define_config_registry), which declares `R` and the
-/// registry's keys ([`ConfigKey<T, R>`](crate::system::ConfigKey)), checks the keys at compile
-/// time and gives the registry its [`RegistryId`].
+/// only by [`define_config_registry!`](crate::define_config_registry), which declares `R`, lists
+/// the [`ConfigGroup`]s that declare the registry's keys ([`ConfigKey<T, R>`](crate::system::ConfigKey)),
+/// checks the keys at compile time and gives the registry its [`RegistryId`].
 ///
 /// No code but the registry's declaration can build a registry of its marker, so none can build
 /// one with another registry's id, not even in the module that declares it:
 ///
 /// ```compile_fail,E0423
 /// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product>;
+///     pub static REGISTRY: ConfigRegistry<Product> = [];
 /// }
 /// static FORGED: aster_forge_config::system::ConfigRegistry<Product> =
 ///     aster_forge_config::system::ConfigRegistry::__from_macro(&Product(()), &[]);
 /// # fn main() {}
 /// ```
+///
+/// (the same call with a marker of one's own compiles: the marker is what fails above)
+///
+/// ```
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product> = [];
+/// }
+/// struct Mine;
+/// static FORGED: aster_forge_config::system::ConfigRegistry<Mine> =
+///     aster_forge_config::system::ConfigRegistry::__from_macro(&Mine, &[]);
+/// # fn main() {}
+/// ```
 pub struct ConfigRegistry<R: 'static> {
     id: RegistryId,
-    declarations: &'static [ConfigDeclaration<R>],
+    groups: &'static [ConfigGroup<R>],
+    len: usize,
 }
 
 impl<R: 'static> std::fmt::Debug for ConfigRegistry<R> {
@@ -446,25 +464,70 @@ impl<R: 'static> std::fmt::Debug for ConfigRegistry<R> {
         formatter
             .debug_struct("ConfigRegistry")
             .field("id", &self.id)
-            .field("declarations", &self.declarations)
+            .field("groups", &self.groups)
+            .field("len", &self.len)
             .finish()
     }
 }
 
 impl<R: 'static> ConfigRegistry<R> {
-    /// The registry [`define_config_registry!`](crate::define_config_registry) builds, its id
-    /// the `TypeId` of its marker `R`. Public only because exported macros expand in the caller's
-    /// crate; call the macro. It takes a marker value, which only the macro's output can make, so
-    /// no other code builds a registry with another registry's id.
+    /// The registry [`define_config_registry!`](crate::define_config_registry) builds over the
+    /// groups it lists, its id the `TypeId` of its marker `R`. Public only because exported
+    /// macros expand in the caller's crate; call the macro. It takes a marker value, which only
+    /// the macro's output can make, so no other code builds a registry with another registry's
+    /// id.
     #[doc(hidden)]
     #[must_use]
-    pub const fn __from_macro(_marker: &R, declarations: &'static [ConfigDeclaration<R>]) -> Self {
+    pub const fn __from_macro(_marker: &R, groups: &'static [ConfigGroup<R>]) -> Self {
+        let mut len = 0;
+        let mut group = 0;
+        while group < groups.len() {
+            len += groups[group].declarations().len();
+            group += 1;
+        }
         Self {
             id: RegistryId(core::any::TypeId::of::<R>()),
-            declarations,
+            groups,
+            len,
+        }
+    }
+
+    /// Every declaration, group by group, in declaration order.
+    fn declarations(&self) -> Declarations<R> {
+        Declarations {
+            groups: self.groups.iter(),
+            current: [].iter(),
+            remaining: self.len,
         }
     }
 }
+
+/// Every declaration of a registry, group by group: an exact-size walk over its groups' slices.
+struct Declarations<R: 'static> {
+    groups: std::slice::Iter<'static, ConfigGroup<R>>,
+    current: std::slice::Iter<'static, ConfigDeclaration<R>>,
+    remaining: usize,
+}
+
+impl<R: 'static> Iterator for Declarations<R> {
+    type Item = &'static ConfigDeclaration<R>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(declaration) = self.current.next() {
+                self.remaining -= 1;
+                return Some(declaration);
+            }
+            self.current = self.groups.next()?.declarations().iter();
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl<R: 'static> ExactSizeIterator for Declarations<R> {}
 
 impl<R: 'static> ConfigRegistry<R> {
     /// This registry's id, which every [`CheckedValue`] it makes carries.
@@ -485,11 +548,11 @@ impl<R: 'static> ConfigRegistry<R> {
         }
     }
 
-    /// Every registered definition, in declaration order.
+    /// Every registered definition: group by group in the order the registry lists them, each
+    /// group's in declaration order.
     #[must_use = "an iterator does nothing unless consumed"]
     pub fn definitions(&self) -> impl ExactSizeIterator<Item = &'static ConfigDefinition> {
-        self.declarations
-            .iter()
+        self.declarations()
             .map(|declaration| &declaration.definition)
     }
 
@@ -519,8 +582,7 @@ impl<R: 'static> ConfigRegistry<R> {
 
     /// The index and the declaration of `key`.
     fn position(&self, key: &str) -> Option<(usize, &'static ConfigDeclaration<R>)> {
-        self.declarations
-            .iter()
+        self.declarations()
             .enumerate()
             .find(|(_, declaration)| declaration.definition.key == key)
     }
@@ -718,9 +780,9 @@ impl<R: 'static> ConfigRegistry<R> {
 
     /// Builds default seed rows from the registry.
     ///
-    /// Defaults are normalized in registry order. If a dependency validator
-    /// consults another config key, that dependency should appear earlier in the
-    /// registry.
+    /// Defaults are normalized in registry order ([`Self::definitions`]). If a dependency
+    /// validator consults another config key, that dependency should appear earlier in the
+    /// registry: in an earlier group, or earlier in the same group.
     ///
     /// # Errors
     ///
@@ -728,7 +790,7 @@ impl<R: 'static> ConfigRegistry<R> {
     /// or dependency validation.
     pub fn default_seed_records(&self) -> Result<Vec<ConfigSeedRecord>> {
         let mut seeded = BTreeMap::<String, String>::new();
-        let mut rows = Vec::with_capacity(self.declarations.len());
+        let mut rows = Vec::with_capacity(self.len);
 
         for definition in self.definitions() {
             let raw = definition.default_storage();
@@ -784,8 +846,8 @@ impl<R: 'static> StoreRegistry for ConfigRegistry<R> {
     }
 
     fn definition_at(&self, index: usize) -> Option<&'static ConfigDefinition> {
-        self.declarations
-            .get(index)
+        self.declarations()
+            .nth(index)
             .map(|declaration| &declaration.definition)
     }
 

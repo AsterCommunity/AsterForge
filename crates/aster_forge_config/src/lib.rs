@@ -187,52 +187,81 @@ pub use error::{
     BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
     ConfigSettingProblem, ConfigValueProblem, LoaderError, Result,
 };
-/// Declares a registry's settings and builds the static [`ConfigRegistry`](system::ConfigRegistry)
-/// over them: the only way to make a [`ConfigKey`](system::ConfigKey) and the only way to build a
-/// registry (#613).
+/// Declares a registry: its marker type and the [`ConfigGroup`](system::ConfigGroup)s that declare
+/// its settings ([`define_config_group!`]), and builds the static
+/// [`ConfigRegistry`](system::ConfigRegistry) over them: the only way to build a registry (#613).
 ///
-/// `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
-/// type `Product`, a zero-sized type whose field is private to a module the macro generates. Each
-/// setting is then a constant: its name, its type, then its stored key and its default, then its
-/// definition's builder methods ([`ConfigDeclaration`](system::ConfigDeclaration)). The macro
-/// declares `pub const SITE_NAME: ConfigKey<String, Product>` and the registry's definition of
-/// it.
+/// `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, auth::AUTH];` declares the
+/// registry and its marker type `Product`, a zero-sized type whose field is private to a module
+/// the macro generates, and grants each listed group the right to declare keys of `Product`
+/// ([`ConfigGroupMember`](system::ConfigGroupMember)). A product declares one group per domain
+/// module, each next to the code that reads it, and lists them here; a small registry lists one
+/// group declared beside it. The registry holds every group's definitions, group by group in the
+/// order listed; duplicate keys across all its groups, and keys that are empty or only
+/// whitespace, do not compile.
 ///
 /// The marker binds a key to its registry: a key reads only `ConfigValueLookup<Product>`, the
 /// cache and snapshots of that registry (`SyncRuntimeConfig<Product>`,
 /// `SyncConfigSnapshot<Product>`), so a setting has one read path,
 /// [`ConfigKey::read`](system::ConfigKey::read), as the type its registry declares. A product
-/// names its cache with one alias, `type RuntimeConfig = SyncRuntimeConfig<Product>;`. Duplicate
-/// keys and keys that are empty or only whitespace do not compile.
+/// names its cache with one alias, `type RuntimeConfig = SyncRuntimeConfig<Product>;`.
 ///
 /// ```
-/// use aster_forge_config::system::{ConfigVisibility, MultilineText, SyncRuntimeConfig};
-/// use aster_forge_utils::setting::Switch;
+/// use aster_forge_config::system::SyncRuntimeConfig;
 ///
-/// aster_forge_config::define_config_registry! {
-///     /// The product's settings.
-///     pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+/// mod settings {
+///     aster_forge_config::define_config_registry! {
+///         /// The product's settings.
+///         pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, auth::AUTH];
+///     }
 ///
-///     /// The site's name.
-///     pub const SITE_NAME: String = ("site_name", String::new)
-///         .in_category("site")
-///         .visible_to(ConfigVisibility::Public);
-///     pub const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
-///     pub const FOOTER: MultilineText = ("footer", MultilineText::default);
+///     pub mod site {
+///         use aster_forge_config::system::{ConfigVisibility, MultilineText};
+///
+///         use super::Product;
+///
+///         aster_forge_config::define_config_group! {
+///             /// The site's settings.
+///             pub const SITE: ConfigGroup<Product>;
+///
+///             /// The site's name.
+///             pub const SITE_NAME: String = ("site_name", String::new)
+///                 .in_category("site")
+///                 .visible_to(ConfigVisibility::Public);
+///             pub const FOOTER: MultilineText = ("footer", MultilineText::default);
+///         }
+///     }
+///
+///     pub mod auth {
+///         use aster_forge_utils::setting::Switch;
+///
+///         use super::Product;
+///
+///         aster_forge_config::define_config_group! {
+///             /// The sign-in settings.
+///             pub const AUTH: ConfigGroup<Product>;
+///
+///             pub const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
+///         }
+///     }
 /// }
-/// type RuntimeConfig = SyncRuntimeConfig<Product>;
+/// type RuntimeConfig = SyncRuntimeConfig<settings::Product>;
 ///
 /// # fn main() {
 /// let cache: std::sync::Arc<RuntimeConfig> =
 ///     RuntimeConfig::load_at_startup(Vec::new()).into_config();
-/// assert!(CONFIG_REGISTRY.contains_key("site_name"));
-/// assert_eq!(SITE_NAME.read(&*cache).unwrap(), "");
+/// assert!(settings::CONFIG_REGISTRY.contains_key("site_name"));
+/// assert!(settings::CONFIG_REGISTRY.contains_key("signup_open"));
+/// assert_eq!(settings::CONFIG_REGISTRY.definitions().len(), 3);
+/// assert_eq!(settings::site::SITE_NAME.read(&*cache).unwrap(), "");
 /// # }
 /// ```
 ///
-/// Declare a registry at module level, as a product does: the macro puts the marker, the keys
+/// Declare a registry at module level, as a product does: the macro puts the marker, the grants
 /// and the registry in a module of their own, which reaches the declaring module's items through
-/// `use super::*` and so cannot see the items of a function body around it.
+/// `use super::*` and so cannot see the items of a function body around it. The listed paths
+/// resolve as from the declaring module (a child module, a `crate::` path, an import), except
+/// that `self::` and `super::` would start one module lower.
 ///
 /// The registry's [`RegistryId`](system::RegistryId) is the marker's `TypeId`: no two registries
 /// share one, and since a registry is built only with a marker value, no code but the registry's
@@ -246,11 +275,14 @@ pub use error::{
 ///     aster_forge_config::system::ConfigKey::new("site_name", String::new);
 /// ```
 ///
-/// Neither does a duplicate key, nor an empty or whitespace-only one:
+/// Neither does a duplicate key, in one group or across two:
 ///
 /// ```compile_fail,E0080
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product>;
+///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+/// }
+/// aster_forge_config::define_config_group! {
+///     const SETTINGS: ConfigGroup<Product>;
 ///     const SETTING: String = ("duplicate", String::new);
 ///     const OTHER: bool = ("duplicate", || false);
 /// }
@@ -259,7 +291,44 @@ pub use error::{
 ///
 /// ```compile_fail,E0080
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product>;
+///     static REGISTRY: ConfigRegistry<Product> = [SITE, AUTH];
+/// }
+/// aster_forge_config::define_config_group! {
+///     const SITE: ConfigGroup<Product>;
+///     const SETTING: String = ("duplicate", String::new);
+/// }
+/// aster_forge_config::define_config_group! {
+///     const AUTH: ConfigGroup<Product>;
+///     const OTHER: bool = ("duplicate", || false);
+/// }
+/// # fn main() {}
+/// ```
+///
+/// (two keys of their own compile:)
+///
+/// ```
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY: ConfigRegistry<Product> = [SITE, AUTH];
+/// }
+/// aster_forge_config::define_config_group! {
+///     const SITE: ConfigGroup<Product>;
+///     const SETTING: String = ("setting", String::new);
+/// }
+/// aster_forge_config::define_config_group! {
+///     const AUTH: ConfigGroup<Product>;
+///     const OTHER: bool = ("other", || false);
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Nor an empty or whitespace-only key:
+///
+/// ```compile_fail,E0080
+/// aster_forge_config::define_config_registry! {
+///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+/// }
+/// aster_forge_config::define_config_group! {
+///     const SETTINGS: ConfigGroup<Product>;
 ///     const SETTING: String = (" \u{3000}", String::new);
 /// }
 /// # fn main() {}
@@ -267,16 +336,13 @@ pub use error::{
 #[macro_export]
 macro_rules! define_config_registry {
     (
-        $(#[$attribute:meta])* $vis:vis static $name:ident: ConfigRegistry<$marker:ident>;
-        $(
-            $(#[$key_attribute:meta])*
-            $key_vis:vis const $key:ident: $setting:ty = ($stored:expr, $default:expr $(,)?)
-                $(.$method:ident($($argument:expr),* $(,)?))*;
-        )*
+        $(#[$attribute:meta])* $vis:vis static $name:ident: ConfigRegistry<$marker:ident> =
+            [$($($group:ident)::+),* $(,)?];
     ) => {
-        // The marker, its keys and its registry live in a module of their own, the only place the
-        // marker's private field is visible: no other code, in this module or any other, can make
-        // a marker value, so none can mint a key or a registry of it. Re-exported below.
+        // The marker, the grants and the registry live in a module of their own, the only place
+        // the marker's private field is visible: no other code, in this module or any other, can
+        // make a marker value, so none can grant a group or build a registry of it. Re-exported
+        // below.
         #[doc(hidden)]
         #[expect(
             non_snake_case,
@@ -295,22 +361,122 @@ macro_rules! define_config_registry {
             )]
             pub struct $marker(());
             $(
-                $(#[$key_attribute])*
-                pub const $key: $crate::system::ConfigKey<$setting, $marker> =
-                    $crate::system::ConfigKey::__declare(&$marker(()), $stored, $default);
+                // The grant to the listed group: its token may mint keys of this registry.
+                impl $crate::system::ConfigGroupMember<$marker> for $($group)::+::GroupToken {
+                    const GRANT: $crate::system::GroupGrant<$marker, Self> =
+                        $crate::system::GroupGrant::__grant(&$marker(()));
+                }
             )*
             $(#[$attribute])*
             pub static $name: $crate::system::ConfigRegistry<$marker> = {
-                const DECLARATIONS: &[$crate::system::ConfigDeclaration<$marker>] =
-                    &[$($key.declaration()$(.$method($($argument),*))*),*];
-                const _: () = $crate::__assert_unique_config_definition_keys(DECLARATIONS);
-                $crate::system::ConfigRegistry::__from_macro(&$marker(()), DECLARATIONS)
+                const GROUPS: &[$crate::system::ConfigGroup<$marker>] = &[$($($group)::+),*];
+                const _: () = $crate::__assert_unique_config_definition_keys(GROUPS);
+                $crate::system::ConfigRegistry::__from_macro(&$marker(()), GROUPS)
             };
         }
-        // The marker and the registry, at the registry's visibility (a glob, in use as soon as either
-        // is); each key at its own. A key the product reads only through its registry is in use,
-        // as the registry declaration uses it.
+        // The marker and the registry, at the registry's visibility (a glob, in use as soon as
+        // either is).
         $vis use $name::*;
+    };
+}
+
+/// Declares settings of a registry, in the module that reads them: a
+/// [`ConfigGroup`](system::ConfigGroup) of [`ConfigKey`](system::ConfigKey)s, which the registry's
+/// [`define_config_registry!`] lists. The only way to make a key.
+///
+/// `pub const AUTH: ConfigGroup<Product>;` names the group and the marker type of its registry
+/// (imported from the registry's module, or a `crate::` path). Each setting is then a constant:
+/// its name, its type, then its stored key and its default, then its definition's builder methods
+/// ([`ConfigDeclaration`](system::ConfigDeclaration)). The macro declares
+/// `pub const SIGNUP_OPEN: ConfigKey<Switch, Product>` and the group's definition of it.
+///
+/// A group mints keys only with the grant of the registry that lists it
+/// ([`ConfigGroupMember`](system::ConfigGroupMember)), and only its own declaration can use that
+/// grant: the macro makes a token whose field is private to a module the macro generates (`AUTH`,
+/// next to the constant, whose `AUTH::GroupToken` the registry names). So no code but the group's
+/// declaration (not the module that declares it, its children, its siblings or another crate)
+/// mints a key of the registry, and a group the registry does not list does not compile. See
+/// [`ConfigGroupMember`](system::ConfigGroupMember) and [`ConfigKey`](system::ConfigKey) for the
+/// `compile_fail` proofs.
+///
+/// ```
+/// mod settings {
+///     aster_forge_config::define_config_registry! {
+///         pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [auth::AUTH];
+///     }
+///
+///     pub mod auth {
+///         use aster_forge_config::system::ConfigVisibility;
+///         use aster_forge_utils::setting::Switch;
+///
+///         use super::Product;
+///
+///         aster_forge_config::define_config_group! {
+///             /// The sign-in settings.
+///             pub const AUTH: ConfigGroup<Product>;
+///
+///             /// Whether visitors can sign up.
+///             pub const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
+///                 .in_category("auth")
+///                 .visible_to(ConfigVisibility::Public);
+///         }
+///     }
+/// }
+/// # fn main() {
+/// assert_eq!(settings::auth::SIGNUP_OPEN.key(), "signup_open");
+/// # }
+/// ```
+///
+/// Declare a group at module level, as a registry is: the macro puts the token, the keys and the
+/// group in a module named after the group, which reaches the declaring module's items through
+/// `use super::*` (so a `super::` path in a key's type or default starts one module lower; import
+/// the item instead). The module is public at the group's visibility, so the registry can name
+/// the token; the keys are re-exported next to the group, each at its own visibility.
+#[macro_export]
+macro_rules! define_config_group {
+    (
+        $(#[$attribute:meta])* $vis:vis const $name:ident: ConfigGroup<$marker:ty>;
+        $(
+            $(#[$key_attribute:meta])*
+            $key_vis:vis const $key:ident: $setting:ty = ($stored:expr, $default:expr $(,)?)
+                $(.$method:ident($($argument:expr),* $(,)?))*;
+        )*
+    ) => {
+        // The token, the keys and the group live in a module of their own, the only place the
+        // token's private field is visible: no other code, in this module or any other, can make
+        // a token, so none can mint a key with this group's grant. Re-exported below.
+        #[doc(hidden)]
+        #[expect(
+            non_snake_case,
+            reason = "named after the group's constant, so the registry finds the token by the \
+                      group's path, and two groups in one module never clash"
+        )]
+        $vis mod $name {
+            use super::*;
+            // The declarations below name the declaring scope's items through this glob; this
+            // keeps it in use when they name none (`$name` is this module, seen from there).
+            const _: Option<$name::GroupToken> = None;
+
+            #[doc = concat!(
+                "The token of [`", stringify!($name), "`]: the registry that lists the group ",
+                "grants it, and only the group's declaration can make one."
+            )]
+            pub struct GroupToken(());
+            $(
+                $(#[$key_attribute])*
+                pub const $key: $crate::system::ConfigKey<$setting, $marker> =
+                    $crate::system::ConfigKey::__declare(&GroupToken(()), $stored, $default);
+            )*
+            $(#[$attribute])*
+            pub const $name: $crate::system::ConfigGroup<$marker> =
+                $crate::system::ConfigGroup::__from_macro(
+                    &GroupToken(()),
+                    &[$($key.declaration()$(.$method($($argument),*))*),*],
+                );
+        }
+        // The group at its visibility, each key at its own. A key the product reads only through
+        // its registry is in use, as the group's declaration uses it.
+        $vis use $name::$name;
         $(
             $key_vis use $name::$key;
             const _: () = {
@@ -320,27 +486,38 @@ macro_rules! define_config_registry {
     };
 }
 
-/// Compile-time validation used by [`define_config_registry!`].
+/// Compile-time validation used by [`define_config_registry!`]: every key of every listed group is
+/// not blank, and no two keys, in one group or in two, are equal.
 ///
 /// This is public only because exported macros expand in the caller's crate.
 #[doc(hidden)]
-pub const fn __assert_unique_config_definition_keys<R>(
-    declarations: &[system::ConfigDeclaration<R>],
-) {
-    let mut index = 0;
-    while index < declarations.len() {
-        let key = declarations[index].definition().key();
-        assert!(!is_blank(key), "config definition key cannot be empty");
+pub const fn __assert_unique_config_definition_keys<R>(groups: &[system::ConfigGroup<R>]) {
+    let mut group = 0;
+    while group < groups.len() {
+        let declarations = groups[group].declarations();
+        let mut index = 0;
+        while index < declarations.len() {
+            let key = declarations[index].definition().key();
+            assert!(!is_blank(key), "config definition key cannot be empty");
 
-        let mut other = index + 1;
-        while other < declarations.len() {
-            assert!(
-                !const_str_eq(key, declarations[other].definition().key()),
-                "duplicate config definition key"
-            );
-            other += 1;
+            // The rest of this group, then every later group.
+            let mut other_group = group;
+            let mut other = index + 1;
+            while other_group < groups.len() {
+                let others = groups[other_group].declarations();
+                while other < others.len() {
+                    assert!(
+                        !const_str_eq(key, others[other].definition().key()),
+                        "duplicate config definition key"
+                    );
+                    other += 1;
+                }
+                other_group += 1;
+                other = 0;
+            }
+            index += 1;
         }
-        index += 1;
+        group += 1;
     }
 }
 

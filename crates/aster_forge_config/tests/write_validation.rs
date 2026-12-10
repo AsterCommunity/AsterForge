@@ -87,7 +87,10 @@ fn validate_dependency(
 }
 
 aster_forge_config::define_config_registry! {
-    static REGISTRY: ConfigRegistry<Registry>;
+    static REGISTRY: ConfigRegistry<Registry> = [SETTINGS];
+}
+aster_forge_config::define_config_group! {
+    const SETTINGS: ConfigGroup<Registry>;
     const TTL_SETTING: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()))
         .validated_with(validate_dependency);
     /// Read by the validator only to record that it ran.
@@ -288,7 +291,10 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
 }
 
 aster_forge_config::define_config_registry! {
-    static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator>;
+    static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator> = [WITHOUT_VALIDATOR_SETTINGS];
+}
+aster_forge_config::define_config_group! {
+    const WITHOUT_VALIDATOR_SETTINGS: ConfigGroup<WithoutValidator>;
     const UNVALIDATED_TTL: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()));
 }
 
@@ -334,7 +340,10 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
 }
 
 aster_forge_config::define_config_registry! {
-    static BOOLEANS: ConfigRegistry<Booleans>;
+    static BOOLEANS: ConfigRegistry<Booleans> = [BOOLEANS_SETTINGS];
+}
+aster_forge_config::define_config_group! {
+    const BOOLEANS_SETTINGS: ConfigGroup<Booleans>;
     const SWITCH: Switch = ("boolean", || Switch::from(false));
     const STRICT: bool = ("strict", || false);
 }
@@ -342,7 +351,10 @@ aster_forge_config::define_config_registry! {
 // The same keys read with the other boolean type, as a product that changed a setting's type
 // would: each type takes the stored form.
 aster_forge_config::define_config_registry! {
-    static RETYPED: ConfigRegistry<Retyped>;
+    static RETYPED: ConfigRegistry<Retyped> = [RETYPED_SETTINGS];
+}
+aster_forge_config::define_config_group! {
+    const RETYPED_SETTINGS: ConfigGroup<Retyped>;
     const SWITCH_AS_BOOL: bool = ("boolean", || false);
     const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
 }

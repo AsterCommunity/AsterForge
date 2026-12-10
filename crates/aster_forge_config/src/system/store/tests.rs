@@ -28,7 +28,10 @@ const ARRAY_KEY: &str = "array_key";
 const DEPRECATED_KEY: &str = "deprecated_key";
 
 crate::define_config_registry! {
-    static REGISTRY: ConfigRegistry<Registry>;
+    static REGISTRY: ConfigRegistry<Registry> = [SETTINGS];
+}
+crate::define_config_group! {
+    const SETTINGS: ConfigGroup<Registry>;
     const PRIMARY_SETTING: String = (PRIMARY_KEY, || "primary default".to_owned())
         .in_category("site.branding")
         .described("Primary config");
@@ -42,7 +45,10 @@ crate::define_config_registry! {
 crate::define_config_registry! {
     /// Another product's registry: the same `primary_key` (another definition of it, a
     /// boolean) and keys the store's registry does not declare.
-    static OTHER_REGISTRY: ConfigRegistry<OtherRegistry>;
+    static OTHER_REGISTRY: ConfigRegistry<OtherRegistry> = [OTHER_SETTINGS];
+}
+crate::define_config_group! {
+    const OTHER_SETTINGS: ConfigGroup<OtherRegistry>;
     const OTHER_PRIMARY: bool = (PRIMARY_KEY, || false);
     const OTHER_UNKNOWN: String = ("unknown_config_key", String::new);
     const OTHER_BANNER: String = ("custom.banner", String::new);
@@ -60,7 +66,10 @@ fn refuse_everything(
 }
 crate::define_config_registry! {
     /// A registry whose default its own validator refuses.
-    static REFUSING_REGISTRY: ConfigRegistry<RefusingRegistry>;
+    static REFUSING_REGISTRY: ConfigRegistry<RefusingRegistry> = [REFUSING_SETTINGS];
+}
+crate::define_config_group! {
+    const REFUSING_SETTINGS: ConfigGroup<RefusingRegistry>;
     const REFUSED: String = ("refused", String::new).validated_with(refuse_everything);
 }
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
@@ -561,12 +570,18 @@ async fn a_value_another_registry_made_is_refused() {
 }
 
 crate::define_config_registry! {
-    static FIRST: ConfigRegistry<First>;
+    static FIRST: ConfigRegistry<First> = [FIRST_SETTINGS];
+}
+crate::define_config_group! {
+    const FIRST_SETTINGS: ConfigGroup<First>;
     const FIRST_PRIMARY: String = (PRIMARY_KEY, String::new);
 }
 
 crate::define_config_registry! {
-    static SECOND: ConfigRegistry<Second>;
+    static SECOND: ConfigRegistry<Second> = [SECOND_SETTINGS];
+}
+crate::define_config_group! {
+    const SECOND_SETTINGS: ConfigGroup<Second>;
     const SECOND_PRIMARY: String = (PRIMARY_KEY, String::new);
 }
 

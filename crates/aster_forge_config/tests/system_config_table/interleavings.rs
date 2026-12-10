@@ -30,7 +30,10 @@ pub(super) async fn interleavings(backend: Backend) {
 }
 
 aster_forge_config::define_config_registry! {
-    static PROMOTING: ConfigRegistry<Promoting>;
+    static PROMOTING: ConfigRegistry<Promoting> = [PROMOTING_SETTINGS];
+}
+aster_forge_config::define_config_group! {
+    const PROMOTING_SETTINGS: ConfigGroup<Promoting>;
     const LIMIT: String = (LOCKED_KEY, || "4".to_owned());
 }
 
