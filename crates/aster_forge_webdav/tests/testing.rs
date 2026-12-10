@@ -1,0 +1,112 @@
+//! A product tests its own lock port without a request: `testing` builds the values Forge hands
+//! the port while it runs one (feature `test-support`).
+
+use std::time::Duration;
+
+use aster_forge_webdav::{
+    path::DavPath,
+    ports::backend::{DavLockError, DavLockScope, DavLockSystem},
+    ports::credential::{DavPrincipal, DavPrincipalId},
+    testing,
+    wire::headers::DavTreeDepth,
+};
+use futures::executor::block_on;
+
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend records calls that only the protocol suites read"
+)]
+mod memory;
+
+use memory::{Memory, PathTarget};
+
+fn alice() -> DavPrincipal {
+    DavPrincipal::Authenticated(DavPrincipalId::new("alice").expect("principal id"))
+}
+
+fn target(path: &str) -> PathTarget {
+    PathTarget(DavPath::new(path).expect("path"))
+}
+
+/// The three lock-port calls, each from a value `testing` built.
+#[test]
+fn a_lock_port_is_tested_with_the_testing_constructors() {
+    let memory = Memory::new(&[], &["/a.txt"]);
+    let target = target("/a.txt");
+    let credentials = testing::mutation_credentials(alice(), []);
+    let request = testing::lock_acquire_request(
+        &target,
+        None,
+        Duration::from_mins(1),
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+        &credentials,
+    )
+    .expect("alice may hold a lock");
+    let acquired = block_on(memory.lock(request)).expect("the lock");
+    assert!(acquired.resource_existed);
+    let token = acquired.lock.token;
+
+    let refreshed = block_on(memory.refresh(testing::lock_renewal(
+        &target,
+        &token,
+        Duration::from_mins(2),
+    )))
+    .expect("the refresh");
+    assert_eq!(refreshed.timeout, Some(Duration::from_mins(2)));
+
+    block_on(memory.unlock(testing::lock_removal(&target, &token))).expect("the removal");
+    assert_eq!(memory.locks().len(), 0);
+}
+
+/// RFC 4918 §6.4: no lock without a creator, in a test either.
+#[test]
+fn an_anonymous_principal_gets_no_acquisition() {
+    let target = target("/a.txt");
+    let credentials = testing::mutation_credentials(DavPrincipal::Anonymous, []);
+    assert!(
+        testing::lock_acquire_request(
+            &target,
+            None,
+            Duration::from_mins(1),
+            DavLockScope::Exclusive,
+            DavTreeDepth::Zero,
+            &credentials,
+        )
+        .is_none()
+    );
+}
+
+/// Credentials carry the tokens a test names, so a port's parent check can be exercised.
+#[test]
+fn credentials_carry_the_named_tokens() {
+    let memory = Memory::new(&["/docs"], &[]);
+    memory.hold(memory::held(
+        "urn:uuid:parent",
+        "/docs/",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    let target = target("/docs/new.txt");
+    for (tokens, granted) in [(vec![], false), (vec!["urn:uuid:parent".to_owned()], true)] {
+        let credentials = testing::mutation_credentials(alice(), tokens);
+        let request = testing::lock_acquire_request(
+            &target,
+            None,
+            Duration::from_mins(1),
+            DavLockScope::Exclusive,
+            DavTreeDepth::Zero,
+            &credentials,
+        )
+        .expect("alice may hold a lock");
+        let result = block_on(memory.lock(request));
+        assert_eq!(
+            result.is_ok(),
+            granted,
+            "{:?}",
+            result.as_ref().err().map(DavLockError::to_string)
+        );
+    }
+}

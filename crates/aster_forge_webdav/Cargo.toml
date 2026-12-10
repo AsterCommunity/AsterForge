@@ -24,6 +24,13 @@ all-features = true
 tests = ["actix", "axum"]
 checks = ["test"]
 
+# The `testing` constructors a product's lock-port tests use.
+[[package.metadata.aster-forge.test]]
+name = "test-support"
+features = ["test-support"]
+tests = ["testing"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 all-features = true
 
@@ -31,6 +38,9 @@ all-features = true
 default = []
 actix = ["dep:actix-web"]
 axum = ["dep:axum", "dep:http-body-util"]
+# Test-only: constructors for the values Forge hands the lock port, so a product tests its port
+# without a request (`testing`). Enable it in `[dev-dependencies]`, never in `[dependencies]`.
+test-support = []
 
 [dependencies]
 actix-web = { workspace = true, optional = true }
@@ -38,7 +48,6 @@ axum = { workspace = true, optional = true }
 aster_forge_logging.workspace = true
 aster_forge_utils = { workspace = true }
 aster_forge_xml = { workspace = true }
-async-trait.workspace = true
 bytes.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 futures.workspace = true
@@ -54,6 +63,11 @@ aster_forge_logging = { workspace = true, features = ["test-support"] }
 actix-web = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower = { workspace = true, features = ["util"] }
+
+[[test]]
+name = "testing"
+path = "tests/testing.rs"
+required-features = ["test-support"]
 
 [lints]
 workspace = true

@@ -53,7 +53,7 @@ pub trait TaskHeartbeatStore: Send + Sync {
 
 /// Runs heartbeat updates until stopped, the persisted lease is lost, or renewal times out. Each
 /// heartbeat renews the lease for `lease_ttl`, dated by the store's own clock.
-pub async fn run_task_heartbeat_loop<Store>(
+pub(crate) async fn run_task_heartbeat_loop<Store>(
     store: Store,
     lease_guard: TaskLeaseGuard,
     stop_token: CancellationToken,
@@ -111,7 +111,7 @@ where
 /// # Errors
 ///
 /// Returns an error when the heartbeat loses its lease or the store operation fails.
-pub fn evaluate_heartbeat_result<Error>(
+pub(crate) fn evaluate_heartbeat_result<Error>(
     lease_guard: &TaskLeaseGuard,
     result: std::result::Result<TaskHeartbeatOutcome, Error>,
 ) -> std::result::Result<(), Error>
@@ -166,7 +166,10 @@ where
 }
 
 /// Stops and awaits a heartbeat worker.
-pub async fn stop_task_heartbeat(stop_token: CancellationToken, heartbeat_handle: JoinHandle<()>) {
+pub(crate) async fn stop_task_heartbeat(
+    stop_token: CancellationToken,
+    heartbeat_handle: JoinHandle<()>,
+) {
     stop_token.cancel();
     if let Err(_error) = heartbeat_handle.await {
         aster_forge_logging::warn!(

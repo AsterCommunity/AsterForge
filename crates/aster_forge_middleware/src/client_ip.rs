@@ -1,6 +1,12 @@
 //! Framework-neutral client IP resolution behind trusted proxies.
+//!
+//! Both adapters expose the same three functions over their request type: `direct_peer` (the
+//! connection's peer, never a header), `client_ip` (the peer, or behind a trusted proxy the
+//! `X-Forwarded-For` hop; `None` without a peer) and `real_ip_from_headers` (the same for an
+//! explicit peer). A request without a peer (a Unix socket) never reads forwarded headers; an IP
+//! rate limit puts every such request in one [`MISSING_PEER_KEY`] bucket, on both frameworks.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use aster_forge_utils::net::TrustedProxies;
 
@@ -28,6 +34,24 @@ impl ClientIpSource {
             Self::PeerFallback => "peer_fallback",
         }
     }
+}
+
+/// The IP rate-limit key of a request without a direct peer (a Unix socket): every such request
+/// shares this one bucket. Deployments served over a socket disable IP limits or key by
+/// something else.
+///
+/// It is `127.0.0.1`, so peerless requests also share the bucket of real loopback clients (a
+/// local health probe, a sidecar on the same host): they are limited together.
+pub const MISSING_PEER_KEY: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// The client IP of a request with direct peer `peer`: `None` without a peer, whatever the
+/// headers say.
+pub(crate) fn client_ip<'a>(
+    peer: Option<IpAddr>,
+    forwarded_for: impl IntoIterator<Item = Option<&'a str>>,
+    trusted: &TrustedProxies,
+) -> Option<IpAddr> {
+    peer.map(|peer| real_ip(forwarded_for, peer, trusted))
 }
 
 /// Resolves the client IP from the `X-Forwarded-For` values of one request (`None` for a value

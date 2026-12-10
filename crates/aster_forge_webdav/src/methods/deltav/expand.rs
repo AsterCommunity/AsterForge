@@ -5,7 +5,6 @@ use std::future::Future;
 use std::pin::Pin;
 
 use aster_forge_xml::{XmlError, XmlSafetyError};
-use async_trait::async_trait;
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 
@@ -38,18 +37,17 @@ pub enum DavExpandPropertyValue {
 }
 
 /// Product port for resolving one property without exposing persistence entities to Forge.
-#[async_trait]
 pub trait DavExpandPropertyProvider: Send + Sync {
     /// Resolves one property of one resource; `None` reports the property as absent.
     ///
     /// # Errors
     ///
     /// Returns the product-neutral backend classification on lookup failure.
-    async fn property(
-        &self,
-        href: &str,
-        property: &DavRequestedProperty,
-    ) -> Result<Option<DavExpandPropertyValue>, DavBackendError>;
+    fn property<'a>(
+        &'a self,
+        href: &'a str,
+        property: &'a DavRequestedProperty,
+    ) -> impl Future<Output = Result<Option<DavExpandPropertyValue>, DavBackendError>> + Send + 'a;
 }
 
 /// Bounded expand-property execution failure.

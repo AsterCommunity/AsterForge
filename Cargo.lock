@@ -1171,7 +1171,6 @@ dependencies = [
  "aster_forge_logging",
  "aster_forge_utils",
  "aster_forge_xml",
- "async-trait",
  "axum",
  "bytes",
  "chrono",
