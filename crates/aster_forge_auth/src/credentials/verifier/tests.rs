@@ -6,7 +6,7 @@ use std::time::Duration;
 use aster_forge_cache::{CacheBackend, MemoryCache};
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password_with_policy,
+    hash_password,
 };
 
 use super::*;
@@ -80,7 +80,7 @@ async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
         PasswordHashConcurrency::try_from(u64::from(concurrency)).unwrap(),
         policy(8),
     );
-    let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    let hash = hash_password("right horse", &policy(8)).unwrap();
     Fixture {
         verifier: CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
             .await

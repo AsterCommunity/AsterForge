@@ -4,7 +4,7 @@ use actix_web::http::{StatusCode, header};
 use actix_web::{App, test, web};
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password_with_policy,
+    hash_password,
 };
 use aster_forge_metrics::{
     MetricDescriptor, MetricsBasicAuthConfig, MetricsProvider, ObservabilityConfig, ProductCounter,
@@ -26,7 +26,7 @@ fn scrape_config() -> MetricsBasicAuthConfig {
     MetricsBasicAuthConfig {
         enabled: true,
         username: "prometheus".into(),
-        password_hash: hash_password_with_policy("scrape-secret", &policy).unwrap(),
+        password_hash: hash_password("scrape-secret", &policy).unwrap(),
     }
 }
 

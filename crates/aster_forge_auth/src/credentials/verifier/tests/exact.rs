@@ -65,7 +65,7 @@ async fn surfaces(threshold: u32, cache: Arc<dyn CacheBackend>, hasher_policy: u
         PasswordHashConcurrency::new::<1>(),
         policy(hasher_policy),
     );
-    let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    let hash = hash_password("right horse", &policy(8)).unwrap();
     let exact = |namespace| {
         CredentialVerifier::new(
             hasher.clone(),

@@ -42,24 +42,29 @@ fn default_policy_uses_rfc_9106_second_recommended_profile() {
 
 #[test]
 fn default_hash_encodes_rfc_9106_second_recommended_profile() {
-    let hash = hash_password("default policy password").unwrap();
+    let policy = PasswordHashPolicy::default();
+    let hash = hash_password("default policy password", &policy).unwrap();
 
     assert!(hash.starts_with("$argon2id$v=19$m=65536,t=3,p=4$"));
-    assert!(verify_password("default policy password", &hash).unwrap());
+    assert!(
+        verify_password("default policy password", &hash, &policy)
+            .unwrap()
+            .is_valid
+    );
 }
 
 #[test]
 fn password_hash_verifies_matching_password_and_rejects_wrong_password() {
     let policy = lightweight_policy();
-    let hash = hash_password_with_policy("correct horse battery staple", &policy).unwrap();
+    let hash = hash_password("correct horse battery staple", &policy).unwrap();
 
     assert!(
-        verify_password_with_policy("correct horse battery staple", &hash, &policy)
+        verify_password("correct horse battery staple", &hash, &policy)
             .unwrap()
             .is_valid
     );
     assert!(
-        !verify_password_with_policy("wrong password", &hash, &policy)
+        !verify_password("wrong password", &hash, &policy)
             .unwrap()
             .is_valid
     );
@@ -69,17 +74,17 @@ fn password_hash_verifies_matching_password_and_rejects_wrong_password() {
 #[test]
 fn password_hash_uses_fresh_salt() {
     let policy = lightweight_policy();
-    let first = hash_password_with_policy("same password", &policy).unwrap();
-    let second = hash_password_with_policy("same password", &policy).unwrap();
+    let first = hash_password("same password", &policy).unwrap();
+    let second = hash_password("same password", &policy).unwrap();
 
     assert_ne!(first, second);
     assert!(
-        verify_password_with_policy("same password", &first, &policy)
+        verify_password("same password", &first, &policy)
             .unwrap()
             .is_valid
     );
     assert!(
-        verify_password_with_policy("same password", &second, &policy)
+        verify_password("same password", &second, &policy)
             .unwrap()
             .is_valid
     );
@@ -88,15 +93,15 @@ fn password_hash_uses_fresh_salt() {
 #[test]
 fn malformed_and_unsupported_password_hashes_return_errors() {
     assert!(matches!(
-        verify_password("password", "not-a-password-hash"),
+        verify_password("password", "not-a-password-hash", &PasswordHashPolicy::default()),
         Err(CryptoError::MalformedPasswordHash(_))
     ));
 
     let policy = lightweight_policy();
-    let hash = hash_password_with_policy("password", &policy).unwrap();
+    let hash = hash_password("password", &policy).unwrap();
     let unsupported = hash.replacen("$argon2id$", "$notargon$", 1);
     assert!(matches!(
-        verify_password_with_policy("password", &unsupported, &policy),
+        verify_password("password", &unsupported, &policy),
         Err(CryptoError::UnsupportedPasswordHash(
             UnsupportedPasswordHash::Algorithm
         ))
@@ -104,7 +109,7 @@ fn malformed_and_unsupported_password_hashes_return_errors() {
 
     let unsupported_version = hash.replacen("v=19", "v=16", 1);
     assert!(matches!(
-        verify_password_with_policy("password", &unsupported_version, &policy),
+        verify_password("password", &unsupported_version, &policy),
         Err(CryptoError::UnsupportedPasswordHash(
             UnsupportedPasswordHash::Version
         ))
@@ -112,20 +117,20 @@ fn malformed_and_unsupported_password_hashes_return_errors() {
 
     let missing_version = hash.replacen("$v=19$", "$", 1);
     assert!(matches!(
-        verify_password_with_policy("password", &missing_version, &policy),
+        verify_password("password", &missing_version, &policy),
         Err(CryptoError::UnsupportedPasswordHash(
             UnsupportedPasswordHash::Version
         ))
     ));
 
     assert!(matches!(
-        verify_password_with_policy("password", "$argon2id$v=19$m=8,t=1,p=1", &policy,),
+        verify_password("password", "$argon2id$v=19$m=8,t=1,p=1", &policy,),
         Err(CryptoError::UnsupportedPasswordHash(
             UnsupportedPasswordHash::MissingSalt
         ))
     ));
     assert!(matches!(
-        verify_password_with_policy(
+        verify_password(
             "password",
             "$argon2id$v=19$m=8,t=1,p=1$c2FsdHNhbHQ",
             &policy,
@@ -137,7 +142,7 @@ fn malformed_and_unsupported_password_hashes_return_errors() {
 
     let unknown_parameter = hash.replacen("p=1", "p=1,x=1", 1);
     assert!(matches!(
-        verify_password_with_policy("password", &unknown_parameter, &policy),
+        verify_password("password", &unknown_parameter, &policy),
         Err(CryptoError::InvalidPasswordHashParams(_))
     ));
 }
@@ -145,7 +150,7 @@ fn malformed_and_unsupported_password_hashes_return_errors() {
 #[test]
 fn verification_rejects_over_budget_work_factors_before_argon2_runs() {
     let policy = lightweight_policy();
-    let hash = hash_password_with_policy("password", &policy).unwrap();
+    let hash = hash_password("password", &policy).unwrap();
     let over_memory = hash.replacen("m=8", "m=9", 1);
     let over_iterations = hash.replacen("t=1", "t=2", 1);
     let over_output = hash_with_work_factor(
@@ -159,7 +164,7 @@ fn verification_rejects_over_budget_work_factors_before_argon2_runs() {
         hash_with_work_factor("password", parallel_work_factor).replacen("p=1", "p=2", 1);
 
     assert!(matches!(
-        verify_password_with_policy("password", &over_memory, &policy),
+        verify_password("password", &over_memory, &policy),
         Err(CryptoError::PasswordHashVerificationLimit {
             parameter: "m",
             actual: 9,
@@ -167,7 +172,7 @@ fn verification_rejects_over_budget_work_factors_before_argon2_runs() {
         })
     ));
     assert!(matches!(
-        verify_password_with_policy("password", &over_iterations, &policy),
+        verify_password("password", &over_iterations, &policy),
         Err(CryptoError::PasswordHashVerificationLimit {
             parameter: "t",
             actual: 2,
@@ -175,7 +180,7 @@ fn verification_rejects_over_budget_work_factors_before_argon2_runs() {
         })
     ));
     assert!(matches!(
-        verify_password_with_policy("password", &over_parallelism, &parallel_policy),
+        verify_password("password", &over_parallelism, &parallel_policy),
         Err(CryptoError::PasswordHashVerificationLimit {
             parameter: "p",
             actual: 2,
@@ -183,7 +188,7 @@ fn verification_rejects_over_budget_work_factors_before_argon2_runs() {
         })
     ));
     assert!(matches!(
-        verify_password_with_policy("password", &over_output, &policy),
+        verify_password("password", &over_output, &policy),
         Err(CryptoError::PasswordHashVerificationLimit {
             parameter: "output_length",
             actual: 33,
@@ -193,7 +198,7 @@ fn verification_rejects_over_budget_work_factors_before_argon2_runs() {
 
     let extreme_memory = hash.replacen("m=8", "m=4294967295", 1);
     assert!(matches!(
-        verify_password_with_policy("password", &extreme_memory, &policy),
+        verify_password("password", &extreme_memory, &policy),
         Err(CryptoError::PasswordHashVerificationLimit {
             parameter: "m",
             actual: 4_294_967_295,
@@ -207,13 +212,13 @@ fn legacy_work_factor_verifies_and_requests_rehash() {
     let legacy = PasswordHashWorkFactor::new(19 * 1024, 2, 1, 32).unwrap();
     let hash = hash_with_work_factor("password", legacy);
     let verification =
-        verify_password_with_policy("password", &hash, &PasswordHashPolicy::default()).unwrap();
+        verify_password("password", &hash, &PasswordHashPolicy::default()).unwrap();
 
     assert!(verification.is_valid);
     assert!(verification.needs_rehash);
 
     let wrong =
-        verify_password_with_policy("wrong password", &hash, &PasswordHashPolicy::default())
+        verify_password("wrong password", &hash, &PasswordHashPolicy::default())
             .unwrap();
     assert!(!wrong.is_valid);
     assert!(!wrong.needs_rehash);
@@ -222,8 +227,8 @@ fn legacy_work_factor_verifies_and_requests_rehash() {
 #[test]
 fn current_work_factor_does_not_request_rehash() {
     let policy = lightweight_policy();
-    let hash = hash_password_with_policy("password", &policy).unwrap();
-    let verification = verify_password_with_policy("password", &hash, &policy).unwrap();
+    let hash = hash_password("password", &policy).unwrap();
+    let verification = verify_password("password", &hash, &policy).unwrap();
 
     assert!(verification.is_valid);
     assert!(!verification.needs_rehash);
@@ -233,7 +238,7 @@ fn current_work_factor_does_not_request_rehash() {
 fn short_legacy_salt_verifies_and_requests_rehash() {
     let policy = lightweight_policy();
     let hash = hash_with_work_factor_and_salt("password", policy.work_factor(), &[5_u8; 8]);
-    let verification = verify_password_with_policy("password", &hash, &policy).unwrap();
+    let verification = verify_password("password", &hash, &policy).unwrap();
 
     assert!(verification.is_valid);
     assert!(verification.needs_rehash);
@@ -246,7 +251,7 @@ fn custom_limits_accept_stronger_hash_without_rehashing_down() {
     let policy = PasswordHashPolicy::new(current, limits).unwrap();
     let stronger = PasswordHashWorkFactor::new(16, 2, 2, 32).unwrap();
     let hash = hash_with_work_factor("password", stronger);
-    let verification = verify_password_with_policy("password", &hash, &policy).unwrap();
+    let verification = verify_password("password", &hash, &policy).unwrap();
 
     assert!(verification.is_valid);
     assert!(!verification.needs_rehash);
@@ -339,7 +344,7 @@ fn standalone_defaults_match_the_default_policy() {
 #[test]
 fn public_validation_checks_encoding_extensions_and_exact_resource_limits() {
     let policy = lightweight_policy();
-    let hash = hash_password_with_policy("password", &policy).unwrap();
+    let hash = hash_password("password", &policy).unwrap();
     validate_password_hash(&hash, policy.verification_limits()).unwrap();
     assert!(matches!(
         validate_password_hash("not PHC", policy.verification_limits()),
@@ -349,7 +354,7 @@ fn public_validation_checks_encoding_extensions_and_exact_resource_limits() {
         let extended = hash.replacen("p=1", &format!("p=1,{extension}"), 1);
         for result in [
             validate_password_hash(&extended, policy.verification_limits()),
-            verify_password_with_policy("password", &extended, &policy).map(|_| ()),
+            verify_password("password", &extended, &policy).map(|_| ()),
         ] {
             assert!(matches!(
                 result,
@@ -373,12 +378,12 @@ fn public_validation_checks_encoding_extensions_and_exact_resource_limits() {
 #[test]
 fn verifier_errors_are_not_reported_as_password_mismatches() {
     let policy = lightweight_policy();
-    let hash = hash_password_with_policy("password", &policy).unwrap();
+    let hash = hash_password("password", &policy).unwrap();
     let mut fields: Vec<_> = hash.split('$').collect();
     fields[4] = "YWJj";
     let short_salt = fields.join("$");
     assert!(matches!(
-        verify_password_with_policy("password", &short_salt, &policy),
+        verify_password("password", &short_salt, &policy),
         Err(CryptoError::MalformedPasswordHash(_) | CryptoError::PasswordHashing(_))
     ));
 }
@@ -438,13 +443,13 @@ fn policy_refusals_name_the_value_and_the_rule() {
 #[test]
 fn password_hash_errors_never_show_the_stored_hash() {
     let policy = lightweight_policy();
-    let hash = hash_password_with_policy("password", &policy).unwrap();
+    let hash = hash_password("password", &policy).unwrap();
     for stored in [
         "canary-not-phc".to_string(),
         hash.replacen("$argon2id$", "$canary$", 1),
         hash.replacen("p=1", "p=1,keyid=Y2FuYXJ5", 1),
     ] {
-        let error = verify_password_with_policy("password", &stored, &policy).unwrap_err();
+        let error = verify_password("password", &stored, &policy).unwrap_err();
         let rendered = format!("{error} {error:?}");
         assert!(!rendered.contains("canary"), "{rendered}");
         assert!(!rendered.contains("Y2FuYXJ5"), "{rendered}");

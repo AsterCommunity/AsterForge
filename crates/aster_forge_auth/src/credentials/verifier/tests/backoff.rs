@@ -170,7 +170,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
         id: 1,
         login: "alice".into(),
         disabled: false,
-        hash: Some(hash_password_with_policy("pw", &policy(8)).unwrap()),
+        hash: Some(hash_password("pw", &policy(8)).unwrap()),
     };
     let outcome = verifier
         .verify(

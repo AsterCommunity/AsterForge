@@ -52,8 +52,8 @@ pub use hmac::{HmacAlgorithm, HmacSha256Key, HmacTag, hmac_sign, hmac_verify};
 #[cfg(feature = "password")]
 pub use password::{
     PasswordHashPolicy, PasswordHashVerification, PasswordHashVerificationLimits,
-    PasswordHashWorkFactor, hash_password, hash_password_with_policy, validate_password_hash,
-    verify_password, verify_password_with_policy,
+    PasswordHashWorkFactor, hash_password, validate_password_hash,
+    verify_password,
 };
 
 pub use error::{CryptoError, LibraryError, PasswordHashPolicyProblem, UnsupportedPasswordHash};

@@ -52,7 +52,7 @@ async fn an_unusable_stored_hash_is_a_counted_rejection() {
 #[tokio::test]
 async fn an_account_stored_under_another_spelling_is_unknown() {
     let fixture = fixture(16, 2).await;
-    let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    let hash = hash_password("right horse", &policy(8)).unwrap();
     for stored in ["álice", "alice\u{200b}", "Alice"] {
         let account = Account {
             id: 1,
@@ -119,7 +119,7 @@ async fn verify_stored(
 #[tokio::test]
 async fn an_unusable_stored_hash_takes_exactly_one_permit() {
     let fixture = fixture(16, 1).await;
-    let over_limit = hash_password_with_policy(
+    let over_limit = hash_password(
         "right horse",
         &PasswordHashPolicy::new(
             PasswordHashWorkFactor::new(128, 1, 1, 32).unwrap(),
@@ -180,7 +180,7 @@ async fn legacy_parameter_hashes_cost_their_own_parameters_an_accepted_residual_
     .await
     .unwrap();
     assert!(verifier.dummy_hash.contains("$m=16,"));
-    let legacy = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    let legacy = hash_password("right horse", &policy(8)).unwrap();
     assert!(legacy.contains("$m=8,"));
 
     let (outcome, permits) = verify_stored(&verifier, &legacy, "wrong").await;
@@ -226,7 +226,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
     )
     .await
     .unwrap();
-    let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
+    let hash = hash_password("right horse", &policy(8)).unwrap();
     let alice = Account {
         id: 1,
         login: "alice".into(),
