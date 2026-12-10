@@ -374,3 +374,33 @@ async fn an_acquisition_during_a_rerun_takes_the_fallback() {
     assert_eq!(acquire(&cache).await, GcraSource::Backend);
     assert!(!owed(&cache));
 }
+
+/// Once Redis answered and failed the checks, an acquisition during a rerun counts an unfit
+/// Redis, not an unavailable one: the reason survives while another call holds the checks.
+#[tokio::test]
+async fn an_acquisition_during_a_rerun_after_a_failure_counts_an_unfit_redis() {
+    let (cache, redis, recorder) = started_on_local_fallback();
+    cache
+        .check_gcra_support(RedisEvictionPolicy::RequireNoEviction)
+        .await
+        .expect("deferred");
+    redis.set_fail_operations(false);
+    redis.script_info("server", FakeInfo::Reply("redis_version:4.0.14\r\n".into()));
+    expire_cooldown(&cache);
+    assert_eq!(acquire(&cache).await, GcraSource::LocalFallback);
+    let _ = events(&recorder);
+
+    expire_recheck(&cache).await;
+    let rerun = cache
+        .gcra_checks
+        .of(RedisEvictionPolicy::RequireNoEviction)
+        .state
+        .lock()
+        .await;
+    assert_eq!(acquire(&cache).await, GcraSource::LocalFallback);
+    assert_eq!(
+        events(&recorder),
+        [GcraEvent::RedisUnfit, GcraEvent::FallbackUsed]
+    );
+    drop(rerun);
+}
