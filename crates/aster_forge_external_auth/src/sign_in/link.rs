@@ -6,7 +6,7 @@ use aster_forge_auth::accounts::Held;
 use aster_forge_auth::sessions::{Recency, SessionLock, SessionProof};
 use aster_forge_auth::stage::{Flow, Identity, NoAccount, Open, Provider};
 use aster_forge_auth::{AuthConnection, AuthTxn};
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::callback::PendingLink;
@@ -124,7 +124,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let flow_hash = FlowHash::of(link.as_str());
         let accounts = &self.stores.accounts;
         let hooks = &self.hooks;
-        let found = with_transaction_retry(
+        let found = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| {
@@ -189,7 +189,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ) -> Result<LinkCompletion, ExternalFlowError<H::Error>> {
         let flow_hash = FlowHash::of(link.as_str());
         let hooks = &self.hooks;
-        let linked = with_transaction_retry(
+        let linked = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.link_in(txn, by, &flow_hash, browser, context)),
@@ -335,7 +335,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ) -> Result<(), ExternalFlowError<H::Error>> {
         let flow_hash = FlowHash::of(link.as_str());
         let hooks = &self.hooks;
-        with_transaction_retry(
+        with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| {

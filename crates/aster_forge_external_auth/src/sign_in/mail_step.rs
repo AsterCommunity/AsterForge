@@ -14,7 +14,7 @@ use aster_forge_auth::verification::{
 };
 use aster_forge_auth::{AuthConnection, AuthTxn};
 use aster_forge_crypto::Sha256Hasher;
-use aster_forge_db::transaction::{Attempt, with_transaction, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction, with_transaction_retrying};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
@@ -179,7 +179,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Ok(MailStepRequest::InvalidAddress);
         };
         let hooks = &self.hooks;
-        let asked = with_transaction_retry(
+        let asked = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.ask_in(txn, link, browser, &address, context)),
@@ -378,7 +378,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             });
         }
         let hooks = &self.hooks;
-        let created = with_transaction_retry(
+        let created = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| {
