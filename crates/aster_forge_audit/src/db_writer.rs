@@ -1,18 +1,16 @@
 //! Explicitly owned, buffered audit persistence over [`AuditLogStore`].
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aster_forge_db::{DbError, DbHandles};
+use aster_forge_db::DbError;
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
-    BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy, PhaseError,
-    RecordAdmission, RecordError, RuntimeComponentBundle, RuntimeComponentBundleRegistration,
-    RuntimeComponentKind, RuntimeComponentRegistry, SinkReplay, StartupPhaseFailurePolicy,
-    WriteFailure, WriteFailureClass, runtime_component,
+    BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
+    RecordAdmission, RecordError, SinkReplay, WriteFailure, WriteFailureClass,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -20,7 +18,6 @@ use tokio::time::Instant;
 use aster_forge_utils::time::TimestampProblem;
 
 use crate::{
-    AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE,
     AuditLogCreate, AuditLogField, AuditLogFieldProblem, AuditLogStore, AuditLogStoreError,
     AuditRecord,
 };
@@ -146,8 +143,6 @@ pub const DEFAULT_AUDIT_LOG_QUEUE_CAPACITY: usize = 4096;
 pub const DEFAULT_AUDIT_LOG_BATCH_SIZE: usize = 100;
 /// Default partial-batch delay.
 pub const DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER: Duration = Duration::from_secs(1);
-/// Explicit writer startup phase, before product lifecycle audit hooks.
-pub const AUDIT_WRITER_START_PHASE: &str = "audit_writer_start";
 
 /// Product-neutral audit buffering configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,7 +273,7 @@ impl Counters {
 /// # Connections
 ///
 /// On `PostgreSQL` and `MySQL` the writer uses **one connection of its own per process, in
-/// addition to `pool_size`** ([`DbHandles::open_dedicated`]), so a stuck attempt never
+/// addition to `pool_size`** ([`DbHandles::open_dedicated`](aster_forge_db::DbHandles::open_dedicated)), so a stuck attempt never
 /// occupies a connection of the product's pool. The first write opens it, so a server
 /// without a free connection holds the records instead of failing the startup.
 ///
@@ -286,7 +281,7 @@ impl Counters {
 /// instead of opening another. After five minutes the writer closes it and connects again, which
 /// ends a connection whose peer vanished; each further close in a row waits twice as long, up to
 /// an hour, because a server that is alive but stuck may keep the closed session until it recovers. `SQLite`, and
-/// handles built by [`DbHandles::single`], use the store's connection.
+/// handles built by [`DbHandles::single`](aster_forge_db::DbHandles::single), use the store's connection.
 ///
 /// A product reconciles unconfirmed records by writing them again through
 /// [`AuditLogStore::create_many`] (in chunks, keeping the chunks written before a failure), which
@@ -301,13 +296,12 @@ pub struct AuditWriter {
 }
 
 impl AuditWriter {
-    /// Uses default bounds and a bounded direct-overflow lane. `handles` are the ones `store` was
-    /// connected over: the writer opens its own connection from them.
+    /// Uses default bounds and a bounded direct-overflow lane. The writer opens its own
+    /// connection from the store's handles ([`AuditLogStore`] is connected with them).
     #[must_use]
-    pub fn new(store: AuditLogStore, handles: &DbHandles) -> Self {
+    pub fn new(store: AuditLogStore) -> Self {
         Self::with_config(
             store,
-            handles,
             AuditLogBufferConfig::default(),
             OverflowPolicy::DirectWrite,
             None,
@@ -320,7 +314,6 @@ impl AuditWriter {
     #[must_use]
     pub fn with_config(
         store: AuditLogStore,
-        handles: &DbHandles,
         config: AuditLogBufferConfig,
         overflow: OverflowPolicy,
         events: Option<mpsc::Sender<BufferedWriterEvent>>,
@@ -328,7 +321,7 @@ impl AuditWriter {
         let rows = store.rows_per_statement();
         let connection = Arc::new(WriterConnection::new(
             store.connection().clone(),
-            handles.clone(),
+            store.handles().clone(),
         ));
         let counters = Arc::new(Counters::default());
         let (sink_connection, sink_counters) = (connection.clone(), counters.clone());
@@ -479,42 +472,76 @@ impl AuditWriter {
     }
 }
 
-/// Stops the writer, preserves any unconfirmed records, and returns the service result.
+/// Why [`finish_audit`] did not return the service's value. Every variant keeps the service's own
+/// error, with its type, when the service failed.
+///
+/// `Display` is fixed text; the counts and the path are fields, never rendered into it.
+#[derive(Debug, thiserror::Error)]
+pub enum AuditFinishError<E: std::error::Error + 'static> {
+    /// The service failed; every audit record was stored.
+    #[error("the service failed")]
+    Service(#[source] E),
+    /// Records were still unconfirmed after the drain; they were saved to `path` for database
+    /// reconciliation ([`crate::recovered`]).
+    #[error("audit records were left unconfirmed and saved for reconciliation")]
+    Preserved {
+        /// The recovery file.
+        path: PathBuf,
+        /// How many records it holds.
+        remaining: usize,
+        /// The service's own error, if it failed too.
+        #[source]
+        service: Option<E>,
+    },
+    /// Records were still unconfirmed after the drain and could not be saved.
+    #[error("audit records were left unconfirmed and could not be saved")]
+    PreserveFailed {
+        /// How many records were lost.
+        remaining: usize,
+        /// Why saving them failed.
+        #[source]
+        source: io::Error,
+        /// The service's own error, if it failed too.
+        service: Option<E>,
+    },
+    /// The drain timeout does not fit the monotonic clock, so the writer stopped without draining
+    /// (it had nothing left to save). Only reported for a service that succeeded.
+    #[error("the audit drain timeout exceeds the clock range")]
+    DrainTimeoutOutOfRange,
+}
+
+/// Stops the writer, preserves any unconfirmed records in `directory`, and returns the service
+/// result.
 ///
 /// # Errors
-/// Returns the original service error when drain succeeds. Incomplete drain returns an error
-/// including the original service failure and the recovery path or preservation failure.
-pub async fn finish_audit<T>(
-    result: Result<T, io::Error>,
+/// [`AuditFinishError::Service`] with the service's error when the drain stored everything; the
+/// other variants, holding the service's error if any, when records were left over or the timeout
+/// was out of range.
+pub async fn finish_audit<T, E: std::error::Error + 'static>(
+    result: Result<T, E>,
     writer: &AuditWriter,
     directory: &Path,
     drain_timeout: Duration,
-) -> Result<T, io::Error> {
+) -> Result<T, AuditFinishError<E>> {
     let now = Instant::now();
     let deadline = now.checked_add(drain_timeout);
     let report = writer.stop(deadline.unwrap_or(now)).await;
     let remaining = report.snapshot.queued + report.snapshot.direct_pending;
     match crate::preserve_unconfirmed(writer, directory) {
-        Ok(Some(path)) => Err(io::Error::other(format!(
-            "{}; {remaining} unconfirmed audit records saved to {} for database reconciliation",
-            result.err().map_or_else(
-                || "audit drain incomplete".into(),
-                |error| error.to_string()
-            ),
-            path.display(),
-        ))),
-        Err(error) => Err(io::Error::other(format!(
-            "{}; failed to preserve {remaining} unconfirmed audit records: {error}",
-            result.err().map_or_else(
-                || "audit drain incomplete".into(),
-                |error| error.to_string()
-            ),
-        ))),
-        Ok(None) if deadline.is_none() && result.is_ok() => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "audit drain timeout exceeds clock range",
-        )),
-        Ok(None) => result,
+        Ok(Some(path)) => Err(AuditFinishError::Preserved {
+            path,
+            remaining,
+            service: result.err(),
+        }),
+        Err(source) => Err(AuditFinishError::PreserveFailed {
+            remaining,
+            source,
+            service: result.err(),
+        }),
+        Ok(None) if deadline.is_none() && result.is_ok() => {
+            Err(AuditFinishError::DrainTimeoutOutOfRange)
+        }
+        Ok(None) => result.map_err(AuditFinishError::Service),
     }
 }
 
@@ -564,147 +591,6 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
         native_code: code.map(|code| code.to_string()),
         ..WriteFailure::new(class, error)
     }
-}
-
-/// Registers explicit writer startup and drain/stop on the existing audit graph.
-///
-/// Register this bundle BEFORE lifecycle audit hooks so startup can record through the writer.
-/// `audit_manager` stops after `audit_logs` (and its declared shutdown dependencies); database close
-/// must depend on `AUDIT_MANAGER_COMPONENT`. The timeout belongs to the writer, so the runtime
-/// must not externally time out this phase before it joins its worker.
-/// Drain failures are reported as failed runtime phases, independently of lifecycle-hook policy.
-/// An unrepresentable timeout stops immediately and reports a configuration error after joining.
-pub fn audit_writer_component(
-    writer: Arc<AuditWriter>,
-    drain_timeout: Duration,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle> {
-    runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-        let startup_writer = writer.clone();
-        registry
-            .component(AUDIT_MANAGER_COMPONENT)
-            .kind(RuntimeComponentKind::Product)
-            .depends_on(AUDIT_LOGS_COMPONENT)
-            .startup(
-                AUDIT_WRITER_START_PHASE,
-                StartupPhaseFailurePolicy::Required,
-                move || {
-                    let writer = startup_writer.clone();
-                    async move {
-                        writer
-                            .start()
-                            .await
-                            .map_err(|state| AuditWriterPhaseError::NotStartable { state })?;
-                        Ok(())
-                    }
-                },
-            )
-            .shutdown(AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE, None, move || {
-                let writer = writer.clone();
-                async move { stop_writer(&writer, drain_timeout).await }
-            });
-    })
-}
-
-/// Why an audit writer runtime phase ([`audit_writer_component`]) failed.
-///
-/// Carries counts and failure classes only, never record contents or database text. The shutdown
-/// report keeps it as the failed phase's error; reach it with `downcast_ref`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum AuditWriterPhaseError {
-    /// The startup phase found the writer already started or stopped.
-    #[error("audit writer cannot start from state {state:?}")]
-    NotStartable {
-        /// Writer state when startup ran.
-        state: BufferedWriterState,
-    },
-    /// The drain timeout does not fit the monotonic clock, so the writer stopped without
-    /// draining. The worker was joined; the database dependency may close.
-    #[error("audit drain timeout exceeds clock range; {remaining} records remain, worker joined")]
-    DrainTimeoutOutOfRange {
-        /// Records still unconfirmed after the worker stopped.
-        remaining: usize,
-    },
-    /// Records remained unconfirmed after the drain. The worker was joined and the database
-    /// dependency may close; reconcile retained records before any replay.
-    #[error("audit drain incomplete; {remaining} records remain, worker joined")]
-    DrainIncomplete {
-        /// Records still unconfirmed after the worker stopped.
-        remaining: usize,
-        /// Whether the drain budget ran out.
-        deadline_elapsed: bool,
-        /// What the batch lane's failed attempts left behind, if any failed.
-        batch_failure: Option<WriteFailureClass>,
-        /// What the overflow record's failed attempts left behind, if any failed.
-        direct_failure: Option<WriteFailureClass>,
-    },
-}
-
-// The component's timeout is internal: dropping an externally timed phase could close the
-// database while its worker is still alive. Even an unrepresentable deadline must stop/join.
-async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), PhaseError> {
-    let now = Instant::now();
-    let deadline = now.checked_add(timeout);
-    let report = writer.stop(deadline.unwrap_or(now)).await;
-    let remaining = report.snapshot.queued + report.snapshot.direct_pending;
-    if deadline.is_none() {
-        return Err(AuditWriterPhaseError::DrainTimeoutOutOfRange { remaining }.into());
-    }
-    if remaining == 0 {
-        return Ok(());
-    }
-    Err(AuditWriterPhaseError::DrainIncomplete {
-        remaining,
-        deadline_elapsed: report.deadline_elapsed,
-        batch_failure: if report.snapshot.batch_may_have_committed > 0 {
-            Some(WriteFailureClass::UnknownCommit)
-        } else {
-            report.snapshot.batch_failure.map(|failure| failure.class)
-        },
-        direct_failure: if report.snapshot.direct_may_have_committed {
-            Some(WriteFailureClass::UnknownCommit)
-        } else {
-            report.snapshot.direct_failure.map(|failure| failure.class)
-        },
-    }
-    .into())
-}
-
-/// Composes owned writer startup, product lifecycle hooks, and mandatory shutdown drain.
-///
-/// Unlike a manual collection of hooks, this bundle always registers writer startup first.
-/// Lifecycle records keep their product-defined semantics and error policy. The shutdown record
-/// is admitted after every component in `shutdown_dependencies` has shut down (for example
-/// `aster_forge_mail::MAIL_OUTBOX_COMPONENT`, so mail drain finishes first; a follower with tasks
-/// but no mail outbox names only its producers); the writer stops after that record. Do not also
-/// register `audit_component`/`audit_manager_component`, which own the same phase.
-pub fn audit_component_with_writer<T, StartFn, StartFut, ShutdownFn, ShutdownFut>(
-    resources: T,
-    writer: Arc<AuditWriter>,
-    drain_timeout: Duration,
-    shutdown_dependencies: &'static [&'static str],
-    record_server_start: StartFn,
-    record_server_shutdown: ShutdownFn,
-) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle>
-where
-    T: Clone + Send + 'static,
-    StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: std::future::Future<Output = Result<(), PhaseError>> + Send + 'static,
-    ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: std::future::Future<Output = Result<(), PhaseError>> + Send + 'static,
-{
-    let owner = audit_writer_component(writer, drain_timeout);
-    let start = crate::server_start_audit_component(resources.clone(), record_server_start);
-    let shutdown = crate::server_shutdown_audit_component(
-        resources,
-        shutdown_dependencies,
-        record_server_shutdown,
-    );
-    runtime_component(move |registry: &mut RuntimeComponentRegistry| {
-        registry
-            .register_bundle(owner)
-            .register_bundle(start)
-            .register_bundle(shutdown);
-    })
 }
 
 #[cfg(test)]

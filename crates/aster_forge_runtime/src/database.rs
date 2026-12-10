@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use crate::{
     HealthCheckOptions, HealthCheckScopes, HealthComponentReport, RuntimeComponentBundle,
-    RuntimeComponentBundleRegistration, RuntimeComponentKind, RuntimeComponentRegistry,
-    runtime_component,
+    RuntimeComponentKind, RuntimeComponentRegistry,
 };
 
 /// Stable component name used for database handles.
@@ -33,25 +32,21 @@ pub struct DatabaseRuntimeComponent {
 }
 
 impl DatabaseRuntimeComponent {
-    /// Creates a database runtime component from prepared handles.
+    /// The database component over prepared handles: it registers the database health check
+    /// and closes the handles once, after every component in `after` has shut down. The list is
+    /// always explicit (`&[]` for none): name every component that may still use the database
+    /// (the background task groups, mail, audit).
     #[must_use]
-    pub const fn new(db_handles: DbHandles) -> Self {
+    pub const fn new(db_handles: DbHandles, after: &'static [&'static str]) -> Self {
         Self {
             db_handles,
-            dependencies: &[],
+            dependencies: after,
         }
-    }
-
-    /// Declares components that must shut down before database handles close.
-    #[must_use]
-    pub const fn depends_on_all(mut self, dependencies: &'static [&'static str]) -> Self {
-        self.dependencies = dependencies;
-        self
     }
 }
 
 impl RuntimeComponentBundle for DatabaseRuntimeComponent {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: crate::Registration) {
         register_database_health_check(registry, self.db_handles.reader().clone());
         register_database_shutdown(registry, self.db_handles, self.dependencies);
     }
@@ -71,34 +66,9 @@ impl DatabaseHealthComponent {
 }
 
 impl RuntimeComponentBundle for DatabaseHealthComponent {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: crate::Registration) {
         register_database_health_check(registry, self.db);
     }
-}
-
-/// Creates the database runtime component used by product entrypoints.
-#[must_use]
-pub fn database_component(
-    db_handles: DbHandles,
-) -> RuntimeComponentBundleRegistration<DatabaseRuntimeComponent> {
-    runtime_component(DatabaseRuntimeComponent::new(db_handles))
-}
-
-/// Creates the database runtime component with shutdown dependencies.
-#[must_use]
-pub fn database_component_after(
-    db_handles: DbHandles,
-    dependencies: &'static [&'static str],
-) -> RuntimeComponentBundleRegistration<DatabaseRuntimeComponent> {
-    runtime_component(DatabaseRuntimeComponent::new(db_handles).depends_on_all(dependencies))
-}
-
-/// Creates the standard database health component.
-#[must_use]
-pub fn database_health_component(
-    db: DatabaseConnection,
-) -> RuntimeComponentBundleRegistration<DatabaseHealthComponent> {
-    runtime_component(DatabaseHealthComponent::new(db))
 }
 
 /// Registers database shutdown after product-declared dependency components.
@@ -124,16 +94,17 @@ fn register_database_shutdown(
 
 /// Registers a database readiness and diagnostics health check.
 fn register_database_health_check(registry: &mut RuntimeComponentRegistry, db: DatabaseConnection) {
-    registry.component_health_with_options(
-        DATABASE_COMPONENT,
-        RuntimeComponentKind::Database,
-        DATABASE_HEALTH_CHECK,
-        database_health_options(),
-        move || {
-            let db = db.clone();
-            async move { check_database_component(&db).await }
-        },
-    );
+    registry
+        .component(DATABASE_COMPONENT)
+        .kind(RuntimeComponentKind::Database)
+        .health(
+            DATABASE_HEALTH_CHECK,
+            database_health_options(),
+            move || {
+                let db = db.clone();
+                async move { check_database_component(&db).await }
+            },
+        );
 }
 
 /// Returns the standard database health check options.
@@ -165,11 +136,11 @@ pub async fn check_database_component(db: &DatabaseConnection) -> HealthComponen
 
 #[cfg(test)]
 mod tests {
-    use crate::{RuntimeComponentBundle, RuntimeComponentKind};
+    use crate::RuntimeComponentKind;
 
     use super::{
         DATABASE_COMPONENT, DATABASE_CONNECTIONS_SHUTDOWN_PHASE, DATABASE_HEALTH_CHECK,
-        check_database_component, database_component_after, database_health_component,
+        DatabaseHealthComponent, DatabaseRuntimeComponent, check_database_component,
     };
     use crate::{HealthCheckScope, HealthStatus};
 
@@ -180,10 +151,16 @@ mod tests {
             .expect("database runtime component test database should connect");
         let db_handles = aster_forge_db::DbHandles::single(db);
 
-        let registry = crate::RuntimeComponentRegistry::configured(|registry| {
-            database_component_after(db_handles, &["background_tasks", "mail_outbox"])
-                .register(registry);
-        });
+        let registry = {
+            let mut registry = crate::RuntimeComponentRegistry::new();
+            registry.register_bundle(|registry: &mut crate::RuntimeComponentRegistry| {
+                registry.register_bundle(DatabaseRuntimeComponent::new(
+                    db_handles,
+                    &["background_tasks", "mail_outbox"],
+                ));
+            });
+            registry
+        };
 
         let descriptor = registry
             .descriptor(DATABASE_COMPONENT)
@@ -229,7 +206,7 @@ mod tests {
             .expect("database readiness test database should connect");
         let mut registry = crate::RuntimeComponentRegistry::new();
 
-        database_health_component(db).register(&mut registry);
+        registry.register_bundle(DatabaseHealthComponent::new(db));
 
         assert_eq!(registry.len(), 1);
         let report = registry.run_health(HealthCheckScope::Readiness).await;
@@ -248,9 +225,13 @@ mod tests {
             .await
             .expect("database health component test database should connect");
 
-        let mut registry = crate::RuntimeComponentRegistry::configured(|registry| {
-            database_health_component(db).register(registry);
-        });
+        let mut registry = {
+            let mut registry = crate::RuntimeComponentRegistry::new();
+            registry.register_bundle(|registry: &mut crate::RuntimeComponentRegistry| {
+                registry.register_bundle(DatabaseHealthComponent::new(db));
+            });
+            registry
+        };
 
         let descriptor = registry
             .descriptor(DATABASE_COMPONENT)

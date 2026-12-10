@@ -16,8 +16,7 @@ use std::time::Duration;
 
 use aster_forge_runtime::{
     HealthCheckOptions, HealthCheckScopes, HealthComponentReport, RuntimeComponentBundle,
-    RuntimeComponentBundleRegistration, RuntimeComponentKind, RuntimeComponentRegistry,
-    runtime_component,
+    RuntimeComponentKind, RuntimeComponentRegistry,
 };
 
 use crate::{CacheBackend, CacheError};
@@ -35,23 +34,21 @@ pub struct CacheHealthComponent {
 }
 
 impl CacheHealthComponent {
-    /// Creates a cache health component for the active backend.
+    /// The cache diagnostics check over the active backend; register it with
+    /// `RuntimeComponentRegistry::register_bundle` or the runtime builder's `.component(..)`.
     pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
         Self { cache }
     }
 }
 
 impl RuntimeComponentBundle for CacheHealthComponent {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
+    fn register(
+        self,
+        registry: &mut RuntimeComponentRegistry,
+        _: aster_forge_runtime::Registration,
+    ) {
         register_cache_health_check(registry, self.cache);
     }
-}
-
-/// Creates the standard cache diagnostics health component.
-pub fn cache_health_component(
-    cache: Arc<dyn CacheBackend>,
-) -> RuntimeComponentBundleRegistration<CacheHealthComponent> {
-    runtime_component(CacheHealthComponent::new(cache))
 }
 
 /// Registers cache diagnostics health checks.
@@ -59,16 +56,13 @@ fn register_cache_health_check(
     registry: &mut RuntimeComponentRegistry,
     cache: Arc<dyn CacheBackend>,
 ) {
-    registry.component_health_with_options(
-        CACHE_COMPONENT,
-        RuntimeComponentKind::Cache,
-        CACHE_HEALTH_CHECK,
-        cache_health_options(),
-        move || {
+    registry
+        .component(CACHE_COMPONENT)
+        .kind(RuntimeComponentKind::Cache)
+        .health(CACHE_HEALTH_CHECK, cache_health_options(), move || {
             let cache = cache.clone();
             async move { check_cache_component(cache.as_ref()).await }
-        },
-    );
+        });
 }
 
 /// Returns the standard cache health check options.

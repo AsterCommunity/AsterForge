@@ -678,8 +678,8 @@ async fn check(
 ///     .require::<AuditLogStore>()
 ///     .run()
 ///     .await?;
-/// let mail = MailOutboxStore::connect(&ready)?;
-/// let audit = AuditLogStore::connect(&ready)?;
+/// let mail = MailOutboxStore::connect_with(&ready, instance)?;
+/// let audit = AuditLogStore::connect_with(&ready, db_handles.clone())?;
 /// ```
 #[must_use = "the check runs in `run`"]
 pub struct SchemaPreflight<'db> {

@@ -64,5 +64,5 @@ bearer 会话（启动器）和浏览器会话在同一张表里，用 `kind` �
 
 禁止为了兼容旧 JWT 增加禁用 issuer/audience/sid 的开关或双来源 claims。公开 API 的注释应说明错误、提交、取消及授权边界，缺少文档会触发 `missing_docs`。
 
-`account-flows`（`src/flows/`）：请求路径（`request_password_reset`、`request_activation`）不能变成 `async`，也不能碰任何 store；查账号、锁、额度、链接、邮件、审计全在 worker 的一个事务里。不要给 `AccountHooks` 的方法加默认实现，也不要给 `MailFlow` 加 `#[non_exhaustive]`。`FlowStores` 只能由 `FlowStores::connect` 从一个 `ForgeReady` 得到，不要加接受单独 `DatabaseConnection` 的构造函数。`DeferredMailWorker::run` 在调用时（不是第一次 poll 时）开始接受请求；worker 不在时的 ERROR 和队列满时的 WARN 都是每段一次，不要改成每个请求一条。
+`account-flows`（`src/flows/`）：请求路径（`request_password_reset`、`request_activation`）不能变成 `async`，也不能碰任何 store；查账号、锁、额度、链接、邮件、审计全在 worker 的一个事务里。不要给 `AccountHooks` 的方法加默认实现，也不要给 `MailFlow` 加 `#[non_exhaustive]`。`FlowStores` 只能由 `FlowStores::connect` 从一个 `ForgeReady` 得到（审计 store 由产品传入，必须是同一个 `ready` 连出来的那个），不要加接受单独 `DatabaseConnection` 的构造函数。`DeferredMailWorker::run` 在调用时（不是第一次 poll 时）开始接受请求；worker 不在时的 ERROR 和队列满时的 WARN 都是每段一次，不要改成每个请求一条。
 

@@ -32,7 +32,7 @@ title: "aster_forge_cache"
 
 - `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端见上文：默认 `redis-rustls`，否则在 `aster_forge_redis` 上选。
 - `redis-rustls`（默认）：`redis` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。
-- `runtime-component`：启用 `cache_health_component(...)` 等 runtime health 组件。
+- `runtime-component`：启用 `CacheHealthComponent` 等 runtime health 组件。
 
 只使用内存缓存时：
 
@@ -359,7 +359,7 @@ Forge 只负责后端机制，不负责产品可用性策略。
 如果产品使用 `aster_forge_runtime::RuntimeComponentRegistry`，可以直接注册标准 cache diagnostics：
 
 ```rust
-registry.register_bundle(aster_forge_cache::cache_health_component(cache.clone()));
+registry.register_bundle(aster_forge_cache::CacheHealthComponent::new(cache.clone()));
 ```
 
 这个检查注册在 `cache` component 下，只进入 diagnostics scope，并且是 optional health check。由 backend 自己的 `health_check()` 决定（不再比较配置字符串，#614：构造出来的永远是配置的 backend）：
@@ -372,7 +372,7 @@ registry.register_bundle(aster_forge_cache::cache_health_component(cache.clone()
 
 产品仍然决定这个 diagnostics 结果是否影响 readiness、admin overview 或告警策略。普通产品不应该再重复写 cache backend fallback/ping 的 report 拼装。
 
-新产品接入时优先使用 `cache_health_component(...)`，这样 health 也保持 component 化。低层 registry 注册函数是 crate 内部实现细节，不作为子系统 API 暴露。
+新产品接入时用 `CacheHealthComponent::new(..)`，这样 health 也保持 component 化（`cache_health_component(..)` 只是它的转发，已删除，#608）。
 
 ## 测试要求
 

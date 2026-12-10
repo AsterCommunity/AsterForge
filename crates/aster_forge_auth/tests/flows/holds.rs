@@ -28,7 +28,7 @@ async fn stores_on(world: &World, db: &DatabaseConnection) -> (AccountStore, Acc
     )
     .expect("accounts");
     let (flows, _worker) = AccountFlows::new(
-        flow_stores(&ready),
+        flow_stores(&ready, db),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),

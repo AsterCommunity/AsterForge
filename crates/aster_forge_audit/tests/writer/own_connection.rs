@@ -149,8 +149,7 @@ async fn contract(db: &DatabaseConnection, url: &str) {
 
 async fn new_writer(handles: &DbHandles) -> AuditWriter {
     AuditWriter::with_config(
-        store(handles.writer()).await,
-        handles,
+        store_over(handles).await,
         AuditLogBufferConfig::new(8, 4, Duration::from_secs(30)),
         OverflowPolicy::DirectWrite,
         None,
@@ -471,8 +470,7 @@ async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
     .await
     .unwrap();
     let writer = AuditWriter::with_config(
-        store(handles.writer()).await,
-        &handles,
+        store_over(&handles).await,
         AuditLogBufferConfig::new(1, 1, Duration::from_secs(30)),
         OverflowPolicy::DirectWrite,
         None,

@@ -231,7 +231,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
 
     // A fresh read, on a connection the creates never used.
     let reader = second_connection(&database).await;
-    let fresh_store = AuditLogStore::connect(
+    let fresh_store = AuditLogStore::connect_with(
         &SchemaPreflight::new(
             &reader,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -242,6 +242,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
         .run()
         .await
         .expect("preflight"),
+        aster_forge_db::DbHandles::single(reader.clone()),
     )
     .expect("reader store");
     let mut fresh = fresh_store
@@ -303,7 +304,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     let paused = after_count.reached().await.expect("paused after the count");
 
     let writer = second_connection(&database).await;
-    let second = AuditLogStore::connect(
+    let second = AuditLogStore::connect_with(
         &SchemaPreflight::new(
             &writer,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(ManualClock::new(at(100, 0)))),
@@ -312,6 +313,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
         .run()
         .await
         .expect("preflight"),
+        aster_forge_db::DbHandles::single(writer.clone()),
     )
     .expect("second store");
     let concurrent = create(&second, &writer, request("snap"))

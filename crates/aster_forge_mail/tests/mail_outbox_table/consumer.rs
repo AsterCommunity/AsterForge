@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use aster_forge_db::DbQueryKind::{Select, Update};
 use aster_forge_db::testing::statement_log::LoggedStatement::Succeeded;
 use aster_forge_db::testing::statement_log::StatementLog;
-use aster_forge_runtime::RuntimeComponentRegistry;
 use aster_forge_tasks::{
     BackgroundTaskComponent, TaskConsumer as _, TaskConsumerConfig, TaskRuntimeStatus,
 };
@@ -88,17 +87,46 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
 }
 
-/// `consumer` running as a runtime component, and its runner's status. Shutting the registry down
-/// stops claiming, lets running deliveries finish and joins the runner.
-fn spawn_runner(
-    consumer: MailOutboxConsumer<GatedHandler>,
-) -> (RuntimeComponentRegistry, TaskRuntimeStatus) {
+/// A runtime that runs `consumer` until the returned sender is used, and the runner's status.
+/// The service's end stops claiming; the shutdown lets running deliveries finish and joins the
+/// runner.
+fn spawn_runner(consumer: MailOutboxConsumer<GatedHandler>) -> (Runner, TaskRuntimeStatus) {
     let component = BackgroundTaskComponent::new("mail_outbox_runner")
         .consumer(consumer, TaskConsumerConfig::default());
     let status = component.consumer_statuses().remove(0);
-    let mut registry = RuntimeComponentRegistry::new();
-    registry.register_bundle(component);
-    (registry, status)
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let run = aster_forge_runtime::AsterRuntime::builder()
+        .component(aster_forge_runtime::RuntimeServiceComponent::new(
+            "service",
+            aster_forge_runtime::RuntimeComponentKind::Core,
+            async move {
+                let _ = stopped.await;
+            },
+            CancellationToken::new(),
+            || async {},
+        ))
+        .component(component)
+        .run();
+    (
+        Runner {
+            stop,
+            run: tokio::spawn(run),
+        },
+        status,
+    )
+}
+
+/// A running runtime; [`Runner::shutdown`] ends its service and waits for its shutdown.
+struct Runner {
+    stop: tokio::sync::oneshot::Sender<()>,
+    run: tokio::task::JoinHandle<Result<(), aster_forge_runtime::AsterRuntimeError>>,
+}
+
+impl Runner {
+    async fn shutdown(self) -> Result<(), aster_forge_runtime::AsterRuntimeError> {
+        let _ = self.stop.send(());
+        self.run.await.expect("runtime task")
+    }
 }
 
 /// A mail enqueued after the runner went idle goes out at the wakeup the product sends after its
@@ -116,7 +144,7 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
         GatedHandler::new(&sender, 4, true),
         wakeup.clone(),
     );
-    let (mut runner, status) = spawn_runner(consumer);
+    let (runner, status) = spawn_runner(consumer);
     until("the runner made its startup claim", || status.ready()).await;
 
     let _queued = enqueue(&store, &db, request("woken@example.com"))
@@ -125,7 +153,7 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
         .created();
     wakeup.notify();
     until("the mail went out", || captured(&sender).len() == 1).await;
-    assert!(!runner.shutdown().await.has_failures());
+    runner.shutdown().await.expect("clean shutdown");
     assert_eq!(store.count_active().await.expect("count"), 0);
     db.close().await.expect("close");
     database.cleanup().await;
@@ -161,7 +189,7 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
         handler,
         TaskWakeup::default(),
     );
-    let (mut runner, status) = spawn_runner(consumer);
+    let (runner, status) = spawn_runner(consumer);
     until("two deliveries started", || {
         in_flight.load(Ordering::SeqCst) == 2
     })
@@ -186,7 +214,7 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
     );
     gate.add_permits(3);
     until("all three went out", || captured(&sender).len() == 3).await;
-    assert!(!runner.shutdown().await.has_failures());
+    runner.shutdown().await.expect("clean shutdown");
     assert_eq!(
         most_in_flight.load(Ordering::SeqCst),
         2,

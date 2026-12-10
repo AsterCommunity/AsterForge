@@ -1,7 +1,7 @@
 use super::{
-    HealthCheckOptions, HealthCheckRegistry, HealthCheckRegistryBuilder, HealthCheckRequirement,
-    HealthCheckScope, HealthCheckScopes, HealthComponentDetail, HealthComponentDetailValue,
-    HealthComponentReport, HealthMetricsRecorder, HealthStatus, SystemHealthReport,
+    HealthCheckOptions, HealthCheckRequirement, HealthCheckScope, HealthCheckScopes,
+    HealthComponentDetail, HealthComponentDetailValue, HealthComponentReport,
+    HealthMetricsRecorder, HealthStatus, SystemHealthReport,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -175,56 +175,35 @@ fn empty_system_health_report_has_explicit_summary() {
     assert_eq!(report.issue_details(), "");
 }
 
-#[tokio::test]
-async fn health_check_registry_applies_configure_function() {
-    let registry = HealthCheckRegistry::configured(|registry| {
-        registry
-            .register_with_options(
-                "database",
-                HealthCheckOptions::required(None)
-                    .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
-                || async { HealthComponentReport::healthy("database", "ok") },
-            )
-            .configure(|registry| {
-                registry.register_with_options(
-                    "cache",
-                    HealthCheckOptions::optional(None)
-                        .with_scopes(HealthCheckScopes::diagnostics()),
-                    || async { HealthComponentReport::healthy("cache", "ok") },
-                );
-            });
-    });
+/// A registry whose component `checks` owns every given health check.
+fn checks(
+    register: impl FnOnce(&mut crate::RuntimeComponentBuilder<'_>),
+) -> crate::RuntimeComponentRegistry {
+    let mut registry = crate::RuntimeComponentRegistry::new();
+    register(&mut registry.component("checks"));
+    registry
+}
 
-    let readiness = registry.run_scope(HealthCheckScope::Readiness).await;
-    let diagnostics = registry.run_scope(HealthCheckScope::Diagnostics).await;
-
-    assert_eq!(readiness.components.len(), 1);
-    assert_eq!(readiness.components[0].name, "database");
-    assert_eq!(diagnostics.components.len(), 2);
-    assert_eq!(
-        registry
-            .descriptors_for_scope(HealthCheckScope::Readiness)
-            .len(),
-        1
-    );
+fn descriptors(registry: &crate::RuntimeComponentRegistry) -> Vec<super::HealthCheckDescriptor> {
+    registry.descriptor("checks").unwrap().health_checks.clone()
 }
 
 #[tokio::test]
-async fn health_check_registry_runs_registered_checks_concurrently_in_registration_order() {
-    let mut registry = HealthCheckRegistry::new();
-    registry
-        .register_required("database", None, || async {
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            HealthComponentReport::healthy("database", "ok")
-        })
-        .register_optional("cache", None, || async {
-            HealthComponentReport::degraded("cache", "fallback")
-        });
+async fn health_checks_run_concurrently_in_registration_order() {
+    let mut registry = checks(|component| {
+        component
+            .health("database", HealthCheckOptions::required(None), || async {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                HealthComponentReport::healthy("database", "ok")
+            })
+            .health("cache", HealthCheckOptions::optional(None), || async {
+                HealthComponentReport::degraded("cache", "fallback")
+            });
+    });
 
     let started = std::time::Instant::now();
-    let report = registry.run().await;
+    let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 
-    assert_eq!(registry.len(), 2);
     assert_eq!(report.status(), HealthStatus::Degraded);
     assert_eq!(report.summary(), "database healthy, cache degraded");
     assert!(started.elapsed() < Duration::from_millis(80));
@@ -240,96 +219,59 @@ async fn health_check_registry_runs_registered_checks_concurrently_in_registrati
 }
 
 #[tokio::test]
-async fn health_check_registry_runs_selected_scope_only() {
-    let mut registry = HealthCheckRegistry::new();
-    registry
-        .register_with_options(
-            "database",
-            HealthCheckOptions::required(None)
-                .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
-            || async { HealthComponentReport::healthy("database", "ok") },
-        )
-        .register_with_options(
-            "cache",
-            HealthCheckOptions::optional(None).with_scopes(HealthCheckScopes::diagnostics()),
-            || async { HealthComponentReport::healthy("cache", "ok") },
-        );
+async fn health_checks_run_by_scope_and_are_described() {
+    let mut registry = checks(|component| {
+        component
+            .health(
+                "database",
+                HealthCheckOptions::required(Some(Duration::from_secs(5)))
+                    .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
+                || async { HealthComponentReport::healthy("database", "ok") },
+            )
+            .health(
+                "cache",
+                HealthCheckOptions::optional(None).with_scopes(HealthCheckScopes::diagnostics()),
+                || async { HealthComponentReport::healthy("cache", "ok") },
+            );
+    });
 
-    let readiness = registry.run_scope(HealthCheckScope::Readiness).await;
-    let diagnostics = registry.run_scope(HealthCheckScope::Diagnostics).await;
-
+    let readiness = registry.run_health(HealthCheckScope::Readiness).await;
+    let diagnostics = registry.run_health(HealthCheckScope::Diagnostics).await;
     assert_eq!(readiness.components.len(), 1);
     assert_eq!(readiness.components[0].name, "database");
     assert_eq!(diagnostics.components.len(), 2);
-}
 
-#[tokio::test]
-async fn health_check_registry_exposes_descriptors_by_scope() {
-    let mut registry = HealthCheckRegistry::new();
-    registry
-        .register_with_options(
-            "database",
-            HealthCheckOptions::required(Some(Duration::from_secs(5)))
-                .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
-            || async { HealthComponentReport::healthy("database", "ok") },
-        )
-        .register_with_options(
-            "cache",
-            HealthCheckOptions::optional(None).with_scopes(HealthCheckScopes::diagnostics()),
-            || async { HealthComponentReport::healthy("cache", "ok") },
-        );
-
-    let all = registry.descriptors();
-    let readiness = registry.descriptors_for_scope(HealthCheckScope::Readiness);
-
+    let all = descriptors(&registry);
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].name, "database");
     assert_eq!(all[0].timeout, Some(Duration::from_secs(5)));
+    assert!(!all[1].scopes.contains(HealthCheckScope::Readiness));
     assert_eq!(all[1].requirement, HealthCheckRequirement::Optional);
-    assert_eq!(readiness.len(), 1);
-    assert_eq!(readiness[0].name, "database");
 }
 
 #[tokio::test]
-async fn health_check_registry_builder_applies_defaults() {
-    let mut builder = HealthCheckRegistryBuilder::new()
-        .default_timeout(Some(Duration::from_secs(2)))
-        .default_scopes(HealthCheckScopes::diagnostics());
-    builder
-        .register_required("database", || async {
-            HealthComponentReport::healthy("database", "ok")
-        })
-        .register_optional("cache", || async {
-            HealthComponentReport::healthy("cache", "ok")
-        });
-    let registry = builder.build();
+async fn health_check_timeouts_map_by_requirement() {
+    let mut registry = checks(|component| {
+        component
+            .health(
+                "critical",
+                HealthCheckOptions::required(Some(Duration::from_millis(1))),
+                || async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    HealthComponentReport::healthy("critical", "late")
+                },
+            )
+            .health(
+                "optional",
+                HealthCheckOptions::optional(Some(Duration::from_millis(1))),
+                || async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    HealthComponentReport::healthy("optional", "late")
+                },
+            );
+    });
 
-    let descriptors = registry.descriptors();
-    assert_eq!(descriptors.len(), 2);
-    assert_eq!(descriptors[0].timeout, Some(Duration::from_secs(2)));
-    assert!(
-        descriptors[0]
-            .scopes
-            .contains(HealthCheckScope::Diagnostics)
-    );
-    assert!(!descriptors[0].scopes.contains(HealthCheckScope::Readiness));
-    assert_eq!(descriptors[1].requirement, HealthCheckRequirement::Optional);
-}
-
-#[tokio::test]
-async fn health_check_registry_maps_timeouts_by_requirement() {
-    let mut registry = HealthCheckRegistry::new();
-    registry
-        .register_required("critical", Some(Duration::from_millis(1)), || async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            HealthComponentReport::healthy("critical", "late")
-        })
-        .register_optional("optional", Some(Duration::from_millis(1)), || async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            HealthComponentReport::healthy("optional", "late")
-        });
-
-    let report = registry.run().await;
+    let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 
     assert_eq!(report.components[0].status, HealthStatus::Unhealthy);
     assert_eq!(report.components[1].status, HealthStatus::Degraded);
@@ -341,17 +283,18 @@ async fn health_check_registry_maps_timeouts_by_requirement() {
 }
 
 #[tokio::test]
-async fn health_check_registry_maps_panics_by_requirement() {
-    let mut registry = HealthCheckRegistry::new();
-    registry
-        .register_required("critical", None, || async {
-            panic!("critical health check panic")
-        })
-        .register_optional("optional", None, || async {
-            panic!("optional health check panic")
-        });
+async fn health_check_panics_map_by_requirement() {
+    let mut registry = checks(|component| {
+        component
+            .health("critical", HealthCheckOptions::required(None), || async {
+                panic!("critical health check panic")
+            })
+            .health("optional", HealthCheckOptions::optional(None), || async {
+                panic!("optional health check panic")
+            });
+    });
 
-    let report = registry.run().await;
+    let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 
     assert_eq!(report.components[0].status, HealthStatus::Unhealthy);
     assert_eq!(report.components[0].message, "health check panicked");

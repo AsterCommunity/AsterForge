@@ -5,16 +5,15 @@ use crate::errors::Result;
 const DATABASE_SHUTDOWN_DEPENDENCIES: &[&str] = &[
     aster_forge_tasks::BACKGROUND_TASKS_COMPONENT,
     aster_forge_mail::MAIL_OUTBOX_COMPONENT,
-    aster_forge_audit::AUDIT_MANAGER_COMPONENT,
+    aster_forge_audit::AUDIT_COMPONENT,
 ];
 
-/// Creates the database runtime component used by the product entrypoint.
+/// Creates the database runtime component used by the product entrypoint: the handles close
+/// after the task groups, the mail outbox drain and the audit writer drain.
 pub fn database_component(
     db_handles: aster_forge_db::DbHandles,
-) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
-    aster_forge_runtime::DatabaseRuntimeComponent,
-> {
-    aster_forge_runtime::database_component_after(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
+) -> aster_forge_runtime::DatabaseRuntimeComponent {
+    aster_forge_runtime::DatabaseRuntimeComponent::new(db_handles, DATABASE_SHUTDOWN_DEPENDENCIES)
 }
 
 /// The database handles and the Forge stores built from the verified migrations.
@@ -75,8 +74,12 @@ pub async fn prepare_database_handles(
         }
     };
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
-    let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect(&ready)
-        .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
+    // The audit writer opens its own connection from the handles the store is connected with.
+    let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect_with(
+        &ready,
+        db_handles.clone(),
+    )
+    .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
     let mail_outbox =
         <aster_forge_mail::MailOutboxStore as aster_forge_db::ForgeStore>::connect_with(
             &ready, instance,

@@ -228,7 +228,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let other = second_connection(&database).await;
-    let other_store = AuditLogStore::connect(
+    let other_store = AuditLogStore::connect_with(
         &SchemaPreflight::new(
             &other,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -239,6 +239,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
         .run()
         .await
         .expect("preflight"),
+        aster_forge_db::DbHandles::single(other.clone()),
     )
     .expect("other store");
     let entry = AuditLogCreate {
@@ -388,7 +389,7 @@ pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Bac
     let mut connections = Vec::new();
     for _ in 0..WRITERS {
         let connection = second_connection(&database).await;
-        let store = AuditLogStore::connect(
+        let store = AuditLogStore::connect_with(
             &SchemaPreflight::new(
                 &connection,
                 aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -399,6 +400,7 @@ pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Bac
             .run()
             .await
             .expect("preflight"),
+            aster_forge_db::DbHandles::single(connection.clone()),
         )
         .expect("store");
         connections.push((connection, store));

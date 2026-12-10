@@ -3,7 +3,6 @@
 use std::error::Error;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,12 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{PhaseError, PhasePanicked};
 
-type ShutdownFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
-type ShutdownPhaseFn = dyn FnMut() -> ShutdownFuture + Send;
-
 /// Termination signal observed by the runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminationSignal {
+pub(crate) enum TerminationSignal {
     /// Unix SIGINT or cross-platform Ctrl+C.
     Interrupt,
     /// Unix SIGTERM.
@@ -30,7 +26,7 @@ pub enum TerminationSignal {
 impl TerminationSignal {
     /// Returns a stable label for logging and tests.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Interrupt => "SIGINT",
             Self::Terminate => "SIGTERM",
@@ -40,7 +36,7 @@ impl TerminationSignal {
 
 /// Errors returned while installing signal listeners.
 #[derive(Debug, thiserror::Error)]
-pub enum RuntimeSignalError {
+pub(crate) enum RuntimeSignalError {
     /// Failed to install or await a process signal handler.
     #[error("failed to install termination signal handler")]
     Install(#[source] std::io::Error),
@@ -120,8 +116,7 @@ impl ShutdownReport {
     }
 }
 
-/// Runs one shutdown phase inside its `shutdown_phase` span and logs its result there; both
-/// shutdown executors use it.
+/// Runs one shutdown phase inside its `shutdown_phase` span and logs its result there.
 pub(crate) async fn run_logged_shutdown_phase<F, Fut>(
     name: &'static str,
     timeout: Option<Duration>,
@@ -175,7 +170,7 @@ fn log_shutdown_phase_status(duration: Duration, status: &ShutdownPhaseStatus) {
 }
 
 /// Logs the aggregate result of a shutdown run.
-pub fn log_shutdown_report(report: &ShutdownReport) {
+pub(crate) fn log_shutdown_report(report: &ShutdownReport) {
     if report.has_failures() {
         aster_forge_logging::warn!("shutdown completed with one or more failed phases");
     } else {
@@ -183,13 +178,7 @@ pub fn log_shutdown_report(report: &ShutdownReport) {
     }
 }
 
-struct RegisteredShutdownPhase {
-    name: &'static str,
-    timeout: Option<Duration>,
-    phase: Box<ShutdownPhaseFn>,
-}
-
-/// Applies the same timeout and unwind boundary to both shutdown executors.
+/// Applies the timeout and unwind boundary to one shutdown phase.
 async fn run_shutdown_phase<F, Fut>(timeout: Option<Duration>, phase: F) -> ShutdownPhaseStatus
 where
     F: FnOnce() -> Fut,
@@ -217,73 +206,6 @@ where
     .unwrap_or_else(|_| ShutdownPhaseStatus::Failed(Arc::new(PhasePanicked)))
 }
 
-/// Ordered shutdown phase coordinator.
-///
-/// The coordinator owns phase ordering, timeout handling, duration collection,
-/// and error aggregation. Product crates provide the actual phase closures.
-/// Phases are `FnMut` so shutdown code can move owned handles into the
-/// coordinator and consume them exactly once during the shutdown run.
-#[derive(Default)]
-pub struct ShutdownCoordinator {
-    phases: Vec<RegisteredShutdownPhase>,
-}
-
-impl ShutdownCoordinator {
-    /// Creates an empty shutdown coordinator.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers a shutdown phase.
-    pub fn phase<F, Fut>(
-        &mut self,
-        name: &'static str,
-        timeout: Option<Duration>,
-        mut phase: F,
-    ) -> &mut Self
-    where
-        F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    {
-        self.phases.push(RegisteredShutdownPhase {
-            name,
-            timeout,
-            phase: Box::new(move || Box::pin(phase())),
-        });
-        self
-    }
-
-    /// Runs phases sequentially and returns a report.
-    ///
-    /// Later phases still run when an earlier phase fails. This lets product
-    /// shutdown code make best-effort progress through independent resources.
-    /// Construction, polling, and completion/timeout destruction panics become failed phase
-    /// reports. Panic payloads are not copied into the public report.
-    pub async fn run(&mut self) -> ShutdownReport {
-        let mut reports = Vec::with_capacity(self.phases.len());
-
-        for phase in &mut self.phases {
-            reports
-                .push(run_logged_shutdown_phase(phase.name, phase.timeout, &mut phase.phase).await);
-        }
-
-        ShutdownReport::new(reports)
-    }
-
-    /// Returns how many phases are registered.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.phases.len()
-    }
-
-    /// Returns whether no phases are registered.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.phases.is_empty()
-    }
-}
-
 /// Waits until the process receives a termination signal.
 ///
 /// It only waits for process termination signals. Product crates remain
@@ -294,7 +216,7 @@ impl ShutdownCoordinator {
 ///
 /// Returns an error when the platform signal listeners cannot be installed or all listener streams
 /// terminate before delivering a signal.
-pub async fn wait_for_termination_signal() -> Result<TerminationSignal, RuntimeSignalError> {
+pub(crate) async fn wait_for_termination_signal() -> Result<TerminationSignal, RuntimeSignalError> {
     let signal = wait_for_signal_impl().await?;
     aster_forge_logging::info!(
         signal = signal.as_str(),
@@ -308,7 +230,7 @@ pub async fn wait_for_termination_signal() -> Result<TerminationSignal, RuntimeS
 ///
 /// This keeps product entrypoints from duplicating the same signal-listener
 /// task while leaving the actual server stop primitive product-specific.
-pub fn spawn_termination_signal_handler<F, Fut>(
+pub(crate) fn spawn_termination_signal_handler<F, Fut>(
     shutdown_token: CancellationToken,
     on_signal: F,
 ) -> JoinHandle<()>
@@ -352,10 +274,18 @@ async fn wait_for_signal_impl() -> Result<TerminationSignal, RuntimeSignalError>
 #[cfg(test)]
 mod tests {
     use super::{
-        ShutdownCoordinator, ShutdownPhaseStatus, ShutdownReport, TerminationSignal,
+        ShutdownPhaseReport, ShutdownPhaseStatus, ShutdownReport, TerminationSignal,
         log_shutdown_report,
     };
+    use crate::{RuntimeComponentBuilder, RuntimeComponentRegistry};
     use std::time::Duration;
+
+    /// A registry whose one component registers `phases`, which run in registration order.
+    fn phases(register: impl FnOnce(&mut RuntimeComponentBuilder<'_>)) -> RuntimeComponentRegistry {
+        let mut registry = RuntimeComponentRegistry::new();
+        register(&mut registry.component("owner"));
+        registry
+    }
 
     #[test]
     fn termination_signal_reports_stable_labels() {
@@ -364,16 +294,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_coordinator_runs_all_phases_in_order() {
-        let mut coordinator = ShutdownCoordinator::new();
-        coordinator
-            .phase("tasks", None, || async { Ok(()) })
-            .phase("audit", None, || async { Err("flush failed".into()) })
-            .phase("db", None, || async { Ok(()) });
+    async fn shutdown_runs_every_phase_in_order_past_a_failure() {
+        let mut registry = phases(|component| {
+            component
+                .shutdown("tasks", None, || async { Ok(()) })
+                .shutdown("audit", None, || async { Err("flush failed".into()) })
+                .shutdown("db", None, || async { Ok(()) });
+        });
 
-        let report = coordinator.run().await;
+        let report = registry.shutdown().await;
 
-        assert_eq!(coordinator.len(), 3);
         assert!(report.has_failures());
         assert_eq!(report.phases[0].name, "tasks");
         assert!(report.phases[0].status.is_success());
@@ -386,34 +316,31 @@ mod tests {
 
     #[test]
     fn shutdown_report_logger_accepts_success_and_failure_reports() {
-        super::log_shutdown_report(&super::ShutdownReport::new(vec![
-            super::ShutdownPhaseReport {
-                name: "tasks",
-                status: ShutdownPhaseStatus::Succeeded,
-                duration: Duration::from_millis(1),
-            },
-        ]));
+        log_shutdown_report(&ShutdownReport::new(vec![ShutdownPhaseReport {
+            name: "tasks",
+            status: ShutdownPhaseStatus::Succeeded,
+            duration: Duration::from_millis(1),
+        }]));
 
-        super::log_shutdown_report(&super::ShutdownReport::new(vec![
-            super::ShutdownPhaseReport {
-                name: "database",
-                status: ShutdownPhaseStatus::Failed(std::sync::Arc::new(std::io::Error::other(
-                    "close failed",
-                ))),
-                duration: Duration::from_millis(1),
-            },
-        ]));
+        log_shutdown_report(&ShutdownReport::new(vec![ShutdownPhaseReport {
+            name: "database",
+            status: ShutdownPhaseStatus::Failed(std::sync::Arc::new(std::io::Error::other(
+                "close failed",
+            ))),
+            duration: Duration::from_millis(1),
+        }]));
     }
 
     #[tokio::test]
-    async fn shutdown_coordinator_reports_timeouts() {
-        let mut coordinator = ShutdownCoordinator::new();
-        coordinator.phase("slow", Some(Duration::from_millis(1)), || async {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            Ok(())
+    async fn shutdown_reports_timeouts() {
+        let mut registry = phases(|component| {
+            component.shutdown("slow", Some(Duration::from_millis(1)), || async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(())
+            });
         });
 
-        let report = coordinator.run().await;
+        let report = registry.shutdown().await;
 
         assert!(report.has_failures());
         assert!(matches!(
@@ -423,32 +350,8 @@ mod tests {
         assert!(report.phases[0].status.error().is_none());
     }
 
-    #[tokio::test]
-    async fn shutdown_coordinator_supports_consumed_phase_handles() {
-        let mut coordinator = ShutdownCoordinator::new();
-        let mut owned_handle = Some("resource");
-        coordinator.phase("owned", None, move || {
-            let handle = owned_handle.take();
-            async move {
-                if handle == Some("resource") {
-                    Ok(())
-                } else {
-                    Err("resource already consumed".into())
-                }
-            }
-        });
-
-        let report = coordinator.run().await;
-
-        assert!(!report.has_failures());
-        assert!(report.phases[0].status.is_success());
-    }
-
     #[test]
-    fn empty_shutdown_report_is_successful_and_empty_coordinator_is_observable() {
-        let coordinator = ShutdownCoordinator::new();
-        assert!(coordinator.is_empty());
-        assert_eq!(coordinator.len(), 0);
+    fn empty_shutdown_report_is_successful() {
         let report = ShutdownReport::new(Vec::new());
         assert!(!report.has_failures());
         log_shutdown_report(&report);

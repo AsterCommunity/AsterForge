@@ -5,6 +5,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
+use tokio_util::sync::CancellationToken;
+
 use crate::shutdown::run_logged_shutdown_phase;
 use crate::{
     HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckScope,
@@ -15,22 +17,44 @@ use crate::{
 type RuntimeShutdownFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
 type RuntimeShutdownPhaseFn = dyn FnMut() -> RuntimeShutdownFuture + Send;
 
-/// Product-owned runtime component bundle.
+/// A runtime component: what `AsterRuntime::builder().component(..)` and
+/// [`RuntimeComponentRegistry::register_bundle`] take, the one way to add one (#608).
 ///
-/// A bundle is useful when registration needs to consume owned handles such as database pools,
-/// background task collections, or other shutdown-only resources. Product subsystems should expose
-/// component factory functions that return a bundle registration instead of asking entrypoints to
-/// call low-level registry functions directly.
+/// Forge's components (`DatabaseRuntimeComponent`, `aster_forge_tasks::BackgroundTaskComponent`,
+/// `aster_forge_audit::AuditComponent`, ...) implement it, and so does a closure
+/// `|registry: &mut RuntimeComponentRegistry| { .. }`. A component that runs work takes the
+/// runtime's shutdown token from [`RuntimeComponentRegistry::shutdown_token`].
+///
+/// A product may implement it, but only the registry calls [`Self::register`]: its
+/// [`Registration`] argument cannot be built outside this crate, so a bundle is never registered
+/// around the registry's own path.
+///
+/// ```compile_fail,E0451
+/// use aster_forge_runtime::{Registration, RuntimeComponentBundle, RuntimeComponentRegistry};
+///
+/// let mut registry = RuntimeComponentRegistry::new();
+/// let bundle = |_: &mut RuntimeComponentRegistry| {};
+/// bundle.register(&mut registry, Registration { _private: () });
+/// ```
 pub trait RuntimeComponentBundle {
-    /// Registers this bundle into the runtime component registry.
-    fn register(self, registry: &mut RuntimeComponentRegistry);
+    /// Registers this bundle into the runtime component registry. Called by the registry only.
+    fn register(self, registry: &mut RuntimeComponentRegistry, registration: Registration);
+}
+
+/// The registry's proof that it is the one calling [`RuntimeComponentBundle::register`]: only
+/// this crate builds one. An implementation registers nested bundles with
+/// [`RuntimeComponentRegistry::register_bundle`]; it may pass the value it received on to an
+/// inner bundle, but only within that one registration.
+#[derive(Debug)]
+pub struct Registration {
+    _private: (),
 }
 
 impl<F> RuntimeComponentBundle for F
 where
     F: FnOnce(&mut RuntimeComponentRegistry),
 {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: Registration) {
         self(registry);
     }
 }
@@ -177,9 +201,7 @@ struct RuntimeComponentShutdownPhase {
 /// assembly, business-specific startup ordering, and how reports are exposed.
 ///
 /// Component dependencies are enforced by the registry when it
-/// runs component-owned shutdown phases. Lower-level coordinators such as
-/// [`crate::ShutdownCoordinator`] remain simple ordered executors for callers
-/// that already have a fixed sequence.
+/// runs component-owned shutdown phases.
 #[derive(Default)]
 pub struct RuntimeComponentRegistry {
     components: Vec<RuntimeComponentDescriptor>,
@@ -188,6 +210,8 @@ pub struct RuntimeComponentRegistry {
     shutdown: Vec<RuntimeComponentShutdownPhase>,
     /// The first registration refused while registering, reported by [`Self::validate`].
     registration_error: Option<RuntimeComponentGraphError>,
+    /// The token the components' work stops on: the runtime's shutdown token.
+    shutdown_token: CancellationToken,
 }
 
 impl RuntimeComponentRegistry {
@@ -197,124 +221,31 @@ impl RuntimeComponentRegistry {
         Self::default()
     }
 
-    /// Creates a registry and applies one product or subsystem registration function.
-    pub fn configured<F>(configure: F) -> Self
-    where
-        F: FnOnce(&mut Self),
-    {
-        let mut registry = Self::new();
-        registry.configure(configure);
-        registry
-    }
-
-    /// Applies a product or subsystem registration function.
-    pub fn configure<F>(&mut self, configure: F) -> &mut Self
-    where
-        F: FnOnce(&mut Self),
-    {
-        configure(self);
-        self
-    }
-
     /// Registers one product-owned component bundle.
     pub fn register_bundle<B>(&mut self, bundle: B) -> &mut Self
     where
         B: RuntimeComponentBundle,
     {
-        bundle.register(self);
+        bundle.register(self, Registration { _private: () });
         self
     }
 
-    /// Registers a component health check with explicit options.
-    pub fn component_health_with_options<F, Fut>(
-        &mut self,
-        component_name: &'static str,
-        kind: RuntimeComponentKind,
-        check_name: &'static str,
-        options: HealthCheckOptions,
-        check: F,
-    ) -> &mut Self
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = HealthComponentReport> + Send + 'static,
-    {
-        self.component(component_name)
-            .kind(kind)
-            .health_with_options(check_name, options, check);
-        self
+    /// The shutdown token of the runtime the components belong to: cancelled when the service
+    /// stops (a termination signal, the service ending, a startup abort). A component that runs
+    /// work stops it on this token; it is the only way to get it. A bare registry has a token of
+    /// its own that nothing cancels: use one only to test the component graph or health checks,
+    /// since work registered there never stops.
+    #[must_use]
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown_token.clone()
     }
 
-    /// Registers a component startup phase.
-    pub fn component_startup<F, Fut>(
-        &mut self,
-        component_name: &'static str,
-        kind: RuntimeComponentKind,
-        phase_name: &'static str,
-        failure_policy: StartupPhaseFailurePolicy,
-        phase: F,
-    ) -> &mut Self
-    where
-        F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    {
-        self.component(component_name)
-            .kind(kind)
-            .startup(phase_name, failure_policy, phase);
-        self
-    }
-
-    /// Registers a component-owned runtime task descriptor.
-    pub fn component_task(
-        &mut self,
-        component_name: &'static str,
-        kind: RuntimeComponentKind,
-        task_name: &'static str,
-        display_name: &'static str,
-    ) -> &mut Self {
-        self.component(component_name)
-            .kind(kind)
-            .task(task_name, display_name);
-        self
-    }
-
-    /// Registers a component shutdown phase.
-    pub fn component_shutdown<F, Fut>(
-        &mut self,
-        component_name: &'static str,
-        kind: RuntimeComponentKind,
-        phase_name: &'static str,
-        timeout: Option<Duration>,
-        phase: F,
-    ) -> &mut Self
-    where
-        F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    {
-        self.component(component_name)
-            .kind(kind)
-            .shutdown(phase_name, timeout, phase);
-        self
-    }
-
-    /// Registers a component shutdown phase that consumes one owned value at most once.
-    pub fn component_shutdown_once<T, F, Fut>(
-        &mut self,
-        component_name: &'static str,
-        kind: RuntimeComponentKind,
-        phase_name: &'static str,
-        timeout: Option<Duration>,
-        value: T,
-        phase: F,
-    ) -> &mut Self
-    where
-        T: Send + 'static,
-        F: FnOnce(T) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    {
-        self.component(component_name)
-            .kind(kind)
-            .shutdown_once(phase_name, timeout, value, phase);
-        self
+    /// A registry whose components stop on `shutdown_token`.
+    pub(crate) fn with_shutdown_token(shutdown_token: CancellationToken) -> Self {
+        Self {
+            shutdown_token,
+            ..Self::default()
+        }
     }
 
     /// Returns a builder for `name`, creating the component when needed.
@@ -350,24 +281,13 @@ impl RuntimeComponentRegistry {
             .find(|component| component.name == name)
     }
 
-    /// Returns the underlying health registry.
-    #[must_use]
-    pub const fn health_registry(&self) -> &HealthCheckRegistry {
-        &self.health
-    }
-
-    /// Returns the underlying health registry mutably.
-    pub const fn health_registry_mut(&mut self) -> &mut HealthCheckRegistry {
-        &mut self.health
-    }
-
     /// Runs health checks registered for `scope`.
     pub async fn run_health(&mut self, scope: HealthCheckScope) -> SystemHealthReport {
         self.health.run_scope(scope).await
     }
 
     /// Runs registered startup phases.
-    pub async fn startup(&mut self) -> StartupReport {
+    pub(crate) async fn startup(&mut self) -> StartupReport {
         self.startup.run().await
     }
 
@@ -457,7 +377,7 @@ impl RuntimeComponentRegistry {
     /// Phase construction, polling, and completion/timeout destruction panics become failed
     /// phase reports, so later drain and dependency-close phases still run. Panic payloads are
     /// not copied into the public report.
-    pub async fn shutdown(&mut self) -> ShutdownReport {
+    pub(crate) async fn shutdown(&mut self) -> ShutdownReport {
         let mut reports = Vec::with_capacity(self.shutdown.len());
         for index in self.shutdown_order() {
             let registered = &mut self.shutdown[index];
@@ -623,8 +543,9 @@ impl RuntimeComponentBuilder<'_> {
         self
     }
 
-    /// Registers a component health check with explicit options.
-    pub fn health_with_options<F, Fut>(
+    /// Registers a component health check: `options` say whether it is required, its timeout and
+    /// the scopes that run it.
+    pub fn health<F, Fut>(
         &mut self,
         check_name: &'static str,
         options: HealthCheckOptions,
@@ -634,9 +555,7 @@ impl RuntimeComponentBuilder<'_> {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = HealthComponentReport> + Send + 'static,
     {
-        self.registry
-            .health
-            .register_with_options(check_name, options, check);
+        self.registry.health.register(check_name, options, check);
         self.descriptor_mut()
             .health_checks
             .push(HealthCheckDescriptor {

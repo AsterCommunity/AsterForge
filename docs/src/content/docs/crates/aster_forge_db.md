@@ -235,7 +235,7 @@ retry loop 前返回不重试的 `DbError::Config(DbConfigProblem)`：`EmptyUrl`
 接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`。`DatabaseUrl` 的 `Debug` 会脱敏，但产品仍然不能
 记录解析后含凭据的 URL 或把它放进 health detail。
 
-使用 `aster_forge_runtime::AsterRuntime` component 模式的产品用 `aster_forge_runtime` 的 `db` feature 把数据库句柄注册成 runtime component（`aster_forge_runtime::database_component_after(...)`，见 `aster_forge_runtime` 文档“数据库组件”）。生命周期适配器在 runtime 一侧，这样 L0 的 db 不依赖 runtime（RFC 0001，#180）。
+使用 `aster_forge_runtime::AsterRuntime` component 模式的产品用 `aster_forge_runtime` 的 `db` feature 把数据库句柄注册成 runtime component（`aster_forge_runtime::DatabaseRuntimeComponent::new(handles, &[..])`，见 `aster_forge_runtime` 文档“数据库组件”）。生命周期适配器在 runtime 一侧，这样 L0 的 db 不依赖 runtime（RFC 0001，#180）。
 
 还没迁移到 `AsterRuntime` 的应用仍然需要在自己的关闭流程里直接关闭句柄：
 
@@ -249,7 +249,7 @@ db_handles.close().await?;
 
 ## 健康检查
 
-`ping_database(&db)` 是标准数据库 ping 的原语，返回 `DbError`。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`database_health_component(...)`）。
+`ping_database(&db)` 是标准数据库 ping 的原语，返回 `DbError`。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`DatabaseHealthComponent`）。
 
 ## 重试
 

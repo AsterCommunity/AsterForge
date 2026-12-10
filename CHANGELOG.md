@@ -1800,6 +1800,76 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One audit runtime component (breaking, #606)** — `aster_forge_audit` offered eight ways to put
+  audit into the runtime graph (`audit_component`, `audit_component_infallible`,
+  `shutdown_audit_component`, `server_start_audit_component`, `server_shutdown_audit_component`,
+  `audit_manager_component`, `audit_writer_component`, `audit_component_with_writer`), with
+  async closures for the lifecycle records and the flush. `AuditComponent::new(writer, after,
+  state, lifecycle_entry)` (feature `store`) replaces all of them: one component,
+  `AUDIT_COMPONENT` (`audit`), that starts the writer, records the start entry, and at shutdown,
+  after every component in `after`, records the shutdown entry and drains the writer
+  (`.drain_timeout(..)`, default `DEFAULT_AUDIT_DRAIN_TIMEOUT` = 5 s). The lifecycle entries are
+  values: `lifecycle_entry` is a plain `fn(&S, ServerLifecycle) -> Option<AuditLogCreate>` (`None`
+  when the product's audit scope is off). Policy: a start entry the writer refuses fails the
+  required phase `server_start_audit` and the runtime does not start; an entry kept for a retry
+  (`DirectFailed`, `DirectPending`) does not; a failed shutdown entry is logged at WARN and the
+  drain goes on. Removed: the eight functions, `AUDIT_LOGS_COMPONENT`, `AUDIT_MANAGER_COMPONENT`
+  and `AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE` (the drain phase is `AUDIT_WRITER_DRAIN_PHASE`).
+  Migration: register `AuditComponent`, name `AUDIT_COMPONENT` among the database component's
+  dependencies, and turn the start and shutdown hooks into one entry-building function.
+- **`finish_audit` keeps the service's error typed (breaking, #606)** — it took and returned
+  `io::Error` and rendered the service error, the count and the recovery path into one string.
+  It is now generic over the service's error `E` and returns `AuditFinishError<E>`: `Service(E)`,
+  `Preserved { path, remaining, service: Option<E> }`, `PreserveFailed { remaining, source,
+  service }` and `DrainTimeoutOutOfRange`, with fixed `Display` text and the errors as sources.
+- **`AuditWriter` takes everything from its store (breaking)** — `AuditWriter::new(store)` and
+  `with_config(store, config, overflow, events)` no longer take `&DbHandles`. The store holds
+  them: `AuditLogStore`'s configuration is the `DbHandles` the product migrated over, so connect
+  it with `AuditLogStore::connect_with(&ready, db_handles.clone())`.
+- **`AuditWriterSnapshot` moved the writer's fields under `.writer` (breaking, #457 note)** — the
+  #457 entry gave `.writer.persisted` as the example; every buffered-writer field moved, including
+  the overflow record's last failure: `snapshot.direct_failure` is now
+  `snapshot.writer.direct_failure` (set while the writer retries that record).
+- **One way to build each runtime component (breaking, #608, API audit #6–#8)** — removed the
+  `_after` twins and their plain forms: `database_component`, `database_component_after`,
+  `database_health_component`, `shutdown_resource_component`, `shutdown_resource_component_after`,
+  and in `aster_forge_cache` `cache_health_component`. Use the types:
+  `DatabaseRuntimeComponent::new(handles, after)` and `ShutdownResourceComponent::new(name, kind,
+  phase, after, resource, shutdown)` (the dependency list is always explicit, `&[]` for none; both
+  can be passed to `.component(..)` as they are), `DatabaseHealthComponent::new(db)` and
+  `CacheHealthComponent::new(cache)` (register with `register_bundle`).
+  `RuntimeComponentRegistry` lost its forwarders and second registration forms
+  (`component_startup`, `component_health_with_options`, `component_task`, `component_shutdown`,
+  `component_shutdown_once`, `configured`, `configure`, `health_registry`, `health_registry_mut`):
+  register through `registry.component(name).kind(..).startup / health / task / shutdown /
+  shutdown_once(..)` and `register_bundle`. `RuntimeComponentBuilder::health_with_options` is now
+  `health(check_name, options, check)`, the one health registration. Removed or made private,
+  none with a caller outside the crate: `HealthCheckRegistry` and `HealthCheckRegistryBuilder`
+  (with `register_required`, `register_optional`, `register_with_options`), `StartupCoordinator`,
+  `ShutdownCoordinator`, `run_required_startup_phase`, `run_optional_startup_phase`,
+  `StartupPhaseOutcome`, `ServiceLifecycle`, `wait_for_termination_signal`,
+  `spawn_termination_signal_handler`, `TerminationSignal`, `RuntimeSignalError` and
+  `log_shutdown_report`. `AsterRuntime::builder().component(..)` is the one way to run phases.
+- **One way to add a component (breaking, #608 review)** — `runtime_component(..)` and
+  `RuntimeComponentBundleRegistration` are removed: wrapping a component that needs the runtime's
+  shutdown token in them compiled and silently gave it a token nothing cancels. Every component is
+  a `RuntimeComponentBundle` (Forge's component types and closures
+  `|registry: &mut RuntimeComponentRegistry| { .. }`) and goes to `.component(x)` as it is, through
+  one blanket `AsterRuntimeComponent` impl; do not implement `AsterRuntimeComponent` for a bundle.
+  A component that runs work takes the runtime's token from
+  `RuntimeComponentRegistry::shutdown_token()`. `RuntimeComponentBundle::register` takes a
+  `Registration` only `aster_forge_runtime` builds: implement it, register with
+  `registry.register_bundle(x)`. `RuntimeComponentRegistry::startup()` and `shutdown()` are
+  crate-private; graph tests run `AsterRuntime::builder()` with a service that returns, and record
+  events in their phases (`run_health` stays public). `BackgroundTaskComponent` and
+  `AuditComponent` are bundles only. `runtime_component_with_shutdown` is removed: the registry's
+  `shutdown_token()` is the one way to get the token. `try_runtime_component_with_shutdown` now
+  takes only a `RuntimeServiceComponent` factory (a service whose construction can fail); an
+  infallible service is `RuntimeServiceComponent::new(.., CancellationToken::new(), ..)`.
+- **No shutdown audit entry without a start entry (#606 review)** — `AuditComponent` writes the
+  shutdown entry only once a start entry was produced and recorded (accepted or kept for a
+  retry): neither a startup that aborted before it nor a declined start entry (`None`) leaves a
+  shutdown entry without a start.
 - **`aster_forge_webdav`: LOCK and UNLOCK run in Forge; the ports have one error type and one future
   style (breaking, #618)** — a product implemented the lock port and then wrote the whole LOCK
   sequence again in its handler (parse, `If`, the parent's locks of a lock that creates a resource,

@@ -191,108 +191,6 @@ pub struct StartupReport {
     pub phases: Vec<StartupPhaseReport>,
 }
 
-/// Value returned by a startup phase together with its execution report.
-#[derive(Debug, Clone)]
-pub struct StartupPhaseOutcome<T> {
-    /// Value returned by the product startup phase.
-    pub value: T,
-    /// Report for the executed phase.
-    pub report: StartupPhaseReport,
-}
-
-/// Runs one required startup phase that returns a product-owned value.
-///
-/// This helper is useful for startup steps that construct resources such as database handles,
-/// runtime config snapshots, cache backends, driver registries, or application state. The phase
-/// returns any error that converts into [`PhaseError`] (a product or Forge error, or a
-/// [`PhaseError`] itself), like [`run_optional_startup_phase`]. The phase runs inside a
-/// `startup_phase` span. A failure is returned, not logged above DEBUG: the caller decides how to
-/// report it.
-///
-/// # Errors
-///
-/// Returns the error produced by `phase` as a [`PhaseError`]. Reach the original type with
-/// `downcast_ref` (or `downcast`).
-pub async fn run_required_startup_phase<F, Fut, T, E>(
-    name: &'static str,
-    phase: F,
-) -> Result<StartupPhaseOutcome<T>, PhaseError>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<T, E>>,
-    E: Into<PhaseError>,
-{
-    let policy = StartupPhaseFailurePolicy::Required;
-    async move {
-        aster_forge_logging::debug!("starting startup phase");
-        let started_at = Instant::now();
-        let result = phase().await;
-        let duration = started_at.elapsed();
-        let elapsed_ms = duration_to_u64_millis_saturating(duration);
-        match result {
-            Ok(value) => {
-                aster_forge_logging::info!(elapsed_ms, "startup phase completed");
-                Ok(StartupPhaseOutcome {
-                    value,
-                    report: StartupPhaseReport {
-                        name,
-                        failure_policy: policy,
-                        status: StartupPhaseStatus::Succeeded,
-                        duration,
-                    },
-                })
-            }
-            Err(error) => {
-                let error = error.into();
-                aster_forge_logging::debug!(
-                    elapsed_ms,
-                    error = error.as_ref() as &dyn Error,
-                    "required startup phase failed; returning the error"
-                );
-                Err(error)
-            }
-        }
-    }
-    .instrument(startup_phase_span(name, policy))
-    .await
-}
-
-/// Runs one optional startup phase and returns its report.
-///
-/// Optional phase failures are logged and represented as
-/// [`StartupPhaseStatus::SkippedAfterFailure`] with the original error, but the error does not
-/// abort startup. The phase runs inside a `startup_phase` span.
-pub async fn run_optional_startup_phase<F, Fut, E>(
-    name: &'static str,
-    phase: F,
-) -> StartupPhaseReport
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(), E>>,
-    E: Into<PhaseError>,
-{
-    let policy = StartupPhaseFailurePolicy::Optional;
-    async move {
-        aster_forge_logging::debug!("starting startup phase");
-        let started_at = Instant::now();
-        let status = match phase().await {
-            Ok(()) => StartupPhaseStatus::Succeeded,
-            Err(error) => StartupPhaseStatus::SkippedAfterFailure(Arc::from(error.into())),
-        };
-        let duration = started_at.elapsed();
-        log_startup_phase_status(duration, &status);
-
-        StartupPhaseReport {
-            name,
-            failure_policy: policy,
-            status,
-            duration,
-        }
-    }
-    .instrument(startup_phase_span(name, policy))
-    .await
-}
-
 /// Logs a phase's status inside its `startup_phase` span, which carries the phase name.
 fn log_startup_phase_status(duration: Duration, status: &StartupPhaseStatus) {
     let elapsed_ms = duration_to_u64_millis_saturating(duration);
@@ -366,37 +264,13 @@ struct RegisteredStartupPhase {
 /// Product crates still own concrete initialization work such as migrations, cache creation,
 /// driver loading, runtime config reload, audit setup, and application state construction.
 #[derive(Default)]
-pub struct StartupCoordinator {
+pub(crate) struct StartupCoordinator {
     phases: Vec<RegisteredStartupPhase>,
 }
 
 impl StartupCoordinator {
-    /// Creates an empty startup coordinator.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Registers a required startup phase.
-    pub fn required<F, Fut>(&mut self, name: &'static str, phase: F) -> &mut Self
-    where
-        F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    {
-        self.phase(name, StartupPhaseFailurePolicy::Required, phase)
-    }
-
-    /// Registers an optional startup phase.
-    pub fn optional<F, Fut>(&mut self, name: &'static str, phase: F) -> &mut Self
-    where
-        F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
-    {
-        self.phase(name, StartupPhaseFailurePolicy::Optional, phase)
-    }
-
     /// Registers a startup phase with an explicit failure policy.
-    pub fn phase<F, Fut>(
+    pub(crate) fn phase<F, Fut>(
         &mut self,
         name: &'static str,
         failure_policy: StartupPhaseFailurePolicy,
@@ -420,7 +294,7 @@ impl StartupCoordinator {
     /// the report while later phases continue.
     /// Callback construction and polling panics follow the same required/optional policy. This
     /// lets the runtime clean up components that started before a product startup hook panicked.
-    pub async fn run(&mut self) -> StartupReport {
+    pub(crate) async fn run(&mut self) -> StartupReport {
         let mut reports = Vec::with_capacity(self.phases.len());
 
         for phase in &mut self.phases {
@@ -459,18 +333,6 @@ impl StartupCoordinator {
         }
 
         StartupReport::new(reports)
-    }
-
-    /// Returns how many phases are registered.
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.phases.len()
-    }
-
-    /// Returns whether no phases are registered.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.phases.is_empty()
     }
 }
 

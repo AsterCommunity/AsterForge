@@ -20,7 +20,7 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
     // The flows on the worker's own connection, so the lock-wait view can name its session.
     let ready = ready_on(&worker_db, &world.clock).await;
     let (flows, worker) = AccountFlows::new(
-        flow_stores(&ready),
+        flow_stores(&ready, &worker_db),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),

@@ -66,6 +66,7 @@
 //!     TokenKeys::derive(&master_key),
 //!     CooldownKey::derive(&master_key),
 //!     runtime_id, // the process's, as the outbox dispatcher's
+//!     audit_store.clone(), // the one the product's `AuditWriter` was built on
 //! )?;
 //! // The wakeup the product's `MailOutboxConsumer` was built with.
 //! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone());
@@ -153,10 +154,12 @@ pub struct FlowStores {
 }
 
 impl FlowStores {
-    /// The account, link, allowance, mail outbox and audit stores of `ready`, with the instance's
+    /// The account, link, allowance and mail outbox stores of `ready`, with the instance's
     /// registration window, the link keys and the allowance key ([`TokenKeys::derive`] and
     /// [`CooldownKey::derive`] from the master key, say) and the process's runtime id (the outbox
-    /// store's; the flows only insert rows).
+    /// store's; the flows only insert rows), and the process's audit store: the one its
+    /// `AuditWriter` was built on, connected from this same `ready`
+    /// (`AuditLogStore::connect_with(&ready, db_handles)`), so a process has one audit store.
     ///
     /// # Errors
     ///
@@ -168,13 +171,14 @@ impl FlowStores {
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
         instance: RuntimeId,
+        audit: AuditLogStore,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
             accounts: AccountStore::connect_with(ready, window)?,
             tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
             cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
             outbox: MailOutboxStore::connect_with(ready, instance)?,
-            audit: AuditLogStore::connect(ready)?,
+            audit,
         })
     }
 }

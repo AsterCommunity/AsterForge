@@ -165,13 +165,14 @@ async fn main() -> std::io::Result<()> {
 每个领域模块暴露自己的 component factory，入口不直接碰 root registry，也不手写 shutdown 顺序：
 
 ```rust
-pub fn audit_runtime_component(
-    state: &AppState,
-) -> aster_forge_runtime::RuntimeComponentBundleRegistration<
-    impl aster_forge_runtime::RuntimeComponentBundle,
-> {
-    let resources = AuditRuntimeResources::from_state(state);
-    audit_component(resources)
+pub fn audit_runtime_component(state: &AppState) -> aster_forge_audit::AuditComponent<AppState> {
+    aster_forge_audit::AuditComponent::new(
+        state.audit_writer.clone(),
+        &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
+        state.clone(),
+        // fn(&AppState, ServerLifecycle) -> Option<AuditLogCreate>: the product's own entries.
+        audit::lifecycle_entry,
+    )
 }
 ```
 
@@ -192,7 +193,7 @@ pub fn audit_runtime_component(
 9. 构建 Actix app 和 HTTP server handle。
 10. 返回 `RuntimeAssembly`，由 component graph 接管 shutdown。
 
-startup 阶段可以用 `aster_forge_runtime::StartupCoordinator` 记录必需/可选 phase。资源创建仍然留产品侧，因为每个产品的配置来源、migration、内置数据和启动审计不同。
+startup 阶段注册在组件上（`registry.component(name).startup(phase, StartupPhaseFailurePolicy::Required | Optional, ..)`），由 `AsterRuntime` 按注册顺序执行。资源创建仍然留产品侧，因为每个产品的配置来源、migration、内置数据和启动审计不同。
 
 ## 数据库和 migration
 
@@ -229,7 +230,7 @@ impl MigratorTrait for Migrator {
 - presentation。
 - 哪些 action 需要记录、哪些 action 归入业务统计。
 
-写入、批量写入、cursor query、count、distinct user count、delete 用 Forge 的 `AuditLogStore`（启动时用 `AuditLogStore::connect(&ready)` 构造一次）；要和产品数据同一事务提交时用 `create_in(txn, ..)`：
+写入、批量写入、cursor query、count、distinct user count、delete 用 Forge 的 `AuditLogStore`（启动时用 `AuditLogStore::connect_with(&ready, db_handles.clone())` 构造一次）；要和产品数据同一事务提交时用 `create_in(txn, ..)`：
 
 ```rust
 state.audit_store.create_in(

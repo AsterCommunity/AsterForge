@@ -22,7 +22,8 @@ pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [TABLE]
     );
-    let store = AuditLogStore::connect(&ready).expect("store");
+    let store = AuditLogStore::connect_with(&ready, aster_forge_db::DbHandles::single(db.clone()))
+        .expect("store");
     create(&store, &db, request("server_start"))
         .await
         .expect("write")
@@ -38,7 +39,8 @@ pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
     .run()
     .await
     .expect("preflight");
-    AuditLogStore::connect(&preflight).expect("store from the preflight");
+    AuditLogStore::connect_with(&preflight, aster_forge_db::DbHandles::single(db.clone()))
+        .expect("store from the preflight");
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -57,7 +59,8 @@ pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend)
     )
     .await
     .expect("no domain");
-    let error = AuditLogStore::connect(&ready).expect_err("audit not extended");
+    let error = AuditLogStore::connect_with(&ready, aster_forge_db::DbHandles::single(db.clone()))
+        .expect_err("audit not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(

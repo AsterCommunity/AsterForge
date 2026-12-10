@@ -63,59 +63,60 @@ aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", feat
 
 ## Component
 
-核心组件名和 shutdown phase 由 Forge 固定：
-
-```text
-audit_logs     -> no default dependency
-audit_manager  -> depends_on audit_logs
-```
-
-常量：
-
-- `AUDIT_LOGS_COMPONENT`
-- `AUDIT_MANAGER_COMPONENT`
-- `SERVER_START_AUDIT_PHASE`
-- `SERVER_SHUTDOWN_AUDIT_PHASE`
-- `AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE`
-
-每个构造函数都显式接收 `shutdown_dependencies`：`server_shutdown` 记录要等哪些组件停完（比如 `aster_forge_mail::MAIL_OUTBOX_COMPONENT`、`BACKGROUND_TASKS_COMPONENT`），没有就传 `&[]`。Forge 不再按 feature 隐式补依赖。
-
-不使用 DB buffer 的产品可以提供资源和三个 hook。hook 内部处理错误并返回 `()` 时，
-使用 `audit_component_infallible(...)`。使用 DB buffer 时优先使用下方的
-`audit_component_with_writer(...)`，由 Forge 明确启动并停止 writer：
+审计进 runtime 只有一条路（#606）：`AuditComponent`（feature `store`），一个组件 `AUDIT_COMPONENT`（`audit`），
+围绕产品的 `AuditWriter`。旧的八个入口（`audit_component`、`audit_component_infallible`、
+`shutdown_audit_component`、`server_start_audit_component`、`server_shutdown_audit_component`、
+`audit_manager_component`、`audit_writer_component`、`audit_component_with_writer`）和组件名
+`AUDIT_LOGS_COMPONENT`、`AUDIT_MANAGER_COMPONENT`、phase 名 `AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE` 已删除。
 
 ```rust
-aster_forge_audit::audit_component_infallible(
-    resources,
-    &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
-    |resources| async move { record_server_start(&resources).await },
-    |resources| async move { record_server_shutdown(&resources).await },
-    |()| async move { stop_product_audit_sink().await },
-)
+use aster_forge_audit::{AuditComponent, AuditLogCreate, ServerLifecycle};
+
+/// 产品的生命周期条目：自己的 action 和 details；审计范围关闭时返回 `None`。
+fn lifecycle_entry(state: &AppState, event: ServerLifecycle) -> Option<AuditLogCreate> {
+    state.audit_enabled().then(|| match event {
+        ServerLifecycle::Start => audit::system_entry(AuditAction::ServerStart),
+        ServerLifecycle::Shutdown => audit::system_entry(AuditAction::ServerShutdown),
+    })
+}
+
+AsterRuntime::builder()
+    .component(AuditComponent::new(
+        state.audit_writer.clone(),
+        &[aster_forge_mail::MAIL_OUTBOX_COMPONENT, BACKGROUND_TASKS_COMPONENT],
+        state.clone(),
+        lifecycle_entry,
+    ))
+    .component(DatabaseRuntimeComponent::new(db_handles, &[/* .., */ aster_forge_audit::AUDIT_COMPONENT]));
 ```
 
-`record_server_start` 和 `record_server_shutdown` 是产品语义，所以仍然留在产品仓库。Forge 只保证 startup phase、shutdown phase 和 manager flush 使用同一套 lifecycle graph：server start 作为 required startup phase 执行；server shutdown 在调用方声明的依赖之后、`audit_manager` flush 之前执行。
+生命周期条目是值，不是闭包：产品给一个普通函数 `fn(&S, ServerLifecycle) -> Option<AuditLogCreate>`
+（`LifecycleRecord<S>`），和账号流程的 `flow_audit` 同一个模型。Forge 用 writer 记它。
 
-如果 hook 需要把错误传播给 runtime phase，使用 `audit_component(...)`，三个 future
-返回 `Result<(), aster_forge_runtime::PhaseError>`：hook 里直接用 `?` 返回自己的错误，原始类型
-和 `source()` 链保留在 shutdown/startup 报告和 `AsterRuntimeError::source()` 里。Forge 同时保留 fallible 和 infallible 入口，不要求产品为了
-公共 API 改变自己的错误策略。
+phase 顺序（`AUDIT_COMPONENT` 内按注册顺序，组件之间按依赖）：
 
-产品传入 `&[MAIL_OUTBOX_COMPONENT]` 时的关机图：
+| 阶段 | phase | 内容 |
+| --- | --- | --- |
+| startup（required） | `AUDIT_WRITER_START_PHASE` | 启动 writer |
+| startup（required） | `SERVER_START_AUDIT_PHASE` | 记 `ServerLifecycle::Start` 的条目 |
+| shutdown | `SERVER_SHUTDOWN_AUDIT_PHASE` | `after` 里的组件（mail drain、后台任务组）全部关闭之后，记 `ServerLifecycle::Shutdown` 的条目 |
+| shutdown | `AUDIT_WRITER_DRAIN_PHASE` | 在 drain timeout（默认 `DEFAULT_AUDIT_DRAIN_TIMEOUT` = 5 s，`.drain_timeout(..)`）内 drain 并停止 writer，join worker |
 
-```text
-mail_outbox    -> depends_on background_tasks
-audit_logs     -> depends_on mail_outbox
-audit_manager  -> depends_on audit_logs
-```
+数据库组件把 `AUDIT_COMPONENT` 列为依赖，于是关机顺序是：后台任务停止 → mail drain → 审计关机记录 → writer drain → 数据库关闭。
 
-`MAIL_OUTBOX_COMPONENT` 这个常量不需要启用 mail 的 `runtime-component` feature；只有产品实际注册 mail outbox drain 组件时，才需要在 `aster_forge_mail` 上启用 `runtime-component`。
+生命周期条目失败的策略（定一次）：启动时 writer 拒收（`Invalid`、`Clock` 等，产品配错）让 required 的
+`SERVER_START_AUDIT_PHASE` 失败，runtime 不启动；writer 已接收、只是还没写成（`DirectFailed`、
+`DirectPending`）不算失败，writer 会重试（WARN）。关机时不再拒绝什么：关机条目失败记 WARN，phase 成功，drain 照常进行。关机条目只在启动条目已经记下（被接收或被保留重试）之后才写：启动在那之前中止的 runtime 不会留下没有对应启动记录的关机记录（#606 review）。
 
-需要传播 hook 错误时使用 fallible 变体 `audit_component(...)`，参数相同。不要在产品侧手写 tuple 去拼
-`server_start_audit_component(...)`、`server_shutdown_audit_component(...)` 和
-`audit_manager_component(...)`。如果产品确实需要拆开注册，也应该使用这些 component
-factory，再由产品聚合 component 统一注册 bundle。不要在产品侧直接调用低层 registry
-注册函数。
+两处 drain 超时各管一段：组件的 `.drain_timeout(..)` 限制 runtime 关机时的 drain；`finish_audit(.., drain_timeout)` 在 runtime 返回之后调用，writer 通常已经停了，它只把剩下未确认的记录保全到恢复文件。启动阶段按注册顺序执行（依赖只决定关机顺序），所以先注册 `AuditComponent`，再注册 `after` 里那些在启动时就会记审计的组件。
+writer 自己的失败是 `AuditWriterPhaseError`：startup 时 writer 不在 `Created` 状态是 `NotStartable`，
+drain 后仍有未确认记录是 `DrainIncomplete`（带剩余数量和失败分类，不带记录内容或数据库文本），
+drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`，用 `downcast_ref` 从报告里取回。
+
+`AuditComponent` 是一个 `RuntimeComponentBundle`：交给 `.component(..)`，
+或在组件图测试里 `register_bundle`。`after` 总是显式写出（没有就 `&[]`）；Forge 不按 feature 隐式补依赖，
+`MAIL_OUTBOX_COMPONENT` 这个常量不需要启用 mail 的 `runtime-component` feature。没有 mail outbox 的 follower
+传 `&[BACKGROUND_TASKS_COMPONENT]` 这样的生产者依赖即可。
 
 ## Database
 
@@ -147,7 +148,7 @@ use aster_forge_db::ForgeStore;
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_audit::migrations());
 let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let audit = aster_forge_audit::AuditLogStore::connect(&ready)?;
+let audit = aster_forge_audit::AuditLogStore::connect_with(&ready, db_handles.clone())?;
 ```
 
 - 条目以 `com.astercosm.forge.audit/m20261204_000001_audit_logs` 记录在 `aster_forge_migrations`；领域常量 `aster_forge_audit::DOMAIN` 同时是 store 的 `ForgeStore::DOMAIN`。
@@ -289,41 +290,14 @@ timer 或执行数据库操作。默认 queue capacity 为 4096，batch size 为
 1 秒；默认 overflow 为额外一个有界 direct-write slot。
 
 ```rust
-use std::{sync::Arc, time::Duration};
-use aster_forge_audit::{AuditWriter, audit_component_with_writer};
+use std::sync::Arc;
+use aster_forge_audit::{AuditLogStore, AuditWriter};
 
-let writer = Arc::new(AuditWriter::new(audit.clone(), &db_handles));
-let component = audit_component_with_writer(
-    writer.clone(),
-    writer.clone(),
-    Duration::from_secs(5),
-    &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
-    |writer| async move {
-        writer.record(product_server_start_request()).await?;
-        Ok(())
-    },
-    |writer| async move {
-        writer.record(product_server_shutdown_request()).await?;
-        Ok(())
-    },
-);
-// 注册 component；数据库关闭必须 depends_on AUDIT_MANAGER_COMPONENT。
+// The store is connected with the handles: the writer opens its own connection from them.
+let audit = AuditLogStore::connect_with(&ready, db_handles.clone())?;
+let writer = Arc::new(AuditWriter::new(audit.clone()));
+// Register it in the runtime through `AuditComponent` (above).
 ```
-
-完整 bundle 先注册 `audit_writer_start` required startup，再执行产品 server-start hook。
-shutdown 顺序为 producer/mail drain → server-shutdown hook → writer begin_drain/flush/stop
-→ database close。数据库组件必须声明依赖 `AUDIT_MANAGER_COMPONENT`；原有稳定组件名和
-shutdown phase 名继续保留。`AsterRuntime::run()` 会在所有 shutdown phase 执行后，
-将 drain 等失败作为 `AsterRuntimeError::Shutdown { phase, source, report }` 返回产品。writer
-自己的失败是 `AuditWriterPhaseError`：startup 时 writer 不在 `Created` 状态是 `NotStartable`，
-drain 后仍有未确认记录是 `DrainIncomplete`（带剩余数量和失败分类，不带记录内容或数据库文本），
-drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`，用 `downcast_ref` 从报告里取回；startup 中断时也
-保留 cleanup report。startup hook panic 遵循 required 策略并进入清理；
-产品 `before_shutdown` hook panic 同样会执行 audit drain 和数据库关闭，再返回
-`AsterRuntimeError::BeforeShutdown { shutdown_report }`。没有 mail outbox 的 follower 传
-`&[BACKGROUND_TASKS_COMPONENT]` 这样的生产者依赖即可，不要为了凑依赖注册占位组件。已有 lifecycle factory 的高级集成可以单独注册
-`audit_writer_component(writer, drain_timeout)`，但必须在 server-start hook 前注册，
-且不要再注册另一个 `audit_manager_component` 或含 flush 的完整旧 hook bundle。
 
 产品完成 action/entity/detail 到 `AuditLogCreate` 的映射后，调用
 `writer.record(request).await` 并处理结果：
@@ -337,7 +311,7 @@ drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`，用 `downcast_ref
 - `DirectPending`：已接受的 direct record 5 s 内第一次写入还没结束（数据库慢），还没有失败，所以不带 `WriteFailure`。和 `DirectFailed` 一样仍保留在 writer，在后台写完；之后的失败由 writer 自己记日志并重试。调用方被取消也一样，记录不会丢，也不会写两次。
 
 需要自定义容量、延迟、拒绝 overflow 或有界观测事件时，使用
-`AuditWriter::with_config(store, &db_handles, config, OverflowPolicy, events)`。
+`AuditWriter::with_config(store, config, OverflowPolicy, events)`。
 每个 writer 有独立的队列、worker、取消 token、状态和计数。batch capacity 包含在途记录，
 direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平调度。
 
@@ -383,7 +357,7 @@ stop 停止 admission，写入失败就每 250 ms 重写，直到全部写完或
 `preserve_unconfirmed(writer, directory)` 将残留记录写入私有的
 `audit-<uuid>.json`。文件包含 `version: 2`、队列/失败分类和完整记录（版本 2 起每条记录带
 `idempotency_key`），并使用临时文件加 rename 原子发布；Forge 永远不会自动重放这些记录。核对是运维的事（重启之后文件是 writer 未确认记录唯一剩下的东西）：`recovered(path)` 读回文件，检查 `version` 为 2、`requires_database_reconciliation` 为真、每个 key 能解析、每个时间是三个后端都能存的 RFC 3339 时间，任何问题以 `AuditRecoveryError` 拒绝且不返回记录（`Display` 只写问题和记录序号，不含记录内容）；返回的 `AuditRecord` 交给 `create_many`，每行用 writer 当初接受它的时间写入，已提交且行还在的条目不会重复；保留期清理已删掉行的记录会被重新写入，下次清理再删掉。`recovered` 是运维核对的入口，不是产品写入自定义时间的接口：产品记审计仍走 `AuditWriter` 或 `_in` 方法，由 store 定时间。
-`finish_audit(result, writer, directory, timeout)` 在返回前完成 stop 和保全；残留记录会返回包含原始服务错误及恢复路径的错误。目录路径必须不含符号链接，已有恢复目录须属于当前用户且权限为 `0700`；macOS 还拒绝扩展 ACL，其他非 Unix 平台保守返回 Unsupported。祖先目录由产品/OS 信任，不防御相同 UID 的恶意进程。
+`finish_audit(result, writer, directory, timeout)` 在返回前完成 stop 和保全，结果类型是 `Result<T, AuditFinishError<E>>`：服务自己的错误保留原类型（`Service(E)`，或作为 `Preserved` / `PreserveFailed` 的 `service` 字段和 source），残留记录的恢复路径和数量是字段（`Preserved { path, remaining, service }`），保全失败带 `io::Error` source（`PreserveFailed`），drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`；`Display` 是固定文本。目录路径必须不含符号链接，已有恢复目录须属于当前用户且权限为 `0700`；macOS 还拒绝扩展 ACL，其他非 Unix 平台保守返回 Unsupported。祖先目录由产品/OS 信任，不防御相同 UID 的恶意进程。
 
 `flush(deadline)` 在 future 首次 poll 时固定已接收范围，batch 和 direct 必须分别确认。
 后续记录不会延长等待，其失败不会污染先前已确认范围；过期 deadline 不发起新的强制
@@ -420,7 +394,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | 删除的 API | 新接入方式 |
 | --- | --- |
 | `aster_forge_db` 的 `audit-log` feature 与 `audit_log` 模块 | `aster_forge_audit` 的 `store` feature |
-| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect(&ready)`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
+| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect_with(&ready, db_handles)`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
 | `create_audit_log_row` / `create_audit_log_requests` / `create_audit_log_rows` 等自由函数 | `AuditLogStore` 的方法；事务内写入用 `create_in` / `create_many_in` |
 | `AuditLogDbStore::create_many(Vec<ActiveModel>)`、`create_many_requests` | `create_many(Vec<AuditLogCreate>)` |
 | `audit_log::Model`（查询结果） | `AuditLogEntry` |
@@ -428,7 +402,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | 条目 `com.astercosm.forge.audit/m20261202_000103_audit_logs` | `com.astercosm.forge.audit/m20261204_000001_audit_logs`（#170 之后的条目都未发布，不做兼容） |
 | `aster_forge_db_migration::legacy::{create_audit_logs_table, …, AUDIT_LOG_*}` | `aster_forge_audit::legacy::{…}`，内容不变 |
 | `LegacyImport::audit_logs()` | `aster_forge_audit::legacy::import()` |
-| `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore, &DbHandles)`；PostgreSQL、MySQL 上每个进程在 `pool_size` 之外多用一条连接（#457） |
+| `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore)`，store 用 `AuditLogStore::connect_with(&ready, db_handles)` 连接（#606）；PostgreSQL、MySQL 上每个进程在 `pool_size` 之外多用一条连接（#457） |
 | 返回 `aster_forge_db::DbError`（校验失败是 `non_retryable` 文本） | 返回 `AuditLogStoreError`：校验失败是 `InvalidEntry { field, problem }`，数据库失败是 `Database(DbError)`；writer 的 `flush`/`stop`/`snapshot` 和 `WriteFailure` 都改用它 |
 | `AuditRecordError::Invalid(DbError)` | `AuditRecordError::Invalid { field, problem }` |
 | `created_at` 超出 1000-01-01 到 9999-12-31（UTC）：MySQL 报数据库错误，PostgreSQL、SQLite 照存 | 返回 `InvalidEntry { field: CreatedAt, problem: OutOfRange }`，不写入 |

@@ -13,21 +13,23 @@ use crate::{
 #[tokio::test]
 async fn registry_runs_component_health_checks_by_scope() {
     let mut registry = RuntimeComponentRegistry::new();
-    registry.component_health_with_options(
-        "database",
-        RuntimeComponentKind::Database,
-        "database",
-        HealthCheckOptions::required(Some(Duration::from_secs(1)))
-            .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
-        || async { HealthComponentReport::healthy("database", "ok") },
-    );
-    registry.component_health_with_options(
-        "cache",
-        RuntimeComponentKind::Cache,
-        "cache",
-        HealthCheckOptions::optional(None).with_scopes(HealthCheckScopes::diagnostics()),
-        || async { HealthComponentReport::degraded("cache", "fallback") },
-    );
+    registry
+        .component("database")
+        .kind(RuntimeComponentKind::Database)
+        .health(
+            "database",
+            HealthCheckOptions::required(Some(Duration::from_secs(1)))
+                .with_scopes(HealthCheckScopes::readiness_and_diagnostics()),
+            || async { HealthComponentReport::healthy("database", "ok") },
+        );
+    registry
+        .component("cache")
+        .kind(RuntimeComponentKind::Cache)
+        .health(
+            "cache",
+            HealthCheckOptions::optional(None).with_scopes(HealthCheckScopes::diagnostics()),
+            || async { HealthComponentReport::degraded("cache", "fallback") },
+        );
 
     let readiness = registry.run_health(HealthCheckScope::Readiness).await;
     let diagnostics = registry.run_health(HealthCheckScope::Diagnostics).await;
@@ -77,13 +79,12 @@ async fn registry_runs_component_startup_and_records_task_descriptors() {
 }
 
 fn register_database_component(registry: &mut RuntimeComponentRegistry) {
-    registry.component_health_with_options(
-        "database",
-        RuntimeComponentKind::Database,
-        "database",
-        HealthCheckOptions::required(None),
-        || async { HealthComponentReport::healthy("database", "ok") },
-    );
+    registry
+        .component("database")
+        .kind(RuntimeComponentKind::Database)
+        .health("database", HealthCheckOptions::required(None), || async {
+            HealthComponentReport::healthy("database", "ok")
+        });
 }
 
 fn register_cache_component(registry: &mut RuntimeComponentRegistry) {
@@ -91,7 +92,7 @@ fn register_cache_component(registry: &mut RuntimeComponentRegistry) {
         .component("cache")
         .kind(RuntimeComponentKind::Cache)
         .depends_on("database")
-        .health_with_options(
+        .health(
             "cache",
             HealthCheckOptions::optional(None).with_scopes(HealthCheckScopes::diagnostics()),
             || async { HealthComponentReport::healthy("cache", "ok") },
@@ -117,16 +118,19 @@ async fn registry_runs_shutdown_phases_in_dependency_order() {
                 }
             }
         });
-    registry.component_shutdown("tasks", RuntimeComponentKind::Tasks, "tasks", None, {
-        let order = Arc::clone(&order);
-        move || {
+    registry
+        .component("tasks")
+        .kind(RuntimeComponentKind::Tasks)
+        .shutdown("tasks", None, {
             let order = Arc::clone(&order);
-            async move {
-                order.lock().unwrap().push("tasks");
-                Ok(())
+            move || {
+                let order = Arc::clone(&order);
+                async move {
+                    order.lock().unwrap().push("tasks");
+                    Ok(())
+                }
             }
-        }
-    });
+        });
 
     let report = registry.shutdown().await;
 
@@ -483,20 +487,16 @@ async fn registry_shutdown_once_consumes_owned_value_once() {
     let values = Arc::new(Mutex::new(Vec::new()));
     let mut registry = RuntimeComponentRegistry::new();
 
-    registry.component_shutdown_once(
-        "database",
-        RuntimeComponentKind::Database,
-        "database",
-        None,
-        "writer",
-        {
+    registry
+        .component("database")
+        .kind(RuntimeComponentKind::Database)
+        .shutdown_once("database", None, "writer", {
             let values = Arc::clone(&values);
             move |value| async move {
                 values.lock().unwrap().push(value);
                 Ok(())
             }
-        },
-    );
+        });
 
     let first = registry.shutdown().await;
     let second = registry.shutdown().await;
@@ -517,17 +517,20 @@ struct TestShutdownBundle {
 }
 
 impl RuntimeComponentBundle for TestShutdownBundle {
-    fn register(self, registry: &mut RuntimeComponentRegistry) {
-        registry.component_shutdown("audit", RuntimeComponentKind::Product, "audit", None, {
-            let values = Arc::clone(&self.values);
-            move || {
-                let values = Arc::clone(&values);
-                async move {
-                    values.lock().unwrap().push("audit");
-                    Ok(())
+    fn register(self, registry: &mut RuntimeComponentRegistry, _: crate::Registration) {
+        registry
+            .component("audit")
+            .kind(RuntimeComponentKind::Product)
+            .shutdown("audit", None, {
+                let values = Arc::clone(&self.values);
+                move || {
+                    let values = Arc::clone(&values);
+                    async move {
+                        values.lock().unwrap().push("audit");
+                        Ok(())
+                    }
                 }
-            }
-        });
+            });
         registry
             .component("database")
             .kind(RuntimeComponentKind::Database)
@@ -598,3 +601,5 @@ async fn registry_can_shutdown_registered_component_bundle() {
     assert!(!report.has_failures());
     assert_eq!(values.lock().unwrap().as_slice(), ["audit", "database"]);
 }
+
+mod phase_logging;

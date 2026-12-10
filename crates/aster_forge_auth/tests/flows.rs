@@ -444,14 +444,19 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
     .expect("migrate")
 }
 
-/// The flows' stores of `ready`.
-fn flow_stores(ready: &ForgeReady) -> FlowStores {
+/// The flows' stores of `ready`, migrated on `db`; the audit store's writer handles are `db` too.
+fn flow_stores(ready: &ForgeReady, db: &DatabaseConnection) -> FlowStores {
     FlowStores::connect(
         ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
         aster_forge_utils::id::RuntimeId::generate(),
+        aster_forge_audit::AuditLogStore::connect_with(
+            ready,
+            aster_forge_db::DbHandles::single(db.clone()),
+        )
+        .expect("audit store"),
     )
     .expect("stores")
 }
@@ -551,7 +556,7 @@ impl World {
 
     fn flows_with(&self, policy: FlowPolicy) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
         AccountFlows::new(
-            flow_stores(&self.ready),
+            flow_stores(&self.ready, &self.db),
             self.credentials.clone(),
             self.hooks.clone(),
             policy,

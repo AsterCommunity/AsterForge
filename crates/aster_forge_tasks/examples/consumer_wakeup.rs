@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aster_forge_runtime::RuntimeComponentRegistry;
+use aster_forge_runtime::{AsterRuntime, RuntimeComponentKind, RuntimeServiceComponent};
 use aster_forge_tasks::{
     BackgroundTaskComponent, TaskConsumer, TaskConsumerConfig, TaskDispatchOutcome,
     TaskRuntimeStatus, TaskWakeup,
@@ -97,21 +97,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .consumer(first, TaskConsumerConfig::default())
         .consumer(second.clone(), TaskConsumerConfig::default());
     let statuses = component.consumer_statuses();
-    let mut registry = RuntimeComponentRegistry::new();
-    registry.register_bundle(component);
-    while !statuses.iter().all(TaskRuntimeStatus::ready) {
-        tokio::task::yield_now().await;
-    }
-    second
-        .pending
-        .lock()
-        .map_err(|_| std::io::Error::other("queue unavailable"))?
-        .push(1);
-    wakeup.notify();
-    // The fallback lane runs the task, then asks to stop.
-    stop.cancelled().await;
-    if registry.shutdown().await.has_failures() {
-        return Err(std::io::Error::other("consumer shutdown failed").into());
-    }
+    // The service enqueues one task once both lanes are ready, and ends when the fallback lane
+    // has run it; the runtime then stops the consumers.
+    let service = async move {
+        while !statuses.iter().all(TaskRuntimeStatus::ready) {
+            tokio::task::yield_now().await;
+        }
+        second
+            .pending
+            .lock()
+            .map_err(|_| std::io::Error::other("queue unavailable"))?
+            .push(1);
+        wakeup.notify();
+        stop.cancelled().await;
+        Ok::<_, std::io::Error>(())
+    };
+    AsterRuntime::builder()
+        .component(RuntimeServiceComponent::new(
+            "example",
+            RuntimeComponentKind::Core,
+            service,
+            CancellationToken::new(),
+            || async {},
+        ))
+        .component(component)
+        .run()
+        .await??;
     Ok(())
 }
