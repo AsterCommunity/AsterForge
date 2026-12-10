@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use crate::provider::MicrosoftTenantId;
+
 /// What a redacting `Debug` shows in place of a hidden value.
 pub(crate) const REDACTED: &str = "<redacted>";
 
@@ -82,6 +84,34 @@ pub struct ExternalAuthProfile {
     pub display_name: Option<String>,
     /// Optional preferred username snapshot.
     pub preferred_username: Option<String>,
+    /// The Microsoft tenant that issued the token: crate-private, so only this crate's Microsoft
+    /// driver sets it ([`Self::tenant`]).
+    pub(crate) tenant: Option<MicrosoftTenantId>,
+}
+
+impl ExternalAuthProfile {
+    /// A profile of `subject` at `identity_namespace`, without an address, names or a tenant: for
+    /// a product's own driver (its fields are public) and for tests.
+    #[must_use]
+    pub const fn new(identity_namespace: String, subject: String) -> Self {
+        Self {
+            identity_namespace,
+            subject,
+            email: None,
+            email_verified: false,
+            display_name: None,
+            preferred_username: None,
+            tenant: None,
+        }
+    }
+
+    /// The Microsoft tenant that issued the token: reported only by the built-in Microsoft
+    /// driver, from the verified token, when its `tid` equals its issuer's tenant. A trusted
+    /// tenant (`ProviderPolicy::trusted_tenant`) vouches only for sign-ins it issued.
+    #[must_use]
+    pub const fn tenant(&self) -> Option<&MicrosoftTenantId> {
+        self.tenant.as_ref()
+    }
 }
 
 impl fmt::Debug for ExternalAuthProfile {
@@ -96,6 +126,7 @@ impl fmt::Debug for ExternalAuthProfile {
                 "preferred_username",
                 &presence(self.preferred_username.as_ref()),
             )
+            .field("tenant", &self.tenant)
             .finish()
     }
 }

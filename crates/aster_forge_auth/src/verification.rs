@@ -49,7 +49,8 @@
 //! # use aster_forge_db::transaction::with_transaction;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;
-//! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _, ReverseDns};
+//! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+//! # use aster_forge_utils::reverse_dns::ReverseDns;
 //! # use aster_forge_validation::email::NormalizedEmail;
 //! # use sea_orm::{ConnectionTrait, DatabaseConnection};
 //! /// The product's error. Both stores' errors (and the database's, for begin and commit)
@@ -93,8 +94,8 @@
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
 //! // extended and the process's `Clock` passed (the stores read that clock); `invitation_allowance`
 //! // is an `Allowance` built from the configuration (one a minute and four an hour, say).
-//! let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
-//! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
+//! let tokens = VerificationTokenStore::connect(&ready, TokenKeys::derive(&master_key))?;
+//! let cooldowns = CooldownStore::connect(&ready, CooldownKey::derive(&master_key))?;
 //!
 //! // Request: lock the account, plan the link (the live one again, or a new one), take the
 //! // address's allowance, then mail. While the allowance is used up nothing is issued or sent.

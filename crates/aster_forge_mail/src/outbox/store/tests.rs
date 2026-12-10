@@ -95,7 +95,7 @@ async fn sqlite_store() -> Clocked {
     )
     .await
     .expect("the mail migrations run");
-    let store = MailOutboxStore::connect_with(&ready, instance()).expect("the store connects");
+    let store = MailOutboxStore::connect(&ready, instance()).expect("the store connects");
     Clocked { store, clock }
 }
 

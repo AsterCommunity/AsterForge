@@ -319,12 +319,12 @@ use aster_forge_auth::sessions::{Recency, SessionLock};
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::SecondFactorInput;
 use aster_forge_auth::sign_in::SignInDecision;
-use aster_forge_db::schema::ForgeStore as _; // AccountStore::connect_with
+use aster_forge_db::schema::ForgeStore as _; // AccountStore::connect
 
 // 启动时
 let forge = ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<86400>())?;
+let accounts = AccountStore::connect(&ready, RegistrationWindow::secs::<86400>())?;
 
 // 签发会话：密码、passkey 和第二因子流程最后都走到这里
 let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
@@ -363,7 +363,7 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **在原地确认身份**：要求 `Recent` 的操作得到 `SignInAgain` 时，产品在原页面显示“确认是你”，不登出、不换 token。`reverify(auth, &SessionProof)` 在账号锁下检查会话仍有效（版本是当前版本、账号还能登录），是 `ReverifyLock::Pending`，否则 `SignInAgain`，什么都不写。接着用户给出的 `ReverifyInput` 由第二因子步骤（`MfaStore::second_factor_in` 或 `NoSecondFactors::sign_in`）在同一把锁下判断：有效的会话已经算一个因子，所以有 TOTP 的账号只用验证码（先扣一次尝试额度）或带用户验证的 passkey 确认，只给密码是 `SecondFactorNeeded`（让用户输入验证码），恢复码不接受（它是给丢了设备用的：退出后用恢复码登录）；没有第二因子的账号用密码（经 `CredentialVerifier`，带退避）或 passkey 确认，验证码不接受。只有这一步给出 `Reverified`（不能 `Clone`，`must_use`）。这一步已经把新的登录时间（锁后读到的时钟）写进这个会话的行；`Reverified` 给出锁（`held()`、`into_held()`）、会话（`session()`）和这个时间（`signed_in_at()`），产品不再写会话行。会话版本不动，所有会话都还有效。
 - **证明**：`FirstFactor` 只用于开始登录（`password(&VerifiedCredential)`、`passkey(&Account, PasskeyVerification)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行、`from_mfa_flow(id, version)`）。已登录用户做的事要 `SessionProof`：只能从 `Sessions::live` 的结果造出来（访问 token、会话行仍有效、版本是当前版本），而且会话没有 restriction。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受 `Restriction::ReviewAccess`（密码重置后复查页面用的会话；产品在它的锁下调用 `AccountStore::finish_access_review_in(&mut held)` 结束复查，此后签发的会话不再受限）。三者的登录时间都取 Forge 会话行里的登录时间（签发会话时写入，用户在原会话里再次确认身份时更新，会话版本和 token 都不变），不用每次刷新都会更新的 `iat`；会话已结束或账号已不能登录时 `live` 是 `None`，三者都造不出来。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。证明按请求从 `Sessions::live` 现造，不要留着用（后台任务、WebSocket 状态、重试）；留着的证明在 `lock_session` 下也会再锁住并读一次自己的会话行，单独登出的会话是 `SignInAgain`。
 - **创建**：`create(auth, NewAccount)` 先在用户名保留表 `aster_forge_auth_username_holds` 里认领用户名（一次 upsert，锁住这一行，同名的并发 `create` 要等它；仍在保留期的用户名直接回答 `UsernameTaken`），然后不先读，直接插入账号（`insert_locked`），返回锁住的新账号（`Created::Held(NewlyCreated)`，只有创建能给出的见证），或者 `UsernameTaken`（任何账号，包括已删除的，或者保留中的用户名）、`EmailTaken(TakenAddress)`（存活账号）；两者都被占时报告用户名。被拒时除了认领留下的占位行什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只调用一次 `create`：被拒会消耗见证，事务还持有认领和占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL 或保留用户名，要尽快结束；换个候选名要开新事务。
-- **注册窗口**：`AccountStore::connect_with(&ready, RegistrationWindow)`，store 的配置是实例的注册窗口（10 分钟到 30 天）：注册等待激活的时长。用户名保留和（之后）清理从未激活的账号都读这一个值，地址空闲和被占用在整个窗口里看起来一样。
+- **注册窗口**：`AccountStore::connect(&ready, RegistrationWindow)`，store 的配置是实例的注册窗口（10 分钟到 30 天）：注册等待激活的时长。用户名保留和（之后）清理从未激活的账号都读这一个值，地址空闲和被占用在整个窗口里看起来一样。
 - **登录只看能登录的账号**（47，2026-12-09）：`find_login_in` 是登录的查找，只返回能登录的账号；待激活、待认领或停用的账号在这里和不存在的名字一样：验证器跑假哈希（从不验它自己的哈希）、把失败计入退避、给同样的通用回答，所以正确的密码也不会给这种账号清零退避，登录分不出它和不存在的账号。产品在登录页常驻一句"还没激活？重新发送激活邮件"，任何情况都显示。
 - **保留用户名**：地址已被占用的注册用 `AccountFlows::hold_taken_address_in(taken)`（feature `flows`，唯一的入口；密码登录关闭时拒绝）把它认领的用户名保留到注册窗口结束（一次 update，并给出寄给地址主人的通知），再注册这个用户名和地址空闲时一样回答"用户名已被占用"。地址空闲、待激活的新账号也由 `create` 在同一个事务里把名字保留到同一个截止时间（同一个值、同样的算法），所以两种注册释放名字的方式只有一种：`AccountFlows::delete_unactivated` 删除过期的保留，账号从未激活时在同一个事务里一起删除账号（过期本身不释放名字）。保留不指向任何账号，也不存地址。用户名是否可用只由 `create` 判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，将来的改名或管理员建号也要同样先认领（待激活账号改名时一并移动保留）。没有窗口的账号的 `create` 留下不保留任何名字的占位行，同一个维护任务另行删除。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
 - **写入**：`bump_session_version(&mut Held 或 AdminHeld)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写，返回是否写入；会话保留。
@@ -453,7 +453,7 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", featu
 
 ```rust
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
-use aster_forge_db::schema::ForgeStore as _; // MfaStore::connect_with
+use aster_forge_db::schema::ForgeStore as _; // MfaStore::connect
 use aster_forge_auth::stage::{Flow, Mfa};
 use aster_forge_auth::AuthConnection;
 use aster_forge_db::transaction::with_transaction;
@@ -463,8 +463,8 @@ let forge = ForgeMigrations::new()
     .extend(aster_forge_auth::accounts::migrations())
     .extend(aster_forge_auth::mfa::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<86400>())?;
-let store = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
+let accounts = AccountStore::connect(&ready, RegistrationWindow::secs::<86400>())?;
+let store = MfaStore::connect(&ready, MfaSecretKeys::new(master_key))?;
 let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction, time_source.clone()).await?;
 let login_budget = SecondFactorBudget::new(
     limiter,
@@ -495,7 +495,7 @@ let answer = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 尝试预算在 cache 里扣减，发生在任何 MFA store 操作之前；示例里产品自己的账号锁和 flow 锁在它前面，所以被限流的请求仍会先拿到这两个锁。预算不属于这个事务：无论之后提交还是回滚，这次尝试都已计数，不会退还。
 
-- **表**：`aster_forge_auth_totp_factors`（每个账号一行：封装后的活动 secret、`enabled_at`、重放标记 `last_used_step`、待确认 secret 与其过期时间）和 `aster_forge_auth_recovery_codes`（恢复码哈希，唯一索引 `(account_id, code_hash)`）。`mfa::migrations()`（`mfa` + `migrations`）的条目是 `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` 与 `…/m20261203_000002_recovery_codes`。没有 extend MFA domain 时，`MfaStore::connect_with` 在启动时失败，并列出两张缺失的表和要 extend 的 domain；不用 MFA 的产品不会有任何 MFA 表。之后从构建里去掉 MFA（关掉 feature）会被 `UnknownHistory` 拒绝，不会让历史悄悄漂移。
+- **表**：`aster_forge_auth_totp_factors`（每个账号一行：封装后的活动 secret、`enabled_at`、重放标记 `last_used_step`、待确认 secret 与其过期时间）和 `aster_forge_auth_recovery_codes`（恢复码哈希，唯一索引 `(account_id, code_hash)`）。`mfa::migrations()`（`mfa` + `migrations`）的条目是 `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` 与 `…/m20261203_000002_recovery_codes`。没有 extend MFA domain 时，`MfaStore::connect` 在启动时失败，并列出两张缺失的表和要 extend 的 domain；不用 MFA 的产品不会有任何 MFA 表。之后从构建里去掉 MFA（关掉 feature）会被 `UnknownHistory` 拒绝，不会让历史悄悄漂移。
 - **TOTP**：RFC 6238，HMAC-SHA1、6 位、30 秒一步、20 字节随机 secret（存储接受 16 到 64 字节）。接受当前步和前后各一步（`TOTP_SKEW_STEPS = 1`），前后两步拒绝；多步都匹配时取最晚的一步并记为已用（同一 secret 的相邻两步可能产生相同的 6 位数字，记最早一步会让这串数字在窗口后移后再被接受一次）；输入里的空白忽略，其余必须恰好 6 位 ASCII 数字，窗口内每一步都计算并常数时间比较。
 - **已接受的残余风险**：码只匹配两步同码中较早的一步、较晚那步还在窗口外时，记的是较早那步；窗口移到较晚那步后，同一串数字会对它再被接受一次。这和对较晚那步的一次正确猜测无法区分，概率也相同（每次尝试百万分之一），所以算猜测而不是重放，由尝试预算限制。
 - **重放保护**：单调的 `last_used_step`。只有当步数大于上次接受的步数时，条件更新 `UPDATE … WHERE account_id = ? AND secret_envelope = ? AND (last_used_step IS NULL OR last_used_step < ?)` 才影响一行；`secret_envelope = ?` 绑定的是行锁下读到的那个 secret，所以被替换掉的旧 secret 的码永远不会消费新 secret 的步。验证或确认成功会消费匹配的那一步：这一步和更早的步都不能再次通过，并发时恰好一个成功。这个保证针对已消费的步，而不是一串数字：同一串数字若属于一个后来才进入窗口的较晚步，仍可能被接受（见上面的残余风险）。比 AsterDrive 的逐步集合更严格，而且不需要清理。
@@ -525,7 +525,7 @@ use aster_forge_auth::verification::{
 };
 use aster_forge_auth::AuthConnection;
 use aster_forge_db::transaction::with_transaction;
-use aster_forge_db::schema::ForgeStore as _; // VerificationTokenStore::connect_with
+use aster_forge_db::schema::ForgeStore as _; // VerificationTokenStore::connect
 
 const RESET: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.example.product.password-reset"));
@@ -533,7 +533,7 @@ const RESET: VerificationPurpose =
 // 启动时
 let forge = ForgeMigrations::new().extend(aster_forge_auth::verification::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
+let tokens = VerificationTokenStore::connect(&ready, TokenKeys::derive(&master_key))?;
 
 // 申请：锁账号，规划（还有效的那条再发一次，或签发新的），再发送
 let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
@@ -595,7 +595,7 @@ use aster_forge_auth::verification::{
 };
 
 // 启动时：与 token store 来自同一个 ForgeReady；窗口在加载配置时校验（不合法直接拒绝启动）
-let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
+let cooldowns = CooldownStore::connect(&ready, CooldownKey::derive(&master_key))?;
 let reset_allowance = Allowance::new(&[
     AllowanceWindow::new(AllowanceCount::new::<1>(), CooldownPeriod::secs::<60>()),
     AllowanceWindow::new(AllowanceCount::new::<4>(), CooldownPeriod::secs::<3600>()),
@@ -795,16 +795,16 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O42 | 寄到没人担保的地址的验证码把它证明了 | 防 | 未核实、待激活、待认领的地址既不提供也不寄验证码；接受的验证码只证明它的目标地址，而且目标必须是账号现在的地址 | `codes_go_only_to_vouched_addresses`、`a_code_to_a_former_address_is_refused` |
 | O43 | 验证码邮件或改邮箱邮件淹没一个邮箱 | 防 | 验证码按账号和按地址同一次判断额度，用完什么都不写；改邮箱的按地址额度见 O36 | `the_allowances_and_attempts_hold`、`a_taken_address_answers_alike` |
 | O44 | 不寄信时注册暴露已被占用的地址 | 接受 | 关闭激活时注册照旧回答"已被使用"（47，2026-12-09） | 文档 |
-| O45 | 用没人核实过的地址建账号（D5） | 防 | 只从 provider 权威的地址（已证明）、报告已核实的地址（已假定）或邮件确认过的地址（K8）建账号；建出的账号没有密码 | `a_vouched_address_creates_the_account`、`a_new_identity_is_judged` |
-| O46 | provider 报告的已核实地址接管已有的本地账号（Drive、Ygg 的 `auto_link_verified_email_enabled`） | 防 | 从不按地址关联：回答"登录你的账号再关联"，什么都不关联；关联在 K8 的关联页、近期登录之后 | `a_new_identity_is_judged` |
-| O47 | 回调期间 provider 被关闭或修改（G1） | 防 | 提交的事务在 `Provider` 阶段共享锁住并重读 provider 行；建账号时再锁一次并重新判断，变了就回滚 | `a_linked_identity_is_judged` |
+| O45 | 用没人核实过的地址建账号（D5），或别的目录断言的地址被当成权威（nOAuth） | 防 | 只从 provider 权威的地址（已证明）、报告已核实的地址（已假定）或邮件确认过的地址（K8）建账号；建出的账号没有密码。Microsoft、QQ 的"已核实"从不算。受信任租户只能是 `provider::microsoft::trusted_tenant` 给出的 `MicrosoftTenantId`（Microsoft provider 且配置的就是这个单租户；`common`、`organizations`、`consumers`、别的 kind、不一致都在保存时拒绝），并且只认这个租户签发的 token（`tid` 等于 issuer 的租户，且等于受信任的租户）：别的租户断言的地址从不算权威 | `a_vouched_address_creates_the_account`、`a_new_identity_is_judged`、`a_verified_flag_counts_only_where_it_means_something`、`a_trusted_tenant_vouches_only_for_its_own_tokens`、`a_trusted_tenant_is_the_configured_single_tenant`、`a_token_reports_the_tenant_that_issued_it` |
+| O46 | provider 报告的已核实地址接管已有的本地账号（Drive、Ygg 的 `auto_link_verified_email_enabled`） | 防 | 从不按地址关联：回答"登录你的账号再关联"，什么都不关联；关联在 K8 的关联页、近期登录之后。待定流程只记 provider 担保的地址（锁下判断的证据），不记原始的 verified 标志 | `a_new_identity_is_judged` |
+| O47 | 回调期间 provider 被关闭或修改（G1） | 防 | 提交的事务在 `Provider` 阶段共享锁住并重读 provider 行（锁本身是产品 `lock_provider_in` 的 SQL，测试只验证重读）；建账号的事务再锁一次并重新判断，变了就回滚；建账号时地址已被占用，用同一个判断（`vouched` 加 `owned`，主人用共享锁读）重新判断 | `a_linked_identity_is_judged`、`the_creation_judges_again`、`a_taken_address_is_judged_again` |
 | O48 | 通过 provider A 关联的身份经 provider B 登录（同一 namespace 和 subject） | 防 | 身份行的 provider 栅栏：拒绝 | `a_linked_identity_is_judged` |
-| O49 | 地址不在 provider 的域名列表里 | 防 | 拒绝，已关联的身份也一样；没有地址的已关联身份照常登录（m9） | `a_linked_identity_is_judged` |
-| O50 | 用旧的或别人的声明静默证明地址 | 防 | 只认这次登录的声明里 provider 权威的地址，并且等于锁下读到的账号地址 | `a_linked_identity_is_judged` |
-| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里 | `a_callback_is_taken_once_in_its_browser` |
+| O49 | 地址不在 provider 的域名列表里 | 防 | 拒绝，新身份和已关联的身份都一样；没有地址的已关联身份照常登录（m9）。解析不了的 `email` 声明当作没有地址，所以已关联身份报一个畸形地址也照常登录（m9 的同一取舍） | `a_new_identity_is_judged`、`a_linked_identity_is_judged` |
+| O50 | 用旧的或别人的声明静默证明地址 | 防 | 只认这次登录的声明里 provider 权威的地址，并且等于锁下读到的账号地址；非权威域名的已核实地址、和账号不同的权威地址都不证明 | `a_linked_identity_is_judged` |
+| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里。产品给每个登录的 cookie 不同的名字（固定一个名字时第二次开始会覆盖第一次，第一次的回调被拒）；纯 HTTP 上 cookie 不能带 `__Host-` 前缀，失去它的保证，只用于开发 | `a_callback_is_taken_once_in_its_browser` |
 | O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
-| O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个得到"登录再关联"，不会出错；用户名最多试 5 个 | `two_first_callbacks_create_one_account`（PostgreSQL、MySQL） |
-| O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged` |
+| O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个等前一个未提交的地址，之后得到"登录再关联"，不会出错；建账号期间身份被别的回调关联了，回滚并经那个关联登录；用户名最多试 5 个，都被占用回答"再试一次"，什么都不写。MySQL 上一个建号事务未结束时，另一个无关的建号会等它：影响吞吐，不影响正确性，#663 跟踪 | `two_first_callbacks_create_one_account`、`an_identity_linked_meanwhile_signs_in_through_the_link`（PostgreSQL、MySQL，等待由锁视图确认）、`exhausted_usernames_answer_try_again` |
+| O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_of_an_unavailable_account_is_refused`（待认领、停用、已删除） |
 | O55 | 邮件步骤的链接被别处打开（邮件扫描器、另一个浏览器） | 防 | 链接绑定待定流程，确认还要发起浏览器的 cookie；别处回答"在开始的窗口里粘贴"，什么都不写 | `the_confirmation_is_refused` |
 | O56 | 邮件步骤淹没一个邮箱；共享的地址额度被别人用完 | 防；残余接受 | 按身份和按地址各每分钟 1 封、每天 3 封；身份用完回答 429，地址用完回答一样但不铸链接、不寄信。**残余，接受（47，2026-12-10）**：地址额度是所有身份共享的，有三个免费 IdP 账号的人一天内就能让受害者的邮件步骤只回答"已寄出"而收不到信。最坏情况是一条注册路径晚一天，不会接管账号；和 O43、O57 是同一个取舍 | `the_ask_is_refused_and_limited` |
 | O57 | 邮件步骤暴露地址是否已注册 | 防 | 请求不读账号，回答只取决于身份和流程；只有打开了寄到这个邮箱的链接的人才得知"登录再关联"。两种"已寄出"写入一样（流程都延长），只在时间上不同，最多透露"这个地址的邮件步骤额度用完了" | `the_ask_is_refused_and_limited`、`an_address_with_an_account_signs_in_to_link` |

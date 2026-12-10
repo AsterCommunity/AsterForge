@@ -473,14 +473,14 @@ use aster_forge_db::schema::ForgeStore;
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_config::system::migrations());
 let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-let system_config_store = SystemConfigStore::connect_with(
+let system_config_store = SystemConfigStore::connect(
     &ready,
     SystemConfigStoreConfig::new(&CONFIG_REGISTRY, DEPRECATED_SYSTEM_CONFIG_KEYS),
 )?;
 system_config_store.ensure_defaults().await?;
 ```
 
-没有 extend 这个领域时，`connect_with` 在启动时失败，错误写明缺哪张表、该 extend 哪个领域；表或列缺失由 `run_product_migrations` 一次报全。`SystemConfigStore` 没有别的构造方式。
+没有 extend 这个领域时，`connect` 在启动时失败，错误写明缺哪张表、该 extend 哪个领域；表或列缺失由 `run_product_migrations` 一次报全。`SystemConfigStore` 没有别的构造方式。
 
 ### 操作
 
@@ -553,7 +553,7 @@ fn map_store_error(error: aster_forge_config::system::SystemConfigStoreError) ->
 | `system_config_migrations()` | `aster_forge_config::system::migrations()`（条目改名为 `m20261204_000001_system_config`，未发布过） |
 | `LegacyImport::system_config()`、`legacy::create_system_config_*` | `aster_forge_config::system::legacy::{import, create_system_config_table, create_system_config_key_unique_index}` |
 | `system_config::{Model, Entity, ActiveModel, Column}`、`StoredConfig` | `SystemConfigEntry`（多了 `namespace`、`updated_at`、`updated_by`）；entity 不再公开 |
-| `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect_with(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
+| `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
 | `find_all` / `find_by_key` / `find_cursor`（`SystemConfigCursorSlice`） | `list_all` / `find` / `list_page`（`aster_forge_api::CursorSlice<SystemConfigEntry>`） |
 | `find_visible_custom(db, include_authenticated)` | `list_visible_custom(ConfigAudience)` |
 | `lock_by_key(db, key)`，以及产品自己的无变化 `update_many` 锁 | `lock_key_in(txn, key)`，返回加锁后的行 |

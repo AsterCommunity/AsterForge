@@ -11,7 +11,7 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountEvent, AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
 use crate::AuthTxn;
-use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, NewStanding};
+use crate::accounts::{Account, CreatedRow, EmailStanding, Held, NewRow, NewStanding};
 use crate::stage::{NoAccount, Open};
 use crate::verification::LinkSecret;
 use chrono::{DateTime, Utc};
@@ -49,7 +49,14 @@ pub enum ProviderCreated<'t> {
     UsernameTaken(AuthTxn<'t, Open, NoAccount>),
     /// A live account has the address (a concurrent first sign-in created it, say): nothing but
     /// the name's claim was written, and the transaction goes on without an account.
-    EmailTaken(AuthTxn<'t, Open, NoAccount>),
+    EmailTaken {
+        /// The transaction.
+        auth: AuthTxn<'t, Open, NoAccount>,
+        /// The account that has the address, read with a shared lock in this transaction (it
+        /// sees a row committed after the transaction's snapshot): the external flows judge the
+        /// address with it again.
+        owner: Account,
+    },
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
@@ -81,8 +88,11 @@ impl<H: AccountHooks> AccountFlows<H> {
         let mut held = match inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => created.into_held(),
             CreatedRow::UsernameTaken(auth) => return Ok(ProviderCreated::UsernameTaken(auth)),
-            CreatedRow::EmailTaken(taken) => {
-                return Ok(ProviderCreated::EmailTaken(taken.into_auth()));
+            CreatedRow::EmailTaken(taken, owner) => {
+                return Ok(ProviderCreated::EmailTaken {
+                    auth: taken.into_auth(),
+                    owner,
+                });
             }
         };
         if new.evidence == ProviderEvidence::Authoritative {

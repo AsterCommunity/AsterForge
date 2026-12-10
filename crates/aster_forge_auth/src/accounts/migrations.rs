@@ -21,7 +21,7 @@ pub(super) mod names;
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-/// let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<86400>())?;
+/// let accounts = AccountStore::connect(&ready, RegistrationWindow::secs::<86400>())?;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {

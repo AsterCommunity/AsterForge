@@ -74,10 +74,9 @@ fn send_with(
     headers: &[(&str, &str)],
     body: Vec<Result<&'static [u8], DavBodyError>>,
 ) -> DavResponse {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     let mut map = HeaderMap::new();
@@ -331,7 +330,7 @@ fn a_body_that_fails_to_read_abandons_the_write() {
 }
 
 /// The commit's own refusal answers like the check before it: a lock that appeared is 423, a
-/// precondition that no longer holds 412 (RFC 9110 §13.1.1), a full store 507 (RFC 4918 §11.5).
+/// precondition that no longer holds 412 (RFC 9110 §13.1.1), an exceeded quota 507 (RFC 4331 §6).
 #[test]
 fn a_refused_commit_answers_like_the_check_before_it() {
     for (failure, status) in [
@@ -340,7 +339,7 @@ fn a_refused_commit_answers_like_the_check_before_it() {
             StatusCode::PRECONDITION_FAILED,
         ),
         (
-            DavBackendError::new(DavBackendErrorKind::InsufficientStorage).into(),
+            DavBackendError::new(DavBackendErrorKind::QuotaExceeded).into(),
             StatusCode::INSUFFICIENT_STORAGE,
         ),
     ] {
@@ -458,4 +457,39 @@ fn rfc9110_15_5_6_an_undeclared_put_reads_nothing() {
         vec![Ok(b"x")],
     );
     assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
+}
+
+/// [RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6): a PUT that "fails because it
+/// would exceed their quota" is 507, and "the server SHOULD include an XML error body ... with the
+/// appropriate precondition tag", `DAV:quota-not-exceeded`. The quota refusal comes from the
+/// transaction that commits, and the stored representation stays.
+#[test]
+fn rfc4331_6_a_put_over_quota_is_507_with_quota_not_exceeded() {
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.finish_failure = Some(DavBackendError::new(DavBackendErrorKind::QuotaExceeded).into());
+    let response = send(&memory, "/a.txt", &[], vec![Ok(b"x")]);
+    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
+    let xml = body(&response);
+    assert!(xml.contains("<D:error"), "{xml}");
+    assert!(xml.contains("<D:quota-not-exceeded/>"), "{xml}");
+    assert_eq!(
+        memory.file("/a.txt").map(|(etag, _)| etag),
+        Some("v1".to_owned())
+    );
+}
+
+/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a server limit that is
+/// neither quota nor disk is a plain 507, "unable to store the representation", with no RFC 4331
+/// precondition: neither `DAV:quota-not-exceeded` nor `DAV:sufficient-disk-space` holds.
+#[test]
+fn rfc4918_11_5_a_put_over_a_storage_limit_is_a_plain_507() {
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.finish_failure = Some(DavBackendError::new(DavBackendErrorKind::StorageLimit).into());
+    let response = send(&memory, "/a.txt", &[], vec![Ok(b"x")]);
+    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(
+        matches!(response.body, DavResponseBody::Empty),
+        "{}",
+        body(&response)
+    );
 }

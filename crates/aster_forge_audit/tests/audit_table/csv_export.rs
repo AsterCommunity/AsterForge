@@ -6,11 +6,11 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use aster_forge_api::SortOrder;
 use aster_forge_audit::{
     AUDIT_CSV_BATCH_SIZE, AuditCsvExport, AuditCsvExportError, AuditCsvLayout,
     AuditCsvProductColumns, AuditLogColumn, AuditLogOrder, AuditLogSortKey, NoProductColumns,
 };
-use aster_forge_db::sort::SortOrder;
 use aster_forge_utils::csv::{ByteOrderMark, CsvCell, UTF8_BOM};
 
 use super::*;
@@ -735,6 +735,7 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
         .run()
         .await
         .expect("preflight"),
+        (),
     )
     .expect("second store");
     let concurrent = create(&second, &writer, request("snapshot"))

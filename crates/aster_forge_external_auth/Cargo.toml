@@ -140,7 +140,7 @@ oauth2 = [
 ]
 github = ["oauth2"]
 google = ["oidc"]
-microsoft = ["oidc"]
+microsoft = ["oidc", "dep:base64"]
 qq = ["oauth2"]
 # The `aster_forge_external_auth_*` tables (domain `com.astercosm.forge.external_auth`): the public
 # `ExternalIdentityStore` (reads and deletes) and the crate-private link, sign-in and flow stores
@@ -157,7 +157,7 @@ store = [
 # The domain's Forge migration set (`store::migrations()`) and the legacy imports
 # (`store::legacy`), for the component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
-# The external sign-in kernel (`flows::ExternalFlows`): the login start, the callback, accounts a
+# The external sign-in kernel (`sign_in::ExternalFlows`): the login start, the callback, accounts a
 # provider creates, the provider's lock in the callback's transaction. Over the store and
 # aster_forge_auth's account flows.
 flows = [

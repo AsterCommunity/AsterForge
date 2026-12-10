@@ -57,7 +57,7 @@ async fn database() -> (DatabaseConnection, AccountStore) {
         .expect("table");
     (
         db,
-        AccountStore::connect_with(
+        AccountStore::connect(
             &ready,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         )

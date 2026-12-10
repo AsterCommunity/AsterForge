@@ -1,7 +1,8 @@
 //! [`AccountStore`].
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -29,15 +30,15 @@ use crate::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
 /// `ForgeMigrationSet::requires`.
-pub const ACCOUNTS_DOMAIN: aster_forge_db::schema::ReverseDns =
-    aster_forge_db::schema::ReverseDns::new("com.astercosm.forge.auth.accounts");
+pub const ACCOUNTS_DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+    aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.auth.accounts");
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
 /// [module documentation](super).
 ///
 /// It is a `ForgeStore` of [`ACCOUNTS_DOMAIN`]: built only from a `ForgeReady` whose verified set
 /// contains the tables (`accounts::migrations()` extended), with the instance's
-/// [`RegistrationWindow`] (`AccountStore::connect_with(&ready, window)`). Every transaction passed
+/// [`RegistrationWindow`] (`AccountStore::connect(&ready, window)`). Every transaction passed
 /// to it must be on that same database.
 #[derive(Clone)]
 pub struct AccountStore {
@@ -178,7 +179,7 @@ impl AccountStore {
         Ok(match self.create_row(auth, NewRow::from(new)).await? {
             CreatedRow::Held(created) => Created::Held(created),
             CreatedRow::UsernameTaken(_) => Created::UsernameTaken,
-            CreatedRow::EmailTaken(taken) => Created::EmailTaken(taken),
+            CreatedRow::EmailTaken(taken, _) => Created::EmailTaken(taken),
         })
     }
 
@@ -211,15 +212,18 @@ impl AccountStore {
                     )))
                 }
                 rows::Insert::UsernameTaken => CreatedRow::UsernameTaken(auth),
-                rows::Insert::EmailTaken => CreatedRow::EmailTaken(TakenAddress {
-                    auth,
-                    #[cfg(feature = "flows")]
-                    username: new.username.as_str().to_owned(),
-                    #[cfg(feature = "flows")]
-                    email: new.email.clone(),
-                    #[cfg(feature = "flows")]
-                    held_until: window_end,
-                }),
+                rows::Insert::EmailTaken(owner) => CreatedRow::EmailTaken(
+                    TakenAddress {
+                        auth,
+                        #[cfg(feature = "flows")]
+                        username: new.username.as_str().to_owned(),
+                        #[cfg(feature = "flows")]
+                        email: new.email.clone(),
+                        #[cfg(feature = "flows")]
+                        held_until: window_end,
+                    },
+                    owner,
+                ),
             },
         )
     }
@@ -555,5 +559,13 @@ pub(crate) enum CreatedRow<'t> {
         )]
         AuthTxn<'t, Open, NoAccount>,
     ),
-    EmailTaken(TakenAddress<'t>),
+    EmailTaken(
+        TakenAddress<'t>,
+        /// The account that has the address, read with a shared lock.
+        #[cfg_attr(
+            not(feature = "flows"),
+            expect(dead_code, reason = "only the external flows judge the owner")
+        )]
+        Account,
+    ),
 }

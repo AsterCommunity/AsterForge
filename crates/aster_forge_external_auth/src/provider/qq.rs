@@ -298,6 +298,7 @@ impl ExternalAuthProviderDriver for QqProviderDriver {
             email_verified: false,
             display_name: normalize_optional_snapshot(userinfo.nickname),
             preferred_username: None,
+            tenant: None,
         })
     }
 

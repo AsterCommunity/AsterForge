@@ -18,11 +18,11 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
         ready
             .tables()
             .iter()
-            .map(aster_forge_db::TableSpec::table)
+            .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
         [TABLE]
     );
-    let store = SystemConfigStore::connect_with(&ready, SEED_CONFIG).expect("store");
+    let store = SystemConfigStore::connect(&ready, SEED_CONFIG).expect("store");
     assert_eq!(
         store.ensure_defaults().await.expect("seed"),
         SeedReport {
@@ -41,7 +41,7 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
     .await
     .expect("preflight");
     let reader =
-        SystemConfigStore::connect_with(&preflight, SEED_CONFIG).expect("store from the preflight");
+        SystemConfigStore::connect(&preflight, SEED_CONFIG).expect("store from the preflight");
     assert_eq!(
         reader.list_all().await.expect("list"),
         store.list_all().await.expect("list")
@@ -64,7 +64,7 @@ pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend
     )
     .await
     .expect("no domain");
-    let error = SystemConfigStore::connect_with(&ready, SEED_CONFIG).expect_err("not extended");
+    let error = SystemConfigStore::connect(&ready, SEED_CONFIG).expect_err("not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(

@@ -413,7 +413,7 @@ pub(super) async fn adoption_moves_identities(backend: Backend) {
             (41, 2, 2, "qq:101".to_owned(), "openid-1".to_owned()),
         ]
     );
-    let store = ExternalIdentityStore::connect(&ready).expect("store");
+    let store = ExternalIdentityStore::connect(&ready, ()).expect("store");
     let alice = store
         .find(
             &crate::store::IdentityNamespace::new(issuer).expect("namespace"),

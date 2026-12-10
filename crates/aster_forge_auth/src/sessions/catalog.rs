@@ -3,7 +3,8 @@
 //! tables cascading.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 
 use super::ForeignKeyAction;

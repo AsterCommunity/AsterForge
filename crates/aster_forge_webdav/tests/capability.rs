@@ -23,9 +23,9 @@ use aster_forge_webdav::{
         DavExtensionPackage, DavExtensionSet, DavLiveProperty, DavPreferenceSet, DavReportType,
         DavResourceStateSet,
     },
+    observe::DavOperation,
     path::DavPath,
     ports::backend::{DavBackendError, DavBackendErrorKind},
-    ports::event::DavOperation,
     wire::request::{DavBodyPolicy, DavMethod, DavMethodSet},
     wire::response::{
         capability_plan_error_response, gate_method, method_not_allowed_response, options_response,

@@ -452,6 +452,7 @@ pub(super) fn profile_from_userinfo(
                 .as_deref()
                 .unwrap_or("preferred_username"),
         )),
+        tenant: None,
     })
 }
 

@@ -15,8 +15,9 @@ use std::time::Duration;
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::StampError;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
@@ -167,7 +168,7 @@ impl AuditLogStoreError {
 type Result<T> = std::result::Result<T, AuditLogStoreError>;
 
 /// The audit log store, over the connection of the `ForgeReady` it was connected from. Build it
-/// once at startup with `AuditLogStore::connect(&ready)` and clone it (clones share the pool).
+/// once at startup with `AuditLogStore::connect(&ready, ())` and clone it (clones share the pool).
 ///
 /// Products record audit with one of two semantics (#272), each with one entry point (see the
 /// crate docs' "which entry point"): best-effort through [`crate::AuditWriter`], the default,

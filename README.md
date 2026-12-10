@@ -139,7 +139,8 @@ use std::sync::Arc;
 
 use aster_forge_audit::AuditLogStore;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::{Database, ForgeStore};
+use aster_forge_db::Database;
+use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::time::{SystemClock, TimeSource};
 
@@ -161,10 +162,10 @@ let ready = run_product_migrations::<Migrator>(
 )
 .await?;
 
-let audit = AuditLogStore::connect(&ready)?;
+let audit = AuditLogStore::connect(&ready, ())?;
 ```
 
-A store whose domain was not extended fails at `connect` with an error naming the migrations to add. Stores that need inputs, such as the mail outbox, use `connect_with(&ready, config)`.
+A store whose domain was not extended fails at `connect` with an error naming the migrations to add. The second argument is the store's configuration: `()` for a store without one, the `RuntimeId` for the mail outbox.
 
 ### Start from the service template
 

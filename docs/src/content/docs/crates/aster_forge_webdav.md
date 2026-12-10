@@ -22,7 +22,9 @@ aster_forge_webdav = { git = "https://github.com/AsterCommunity/AsterForge", fea
 
 默认 feature 只包含 transport-neutral 协议内核。Actix 产品启用 `actix`，使用 `aster_forge_webdav::transport::actix` 完成请求和响应类型转换；Axum 产品启用 `axum`，使用 `aster_forge_webdav::transport::axum` 提供同一 transport contract：`request_head`/`request_target` 解析请求头和 mount-relative 目标，`prepare_request_body` 按方法的 `DavBodyPolicy` 收集有界请求体并返回 `DavPreparedBody`（`None`/`Xml`/`Bytes`），`into_response` 把 `DavResponse` 写回 Axum，`protocol_error_response` 输出协议错误响应。两个 adapter 只做类型转换和 body 边界执行，不持有产品路由、认证、workspace scope 或存储语义。
 
-每个公开项只有一个路径，按领域模块组织，crate 根不做平铺 re-export：`wire::{request, headers, response, xml, xml::response, multistatus}` 是线上格式，`methods::{put, patch, lock, mutation, property, deltav, traversal, conditional, resource}` 是各方法的规划与响应组装，`discovery::{capability, extension, preference}` 是能力发现，`ports::{backend, credential, event}` 是产品实现或提供的契约，`path` 是各组共用的规范路径，`transport::{actix, axum}` 是可选的框架适配。
+请求的 origin（用来判断绝对 `Destination` 和 `If` 里的 tagged URI 是不是本服务器，RFC 4918 §10.3、§10.4）在两个 adapter 里规则相同：`request_head(request, mount_path, origin)` / `request_target(..)` 的 `origin: Option<&DavRequestOrigin>` 是产品配置的 origin，启动时用 `"https://dav.example".parse()` 解析一次（反向代理后面的产品必须配置公开 origin；有多个公开 origin 的产品按请求自己选一个配置过的）。没有配置时用请求自己的目标 authority：HTTP/2 的 `:authority` 或 absolute-form 目标，否则是唯一的 `Host`（[RFC 9110 §7.2](https://www.rfc-editor.org/rfc/rfc9110#section-7.2)；没有 `Host`、有两个或格式非法都回 400，[RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)）。scheme 取目标里的，否则看连接（Actix 能报告 TLS listener，Axum 不能，所以 Axum 下的 HTTP/1.1 是 `http`），否则是 `http`。`Forwarded` 和 `X-Forwarded-*` 永远不读：客户端可以伪造它们，信不信任它们属于配置（[RFC 7239 §8](https://www.rfc-editor.org/rfc/rfc7239#section-8)），也就是第一条规则。两个 adapter 输出响应时都会保留每一行 header（重复的也保留，按顺序）；框架承载不了的 header 回 500，不会悄悄丢掉。同一套测试（`tests/transport.rs`）让每个用例分别跑两个 adapter。
+
+每个公开项只有一个路径，按领域模块组织，crate 根不做平铺 re-export：`wire::{request, headers, response, xml, xml::response, multistatus}` 是线上格式，`methods::{put, patch, lock, mutation, property, deltav, traversal, conditional, resource}` 是各方法的规划与响应组装，`discovery::{capability, extension, preference}` 是能力发现，`ports::{backend, credential}` 是产品实现或提供的契约，`observe` 是产品上报一次已完成操作时用的值类型（Forge 不发事件），`path` 是各组共用的规范路径，`transport::{actix, axum}` 是可选的框架适配。
 
 ## 能力声明与响应快照
 
@@ -787,26 +789,33 @@ impl DavMutationPort for ProductMutationPort {
 `mutation_outcome_response` 统一生成 DELETE 204、COPY/MOVE 201/204、partial 207，以及在尚无
 resource failure 时的 507/500；Drive 一类产品 adapter 不再维护自己的递归 status composer。
 
-## Backend 与事件
+## Backend 与观测
 
-产品应把已认证、已限定 workspace 的 adapter 交给协议层。backend 调用必须同步完成影响协议正确性的操作；quota、blob 引用、lock 持久化和必要的缓存失效不能依赖事件补写。
+产品应把已认证、已限定 workspace 的 adapter 交给协议层。backend 调用必须同步完成影响协议正确性的操作；quota、blob 引用、lock 持久化和必要的缓存失效不能依赖观测补写。
 
-`DavEventSink` 只观察已经完成的协议操作，适合 tracing、metrics、审计适配和通知。事件使用 transport-neutral `u16` 状态码，不包含请求正文、凭据、lock token 或 object key。
+`observe` 模块只提供观测用的值类型（`DavEvent`、`DavOperation`、`DavEventOutcome`、`DavOperationObservations`、`DavStreamOutcome`、`DavProtocolFailureClass`），它不是 port：Forge 不发事件，也不调用产品的任何 sink。请求由产品的 handler 分派，所以由产品在请求结束时用 `DavEvent::completed(..)` 组装事件，再交给自己的 tracing、metrics 或审计。事件使用 transport-neutral `u16` 状态码，不包含请求正文、凭据、lock token 或 object key。
 
-`DavOperationObservations` 中的 `None` 表示未采集，`Some(0)` 表示已采集且计数为零。`DavStreamOutcome` 区分 completed、cancelled、response start 前失败和 response start 后部分传输失败；默认接口不会为每个 chunk 发布事件。
+`DavOperationObservations` 中的 `None` 表示未采集，`Some(0)` 表示已采集且计数为零。`DavStreamOutcome` 区分 completed、cancelled、response start 前失败和 response start 后部分传输失败。按块统计传输量时，产品在交给 `put` / `patch` 的 `body_stream` 上 `inspect` 每个 chunk，仍是 O(chunk)。
 
-sink 可以返回 `DavObservationError`，但调用边界必须使用 `publish_non_authoritative`。observer 缺失、返回错误或 panic 都会被吞掉，不能改变协议响应、quota、transaction、blob refcount、lock persistence、必要 audit 或缓存正确性。
-
-`DavEventSink::publish` 是同步的快速提交边界，不执行阻塞 I/O。需要异步处理时，产品 sink 必须使用 `try_send` 一类非阻塞操作把事件提交到产品拥有的有界队列，并自行决定队列满时丢弃、合并或计数；Forge 不为每个请求创建线程，也不隐式复制事件。违反该契约的阻塞 sink 会占用当前调用线程。
+产品自己的 sink 不能改变协议响应、quota、transaction、blob refcount、lock persistence、必要 audit 或缓存正确性；需要异步处理时用非阻塞的有界队列。
 
 ## 错误边界
 
 - 协议输入错误使用 `DavProtocolError`，由 transport adapter 映射为 WebDAV 状态码和响应。
 - 产品 adapter 把业务错误压缩为 `DavBackendErrorKind`；详细错误和产品文案留在产品日志与 API 边界。
+- 配额超限用 `DavBackendErrorKind::QuotaExceeded`：PUT、PATCH、MKCOL 回 507，并带 `<D:error><D:quota-not-exceeded/></D:error>`；COPY/MOVE 的某一步用 `DavMutationStepError::from_backend` 报告时，在 207 对应成员的条目里带同一个前置条件，失败的是请求本身时就是这个 507（[RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)）；遍历时 enumerator 列某个成员目录返回的配额拒绝也一样。配额以外的服务端存储或资源上限（遍历上限、lock 元数据内存预算）用 `DavBackendErrorKind::StorageLimit`：回不带 RFC 4331 前置条件的普通 507（RFC 4918 §11.5），在 COPY/MOVE/DELETE 的 207 里也是对应成员 href 下的普通 507；它既不是 `DAV:quota-not-exceeded` 也不是 `DAV:sufficient-disk-space`。其他失败用 `Internal`（500）。没有「物理存储已满」的 kind（`DAV:sufficient-disk-space`）：目前没有 backend 把它报给 WebDAV（Drive 的 WebDAV 写入把所有 I/O 错误，包括磁盘满，都映射为同一个内部失败）。
 - `DavReportPlanError` 区分未知 REPORT QName 与已知但当前资源未开放的 REPORT；产品通过
   `DavReportErrorResponsePolicy` 选择这两类错误的状态码、文案和响应 envelope，XML 错误仍由
   Forge 按协议分类生成响应。
 - Forge 不直接返回产品 API envelope，也不依赖产品错误类型。
+
+存储类失败的三种 kind：
+
+| 产品侧原因 | kind | 响应 |
+| --- | --- | --- |
+| 配额拒绝 | `QuotaExceeded` | 507 + `DAV:quota-not-exceeded` |
+| 遍历上限、lock/元数据预算 | `StorageLimit` | 普通 507 |
+| 其他失败 | `Internal` | 500 |
 
 ### 属性内存预算与 PATCH 版本操作
 

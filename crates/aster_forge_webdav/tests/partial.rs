@@ -17,11 +17,13 @@ use aster_forge_webdav::{
         DavWritePrecondition, plan_capabilities,
     },
     methods::{patch::patch, put::put},
-    ports::backend::{DavLockScope, DavRequestResource, DavResolve},
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavLockScope, DavRequestResource, DavResolve,
+    },
     ports::credential::{DavPrincipal, DavPrincipalId},
     wire::headers::DavTreeDepth,
     wire::request::{DavMethod, DavMethodSet, DavRequestHead, DavRequestOrigin},
-    wire::response::{DavBodyError, DavResponse},
+    wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
 use bytes::Bytes;
 use futures::executor::block_on;
@@ -75,10 +77,9 @@ fn send(
     headers: &[(&str, &str)],
     body: Vec<Result<&'static [u8], DavBodyError>>,
 ) -> DavResponse {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     let mut map = HeaderMap::new();
@@ -498,4 +499,56 @@ fn sabredav_partial_update_is_advertised() {
         snapshot.accept_patch_header().expect("Accept-Patch"),
         PARTIAL_UPDATE
     );
+}
+
+/// [RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6): a write that "fails because it
+/// would exceed their quota" is 507, with an XML error body naming `DAV:quota-not-exceeded`. The
+/// sabre/dav partial update refused by the commit answers as a PUT does, and the file keeps its
+/// content.
+#[test]
+fn rfc4331_6_a_partial_update_over_quota_is_507_with_quota_not_exceeded() {
+    let mut memory = ten_bytes();
+    memory.finish_failure = Some(DavBackendError::new(DavBackendErrorKind::QuotaExceeded).into());
+    let response = send(
+        &memory,
+        &partial_put(DavWritePrecondition::Optional),
+        DavMethod::Patch,
+        "/file.txt",
+        &[
+            ("Content-Type", PARTIAL_UPDATE),
+            ("Content-Length", "4"),
+            ("X-Update-Range", "append"),
+        ],
+        vec![Ok(b"----")],
+    );
+    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
+    let DavResponseBody::Bytes(xml) = &response.body else {
+        panic!("a 507 with a precondition carries its XML body");
+    };
+    let xml = String::from_utf8(xml.to_vec()).expect("UTF-8");
+    assert!(xml.contains("<D:quota-not-exceeded/>"), "{xml}");
+    assert_eq!(content(&memory), b"1234567890");
+}
+
+/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a partial update refused
+/// by a server limit that is neither quota nor disk is a plain 507, with no precondition body.
+#[test]
+fn rfc4918_11_5_a_partial_update_over_a_storage_limit_is_a_plain_507() {
+    let mut memory = ten_bytes();
+    memory.finish_failure = Some(DavBackendError::new(DavBackendErrorKind::StorageLimit).into());
+    let response = send(
+        &memory,
+        &partial_put(DavWritePrecondition::Optional),
+        DavMethod::Patch,
+        "/file.txt",
+        &[
+            ("Content-Type", PARTIAL_UPDATE),
+            ("Content-Length", "4"),
+            ("X-Update-Range", "append"),
+        ],
+        vec![Ok(b"----")],
+    );
+    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(matches!(response.body, DavResponseBody::Empty));
+    assert_eq!(content(&memory), b"1234567890");
 }

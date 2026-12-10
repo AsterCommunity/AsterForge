@@ -2,11 +2,11 @@
 //! product's scope and restriction, deleted accounts and labels. Live accounts only, except where
 //! a read says otherwise.
 
+use aster_forge_api::SortOrder;
 use aster_forge_auth::accounts::{
     AccountFilter, AccountLabel, AccountOrder, AccountPageQuery, AccountScope, AccountSearch,
     AccountSortKey, DeletedCursor, StandingKind,
 };
-use aster_forge_db::sort::SortOrder;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QuerySelect as _};
 
 use super::product_role;

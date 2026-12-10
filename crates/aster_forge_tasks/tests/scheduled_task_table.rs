@@ -20,7 +20,7 @@ mod common;
 
 use std::time::Duration;
 
-use aster_forge_db::ForgeReady;
+use aster_forge_db::schema::ForgeReady;
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
 };
@@ -73,7 +73,7 @@ impl Tasks {
     /// The store from `ready`, which was made with [`Self::clock`]'s `clock`.
     fn connect(ready: &ForgeReady, clock: ManualClock) -> Self {
         Self {
-            store: ScheduledTaskDbStore::connect(ready).expect("store"),
+            store: ScheduledTaskDbStore::connect(ready, ()).expect("store"),
             clock,
         }
     }

@@ -101,21 +101,26 @@ pub enum DavLockError {
     /// this variant, never to [`Self::Backend`].
     #[error("the principal may not use this lock")]
     Forbidden,
-    /// The backend stores no more locks for this scope: 507
-    /// ([RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5)).
+    /// The backend's lock store is at a limit (the number of locks, a metadata budget): a plain
+    /// 507 ([RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5)). This is the
+    /// one representation of that refusal: a [`DavBackendError`] of kind
+    /// [`DavBackendErrorKind::StorageLimit`] converts to this variant, never to [`Self::Backend`].
     #[error("the lock limit is reached")]
     LimitExceeded,
-    /// Any other backend failure, answered by its kind; never [`DavBackendErrorKind::Forbidden`],
-    /// which is [`Self::Forbidden`].
+    /// Any other backend failure, answered by its kind; never [`DavBackendErrorKind::Forbidden`]
+    /// or [`DavBackendErrorKind::StorageLimit`], which are [`Self::Forbidden`] and
+    /// [`Self::LimitExceeded`].
     #[error(transparent)]
     Backend(DavBackendError),
 }
 
 impl From<DavBackendError> for DavLockError {
-    /// A backend's refusal is [`Self::Forbidden`]; every other failure is [`Self::Backend`].
+    /// A backend's refusal is [`Self::Forbidden`], its storage limit [`Self::LimitExceeded`];
+    /// every other failure is [`Self::Backend`].
     fn from(error: DavBackendError) -> Self {
         match error.kind {
             DavBackendErrorKind::Forbidden => Self::Forbidden,
+            DavBackendErrorKind::StorageLimit => Self::LimitExceeded,
             _ => Self::Backend(error),
         }
     }
@@ -310,7 +315,9 @@ pub trait DavLockSystem: Send + Sync {
     ///
     /// In its transaction the backend ignores expired locks, whose time it compares after the row
     /// locks ([RFC 4918 §6.6](https://www.rfc-editor.org/rfc/rfc4918#section-6.6)), and enforces
-    /// its own limit on the number of locks ([`DavLockError::LimitExceeded`]).
+    /// its own limits on the lock store, the number of locks or a metadata budget
+    /// ([`DavLockError::LimitExceeded`], which a [`DavBackendErrorKind::StorageLimit`] converts
+    /// to).
     ///
     /// The lock compatibility of [RFC 4918 §9.10.5](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.5)
     /// applies to locks with a creator. A lock without one is somebody else's whatever its scope,
