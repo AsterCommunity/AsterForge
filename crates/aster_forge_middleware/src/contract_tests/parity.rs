@@ -16,11 +16,11 @@ use crate::csrf::{CsrfErrorKind, CsrfTokenNames, RequestSourceMode, RequestSourc
 use crate::rate_limit::{RateLimitRejection, RateLimitRejectionReason};
 
 fn trusted() -> TrustedProxies {
-    TrustedProxies::parse(&["10.0.0.0/8"]).unwrap()
+    TrustedProxies::parse(&["10.0.0.0/8", "2001:db8:ffff::/48"]).unwrap()
 }
 
 /// One request's parts, built for both stacks.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Parts {
     peer: Option<&'static str>,
     headers: &'static [(&'static str, &'static str)],
@@ -31,8 +31,9 @@ fn actix_request(parts: Parts) -> actix_test::TestRequest {
     if let Some(peer) = parts.peer {
         request = request.peer_addr(peer.parse::<SocketAddr>().unwrap());
     }
+    // Appended, as the Axum builder does: a repeated header stays repeated.
     for (name, value) in parts.headers {
-        request = request.insert_header((*name, *value));
+        request = request.append_header((*name, *value));
     }
     request
 }
@@ -51,40 +52,100 @@ fn axum_request(parts: Parts) -> Request<Body> {
     request
 }
 
-/// `direct_peer` and `client_ip` resolve alike: the peer, the forwarded hop only behind a
-/// trusted proxy, and nothing without a peer, whatever the headers say.
+/// `direct_peer` and `client_ip` resolve alike, and to the expected address: the peer, the
+/// forwarded hop only behind a trusted proxy (the rightmost hop that is not a trusted proxy, so a
+/// client-forged leftmost entry is ignored), and nothing without a peer, whatever the headers
+/// say. `Forwarded` is never read.
 #[test]
 fn client_ip_resolves_alike() {
-    for parts in [
-        Parts {
-            peer: Some("10.0.0.5:1234"),
-            headers: &[("x-forwarded-for", "203.0.113.10, 198.51.100.2")],
-        },
-        Parts {
-            peer: Some("10.0.0.5:1234"),
-            headers: &[("x-forwarded-for", "203.0.113.10, not-an-ip, 10.0.0.9")],
-        },
-        Parts {
-            peer: Some("198.51.100.2:1234"),
-            headers: &[("x-forwarded-for", "203.0.113.10")],
-        },
-        Parts {
-            peer: None,
-            headers: &[("x-forwarded-for", "203.0.113.10")],
-        },
-    ] {
+    let cases: [(Parts, Option<&str>); 9] = [
+        // A client-forged leftmost hop is ignored: the trusted proxy appended the real one.
+        (
+            Parts {
+                peer: Some("10.0.0.5:1234"),
+                headers: &[("x-forwarded-for", "203.0.113.10, 198.51.100.2")],
+            },
+            Some("198.51.100.2"),
+        ),
+        // Trusted hops are skipped: the rightmost untrusted hop is the client.
+        (
+            Parts {
+                peer: Some("10.0.0.5:1234"),
+                headers: &[("x-forwarded-for", "203.0.113.10, 10.0.0.9")],
+            },
+            Some("203.0.113.10"),
+        ),
+        // An unparseable hop stops the walk at the peer.
+        (
+            Parts {
+                peer: Some("10.0.0.5:1234"),
+                headers: &[("x-forwarded-for", "203.0.113.10, not-an-ip, 10.0.0.9")],
+            },
+            Some("10.0.0.5"),
+        ),
+        // An untrusted peer is the client, whatever it forwards.
+        (
+            Parts {
+                peer: Some("198.51.100.2:1234"),
+                headers: &[("x-forwarded-for", "203.0.113.10")],
+            },
+            Some("198.51.100.2"),
+        ),
+        // No peer (a Unix socket): no client IP, headers unread.
+        (
+            Parts {
+                peer: None,
+                headers: &[("x-forwarded-for", "203.0.113.10")],
+            },
+            None,
+        ),
+        // Two header lines: the line the trusted proxy appended last wins.
+        (
+            Parts {
+                peer: Some("10.0.0.5:1234"),
+                headers: &[
+                    ("x-forwarded-for", "6.6.6.6"),
+                    ("x-forwarded-for", "198.51.100.2"),
+                ],
+            },
+            Some("198.51.100.2"),
+        ),
+        // A `Forwarded: for=` from a trusted peer is never read.
+        (
+            Parts {
+                peer: Some("10.0.0.5:1234"),
+                headers: &[("forwarded", "for=6.6.6.6")],
+            },
+            Some("10.0.0.5"),
+        ),
+        // IPv6: a trusted peer forwards, an untrusted one is the client.
+        (
+            Parts {
+                peer: Some("[2001:db8:ffff::1]:443"),
+                headers: &[("x-forwarded-for", "2001:db8::1")],
+            },
+            Some("2001:db8::1"),
+        ),
+        (
+            Parts {
+                peer: Some("[2001:db8::7]:443"),
+                headers: &[("x-forwarded-for", "203.0.113.10")],
+            },
+            Some("2001:db8::7"),
+        ),
+    ];
+    for (parts, expected) in cases {
         let actix = actix_request(parts).to_http_request();
         let axum = axum_request(parts);
         assert_eq!(
             crate::client_ip::actix::direct_peer(&actix),
             crate::client_ip::axum::direct_peer(&axum)
         );
+        let expected = expected.map(|ip| ip.parse::<IpAddr>().unwrap());
         let left = crate::client_ip::actix::client_ip(&actix, &trusted());
         let right = crate::client_ip::axum::client_ip(&axum, &trusted());
-        assert_eq!(left, right, "{:?}", parts.headers);
-        if parts.peer.is_none() {
-            assert_eq!(left, None);
-        }
+        assert_eq!(left, expected, "actix {parts:?}");
+        assert_eq!(right, expected, "axum {parts:?}");
     }
 }
 

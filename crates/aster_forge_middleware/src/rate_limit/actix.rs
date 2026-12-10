@@ -276,18 +276,6 @@ impl TrustedProxyIpKeyExtractor {
         self.rejection_response = Some(Arc::new(factory));
         self
     }
-
-    /// Returns whether the provided IP is trusted as a proxy.
-    #[must_use]
-    pub fn is_trusted(&self, ip: IpAddr) -> bool {
-        self.trusted.contains(ip)
-    }
-
-    /// Resolves the client IP for a request and direct peer IP.
-    #[must_use]
-    pub fn real_ip(&self, req: &ServiceRequest, peer: IpAddr) -> IpAddr {
-        crate::client_ip::actix::real_ip_from_headers(req.headers(), peer, &self.trusted)
-    }
 }
 
 impl RateLimitKeyExtractor for TrustedProxyIpKeyExtractor {

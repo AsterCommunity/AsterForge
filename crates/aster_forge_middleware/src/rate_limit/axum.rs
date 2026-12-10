@@ -93,6 +93,10 @@ impl<C: Clock> IpRateLimitConfig<C> {
     }
     /// Overrides direct-peer extraction for an alternate trusted transport extension.
     /// This resolver must never infer a peer from unverified request headers.
+    ///
+    /// Axum only: Axum reads the peer from a `ConnectInfo` extension the server may or may not
+    /// install, while Actix always reads it from the connection (`HttpRequest::peer_addr`), so the
+    /// Actix extractor has no counterpart.
     #[must_use]
     pub fn peer_resolver<P>(mut self, peer: P) -> Self
     where
@@ -119,9 +123,16 @@ pub async fn ip_rate_limit<C: Clock>(
 ) -> Response {
     if config.enabled {
         // A missing-peer key is a bucket key, never proof that a proxy sent these headers.
-        let key = (config.peer)(&request).map_or(crate::client_ip::MISSING_PEER_KEY, |peer| {
-            crate::client_ip::axum::real_ip_from_headers(request.headers(), peer, &config.trusted)
-        });
+        let key = crate::client_ip::client_ip(
+            (config.peer)(&request),
+            request
+                .headers()
+                .get_all("x-forwarded-for")
+                .iter()
+                .map(|value| value.to_str().ok()),
+            &config.trusted,
+        )
+        .unwrap_or(crate::client_ip::MISSING_PEER_KEY);
         if let Err(rejection) = config.limiter.check(&key).await {
             return (config.rejection)(rejection);
         }

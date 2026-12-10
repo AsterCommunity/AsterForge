@@ -589,9 +589,23 @@ fn trusted_proxy_extractor_accepts_cidr_and_single_ip() {
         TrustedProxies::parse(&["10.0.0.0/8", "192.168.1.1"]).unwrap(),
     );
 
-    assert!(extractor.is_trusted("10.0.0.5".parse().unwrap()));
-    assert!(extractor.is_trusted("192.168.1.1".parse().unwrap()));
-    assert!(!extractor.is_trusted("203.0.113.1".parse().unwrap()));
+    // A peer in the CIDR or equal to the single IP is a trusted proxy (its forwarded hop is the
+    // key); any other peer is the client itself.
+    for (peer, expected) in [
+        ("10.0.0.5:1", "203.0.113.7"),
+        ("192.168.1.1:1", "203.0.113.7"),
+        ("203.0.113.1:1", "203.0.113.1"),
+    ] {
+        let req = actix_test::TestRequest::default()
+            .peer_addr(peer.parse().unwrap())
+            .insert_header(("X-Forwarded-For", "203.0.113.7"))
+            .to_srv_request();
+        assert_eq!(
+            extractor.extract_key(&req).unwrap(),
+            expected.parse::<IpAddr>().unwrap(),
+            "{peer}"
+        );
+    }
 }
 
 #[actix_web::test]

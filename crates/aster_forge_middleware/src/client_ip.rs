@@ -39,6 +39,9 @@ impl ClientIpSource {
 /// The IP rate-limit key of a request without a direct peer (a Unix socket): every such request
 /// shares this one bucket. Deployments served over a socket disable IP limits or key by
 /// something else.
+///
+/// It is `127.0.0.1`, so peerless requests also share the bucket of real loopback clients (a
+/// local health probe, a sidecar on the same host): they are limited together.
 pub const MISSING_PEER_KEY: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 /// The client IP of a request with direct peer `peer`: `None` without a peer, whatever the

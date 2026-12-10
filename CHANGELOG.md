@@ -1830,6 +1830,9 @@ cutover: stop old instances before the new one migrates. (#139)
   - **One `RequestId`:** `request_id::RequestId` (private field, `as_str()`) replaces
     `request_id::actix::RequestId(pub String)` and `request_id::axum::RequestId(pub String)`.
   - Axum resolvers return `Result<_, Response>` (no `Box<Response>`).
+  - `TrustedProxyIpKeyExtractor::is_trusted` and `::real_ip` are removed: twins of
+    `TrustedProxies::contains` and `client_ip::actix::real_ip_from_headers`, unused by the
+    extractor itself and by every product.
 
 - **No test code in the middleware's rate limiter (`aster_forge_middleware`, #615)** — the
   in-process limiter had a `#[cfg(test)]` sweep counter incremented in its production sweep, and
