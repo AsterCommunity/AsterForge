@@ -13,12 +13,20 @@ struct GatedValues {
 }
 
 impl DavLivePropertyValueSnapshot for GatedValues {
-    fn metadata(&self) -> DavLivePropertyMetadata<'_> {
-        if self.requirements.metadata {
-            self.values.metadata()
-        } else {
-            DavLivePropertyMetadata::default()
-        }
+    type Metadata = Meta;
+
+    fn metadata(&self) -> Option<&Meta> {
+        self.requirements
+            .metadata
+            .then(|| self.values.metadata())
+            .flatten()
+    }
+
+    fn display_name(&self) -> Option<&str> {
+        self.requirements
+            .metadata
+            .then(|| self.values.display_name())
+            .flatten()
     }
 
     fn active_locks(&self) -> &[aster_forge_webdav::wire::xml::response::DavLockXml] {

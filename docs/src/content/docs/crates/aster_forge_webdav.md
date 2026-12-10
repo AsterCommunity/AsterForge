@@ -528,7 +528,7 @@ Forge 负责：
 - 通用解析、安全限制、namespace 和 reader/writer 由 `aster_forge_xml` 承担。
 - DAV error、multistatus/propstat、dead property、supportedlock/lockdiscovery 和 DeltaV nested
   response grammar。
-- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata 和 MKCOL（quota 是 live property，由 `DavLivePropertyValueSnapshot::quota` 提供），`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交和声明过的范围写入，`DavLockSystem` 负责锁持久化与冲突查询。
+- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata 和 MKCOL；`DavMetaData` 是唯一的 metadata 模型，PROPFIND 的 `DavLivePropertyValueSnapshot::metadata` 返回同一个类型，`etag()` 只给不带引号的值，Forge 用同一种方式渲染 `ETag` 头和 `DAV:getetag`（RFC 4918 §15.6、RFC 9110 §8.8.3）（quota 是 live property，由 `DavLivePropertyValueSnapshot::quota` 提供），`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交和声明过的范围写入，`DavLockSystem` 负责锁持久化与冲突查询。
 - `DavLockSystem` 的 `discover`、`discover_members` 和 conflict lookup 都返回 typed backend failure；产品 adapter 不得把查询失败降级成空锁集合，Forge 会让 `If`、mutation guard 和 `lockdiscovery` fail closed。
 - `Depth: 1` PROPFIND 的锁可以每个请求只读一次：`member_locks(locks, collection)` 返回覆盖该集合或其直接成员的全部可见锁，`DavLock::covers` 再为每个成员选出适用的锁（RFC 4918 §6.1、§7.4）。
 - Forge 没有读写 dead property 的 port。PROPPATCH 在产品自己的事务内写入，并用同一份 credentials 复核锁。产品在目录分页时已经拿到资源 id，应按 id 每页批量查询一次，不要再逐个解析路径。

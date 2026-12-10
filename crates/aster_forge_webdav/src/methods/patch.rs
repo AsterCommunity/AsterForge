@@ -145,10 +145,7 @@ where
             Ok(credentials) => credentials,
             Err(error) => return if_evaluation_error_response(&error),
         };
-    let last_modified = match metadata.modified() {
-        Ok(modified) => Some(modified),
-        Err(error) => return backend_error_response(&error),
-    };
+    let last_modified = metadata.modified();
     let etag = metadata.etag();
     let resource = DavConditionalResource {
         exists: true,

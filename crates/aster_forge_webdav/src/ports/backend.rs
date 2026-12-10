@@ -279,37 +279,39 @@ pub struct DavWriteOptions {
     pub credentials: DavMutationCredentials,
 }
 
-/// Protocol-visible resource metadata supplied by the product adapter.
+/// Metadata of one resource: the one model the ports return and the property composer reads.
+///
+/// Every value is read from metadata the backend already fetched, so no accessor fails.
 pub trait DavMetaData: Send + Sync {
-    /// Representation size in bytes; collections report zero.
-    fn len(&self) -> u64;
-    /// Last modification time of the representation.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn modified(&self) -> Result<SystemTime, DavBackendError>;
+    /// Representation size in bytes: `Content-Length` and `DAV:getcontentlength`
+    /// ([RFC 4918 §15.4](https://www.rfc-editor.org/rfc/rfc4918#section-15.4)), defined for a
+    /// non-collection only. Collections report zero.
+    fn content_length(&self) -> u64;
+    /// Last modification time: the `Last-Modified` header
+    /// ([RFC 9110 §8.8.2](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.2)) and
+    /// `DAV:getlastmodified` ([RFC 4918 §15.7](https://www.rfc-editor.org/rfc/rfc4918#section-15.7)).
+    /// `None` defines neither.
+    fn modified(&self) -> Option<SystemTime>;
     /// Reports whether the resource is a `WebDAV` collection.
     fn is_dir(&self) -> bool;
-    /// Current entity tag used for conditional requests, when the adapter provides one.
+    /// The entity tag's opaque value **without its quotes**
+    /// ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3):
+    /// `opaque-tag = DQUOTE *etagc DQUOTE`), for a strong validator. Forge renders it once, the
+    /// same way, for the `ETag` header, `DAV:getetag`
+    /// ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the
+    /// same) and the comparisons of `If-Match`, `If-None-Match` and `If`.
     fn etag(&self) -> Option<String>;
-    /// Content type advertised for the representation, when the adapter provides one.
+    /// Media type of the representation (`DAV:getcontenttype`, RFC 4918 §15.5).
     fn content_type(&self) -> Option<&str> {
         None
     }
-    /// Creation time of the resource.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the product adapter cannot read the metadata value.
-    fn created(&self) -> Result<SystemTime, DavBackendError>;
-    /// Reports whether the representation carries no bytes.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
+    /// Language of the representation (`DAV:getcontentlanguage`, RFC 4918 §15.3).
+    fn content_language(&self) -> Option<&str> {
+        None
     }
-    /// Reports whether the resource is a non-collection resource.
-    fn is_file(&self) -> bool {
-        !self.is_dir()
+    /// Creation time (`DAV:creationdate`, RFC 4918 §15.1).
+    fn created(&self) -> Option<SystemTime> {
+        None
     }
 }
 

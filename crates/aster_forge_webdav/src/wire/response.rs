@@ -214,9 +214,6 @@ impl<R> DavPlannedDownload<R> {
 /// Failure while building a product-neutral download response plan.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavDownloadPlanError {
-    /// The representation's metadata could not be read.
-    #[error(transparent)]
-    Backend(DavBackendError),
     /// The request head violated a protocol contract while parsing download inputs.
     #[error(transparent)]
     Protocol(#[from] DavProtocolError),

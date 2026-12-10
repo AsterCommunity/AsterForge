@@ -171,12 +171,12 @@ impl Drop for DropTrackedStream {
 }
 
 impl DavMetaData for &TestRepresentation {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
+    fn modified(&self) -> Option<SystemTime> {
+        Some(representation_time())
     }
 
     fn is_dir(&self) -> bool {
@@ -186,19 +186,15 @@ impl DavMetaData for &TestRepresentation {
     fn etag(&self) -> Option<String> {
         None
     }
-
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
-    }
 }
 
 impl DavMetaData for &MultipartRepresentation {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         20
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
+    fn modified(&self) -> Option<SystemTime> {
+        Some(representation_time())
     }
 
     fn is_dir(&self) -> bool {
@@ -211,10 +207,6 @@ impl DavMetaData for &MultipartRepresentation {
 
     fn content_type(&self) -> Option<&str> {
         Some("text/plain")
-    }
-
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(representation_time())
     }
 }
 
@@ -284,12 +276,12 @@ struct Metadata<'a> {
 }
 
 impl DavMetaData for Metadata<'_> {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         self.length
     }
 
-    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(self.modified)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(self.modified)
     }
 
     fn is_dir(&self) -> bool {
@@ -302,10 +294,6 @@ impl DavMetaData for Metadata<'_> {
 
     fn content_type(&self) -> Option<&str> {
         Some(self.content_type)
-    }
-
-    fn created(&self) -> Result<SystemTime, aster_forge_webdav::ports::backend::DavBackendError> {
-        Ok(self.modified)
     }
 }
 

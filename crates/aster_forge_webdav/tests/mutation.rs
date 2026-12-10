@@ -34,12 +34,12 @@ struct Meta {
 }
 
 impl DavMetaData for Meta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH)
     }
 
     fn is_dir(&self) -> bool {
@@ -48,10 +48,6 @@ impl DavMetaData for Meta {
 
     fn etag(&self) -> Option<String> {
         None
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
     }
 }
 

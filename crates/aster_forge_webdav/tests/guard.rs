@@ -98,12 +98,12 @@ struct TestMeta {
 }
 
 impl DavMetaData for TestMeta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH)
     }
 
     fn is_dir(&self) -> bool {
@@ -112,10 +112,6 @@ impl DavMetaData for TestMeta {
 
     fn etag(&self) -> Option<String> {
         self.etag.clone()
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
     }
 }
 

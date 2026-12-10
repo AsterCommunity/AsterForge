@@ -24,12 +24,12 @@ use aster_forge_webdav::{
 struct TestMeta;
 
 impl DavMetaData for TestMeta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(SystemTime::UNIX_EPOCH)
     }
 
     fn is_dir(&self) -> bool {
@@ -38,10 +38,6 @@ impl DavMetaData for TestMeta {
 
     fn etag(&self) -> Option<String> {
         None
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(SystemTime::UNIX_EPOCH)
     }
 }
 
@@ -725,5 +721,5 @@ fn entry_metadata_is_page_owned_and_does_not_require_async_per_entry_lookup() {
     let entry = TestEntry::new("file.txt");
     assert_eq!(entry.name(), b"file.txt");
     assert_eq!(entry.stable_key(), b"file.txt");
-    assert_eq!(entry.metadata().len(), 0);
+    assert_eq!(entry.metadata().content_length(), 0);
 }

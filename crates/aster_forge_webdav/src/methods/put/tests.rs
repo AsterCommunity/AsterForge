@@ -67,11 +67,11 @@ impl DavTarget for NoBackend {
 }
 
 impl DavMetaData for NoBackend {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         match *self {}
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
+    fn modified(&self) -> Option<SystemTime> {
         match *self {}
     }
 
@@ -80,10 +80,6 @@ impl DavMetaData for NoBackend {
     }
 
     fn etag(&self) -> Option<String> {
-        match *self {}
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
         match *self {}
     }
 }

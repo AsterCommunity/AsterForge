@@ -88,14 +88,8 @@ fn requirements_select_value_groups_without_per_property_backend_calls() {
 #[test]
 fn value_snapshot_defaults_are_empty() {
     let values = DefaultValues;
-    let metadata = values.metadata();
-    assert!(metadata.creation_date.is_none());
-    assert!(metadata.display_name.is_none());
-    assert!(metadata.content_language.is_none());
-    assert!(metadata.content_length.is_none());
-    assert!(metadata.content_type.is_none());
-    assert!(metadata.etag.is_none());
-    assert!(metadata.last_modified.is_none());
+    assert!(values.metadata().is_none());
+    assert!(values.display_name().is_none());
     assert_eq!(values.active_locks(), []);
     assert_eq!(values.dead_properties(), []);
     assert!(values.quota().is_none());
@@ -394,4 +388,47 @@ fn explicit_properties_group_success_and_missing_with_requested_qnames() {
         default_namespace_xml.contains("xmlns=\"DAV:\""),
         "{default_namespace_xml}"
     );
+}
+
+/// One metadata model: `DAV:getetag` renders the backend's bare entity-tag value as the `ETag`
+/// header does (RFC 4918 §15.6, "MUST" be the same; RFC 9110 §8.8.3 `opaque-tag`), and
+/// `DAV:getcontentlength` is defined for a non-collection only (RFC 4918 §15.4).
+#[test]
+fn rfc4918_15_6_getetag_is_the_etag_header_of_the_same_metadata() {
+    let text = |values: &Values, name: &str| {
+        let item = build_live_propfind_item(
+            "/documents/file.txt".to_owned(),
+            &live_snapshot(),
+            &DavPropfindRequest::Prop(vec![dav_property(name)]),
+            values,
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
+        )
+        .expect("PROPFIND item");
+        item.propstats
+            .iter()
+            .any(|group| group.status == 200)
+            .then(|| {
+                String::from_utf8(
+                    property_element(&item, 200, name)
+                        .to_bytes()
+                        .expect("property XML"),
+                )
+                .expect("UTF-8")
+            })
+    };
+    let file = Values {
+        metadata: Meta {
+            is_dir: false,
+            len: 12,
+            etag: Some("v7".to_owned()),
+            ..Meta::default()
+        },
+        ..Values::default()
+    };
+    let etag = text(&file, "getetag").expect("getetag");
+    assert!(etag.contains(">&quot;v7&quot;<"), "{etag}");
+    let length = text(&file, "getcontentlength").expect("getcontentlength");
+    assert!(length.contains(">12<"), "{length}");
+    let collection = Values::default();
+    assert_eq!(text(&collection, "getcontentlength"), None);
 }

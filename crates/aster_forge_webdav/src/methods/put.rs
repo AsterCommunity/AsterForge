@@ -116,13 +116,10 @@ where
         Err(error) if error.kind == DavBackendErrorKind::NotFound => None,
         Err(error) => return backend_error_response(&error),
     };
-    let last_modified = match metadata.as_ref().filter(|metadata| !metadata.is_dir()) {
-        Some(metadata) => match metadata.modified() {
-            Ok(modified) => Some(modified),
-            Err(error) => return backend_error_response(&error),
-        },
-        None => None,
-    };
+    let last_modified = metadata
+        .as_ref()
+        .filter(|metadata| !metadata.is_dir())
+        .and_then(DavMetaData::modified);
     let etag = metadata.as_ref().and_then(DavMetaData::etag);
     let state = match &metadata {
         None => DavPutResourceState::Missing,

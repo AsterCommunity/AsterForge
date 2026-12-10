@@ -265,21 +265,29 @@ fn propname_omits_an_empty_success_group() {
 fn metadata_is_read_once_per_propfind_item() {
     struct CountingValues {
         calls: AtomicUsize,
+        metadata: Meta,
     }
 
     impl DavLivePropertyValueSnapshot for CountingValues {
-        fn metadata(&self) -> DavLivePropertyMetadata<'_> {
+        type Metadata = Meta;
+
+        fn metadata(&self) -> Option<&Meta> {
             self.calls.fetch_add(1, Ordering::Relaxed);
-            DavLivePropertyMetadata {
-                display_name: Some("documents"),
-                content_type: Some("httpd/unix-directory"),
-                ..DavLivePropertyMetadata::default()
-            }
+            Some(&self.metadata)
+        }
+
+        fn display_name(&self) -> Option<&str> {
+            Some("documents")
         }
     }
 
     let values = CountingValues {
         calls: AtomicUsize::new(0),
+        metadata: Meta {
+            is_dir: true,
+            content_type: Some("httpd/unix-directory".to_owned()),
+            ..Meta::default()
+        },
     };
     build_live_propfind_item(
         "/documents/".to_owned(),

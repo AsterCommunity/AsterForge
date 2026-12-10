@@ -10,7 +10,7 @@ use crate::wire::response::{xml_document_response, xml_request_error_response};
 use crate::{
     discovery::extension::DavLiveProperty,
     path::DavPath,
-    ports::backend::{DavBackendError, DavProp},
+    ports::backend::{DavBackendError, DavMetaData, DavProp},
     wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
     wire::response::DavResponse,
     wire::xml::response::{
@@ -33,23 +33,52 @@ pub fn format_creation_date(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339()
 }
 
-/// Metadata values fetched once for all standard content and validator properties.
+/// The content and validator values of one resource, read once from its [`DavMetaData`] and the
+/// snapshot's display name.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct DavLivePropertyMetadata<'a> {
-    /// `DAV:creationdate` value.
-    pub creation_date: Option<SystemTime>,
-    /// `DAV:displayname` value.
-    pub display_name: Option<&'a str>,
-    /// `DAV:getcontentlanguage` value.
-    pub content_language: Option<&'a str>,
-    /// `DAV:getcontentlength` value in bytes.
-    pub content_length: Option<u64>,
-    /// `DAV:getcontenttype` value.
-    pub content_type: Option<&'a str>,
-    /// A complete entity-tag value suitable for `DAV:getetag`.
-    pub etag: Option<&'a str>,
-    /// `DAV:getlastmodified` value.
-    pub last_modified: Option<SystemTime>,
+pub(crate) struct LiveMetadata<'a> {
+    /// `DAV:creationdate` ([RFC 4918 §15.1](https://www.rfc-editor.org/rfc/rfc4918#section-15.1)).
+    pub(crate) creation_date: Option<SystemTime>,
+    /// `DAV:displayname` (§15.2).
+    pub(crate) display_name: Option<&'a str>,
+    /// `DAV:getcontentlanguage` (§15.3).
+    pub(crate) content_language: Option<&'a str>,
+    /// `DAV:getcontentlength` (§15.4), for a non-collection only.
+    pub(crate) content_length: Option<u64>,
+    /// `DAV:getcontenttype` (§15.5).
+    pub(crate) content_type: Option<&'a str>,
+    /// The bare entity-tag value of [`DavMetaData::etag`], rendered for `DAV:getetag` (§15.6)
+    /// exactly as for the `ETag` header.
+    pub(crate) etag: Option<&'a str>,
+    /// `DAV:getlastmodified` (§15.7).
+    pub(crate) last_modified: Option<SystemTime>,
+}
+
+impl<'a> LiveMetadata<'a> {
+    /// Reads the values of `metadata`; `etag` is the value its [`DavMetaData::etag`] returned.
+    pub(crate) fn read<M: DavMetaData>(
+        metadata: Option<&'a M>,
+        display_name: Option<&'a str>,
+        etag: Option<&'a str>,
+    ) -> Self {
+        let Some(metadata) = metadata else {
+            return Self {
+                display_name,
+                ..Self::default()
+            };
+        };
+        let file = !metadata.is_dir();
+        Self {
+            creation_date: metadata.created(),
+            display_name,
+            content_language: metadata.content_language(),
+            content_length: file.then(|| metadata.content_length()),
+            // An empty media type is none, as for the `Content-Type` of a download.
+            content_type: metadata.content_type().filter(|value| !value.is_empty()),
+            etag,
+            last_modified: metadata.modified(),
+        }
+    }
 }
 
 /// One RFC 4331 scope snapshot reused for both quota properties.
@@ -97,9 +126,21 @@ pub struct DavLivePropertyRequirements {
 
 /// Product-owned batch snapshot consumed by the property composer.
 pub trait DavLivePropertyValueSnapshot: Send {
-    /// Returns standard content and validator metadata; the default contributes none.
-    fn metadata(&self) -> DavLivePropertyMetadata<'_> {
-        DavLivePropertyMetadata::default()
+    /// The resource's metadata: the same [`DavMetaData`] the backend's ports return, so
+    /// `DAV:getetag` and the `ETag` header come from one value
+    /// ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6)). The RFC 4918
+    /// content and validator properties (§15.1, §15.3 to §15.7) read it. `None` defines none of
+    /// them.
+    type Metadata: DavMetaData;
+
+    /// Returns the resource's metadata, when the product has it.
+    fn metadata(&self) -> Option<&Self::Metadata>;
+
+    /// Returns `DAV:displayname`
+    /// ([RFC 4918 §15.2](https://www.rfc-editor.org/rfc/rfc4918#section-15.2)); the default
+    /// reports none.
+    fn display_name(&self) -> Option<&str> {
+        None
     }
 
     /// Returns locks rendered into `DAV:lockdiscovery`; the default contributes none.

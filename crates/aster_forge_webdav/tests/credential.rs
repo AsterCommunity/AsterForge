@@ -92,12 +92,12 @@ impl DavResolve for NoFiles {
 struct NoMeta;
 
 impl DavMetaData for NoMeta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(NOW)
     }
 
     fn is_dir(&self) -> bool {
@@ -106,10 +106,6 @@ impl DavMetaData for NoMeta {
 
     fn etag(&self) -> Option<String> {
         None
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
     }
 }
 

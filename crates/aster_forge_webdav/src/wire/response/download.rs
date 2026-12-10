@@ -87,13 +87,11 @@ fn plan_representation<R: DavRepresentation>(
     representation: R,
     range_mode: DavRangePlanningMode,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
-    let last_modified = representation
-        .modified()
-        .map_err(DavDownloadPlanError::Backend)?;
+    let last_modified = representation.modified();
     let ResponseShell { response, body } = plan_response_shell(
         headers,
         method,
-        representation.len(),
+        representation.content_length(),
         representation
             .content_type()
             .filter(|content_type| !content_type.is_empty())
@@ -144,7 +142,7 @@ fn plan_response_shell(
     content_length: u64,
     content_type: &str,
     etag: Option<&str>,
-    last_modified: SystemTime,
+    last_modified: Option<SystemTime>,
     range_mode: DavRangePlanningMode,
 ) -> Result<ResponseShell, DavDownloadPlanError> {
     let conditional = plan_http_conditionals(
@@ -156,7 +154,7 @@ fn plan_response_shell(
         DavConditionalResource {
             exists: true,
             etag,
-            last_modified: Some(last_modified),
+            last_modified,
         },
     )
     .map_err(|error| match error {
