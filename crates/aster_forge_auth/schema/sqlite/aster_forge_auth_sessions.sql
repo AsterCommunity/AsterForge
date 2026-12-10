@@ -5,7 +5,6 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
--- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_sessions_account" ON "aster_forge_auth_sessions" ( "account_id" , "revoked_at" )
