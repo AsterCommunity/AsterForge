@@ -1,6 +1,6 @@
 //! Request ids: a UUID v4 per request, kept in the request and echoed in the response.
 //!
-//! Both adapters generate the id the same way ([`RequestId::generate`]), store the one
+//! Both adapters generate the id the same way (a random UUID v4), store the one
 //! [`RequestId`] type in the request's extensions, and echo it in `X-Request-ID`.
 
 #[cfg(feature = "actix")]
