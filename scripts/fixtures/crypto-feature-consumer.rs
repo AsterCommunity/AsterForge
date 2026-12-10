@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             PasswordHashVerificationLimits::new(8, 1, 1, 32)?,
         )?;
         let hash = aster_forge_crypto::hash_password("test", &policy)?;
-        assert!(aster_forge_crypto::verify_password("test", &hash, &policy)?.is_valid);
+        assert!(aster_forge_crypto::verify_password("test", &hash, &policy)?.is_valid());
     }
     #[cfg(feature = "hmac")]
     {
