@@ -7,14 +7,20 @@
 //! [`SettingError`](aster_forge_utils::setting::SettingError) that names the setting.
 //! [`SettingError::is_for`](aster_forge_utils::setting::SettingError::is_for) says which one.
 
-#[cfg(any(feature = "tokens", feature = "credentials", feature = "verification"))]
+#[cfg(any(
+    feature = "tokens",
+    feature = "credentials",
+    feature = "verification",
+    feature = "flows"
+))]
 use aster_forge_utils::setting::DurationBounds;
 #[cfg(any(
     feature = "tokens",
     feature = "password",
     feature = "credentials",
     feature = "verification",
-    feature = "mfa"
+    feature = "mfa",
+    feature = "flows"
 ))]
 use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
 
@@ -318,6 +324,33 @@ impl DurationBounds for CooldownPeriodBounds {}
 /// ```
 #[cfg(feature = "verification")]
 pub type CooldownPeriod = Bounded<CooldownPeriodBounds>;
+
+/// How long one account flow delivery may take, its retries included: 1 to 60 seconds.
+#[cfg(feature = "flows")]
+#[derive(Debug)]
+pub enum DeliveryDeadlineBounds {}
+
+#[cfg(feature = "flows")]
+impl Bounds for DeliveryDeadlineBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 60;
+    const NAME: &'static str = "delivery deadline (seconds)";
+}
+
+#[cfg(feature = "flows")]
+impl DurationBounds for DeliveryDeadlineBounds {}
+
+/// A value of [`DeliveryDeadlineBounds`]. A constant out of range does not compile:
+///
+/// ```compile_fail,E0080
+/// const TOO_LONG: aster_forge_auth::flows::DeliveryDeadline = aster_forge_auth::flows::DeliveryDeadline::secs::<61>();
+/// ```
+///
+/// ```compile_fail,E0080
+/// const TOO_SHORT: aster_forge_auth::flows::DeliveryDeadline = aster_forge_auth::flows::DeliveryDeadline::secs::<0>();
+/// ```
+#[cfg(feature = "flows")]
+pub type DeliveryDeadline = Bounded<DeliveryDeadlineBounds>;
 
 /// How many takes an allowance window admits per period: 1 to 16 (each is a stored slot).
 #[cfg(feature = "verification")]

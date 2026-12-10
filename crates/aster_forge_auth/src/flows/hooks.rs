@@ -2,16 +2,19 @@
 
 use std::future::Future;
 
+use aster_forge_audit::AuditLogCreate;
+use aster_forge_mail::MailOutboxCreate;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use crate::AuthTxn;
 use crate::accounts::Account;
-use crate::stage::{Account as AccountStage, Token};
+use crate::stage::Account as AccountStage;
 use crate::verification::LinkSecret;
 
 /// The flow a deferred request runs.
-/// Exhaustive on purpose: a product's `send_mail_in` and `record_in` match every flow, so a new
-/// one is a compile error there rather than a wrong template.
+/// Exhaustive on purpose: a product's `flow_mail` and `flow_audit` match every flow and event, so
+/// a new one is a compile error there rather than a wrong template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MailFlow {
     /// A password reset link, to the account's address.
@@ -36,16 +39,62 @@ impl MailFlow {
     }
 }
 
-/// A mail for [`AccountHooks::send_mail_in`]. Exhaustive, as [`MailFlow`] is.
+/// A mail for [`AccountHooks::flow_mail`] to compose into the product's outbox row. Exhaustive,
+/// as [`MailFlow`] is.
 #[derive(Debug)]
 pub enum FlowMail<'a> {
     /// A link to the account's address: a password reset or an activation.
     Link(LinkMail<'a>),
-    /// A notice to the owner of an address someone tried to register with.
-    AddressTaken(&'a Account),
+    /// A notice to the owner of an address someone tried to register with: no link.
+    AddressTaken(NoticeMail<'a>),
 }
 
-/// What [`AccountHooks::record_in`] writes to the audit. Exhaustive, as [`MailFlow`] is.
+impl FlowMail<'_> {
+    /// Which flow's mail.
+    #[must_use]
+    pub const fn flow(&self) -> MailFlow {
+        match self {
+            Self::Link(mail) => mail.flow,
+            Self::AddressTaken(_) => MailFlow::AddressTaken,
+        }
+    }
+
+    /// The account, as read under its lock; the mail goes to [`Account::email`].
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        match self {
+            Self::Link(mail) => mail.account,
+            Self::AddressTaken(notice) => notice.account,
+        }
+    }
+
+    /// The outbox row's idempotency key: this delivery's own, so a link mailed again is a mail
+    /// of its own. Use it as [`MailOutboxCreate::idempotency_key`]; Forge sets it there anyway.
+    #[must_use]
+    pub const fn idempotency_key(&self) -> &IdempotencyKey {
+        match self {
+            Self::Link(mail) => mail.key,
+            Self::AddressTaken(notice) => notice.key,
+        }
+    }
+}
+
+/// The taken-address notice, for [`FlowMail::AddressTaken`].
+#[derive(Debug)]
+pub struct NoticeMail<'a> {
+    pub(super) account: &'a Account,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl NoticeMail<'_> {
+    /// The account that has the address, as read under its lock: its owner gets the notice.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+}
+
+/// What [`AccountHooks::flow_audit`] composes an audit entry of. Exhaustive, as [`MailFlow`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountEvent {
     /// A password reset link was mailed.
@@ -87,14 +136,14 @@ impl AccountEvent {
     }
 }
 
-/// A link mail for [`AccountHooks::send_mail_in`]: the product renders its template and queues
-/// it, in the transaction. `Debug` hides the link.
+/// A link mail, for [`FlowMail::Link`]. `Debug` hides the link.
 pub struct LinkMail<'a> {
     pub(super) flow: MailFlow,
     pub(super) account: &'a Account,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) repeat: bool,
+    pub(super) key: &'a IdempotencyKey,
 }
 
 impl LinkMail<'_> {
@@ -122,11 +171,49 @@ impl LinkMail<'_> {
         self.expires_at
     }
 
-    /// Whether the live link is mailed again (`true`) or a new one (`false`). The same link may
-    /// be mailed several times: give every mail an idempotency key of its own.
+    /// Whether the live link is mailed again (`true`) or a new one (`false`).
     #[must_use]
     pub const fn is_repeat(&self) -> bool {
         self.repeat
+    }
+}
+
+/// An audit entry for [`AccountHooks::flow_audit`] to compose: an event of an account, written
+/// by Forge in the transaction that made it happen.
+#[derive(Debug)]
+pub struct FlowAudit<'a> {
+    pub(super) event: AccountEvent,
+    pub(super) account: &'a Account,
+    pub(super) repeat: bool,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl FlowAudit<'_> {
+    /// What happened.
+    #[must_use]
+    pub const fn event(&self) -> AccountEvent {
+        self.event
+    }
+
+    /// The account, as read under its lock.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+
+    /// For a mailed link ([`AccountEvent::ResetMailed`], [`AccountEvent::ActivationMailed`]):
+    /// whether the live link was mailed again (`true`) or a new one (`false`). `false` for every
+    /// other event.
+    #[must_use]
+    pub const fn is_repeat(&self) -> bool {
+        self.repeat
+    }
+
+    /// The audit row's idempotency key: this event's own. Use it as
+    /// [`AuditLogCreate::idempotency_key`]; Forge sets it there anyway.
+    #[must_use]
+    pub const fn idempotency_key(&self) -> &IdempotencyKey {
+        self.key
     }
 }
 
@@ -141,15 +228,28 @@ impl std::fmt::Debug for LinkMail<'_> {
     }
 }
 
-/// The product's part of the account flows, all inside the flow's transaction: its profile row,
-/// its admission rules, its mail and its audit. No method has a default body; an error rolls the
-/// whole transaction back.
+/// The product's part of the account flows. No method has a default body; an error rolls the
+/// whole delivery back.
 ///
-/// The methods run under the account's lock, in this order: [`Self::lock_profile_in`] and
-/// [`Self::admits_in`] at the `Account` stage, then (after the allowance and the link)
-/// [`Self::send_mail_in`] and [`Self::record_in`] at the `Token` stage. A refusal is recorded
-/// too ([`AccountEvent::ActivationRefused`]). The removal of an account that never activated
-/// asks [`Self::remove_unactivated_in`] at the `Account` stage.
+/// Under the account's lock, in this order: [`Self::lock_profile_in`] and [`Self::admits_in`]
+/// read the product's rows at the `Account` stage, in the transaction; then, after the allowance
+/// and the link, [`Self::flow_mail`] and [`Self::flow_audit`] compose the outbox row and the
+/// audit row (unless the product's audit scope declines it), which Forge writes in the same
+/// transaction (`aster_forge_mail` and `aster_forge_audit`). The activation writes its events
+/// ([`AccountEvent::Activated`], a refusal, a wrong password) the same way, in its own
+/// transaction. The compose hooks are synchronous and get no transaction: they cannot wait on
+/// anything, so a mail is never sent from inside the delivery. The reading hooks can; keep them to
+/// the product's own rows: the whole delivery must end within the policy's
+/// [`DeliveryDeadline`](super::DeliveryDeadline), or it is rolled back and dropped.
+///
+/// One hook writes in the transaction: [`Self::remove_unactivated_in`], at the `Account` stage of
+/// the removal of an account that never activated, removes the product's rows keyed to the
+/// account, which only the product can find.
+///
+/// Lock order: the three async hooks run with the account's row already locked by Forge (the
+/// removal also holds the name's hold, taken before the account). They lock the product's own
+/// rows after it (the profile row, then anything else), never a row Forge locks, and never one a
+/// transaction may hold while it waits for an account.
 pub trait AccountHooks: Send + Sync + 'static {
     /// The product's error. [`Self::is_retryable`] tells which ones running the transaction
     /// again may cure.
@@ -179,28 +279,55 @@ pub trait AccountHooks: Send + Sync + 'static {
         flow: MailFlow,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
-    /// Queues `mail` in the product's outbox, in the transaction, so it is sent only if the
-    /// transaction commits.
-    fn send_mail_in(
+    /// The outbox row of `mail`: the product's template code and payload (for a link, its URL
+    /// built from [`LinkMail::link`] and its expiry; for a taken-address notice, "sign in, or
+    /// reset the password") and recipient name. Forge inserts it in the delivery's transaction, so
+    /// it is sent (by the outbox dispatcher, after the commit) only if the delivery commits. The
+    /// key and the recipient are Forge's: it sets the row's `idempotency_key` to
+    /// [`FlowMail::idempotency_key`] and its `to_address` to the account's address as read under
+    /// its lock, whatever the product composed, so a mail never goes to another address and a
+    /// repeat is never taken for a mail already queued.
+    ///
+    /// # Errors
+    ///
+    /// The product's error, when it cannot compose the mail; the delivery rolls back.
+    fn flow_mail(
         &self,
-        txn: &AuthTxn<'_, Token>,
-        mail: FlowMail<'_>,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
-
-    /// Writes the audit row of `event`, in the transaction.
-    fn record_in(
-        &self,
-        txn: &AuthTxn<'_, Token>,
-        account: &Account,
-        event: AccountEvent,
+        mail: &FlowMail<'_>,
         context: &Self::Context,
-    ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    ) -> Result<MailOutboxCreate, Self::Error>;
+
+    /// The audit row of `audit`'s event, from the request's `context` (the client address, say).
+    /// Forge inserts it in the transaction that made the event happen (the delivery, the
+    /// activation, the refusal), keyed by [`FlowAudit::idempotency_key`] whatever the product
+    /// composed.
+    ///
+    /// `None` when the product's audit scope declines the entry, read from its own configuration
+    /// snapshot (audit off, or this action outside the recorded actions): Forge writes no audit row
+    /// and the transaction goes on (the link is still mailed, the account still activated). That is
+    /// the only reason to return `None`; an entry the product cannot compose is an error.
+    ///
+    /// Audit rows are append-only and keep the audit log's own retention: Forge does not delete
+    /// them with the account, also not when an account that never activated is removed. Name the
+    /// account by its id; put the plaintext address into the entry's details only where the
+    /// product needs it.
+    ///
+    /// # Errors
+    ///
+    /// The product's error, when it cannot compose the entry; the delivery rolls back.
+    fn flow_audit(
+        &self,
+        audit: &FlowAudit<'_>,
+        context: &Self::Context,
+    ) -> Result<Option<AuditLogCreate>, Self::Error>;
 
     /// Removes the product's rows of an account that never activated, before Forge deletes the
     /// account in the same transaction ([`AccountFlows::delete_unactivated`](super::AccountFlows::delete_unactivated)),
     /// at the `Account` stage. Delete, or detach, every row keyed to the account (keys into the
-    /// account table are `RESTRICT`): its profile row, and the audit rows
-    /// [`Self::record_in`] wrote for it; write nothing new. `false` keeps the account (something
+    /// account table are `RESTRICT`): its profile row and anything else of the product's; write
+    /// nothing new. Async, with the transaction, because only the product knows its own rows; it
+    /// runs within the removal's deadline (the policy's
+    /// [`DeliveryDeadline`](super::DeliveryDeadline)). `false` keeps the account (something
     /// was granted to it): the transaction rolls back, whatever the hook wrote. A kept account
     /// stays awaiting activation for good: its window has ended, so no activation link is mailed
     /// or accepted any more; an administrator activates or deletes it.

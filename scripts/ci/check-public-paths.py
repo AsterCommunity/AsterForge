@@ -105,7 +105,6 @@ PENDING_REEXPORTS: dict[tuple[str, str], int] = {
     ("crates/aster_forge_db/src/sort.rs", "SortOrder"): 611,
     ("crates/aster_forge_db_migration/src/lib.rs", "ForgeReady"): 611,
     ("crates/aster_forge_redis/src/lib.rs", "ConnectionManager"): 611,
-    ("crates/aster_forge_middleware/src/rate_limit.rs", "GcraLimitConfig"): 615,
 }
 
 HOW = "RFC 0004 (docs/src/content/docs/en/rfcs/0004-public-paths-and-module-layout.md)"

@@ -569,6 +569,25 @@ async fn accounts_from_before_the_entry_are_recorded(database: TestDatabase) {
         recorded, earliest,
         "the earliest account, a deleted one included"
     );
+    // Again with the row there (a rerun after an interrupted first run): still one row.
+    sea_orm_migration::MigrationTrait::up(
+        &m20261210_000002_first_account::ENTRY,
+        &SchemaManager::new(&db),
+    )
+    .await
+    .expect("the entry again");
+    let rows = db
+        .query_all_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!(
+                "SELECT {} FROM {}",
+                names::FIRST_ACCOUNT_CREATED_AT,
+                names::FIRST_ACCOUNT_TABLE
+            ),
+        ))
+        .await
+        .expect("query");
+    assert_eq!(rows.len(), 1, "a rerun writes nothing more");
     db.close().await.expect("close");
     database.cleanup().await;
 }

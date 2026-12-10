@@ -21,11 +21,13 @@ pub struct RequestSourcePolicy {
     pub mode: RequestSourceMode,
 }
 
-/// Checks decoded cookies and headers using the shared constant-time comparison.
+/// Checks that the request's CSRF cookie and header under `names` match
+/// ([`CsrfTokenNames::default`] for the default names), with the shared constant-time
+/// comparison: the Axum twin of `csrf::actix::ensure_double_submit_token`.
 ///
 /// # Errors
 /// Returns a classified error for missing, empty or mismatched tokens.
-pub fn ensure_double_submit_token_with_names(
+pub fn ensure_double_submit_token(
     headers: &HeaderMap,
     names: &CsrfTokenNames,
 ) -> crate::csrf::Result<()> {
@@ -42,14 +44,6 @@ pub fn ensure_double_submit_token_with_names(
             .get(names.header_name())
             .and_then(|value| value.to_str().ok()),
     )
-}
-
-/// Checks tokens using the default names.
-///
-/// # Errors
-/// Returns a classified error for missing, empty or mismatched tokens.
-pub fn ensure_double_submit_token(headers: &HeaderMap) -> crate::csrf::Result<()> {
-    ensure_double_submit_token_with_names(headers, crate::csrf::default_csrf_token_names())
 }
 
 /// Checks request source headers against explicit trusted scheme/host and public origins.
@@ -115,7 +109,7 @@ pub async fn csrf(State(config): State<CsrfConfig>, request: Request, next: Next
             Err(response) => return *response,
         };
         let result = ensure_request_source_allowed(request.headers(), &policy)
-            .and_then(|()| ensure_double_submit_token_with_names(request.headers(), &config.names));
+            .and_then(|()| ensure_double_submit_token(request.headers(), &config.names));
         if let Err(error) = result {
             return (config.map_error)(error);
         }

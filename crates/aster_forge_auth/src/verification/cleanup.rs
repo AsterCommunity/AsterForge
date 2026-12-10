@@ -42,11 +42,16 @@ pub(super) async fn delete_fenced<E: EntityTrait, R: TryGetableMany>(
         let selected = rows
             .iter()
             .fold(Condition::any(), |selected, row| selected.add(fenced(row)));
-        deleted += E::delete_many()
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an expired batch in one statement, an OR of each selected row's fence"
+        )]
+        let removed = E::delete_many()
             .filter(selected)
             .exec(db)
             .await?
             .rows_affected;
+        deleted += removed;
         if found < batch {
             break;
         }

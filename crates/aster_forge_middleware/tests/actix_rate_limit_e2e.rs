@@ -30,7 +30,7 @@ async fn memory_limiter() -> aster_forge_cache::GcraLimiter {
 fn tier() -> aster_forge_middleware::rate_limit::RateLimitTier {
     aster_forge_middleware::rate_limit::RateLimitTier::new(
         aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.test.e2e"),
-        aster_forge_middleware::rate_limit::GcraLimitConfig::new(
+        aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )

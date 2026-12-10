@@ -3,10 +3,8 @@
 
 use std::time::Duration;
 
-use crate::{
-    MailSendTimeout, MailSendTimeoutError, MailSender, MemoryMailSender, SmtpMailSender,
-    smtp_sender,
-};
+use crate::testing::MemoryMailSender;
+use crate::{MailSendTimeout, MailSendTimeoutError, MailSender, SmtpMailSender, smtp_sender};
 
 /// Zero and anything past the maximum are refused at construction; both limits are accepted.
 #[test]
