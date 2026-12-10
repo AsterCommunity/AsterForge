@@ -186,7 +186,7 @@ pub fn with_flow_tables(migrations: ForgeMigrations) -> ForgeMigrations {
 /// `keys` for the MFA store they hold; the audit store's writer handles are `db` too.
 pub async fn flows(
     ready: &ForgeReady,
-    db: &DatabaseConnection,
+    db: &sea_orm::DatabaseConnection,
     keys: MfaSecretKeys,
     master: &MasterKey,
     clock: Arc<dyn TimeSource>,
