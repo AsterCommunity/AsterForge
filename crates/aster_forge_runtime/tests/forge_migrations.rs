@@ -688,10 +688,7 @@ async fn mysql_forge_migrator() {
 
 /// A product start: open the writer, migrate, attach the reader.
 async fn start(config: &aster_forge_db::DatabaseConfig) -> aster_forge_db::DbHandles {
-    let mut handles = aster_forge_db::Database::connect(config)
-        .open()
-        .await
-        .expect("open");
+    let mut handles = config.opener().open().await.expect("open");
     run_product_migrations::<Product>(
         handles.writer(),
         forge(),

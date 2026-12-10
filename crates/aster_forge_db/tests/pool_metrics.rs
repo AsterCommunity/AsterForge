@@ -1,8 +1,6 @@
 //! Native pool sampling through the recorder the handles were opened with: no acquisition, no
 //! ping, no fictitious readers, and nothing at all without a recorder.
-use aster_forge_db::{
-    Database, DatabaseConfig, DbHandles, DbMetricsRecorder, DbPoolMetric, DbQueryMetric,
-};
+use aster_forge_db::{DatabaseConfig, DbHandles, DbMetricsRecorder, DbPoolMetric, DbQueryMetric};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::TransactionTrait;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -54,7 +52,8 @@ fn config(url: &str, pool_size: u32) -> DatabaseConfig {
 }
 
 async fn open_with(url: &str, pool_size: u32, recorder: &Arc<Capture>) -> DbHandles {
-    Database::connect(&config(url, pool_size))
+    config(url, pool_size)
+        .opener()
         .metrics(recorder.clone())
         .open()
         .await
@@ -77,10 +76,7 @@ async fn independent_handle_groups_keep_distinct_names_on_one_recorder() {
 async fn handles_without_a_recorder_record_nothing() {
     let recorder = Arc::new(Capture::default());
     let with = open_with("sqlite::memory:", 1, &recorder).await;
-    let without = Database::connect(&config("sqlite::memory:", 1))
-        .open()
-        .await
-        .unwrap();
+    let without = config("sqlite::memory:", 1).opener().open().await.unwrap();
     let wrapped = DbHandles::single(with.writer().clone());
     without.record_pool_metrics("without");
     wrapped.record_pool_metrics("wrapped");

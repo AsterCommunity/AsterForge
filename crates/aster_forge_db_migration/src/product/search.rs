@@ -5,6 +5,7 @@ use sea_orm_migration::sea_query::{
 };
 
 use crate::is_plain_identifier;
+use sea_orm_migration::sea_orm::Statement;
 
 /// `SQLite` FTS5 virtual table and synchronization-trigger names used by one migration.
 pub struct SqliteFtsConfig<'a> {
@@ -22,6 +23,109 @@ pub struct SqliteFtsConfig<'a> {
     pub update_trigger: &'a str,
 }
 
+/// Creates the `SQLite` FTS5 search of each of `configs` (#611): first checks, with one query,
+/// that this `SQLite` has FTS5 and its `trigram` tokenizer (built with `ENABLE_FTS5`, version
+/// 3.34.0 or later), then creates each virtual table, backfills it from its source table and
+/// adds the synchronization triggers, keyed by the source table's `id` column.
+///
+/// The probe reads `SQLite`'s compile options, so it has two limits: an `SQLite` that has FTS5 as a
+/// loadable or statically registered extension, not compiled in with `SQLITE_ENABLE_FTS5`, is
+/// refused; and one built with `SQLITE_OMIT_COMPILEOPTION_DIAGS` fails the probe with the
+/// driver's "no such function" error, unchanged. The `SQLite` Forge bundles (`libsqlite3-sys`,
+/// `bundled`) is built with `SQLITE_ENABLE_FTS5`.
+///
+/// # Errors
+///
+/// [`DbErr::Migration`] before any statement runs: when `manager` is not on `SQLite`, or this
+/// `SQLite` has no FTS5 or no `trigram` tokenizer (naming what it lacks); an error for a
+/// configuration with an invalid identifier or no indexed columns; or the failed statement's
+/// driver error, unchanged.
+pub async fn create_sqlite_fts(
+    manager: &SchemaManager<'_>,
+    configs: &[SqliteFtsConfig<'_>],
+) -> Result<(), DbErr> {
+    let mut statements = Vec::new();
+    for config in configs {
+        statements.extend(sqlite_fts_up_statements(config)?);
+    }
+    require_fts5_trigram(manager).await?;
+    execute_sqlite_statements(manager, statements).await
+}
+
+/// Drops the synchronization triggers and the virtual table of each of `configs`, the reverse of
+/// [`create_sqlite_fts`]. Pass the configurations in the reverse of their creation order.
+///
+/// # Errors
+///
+/// An error for a configuration with an invalid identifier or no indexed columns, or the failed
+/// statement's driver error, unchanged.
+pub async fn drop_sqlite_fts(
+    manager: &SchemaManager<'_>,
+    configs: &[SqliteFtsConfig<'_>],
+) -> Result<(), DbErr> {
+    let mut statements = Vec::new();
+    for config in configs {
+        statements.extend(sqlite_fts_down_statements(config)?);
+    }
+    execute_sqlite_statements(manager, statements).await
+}
+
+/// The oldest `SQLite` with FTS5's `trigram` tokenizer.
+const SQLITE_TRIGRAM_MINIMUM: (u32, u32, u32) = (3, 34, 0);
+
+/// Refuses an `SQLite` without FTS5 or its `trigram` tokenizer, which [`create_sqlite_fts`]
+/// needs: one typed query, so the operator reads what is missing instead of a driver error from
+/// the first `CREATE VIRTUAL TABLE`.
+async fn require_fts5_trigram(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
+    let backend = manager.get_database_backend();
+    require_sqlite(backend)?;
+    let db = manager.get_connection();
+    let row = db
+        .query_one_raw(Statement::from_string(
+            backend,
+            "SELECT sqlite_compileoption_used('ENABLE_FTS5'), sqlite_version()",
+        ))
+        .await?
+        .ok_or_else(|| DbErr::Migration("the SQLite FTS5 probe returned no row".to_owned()))?;
+    let fts5: i64 = row.try_get_by_index(0)?;
+    let version: String = row.try_get_by_index(1)?;
+    fts5_refusal(fts5 != 0, &version).map_or(Ok(()), |refusal| Err(DbErr::Migration(refusal)))
+}
+
+/// Refuses another backend by type, before the probe: its `SQL` functions are `SQLite`'s.
+fn require_sqlite(backend: sea_orm_migration::sea_orm::DatabaseBackend) -> Result<(), DbErr> {
+    match backend {
+        sea_orm_migration::sea_orm::DatabaseBackend::Sqlite => Ok(()),
+        other => Err(DbErr::Migration(format!(
+            "create_sqlite_fts needs an SQLite connection, and this one is {other:?}"
+        ))),
+    }
+}
+
+/// What a `SQLite` with FTS5 compiled in or not, at `version`, lacks for [`create_sqlite_fts`],
+/// or `None` when it has everything.
+fn fts5_refusal(fts5: bool, version: &str) -> Option<String> {
+    let mut numbers = version.split('.').map(|part| part.parse::<u32>().ok());
+    let parsed = match (numbers.next(), numbers.next(), numbers.next()) {
+        (Some(Some(major)), Some(Some(minor)), patch) => {
+            Some((major, minor, patch.flatten().unwrap_or(0)))
+        }
+        _ => None,
+    };
+    let trigram = parsed.is_some_and(|parsed| parsed >= SQLITE_TRIGRAM_MINIMUM);
+    match (fts5, trigram) {
+        (true, true) => None,
+        (false, _) => Some(format!(
+            "SQLite search needs FTS5, and this SQLite ({version}) was built without it \
+             (ENABLE_FTS5): use an SQLite build with FTS5"
+        )),
+        (true, false) => Some(format!(
+            "SQLite search needs FTS5's trigram tokenizer, which needs SQLite 3.34.0 or later, \
+             and this SQLite is {version}: upgrade SQLite"
+        )),
+    }
+}
+
 /// Builds the `SQLite` FTS5 table, backfill, and synchronization trigger statements, keyed by the
 /// source table's `id` column.
 ///
@@ -31,7 +135,7 @@ pub struct SqliteFtsConfig<'a> {
 /// # Errors
 ///
 /// Returns an error when the configuration contains an invalid identifier or no indexed columns.
-pub fn sqlite_fts_up_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<String>, DbErr> {
+pub(crate) fn sqlite_fts_up_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<String>, DbErr> {
     validate_sqlite_fts_config(config)?;
     let column_list = config.columns.join(", ");
     let new_values = config
@@ -88,7 +192,9 @@ pub fn sqlite_fts_up_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<Stri
 /// # Errors
 ///
 /// Returns an error when the configuration contains an invalid identifier or no indexed columns.
-pub fn sqlite_fts_down_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<String>, DbErr> {
+pub(crate) fn sqlite_fts_down_statements(
+    config: &SqliteFtsConfig<'_>,
+) -> Result<Vec<String>, DbErr> {
     validate_sqlite_fts_config(config)?;
     Ok(vec![
         format!("DROP TRIGGER IF EXISTS {}", config.insert_trigger),
@@ -98,21 +204,15 @@ pub fn sqlite_fts_down_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<St
     ])
 }
 
-/// Executes generated `SQLite` migration statements in order with caller-provided error context.
-///
-/// # Errors
-///
-/// Returns an error containing `error_context` when any generated SQL statement fails.
-pub async fn execute_sqlite_statements(
+/// Executes generated `SQLite` migration statements in order; a failure is the driver's error,
+/// unchanged, with its classification (#611).
+async fn execute_sqlite_statements(
     manager: &SchemaManager<'_>,
-    statements: impl IntoIterator<Item = String>,
-    error_context: &str,
+    statements: Vec<String>,
 ) -> Result<(), DbErr> {
     let db = manager.get_connection();
     for sql in statements {
-        db.execute_sql(&sql)
-            .await
-            .map_err(|error| DbErr::Custom(format!("{error_context}: {error}")))?;
+        db.execute_sql(&sql).await?;
     }
     Ok(())
 }

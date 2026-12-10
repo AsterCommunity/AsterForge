@@ -8,7 +8,7 @@
 
 use aster_forge_db::transaction::{begin, commit};
 use aster_forge_db::{
-    Database, DatabaseConfig, DatabaseErrorKind, DbMetricBackend, DbMetricsRecorder, DbQueryKind,
+    DatabaseConfig, DatabaseErrorKind, DbMetricBackend, DbMetricsRecorder, DbQueryKind,
     DbQueryMetric, ExecuteSql, database_error_kind,
 };
 use sea_orm::{ConnectionTrait, DbErr, RuntimeErr};
@@ -77,7 +77,8 @@ fn assert_duplicate_key(error: &DbErr) {
 /// the leading keyword's kind and the outcome; failures come back unchanged.
 async fn records_every_call(url: &str, backend: DbMetricBackend) {
     let capture = Arc::new(Capture::default());
-    let db = Database::connect(&config(url))
+    let db = config(url)
+        .opener()
         .metrics(capture.clone())
         .open()
         .await
@@ -182,7 +183,8 @@ async fn the_unprepared_path_runs_what_the_prepared_protocol_refuses(
     kind: DbQueryKind,
 ) {
     let capture = Arc::new(Capture::default());
-    let db = Database::connect(&config(url))
+    let db = config(url)
+        .opener()
         .metrics(capture.clone())
         .open()
         .await
@@ -223,9 +225,7 @@ async fn the_unprepared_path_runs_what_the_prepared_protocol_refuses(
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::{Capture, config};
-    use aster_forge_db::{
-        Database, DbMetricBackend, DbMetricsRecorder as _, DbQueryKind, ExecuteSql as _,
-    };
+    use aster_forge_db::{DbMetricBackend, DbMetricsRecorder as _, DbQueryKind, ExecuteSql as _};
     use std::sync::Arc;
 
     #[tokio::test]
@@ -237,7 +237,8 @@ mod sqlite {
     #[tokio::test]
     async fn a_script_through_execute_sql_is_one_metric() {
         let capture = Arc::new(Capture::default());
-        let db = Database::connect(&config("sqlite::memory:"))
+        let db = config("sqlite::memory:")
+            .opener()
             .metrics(capture.clone())
             .open()
             .await

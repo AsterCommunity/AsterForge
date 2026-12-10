@@ -96,3 +96,125 @@ fn postgres_identifiers_escape_quotes_without_losing_valid_names() {
     let sql = postgres_trigram_index(name, "files", "name").to_string(PostgresQueryBuilder);
     assert!(sql.contains("\"idx\"\"; SELECT 1; --\""));
 }
+
+/// The FTS5 probe refuses an `SQLite` without FTS5, or older than the `trigram` tokenizer, and
+/// names what is missing (#611).
+#[test]
+fn fts5_refusal_names_what_is_missing() {
+    assert_eq!(fts5_refusal(true, "3.34.0"), None);
+    assert_eq!(fts5_refusal(true, "3.46.1"), None);
+    assert_eq!(fts5_refusal(true, "4.0"), None);
+    let no_fts5 = fts5_refusal(false, "3.46.1").expect("refused");
+    assert!(no_fts5.contains("ENABLE_FTS5"), "{no_fts5}");
+    assert!(no_fts5.contains("3.46.1"), "{no_fts5}");
+    for old in ["3.33.9", "3.8", "unknown"] {
+        let refusal = fts5_refusal(true, old).expect("refused");
+        assert!(refusal.contains("3.34.0"), "{refusal}");
+        assert!(refusal.contains(old), "{refusal}");
+    }
+}
+
+/// On the bundled `SQLite`, the probe passes and the search is created and backfilled; a failed
+/// statement then returns the driver's own error, with its classification, never a
+/// `DbErr::Custom` or `DbErr::Migration` string (#611).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn create_sqlite_fts_creates_and_passes_driver_errors_through() {
+    use aster_forge_db::ExecuteSql as _;
+
+    let db = sea_orm_migration::sea_orm::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    db.execute_sql("CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT)")
+        .await
+        .unwrap();
+    db.execute_sql("INSERT INTO files (id, name) VALUES (1, 'alpha')")
+        .await
+        .unwrap();
+    let manager = SchemaManager::new(&db);
+    let columns = ["name"];
+    create_sqlite_fts(&manager, &[config(&columns)])
+        .await
+        .expect("the bundled SQLite has FTS5 and trigram");
+    let found = db
+        .query_one_raw(sea_orm_migration::sea_orm::Statement::from_string(
+            sea_orm_migration::sea_orm::DatabaseBackend::Sqlite,
+            "SELECT rowid FROM files_name_fts WHERE files_name_fts MATCH 'lph'",
+        ))
+        .await
+        .unwrap();
+    assert!(found.is_some(), "the backfill indexed the existing row");
+
+    let missing = SqliteFtsConfig {
+        source_table: "missing_table",
+        virtual_table: "missing_fts",
+        ..config(&columns)
+    };
+    let error = create_sqlite_fts(&manager, &[missing]).await.unwrap_err();
+    assert!(
+        !matches!(error, DbErr::Custom(_) | DbErr::Migration(_)),
+        "{error:?}"
+    );
+    drop_sqlite_fts(&manager, &[config(&columns)])
+        .await
+        .expect("dropped");
+}
+
+/// The probe is wired in: on `SQLite`, `create_sqlite_fts` runs the FTS5 probe (a `SELECT`) before
+/// any statement that creates something, so an `SQLite` without FTS5 is refused before it
+/// changes anything (#611).
+#[cfg(all(feature = "sqlite", feature = "test-support"))]
+#[tokio::test]
+async fn create_sqlite_fts_probes_before_creating_anything() {
+    use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
+    use aster_forge_db::{DbQueryKind, ExecuteSql as _};
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let handles = aster_forge_db::DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
+    }
+    .opener()
+    .metrics(log.clone())
+    .open()
+    .await
+    .unwrap();
+    let db = handles.writer();
+    db.execute_sql("CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT)")
+        .await
+        .unwrap();
+    log.clear();
+    let columns = ["name"];
+    create_sqlite_fts(&SchemaManager::new(db), &[config(&columns)])
+        .await
+        .unwrap();
+    let statements = log.take();
+    assert_eq!(
+        statements.first(),
+        Some(&LoggedStatement::Succeeded(DbQueryKind::Select)),
+        "the probe runs first: {statements:?}"
+    );
+    assert!(
+        statements[1..]
+            .iter()
+            .all(|statement| *statement != LoggedStatement::Succeeded(DbQueryKind::Select)),
+        "one probe, then the creation: {statements:?}"
+    );
+}
+
+/// On another backend `create_sqlite_fts` refuses by type before the probe, not with the
+/// driver's "no such function".
+#[test]
+fn another_backend_is_refused_before_the_probe() {
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    assert!(require_sqlite(DatabaseBackend::Sqlite).is_ok());
+    for backend in [DatabaseBackend::Postgres, DatabaseBackend::MySql] {
+        let error = require_sqlite(backend).unwrap_err();
+        assert!(
+            matches!(&error, DbErr::Migration(text) if text.contains("needs an SQLite connection")),
+            "{error:?}"
+        );
+    }
+}

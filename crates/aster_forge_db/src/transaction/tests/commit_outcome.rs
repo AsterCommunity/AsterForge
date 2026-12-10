@@ -1,7 +1,6 @@
 //! Commit failures are reported as unknown unless the backend proves the transaction did not
 //! commit (#575 for an integrity constraint checked at `COMMIT`).
 
-use super::super::test_support::fail_commit;
 use super::super::{
     TransactionOutcome, commit, commit_error, commit_outcome_known_rolled_back, driver_error,
     run_transaction, with_transaction,
@@ -9,6 +8,7 @@ use super::super::{
 use super::rollback_failure::FAILING_COMMIT;
 use super::sqlite_db;
 use crate::ExecuteSql as _;
+use crate::testing::commit_failure::fail_commit;
 use crate::{DatabaseErrorKind, DbError, DriverError, DriverStage};
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, TransactionTrait};
 

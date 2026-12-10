@@ -54,9 +54,14 @@ async fn assert_rejected_login(url: &str, user: &str, password: &str, code: Driv
     let mut url = Url::parse(url).expect("container URL");
     url.set_username(user).expect("user");
     url.set_password(Some(password)).expect("password");
-    let mut config = DatabaseConfig::new(String::from(url));
+    let mut config = DatabaseConfig {
+        url: String::from(url).into(),
+        pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+        retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+    };
     config.retry_count = 0;
-    let error = aster_forge_db::Database::connect(&config)
+    let error = config
+        .opener()
         .open()
         .await
         .expect_err("the login is refused");

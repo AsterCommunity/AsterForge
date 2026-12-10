@@ -1,4 +1,4 @@
-//! `Database::open` refuses a `MySQL` server older than 8.0.19, opens one at 8.0.19, and refuses
+//! `DatabaseOpen::open` refuses a `MySQL` server older than 8.0.19, opens one at 8.0.19, and refuses
 //! `MariaDB` that hides its `-MariaDB` suffix (#536), each on a real server. The test changes
 //! nothing on any server, so all are reusable containers of this suite.
 
@@ -7,7 +7,7 @@
 use std::time::{Duration, Instant};
 
 use aster_forge_db::UnsupportedServer;
-use aster_forge_db::{Database, DatabaseConfig, DbError, ExecuteSql as _, ServerVersion};
+use aster_forge_db::{DatabaseConfig, DbError, ExecuteSql as _, ServerVersion};
 use aster_forge_test::reap::reap_orphaned_containers;
 use aster_forge_test::suite::TestContainerSuite;
 use testcontainers::core::{IntoContainerPort, WaitFor};
@@ -65,9 +65,17 @@ async fn wait_for_statements(url: &str) {
 #[tokio::test]
 async fn mysql_below_the_minimum_is_refused_at_open() {
     let (_container, url) = mysql("8.0.18").await;
-    let refused = Box::pin(Database::connect(&DatabaseConfig::new(&url)).open())
-        .await
-        .expect_err("MySQL 8.0.18 is refused");
+    let refused = Box::pin(
+        DatabaseConfig {
+            url: url.as_str().into(),
+            pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+            retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+        }
+        .opener()
+        .open(),
+    )
+    .await
+    .expect_err("MySQL 8.0.18 is refused");
     assert!(
         matches!(
             refused,
@@ -82,9 +90,17 @@ async fn mysql_below_the_minimum_is_refused_at_open() {
 #[tokio::test]
 async fn mysql_at_the_minimum_opens() {
     let (_container, url) = mysql("8.0.19").await;
-    let handles = Box::pin(Database::connect(&DatabaseConfig::new(&url)).open())
-        .await
-        .expect("MySQL 8.0.19 opens");
+    let handles = Box::pin(
+        DatabaseConfig {
+            url: url.as_str().into(),
+            pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+            retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+        }
+        .opener()
+        .open(),
+    )
+    .await
+    .expect("MySQL 8.0.19 opens");
     handles
         .writer()
         .execute_sql("SELECT 1")
@@ -115,9 +131,17 @@ async fn mariadb_without_its_suffix_is_refused_at_open() {
         .expect("port");
     let url = format!("mysql://root:rootpass@127.0.0.1:{port}/mysql");
     wait_for_statements(&url).await;
-    let refused = Box::pin(Database::connect(&DatabaseConfig::new(&url)).open())
-        .await
-        .expect_err("MariaDB is refused");
+    let refused = Box::pin(
+        DatabaseConfig {
+            url: url.as_str().into(),
+            pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+            retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+        }
+        .opener()
+        .open(),
+    )
+    .await
+    .expect_err("MariaDB is refused");
     assert!(
         matches!(
             refused,

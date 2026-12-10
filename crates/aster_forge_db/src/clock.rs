@@ -60,11 +60,6 @@ use chrono::{DateTime, Utc};
 
 use crate::lock::Held;
 
-#[cfg(any(test, feature = "test-support"))]
-mod lock_aware;
-#[cfg(any(test, feature = "test-support"))]
-pub use lock_aware::LockAwareClock;
-
 /// The wall clock as Forge and products read it: a [`TimeSource`], readable only after a lock
 /// or with a named [`WaitBound`] (see the [module documentation](self)). Every reading is in
 /// stored form: microseconds, within the range every backend stores, not before the Unix epoch.

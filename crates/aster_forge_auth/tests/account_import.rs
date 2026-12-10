@@ -262,8 +262,15 @@ fn users_table(backend: sea_orm::DatabaseBackend, shape: Shape) -> TableCreateSt
                 .string_len(255)
                 .null(),
         );
+    // The legacy table's UTC timestamps, as `utc_date_time_column` builds them for `backend`.
     let time = |name: &str| {
-        aster_forge_db_migration::utc_date_time_column_for_backend(backend, Alias::new(name))
+        let mut column = ColumnDef::new(Alias::new(name));
+        if backend == sea_orm::DatabaseBackend::MySql {
+            column.custom(Alias::new("datetime(6)"));
+        } else {
+            column.timestamp_with_time_zone();
+        }
+        column
     };
     users
         .col(time("email_verified_at").null())

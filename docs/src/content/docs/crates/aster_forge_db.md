@@ -103,7 +103,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 
 ```rust
 // 不调用 .metrics(..) 就没有 DB 指标，调用处一眼可见。
-let mut db = aster_forge_db::Database::connect(&config.database)
+let mut db = config.database.opener()
     .metrics(Arc::new(aster_forge_metrics::DbClientMetrics::new(&provider)?))
     .open()
     .await?;
@@ -181,25 +181,28 @@ db.execute_unprepared_sql(
 ```
 
 - 两个方法都原样返回 SeaORM 的 `DbErr`，记录指标不改变结果和错误分类（`database_error_kind` 照旧）。
-- `execute_unprepared_sql` 的 `metrics` 是 `Database::connect(..).metrics(recorder)` 用的同一个 recorder；
+- `execute_unprepared_sql` 的 `metrics` 是 `DatabaseConfig::opener().metrics(recorder)` 用的同一个 recorder；
   传 `None` 或 `enabled()` 为 `false` 时不记录。它的计时包含取池连接（事务里是事务锁），SeaORM 回调的计时不含。
 - 不要直接调用 `ConnectionTrait::execute_unprepared`：`ExecuteSql` 是 Forge 里唯一的调用点（#191）。
   共享的 clippy 禁用清单会在 aster-automation 合入对应条目后强制这一点（aster-automation#15）。
 - `aster_forge_test` 在 `aster_forge_db` 之下，不能依赖它；它的管理连接（建库、删库）用 `execute_raw`，不记指标。
 
-完整 URL 是正常的配置写法，凭据要自己 percent-encode：
+`DatabaseConfig` 从产品配置段 `DatabaseConfigInput::resolve` 得到（见下一节），或者直接写结构体字面量（#611 起没有 `new` / `with_credentials` 构造函数）。`url` 是 `DatabaseUrl`：完整 URL 是正常的写法，凭据要自己 percent-encode：
 
 ```rust
-let config = aster_forge_db::DatabaseConfig::new(
-    "postgres://user:encoded-password@db.example/app",
-);
+let config = aster_forge_db::DatabaseConfig {
+    url: "postgres://user:encoded-password@db.example/app".into(),
+    pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+    retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+};
+let handles = config.opener().open().await?;
 ```
 
 部署系统提供原始 username/password 时，使用显式分离凭据模式。base URL 不能包含
 userinfo，原始凭据不需要 trim 或预编码：
 
 ```rust
-let config = aster_forge_db::DatabaseConfig::with_credentials(
+let url = aster_forge_db::DatabaseUrl::credentials(
     "postgres://db.example:5432/app?sslmode=require",
     Some("app-user".to_string()),
     Some(raw_password),
@@ -216,12 +219,12 @@ let config = aster_forge_db::DatabaseConfig::with_credentials(
 | `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
 | `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
 
-整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `Database::connect` 和其余消费方不处理“没有 URL”。`DatabaseConfig::new`、`with_credentials` 和输入的默认值共用同一组默认（`pool_size` 10，`retry_count` 3）。
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
 
 ```rust
 // config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
 let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
-let mut db = aster_forge_db::Database::connect(&database).open().await?;
+let mut db = database.opener().open().await?;
 ```
 
 `aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
@@ -249,7 +252,7 @@ db_handles.close().await?;
 
 ## 健康检查
 
-`ping_database(&db)` 是标准数据库 ping 的原语，返回 `DbError`。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`database_health_component(...)`）。
+数据库 ping 就是 sea-orm 的 `db.ping().await.map_err(DbError::from)`（#611 删掉了只转发这一行的 `ping_database`）。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`database_health_component(...)`）。
 
 ## 重试
 
@@ -644,7 +647,7 @@ retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`�
 每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
 
 测试「提交结果未知」时，开启 `test-support` feature，在事务回调里调用
-`transaction::test_support::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
+`testing::commit_failure::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
 执行 `pg_terminate_backend(pg_backend_pid())` 结束自己的会话。客户端看到连接在 COMMIT 中途断开，这正是结果未知的
 那种失败，Forge 报告 `CommitOutcomeUnknown`（`kind()` 为 `ConnectionLost`），副作用收到同样的结局。会话在提交记录之前
 结束，实际没有提交，所以测试应断言报告的结局和副作用，而不是断言写入已持久化；连接池会换一个新连接。**只支持
@@ -659,7 +662,7 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 ```rust
 let error = transaction::with_effects(db, effects, async |txn, effects| {
     asset_repo::delete_on(txn, effects, id).await?;
-    transaction::test_support::fail_commit(txn).await.map_err(AppError::from)
+    testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
 })
 .await
 .unwrap_err();
@@ -807,7 +810,7 @@ A 对账时必须按自己的 token 判断，而不是看到行存在就认为�
 ```rust
 let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
     insert_claim(txn, token).await?;
-    transaction::test_support::fail_commit(txn).await
+    testing::commit_failure::fail_commit(txn).await
 })
 .await;
 if let Err(error) = &claimed && error.commit_outcome_is_unknown() {
@@ -1163,7 +1166,7 @@ let others = OtherDbStore::connect(&ready, ())?;
   metrics recorder，准备完成后 `clear()`，调用之后用 `take()` 按顺序取出每条语句的类型和成败。它数的是语句，不是网络
   往返：`BEGIN`/`COMMIT`/`ROLLBACK`、没传 recorder 的 unprepared SQL、连接池取连接时的 ping、连接初始化语句，以及每个
   连接首次执行某语句时的 prepare 往返都不在其中。
-- 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
+- 领域 store 的 D1 交错测试用 `testing::clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
   `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 
 ## 参考项目

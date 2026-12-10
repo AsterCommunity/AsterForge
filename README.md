@@ -139,7 +139,6 @@ use std::sync::Arc;
 
 use aster_forge_audit::AuditLogStore;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::Database;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::time::{SystemClock, TimeSource};
@@ -148,7 +147,7 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 // clock the `ForgeReady` carries, and the product keeps a clone for its own reads.
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
-let db = Database::connect(&config.database).open().await?;
+let db = config.database.opener().open().await?;
 
 let forge = ForgeMigrations::new()
     .extend(aster_forge_runtime::migrations())
