@@ -233,6 +233,19 @@ impl<'t, S> AdminHeld<'t, S> {
     pub const fn locked_at(&self) -> DateTime<Utc> {
         self.target.locked_at()
     }
+
+    #[cfg(feature = "flows")]
+    /// The target's lock and the actor, for the lifecycle's executor, which writes through the
+    /// target's lock and audits with the actor.
+    pub(crate) fn into_parts(self) -> (Held<'t, S>, Option<AccountId>) {
+        (self.target, self.actor)
+    }
+
+    #[cfg(feature = "flows")]
+    /// The lock of `target` by `actor`, put back together.
+    pub(crate) const fn from_parts(target: Held<'t, S>, actor: Option<AccountId>) -> Self {
+        Self { target, actor }
+    }
 }
 
 /// What [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) found.

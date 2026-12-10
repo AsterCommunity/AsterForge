@@ -6,10 +6,8 @@ use aster_forge_validation::identity::username::Username;
 
 use super::held::sealed::HoldsAccount as _;
 use super::holds::{self, Claim};
-use super::model::{AccountStatus, EmailStanding};
-use super::rows::flow_writes::{self as rows, RowWrite};
-use super::{AccountStore, AdminHeld, DeletedAccount, DeletedHeld, Result};
-use crate::credentials::PasswordHash;
+use super::rows::flow_writes as rows;
+use super::{AccountStore, DeletedAccount, DeletedHeld, Held, Result};
 
 /// What a rename did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,58 +21,13 @@ pub(crate) enum Renamed {
 }
 
 impl AccountStore {
-    /// A password change is due for the target: its next sessions are restricted to it.
-    pub(crate) async fn require_password_change_in<S>(
-        &self,
-        held: &mut AdminHeld<'_, S>,
-    ) -> Result<()> {
-        write(held, &RowWrite::RequirePasswordChange).await?;
-        held.held_mut().must_change_password = true;
-        Ok(())
-    }
-
-    /// Sets a temporary password on the target, with a password change due.
-    pub(crate) async fn set_temporary_password_in<S>(
-        &self,
-        held: &mut AdminHeld<'_, S>,
-        hash: &PasswordHash,
-    ) -> Result<()> {
-        write(held, &RowWrite::TemporaryPassword { hash }).await?;
-        let account = held.held_mut();
-        account.has_password = true;
-        account.must_change_password = true;
-        Ok(())
-    }
-
-    /// Sets the target's status.
-    pub(crate) async fn set_status_in<S>(
-        &self,
-        held: &mut AdminHeld<'_, S>,
-        status: AccountStatus,
-    ) -> Result<()> {
-        write(held, &RowWrite::Status(status)).await?;
-        held.held_mut().status = status;
-        Ok(())
-    }
-
-    /// Activates the target, which awaits activation: assumed (an administrator can waive the proof
-    /// of the address, not supply it), out of its registration window, so the removal leaves it
-    /// alone.
-    pub(crate) async fn activate_in<S>(&self, held: &mut AdminHeld<'_, S>) -> Result<()> {
-        write(held, &RowWrite::Activate).await?;
-        let account = held.held_mut();
-        account.standing = EmailStanding::Assumed;
-        account.registration_expires_at = None;
-        Ok(())
-    }
-
     /// Claims `to` for a rename of the target, exactly as `create` claims a name, before any
     /// write: a name another account has (live or deleted, by a locking read) or a registration
     /// holds is [`Renamed::Taken`], and a concurrent registration or rename of it waits for this
     /// transaction. [`Renamed::Same`] when it is the target's own.
     pub(crate) async fn claim_name_in<S>(
         &self,
-        held: &AdminHeld<'_, S>,
+        held: &Held<'_, S>,
         to: &Username,
     ) -> Result<Renamed> {
         if held.held().username() == to.as_str() {
@@ -89,19 +42,6 @@ impl AccountStore {
         }
         Ok(Renamed::Done)
     }
-
-    /// Renames the target to `to`, which this transaction claimed ([`Self::claim_name_in`]). The
-    /// old name is free from the commit on, unless a registration's hold still has it (an
-    /// account activated inside its window keeps its hold until the window ends).
-    pub(crate) async fn rename_in<S>(
-        &self,
-        held: &mut AdminHeld<'_, S>,
-        to: &Username,
-    ) -> Result<()> {
-        write(held, &RowWrite::Rename(to.as_str())).await?;
-        to.as_str().clone_into(&mut held.held_mut().username);
-        Ok(())
-    }
 }
 
 /// The name a deleted account keeps, or `~<id>`: no username policy parses it, so it never
@@ -110,11 +50,18 @@ pub(crate) fn released_name(id: crate::AccountId) -> String {
     format!("~{}", id.get())
 }
 
+impl DeletedAccount {
+    /// Whether its name was released (`~<id>`).
+    pub(crate) fn name_released(&self) -> bool {
+        self.username == released_name(self.id)
+    }
+}
+
 impl AccountStore {
     /// Deletes the target's sessions and pending sign-ins, at the account stage of a deletion: a
     /// deleted account has none, and their rows would otherwise stay, keyed to it, until the
     /// cleanup.
-    pub(crate) async fn delete_sessions_in(&self, held: &AdminHeld<'_>) -> Result<()> {
+    pub(crate) async fn delete_sessions_in(&self, held: &Held<'_>) -> Result<()> {
         rows::delete_sessions(&held.transaction(), held.held().id()).await?;
         Ok(())
     }
@@ -125,10 +72,10 @@ impl AccountStore {
     /// what is left of it: the lock's account is the account as it was, and is not read again.
     pub(crate) async fn mark_deleted_in<S>(
         &self,
-        held: AdminHeld<'_, S>,
+        held: Held<'_, S>,
         released: bool,
     ) -> Result<DeletedAccount> {
-        let target = held.target();
+        let target = held.account();
         let id = target.id();
         let name = released.then(|| released_name(id));
         let at = held.read_at();
@@ -156,8 +103,4 @@ impl AccountStore {
         }
         Ok(released)
     }
-}
-
-async fn write<S>(held: &AdminHeld<'_, S>, write: &RowWrite<'_>) -> Result<()> {
-    rows::write(&held.transaction(), held.held().id(), write, held.read_at()).await
 }

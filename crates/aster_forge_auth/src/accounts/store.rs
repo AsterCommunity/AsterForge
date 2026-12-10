@@ -15,6 +15,9 @@ use super::held::{
     AccountLock, Created, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress,
 };
 use super::holds::{self, Claim};
+#[cfg(feature = "flows")]
+use super::lifecycle::Password;
+use super::lifecycle::{self, Decision, Effects, Event, Live, State};
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
@@ -276,11 +279,11 @@ impl AccountStore {
         let (id, at) = (held.account().id(), held.locked_at());
         rows::set_reset_password(&held.auth().transaction(), id, hash, at).await?;
         let account = held.account_mut();
-        account.has_password = true;
-        account.must_change_password = false;
+        account.password = Password::Set;
         account.standing = EmailStanding::Proven { at };
         account.registration_expires_at = None;
         account.access_review_due = true;
+        account.pending_email = false;
         Ok(())
     }
 
@@ -294,16 +297,15 @@ impl AccountStore {
         hash: &PasswordHash,
     ) -> Result<()> {
         let (id, at) = (held.account().id(), held.locked_at());
-        rows::flow_writes::write(
+        rows::row_write::write(
             &held.auth().transaction(),
             id,
-            &rows::flow_writes::RowWrite::OwnPassword(hash),
+            &rows::row_write::RowWrite::OwnPassword(hash),
             at,
         )
         .await?;
         let account = held.account_mut();
-        account.has_password = true;
-        account.must_change_password = false;
+        account.password = Password::Set;
         Ok(())
     }
 
@@ -317,12 +319,26 @@ impl AccountStore {
     ///
     /// [`AccountStoreError::Database`]; return it so the transaction rolls back.
     pub async fn finish_access_review_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
-        if !held.account().access_review_due() {
-            return Ok(());
+        let state = State::Live(Live::of(held.account(), held.locked_at()));
+        let transition = match lifecycle::next(state, &mut Event::FinishAccessReview) {
+            Decision::Next(transition) => transition,
+            Decision::Refused(_) => return Ok(()),
+            Decision::Need(_) => return Err(AccountStoreError::LifecycleMismatch),
+        };
+        // Only the row: this store has no other effect to write.
+        let writes = Effects {
+            writes: transition.effects.writes.clone(),
+            ..Effects::default()
+        };
+        if transition.effects != writes {
+            return Err(AccountStoreError::LifecycleMismatch);
         }
-        let (id, at) = (held.account().id(), held.locked_at());
-        rows::clear_access_review(&held.auth().transaction(), id, at).await?;
-        held.account_mut().access_review_due = false;
+        for write in &transition.effects.writes {
+            self.write_in(held, write).await?;
+        }
+        if State::Live(Live::of(held.account(), held.locked_at())) != transition.state {
+            return Err(AccountStoreError::LifecycleMismatch);
+        }
         Ok(())
     }
 

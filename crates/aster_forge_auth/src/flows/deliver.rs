@@ -2,6 +2,7 @@
 //! and admission, the allowance, the link, the mail and the audit, all within
 //! the policy's [`DeliveryDeadline`](super::DeliveryDeadline).
 
+use crate::accounts::lifecycle::AccountEvent;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use rand::RngExt as _;
 use super::Inner;
 use super::error::FlowError;
 use super::hooks::{
-    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
+    AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
 };
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
@@ -477,15 +478,8 @@ impl<H: AccountHooks> Inner<H> {
             repeat,
             key: &key,
         });
-        self.queue_mail_and_audit(
-            &token,
-            &mail,
-            AccountEvent::mailed(flow),
-            repeat,
-            context,
-            Some(progress),
-        )
-        .await?;
+        self.queue_mail_and_audit(&token, &mail, flow.event(), repeat, context, Some(progress))
+            .await?;
         Ok(Some(repeat))
     }
 

@@ -14,7 +14,7 @@ use super::holds::upkeep::{self, ExpiredHold};
 use super::model::{Account, EmailStanding};
 use super::rows;
 use super::store::AccountStore;
-use crate::stage::{NoAccount, Open, Token};
+use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AuthTxn};
 
 impl AccountStore {
@@ -119,7 +119,7 @@ impl AccountStore {
     /// A key into the account table that the product did not remove first refuses the delete
     /// (`RESTRICT`): [`AccountStoreError::Database`], a foreign-key violation; return it so the
     /// transaction rolls back.
-    pub(crate) async fn remove_unactivated_in(held: &Held<'_, Token>) -> Result<bool> {
+    pub(crate) async fn remove_unactivated_in<S>(held: &Held<'_, S>) -> Result<bool> {
         rows::remove(&held.auth().transaction(), held.account().id()).await
     }
 }

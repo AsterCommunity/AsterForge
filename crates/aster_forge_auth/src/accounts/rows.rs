@@ -17,6 +17,7 @@ use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, Select, Set};
 
 use super::error::{AccountStoreError, Result};
+use super::lifecycle::Password;
 use super::model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewRow};
 use crate::credentials::PasswordHash;
 use crate::{AccountId, AccountPublicId, SessionVersion};
@@ -346,12 +347,12 @@ async fn stamp_new(
         email: new.email.as_str().to_owned(),
         standing: EmailStanding::from(new.standing),
         status: AccountStatus::Active,
-        has_password: new.password.is_some(),
-        must_change_password: new.must_change_password,
+        password: Password::of(new.password.is_some(), new.must_change_password),
         session_version: SessionVersion::new(1),
         created_at,
         registration_expires_at: registration_ends,
         access_review_due: false,
+        pending_email: false,
     };
     Ok(Insert::Inserted(account, created_at))
 }
@@ -504,8 +505,7 @@ impl TryFrom<Model> for Account {
             email: row.email.ok_or_else(|| corrupt("email"))?,
             standing,
             status,
-            has_password: row.password_hash.is_some(),
-            must_change_password: row.must_change_password,
+            password: Password::of(row.password_hash.is_some(), row.must_change_password),
             // Versions start at 1 and only grow.
             session_version: u64::try_from(row.session_version)
                 .ok()
@@ -515,6 +515,11 @@ impl TryFrom<Model> for Account {
             created_at: row.created_at,
             registration_expires_at: row.registration_expires_at,
             access_review_due: row.access_review_due,
+            // As `AccountStore::pending_email_in` reads it: a stored value that no longer parses
+            // is none.
+            pending_email: row.pending_email.as_deref().is_some_and(|address| {
+                aster_forge_validation::email::NormalizedEmail::parse(address).is_ok()
+            }),
         })
     }
 }
@@ -554,6 +559,7 @@ impl TryFrom<Model> for DeletedAccount {
 #[cfg(feature = "flows")]
 pub(in crate::accounts) mod flow_writes;
 mod list;
+pub(in crate::accounts) mod row_write;
 
 #[cfg(feature = "migrations")]
 pub(super) use import::{empty, insert_all};

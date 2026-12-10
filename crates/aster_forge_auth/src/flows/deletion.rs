@@ -2,23 +2,19 @@
 //! deleted account's name: [`AccountFlows::delete_account_in`],
 //! [`AccountFlows::release_deleted_name_in`].
 
-use super::admin::AdminAction;
-use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, AuditedAccount};
-use super::{AccountFlows, Inner};
-use crate::accounts::{AdminHeld, DeletedAccount, DeletedAdminHeld};
-use crate::stage::{Cooldown, Identity, Mfa, Token};
+use std::future::Future;
 
-/// With [`AccountFlows::delete_account_in`]: what happens to the deleted account's name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NameAfterDeletion {
-    /// Kept by the deleted account: nobody registers it again, so history keeps naming one
-    /// account. Released later with [`AccountFlows::release_deleted_name_in`].
-    Reserve,
-    /// Free from the commit on: the deleted account is named `~<id>`, which no username policy
-    /// parses.
-    Release,
-}
+use super::AccountFlows;
+use super::error::FlowError;
+use super::execute::Executed;
+use super::hooks::AccountHooks;
+use crate::accounts::lifecycle::{
+    self, Decision, DeletedName, Effects, Event, Live, NameAfterDeletion, Need, Reason, State,
+    Transition,
+};
+#[cfg(doc)]
+use crate::accounts::lifecycle::{AccountEvent, AdminAction};
+use crate::accounts::{AdminHeld, DeletedAccount, DeletedAdminHeld};
 
 /// What [`AccountFlows::delete_account_in`] did.
 #[derive(Debug)]
@@ -63,31 +59,67 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// A store's or a hook's error; return it from the transaction so it rolls back.
-    pub async fn delete_account_in(
-        &self,
-        held: AdminHeld<'_>,
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub fn delete_account_in<'f>(
+        &'f self,
+        held: AdminHeld<'f>,
         name: NameAfterDeletion,
-        context: &H::Context,
-    ) -> Result<AccountDeletion, FlowError<H::Error>> {
-        let inner = &self.inner;
-        if !inner
-            .hooks
-            .may_delete_in(held.auth(), held.actor(), held.target())
-            .await
-            .map_err(FlowError::Hook)?
-        {
-            inner
-                .audit_admin_in(
-                    held.auth(),
-                    AccountEvent::AdministrationRefused(AdminAction::Delete),
-                    AuditedAccount::Live(held.target()),
-                    held.actor(),
-                    context,
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<AccountDeletion, FlowError<H::Error>>> + Send + 'f {
+        // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
+        async move {
+            let inner = &self.inner;
+            // Decided in a block that yields the executor's future: the lock and the decision
+            // are gone from this future before its await.
+            let (refused, run) = {
+                let (held, actor) = held.into_parts();
+                let state = State::Live(Live::of(held.account(), held.locked_at()));
+                let mut event = Event::Delete {
+                    name,
+                    allowed: None,
+                };
+                let decision = loop {
+                    match lifecycle::next(state, &mut event) {
+                        Decision::Need(Need::MayDelete(ask)) => {
+                            ask.answer(
+                                inner
+                                    .hooks
+                                    .may_delete_in(held.auth(), actor, held.account())
+                                    .await
+                                    .map_err(FlowError::Hook)?,
+                            );
+                        }
+                        decision => break decision,
+                    }
+                };
+                let transition = match decision {
+                    Decision::Next(transition) => transition,
+                    Decision::Refused(refusal) => Transition {
+                        state,
+                        effects: Effects {
+                            audits: refusal.audits,
+                            ..Effects::default()
+                        },
+                    },
+                    Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+                };
+                let refused = transition.effects.audits_only();
+                (
+                    refused,
+                    inner.execute_in(held, actor, transition, Some(context)),
                 )
-                .await?;
-            return Ok(AccountDeletion::Refused);
+            };
+            match run.await? {
+                Executed::Deleted(deleted) => Ok(AccountDeletion::Deleted(deleted)),
+                Executed::Kept { .. } if refused => Ok(AccountDeletion::Refused),
+                Executed::Kept { .. } | Executed::Removed | Executed::Gone => {
+                    Err(FlowError::LifecycleMismatch)
+                }
+            }
         }
-        inner.delete_in(held, name, context).await
     }
 
     /// Releases the name of the deleted account `held` locks
@@ -100,82 +132,66 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// A store's or a hook's error; return it from the transaction so it rolls back.
-    pub async fn release_deleted_name_in(
-        &self,
-        mut held: DeletedAdminHeld<'_>,
-        context: &H::Context,
-    ) -> Result<NameRelease, FlowError<H::Error>> {
-        let inner = &self.inner;
-        if !inner
-            .hooks
-            .may_release_name_in(held.auth(), held.actor(), held.target())
-            .await
-            .map_err(FlowError::Hook)?
-        {
-            inner
-                .audit_admin_in(
-                    held.auth(),
-                    AccountEvent::AdministrationRefused(AdminAction::ReleaseName),
-                    AuditedAccount::Deleted(held.target()),
-                    held.actor(),
-                    context,
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub fn release_deleted_name_in<'f>(
+        &'f self,
+        mut held: DeletedAdminHeld<'f>,
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<NameRelease, FlowError<H::Error>>> + Send + 'f {
+        // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
+        async move {
+            let inner = &self.inner;
+            // Decided in a block that yields the executor's future, as for a deletion.
+            let (release, run) = {
+                let state = State::Deleted(if held.target().name_released() {
+                    DeletedName::Released
+                } else {
+                    DeletedName::Reserved
+                });
+                let mut event = Event::ReleaseName { allowed: None };
+                let decision = loop {
+                    match lifecycle::next(state, &mut event) {
+                        Decision::Need(Need::MayReleaseName(ask)) => {
+                            ask.answer(
+                                inner
+                                    .hooks
+                                    .may_release_name_in(held.auth(), held.actor(), held.target())
+                                    .await
+                                    .map_err(FlowError::Hook)?,
+                            );
+                        }
+                        decision => break decision,
+                    }
+                };
+                let (transition, release) = match decision {
+                    Decision::Next(transition) => (transition, NameRelease::Released),
+                    Decision::Refused(refusal) => {
+                        let release = match refusal.reason {
+                            Reason::AlreadyReleased => NameRelease::AlreadyReleased,
+                            Reason::ProductRefused => NameRelease::Refused,
+                            _ => return Err(FlowError::LifecycleMismatch),
+                        };
+                        let transition = Transition {
+                            state,
+                            effects: Effects {
+                                audits: refusal.audits,
+                                ..Effects::default()
+                            },
+                        };
+                        (transition, release)
+                    }
+                    Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+                };
+                (
+                    release,
+                    inner.execute_deleted_in(&mut held, transition, context),
                 )
-                .await?;
-            return Ok(NameRelease::Refused);
+            };
+            run.await?;
+            Ok(release)
         }
-        if !inner.accounts.release_name_in(held.deleted_mut()).await? {
-            return Ok(NameRelease::AlreadyReleased);
-        }
-        inner
-            .audit_admin_in(
-                held.auth(),
-                AccountEvent::Administered(AdminAction::ReleaseName),
-                AuditedAccount::Deleted(held.target()),
-                held.actor(),
-                context,
-            )
-            .await?;
-        Ok(NameRelease::Released)
-    }
-}
-
-impl<H: AccountHooks> Inner<H> {
-    /// Step 1, after the product's decision, in the lock order.
-    async fn delete_in<'t>(
-        &self,
-        held: AdminHeld<'t>,
-        name: NameAfterDeletion,
-        context: &H::Context,
-    ) -> Result<AccountDeletion, FlowError<H::Error>> {
-        self.accounts.delete_sessions_in(&held).await?;
-        let mut mfa: AdminHeld<'t, Mfa> = held.advance();
-        self.remove_second_factors_in(&mut mfa).await?;
-        let cooldown: AdminHeld<'t, Cooldown> = mfa.advance();
-        self.cooldowns.delete_account_in(cooldown.auth()).await?;
-        let token: AdminHeld<'t, Token> = cooldown.advance();
-        self.tokens.delete_account_in(token.auth()).await?;
-        let identity: AdminHeld<'t, Identity> = token.advance();
-        self.hooks
-            .remove_credentials_in(identity.auth(), identity.target())
-            .await
-            .map_err(FlowError::Hook)?;
-        self.hooks
-            .account_deleted_in(identity.auth(), identity.target())
-            .await
-            .map_err(FlowError::Hook)?;
-        // The audit names the account as it was: who was deleted.
-        self.audit_admin_in(
-            identity.auth(),
-            AccountEvent::Administered(AdminAction::Delete),
-            AuditedAccount::Live(identity.target()),
-            identity.actor(),
-            context,
-        )
-        .await?;
-        let deleted = self
-            .accounts
-            .mark_deleted_in(identity, name == NameAfterDeletion::Release)
-            .await?;
-        Ok(AccountDeletion::Deleted(deleted))
     }
 }

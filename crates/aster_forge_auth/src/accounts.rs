@@ -53,6 +53,7 @@ mod held;
 mod holds;
 #[cfg(feature = "migrations")]
 pub mod import;
+pub mod lifecycle;
 mod list;
 #[cfg(feature = "migrations")]
 mod migrations;
@@ -65,9 +66,9 @@ mod unactivated;
 #[cfg(feature = "flows")]
 pub(crate) use admin::Renamed;
 #[cfg(feature = "flows")]
-pub(crate) use email::AddressWrite;
-#[cfg(feature = "flows")]
 pub(crate) use holds::upkeep::ExpiredHold;
+#[cfg(feature = "flows")]
+pub(crate) use lifecycle::AddressWrite;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 

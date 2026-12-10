@@ -3,20 +3,10 @@
 //! decide when (`AccountFlows::request_email_change`, `confirm_email_change`, an administrator's
 //! `AdminChange::Email`).
 
-use super::model::EmailStanding;
-use super::rows::flow_writes::{self as rows, RowWrite};
-use super::{AccountStore, AccountStoreError, HoldsAccount, Result};
+use super::rows::flow_writes as rows;
+use super::rows::row_write::{self, RowWrite};
+use super::{AccountStore, HoldsAccount, Result};
 use aster_forge_validation::email::NormalizedEmail;
-
-/// What writing a new address did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AddressWrite {
-    /// The account has the address.
-    Done,
-    /// Another account has it: nothing was written (on `PostgreSQL` the transaction is aborted
-    /// and must roll back).
-    Taken,
-}
 
 impl AccountStore {
     /// Whether another live account has `address`, by a locking read (shared, as `create`'s), so
@@ -48,7 +38,9 @@ impl AccountStore {
     ) -> Result<()> {
         let id = held.held().id();
         let write = RowWrite::PendingEmail(address.map(NormalizedEmail::as_str));
-        rows::write(&held.transaction(), id, &write, held.read_at()).await
+        row_write::write(&held.transaction(), id, &write, held.read_at()).await?;
+        held.held_mut().pending_email = address.is_some();
+        Ok(())
     }
 
     /// The address an email change of the held account awaits confirmation for, by a current
@@ -60,45 +52,5 @@ impl AccountStore {
     ) -> Result<Option<NormalizedEmail>> {
         let pending = rows::pending_email(&held.transaction(), held.held().id()).await?;
         Ok(pending.and_then(|address| NormalizedEmail::parse(&address).ok()))
-    }
-
-    /// Gives the held account `address`, nothing pending: proven now when its mailbox confirmed
-    /// it (`proven`), else assumed (an administrator's change), an account awaiting activation
-    /// keeping that standing. [`AddressWrite::Taken`] when the address's unique index
-    /// refuses it: another account took it meanwhile.
-    pub(crate) async fn set_email_in<H: HoldsAccount>(
-        &self,
-        held: &mut H,
-        address: &NormalizedEmail,
-        proven: bool,
-    ) -> Result<AddressWrite> {
-        let (id, at) = (held.held().id(), held.read_at());
-        let keep_awaiting =
-            !proven && matches!(held.held().standing(), EmailStanding::AwaitingActivation);
-        let write = RowWrite::Email {
-            address: address.as_str(),
-            proven_at: proven.then_some(at),
-            keep_awaiting,
-        };
-        match rows::write(&held.transaction(), id, &write, at).await {
-            Ok(()) => {}
-            Err(AccountStoreError::Database(error))
-                if error.database_error_kind()
-                    == Some(aster_forge_db::DatabaseErrorKind::UniqueConstraint) =>
-            {
-                return Ok(AddressWrite::Taken);
-            }
-            Err(error) => return Err(error),
-        }
-        let account = held.held_mut();
-        address.as_str().clone_into(&mut account.email);
-        if !keep_awaiting {
-            account.standing = if proven {
-                EmailStanding::Proven { at }
-            } else {
-                EmailStanding::Assumed
-            };
-        }
-        Ok(AddressWrite::Done)
     }
 }

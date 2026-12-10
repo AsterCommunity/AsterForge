@@ -30,6 +30,9 @@ mod account_support;
 )]
 mod database_support;
 
+use aster_forge_auth::accounts::lifecycle::{
+    AccountEvent, AdminAction, AdminChange, ExpiredRegistration, Permission,
+};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -42,10 +45,9 @@ use aster_forge_auth::credentials::{
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, AuditedAccount,
-    DeferredMailWorker, DeliveryDeadline, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
-    SecondFactors,
+    AccountFlows, AccountHooks, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
+    EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy,
+    PASSWORD_RESET, PasswordSignIn, RequestRefused, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
 use aster_forge_auth::stage::Account as AccountStage;
@@ -143,6 +145,8 @@ struct Record {
     /// The account each administrative audit named while live, with its status, for the
     /// deletion's audit.
     audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
+    /// The name each administrative audit of a deleted account named.
+    audited_deleted: Mutex<Vec<(AdminAction, String)>>,
     /// What `account_created_in` was told: the account a provider created, and its display name.
     created: Mutex<Vec<(AccountId, Option<String>)>>,
     /// `email_code_factor_in` says email codes are a second factor of these accounts.
@@ -749,6 +753,12 @@ async fn email_contract(backend: Backend) {
     .await;
 }
 
+/// The flows' futures fit the stack budget (`flows/stack.rs`).
+#[tokio::test]
+async fn sqlite_stack_budget() {
+    Box::pin(stack::the_flow_futures_fit_the_stack_budget()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sqlite_flows() {
     // First: every later case delivers by draining the worker on shutdown.
@@ -888,6 +898,8 @@ mod registration;
 mod reset;
 #[path = "flows/rows.rs"]
 mod rows;
+#[path = "flows/stack.rs"]
+mod stack;
 #[path = "flows/unactivated.rs"]
 mod unactivated;
 #[path = "flows/worker.rs"]

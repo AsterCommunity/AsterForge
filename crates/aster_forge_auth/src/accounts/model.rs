@@ -4,6 +4,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 use chrono::{DateTime, Utc};
 
+use super::lifecycle::Password;
 use super::list::StandingKind;
 use crate::credentials::{CredentialAccount, PasswordHash};
 use crate::{AccountId, AccountPublicId, SessionVersion};
@@ -158,12 +159,12 @@ pub struct Account {
     pub(super) email: String,
     pub(super) standing: EmailStanding,
     pub(super) status: AccountStatus,
-    pub(super) has_password: bool,
-    pub(super) must_change_password: bool,
+    pub(super) password: Password,
     pub(crate) session_version: SessionVersion,
     pub(super) created_at: DateTime<Utc>,
     pub(super) registration_expires_at: Option<DateTime<Utc>>,
     pub(super) access_review_due: bool,
+    pub(super) pending_email: bool,
 }
 
 impl Account {
@@ -213,14 +214,14 @@ impl Account {
     /// Whether a local password is set.
     #[must_use]
     pub const fn has_password(&self) -> bool {
-        self.has_password
+        self.password.is_set()
     }
 
     /// Whether the user has to choose a new password first: issue a session restricted to
     /// `Restriction::MustChangePassword`.
     #[must_use]
     pub const fn must_change_password(&self) -> bool {
-        self.must_change_password
+        self.password.must_change()
     }
 
     /// The generation every session of the account carries.
@@ -251,6 +252,13 @@ impl Account {
     #[must_use]
     pub const fn access_review_due(&self) -> bool {
         self.access_review_due
+    }
+
+    /// Whether an email change awaits confirmation (the address itself is read only by the email
+    /// change, under the lock).
+    #[must_use]
+    pub const fn has_pending_email(&self) -> bool {
+        self.pending_email
     }
 }
 
