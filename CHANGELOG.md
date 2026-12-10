@@ -1800,6 +1800,49 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
+  its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
+  four port shapes had two ways to say one thing, and one of them bypassed a check.
+  - `plan_capabilities::<Provider>(declaration)` is the one entry: it checks the declaration
+    against `Provider::Profile` (compliance classes, RFC packages, partial updates and their
+    range write), then the protocol rules. The unchecked `plan_capabilities(declaration)` was
+    public and was the path a product used for PROPFIND children, so a declaration could
+    advertise past the compile-time profile. `DavCapabilityProvider` keeps only `type Profile`:
+    `capabilities(target, context)`, `DavCapabilityTarget`, `DavCapabilityContext`,
+    `plan_capabilities_with_provider`, `DavCapabilityEvaluationError`,
+    `transport::actix::capability_snapshot` and `capability_evaluation_error_response` are
+    gone; a refused declaration is a product bug and `capability_plan_error_response` answers
+    500.
+  - `DavMetaData` is the one metadata model. `DavLivePropertyValueSnapshot` returns
+    `metadata() -> Option<&Self::Metadata>` and `display_name()`, and
+    `DavLivePropertyMetadata` is gone. `etag()` is the bare opaque value
+    ([RFC 9110 §8.8.3](https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3)), which Forge renders
+    the same way for the `ETag` header and `DAV:getetag`
+    ([RFC 4918 §15.6](https://www.rfc-editor.org/rfc/rfc4918#section-15.6): "MUST" be the same).
+    `len` is `content_length`; `modified()` and `created()` return `Option<SystemTime>` (reading
+    fetched metadata does not fail; `created` defaults to `None`); `content_language()` is new;
+    `is_empty` and `is_file` are gone. `DavDownloadPlanError::Backend` is gone with the fallible
+    read.
+  - `DavLock` drops `timeout` and stores `path: DavPath` instead of `Box<DavPath>`.
+    `DAV:timeout` is "the number of seconds remaining before a lock expires"
+    ([RFC 4918 §14.29](https://www.rfc-editor.org/rfc/rfc4918#section-14.29)): Forge computes it
+    from `timeout_at` and the lock port's `now()`, saturating at zero. New
+    `methods::lock::active_lock(&lock, now, prefix)` renders one `DavLockXml`;
+    `lock_discovery_element` takes `now`.
+  - `DavDirectoryEnumerator: DavResolve` pages a resolved `Self::Target`. `type Collection` and
+    `collection_at(&DavPath)` were a second resolution entry; the recursive executor resolves
+    each collection it lists once through `DavResolve::resolve`.
+
+  | Before | After |
+  | --- | --- |
+  | `plan_capabilities(declaration)` / `plan_capabilities_with_provider(&p, &target, &context)` | `plan_capabilities::<P>(declaration)` |
+  | `impl DavCapabilityProvider for P { type Profile = ..; async fn capabilities(..) }` | `impl DavCapabilityProvider for P { type Profile = ..; }`; the declaration is the product's own method |
+  | `fn metadata(&self) -> DavLivePropertyMetadata<'_>` with a quoted etag | `type Metadata = M; fn metadata(&self) -> Option<&M>` + `fn display_name(&self)` |
+  | `fn len / modified -> Result / created -> Result / is_empty / is_file` | `fn content_length / modified -> Option / created -> Option` |
+  | `DavLock { path: Box::new(p), timeout: Some(d), timeout_at, .. }` | `DavLock { path: p, timeout_at, .. }` |
+  | `lock_discovery_element(&locks, prefix)` / product `DavLockXml { timeout: lock.timeout, .. }` | `lock_discovery_element(&locks, now, prefix)` / `active_lock(&lock, now, prefix)` |
+  | `type Collection = C; fn collection_at(&path)` | `DavDirectoryEnumerator: DavResolve`; pages take `&Self::Target` |
+
 - **`aster_forge_webdav`: partial updates run in Forge through one range write; `X-Update-Range`
   moves to PATCH as sabre/dav defines it (breaking, #618)** — the random-write port had no caller
   in Forge: a declared partial update was planned and handed to the product, and
