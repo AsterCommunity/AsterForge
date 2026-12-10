@@ -280,8 +280,23 @@ async fn the_outbound_http_argument_configures_the_otlp_exporter() {
 
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_url = format!("http://{}", proxy.local_addr().unwrap());
+    // The proxy's first request head, or `None` when nothing reached it within five seconds.
     let seen = std::thread::spawn(move || {
-        let (mut stream, _) = proxy.accept().unwrap();
+        proxy.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut stream = loop {
+            match proxy.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() > deadline {
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();
@@ -294,7 +309,7 @@ async fn the_outbound_http_argument_configures_the_otlp_exporter() {
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .unwrap();
-        String::from_utf8(head).unwrap()
+        Some(String::from_utf8(head).unwrap())
     });
 
     let mut config = ObservabilityConfig::default();
@@ -309,14 +324,16 @@ async fn the_outbound_http_argument_configures_the_otlp_exporter() {
     aster_forge_metrics::MetricsRecorder::record_http_request(
         &recorder, "GET", "https", "/", 200, 0.1,
     );
-    provider
+    let flushed = provider
         .force_flush(std::time::Duration::from_secs(5))
-        .await
-        .unwrap();
+        .await;
 
     let head = seen.join().unwrap();
     assert!(
-        head.starts_with("POST http://collector.invalid/v1/metrics HTTP/1.1\r\n"),
-        "{head}"
+        head.as_deref().is_some_and(
+            |head| head.starts_with("POST http://collector.invalid/v1/metrics HTTP/1.1\r\n")
+        ),
+        "the export went through the product's proxy: {head:?} (flush: {flushed:?})"
     );
+    flushed.unwrap();
 }
