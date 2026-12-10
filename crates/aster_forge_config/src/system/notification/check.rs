@@ -12,12 +12,10 @@ use crate::{
     system::{AsyncConfigStore, SyncRuntimeConfig},
 };
 
-use super::message::{
-    ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
-};
+use super::message::{ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig};
 use super::supervisor::{
-    ConfigReloadObserver, ConfigReloadReconnectPolicy, PERIODIC_CHECK, observe_config_reload,
-    report_reload_failure, report_reload_success,
+    ConfigReloadObserver, ConfigReloadReconnectPolicy, ConfigReloadSource, ConfigReloadStatus,
+    PERIODIC_CHECK, observe_config_reload, report_reload_failure, report_reload_success,
 };
 
 /// The longest wait between two periodic checks of a config-sync subscription ([`ConfigCheck`]).
@@ -133,16 +131,15 @@ where
     let started = Instant::now();
     let result = reload(ConfigReloadMessage::new(
         config.namespace.clone(),
-        config.runtime_id.as_str(),
+        config.runtime_id.clone(),
         keys,
-        ConfigNotificationSource::Other(PERIODIC_CHECK.to_string()),
     ))
     .await;
     observe_config_reload(
         observer,
-        PERIODIC_CHECK,
+        ConfigReloadSource::PeriodicCheck,
         ConfigReloadDecision::Reloaded,
-        if result.is_ok() { "ok" } else { "error" },
+        ConfigReloadStatus::of(&result),
         changed_keys,
         started,
     );

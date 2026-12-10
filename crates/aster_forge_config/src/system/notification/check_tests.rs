@@ -2,11 +2,10 @@
 //! failures, and what it costs. Time is paused, so every wait is exact.
 
 use super::tests::{
-    ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver, runtime,
+    ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver, rid, runtime,
 };
 use super::{
-    CONFIG_CHECK_INTERVAL, ConfigChangeEvent, ConfigCheck, ConfigNotificationSource,
-    ConfigReloadMessage,
+    CONFIG_CHECK_INTERVAL, ConfigCheck, ConfigReloadMessage, ConfigReloadSource, ConfigReloadStatus,
 };
 use crate::{
     ConfigCoreError, Result,
@@ -136,7 +135,7 @@ struct Subscriber {
     table: Arc<Table>,
     calls: Arc<Mutex<Calls>>,
     observer: Arc<TestReloadObserver>,
-    notifications: broadcast::Sender<ConfigChangeEvent>,
+    notifications: broadcast::Sender<ConfigReloadMessage>,
     shutdown: CancellationToken,
     logs: CapturedLogs,
     task: tokio::task::JoinHandle<Result<()>>,
@@ -205,12 +204,11 @@ impl Subscriber {
     /// Another instance's notification for `key`, handled.
     async fn notify(&self, key: &str) {
         self.notifications
-            .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+            .send(ConfigReloadMessage::new(
                 TEST_NAMESPACE,
-                "remote",
+                rid("remote"),
                 [key],
-                ConfigNotificationSource::Api,
-            )))
+            ))
             .unwrap();
         sleep(Duration::from_millis(1)).await;
     }
@@ -263,16 +261,18 @@ async fn a_change_without_a_notification_is_applied_within_the_interval() {
         assert_eq!(calls.reconciles, 1, "only the changed keys are reloaded");
         assert_eq!(calls.reloads[0].namespace, TEST_NAMESPACE);
         assert_eq!(
-            calls.reloads[0].source,
-            ConfigNotificationSource::Other("periodic_check".to_string())
+            calls.reloads[0].origin_runtime_id,
+            rid("local"),
+            "the check's reload carries this process's own id"
         );
     }
     let observations = subscriber.observer.snapshot();
     assert_eq!(observations.len(), 1);
-    assert_eq!(observations[0].source, "periodic_check");
+    assert_eq!(observations[0].source, ConfigReloadSource::PeriodicCheck);
+    assert_eq!(observations[0].source.as_label(), "periodic_check");
     assert_eq!(
         (observations[0].status, observations[0].changed_keys),
-        ("ok", 3)
+        (ConfigReloadStatus::Ok, 3)
     );
 
     sleep(CONFIG_CHECK_INTERVAL * 5).await;

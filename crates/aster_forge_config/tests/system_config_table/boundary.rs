@@ -111,6 +111,13 @@ enum Failure {
     Commit,
 }
 
+/// The runtime id of the instance that writes in these tests.
+fn writer() -> aster_forge_utils::id::RuntimeId {
+    static WRITER: std::sync::LazyLock<aster_forge_utils::id::RuntimeId> =
+        std::sync::LazyLock::new(aster_forge_utils::id::RuntimeId::generate);
+    WRITER.clone()
+}
+
 /// The write-boundary state on a migrated database: a fresh table with seeded rows, the product's
 /// audit table and a runtime snapshot of the rows.
 struct WriteFixture<'a> {
@@ -227,9 +234,8 @@ impl<'a> WriteFixture<'a> {
         notifier
             .publish_reload(ConfigReloadMessage::new(
                 aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
-                "writer",
+                writer(),
                 [key],
-                ConfigNotificationSource::Api,
             ))
             .await?;
         Ok(saved)
@@ -532,12 +538,11 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
             .now_or_never()
             .expect("published")
             .expect("event"),
-        ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+        ConfigReloadMessage::new(
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
-            "writer",
-            ["ttl"],
-            ConfigNotificationSource::Api
-        ))
+            writer(),
+            ["ttl"]
+        )
     );
     assert!(subscription.recv().now_or_never().is_none());
 
@@ -565,12 +570,11 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
             .now_or_never()
             .expect("published")
             .expect("event"),
-        ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+        ConfigReloadMessage::new(
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
-            "writer",
-            ["restart_ttl"],
-            ConfigNotificationSource::Api
-        )),
+            writer(),
+            ["restart_ttl"]
+        ),
         "the reload names the restart-only key"
     );
 

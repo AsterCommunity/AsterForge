@@ -9,14 +9,10 @@ mod supervisor;
 
 pub use check::{CONFIG_CHECK_INTERVAL, ConfigCheck};
 pub use config::{
-    CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS, ConfigSyncConfig, ConfigSyncEndpoint,
-    build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
+    ConfigSyncBackend, ConfigSyncConfig, ConfigSyncEndpoint, UnknownConfigSyncBackend,
+    build_config_sync_runtime,
 };
-pub use message::{
-    ConfigChangeEvent, ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage,
-    ConfigReloadWorkerConfig, decode_config_reload_transport_payload,
-    handle_config_reload_notification,
-};
+pub use message::{ConfigReloadDecision, ConfigReloadMessage};
 #[cfg(feature = "redis-pubsub")]
 pub use notifier::RedisConfigChangeNotifier;
 pub use notifier::{
@@ -24,8 +20,8 @@ pub use notifier::{
 };
 pub use runtime::ConfigSyncRuntime;
 pub use supervisor::{
-    ConfigReloadObservation, ConfigReloadObserver, ConfigReloadSubscription,
-    ConfigSyncConnectionObservation, ConfigSyncConnectionObserver,
+    ConfigReloadObservation, ConfigReloadObserver, ConfigReloadSource, ConfigReloadStatus,
+    ConfigReloadSubscription,
 };
 
 #[cfg(test)]

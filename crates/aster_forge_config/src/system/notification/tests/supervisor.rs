@@ -65,7 +65,7 @@ async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconcil
     assert!(
         observations
             .iter()
-            .all(|observation| observation.backoff_seconds == 0.0)
+            .all(|observation| observation.backoff.is_zero())
     );
 
     shutdown.cancel();
@@ -90,9 +90,8 @@ async fn reload_supervisor_subscribes_before_reconcile_to_close_startup_race() {
                 reconcile_notifier
                     .publish_reload(ConfigReloadMessage::new(
                         TEST_NAMESPACE,
-                        "node-b",
+                        rid("node-b"),
                         ["during_reconcile"],
-                        ConfigNotificationSource::Api,
                     ))
                     .await
             }
@@ -149,12 +148,11 @@ async fn lagged_subscription_reconnects_and_reconciles_without_reload_observatio
                 if attempt == 0 {
                     for key in ["first", "second"] {
                         lag_sender
-                            .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+                            .send(ConfigReloadMessage::new(
                                 TEST_NAMESPACE,
-                                "node-b",
+                                rid("node-b"),
                                 [key],
-                                ConfigNotificationSource::Api,
-                            )))
+                            ))
                             .expect("lag test subscription should still exist");
                     }
                 }
@@ -373,12 +371,11 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
     .await
     .unwrap();
     sender
-        .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+        .send(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-b",
+            rid("node-b"),
             ["feature"],
-            ConfigNotificationSource::Api,
-        )))
+        ))
         .unwrap();
 
     timeout(Duration::from_secs(1), async {

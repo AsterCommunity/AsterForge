@@ -39,14 +39,11 @@ pub use migrations::{legacy, migrations};
 #[cfg(feature = "redis-pubsub")]
 pub use notification::RedisConfigChangeNotifier;
 pub use notification::{
-    CONFIG_CHECK_INTERVAL, CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS,
-    ConfigChangeEvent, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
-    ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation,
-    ConfigReloadObserver, ConfigReloadSubscription, ConfigReloadWorkerConfig, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncConnectionObserver, ConfigSyncEndpoint,
-    ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
-    build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
-    decode_config_reload_transport_payload, handle_config_reload_notification,
+    CONFIG_CHECK_INTERVAL, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
+    ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation, ConfigReloadObserver,
+    ConfigReloadSource, ConfigReloadStatus, ConfigReloadSubscription, ConfigSyncBackend,
+    ConfigSyncConfig, ConfigSyncEndpoint, ConfigSyncRuntime, InMemoryConfigNotifier,
+    SharedConfigChangeNotifier, UnknownConfigSyncBackend, build_config_sync_runtime,
 };
 pub use record::{PresentedSystemConfig, SystemConfigEntry};
 pub use registry::{

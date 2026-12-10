@@ -1,4 +1,6 @@
-use aster_forge_events::EventConnectionState;
+use aster_forge_events::{
+    EventConnectionObservation, EventConnectionObserver, EventConnectionState,
+};
 use aster_forge_logging::{EscapedChain, FailureEdge};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use async_trait::async_trait;
@@ -13,7 +15,7 @@ use crate::{ConfigCoreError, Result};
 
 use super::check::{ConfigCheck, PeriodicCheck};
 use super::message::{
-    ConfigChangeEvent, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
+    ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
     handle_config_reload_notification,
 };
 use super::notifier::{ConfigChangeNotifier, ConfigNotification, SharedConfigChangeNotifier};
@@ -22,13 +24,12 @@ use super::notifier::{ConfigChangeNotifier, ConfigNotification, SharedConfigChan
 /// without one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigReloadObservation {
-    /// Source label suitable for low-cardinality metrics: `pubsub` for a notification,
-    /// `periodic_check` for a change the stored-configuration check found.
-    pub source: &'static str,
+    /// What started the reload.
+    pub source: ConfigReloadSource,
     /// Handling decision.
     pub decision: ConfigReloadDecision,
     /// Whether the handling path succeeded.
-    pub status: &'static str,
+    pub status: ConfigReloadStatus,
     /// Number of changed keys advertised by the reload hint.
     pub changed_keys: u64,
     /// Time spent handling this notification.
@@ -37,9 +38,9 @@ pub struct ConfigReloadObservation {
 
 impl ConfigReloadObservation {
     fn new(
-        source: &'static str,
+        source: ConfigReloadSource,
         decision: ConfigReloadDecision,
-        status: &'static str,
+        status: ConfigReloadStatus,
         changed_keys: usize,
         duration_seconds: f64,
     ) -> Self {
@@ -53,23 +54,51 @@ impl ConfigReloadObservation {
     }
 }
 
-/// Low-cardinality observation emitted for config-sync connection transitions.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConfigSyncConnectionObservation {
-    /// Connection lifecycle state.
-    pub state: EventConnectionState,
-    /// One-based reconnect attempt number, or zero outside reconnect attempts.
-    pub reconnect_attempt: u32,
-    /// Planned backoff for a reconnect attempt, or zero for other states.
-    pub backoff_seconds: f64,
+/// What started a reload, for [`ConfigReloadObservation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigReloadSource {
+    /// A reload notification from another instance.
+    Notification,
+    /// A change the stored-configuration check found ([`ConfigCheck`]).
+    PeriodicCheck,
 }
 
-impl ConfigSyncConnectionObservation {
-    fn new(state: EventConnectionState, reconnect_attempt: u32, backoff: Duration) -> Self {
-        Self {
-            state,
-            reconnect_attempt,
-            backoff_seconds: backoff.as_secs_f64(),
+impl ConfigReloadSource {
+    /// The stable, low-cardinality metrics label: `pubsub` or `periodic_check`.
+    #[must_use]
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Notification => "pubsub",
+            Self::PeriodicCheck => PERIODIC_CHECK,
+        }
+    }
+}
+
+/// Whether a reload succeeded, for [`ConfigReloadObservation`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigReloadStatus {
+    /// The reload callback succeeded, or the notification was ignored.
+    Ok,
+    /// The reload callback failed.
+    Error,
+}
+
+impl ConfigReloadStatus {
+    /// The stable metrics label: `ok` or `error`.
+    #[must_use]
+    pub const fn as_label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Error => "error",
+        }
+    }
+
+    /// `Ok` for a success, `Error` for a failure.
+    pub(super) const fn of<T, E>(result: &std::result::Result<T, E>) -> Self {
+        if result.is_ok() {
+            Self::Ok
+        } else {
+            Self::Error
         }
     }
 }
@@ -89,26 +118,9 @@ where
     }
 }
 
-/// Receives config-sync connection lifecycle observations.
-pub trait ConfigSyncConnectionObserver: Send + Sync {
-    /// Records one connection transition.
-    fn observe_config_sync_connection(&self, observation: ConfigSyncConnectionObservation);
-}
-
-impl<F> ConfigSyncConnectionObserver for F
-where
-    F: Fn(ConfigSyncConnectionObservation) + Send + Sync,
-{
-    fn observe_config_sync_connection(&self, observation: ConfigSyncConnectionObservation) {
-        self(observation);
-    }
-}
-
 /// The `subscription` of the config reload subscription's `event_subscription` span.
 const CONFIG_RELOAD_SUBSCRIPTION: &str = "config_reload";
-/// The observation source of a notification.
-const PUBSUB: &str = "pubsub";
-/// The observation source, message source and log `operation` of the stored-configuration check.
+/// The observation label and log `operation` of the stored-configuration check.
 pub(super) const PERIODIC_CHECK: &str = "periodic_check";
 
 pub(super) type ConfigReloadReconnectPolicy = aster_forge_events::EventReconnectPolicy;
@@ -169,7 +181,7 @@ pub struct ConfigReloadSubscription<'a, R, F> {
     reconcile: R,
     reload: F,
     reload_observer: Option<&'a dyn ConfigReloadObserver>,
-    connection_observer: Option<&'a dyn ConfigSyncConnectionObserver>,
+    connection_observer: Option<&'a dyn EventConnectionObserver>,
 }
 
 impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
@@ -199,7 +211,7 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
     }
 
     /// Reports each transport connection transition to `observer`.
-    pub fn connection_observer(mut self, observer: &'a dyn ConfigSyncConnectionObserver) -> Self {
+    pub fn connection_observer(mut self, observer: &'a dyn EventConnectionObserver) -> Self {
         self.connection_observer = Some(observer);
         self
     }
@@ -280,12 +292,7 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
             };
             let operation = match update {
                 Some(aster_forge_events::EventSubscriptionUpdate::Connection(observation)) => {
-                    observe_config_sync_connection(
-                        self.connection_observer,
-                        observation.state,
-                        observation.reconnect_attempt,
-                        observation.backoff,
-                    );
+                    observe_config_sync_connection(self.connection_observer, observation);
                     if !matches!(
                         observation.state,
                         EventConnectionState::Connected | EventConnectionState::Recovered
@@ -304,14 +311,14 @@ impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
                     }
                     continue;
                 }
-                Some(aster_forge_events::EventSubscriptionUpdate::Item(
-                    ConfigChangeEvent::Reload(message),
-                )) => process_config_reload_message(
-                    &self.config,
-                    message,
-                    &mut self.reload,
-                    self.reload_observer,
-                ),
+                Some(aster_forge_events::EventSubscriptionUpdate::Item(message)) => {
+                    process_config_reload_message(
+                        &self.config,
+                        message,
+                        &mut self.reload,
+                        self.reload_observer,
+                    )
+                }
                 None => return Ok(()),
             };
             let Some(result) = await_config_callback(&shutdown, operation).await else {
@@ -399,9 +406,9 @@ where
         Ok(ConfigReloadDecision::Reloaded) => {
             observe_config_reload(
                 observer,
-                PUBSUB,
+                ConfigReloadSource::Notification,
                 ConfigReloadDecision::Reloaded,
-                "ok",
+                ConfigReloadStatus::Ok,
                 changed_keys,
                 started,
             );
@@ -414,7 +421,14 @@ where
             decision @ (ConfigReloadDecision::IgnoredNamespace
             | ConfigReloadDecision::IgnoredOrigin),
         ) => {
-            observe_config_reload(observer, PUBSUB, *decision, "ok", changed_keys, started);
+            observe_config_reload(
+                observer,
+                ConfigReloadSource::Notification,
+                *decision,
+                ConfigReloadStatus::Ok,
+                changed_keys,
+                started,
+            );
             aster_forge_logging::debug!(
                 decision = decision.as_label(),
                 changed_keys,
@@ -425,9 +439,9 @@ where
             // The caller reports the error, edge-triggered across its retries.
             observe_config_reload(
                 observer,
-                PUBSUB,
+                ConfigReloadSource::Notification,
                 ConfigReloadDecision::Reloaded,
-                "error",
+                ConfigReloadStatus::Error,
                 changed_keys,
                 started,
             );
@@ -445,17 +459,16 @@ pub(super) fn config_reload_reconnect_delay(
 }
 
 fn observe_config_sync_connection(
-    observer: Option<&dyn ConfigSyncConnectionObserver>,
-    state: EventConnectionState,
-    reconnect_attempt: u32,
-    backoff: Duration,
+    observer: Option<&dyn EventConnectionObserver>,
+    observation: EventConnectionObservation,
 ) {
+    let EventConnectionObservation {
+        state,
+        reconnect_attempt,
+        backoff,
+    } = observation;
     if let Some(observer) = observer {
-        observer.observe_config_sync_connection(ConfigSyncConnectionObservation::new(
-            state,
-            reconnect_attempt,
-            backoff,
-        ));
+        observer.observe_event_connection(observation);
     }
     // The event supervisor reports the outage once, in its `event_subscription` span (WARN at the
     // first failure, INFO at recovery): these transitions are DEBUG only.
@@ -514,9 +527,9 @@ pub(super) fn report_reload_success(edge: &FailureEdge) {
 
 pub(super) fn observe_config_reload(
     observer: Option<&dyn ConfigReloadObserver>,
-    source: &'static str,
+    source: ConfigReloadSource,
     decision: ConfigReloadDecision,
-    status: &'static str,
+    status: ConfigReloadStatus,
     changed_keys: usize,
     started: Instant,
 ) {
@@ -539,7 +552,7 @@ impl<N> aster_forge_events::EventSubscriptionSource for ConfigNotifierSubscripti
 where
     N: ConfigChangeNotifier + ?Sized,
 {
-    type Item = ConfigChangeEvent;
+    type Item = ConfigReloadMessage;
     type Subscription = ConfigNotification;
     type Error = ConfigCoreError;
 

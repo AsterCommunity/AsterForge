@@ -1798,6 +1798,34 @@ cutover: stop old instances before the new one migrates. (#139)
   - `SyncRuntimeConfig::new` and `Default` are removed: the cache is made only by
     `load_at_startup`. A test's empty cache is
     `SyncRuntimeConfig::load_at_startup(Vec::new()).into_config()`.
+  - One reload path, `ConfigSyncRuntime::reload_subscription` with its check and reconcile
+    (#455): `ConfigReloadWorkerConfig`, `handle_config_reload_notification` and
+    `ConfigSyncRuntime::worker_config` are no longer public, and
+    `decode_config_reload_transport_payload` is removed (use `ConfigReloadMessage::decode`).
+  - `ConfigSyncRuntime` has two constructors, `new(namespace, runtime_id, notifier)` and
+    `disabled(namespace, runtime_id)`, and `build_config_sync_runtime(config, namespace,
+    runtime_id)` takes the process's runtime id: the runtime id is an
+    `aster_forge_utils::id::RuntimeId` everywhere, `ConfigReloadMessage.origin_runtime_id`
+    included (decoding validates it). Removed: `ConfigSyncRuntime::{disabled_for_test,
+    with_notifier_for_test, disabled_with_runtime_id}` and
+    `build_config_sync_runtime_with_runtime_id`. Tests pass `RuntimeId::generate()`.
+  - A reload message has no `source`: `ConfigNotificationSource` is removed (no receiver read
+    it), `publish_reload(keys)` takes only the keys, and `ConfigNotification::recv` returns the
+    `ConfigReloadMessage` (`ConfigChangeEvent`, an enum of one variant, is removed). Drive's
+    `Other("storage_topology")` / `Other("user_policy_group")` and every `Api` / `Cli` argument go.
+  - `[config_sync].backend` is `ConfigSyncBackend { Disabled, Redis }`: exactly `"disabled"` (the
+    default) or `"redis"`. Any other value, including `""` and `"none"`, which were read as
+    disabled, refuses startup with `config_sync.backend must be "disabled" or "redis"` (the value
+    is never quoted). `CONFIG_SYNC_BACKEND_DISABLED`, `CONFIG_SYNC_BACKEND_REDIS` and
+    `ConfigSyncConfig::default_backend` are removed.
+  - Observations: `ConfigReloadObservation.source` and `.status` are the enums
+    `ConfigReloadSource { Notification, PeriodicCheck }` and `ConfigReloadStatus { Ok, Error }`
+    (their `as_label()` gives the old `pubsub` / `periodic_check` and `ok` / `error`). The
+    connection observer is `aster_forge_events::EventConnectionObserver` with
+    `EventConnectionObservation` (`backoff` is a `Duration`); `ConfigSyncConnectionObservation`
+    and `ConfigSyncConnectionObserver` are removed.
+  - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
+    `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,

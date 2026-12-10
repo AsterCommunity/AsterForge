@@ -1,9 +1,10 @@
+use super::ConfigReloadMessage;
 use super::supervisor::ConfigReloadReconnectPolicy;
+use super::tests::rid;
 use super::tests::{
     OTHER_NAMESPACE, ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestConnectionObserver,
     TestReloadObserver, quiet_check, runtime,
 };
-use super::{ConfigChangeEvent, ConfigNotificationSource, ConfigReloadMessage};
 use crate::{ConfigCoreError, Result};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use std::sync::{
@@ -92,7 +93,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(store: Arc<Store>, senders: &[broadcast::Sender<ConfigChangeEvent>]) -> Self {
+    fn start(store: Arc<Store>, senders: &[broadcast::Sender<ConfigReloadMessage>]) -> Self {
         let notifier = Arc::new(ScriptedConfigNotifier::new(
             senders.iter().cloned().map(SubscribeStep::Channel),
         ));
@@ -160,18 +161,17 @@ async fn tick(milliseconds: u64) {
 }
 
 fn send(
-    sender: &broadcast::Sender<ConfigChangeEvent>,
+    sender: &broadcast::Sender<ConfigReloadMessage>,
     namespace: ReverseDns,
     origin: &str,
     keys: &[&str],
 ) {
     sender
-        .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+        .send(ConfigReloadMessage::new(
             namespace,
-            origin,
+            rid(origin),
             keys.iter().copied(),
-            ConfigNotificationSource::Api,
-        )))
+        ))
         .unwrap();
 }
 

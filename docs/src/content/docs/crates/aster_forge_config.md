@@ -434,7 +434,7 @@ let saved = aster_forge_db::transaction::with_transaction(
 ).await?;
 // with_transaction 返回成功时，写入与审计已经提交。
 runtime_config.apply(decode_runtime_row(saved.clone())?);
-config_sync.publish_reload([saved.key], aster_forge_config::system::ConfigNotificationSource::Api).await?;
+config_sync.publish_reload([saved.key]).await?;
 ```
 
 值已经校验由类型证明：`upsert_in` / `upsert` 只收 registry 造的 `StorageValue`，把它的文本原样存下；registry 另外提供记录元数据。需要原子写入与审计时用 `upsert_in` 并传入产品事务；`upsert` 在 store 自己的连接上开一个事务，不包含产品审计。
@@ -837,16 +837,11 @@ let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中
 ```rust
 const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
 
-let message = ConfigReloadMessage::new(
-    PRODUCT_NAMESPACE,
-    runtime_id,
-    ["site_name"],
-    ConfigNotificationSource::Api,
-);
+let message = ConfigReloadMessage::new(PRODUCT_NAMESPACE, runtime_id, ["site_name"]);
 notifier.publish_reload(message).await?;
 ```
 
-收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
+消息只有 namespace、发出它的实例（`origin_runtime_id: RuntimeId`）和变化的 key。原来的 `source`（`ConfigNotificationSource`）没有接收方读过，已删除（#613）；`ConfigNotification::recv` 直接返回 `ConfigReloadMessage`，不再包一层只有一个变体的 `ConfigChangeEvent`。收到通知的进程应该从权威存储重新加载配置，而不是信任消息里的旧值。这个设计避免 pub/sub 丢包、乱序或 stale payload 直接覆盖本地快照。
 
 `publish_reload` 在没有订阅者时返回 `Ok`：配置变更本身已经成功，单进程部署不起订阅 worker 是合法形态（Redis PUBLISH 对零接收者本来也不报错，两种 notifier 语义一致）。
 
@@ -858,31 +853,25 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 如果产品需要完整订阅循环，优先使用：
 
-- `CONFIG_SYNC_BACKEND_DISABLED`
-- `CONFIG_SYNC_BACKEND_REDIS`
+- `ConfigSyncBackend`（`Disabled` / `Redis`）
 - `ConfigSyncConfig`
 - `ConfigSyncEndpoint`
-- `ConfigSyncRuntime`
-- `build_config_sync_runtime(config, namespace)`
-- `build_config_sync_runtime_with_runtime_id(config, namespace, runtime_id)`
-- `decode_config_reload_transport_payload(payload)`
-- `ConfigReloadObservation`
+- `ConfigSyncRuntime`（`new(namespace, runtime_id, notifier)` / `disabled(namespace, runtime_id)`）
+- `build_config_sync_runtime(config, namespace, runtime_id)`
+- `ConfigReloadObservation`（`ConfigReloadSource`、`ConfigReloadStatus`）
 - `ConfigReloadObserver`
-- `ConfigSyncConnectionObservation`
-- `ConfigSyncConnectionObserver`
-- `ConfigReloadWorkerConfig`
-- `handle_config_reload_notification()`
+- `aster_forge_events::EventConnectionObservation` / `EventConnectionObserver`（连接状态观测）
 - `ConfigCheck` / `CONFIG_CHECK_INTERVAL`
 - `ConfigSyncRuntime::reload_subscription(check, reconcile, reload)` → `ConfigReloadSubscription`
 
 常规产品接入应该直接持有 `ConfigSyncRuntime`。它把 namespace、进程级 runtime ID、backend notifier、reload 发布和订阅 worker 绑定在一起，产品侧只需要：
 
-1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()`、`ConfigReloadMessage.namespace` 和 `ConfigReloadWorkerConfig.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。
-2. 本地配置写入成功后调用 `runtime.publish_reload(keys, ConfigNotificationSource::Api).await`。
+1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE, runtime_id)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()` 和 `ConfigReloadMessage.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。`runtime_id` 是进程启动时生成一次的 `RuntimeId`（与 runtime lease 的 owner、mail outbox 的 `claimed_by` 同一个值），消息里的 `origin_runtime_id` 也是 `RuntimeId`，解码时校验。
+2. 本地配置写入成功后调用 `runtime.publish_reload(keys).await`。
 3. 后台任务中运行唯一的订阅入口 `runtime.reload_subscription(check, reconcile, reload)`，可选 `.reload_observer(..)` / `.connection_observer(..)`，最后 `.run(shutdown).await`。三个参数都是必填的，所以没有不带定期检查和自愈的订阅：`check` 是 `ConfigCheck { store, cache }`，供下面的定期检查使用，`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig`；`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload` 处理真实 pub/sub 通知和检查发现的变化，并可以按 `replace` 返回的变更做精细缓存失效。
-4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `ConfigSyncConnectionObservation` 映射到产品 recorder。
+4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `aster_forge_events::EventConnectionObservation` 映射到产品 recorder。
 
-产品侧如果需要构造静态配置或测试数据，优先使用 `CONFIG_SYNC_BACKEND_DISABLED` 和 `CONFIG_SYNC_BACKEND_REDIS`，不要在各仓库散写 backend 字符串。
+`[config_sync].backend` 是 `ConfigSyncBackend`：只接受 `"disabled"`（默认）和 `"redis"`。其他任何值（包括原来被当成关闭的 `""` 和 `"none"`、大小写或空格不同的写法）读取配置时就拒绝启动，错误是 `config_sync.backend must be "disabled" or "redis"`，不含配置里的值（#613）。产品构造静态配置或测试数据时用 `ConfigSyncBackend::Disabled` / `ConfigSyncBackend::Redis`。
 
 `ConfigSyncConfig.endpoint` 是 untagged `ConfigSyncEndpoint`，两种写法都是正常配置：完整的 Redis URL 字符串，
 或者用结构化模式写原始凭据：
@@ -903,11 +892,11 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 结构化 endpoint 的 username/password 只用于反序列化与连接构造；再次序列化配置时仅保留
 `base_url`，避免 Secret 被写入配置快照或管理接口输出。
 
-`build_config_sync_runtime_with_runtime_id(...)` 只在产品已有稳定进程 ID 或测试需要固定 origin 过滤时使用。普通服务用 `build_config_sync_runtime(...)` 生成 process-level runtime ID。
+`ConfigSyncRuntime` 只有两个构造函数（#613）：`new(namespace, runtime_id, notifier)` 和 `disabled(namespace, runtime_id)`，测试用 `RuntimeId::generate()` 和 `InMemoryConfigNotifier`。原来的 `disabled_for_test`、`with_notifier_for_test`、`disabled_with_runtime_id` 和 `build_config_sync_runtime_with_runtime_id` 已删除。
 
-底层 `ConfigReloadWorkerConfig`、`handle_config_reload_notification()` 和 `decode_config_reload_transport_payload()` 仍然保留给 transport adapter 或测试使用；普通产品不应该自己拼 reload message、notifier subscribe、namespace 过滤或 backend match。
+唯一的 reload 路径是 `ConfigSyncRuntime::reload_subscription`（带检查和 reconcile，#455）。原来公开的 `ConfigReloadWorkerConfig`、`handle_config_reload_notification()`、`ConfigSyncRuntime::worker_config()` 是一条不带检查和 reconcile 的 reload 路径，已改为 crate 私有；只转发 `ConfigReloadMessage::decode` 的 `decode_config_reload_transport_payload()` 已删除。
 
-这组 API 负责统一静态 config shape、backend factory、runtime ID 生成、namespace/topic 默认值、过滤 namespace、忽略本进程发出的消息、调用产品传入的 reload 回调。底层通过 `aster_forge_events::supervise_event_subscription()` 在订阅建立失败或运行中断线后使用有界指数退避和 50%-100% 抖动自动重连；重连等待、正在建立订阅和接收循环都响应 shutdown cancellation。
+这组 API 负责统一静态 config shape、backend factory、namespace/topic 默认值、过滤 namespace、忽略本进程发出的消息、调用产品传入的 reload 回调。底层通过 `aster_forge_events::supervise_event_subscription()` 在订阅建立失败或运行中断线后使用有界指数退避和 50%-100% 抖动自动重连；重连等待、正在建立订阅和接收循环都响应 shutdown cancellation。
 
 "断线"覆盖三类事件，supervisor 对它们统一走"观测 `disconnected` → 退避 → 重新订阅 → reconcile"的路径：
 
@@ -923,7 +912,7 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 
 - 一次检查结束到下一次开始最多等待 `CONFIG_CHECK_INTERVAL`（180 秒，每次取 80%-100% 抖动），不管 transport 是否连接。数据库可读、worker 没有在执行其他回调时，已提交但没有通知的修改最迟在这个时间（加上读取和 reload 的耗时）内生效。
 - 每次检查是一条读取全部配置行的查询，再和进程内的 `cache` 比较：`SyncRuntimeConfig::replace` 会报告的 key 才算变化。新增、修改和删除都能发现；只有 `updated_at` / `updated_by` 变化、或要等重启才生效的修改不算。改动已生效、随后被撤销而撤销的通知丢失时也能发现。不用 `MAX(updated_at)`：删除不留时间戳，行的时间又来自写入实例的时钟，可能落后于其他实例。
-- 有变化时用变化的 key 调用一次 `reload` 回调（`source` 是 `Other("periodic_check")`，origin 是本实例的 runtime ID），不调用全量 `reconcile`。没有变化时不调用任何回调。
+- 有变化时用变化的 key 调用一次 `reload` 回调（origin 是本实例的 runtime ID），不调用全量 `reconcile`。没有变化时不调用任何回调。
 - `cache` 必须原样保存所有配置行；过滤或改写过的缓存每次检查都会有差异，每次都会 reload。
 - 收到某个 key 的通知后全量加载，也会让其他 key 丢失的修改生效，之后的检查就看不到差异。所以派生缓存要按 `replace` 返回的变更失效（或用会自己比较配置的派生值），不能只看 `message.keys`。
 - 检查也看不到派生状态本身。要在 `replace` 之后从 `cache` 构建派生状态，并和 `replace` 放在同一把锁里；否则并发的本地写入可能让派生状态比 `cache` 更旧。
@@ -933,17 +922,18 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 reload 或 reconcile 读取失败后，supervisor 保留一个待校准状态并重试全量 `reconcile`，无需新通知或重连。读取重试与 transport 重连分别计数，使用相同的 250ms 起始、30s 上限和 50%-100% 抖动；连续通知不会推迟既有重试或重置退避。只有全量 reconcile 成功才清除待校准状态，后续单个 key 的 reload 成功不能证明此前遗漏的配置和派生缓存全部恢复。恢复连接时成功的 reconcile 也会清除既有重试。
 
 重试始终在原有 worker 内串行执行，不创建额外后台任务。shutdown 会中断重试等待及正在执行的 reload/reconcile future；产品回调必须允许取消、重复读取和部分工作完成后的再次执行。重试不会伪造 transport 连接状态，reconcile 不产生 pub/sub reload 观测。
-Forge 不假设 transport 只能是 Redis；后续 RabbitMQ、NATS 或其他 broker 可以实现同一个 `ConfigChangeNotifier` 边界，并通过 `EventSubscriptionSource` 接入共享 supervisor 和 `build_config_sync_runtime()` 的 backend 分支。
 
-transport adapter 接收到原始 payload 时，应该先调用 `decode_config_reload_transport_payload(payload)`。解析失败只记录 warning 并继续监听，不应该让一个 malformed message 杀掉订阅 worker。
+transport 收到的原始 payload 用 `ConfigReloadMessage::decode` 解码。解析失败只记录 warning 并继续监听，不让一个 malformed message 杀掉订阅 worker。
 
 ### Reload 观测
 
 `ConfigReloadObservation` 是 reload worker 发出的低基数观测事件。它包含：
 
-- `source`：`pubsub`（收到通知）或 `periodic_check`（定期检查发现变化；没有变化时不产生观测）。
+- `source`：`ConfigReloadSource::Notification`（收到通知，标签 `pubsub`）或 `PeriodicCheck`（定期检查发现变化，标签 `periodic_check`；没有变化时不产生观测）。
 - `decision`：`reloaded`、`ignored_namespace` 或 `ignored_origin`。
-- `status`：`ok` 或 `error`。
+- `status`：`ConfigReloadStatus::Ok` 或 `Error`（标签 `ok` / `error`）。
+
+三个字段都是枚举，`as_label()` 给出稳定的 metrics 标签。连接状态的观测直接用 `aster_forge_events` 的 `EventConnectionObservation` 和 `EventConnectionObserver`（`backoff` 是 `Duration`），config 不再有自己的翻版（#613）。
 - `changed_keys`：消息中声明的 key 数量，不包含 key 名称。
 - `duration_seconds`：处理该通知的耗时。
 
@@ -954,20 +944,20 @@ Forge 不直接依赖 `aster_forge_metrics`，避免 config crate 反向绑定�
 let metrics = state.metrics().clone();
 let reload_observer = move |observation: aster_forge_config::system::ConfigReloadObservation| {
     metrics.record_config_reload(
-        observation.source,
+        observation.source.as_label(),
         observation.decision.as_label(),
-        observation.status,
+        observation.status.as_label(),
         observation.changed_keys,
         observation.duration_seconds,
     );
 };
 let connection_metrics = state.metrics().clone();
 let connection_observer =
-    move |observation: aster_forge_config::system::ConfigSyncConnectionObservation| {
+    move |observation: aster_forge_events::EventConnectionObservation| {
         connection_metrics.record_config_sync_connection(
             observation.state.as_label(),
             observation.reconnect_attempt,
-            observation.backoff_seconds,
+            observation.backoff.as_secs_f64(),
         );
     };
 

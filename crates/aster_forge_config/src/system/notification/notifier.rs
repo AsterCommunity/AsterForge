@@ -4,9 +4,7 @@ use tokio::sync::broadcast;
 
 use crate::{ConfigNotificationError, Result};
 
-#[cfg(feature = "redis-pubsub")]
-use super::message::decode_config_reload_transport_payload;
-use super::message::{ConfigChangeEvent, ConfigReloadMessage};
+use super::message::ConfigReloadMessage;
 
 /// Subscription returned by config notifiers.
 pub struct ConfigNotification {
@@ -14,13 +12,13 @@ pub struct ConfigNotification {
 }
 
 enum ConfigNotificationReceiver {
-    InMemory(broadcast::Receiver<ConfigChangeEvent>),
+    InMemory(broadcast::Receiver<ConfigReloadMessage>),
     #[cfg(feature = "redis-pubsub")]
     Redis(aster_forge_events::RedisEventSubscription),
 }
 
 impl ConfigNotification {
-    pub(super) fn new(receiver: broadcast::Receiver<ConfigChangeEvent>) -> Self {
+    pub(super) fn new(receiver: broadcast::Receiver<ConfigReloadMessage>) -> Self {
         Self {
             receiver: ConfigNotificationReceiver::InMemory(receiver),
         }
@@ -38,7 +36,7 @@ impl ConfigNotification {
     /// # Errors
     ///
     /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the notifier subscription cannot receive the next event.
-    pub async fn recv(&mut self) -> Result<ConfigChangeEvent> {
+    pub async fn recv(&mut self) -> Result<ConfigReloadMessage> {
         match &mut self.receiver {
             ConfigNotificationReceiver::InMemory(receiver) => receiver
                 .recv()
@@ -50,8 +48,8 @@ impl ConfigNotification {
                     .receive()
                     .await
                     .map_err(ConfigNotificationError::Redis)?;
-                match decode_config_reload_transport_payload(&payload) {
-                    Ok(event) => return Ok(event),
+                match ConfigReloadMessage::decode(&payload) {
+                    Ok(message) => return Ok(message),
                     Err(error) => {
                         aster_forge_logging::warn!(
                             error = &error as &dyn std::error::Error,
@@ -80,7 +78,7 @@ pub type SharedConfigChangeNotifier = Arc<dyn ConfigChangeNotifier>;
 /// In-memory notifier for single-process deployments and tests.
 #[derive(Debug, Clone)]
 pub struct InMemoryConfigNotifier {
-    pub(super) sender: broadcast::Sender<ConfigChangeEvent>,
+    pub(super) sender: broadcast::Sender<ConfigReloadMessage>,
 }
 
 impl InMemoryConfigNotifier {
@@ -105,7 +103,7 @@ impl ConfigChangeNotifier for InMemoryConfigNotifier {
         // notification nobody is listening to is not an error: the change itself
         // already succeeded, and single-process deployments may legitimately run
         // without a subscription worker.
-        let _ = self.sender.send(ConfigChangeEvent::Reload(message));
+        let _ = self.sender.send(message);
         Ok(())
     }
 
