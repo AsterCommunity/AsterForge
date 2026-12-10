@@ -193,11 +193,12 @@ crate::define_config_registry! {
 async fn recorded_store(
     log: &std::sync::Arc<aster_forge_db::testing::statement_log::StatementLog>,
 ) -> SystemConfigStore {
-    let handles = aster_forge_db::Database::connect(&aster_forge_db::DatabaseConfig {
+    let handles = aster_forge_db::DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
-    })
+    }
+    .opener()
     .metrics(log.clone())
     .open()
     .await
