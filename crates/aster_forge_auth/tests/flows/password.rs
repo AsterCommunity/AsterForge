@@ -11,11 +11,11 @@ use super::admin::{LIFETIMES, administer, find_account, notices, sessions, sign_
 use super::reset::{confirm_reset, reset_link, signs_in};
 use super::*;
 
-const CURRENT: &str = "the current password";
-const NEW: &str = "a brand new password";
+pub(super) const CURRENT: &str = "the current password";
+pub(super) const NEW: &str = "a brand new password";
 
 /// Gives `id` the password [`CURRENT`].
-async fn with_password(world: &World, id: i64) {
+pub(super) async fn with_password(world: &World, id: i64) {
     let hash = hasher().hash_password(CURRENT).await.expect("hash");
     world
         .db
@@ -28,7 +28,7 @@ async fn with_password(world: &World, id: i64) {
 }
 
 /// The proof of the live session of `token`, as a product builds it per request.
-async fn proof(sessions: &Sessions, token: &str) -> PasswordChangeProof {
+pub(super) async fn proof(sessions: &Sessions, token: &str) -> PasswordChangeProof {
     let live = sessions
         .live(token)
         .await
@@ -38,7 +38,7 @@ async fn proof(sessions: &Sessions, token: &str) -> PasswordChangeProof {
 }
 
 /// Changes the password from the session of `token`, with `current` and `new`.
-async fn change(
+pub(super) async fn change(
     flows: &AccountFlows<Hooks>,
     sessions: &Sessions,
     token: &str,
@@ -48,7 +48,7 @@ async fn change(
     change_by(flows, sessions, &proof(sessions, token).await, current, new).await
 }
 
-async fn change_by(
+pub(super) async fn change_by(
     flows: &AccountFlows<Hooks>,
     sessions: &Sessions,
     proof: &PasswordChangeProof,

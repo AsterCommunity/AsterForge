@@ -279,10 +279,10 @@ impl AccountStore {
         hash: &PasswordHash,
     ) -> Result<()> {
         let (id, at) = (held.account().id(), held.locked_at());
-        rows::admin::write(
+        rows::flow_writes::write(
             &held.auth().transaction(),
             id,
-            &rows::admin::RowWrite::OwnPassword(hash),
+            &rows::flow_writes::RowWrite::OwnPassword(hash),
             at,
         )
         .await?;

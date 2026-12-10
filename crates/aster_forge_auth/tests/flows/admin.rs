@@ -46,7 +46,7 @@ pub(super) async fn sessions(world: &World) -> Sessions {
         .expect("sessions")
 }
 
-async fn budget(world: &World) -> SecondFactorBudget {
+pub(super) async fn budget(world: &World) -> SecondFactorBudget {
     let limiter = GcraLimiter::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
         RedisEvictionPolicy::RequireNoEviction,

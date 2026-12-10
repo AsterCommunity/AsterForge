@@ -7,7 +7,7 @@ use aster_forge_validation::identity::username::Username;
 use super::held::sealed::HoldsAccount as _;
 use super::holds::{self, Claim};
 use super::model::{AccountStatus, EmailStanding};
-use super::rows::admin::{self as rows, RowWrite};
+use super::rows::flow_writes::{self as rows, RowWrite};
 use super::{AccountStore, AdminHeld, DeletedAccount, DeletedHeld, Result};
 use crate::credentials::PasswordHash;
 

@@ -33,7 +33,8 @@ pub enum PasswordChange {
         /// How long to wait.
         retry_after: Duration,
     },
-    /// The new password is the current one. Nothing was checked or written.
+    /// The new password is the current one, as typed: the two inputs are compared before the
+    /// current one is checked. Nothing was checked or written.
     SamePassword,
     /// The new password is longer than the verifier's password limit. Nothing was written.
     PasswordTooLong,
@@ -87,10 +88,12 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// restricted to a password change (after an administrator's "require a change" or a
     /// temporary password) uses it too, and goes on unrestricted. Before any lock:
     ///
-    /// 1. the new password differs from `current` ([`PasswordChange::SamePassword`]);
-    /// 2. `current` is the account's password, checked by the product's verifier with its backoff
+    /// 1. the new password differs from `current`, as typed ([`PasswordChange::SamePassword`]);
+    /// 2. the session's sign-in is recent, read without a lock ([`PasswordChange::SignInAgain`]):
+    ///    a stale or stolen session spends none of the owner's sign-in backoff and no hash;
+    /// 3. `current` is the account's password, checked by the product's verifier with its backoff
     ///    and one hash, as a sign-in would;
-    /// 3. the new one is hashed by the verifier, within its password limit (the one new-password
+    /// 4. the new one is hashed by the verifier, within its password limit (the one new-password
     ///    path, shared with the reset and the temporary password).
     ///
     /// Then one transaction under the account's lock (`lock_session` with `Recency::Recent`: the
@@ -146,8 +149,18 @@ impl<H: AccountHooks> Inner<H> {
         lifetimes: TokenLifetimes,
         context: &H::Context,
     ) -> Result<PasswordChange, FlowError<H::Error>> {
+        // The plaintexts: the current one is checked only afterwards.
         if request.current == request.new {
             return Ok(PasswordChange::SamePassword);
+        }
+        // Before the password check: a stale or stolen session spends none of the owner's
+        // sign-in backoff, and no hash. The lock judges it again.
+        if !self
+            .accounts
+            .signed_in_recently_unlocked(self.db(), request.proof)
+            .await?
+        {
+            return Ok(PasswordChange::SignInAgain);
         }
         let Some(account) = self
             .accounts

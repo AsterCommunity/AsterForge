@@ -118,6 +118,38 @@ impl AccountStore {
     }
 }
 
+#[cfg(feature = "flows")]
+impl AccountStore {
+    /// Whether the session `by` proves was signed in recently, read without a lock on the clock
+    /// read without one: the check before work that costs the owner (a password checked against
+    /// the sign-in backoff), so a stale or stolen session is told to sign in again for free. The
+    /// lock judges it again ([`Self::lock_session`]).
+    pub(crate) async fn signed_in_recently_unlocked<P: SessionKind>(
+        &self,
+        conn: &impl sea_orm::ConnectionTrait,
+        by: &P,
+    ) -> Result<bool> {
+        use sea_orm::EntityTrait as _;
+        let session = by.proven();
+        let Some(row) = crate::accounts::entity::session::Entity::find_by_id(
+            session.session.as_str().to_owned(),
+        )
+        .one(conn)
+        .await?
+        else {
+            return Ok(false);
+        };
+        if row.account_id != session.account.get() || row.revoked_at.is_some() {
+            return Ok(false);
+        }
+        let now = self
+            .clock
+            .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
+            .map_err(crate::accounts::AccountStoreError::Clock)?;
+        Ok(is_recent(row.signed_in_at, now))
+    }
+}
+
 /// The session row of `session`, locked after the account's lock, if it is a live browser
 /// session of `account` at `now`: not revoked, not expired, of the account's current version. A
 /// bearer session (a launcher's) never acts as one.
