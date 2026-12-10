@@ -878,12 +878,42 @@ fn rfc4918_15_8_lockdiscovery_lists_each_lock_with_its_root() {
         DavLockScope::Exclusive,
         DavTreeDepth::Zero,
     );
-    let discovery = lock_discovery_element(&[lock], PREFIX)
+    let discovery = lock_discovery_element(&[lock], memory::NOW, PREFIX)
         .to_bytes()
         .expect("lockdiscovery XML");
     let discovery = String::from_utf8(discovery).expect("UTF-8 lockdiscovery XML");
     assert!(discovery.contains("/webdav/a.txt"));
     assert!(discovery.contains("urn:uuid:lock"));
+}
+
+/// RFC 4918 §14.29: `DAV:timeout` is "the number of seconds remaining before a lock expires",
+/// computed from the stored expiry and the lock port's clock: never a stored duration that goes
+/// stale, zero once the expiry has passed, `Infinite` without one.
+#[test]
+fn rfc4918_14_29_lockdiscovery_renders_the_seconds_remaining() {
+    let mut lock = held(
+        "urn:uuid:lock",
+        "/a.txt",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    );
+    lock.timeout_at = Some(memory::NOW + Duration::from_hours(1));
+    let render = |lock: &aster_forge_webdav::ports::backend::DavLock, now| {
+        String::from_utf8(
+            lock_discovery_element(std::slice::from_ref(lock), now, PREFIX)
+                .to_bytes()
+                .expect("lockdiscovery XML"),
+        )
+        .expect("UTF-8 lockdiscovery XML")
+    };
+    let ten_minutes_in = render(&lock, memory::NOW + Duration::from_mins(10));
+    assert!(ten_minutes_in.contains("Second-3000"), "{ten_minutes_in}");
+    let expired = render(&lock, memory::NOW + Duration::from_hours(2));
+    assert!(expired.contains("Second-0"), "{expired}");
+    lock.timeout_at = None;
+    let infinite = render(&lock, memory::NOW);
+    assert!(infinite.contains("Infinite"), "{infinite}");
 }
 
 /// RFC 4918 §6.1 and §7.4: a lock covers its root, and a depth-infinity lock every descendant.

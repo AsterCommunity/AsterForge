@@ -71,11 +71,10 @@ pub fn held(
 ) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(DavPath::new(root).expect("lock root")),
+        path: DavPath::new(root).expect("lock root"),
         creator: DavPrincipalId::new(creator),
         owner: None,
         timeout_at: Some(NOW + Duration::from_hours(1)),
-        timeout: Some(Duration::from_hours(1)),
         scope,
         depth,
     }
@@ -377,7 +376,7 @@ impl Memory {
             })
         {
             return Err(DavLockError::Conflict {
-                lock_root: (*conflict.path).clone(),
+                lock_root: conflict.path.clone(),
             });
         }
         if self.locks.lock().expect("locks").len() >= self.lock_limit {
@@ -396,11 +395,10 @@ impl Memory {
         };
         let lock = DavLock {
             token,
-            path: Box::new(path),
+            path,
             creator: Some(request.creator().clone()),
             owner: request.owner().cloned(),
             timeout_at: Some(NOW + request.timeout()),
-            timeout: Some(request.timeout()),
             scope: request.scope(),
             depth: request.depth(),
         };
@@ -438,7 +436,6 @@ impl Memory {
             .find(|lock| lock.token == renewal.token())
             .ok_or(DavLockError::TokenMismatch)?;
         lock.timeout_at = Some(NOW + renewal.timeout());
-        lock.timeout = Some(renewal.timeout());
         Ok(lock.clone())
     }
 

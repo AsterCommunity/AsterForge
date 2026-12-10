@@ -289,11 +289,10 @@ fn principal(value: &str) -> DavPrincipal {
 fn lock(root: &str, token: &str, creator: Option<&str>) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(path(root)),
+        path: path(root),
         creator: creator.map(id),
         owner: None,
         timeout_at: Some(NOW + Duration::from_secs(1)),
-        timeout: None,
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }

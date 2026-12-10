@@ -239,11 +239,10 @@ impl DavLockSystem for TestLockSystem {
 fn lock(path: &str, token: &str) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(DavPath::new(path).expect("test lock path should be valid")),
+        path: DavPath::new(path).expect("test lock path should be valid"),
         creator: None,
         owner: None,
         timeout_at: None,
-        timeout: Some(Duration::from_mins(1)),
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }

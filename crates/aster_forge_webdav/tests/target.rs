@@ -291,11 +291,10 @@ impl<T: DavTarget> DavLockSystem for Locks<T> {
             Ok(DavLockAcquireResult {
                 lock: DavLock {
                     token: TOKEN.to_owned(),
-                    path: Box::new(request.target().path().clone()),
+                    path: request.target().path().clone(),
                     creator: Some(request.creator().clone()),
                     owner: None,
                     timeout_at: None,
-                    timeout: Some(request.timeout()),
                     scope: request.scope(),
                     depth: request.depth(),
                 },
@@ -366,11 +365,10 @@ fn alice() -> DavPrincipal {
 fn alices_lock(root: &str) -> DavLock {
     DavLock {
         token: TOKEN.to_owned(),
-        path: Box::new(path(root)),
+        path: path(root),
         creator: Some(DavPrincipalId::new("alice").expect("principal id")),
         owner: None,
         timeout_at: None,
-        timeout: None,
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }
