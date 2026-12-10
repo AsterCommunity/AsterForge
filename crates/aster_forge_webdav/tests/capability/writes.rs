@@ -182,19 +182,20 @@ impl DavWriteSystem for NoRanges {
     }
 }
 
-/// Declares the partial updates of `writes` with a write port that has no range write.
-struct NoRangeProvider(DavWriteCapabilities);
+/// Declares one partial update, through the one profile wrapper `P`, with a write port that has
+/// no range write.
+struct NoRangeProvider<P>(DavWriteCapabilities, PhantomData<fn() -> P>);
 
-impl DavPartialPutSupport for NoRangeProvider {
+impl<P> DavPartialPutSupport for NoRangeProvider<P> {
     type Writes = NoRanges;
 }
 
-impl DavPrivateUpdateRangeSupport for NoRangeProvider {
+impl<P> DavPrivateUpdateRangeSupport for NoRangeProvider<P> {
     type Writes = NoRanges;
 }
 
-impl DavCapabilityProvider for NoRangeProvider {
-    type Profile = DavWithPrivateUpdateRange<DavWithPartialPut<DavNonDavProfile>>;
+impl<P: DavCapabilityProfile<Self>> DavCapabilityProvider for NoRangeProvider<P> {
+    type Profile = P;
 
     fn capabilities(
         &self,
@@ -210,33 +211,42 @@ impl DavCapabilityProvider for NoRangeProvider {
     }
 }
 
+fn plan_without_range_write<P: DavCapabilityProfile<NoRangeProvider<P>>>(
+    writes: DavWriteCapabilities,
+) -> Result<
+    aster_forge_webdav::discovery::capability::DavCapabilitySnapshot,
+    DavCapabilityEvaluationError,
+> {
+    futures::executor::block_on(plan_capabilities_with_provider(
+        &NoRangeProvider::<P>(writes, PhantomData),
+        &DavCapabilityTarget::new(DavPath::new("/file").expect("path"), false),
+        &DavCapabilityContext::default(),
+    ))
+}
+
 /// Fail fast: a partial update whose write port has no range write (`RangeHandle =
 /// DavNoRangeWrite`) is refused when it is declared, with an error that says what to implement,
-/// never answered 405 or 500 by every request that uses it.
+/// never answered 405 or 500 by every request that uses it. Each mechanism is checked through its
+/// own profile wrapper.
 #[test]
 fn a_partial_update_without_a_range_write_is_refused_when_declared() {
-    let plan = |writes| {
-        futures::executor::block_on(plan_capabilities_with_provider(
-            &NoRangeProvider(writes),
-            &DavCapabilityTarget::new(DavPath::new("/file").expect("path"), false),
-            &DavCapabilityContext::default(),
-        ))
+    let partial_put = DavWriteCapabilities {
+        partial_put: DavPartialPutCapability::ContentRangeBytes {
+            precondition: DavWritePrecondition::Optional,
+        },
+        ..DavWriteCapabilities::default()
     };
-    for writes in [
-        DavWriteCapabilities {
-            partial_put: DavPartialPutCapability::ContentRangeBytes {
-                precondition: DavWritePrecondition::Optional,
-            },
-            ..DavWriteCapabilities::default()
+    let update_range = DavWriteCapabilities {
+        private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
+            precondition: DavWritePrecondition::Optional,
         },
-        DavWriteCapabilities {
-            private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
-                precondition: DavWritePrecondition::Optional,
-            },
-            ..DavWriteCapabilities::default()
-        },
+        ..DavWriteCapabilities::default()
+    };
+    for error in [
+        plan_without_range_write::<DavWithPartialPut<DavNonDavProfile>>(partial_put),
+        plan_without_range_write::<DavWithPrivateUpdateRange<DavNonDavProfile>>(update_range),
     ] {
-        let error = plan(writes).expect_err("no range write");
+        let error = error.expect_err("no range write");
         assert_eq!(
             error,
             DavCapabilityEvaluationError::Plan(
