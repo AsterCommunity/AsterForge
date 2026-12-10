@@ -258,7 +258,7 @@ pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .metrics(log.clone())
     .open()
     .await

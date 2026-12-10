@@ -11,7 +11,7 @@ use std::time::Instant;
 /// `use aster_forge_db::ExecuteSql`.
 ///
 /// `SeaORM` reports `execute_raw` and its query methods to the metric callback that
-/// [`config.connect().metrics(..)`](crate::DatabaseOpen::metrics) installs, but not
+/// [`config.opener().metrics(..)`](crate::DatabaseOpen::metrics) installs, but not
 /// `ConnectionTrait::execute_unprepared`, and it keeps that callback private. `ExecuteSql` is
 /// the one way Forge runs SQL text, on any `ConnectionTrait`: a connection, a transaction
 /// (`DatabaseTransaction`, [`TransactionRef`](crate::transaction::TransactionRef)) or a

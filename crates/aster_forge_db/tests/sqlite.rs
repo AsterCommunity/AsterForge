@@ -13,7 +13,7 @@ use tokio::time::{Duration, timeout};
 /// Opens the writer only, as these tests need a bare connection.
 async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
     config
-        .connect()
+        .opener()
         .open()
         .await
         .map(|handles| handles.writer().clone())
@@ -50,7 +50,7 @@ async fn pool_metrics_read_native_snapshot_without_inventing_reader() {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .metrics(recorder.clone())
     .open()
     .await

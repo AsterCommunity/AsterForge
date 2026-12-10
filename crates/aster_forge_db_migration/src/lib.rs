@@ -58,7 +58,6 @@ pub use product::name_key::{
 pub use product::plain_identifier::is_plain_identifier;
 pub use product::refusal_report::{REFUSAL_REPORT_LINES, RefusalReport};
 pub use product::search::{
-    SqliteFtsConfig, ensure_postgres_extension, execute_sqlite_statements,
+    SqliteFtsConfig, create_sqlite_fts, drop_sqlite_fts, ensure_postgres_extension,
     mysql_fulltext_index_sql, postgres_drop_index, postgres_trigram_index,
-    sqlite_fts_down_statements, sqlite_fts_up_statements,
 };

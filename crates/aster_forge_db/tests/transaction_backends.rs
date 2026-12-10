@@ -25,7 +25,7 @@ use tokio::task::LocalSet;
 /// Opens the writer only, as these tests need a bare connection.
 async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
     config
-        .connect()
+        .opener()
         .open()
         .await
         .map(|handles| handles.writer().clone())

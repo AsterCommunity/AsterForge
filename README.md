@@ -147,7 +147,7 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 // clock the `ForgeReady` carries, and the product keeps a clone for its own reads.
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
-let db = config.database.connect().open().await?;
+let db = config.database.opener().open().await?;
 
 let forge = ForgeMigrations::new()
     .extend(aster_forge_runtime::migrations())

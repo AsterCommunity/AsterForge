@@ -71,7 +71,7 @@ async fn mysql_below_the_minimum_is_refused_at_open() {
             pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
             retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
         }
-        .connect()
+        .opener()
         .open(),
     )
     .await
@@ -96,7 +96,7 @@ async fn mysql_at_the_minimum_opens() {
             pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
             retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
         }
-        .connect()
+        .opener()
         .open(),
     )
     .await
@@ -137,7 +137,7 @@ async fn mariadb_without_its_suffix_is_refused_at_open() {
             pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
             retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
         }
-        .connect()
+        .opener()
         .open(),
     )
     .await

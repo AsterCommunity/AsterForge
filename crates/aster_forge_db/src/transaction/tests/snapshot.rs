@@ -19,7 +19,7 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         retry_count: 0,
     };
     let mut handles = cfg
-        .connect()
+        .opener()
         .open()
         .await
         .expect("sqlite writer should connect");

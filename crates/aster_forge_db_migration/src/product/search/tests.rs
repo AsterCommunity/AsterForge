@@ -97,37 +97,65 @@ fn postgres_identifiers_escape_quotes_without_losing_valid_names() {
     assert!(sql.contains("\"idx\"\"; SELECT 1; --\""));
 }
 
-/// A failed statement returns the driver's own error, with its classification, not a
-/// `DbErr::Custom` string; the context goes to a WARN line (#611).
+/// The FTS5 probe refuses an `SQLite` without FTS5, or older than the `trigram` tokenizer, and
+/// names what is missing (#611).
+#[test]
+fn fts5_refusal_names_what_is_missing() {
+    assert_eq!(fts5_refusal(true, "3.34.0"), None);
+    assert_eq!(fts5_refusal(true, "3.46.1"), None);
+    assert_eq!(fts5_refusal(true, "4.0"), None);
+    let no_fts5 = fts5_refusal(false, "3.46.1").expect("refused");
+    assert!(no_fts5.contains("ENABLE_FTS5"), "{no_fts5}");
+    assert!(no_fts5.contains("3.46.1"), "{no_fts5}");
+    for old in ["3.33.9", "3.8", "unknown"] {
+        let refusal = fts5_refusal(true, old).expect("refused");
+        assert!(refusal.contains("3.34.0"), "{refusal}");
+        assert!(refusal.contains(old), "{refusal}");
+    }
+}
+
+/// On the bundled `SQLite`, the probe passes and the search is created and backfilled; a failed
+/// statement then returns the driver's own error, with its classification, never a
+/// `DbErr::Custom` or `DbErr::Migration` string (#611).
 #[cfg(feature = "sqlite")]
 #[tokio::test]
-async fn a_failed_sqlite_statement_keeps_the_driver_error() {
-    use aster_forge_logging::test_support::CapturedLogs;
+async fn create_sqlite_fts_creates_and_passes_driver_errors_through() {
+    use aster_forge_db::ExecuteSql as _;
 
     let db = sea_orm_migration::sea_orm::Database::connect("sqlite::memory:")
         .await
         .unwrap();
+    db.execute_sql("CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT)")
+        .await
+        .unwrap();
+    db.execute_sql("INSERT INTO files (id, name) VALUES (1, 'alpha')")
+        .await
+        .unwrap();
     let manager = SchemaManager::new(&db);
-    let logs = CapturedLogs::new();
-    let error = logs
-        .capture_future(execute_sqlite_statements(
-            &manager,
-            [
-                "CREATE TABLE t (id INTEGER)".to_owned(),
-                "CREATE TABLE t (id INTEGER)".to_owned(),
-            ],
-            "the operator's next step",
+    let columns = ["name"];
+    create_sqlite_fts(&manager, &[config(&columns)])
+        .await
+        .expect("the bundled SQLite has FTS5 and trigram");
+    let found = db
+        .query_one_raw(sea_orm_migration::sea_orm::Statement::from_string(
+            sea_orm_migration::sea_orm::DatabaseBackend::Sqlite,
+            "SELECT rowid FROM files_name_fts WHERE files_name_fts MATCH 'lph'",
         ))
         .await
-        .unwrap_err();
-    assert!(!matches!(error, DbErr::Custom(_)), "{error:?}");
+        .unwrap();
+    assert!(found.is_some(), "the backfill indexed the existing row");
+
+    let missing = SqliteFtsConfig {
+        source_table: "missing_table",
+        virtual_table: "missing_fts",
+        ..config(&columns)
+    };
+    let error = create_sqlite_fts(&manager, &[missing]).await.unwrap_err();
     assert!(
-        !error.to_string().contains("the operator's next step"),
-        "{error}"
+        !matches!(error, DbErr::Custom(_) | DbErr::Migration(_)),
+        "{error:?}"
     );
-    let warned = logs
-        .events()
-        .into_iter()
-        .any(|event| event.field("context") == Some("the operator's next step"));
-    assert!(warned, "{}", logs.text());
+    drop_sqlite_fts(&manager, &[config(&columns)])
+        .await
+        .expect("dropped");
 }

@@ -61,7 +61,7 @@ async fn assert_rejected_login(url: &str, user: &str, password: &str, code: Driv
     };
     config.retry_count = 0;
     let error = config
-        .connect()
+        .opener()
         .open()
         .await
         .expect_err("the login is refused");

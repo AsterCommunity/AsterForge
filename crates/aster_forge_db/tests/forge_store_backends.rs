@@ -127,7 +127,7 @@ async fn pool(url: &str) -> DatabaseConnection {
         pool_size: 4,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .open()
     .await
     .map(|handles| handles.writer().clone())
@@ -331,7 +331,7 @@ async fn assert_the_check_is_one_query(url: &str) {
         pool_size: 1,
         retry_count: 0,
     })
-    .connect()
+    .opener()
     .metrics(log.clone())
     .open()
     .await
