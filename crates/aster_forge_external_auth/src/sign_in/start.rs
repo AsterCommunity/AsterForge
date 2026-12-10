@@ -3,7 +3,7 @@
 
 use aster_forge_auth::AuthConnection;
 use aster_forge_auth::stage::Flow;
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use chrono::{DateTime, Utc};
 use rand::RngExt as _;
 
@@ -128,7 +128,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         );
         let lifetime = FlowLifetime::from_secs(LOGIN_FLOW_SECS)?;
         let flows = &self.stores.flows;
-        let expires_at = with_transaction_retry(
+        let expires_at = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| {
@@ -172,7 +172,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ) -> Result<Option<LoginCallback>, ExternalFlowError<H::Error>> {
         let state = StateHash::of(state);
         let flows = &self.stores.flows;
-        let found = with_transaction_retry(
+        let found = with_transaction_retrying(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
             |Attempt { txn, .. }| {

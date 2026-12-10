@@ -41,12 +41,12 @@ impl Default for AppConfig {
             },
             cache: aster_forge_cache::CacheConfig {
                 backend: "memory".to_string(),
-                endpoint: aster_forge_cache::CacheEndpoint::default(),
+                endpoint: aster_forge_utils::url::CredentialedUrl::default(),
                 default_ttl: 3600,
             },
             config_sync: aster_forge_config::system::ConfigSyncConfig {
                 backend: aster_forge_config::system::ConfigSyncBackend::Disabled,
-                endpoint: aster_forge_config::system::ConfigSyncEndpoint::default(),
+                endpoint: aster_forge_utils::url::CredentialedUrl::default(),
             },
             logging: aster_forge_logging::LoggingConfig::default(),
             // Prometheus is opt-in, as in Aster products: an omitted section and an empty

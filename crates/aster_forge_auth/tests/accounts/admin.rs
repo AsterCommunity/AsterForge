@@ -230,7 +230,7 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
         .expect("session")
         .expect("not SQLite");
     let holder = connections.pop().expect("holder");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
@@ -246,7 +246,7 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
         async move { administer(&waiter, &store, &Actor::Session(&bobs), target).await }
     });
     wait_for_lock_waiter(&db, &[observed], &mut acting, "the administrator waits").await;
-    let probe = aster_forge_db::transaction::begin(&prober)
+    let probe = aster_forge_db::transaction::begin_write(&prober)
         .await
         .expect("begin");
     probe

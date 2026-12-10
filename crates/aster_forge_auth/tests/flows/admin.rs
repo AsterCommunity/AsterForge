@@ -262,6 +262,10 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
     assert!(account.has_password() && account.must_change_password());
     assert_eq!(account.session_version().value(), 2);
     assert!(
+        matches!(account.standing(), EmailStanding::Proven { .. }),
+        "still proven"
+    );
+    assert!(
         matches!(
             confirm_reset(&flows, &link, "a password of my own").await,
             aster_forge_auth::flows::PasswordReset::LinkNotValid
@@ -320,6 +324,38 @@ pub(super) async fn a_temporary_password_ends_the_reset_links(backend: Backend) 
             AccountEvent::AdministrationRefused(AdminAction::TemporaryPassword),
         ]
     );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A temporary password vouches for no address: the standing stays. An account awaiting
+/// activation still can't sign in; activate it in the same batch.
+pub(super) async fn a_temporary_password_keeps_the_standing(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let hash = temporary_password(&world).await;
+    let (flows, _worker) = world.flows();
+    for (id, seeded, standing) in [
+        (4, "awaiting_activation", EmailStanding::AwaitingActivation),
+        (5, "assumed", EmailStanding::Assumed),
+    ] {
+        seed(&world.db, id, seeded, "active").await;
+        assert_eq!(
+            administer(
+                &world,
+                &flows,
+                id,
+                AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
+            )
+            .await,
+            (AdminOutcome::Done, true)
+        );
+        assert_eq!(
+            find_account(&world, id).await.standing(),
+            standing,
+            "{seeded}"
+        );
+    }
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

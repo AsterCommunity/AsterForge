@@ -8,9 +8,9 @@
 //! Cache groups have their own rules (see `groups`).
 
 use crate::{
-    CacheBackend, CacheBackendFailurePolicy, CacheEndpoint, CacheError, CacheEvent, CacheGroup,
-    CacheMetrics, GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady,
-    GcraSource, GcraStartupError, GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason,
+    CacheBackend, CacheBackendFailurePolicy, CacheError, CacheEvent, CacheGroup, CacheMetrics,
+    GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource,
+    GcraStartupError, GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason,
     RedisEvictionPolicy, Result, backend::memory::MemoryCache,
 };
 use aster_forge_redis::RedisDriverError;
@@ -97,39 +97,17 @@ struct RedisCacheInner<R> {
 }
 
 impl RedisCache {
-    /// The Redis cache [`create_cache`](crate::create_cache) builds: `failure_policy` decides
-    /// what a Redis that does not answer the first `PING` does.
-    pub(crate) async fn from_endpoint(
-        endpoint: &CacheEndpoint,
+    /// The Redis cache [`create_cache`](crate::create_cache) builds at `endpoint` (the
+    /// `cache.endpoint` setting): the client and its connection manager, which connects on the
+    /// first command and reconnects by itself, then the first `PING` (see
+    /// [`RedisCacheInner::first_contact`]), whose failure `failure_policy` decides about.
+    pub(crate) async fn open(
+        endpoint: &aster_forge_utils::url::CredentialedUrl,
         default_ttl: u64,
         metrics: CacheMetrics,
         failure_policy: CacheBackendFailurePolicy,
     ) -> Result<Self> {
-        let endpoint = match endpoint {
-            CacheEndpoint::Url(url) => aster_forge_redis::RedisEndpoint::Url(url.clone()),
-            CacheEndpoint::Credentials {
-                base_url,
-                username,
-                password,
-            } => aster_forge_redis::RedisEndpoint::Credentials {
-                base_url: base_url.clone(),
-                username: username.clone(),
-                password: password.clone(),
-            },
-        };
-        Self::open(&endpoint, default_ttl, metrics, failure_policy).await
-    }
-
-    /// Builds the client and its connection manager, which connects on the first command and
-    /// reconnects by itself, then sends the first `PING` (see
-    /// [`RedisCacheInner::first_contact`]).
-    async fn open(
-        endpoint: &aster_forge_redis::RedisEndpoint,
-        default_ttl: u64,
-        metrics: CacheMetrics,
-        failure_policy: CacheBackendFailurePolicy,
-    ) -> Result<Self> {
-        let client = aster_forge_redis::client(endpoint)?;
+        let client = aster_forge_redis::client(endpoint, "cache.endpoint")?;
         let conn = aster_forge_redis::connection_manager(client, REDIS_CACHE_CONNECTION_POLICY)?;
         let mut inner =
             RedisCacheInner::new(RedisConnectionManager::new(conn), default_ttl, metrics);

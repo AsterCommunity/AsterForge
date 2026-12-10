@@ -128,7 +128,7 @@ pub(super) async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) 
         connections.pop().expect("one"),
         connections.pop().expect("two"),
     );
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding

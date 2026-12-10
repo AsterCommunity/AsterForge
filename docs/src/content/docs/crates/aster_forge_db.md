@@ -16,7 +16,7 @@ title: "aster_forge_db"
 - `DbHandles` 管理读写连接并在 shutdown 时关闭。
 - transient 数据库错误重试。
 - SeaORM 查询分页、排序、全文搜索条件复用。
-- 事务 helper：提交副作用（`with_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
+- 事务 helper：提交副作用（`with_transaction_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
 - Forge 自有表的 store 构造机制（`ForgeStore`、`ForgeReady`、`SchemaPreflight`）。
 
 不适合放在这里的内容：
@@ -94,7 +94,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 核心类型：
 
 - `DatabaseConfig::opener()` 返回的 builder `DatabaseOpen`
-- `DatabaseConfig`、`DatabaseConfigInput`、`DatabaseUrl`
+- `DatabaseConfig`、`DatabaseConfigInput`（URL 类型是 `aster_forge_utils::url::CredentialedUrl`）
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
 - `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`）和 `DbPoolMetric`
@@ -190,7 +190,7 @@ db.execute_unprepared_sql(
   共享的 clippy 禁用清单会在 aster-automation 合入对应条目后强制这一点（aster-automation#15）。
 - `aster_forge_test` 在 `aster_forge_db` 之下，不能依赖它；它的管理连接（建库、删库）用 `execute_raw`，不记指标。
 
-`DatabaseConfig` 从产品配置段 `DatabaseConfigInput::resolve` 得到（见下一节），或者直接写结构体字面量（#611 起没有 `new` / `with_credentials` 构造函数）。`url` 是 `DatabaseUrl`：完整 URL 是正常的写法，凭据要自己 percent-encode：
+`DatabaseConfig` 从产品配置段 `DatabaseConfigInput::resolve` 得到（见下一节），或者直接写结构体字面量（#611 起没有 `new` / `with_credentials` 构造函数）。`url` 是 `aster_forge_utils::url::CredentialedUrl`：完整 URL 是正常的写法，凭据要自己 percent-encode：
 
 ```rust
 let config = aster_forge_db::DatabaseConfig {
@@ -205,11 +205,11 @@ let writer = config.opener().open().await?;
 userinfo，原始凭据不需要 trim 或预编码：
 
 ```rust
-let url = aster_forge_db::DatabaseUrl::credentials(
-    "postgres://db.example:5432/app?sslmode=require",
-    Some("app-user".to_string()),
-    Some(raw_password),
-);
+let url = aster_forge_utils::url::CredentialedUrl::Credentials {
+    base_url: "postgres://db.example:5432/app?sslmode=require".into(),
+    username: Some("app-user".to_string()),
+    password: Some(raw_password),
+};
 ```
 
 ### 作为产品配置段
@@ -218,11 +218,11 @@ let url = aster_forge_db::DatabaseUrl::credentials(
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `url` | `None` | `Option<DatabaseUrl>`；默认值属于产品（各自的 SQLite 路径） |
+| `url` | `None` | `Option<aster_forge_utils::url::CredentialedUrl>`；默认值属于产品（各自的 SQLite 路径） |
 | `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
 | `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
 
-整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `CredentialedUrl`，不是 `Option`，所以 `DatabaseConfig::opener` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
 
 ```rust
 // config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
@@ -232,13 +232,10 @@ let writer = database.opener().open().await?;
 
 `aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。
 
-`DatabaseUrl::Url` 与 `DatabaseUrl::Credentials` 是互斥模式；完整 URL 不会再次编码。
-`DatabaseUrl` 支持 untagged serde，因此产品配置可以继续使用字符串 URL，或使用包含
-`base_url`、username/password 的结构化输入。结构化输入再次序列化时只保留 `base_url`，
-不会输出原始凭据。
+URL 是 `aster_forge_utils::url::CredentialedUrl`（见 `aster_forge_utils` 文档，#626 取代了 `DatabaseUrl`）：`Url` 与 `Credentials` 是互斥模式，完整 URL 不会再次编码；untagged serde，产品配置可以继续使用字符串 URL，或使用包含 `base_url`、username/password 的结构化输入；再次序列化时只保留 `base_url`，不会输出原始凭据。
 SQLite 继续使用完整 URL 模式，路径和 reader/writer pool 行为不变。结构化配置错误在进入
 retry loop 前返回 `DbConfigProblem`（`validate`、`resolve` 直接返回它，`open` 包在 `DbOpenError::Config` 里）：`EmptyUrl`、`BaseUrl`（base URL
-接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`、`UnsupportedUrlScheme`、`BackendNotCompiled`、`TlsNotCompiled`。`DatabaseUrl` 的 `Debug` 会脱敏，但产品仍然不能
+接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`、`UnsupportedUrlScheme`、`BackendNotCompiled`、`TlsNotCompiled`。`CredentialedUrl` 的 `Debug` 会脱敏，但产品仍然不能
 记录解析后含凭据的 URL 或把它放进 health detail。
 
 使用 `aster_forge_runtime::AsterRuntime` component 模式的产品用 `aster_forge_runtime` 的 `db` feature 把数据库句柄注册成 runtime component（`aster_forge_runtime::database_component_after(...)`，见 `aster_forge_runtime` 文档“数据库组件”）。生命周期适配器在 runtime 一侧，这样 L0 的 db 不依赖 runtime（RFC 0001，#180）。
@@ -261,7 +258,7 @@ db_handles.close().await?;
 
 模块：`retry`
 
-Forge 只重试整个事务：`transaction::with_transaction_retry` / `with_effects_retry`（见「事务」一节）重放完整的
+Forge 只重试整个事务：`transaction::with_transaction_retrying` / `with_transaction_effects_retrying`（见「事务」一节）重放完整的
 `begin -> callback -> commit`，并分类 commit 结果，结果未知时从不重放。不再有单语句重试的公开 API（#611 删掉了
 `with_retry`、它的 `attempt_timeout` 和 `DbError::Timeout`）：事务里逐语句重跑会落在 autocommit 上，产生部分写入；
 幂等的单语句由产品自己决定是否重试。启动时的连接在 crate 内部重试（`operation = "connect"`、`"connect_reader"`），
@@ -373,7 +370,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 
 - 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。`DriverError::new`
   把 `DbErr::Conn` 和 `DbErr::ConnectionAcquire` 一律记为 `DriverStage::Connect`（`is_retryable()` 为真），
-  不论发生在连接、`transaction::begin` 还是 `rollback`。
+  不论发生在连接、`transaction::begin_write` 还是 `rollback`。
 - `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
   语句中途时，语句可能已经执行，重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
   重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）在批次中途断线时保留整批、退避重写。`COMMIT` 已经发出
@@ -464,7 +461,7 @@ for chunk in models.chunks(rows.get()) {
 手动事务边界直接返回 `DbError`：
 
 ```rust
-let txn = aster_forge_db::transaction::begin(db).await?;
+let txn = aster_forge_db::transaction::begin_write(db).await?;
 repository::write(&txn, input).await?;
 aster_forge_db::transaction::commit(txn).await?;
 ```
@@ -478,11 +475,11 @@ use aster_forge_db::transaction;
 
 怎么选（#611 D6，`transaction` 模块文档里有六个入口的完整对照表）：
 
-- **写事务默认用 `with_transaction_retry(db, &RetryConfig::deadlock(), ..)`**（事务外还有工作时用
-  `with_effects_retry`）：PostgreSQL 和 MySQL 上任何写事务都可能被选为死锁牺牲者，它们在确知回滚后重跑整个事务。
-- `with_transaction` / `with_effects` 只用于不能跑两次的工作（提交前就向数据库外发了东西，或第一次就消耗了输入）
+- **写事务默认用 `with_transaction_retrying(db, &RetryConfig::deadlock(), ..)`**（事务外还有工作时用
+  `with_transaction_effects_retrying`）：PostgreSQL 和 MySQL 上任何写事务都可能被选为死锁牺牲者，它们在确知回滚后重跑整个事务。
+- `with_transaction` / `with_transaction_effects` 只用于不能跑两次的工作（提交前就向数据库外发了东西，或第一次就消耗了输入）
   和只读工作；死锁直接作为错误返回。
-- 多条查询必须一致的只读响应用 `with_read_snapshot`；事务要跨越一个回调时才用 `begin` + `commit` / `rollback`。
+- 多条查询必须一致的只读响应用 `with_read_snapshot`；事务要跨越一个回调时才用 `begin_write` + `commit` / `rollback`。
 
 `with_transaction` 允许回调返回产品错误类型 `E`，并只把 Forge 自己创建的事务边界错误映射成 `E`。下面的例子只示意错误映射；
 普通写入照上面的规则用 retry 形式：
@@ -507,7 +504,7 @@ let user = transaction::with_transaction(
 .await?;
 ```
 
-SQLite 上 `begin`、`with_transaction`、`with_transaction_retry`、`with_effects` 都以 `BEGIN IMMEDIATE` 开启
+SQLite 上 `begin_write`、`with_transaction`、`with_transaction_retrying`、`with_transaction_effects` 都以 `BEGIN IMMEDIATE` 开启
 事务：写事务在 BEGIN 时就拿到数据库写锁，一直持有到事务结束。
 
 - 不会出现「先读、后写」时写锁升级失败。deferred 事务先读再写，若期间另一个连接（同一文件上的另一个写池或另一个
@@ -520,7 +517,7 @@ SQLite 上 `begin`、`with_transaction`、`with_transaction_retry`、`with_effec
   一个数据库文件时。
 - PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
 
-在连接上开始事务是取消安全的：`begin`、`with_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
+在连接上开始事务是取消安全的：`begin_write`、`with_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
 savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调返回；要取消就取消整个外层边界，不要只取消内层 begin。
 两个 retry 形式只在连接上运行，因为能重跑的只有整个外层事务。
 里面要开事务的泛型函数写 `C: ConnectionTrait + BeginTransaction`（`DatabaseConnection`、`DatabaseTransaction`、migration 的
@@ -532,11 +529,11 @@ savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调
 - `with_transaction` 的回调错误是产品或子系统错误，会原样返回，不会包装成 `DbError`。
 - `with_transaction` 的错误类型需要满足 `E: From<DbError>`，这样 commit/begin 失败可以进入产品错误边界；诊断只记录阶段与分类，回调原始错误不进入日志。
 - 回调失败后 rollback 如果也失败，函数仍然返回原始回调错误，同时记录 rollback 失败日志；不要用 rollback 失败覆盖业务失败。
-- `with_transaction` 不会自动重跑回调。需要重试时用 `with_transaction_retry` / `with_effects_retry`（写事务的默认），
+- `with_transaction` 不会自动重跑回调。需要重试时用 `with_transaction_retrying` / `with_transaction_effects_retrying`（写事务的默认），
   它们只对 `should_retry` 选中、且确知已回滚的错误重跑；已经执行外部对象存储、邮件、
-  HTTP 或消息副作用的步骤必须放在事务重试边界之外（或交给 `with_effects_retry` 的 effects）。
+  HTTP 或消息副作用的步骤必须放在事务重试边界之外（或交给 `with_transaction_effects_retrying` 的 effects）。
 
-需要把完整事务边界纳入有限重试时，使用 `with_transaction_retry`。它重新执行的是完整的
+需要把完整事务边界纳入有限重试时，使用 `with_transaction_retrying`。它重新执行的是完整的
 `begin -> callback -> commit`，回调失败后会先 rollback；产品通过 `should_retry` 明确选择
 可重试的错误分类：
 
@@ -544,7 +541,7 @@ savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调
 use aster_forge_db::retry::RetryConfig;
 let config = RetryConfig::deadlock();
 use aster_forge_db::{DatabaseErrorKind, DbError};
-let file = transaction::with_transaction_retry(
+let file = transaction::with_transaction_retrying(
     db,
     &config,
     |Attempt { txn, .. }| Box::pin(async move { file_repo::create(txn, input).await }),
@@ -562,8 +559,8 @@ let file = transaction::with_transaction_retry(
 被误标为结果不确定。Forge 只提供事务机械层和错误分类，具体后端、重试种类、清理策略仍
 由产品决定。
 
-**事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retry`
-和 `with_effects_retry` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
+**事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retrying`
+和 `with_transaction_effects_retrying` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
 `pg_cancel_backend`、MySQL `KILL QUERY`；取消自己用户的会话不需要额外权限），事务失败并回滚，锁立刻释放，
 返回 `DbError::PastDeadline` 且不再重试；期限之后这次尝试一律不提交，即使回调吞掉了被取消语句的错误或在库外等待后返回 `Ok`，也回滚；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
 自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
@@ -573,7 +570,7 @@ let file = transaction::with_transaction_retry(
 
 每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
 
-所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
+所有提交入口（`commit`、`with_transaction`、`with_transaction_retrying`、`with_transaction_effects`）对提交
 失败使用同一分类：只有错误能证明事务没有提交时返回带分类的普通数据库错误，其余一律返回
 `DbError::CommitOutcomeUnknown`。能证明的情况按后端（#575）：
 
@@ -613,16 +610,17 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
   `AccountStore` 的锁 / `advance` 按值推进阶段后见证仍然可用。
 - `ConnectionTrait` 的实现是能力本身，不是转发 API：SeaORM 的查询都接受 `&impl ConnectionTrait`。每个方法
   原样返回内部事务的 future，不再装箱一层。
-- 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
-  （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
-- 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
+- 读快照不是 `InTransaction`（#622）：`with_read_snapshot` 的回调拿到 `&ReadSnapshot`，只实现 `ConnectionTrait`，
+  所以 `_in` 方法、加锁读取、`ensure_locked`、savepoint 和嵌套边界都不接受它。SQLite 上快照以 `DEFERRED` 开始、
+  不持有写锁，PostgreSQL/MySQL 上是 `READ ONLY`，在里面加锁要么什么也保护不了、要么报错。写入放在写事务里。
+- 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_transaction_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
   直接传 `txn`；`AuthConnection` 的事务里先 `let txn = auth.transaction();` 再传 `&txn`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
   旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
 - 新增 `_in` 方法用 `txn: &impl InTransaction`，不要用 `&DatabaseTransaction` 或泛型 `C: ConnectionTrait`。
 
 ### 提交副作用
 
-模块：`transaction`（`with_effects`、`TransactionEffects`、`TransactionOutcome`）
+模块：`transaction`（`with_transaction_effects`、`TransactionEffects`、`TransactionOutcome`）
 
 缓存失效、reload 广播、外部对象删除这类数据库之外的副作用，不要写在 `with_transaction(..).await?`
 之后：提交结果未知时 `?` 会直接返回，失效被跳过，而事务可能已经提交。改为在事务里登记，由
@@ -644,7 +642,7 @@ impl transaction::TransactionEffects for Effects {
     }
 }
 
-let deleted = transaction::with_effects(db, Effects::new(state), async |txn, effects| {
+let deleted = transaction::with_transaction_effects(db, Effects::new(state), async |txn, effects| {
     asset_repo::delete_on(txn, effects, id).await
 })
 .await?;
@@ -652,27 +650,27 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
 
 规则：
 
-- `finish` 对每次跑完的 `with_effects` 恰好执行一次，参数是 `Committed`、`CommitOutcomeUnknown`
+- `finish` 对每次跑完的 `with_transaction_effects` 恰好执行一次，参数是 `Committed`、`CommitOutcomeUnknown`
   或 `RolledBack`。begin 失败、回调失败、已确认回滚的提交失败都是 `RolledBack`。
 - 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
 - 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 和两个 retry 形式同样如此。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + BeginTransaction`。
-- `with_effects`、`with_transaction_retry`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
+- `with_transaction_effects`、`with_transaction_retrying`、`with_transaction_effects_retrying` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
 - 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
 - 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
   WARN，之后不会自动恢复。必须最终完成的副作用要有不依赖这个 future 的持久化重试或对账路径（例如清扫任务）。
 - 回调里的数据库错误要向上传播，不要吞掉：PostgreSQL 的事务在语句失败后已中止，Forge 会在 COMMIT 前探测到并
   按已回滚报告；MySQL 死锁回滚整个事务后再 COMMIT 无法被探测，会被误认成提交成功。
-- `with_effects` 从不重试事务。错误语义与 `with_transaction` 相同，结果未知时先执行
+- `with_transaction_effects` 从不重试事务。错误语义与 `with_transaction` 相同，结果未知时先执行
   `finish(CommitOutcomeUnknown)` 再返回 `DbError::CommitOutcomeUnknown`。
 
-需要有限重试时用 `with_effects_retry(db, &config, make_effects, operation, should_retry)`。每次尝试都由
+需要有限重试时用 `with_transaction_effects_retrying(db, &config, make_effects, operation, should_retry)`。每次尝试都由
 `make_effects` 新建收集器，并按**该次尝试**的结局 `finish` 一次：被回滚的尝试拿到 `RolledBack`，登记的
-副作用不会混进最终提交的那一次。重试规则与 `with_transaction_retry` 相同：只在已确认回滚、预算未用完且
+副作用不会混进最终提交的那一次。重试规则与 `with_transaction_retrying` 相同：只在已确认回滚、预算未用完且
 `should_retry` 接受时重跑；结果未知从不重放。
 
-回调有两种形状（#483）。只跑一次的 `with_transaction`、`with_effects` 收 async 闭包，最好读。重试的回调会跑多次，
+回调有两种形状（#483）。只跑一次的 `with_transaction`、`with_transaction_effects` 收 async 闭包，最好读。重试的回调会跑多次，
 要把用到的状态借给每次尝试，而这样的 async 闭包不是 `Send`，放进 `tokio::spawn` 或 axum handler 编不过。所以两个
 retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`：future 可以直接借用调用方的状态，不用为
 每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
@@ -691,7 +689,7 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 ```
 
 ```rust
-let error = transaction::with_effects(db, effects, async |txn, effects| {
+let error = transaction::with_transaction_effects(db, effects, async |txn, effects| {
     asset_repo::delete_on(txn, effects, id).await?;
     testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
 })
@@ -839,7 +837,7 @@ A 对账时必须按自己的 token 判断，而不是看到行存在就认为�
 （`crates/aster_forge_db/tests/commit_outcome.rs`，PostgreSQL）：
 
 ```rust
-let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
+let claimed = transaction::with_transaction_effects(&db, effects, async |txn, _effects| {
     insert_claim(txn, token).await?;
     testing::commit_failure::fail_commit(txn).await
 })
@@ -852,7 +850,7 @@ if let Err(error) = &claimed && error.kind() == aster_forge_db::DbErrorKind::Out
 
 ### 读快照
 
-模块：`transaction`（`with_read_snapshot`；#611 起 `begin_read_snapshot` 是 crate 私有的）
+模块：`transaction`（`with_read_snapshot`、`ReadSnapshot`；#611 起 `begin_read_snapshot` 是 crate 私有的）
 
 一个响应由多条查询拼成、且这些查询必须彼此一致时（选择与投影、列表与总数），在同一个只读快照里执行：
 
@@ -869,13 +867,16 @@ let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
   快照都不在 begin 时固定：PostgreSQL 在第一条语句时建立；MySQL（InnoDB）在第一次一致性读表时建立，`SELECT 1`
   这类不读表的语句不会固定它；SQLite 在第一次读取时建立。需要彼此一致的读取都放在快照内部执行。
 - 传 reader 句柄。SQLite 的写池只有一个连接，快照会在整个生命周期占住它。
+- 回调参数是 `&ReadSnapshot`（#622）：只实现 `ConnectionTrait`，不是 `InTransaction`，也不能开 savepoint 或嵌套边界。
+  读取函数写成 `C: ConnectionTrait` 泛型即可照旧传入；要求 `&impl InTransaction` 的 `_in` 方法和加锁读取
+  （`LockingSelect`、`ensure_locked`）都编译不过，因为快照不持有写锁（SQLite）或是只读事务（PostgreSQL/MySQL）。
 - 结束时总是 rollback，回调即使写入也不会持久化（SQLite 没有只读模式）。读取成功后的释放失败只记日志，不丢弃结果。
 - 快照保证只读查询的结果对应某一个已提交状态，不保证响应发出时仍是最新状态。回调若先写入再读取（SQLite 允许），
   会读到自己尚未提交的写入；结束时的 rollback 撤销的是数据库里的写入，不会从回调返回值里移除它，所以快照内只做读取。
 
 ### 加锁读取与锁见证
 
-模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
+模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`Shared`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
 
 写入的前置条件（存在性、归属、状态、唯一性）要在写事务内加锁读取并复查。`LockingSelect` 按后端选择写法，
 调用点不再 `match` 后端；它只接受 `&impl InTransaction`（#256），在连接池上调用编译不过：
@@ -897,15 +898,29 @@ let owner_name = &user.name; // `Locked` 解引用到这一行；放弃见证用
 - PostgreSQL/MySQL 生成 `SELECT ... FOR UPDATE`。SQLite 没有行锁，查询保持原样：Forge 的 SQLite
   写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见[事务](#事务)），与同一文件上的所有其他写者互斥，
   包括其他写池和其他进程。
-- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁；在读快照里加锁读取什么也保护不了。
-  事务的类型不记录它怎样开始：写事务一律经 `transaction` 开始（共享 clippy 清单禁止 `TransactionTrait::begin`）；
+- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁。读快照的回调拿到的是
+  `ReadSnapshot`，它不是 `InTransaction`，加锁读取在快照里编译不过（#622）。其余事务的类型不记录它怎样开始：
+  写事务一律经 `transaction` 开始（共享 clippy 清单禁止 `TransactionTrait::begin`）；
   `_in` 方法收到的调用方事务可能以 `DEFERRED` 开始时，用 `touch_one_for_update`（SQLite 上先做一次不改值的 `UPDATE`
   拿写锁，再读）。
 - 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。`for_update_on` 不再公开（#611）：自己组装的查询
   用 `one_for_update` / `all_for_update` 在事务里加锁，拿到见证。只在某个后端加锁的（例如 MySQL 上冲突后的
-  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。sea-orm / sea-query
-  其余的加锁方法（`lock`、`lock_with_behavior`、`lock_shared`、`SelectStatement::lock_exclusive` 等）还能绕过见证，
-  由 #622 收口（整族禁用，`LockingSelect` 补上 skip-locked 和共享锁）。
+  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。
+- `LockingSelect` 是加行锁的唯一入口（#622）。除了独占锁，还有：
+  - `one_for_update_skip_locked` / `all_for_update_skip_locked`（`FOR UPDATE SKIP LOCKED`）：别的事务持有的行直接跳过、
+    不等待，适合任何实例都能接手的工作（清理、领取任务）；单行版本跳过时返回 `LockedOne::Absent`。
+  - `one_for_share` / `all_for_share`（共享锁，PostgreSQL `FOR SHARE`，MySQL 的共享锁子句）：要读到最新已提交的行
+    并且不让它被改，但不让其他读者排队（例如插入被拒后的唯一性复查）。见证是 `Shared`，只用于只读的行；
+    本事务要写的行从一开始就用 `one_for_update`，不要先共享再升级（会死锁）。
+
+  SQLite 上这些都是普通读取：SQLite 没有行锁，事务从 `BEGIN IMMEDIATE` 起持有写锁，其他写者都进不来，所以独占或共享锁
+  不增加任何保护，`SKIP LOCKED` 也没有可跳过的行。
+- sea-orm / sea-query 的其余加锁方法（`QuerySelect::{lock, lock_shared, lock_with_behavior}`，
+  `SelectStatement::{lock, lock_shared, lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`）
+  被 clippy 拒绝：它们不要求 `InTransaction`，也不给见证，可以在连接池上跑，锁随语句结束。Forge 目前用本地条目
+  （`clippy.toml` 的 `# END` 之后，`lock::lock_family_canary` 守住路径），aster-automation 的契约以 `since: 0.1.0-beta.1`
+  带上它们后，pin 升级时并入托管块。没有实体的原始 sea-query 语句（运行时才知道表名，没有 Model 可做见证）在语句上写
+  `#[expect]`，理由写明它所在的事务和加锁顺序；Forge 里只有三处：账号导入修复和 name-key 回填的两处。
 
 `Locked` 像锁守卫一样解引用（`Deref`）到行，所以仓储函数直接返回见证，调用方照旧读字段；没有单独的 `row()`。
 store 要交出自己的类型（解码后的条目、投影）时用 `Locked::map(f)`，锁和生命周期不变，见证随之交给调用方
@@ -915,8 +930,9 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 
 | 见证 | 来源 | 是否 `Held` |
 | --- | --- | --- |
-| `Locked<'t, M>` | `one_for_update` 找到的行（`LockedOne::Found`）、`all_for_update` 的每一行、`touch_one_for_update` | 是 |
-| `LockedOne::Absent` | 没有匹配的行 | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
+| `Locked<'t, M>` | `one_for_update` / `one_for_update_skip_locked` 找到的行（`LockedOne::Found`）、`all_for_update` / `all_for_update_skip_locked` 的每一行、`touch_one_for_update` | 是 |
+| `LockedOne::Absent` | 没有匹配的行（skip-locked 时也包括被别人持有的行） | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
+| `Shared<'t, M>` | `one_for_share` / `all_for_share` 读到的行 | 是，但不是 `Locked`：要求 `Locked` 的写入路径拿不到它，编译器拒绝这种替换。要写的行从一开始就用 `one_for_update` 独占锁住，不要先 `for_share` 再独占：对本事务已共享持有的行再加独占锁是升级，会和另一个这样做的事务死锁，而第二次加锁读取本身能编译 |
 | `Locked<'t, M>`（ensure） | `ensure_locked(txn, placeholder)`：占位行是整行 `Model`（不是 `ActiveModel`），key 就是主键，类型保证每个 key 列都有值（#611）。`INSERT … ON CONFLICT (主键) DO UPDATE SET pk₀ = 表.pk₀`（不改值），插入占位行或碰一下已有行，再按主键加锁读出这一行；占位行占了别的行的另一个唯一键时在所有后端都报 `UniqueConstraint`（MySQL 上是 `DbError::Inferred`），不改任何行（MySQL 的 `ON DUPLICATE KEY` 匹配任意唯一键，所以不能写 `pk₀ = VALUES(pk₀)`，那会把别的行改成占位行的 key）。错误是 `DbError` | 是 |
 | `Inserted<'t, E>` | `insert_locked(txn, row)`：写入成功的行（插入持有该行的锁直到事务结束）；`None` 表示某个唯一键已被占用，什么也没写，事务可以继续 | 否：只能经 `Inserted::stamp` 读时钟 |
 
@@ -1032,7 +1048,7 @@ SeaORM 危险入口的禁用清单包括：直接开事务（`TransactionTrait::
 
 ### 事务诊断
 
-`with_transaction` / `with_transaction_retry` 保持原调用方式与错误返回语义，
+`with_transaction` / `with_transaction_retrying` 保持原调用方式与错误返回语义，
 同步 `#[track_caller]` 入口在构造 future 时捕获真实 caller，再执行 async body；不再把 helper
 自身的 `transaction.rs` 行号作为业务调用点。每次边界有独立 `transaction_id`，retry 另有 attempt。
 调用者需要稳定业务 operation 时，把**包含 helper 调用的外层 async block**放进静态 operation span：
@@ -1207,4 +1223,4 @@ let others = OtherDbStore::connect(&ready, ())?;
 
 ## 连接错误脱敏
 
-连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`DatabaseUrl::Debug` 的既有脱敏保持有效。
+连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`CredentialedUrl` 的 `Debug` 脱敏保持有效。

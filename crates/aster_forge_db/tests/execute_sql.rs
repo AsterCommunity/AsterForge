@@ -6,7 +6,7 @@
 // The SQLite cases need `sqlite`, the container cases `database-container-tests` (#293).
 #![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
 
-use aster_forge_db::transaction::{begin, commit};
+use aster_forge_db::transaction::{begin_write, commit};
 use aster_forge_db::{
     DatabaseConfig, DatabaseErrorKind, DbMetricBackend, DbMetricsRecorder, DbQueryKind,
     DbQueryMetric, ExecuteSql, database_error_kind,
@@ -135,7 +135,7 @@ async fn records_every_call(url: &str, backend: DbMetricBackend) {
         ]
     );
 
-    let txn = begin(writer).await.expect("begin");
+    let txn = begin_write(writer).await.expect("begin");
     capture.take();
     txn.execute_sql("INSERT INTO sql_items (id) VALUES (4)")
         .await

@@ -146,7 +146,7 @@ async fn with_transaction_retry_restarts_after_callback_failure() {
     };
     let result = {
         let attempts = Arc::clone(&attempts);
-        super::with_transaction_retry(
+        super::with_transaction_retrying(
             &db,
             &config,
             move |_| {
@@ -233,7 +233,7 @@ async fn with_transaction_retry_zero_budget_runs_callback_once() {
     };
     let error = {
         let attempts = attempts.clone();
-        super::with_transaction_retry(
+        super::with_transaction_retrying(
             &db,
             &config,
             move |_| {
@@ -467,7 +467,7 @@ async fn retry_begin_failure_records_every_attempt_without_invoking_callback() {
     };
     let result = logs
         .capture_future(async {
-            super::with_transaction_retry(
+            super::with_transaction_retrying(
                 &db,
                 &config,
                 |_| {
@@ -534,7 +534,7 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
     };
     let result = logs
         .capture_future(async {
-            super::with_transaction_retry(
+            super::with_transaction_retrying(
                 &FAILING_COMMIT,
                 &config,
                 |Attempt { .. }| {
@@ -574,7 +574,7 @@ async fn retry_replays_a_deferred_key_failure_at_commit() {
         max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
-    let result = super::with_transaction_retry(
+    let result = super::with_transaction_retrying(
         &db,
         &config,
         |Attempt { txn, .. }| {
@@ -610,7 +610,7 @@ async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
     };
     let result = logs
         .capture_future(async {
-            super::with_transaction_retry(
+            super::with_transaction_retrying(
                 &db,
                 &config,
                 |_| {

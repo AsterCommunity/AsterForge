@@ -36,10 +36,9 @@ Forge 内部 crate 依赖它时一律 `default-features = false`，不带 TLS fe
 
 ## API
 
-- `RedisEndpoint`：完整 URL（`Url`），或不含 userinfo 的 base URL 加原始用户名、密码（`Credentials`，没有用户名只有密码就是无 ACL 用户的部署形式）。`Debug` 不输出 URL 和凭据。
-- `client(&endpoint) -> Result<redis::Client, RedisClientError>`：只构造客户端，不连接。
+- `client(&endpoint, field) -> Result<redis::Client, RedisClientError>`：只构造客户端，不连接。`endpoint` 是 `aster_forge_utils::url::CredentialedUrl`：完整 URL，或不含 userinfo 的 base URL 加原始用户名、密码（没有用户名只有密码就是无 ACL 用户的部署形式）；`field` 是它的配置键（如 `"cache.endpoint"`），空白 endpoint 返回写出这个键的 `InvalidEndpoint`。原来的 `RedisEndpoint` 已删除（#626）。
 - `connection_manager(client, RedisConnectionPolicy) -> Result<ConnectionManager, RedisClientError>`：按显式的响应超时、连接超时和重连延迟、次数上限建立 `ConnectionManager`。没有默认值，每个组件写明自己能容忍的延迟。它不连接（同步、惰性）：第一条命令才建立连接，连接失败后下一条命令自己重连，所以进程启动时 Redis 宕机、之后恢复也能用上，不用重建 manager（#614）。启动时需要确认 Redis 能应答的调用方自己发一条命令（cache 发 `PING`），这条命令的错误就是首次连接的错误。须在 Tokio runtime 内调用。
-- `RedisClientError`：`InvalidEndpoint`（base URL 与凭据无法组合，source 是写明规则的 `UtilsError`）、`InvalidUrl`（redis-rs 拒绝 URL，source 是 `RedisDriverError`）、`Tls`（TLS endpoint 但没编译 TLS 后端，source 是 `TlsNotCompiled`）、`Connect`（首次连接失败或超时，source 是 `RedisDriverError`）。`Display`、`Debug` 和整条 source 链都不包含 URL 或凭据。
+- `RedisClientError`：`InvalidEndpoint`（endpoint 为空，或 base URL 与凭据无法组合，source 是写明配置键和规则的 `UtilsError`）、`InvalidUrl`（redis-rs 拒绝 URL，source 是 `RedisDriverError`）、`Tls`（TLS endpoint 但没编译 TLS 后端，source 是 `TlsNotCompiled`）、`Connect`（首次连接失败或超时，source 是 `RedisDriverError`）。`Display`、`Debug` 和整条 source 链都不包含 URL 或凭据。
 - `RedisDriverError`：包住 `redis::RedisError` 的 newtype（#307）。redis-rs 的 `Display`/`Debug` 会带上被拒绝的 URL 参数值、服务端回复原文（可能引用命令参数）或底层 I/O、TLS 错误，所以这个类型只打印 `kind` 和服务端错误码（如 `WRONGTYPE`、`NOPERM`，只接受全大写的代码词），没有 `source()`。方法：
   - `kind()`：redis-rs 的 `ErrorKind`。
   - `is_unavailable()`：Forge 唯一的 Redis 不可用判断。I/O 错误、cluster 连接缺失，以及 `LOADING`、`TRYAGAIN`、`CLUSTERDOWN`、`MASTERDOWN`、`READONLY` 返回 `true`；命令、数据、认证和配置错误返回 `false`。TLS 握手被拒绝也返回 `false`：rustls 下 redis-rs 把证书不受信任或不匹配、`rediss://` 指向明文端口、主机名不是 DNS 名都报成 I/O 错误，这里按类型化的 source（`rustls::Error`、`InvalidDnsNameError`）识别出来，和 native-tls 报成 client 错误的结果一致（#388）。`rustls-aws-lc-rs` 因此直接依赖 `rustls`，只为这个类型，不选加密实现。它只陈述事实，降级、重试还是放弃由调用方决定。cache 的 fallback circuit、GCRA 启动检查，以及 events、config 的 Redis 错误都用它。

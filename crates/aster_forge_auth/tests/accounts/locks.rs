@@ -210,7 +210,7 @@ pub(super) async fn hold_the_account(
     holder: &DatabaseConnection,
     id: AccountId,
 ) -> sea_orm::DatabaseTransaction {
-    let txn = aster_forge_db::transaction::begin(holder)
+    let txn = aster_forge_db::transaction::begin_write(holder)
         .await
         .expect("begin");
     txn.execute_sql(&format!(
@@ -284,7 +284,7 @@ pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Ba
             .expect("session")
             .expect("not SQLite");
         let holder = connections.pop().expect("holder");
-        let holding = aster_forge_db::transaction::begin(&holder)
+        let holding = aster_forge_db::transaction::begin_write(&holder)
             .await
             .expect("begin");
         holding

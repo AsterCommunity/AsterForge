@@ -66,7 +66,7 @@ impl Fixture {
 
 /// A transaction on `holder` that holds row 1 (`FOR UPDATE`).
 async fn hold_row(holder: &DatabaseConnection) -> DatabaseTransaction {
-    let txn = transaction::begin(holder).await.expect("begin");
+    let txn = transaction::begin_write(holder).await.expect("begin");
     txn.execute_sql("SELECT value FROM probe_rows WHERE id = 1 FOR UPDATE")
         .await
         .expect("lock row 1");
@@ -85,7 +85,7 @@ async fn hold_table(holder: &DatabaseConnection) -> Option<DatabaseTransaction> 
             .expect("lock tables");
         return None;
     }
-    let txn = transaction::begin(holder).await.expect("begin");
+    let txn = transaction::begin_write(holder).await.expect("begin");
     txn.execute_sql("LOCK TABLE probe_rows IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock table");

@@ -1,13 +1,13 @@
 //! The create path: a request, its validated stored form, and the idempotent insert.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{KeyOrdered, insert_locked};
+use aster_forge_db::lock::{KeyOrdered, LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _};
-use sea_orm::{ActiveEnum, ColumnTrait, Condition, EntityTrait, QueryFilter, QuerySelect, Set};
+use sea_orm::{ActiveEnum, ColumnTrait, Condition, EntityTrait, QueryFilter, Set};
 
 use super::digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
 use super::entity::{ActiveModel, Column, Entity, KeyColumn};
@@ -298,10 +298,10 @@ async fn already_present(
     // writer and no row locks; sea-query renders no lock clause there.)
     let existing = Entity::find()
         .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
-        .lock_shared()
-        .one(txn)
+        .one_for_share(txn)
         .await
-        .map_err(database)?;
+        .map_err(database)?
+        .map(Shared::into_row);
     let Some(existing) = existing else {
         // The insert skipped the row, yet no row holds its idempotency key: the row was deleted
         // in between, or another unique key collided (a lagging identity sequence, which every

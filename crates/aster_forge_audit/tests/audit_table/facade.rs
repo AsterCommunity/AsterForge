@@ -308,7 +308,7 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
         "{error:?}"
     );
     store.create_many(Vec::new()).await.expect("empty batch");
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     store
         .create_many_in(&txn, Vec::new())
         .await
@@ -353,7 +353,7 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
 pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     store
         .create_in(&txn, request("rolled_back"))
         .await
@@ -369,7 +369,7 @@ pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
     transaction::rollback(txn).await.expect("rollback");
     assert_eq!(count_rows(&db, TABLE).await, 0);
 
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     let entry = store
         .at(at(7, 0))
         .create_in(&txn, request("committed"))

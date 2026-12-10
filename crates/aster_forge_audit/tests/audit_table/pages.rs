@@ -273,7 +273,7 @@ pub(super) async fn the_range_scan_is_half_open_and_ordered(backend: Backend) {
 pub(super) async fn the_range_scan_limit_is_bounded(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     store
         .at(at(5, 0))
         .create_many_in(&txn, (0..1001).map(|_| request("bulk")).collect())
