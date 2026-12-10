@@ -6,12 +6,12 @@ use aster_forge_validation::identity::username::Username;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, NoticeMail};
+use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner, SecondFactors};
 use crate::accounts::{AccountStatus, AdminHeld, EmailStanding, Renamed};
 use crate::credentials::NewPasswordHash;
-use crate::stage::{Cooldown, Identity, Mfa, Token};
+use crate::stage::{Identity, Mfa, Token};
 use crate::verification::VerificationSubject;
 
 /// An administrative change of an account, for [`AccountFlows::administer_in`]. Exhaustive: the
@@ -47,27 +47,6 @@ pub enum AdminChange<'a> {
     /// (live or deleted) has, or a registration holds, is taken. An account awaiting activation
     /// is not renamed (its name is held for its registration window): activate it first.
     Rename(&'a Username),
-    /// Deletes the account, step 1 of the two-step deletion (design §2.9), alone in its batch:
-    /// in this one transaction everything that reaches the account goes (its sessions and
-    /// pending sign-ins, second factors, allowance slots, links and codes, and the product's
-    /// credentials through [`AccountHooks::remove_credentials_in`]), the product closes its
-    /// public access and records its purge task ([`AccountHooks::account_deleted_in`]), and the
-    /// row is marked deleted (what signs in or reaches it cleared, the status disabled), keeping
-    /// or releasing the name. The row stays for the keys that point at it. The product's purge
-    /// task then removes the content in batches, each under `AccountStore::lock_deleted`, and
-    /// deletes its profile row last.
-    Delete(NameAfterDeletion),
-}
-
-/// With [`AdminChange::Delete`]: what happens to the deleted account's name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NameAfterDeletion {
-    /// Kept by the deleted account: nobody registers it again, so history keeps naming one
-    /// account. Released later with `AccountStore::release_name_in`.
-    Reserve,
-    /// Free from the commit on: the deleted account is named `~<id>`, which no username policy
-    /// parses.
-    Release,
 }
 
 /// With [`AdminChange::TemporaryPassword`]: whether the account keeps the other ways in.
@@ -99,8 +78,10 @@ pub enum AdminAction {
     RemoveSecondFactor,
     /// [`AdminChange::Rename`].
     Rename,
-    /// [`AdminChange::Delete`].
+    /// The account's deletion ([`AccountFlows::delete_account_in`]).
     Delete,
+    /// The release of a deleted account's name ([`AccountFlows::release_deleted_name_in`]).
+    ReleaseName,
 }
 
 impl AdminAction {
@@ -117,6 +98,7 @@ impl AdminAction {
             Self::RemoveSecondFactor => "admin_second_factor_removed",
             Self::Rename => "admin_renamed",
             Self::Delete => "admin_deleted",
+            Self::ReleaseName => "admin_name_released",
         }
     }
 
@@ -133,11 +115,12 @@ impl AdminAction {
             Self::RemoveSecondFactor => "admin_second_factor_removed_refused",
             Self::Rename => "admin_renamed_refused",
             Self::Delete => "admin_deleted_refused",
+            Self::ReleaseName => "admin_name_released_refused",
         }
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::RequirePasswordChange,
         Self::TemporaryPassword,
         Self::Enable,
@@ -147,6 +130,7 @@ impl AdminAction {
         Self::RemoveSecondFactor,
         Self::Rename,
         Self::Delete,
+        Self::ReleaseName,
     ];
 }
 
@@ -163,7 +147,6 @@ impl AdminChange<'_> {
             Self::Activate => AdminAction::Activate,
             Self::RemoveSecondFactor => AdminAction::RemoveSecondFactor,
             Self::Rename(_) => AdminAction::Rename,
-            Self::Delete(_) => AdminAction::Delete,
         }
     }
 }
@@ -258,20 +241,12 @@ const fn rank(change: &AdminChange<'_>) -> u8 {
         AdminChange::RequirePasswordChange => 4,
         AdminChange::RemoveSecondFactor => 5,
         AdminChange::EndSessions => 6,
-        AdminChange::Delete(_) => 7,
     }
 }
 
-/// Refuses a batch that names one kind of change twice, a temporary password together with
-/// disabling (it is refused for a disabled account), or a deletion with anything else.
+/// Refuses a batch that names one kind of change twice, or a temporary password together with
+/// disabling (it is refused for a disabled account).
 fn check_batch<E>(changes: &[AdminChange<'_>]) -> Result<(), FlowError<E>> {
-    if changes.len() > 1
-        && changes
-            .iter()
-            .any(|change| matches!(change, AdminChange::Delete(_)))
-    {
-        return Err(FlowError::ConflictingChanges);
-    }
     for (index, change) in changes.iter().enumerate() {
         if changes[..index]
             .iter()
@@ -389,9 +364,6 @@ impl<H: AccountHooks> AccountFlows<H> {
                 });
             }
         };
-        if let [AdminChange::Delete(name)] = ordered.as_slice() {
-            return inner.delete_in(held, *name, context).await;
-        }
         for change in &ordered {
             inner.write_target_in(&mut held, change).await?;
         }
@@ -455,8 +427,7 @@ impl<H: AccountHooks> Inner<H> {
                 }
                 AdminChange::RequirePasswordChange
                 | AdminChange::RemoveSecondFactor
-                | AdminChange::EndSessions
-                | AdminChange::Delete(_) => {}
+                | AdminChange::EndSessions => {}
             }
             write.push(change);
         }
@@ -484,63 +455,9 @@ impl<H: AccountHooks> Inner<H> {
             AdminChange::Status(to) => accounts.set_status_in(held, *to).await?,
             AdminChange::Activate => accounts.activate_in(held).await?,
             AdminChange::Rename(username) => accounts.rename_in(held, username).await?,
-            // `delete_in` makes a deletion's writes, alone in its batch.
-            AdminChange::EndSessions | AdminChange::RemoveSecondFactor | AdminChange::Delete(_) => {
-            }
+            AdminChange::EndSessions | AdminChange::RemoveSecondFactor => {}
         }
         Ok(())
-    }
-
-    /// Deletes the target (step 1 of design §2.9), in the lock order: its sessions and pending
-    /// sign-ins (account stage), its second factors, its allowance slots, its links and codes, the
-    /// product's credentials and its own step 1 (closing public access, recording the purge task),
-    /// then the row marked deleted, and the audit. Any error rolls all of it back, so the purge
-    /// task commits with the deletion or neither does.
-    async fn delete_in<'t>(
-        &self,
-        held: AdminHeld<'t>,
-        name: NameAfterDeletion,
-        context: &H::Context,
-    ) -> Result<Administered<'t>, FlowError<H::Error>> {
-        self.accounts.delete_sessions_in(&held).await?;
-        let mut mfa: AdminHeld<'t, Mfa> = held.advance();
-        self.remove_second_factors_in(&mut mfa).await?;
-        let cooldown: AdminHeld<'t, Cooldown> = mfa.advance();
-        self.cooldowns.delete_account_in(cooldown.auth()).await?;
-        let token: AdminHeld<'t, Token> = cooldown.advance();
-        self.tokens.delete_account_in(token.auth()).await?;
-        let identity: AdminHeld<'t, Identity> = token.advance();
-        self.hooks
-            .remove_credentials_in(identity.auth(), identity.target())
-            .await
-            .map_err(FlowError::Hook)?;
-        self.hooks
-            .account_deleted_in(identity.auth(), identity.target())
-            .await
-            .map_err(FlowError::Hook)?;
-        self.accounts
-            .mark_deleted_in(&identity, name == NameAfterDeletion::Release)
-            .await?;
-        let action = AdminAction::Delete;
-        let key = fresh_key(action.as_str())?;
-        self.audit_in(
-            identity.auth(),
-            &FlowAudit {
-                event: AccountEvent::Administered(action),
-                account: identity.target(),
-                actor: identity.actor(),
-                repeat: false,
-                key: &key,
-            },
-            context,
-        )
-        .await?;
-        Ok(Administered {
-            held: identity,
-            outcome: AdminOutcome::Done,
-            done: vec![action],
-            mailed: false,
-        })
     }
 
     /// What follows the account-stage writes, in the lock order: the second factors, the session
@@ -619,7 +536,7 @@ impl<H: AccountHooks> Inner<H> {
                 identity.auth(),
                 &FlowAudit {
                     event: AccountEvent::Administered(action),
-                    account: identity.target(),
+                    account: AuditedAccount::Live(identity.target()),
                     actor: identity.actor(),
                     repeat: false,
                     key: &key,
@@ -639,7 +556,7 @@ impl<H: AccountHooks> Inner<H> {
 
     /// Removes the target's second factors, if the product has Forge's: whether any was there.
     #[cfg(feature = "mfa")]
-    async fn remove_second_factors_in(
+    pub(super) async fn remove_second_factors_in(
         &self,
         held: &mut AdminHeld<'_, Mfa>,
     ) -> Result<bool, FlowError<H::Error>> {
@@ -655,7 +572,7 @@ impl<H: AccountHooks> Inner<H> {
     /// Without feature `mfa` the product has no second factors ([`SecondFactors::None`]): there
     /// is nothing to remove.
     #[cfg(not(feature = "mfa"))]
-    fn remove_second_factors_in(
+    pub(super) fn remove_second_factors_in(
         &self,
         _held: &mut AdminHeld<'_, Mfa>,
     ) -> impl Future<Output = Result<bool, FlowError<H::Error>>> {
@@ -672,16 +589,11 @@ impl<H: AccountHooks> Inner<H> {
     ) -> Result<Administered<'t>, FlowError<H::Error>> {
         let held: AdminHeld<'t, Identity> = held.advance();
         for &action in refused {
-            let key = fresh_key(action.refused_as_str())?;
-            self.audit_in(
+            self.audit_admin_in(
                 held.auth(),
-                &FlowAudit {
-                    event: AccountEvent::AdministrationRefused(action),
-                    account: held.target(),
-                    actor: held.actor(),
-                    repeat: false,
-                    key: &key,
-                },
+                AccountEvent::AdministrationRefused(action),
+                AuditedAccount::Live(held.target()),
+                held.actor(),
                 context,
             )
             .await?;
@@ -692,5 +604,29 @@ impl<H: AccountHooks> Inner<H> {
             done: Vec::new(),
             mailed: false,
         })
+    }
+
+    /// Audits an administrative event `event` of `account` by `actor`, under its own key.
+    pub(super) async fn audit_admin_in<S>(
+        &self,
+        auth: &crate::AuthTxn<'_, S>,
+        event: AccountEvent,
+        account: AuditedAccount<'_>,
+        actor: Option<crate::AccountId>,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let key = fresh_key(event.as_str())?;
+        self.audit_in(
+            auth,
+            &FlowAudit {
+                event,
+                account,
+                actor,
+                repeat: false,
+                key: &key,
+            },
+            context,
+        )
+        .await
     }
 }

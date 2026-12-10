@@ -8,7 +8,7 @@ use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use super::activation::PasswordCheck;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, NoticeMail};
+use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner};
 use crate::credentials::NewPasswordHash;
@@ -244,7 +244,7 @@ impl<H: AccountHooks> Inner<H> {
             token.auth(),
             &FlowAudit {
                 event: AccountEvent::PasswordChanged,
-                account: &account,
+                account: AuditedAccount::Live(&account),
                 // The owner acted: no administrator.
                 actor: None,
                 repeat: false,

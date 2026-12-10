@@ -36,15 +36,15 @@ use std::sync::{Arc, Mutex};
 
 use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{Account, AccountStore};
+use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, DeletedAccount};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, DeferredMailWorker,
-    DeliveryDeadline, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RequestRefused, SecondFactors,
+    AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, AuditedAccount,
+    DeferredMailWorker, DeliveryDeadline, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow,
+    MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
 use aster_forge_auth::stage::Account as AccountStage;
@@ -137,6 +137,9 @@ struct Record {
     purge_table: std::sync::atomic::AtomicBool,
     /// `account_deleted_in` fails after recording the purge task.
     fail_deletion: std::sync::atomic::AtomicBool,
+    /// The account each administrative audit named while live, with its status, for the
+    /// deletion's audit.
+    audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
     /// `may_administer_in` refuses every change.
     refuse_admin: std::sync::atomic::AtomicBool,
     /// `may_administer_in` refuses renames.
@@ -279,6 +282,15 @@ impl AccountHooks for Hooks {
             self.0.failing_audits.store(failing - 1, Ordering::SeqCst);
             return Err(HookFailed { retryable: false });
         }
+        if let (AccountEvent::Administered(action), AuditedAccount::Live(account)) =
+            (audit.event(), audit.account())
+        {
+            self.0
+                .audited_live
+                .lock()
+                .expect("audited")
+                .push((action, account.status()));
+        }
         if self.0.audit_off.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -294,6 +306,36 @@ impl AccountHooks for Hooks {
             ip_address: None,
             user_agent: Some((*context).to_owned()),
         }))
+    }
+
+    /// Refuses while `refuse_admin` is set.
+    fn may_delete_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &Account,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, AdminAction::Delete));
+        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
+    }
+
+    /// Refuses while `refuse_admin` is set.
+    fn may_release_name_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        actor: Option<AccountId>,
+        _target: &DeletedAccount,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        self.0
+            .admin_asked
+            .lock()
+            .expect("asked")
+            .push((actor, AdminAction::ReleaseName));
+        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
     }
 
     /// Records what it was asked; refuses everything while `refuse_admin` is set.
@@ -814,6 +856,7 @@ async fn contract(backend: Backend) {
     Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
     Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
     Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
+    Box::pin(deletion::ids_are_never_reused(backend)).await;
     Box::pin(password::a_change_keeps_this_session_and_ends_the_rest(
         backend,
     ))
@@ -930,6 +973,8 @@ mod admin;
 mod admin_batch;
 #[path = "flows/deletion.rs"]
 mod deletion;
+#[path = "flows/deletion_tables.rs"]
+mod deletion_tables;
 #[path = "flows/holds.rs"]
 mod holds;
 #[path = "flows/losses.rs"]

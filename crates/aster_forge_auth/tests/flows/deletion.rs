@@ -2,99 +2,71 @@
 //! nothing that reaches the account, the product's purge task commits with it or not at all, the
 //! name is kept or released, and nothing deletes or hands over an account by itself.
 
-use std::collections::BTreeSet;
 use std::num::NonZeroU32;
-use std::path::Path;
 
-use aster_forge_auth::accounts::{AccountStatus, DeletedLock};
-use aster_forge_auth::flows::{AdminOutcome, FlowError, NameAfterDeletion, PasswordReset};
+use aster_forge_auth::accounts::{AccountStatus, DeletedAccount, DeletedLock};
+use aster_forge_auth::flows::{
+    AccountDeletion, FlowError, NameAfterDeletion, NameRelease, PasswordReset,
+};
 use aster_forge_auth::mfa::RecoveryCodeCount;
-use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
+use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock, Recency};
 use aster_forge_auth::stage::Mfa;
 
 use super::activation::last_link;
-use super::admin::{administer, find_account, mfa, sessions, sign_in};
+use super::admin::{find_account, mfa, sessions, sign_in};
+use super::deletion_tables::{Class, Fate, TABLES};
 use super::reset::confirm_reset;
 use super::*;
 
-/// Every column of a Forge table that names an account, from the schema snapshots of every
-/// crate, and what a deletion does with it. A new one fails here until it is classified (and,
-/// if Forge deletes it, checked below).
-const ACCOUNT_COLUMNS: [(&str, &str, Fate); 7] = [
-    ("aster_forge_auth_sessions", "account_id", Fate::Deleted),
-    (
-        "aster_forge_auth_pending_sign_ins",
-        "account_id",
-        Fate::Deleted,
-    ),
-    ("aster_forge_auth_totp_factors", "account_id", Fate::Deleted),
-    (
-        "aster_forge_auth_recovery_codes",
-        "account_id",
-        Fate::Deleted,
-    ),
-    // The product's `remove_credentials_in` calls `ExternalIdentityStore::delete_account_in`
-    // (`aster_forge_external_auth` depends on this crate, not the other way round).
-    (
-        "aster_forge_external_auth_identities",
-        "account_id",
-        Fate::ProductHook,
-    ),
-    // An offer to link a provider's identity to the account: it expires within minutes, and
-    // taking it locks the account live, which a deleted account refuses.
-    (
-        "aster_forge_external_auth_pending_flows",
-        "offer_account_id",
-        Fate::Kept,
-    ),
-    // History keeps the id: the row stays (soft deletion), so the id names one account forever.
-    ("aster_forge_audit_logs", "user_id", Fate::Kept),
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fate {
-    Deleted,
-    ProductHook,
-    Kept,
+/// Deletes `id` from the server's command line, in its own transaction.
+async fn delete(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    id: i64,
+    name: NameAfterDeletion,
+) -> Result<AccountDeletion, FlowError<HookFailed>> {
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let AdminLock::Held(held) = accounts
+            .lock_for_admin(auth, &Actor::Offline, AccountId::new(id), Recency::Any)
+            .await
+            .map_err(FlowError::Accounts)?
+        else {
+            panic!("live");
+        };
+        flows.delete_account_in(held, name, &"admin").await
+    })
+    .await
 }
 
-/// The columns named like an account key (`account_id`, `*_account_id`, `user_id`) or holding a
-/// foreign key to the account table, in every crate's `SQLite` schema snapshot.
-fn scanned_account_columns() -> BTreeSet<(String, String)> {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut found = BTreeSet::new();
-    for krate in std::fs::read_dir(&crates).expect("crates") {
-        let schema = krate.expect("crate").path().join("schema/sqlite");
-        let Ok(files) = std::fs::read_dir(&schema) else {
-            continue;
-        };
-        for file in files {
-            let path = file.expect("file").path();
-            let table = path
-                .file_stem()
-                .expect("stem")
-                .to_string_lossy()
-                .into_owned();
-            let text = std::fs::read_to_string(&path).expect("snapshot");
-            for line in text.lines() {
-                let Some(def) = line.strip_prefix("table def \"") else {
-                    if let Some(fk) = line.strip_prefix("table def FOREIGN KEY ( \"")
-                        && line.contains("REFERENCES \"aster_forge_auth_accounts\"")
-                    {
-                        let column = fk.split('"').next().expect("column").to_owned();
-                        found.insert((table.clone(), column));
-                    }
-                    continue;
-                };
-                let column = def.split('"').next().expect("column");
-                if column == "account_id" || column.ends_with("_account_id") || column == "user_id"
-                {
-                    found.insert((table.clone(), column.to_owned()));
-                }
-            }
-        }
+/// Deletes `id`, which the product allows.
+async fn deleted_now(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    id: i64,
+    name: NameAfterDeletion,
+) -> DeletedAccount {
+    match delete(world, flows, id, name).await.expect("delete") {
+        AccountDeletion::Deleted(account) => account,
+        AccountDeletion::Refused => panic!("allowed"),
     }
-    found
+}
+
+/// Releases the name of the deleted account `id` from the command line.
+async fn release(world: &World, flows: &AccountFlows<Hooks>, id: i64) -> NameRelease {
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let DeletedAdminLock::Held(held) = accounts
+            .lock_deleted_for_admin(auth, &Actor::Offline, AccountId::new(id), Recency::Any)
+            .await
+            .map_err(FlowError::Accounts)?
+        else {
+            panic!("deleted");
+        };
+        flows.release_deleted_name_in(held, &"admin").await
+    })
+    .await
+    .expect("release")
 }
 
 async fn count(world: &World, sql: &str) -> i64 {
@@ -175,36 +147,33 @@ async fn second_factor_rows(world: &World, id: i64) {
     .expect("recovery codes");
 }
 
-/// The rows of `id` in every table Forge deletes, and its link subject.
+/// The rows of `id` in every table Forge deletes (keyed by the account's id, or its link
+/// subject).
 async fn rows_of(world: &World, id: i64) -> Vec<(String, i64)> {
     let mut rows = Vec::new();
-    for (table, column, fate) in ACCOUNT_COLUMNS {
-        if fate == Fate::Deleted {
-            let sql = format!("SELECT COUNT(*) FROM {table} WHERE {column} = {id}");
-            rows.push((table.to_owned(), count(world, &sql).await));
-        }
+    for (table, class) in TABLES {
+        let Class::AccountOwned(columns, Fate::DeletedByForge) = class else {
+            continue;
+        };
+        let key = match columns {
+            ["account_id"] => format!("account_id = {id}"),
+            ["subject"] => format!("subject = 'account:{id}'"),
+            // The account's slots are keyed by a digest: counted in all by the test.
+            ["subject_digest"] => continue,
+            other => panic!("{table}: {other:?} not counted"),
+        };
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE {key}");
+        rows.push((table.to_owned(), count(world, &sql).await));
     }
-    let links = format!(
-        "SELECT COUNT(*) FROM aster_forge_auth_verification_tokens WHERE subject = 'account:{id}'"
-    );
-    rows.push(("links".to_owned(), count(world, &links).await));
     rows
 }
 
-/// Every Forge table with an account column is classified; a deletion leaves no row of the
-/// account in the ones Forge deletes (sessions, pending sign-ins, second factors, links and codes)
-/// and none of its allowance slots, runs the product's credentials and step 1, marks the row
-/// deleted with its name kept, and leaves another account alone. Its reset link is dead.
+/// A deletion leaves no row of the account in the tables Forge deletes
+/// ([`Fate::DeletedByForge`]: sessions, pending sign-ins, second factors, links and codes) and
+/// none of its allowance slots, runs the product's credentials and step 1, marks the row deleted
+/// with its name kept, answers what is left of it, and leaves another account alone. Its reset
+/// link is dead; the audit names the account as it was.
 pub(super) async fn a_deletion_leaves_nothing_that_reaches_the_account(backend: Backend) {
-    let classified: BTreeSet<(String, String)> = ACCOUNT_COLUMNS
-        .iter()
-        .map(|(table, column, _)| ((*table).to_owned(), (*column).to_owned()))
-        .collect();
-    assert_eq!(
-        scanned_account_columns(),
-        classified,
-        "every account column of a Forge table is classified"
-    );
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let sessions = sessions(&world).await;
@@ -233,16 +202,9 @@ pub(super) async fn a_deletion_leaves_nothing_that_reaches_the_account(backend: 
     )
     .await;
     let (flows, _worker) = world.flows();
-    assert_eq!(
-        administer(
-            &world,
-            &flows,
-            21,
-            AdminChange::Delete(NameAfterDeletion::Reserve)
-        )
-        .await,
-        (AdminOutcome::Done, false)
-    );
+    let left = deleted_now(&world, &flows, 21, NameAfterDeletion::Reserve).await;
+    assert_eq!(left.id(), AccountId::new(21));
+    assert_eq!(left.username(), "user21", "the name is kept");
     for (table, rows) in rows_of(&world, 21).await {
         assert_eq!(rows, 0, "{table}: no row of the deleted account");
     }
@@ -279,7 +241,22 @@ pub(super) async fn a_deletion_leaves_nothing_that_reaches_the_account(backend: 
         "admin".to_owned()
     )));
     let deleted = deleted(&world, 21).await.expect("deleted");
-    assert_eq!(deleted.0, "user21", "the name is kept");
+    assert_eq!(
+        deleted,
+        (left.username().to_owned(), left.deleted_at()),
+        "the answer is what the lock reads"
+    );
+    assert_eq!(
+        world
+            .hooks
+            .0
+            .audited_live
+            .lock()
+            .expect("audited")
+            .as_slice(),
+        [(AdminAction::Delete, AccountStatus::Active)],
+        "the deletion's audit names the account as it was"
+    );
     assert!(
         world
             .accounts
@@ -327,25 +304,7 @@ pub(super) async fn the_purge_task_commits_with_the_deletion(backend: Backend) {
     sign_in(&world, &sessions, 23).await;
     let (flows, _worker) = world.flows();
     world.hooks.0.fail_deletion.store(true, Ordering::SeqCst);
-    let failed = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let AdminLock::Held(held) = world
-            .accounts
-            .lock_for_admin(auth, &Actor::Offline, AccountId::new(23), Recency::Any)
-            .await
-            .map_err(FlowError::Accounts)?
-        else {
-            panic!("live");
-        };
-        flows
-            .administer_in(
-                held,
-                &[AdminChange::Delete(NameAfterDeletion::Release)],
-                &"admin",
-            )
-            .await
-            .map(|done| done.outcome())
-    })
-    .await;
+    let failed = delete(&world, &flows, 23, NameAfterDeletion::Release).await;
     assert!(matches!(failed, Err(FlowError::Hook(_))));
     let tasks = "SELECT COUNT(*) FROM product_purge_tasks";
     assert_eq!(
@@ -370,17 +329,8 @@ pub(super) async fn the_purge_task_commits_with_the_deletion(backend: Backend) {
         "its session stays"
     );
     world.hooks.0.fail_deletion.store(false, Ordering::SeqCst);
-    assert_eq!(
-        administer(
-            &world,
-            &flows,
-            23,
-            AdminChange::Delete(NameAfterDeletion::Release)
-        )
-        .await
-        .0,
-        AdminOutcome::Done
-    );
+    let left = deleted_now(&world, &flows, 23, NameAfterDeletion::Release).await;
+    assert_eq!(left.username(), "~23", "the answer has the released name");
     assert_eq!(
         count(&world, tasks).await,
         1,
@@ -395,67 +345,49 @@ pub(super) async fn the_purge_task_commits_with_the_deletion(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A kept name stays the deleted account's until the product releases it; released, it may be
-/// registered again, by a new account with a new id. A deletion is alone in its batch.
+/// The product decides a deletion and a release (each refusal audited, nothing else written). A
+/// kept name stays the deleted account's until released, once; then a new account with a new id
+/// may register it.
 pub(super) async fn a_kept_name_is_released_on_demand(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 24, "proven", "active").await;
     let (flows, _worker) = world.flows();
-    let both = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let AdminLock::Held(held) = world
-            .accounts
-            .lock_for_admin(auth, &Actor::Offline, AccountId::new(24), Recency::Any)
-            .await
-            .map_err(FlowError::Accounts)?
-        else {
-            panic!("live");
-        };
-        flows
-            .administer_in(
-                held,
-                &[
-                    AdminChange::EndSessions,
-                    AdminChange::Delete(NameAfterDeletion::Reserve),
-                ],
-                &"admin",
-            )
-            .await
-            .map(|done| done.outcome())
-    })
-    .await;
-    assert!(matches!(both, Err(FlowError::ConflictingChanges)));
+    // The product refuses: audited, nothing else.
+    world.hooks.0.refuse_admin.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        delete(&world, &flows, 24, NameAfterDeletion::Reserve).await,
+        Ok(AccountDeletion::Refused)
+    ));
     assert_eq!(
-        administer(
-            &world,
-            &flows,
-            24,
-            AdminChange::Delete(NameAfterDeletion::Reserve)
-        )
-        .await
-        .0,
-        AdminOutcome::Done
+        find_account(&world, 24).await.status(),
+        AccountStatus::Active
     );
+    world.hooks.0.refuse_admin.store(false, Ordering::SeqCst);
+    deleted_now(&world, &flows, 24, NameAfterDeletion::Reserve).await;
     assert_eq!(
         super::registration::answer(&world, "user24", "someone@example.com").await,
         super::registration::Answer::UsernameTaken,
         "the kept name is taken"
     );
-    let release = async || {
-        let accounts = world.accounts.clone();
-        with_transaction(&AuthConnection::new(&world.db), async |auth| {
-            let DeletedLock::Held(mut held) =
-                accounts.lock_deleted(auth, AccountId::new(24)).await?
-            else {
-                panic!("deleted");
-            };
-            accounts.release_name_in(&mut held).await
-        })
-        .await
-        .expect("release")
-    };
-    assert!(release().await, "released");
-    assert!(!release().await, "released once");
+    world.hooks.0.refuse_admin.store(true, Ordering::SeqCst);
+    assert_eq!(release(&world, &flows, 24).await, NameRelease::Refused);
+    world.hooks.0.refuse_admin.store(false, Ordering::SeqCst);
+    assert_eq!(release(&world, &flows, 24).await, NameRelease::Released);
+    assert_eq!(
+        release(&world, &flows, 24).await,
+        NameRelease::AlreadyReleased
+    );
+    assert_eq!(
+        admin_events_of(&world.audits().await, 24),
+        [
+            AccountEvent::AdministrationRefused(AdminAction::Delete),
+            AccountEvent::Administered(AdminAction::Delete),
+            AccountEvent::AdministrationRefused(AdminAction::ReleaseName),
+            AccountEvent::Administered(AdminAction::ReleaseName),
+        ],
+        "each decision audited, a release once"
+    );
     super::registration::registered(&world, "user24").await;
     let new = super::registration::find(&world, "user24")
         .await
@@ -479,17 +411,7 @@ pub(super) async fn nothing_deletes_or_hands_over_an_account_by_itself(backend: 
     seed(&world.db, 26, "proven", "disabled").await;
     seed(&world.db, 27, "unchecked", "active").await;
     let (flows, _worker) = world.flows();
-    assert_eq!(
-        administer(
-            &world,
-            &flows,
-            27,
-            AdminChange::Delete(NameAfterDeletion::Reserve)
-        )
-        .await
-        .0,
-        AdminOutcome::Done
-    );
+    deleted_now(&world, &flows, 27, NameAfterDeletion::Reserve).await;
     let before = (
         find_account(&world, 25).await,
         find_account(&world, 26).await,
@@ -527,6 +449,52 @@ pub(super) async fn nothing_deletes_or_hands_over_an_account_by_itself(backend: 
         before.2,
         "the deleted account stays deleted"
     );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The administrative events of account `id`, in order.
+fn admin_events_of(audits: &[(AccountEvent, AccountId, String)], id: i64) -> Vec<AccountEvent> {
+    audits
+        .iter()
+        .filter(|(event, account, _)| {
+            account.get() == id
+                && matches!(
+                    event,
+                    AccountEvent::Administered(_) | AccountEvent::AdministrationRefused(_)
+                )
+        })
+        .map(|(event, _, _)| *event)
+        .collect()
+}
+
+/// Ids are never reused, even after the one row ever hard-deleted (a registration that never
+/// activated, past its window) had the highest id: the next account gets a higher one, so a
+/// deleted account's history can't name a newcomer.
+pub(super) async fn ids_are_never_reused(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    super::registration::registered(&world, "ghost").await;
+    let ghost = super::registration::find(&world, "ghost")
+        .await
+        .expect("ghost")
+        .id();
+    let (flows, _worker) = world.flows();
+    world.clock.set(at(T0 + 7200));
+    flows
+        .delete_unactivated(NonZeroU32::new(100).expect("limit"))
+        .await
+        .expect("upkeep");
+    assert!(
+        super::registration::find(&world, "ghost").await.is_none(),
+        "the row is gone"
+    );
+    super::registration::registered(&world, "newcomer").await;
+    let newcomer = super::registration::find(&world, "newcomer")
+        .await
+        .expect("newcomer")
+        .id();
+    assert!(newcomer > ghost, "{newcomer:?} after {ghost:?}");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

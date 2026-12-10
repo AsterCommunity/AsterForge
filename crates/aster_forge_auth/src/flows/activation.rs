@@ -9,7 +9,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, FlowAudit, MailFlow};
+use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 
@@ -380,7 +380,7 @@ impl<H: AccountHooks> Inner<H> {
             txn,
             &FlowAudit {
                 event,
-                account,
+                account: AuditedAccount::Live(account),
                 actor: None,
                 repeat: false,
                 key: &key,

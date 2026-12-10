@@ -1,0 +1,182 @@
+//! Every Forge table, from every crate's schema snapshots, classified by what an account's
+//! deletion does with it (47, 2026-12-10). A new table fails here until it is classified; a
+//! classified column that is renamed or dropped fails too.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// What a deletion does with a table.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Class {
+    /// It holds the account's rows, keyed by these columns: what the deletion does with them.
+    AccountOwned(&'static [&'static str], Fate),
+    /// It names an account as who acted (or what was acted on), in these columns: kept, for the
+    /// reason given.
+    ReferencesAccountAsActor(&'static [&'static str], &'static str),
+    /// It holds no account's data: why.
+    NoAccountData(&'static str),
+}
+
+/// What step 1 of a deletion does with an account-owned table's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fate {
+    /// Forge deletes them, in the deletion's transaction (checked by the deletion test).
+    DeletedByForge,
+    /// The product's `remove_credentials_in` deletes them, through this call.
+    DeletedByProductHook(&'static str),
+    /// The row stays, for the reason given.
+    Kept(&'static str),
+}
+
+/// Every table of every crate.
+pub(super) const TABLES: [(&str, Class); 17] = [
+    (
+        "aster_forge_audit_logs",
+        Class::ReferencesAccountAsActor(
+            &["user_id", "entity_id"],
+            "history: the id names one account forever (the row is never reused)",
+        ),
+    ),
+    (
+        "aster_forge_auth_accounts",
+        Class::AccountOwned(
+            &["id"],
+            Fate::Kept("marked deleted, for the keys that point at it"),
+        ),
+    ),
+    (
+        "aster_forge_auth_first_account",
+        Class::NoAccountData("one row saying an account existed here once"),
+    ),
+    (
+        "aster_forge_auth_pending_sign_ins",
+        Class::AccountOwned(&["account_id"], Fate::DeletedByForge),
+    ),
+    (
+        "aster_forge_auth_recovery_codes",
+        Class::AccountOwned(&["account_id"], Fate::DeletedByForge),
+    ),
+    (
+        "aster_forge_auth_sessions",
+        Class::AccountOwned(&["account_id"], Fate::DeletedByForge),
+    ),
+    (
+        "aster_forge_auth_totp_factors",
+        Class::AccountOwned(&["account_id"], Fate::DeletedByForge),
+    ),
+    (
+        "aster_forge_auth_username_holds",
+        Class::NoAccountData("names held for registrations, keyed by name"),
+    ),
+    (
+        "aster_forge_auth_verification_cooldowns",
+        // The account's slots go; an address's slots belong to the address.
+        Class::AccountOwned(&["subject_digest"], Fate::DeletedByForge),
+    ),
+    (
+        "aster_forge_auth_verification_tokens",
+        Class::AccountOwned(&["subject"], Fate::DeletedByForge),
+    ),
+    (
+        "aster_forge_system_config",
+        Class::ReferencesAccountAsActor(&["updated_by"], "who changed a setting: history"),
+    ),
+    (
+        "aster_forge_external_auth_identities",
+        Class::AccountOwned(
+            &["account_id"],
+            Fate::DeletedByProductHook("ExternalIdentityStore::delete_account_in"),
+        ),
+    ),
+    (
+        "aster_forge_external_auth_login_flows",
+        Class::NoAccountData("a sign-in before any account is known"),
+    ),
+    (
+        "aster_forge_external_auth_pending_flows",
+        Class::AccountOwned(
+            &["offer_account_id", "offer_email"],
+            Fate::DeletedByProductHook("ExternalIdentityStore::delete_account_in"),
+        ),
+    ),
+    (
+        "aster_forge_mail_outbox",
+        Class::AccountOwned(
+            &["to_address"],
+            Fate::Kept(
+                "a delivery record by address, no account key; the links in it are dead with \
+                 the account's tokens",
+            ),
+        ),
+    ),
+    (
+        "aster_forge_runtime_leases",
+        Class::NoAccountData("owner_id is a runtime instance"),
+    ),
+    (
+        "aster_forge_scheduled_tasks",
+        Class::NoAccountData("task schedules"),
+    ),
+];
+
+/// Every table in every crate's `SQLite` schema snapshot, with its columns.
+fn snapshot_tables() -> BTreeMap<String, BTreeSet<String>> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut tables = BTreeMap::new();
+    for krate in std::fs::read_dir(&crates).expect("crates") {
+        let schema = krate.expect("crate").path().join("schema/sqlite");
+        let Ok(files) = std::fs::read_dir(&schema) else {
+            continue;
+        };
+        for file in files {
+            let path = file.expect("file").path();
+            let table = path
+                .file_stem()
+                .expect("stem")
+                .to_string_lossy()
+                .into_owned();
+            let text = std::fs::read_to_string(&path).expect("snapshot");
+            let columns = text
+                .lines()
+                .filter_map(|line| line.strip_prefix("table def \""))
+                .filter_map(|def| def.split('"').next())
+                .map(str::to_owned)
+                .collect();
+            tables.insert(table, columns);
+        }
+    }
+    tables
+}
+
+/// Every snapshot table is classified, no classified table is missing, and every classified
+/// column exists; the scan read columns (a snapshot format change would read none).
+#[test]
+fn every_table_is_classified() {
+    let tables = snapshot_tables();
+    assert!(
+        tables.values().all(|columns| !columns.is_empty()),
+        "every snapshot has columns: the scan reads the snapshot format"
+    );
+    let classified: BTreeSet<&str> = TABLES.iter().map(|(table, _)| *table).collect();
+    let scanned: BTreeSet<&str> = tables.keys().map(String::as_str).collect();
+    assert_eq!(
+        scanned, classified,
+        "every table classified for an account's deletion"
+    );
+    for (table, class) in TABLES {
+        // Every classification says why.
+        let (columns, why) = match class {
+            Class::AccountOwned(columns, Fate::DeletedByForge) => (columns, "Forge deletes them"),
+            Class::AccountOwned(columns, Fate::DeletedByProductHook(call) | Fate::Kept(call))
+            | Class::ReferencesAccountAsActor(columns, call) => (columns, call),
+            Class::NoAccountData(why) => (&[][..], why),
+        };
+        assert!(!why.is_empty(), "{table}: a reason");
+        for column in columns {
+            assert!(
+                tables[table].contains(*column),
+                "{table}.{column} is still there"
+            );
+        }
+    }
+}
