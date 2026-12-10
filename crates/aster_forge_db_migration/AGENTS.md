@@ -46,6 +46,14 @@ as authoritative for migration coordination and schema helpers.
   escaped items); do not build such a list by hand.
 - PostgreSQL and MySQL lock acquisition must remain connection-bound for the entire callback.
   SQLite takes its write lock up front (`BEGIN IMMEDIATE`); that lock is the migration lock.
+- `ProductSteps::Until` (`forge/product_steps.rs`) is the one test-support variant in a
+  production type, an exception like `aster_forge_db`'s `pause_point!` (47, #611): it lets
+  `testing::run_product_migrations_until` run the production `migrate` path and stop the
+  product's migrations at a named one. It exists only under `test-support`, which products enable
+  in `[dev-dependencies]` alone (AsterDrive and AsterYggdrasil checked on every branch, 2026-12-10;
+  AsterACME and AsterGate don't use it), and `aster_forge_db`'s build script fails a release build
+  that enables it. Do not add another such variant, field or flag; a new test hook takes this
+  exception's reasoning or proves the behaviour from outside.
 - Callback errors return unchanged when cleanup succeeds. Cleanup failures must be composed without
   hiding the original callback failure.
 - Forge entry names (`m<date>_<seq>_<table>`) are persistent, like lock names: never rename,

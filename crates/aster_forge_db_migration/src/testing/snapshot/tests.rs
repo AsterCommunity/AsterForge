@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use aster_forge_db::schema::{ReverseDns, TableSpec};
+use aster_forge_db::schema::TableSpec;
+
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
 

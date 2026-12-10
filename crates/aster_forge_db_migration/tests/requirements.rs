@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ReverseDns, TableSpec};
+use aster_forge_db::schema::TableSpec;
 use aster_forge_db_migration::testing::{
     EntityTable, assert_schema_equals_entities, assert_schema_snapshot,
 };
@@ -19,6 +19,7 @@ use aster_forge_db_migration::{
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::SystemClock;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{DatabaseBackend, DatabaseConnection, Statement};

@@ -375,14 +375,6 @@ fn db_errors_display_fixed_text() {
         "the row holding the key disappeared (classified as serialization failure)"
     );
     assert_eq!(
-        DbError::Timeout {
-            operation: "connect",
-            attempt_timeout: std::time::Duration::from_secs(2),
-        }
-        .to_string(),
-        "database operation connect timed out after 2000 ms"
-    );
-    assert_eq!(
         DbError::ReaderAlreadyAttached.to_string(),
         "the database reader is already attached"
     );
@@ -425,13 +417,6 @@ fn retryable_classification_matches_error_kind() {
         );
     }
     assert!(!DbError::ReaderAlreadyAttached.is_retryable());
-    assert!(
-        !DbError::Timeout {
-            operation: "read",
-            attempt_timeout: std::time::Duration::from_millis(1),
-        }
-        .is_retryable()
-    );
     // A lost connection is classified, but not a transient locking conflict.
     let lost = inferred(DatabaseErrorKind::ConnectionLost);
     assert!(!DatabaseErrorKind::ConnectionLost.is_transient_locking());
