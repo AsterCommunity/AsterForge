@@ -265,8 +265,9 @@ impl AuditLogStore {
         &self.db
     }
 
-    /// The handles the store was connected with, for the writer's own connection.
-    pub(crate) const fn handles(&self) -> &DbHandles {
+    /// The handles the store was connected with, from which its writer opens its own connection.
+    #[must_use]
+    pub const fn handles(&self) -> &DbHandles {
         &self.handles
     }
 

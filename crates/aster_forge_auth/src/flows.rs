@@ -66,7 +66,7 @@
 //!     TokenKeys::derive(&master_key),
 //!     CooldownKey::derive(&master_key),
 //!     runtime_id, // the process's, as the outbox dispatcher's
-//!     audit_store.clone(), // the one the product's `AuditWriter` was built on
+//!     &audit_store, // the one the product's `AuditWriter` was built on
 //! )?;
 //! // The wakeup the product's `MailOutboxConsumer` was built with.
 //! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone());
@@ -157,28 +157,31 @@ impl FlowStores {
     /// The account, link, allowance and mail outbox stores of `ready`, with the instance's
     /// registration window, the link keys and the allowance key ([`TokenKeys::derive`] and
     /// [`CooldownKey::derive`] from the master key, say) and the process's runtime id (the outbox
-    /// store's; the flows only insert rows), and the process's audit store: the one its
-    /// `AuditWriter` was built on, connected from this same `ready`
-    /// (`AuditLogStore::connect_with(&ready, db_handles)`), so a process has one audit store.
+    /// store's; the flows only insert rows), and the process's audit store, the one its
+    /// `AuditWriter` was built on. The flows write their audit rows in their own transactions on
+    /// `ready`, so they connect that store's handles over `ready`: the audit tables are checked
+    /// here, and the rows land in `ready`'s database whatever `audit` was connected from. Connect
+    /// `audit` from this same `ready` (`AuditLogStore::connect_with(&ready, db_handles)`), so the
+    /// writer and the flows record into one database.
     ///
     /// # Errors
     ///
-    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account, verification,
-    /// mail and audit migration sets.
+    /// [`StoreNotReady`] when `ready` lacks a store's tables, the audit tables included: extend
+    /// the account, verification, mail and audit migration sets.
     pub fn connect(
         ready: &ForgeReady,
         window: RegistrationWindow,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
         instance: RuntimeId,
-        audit: AuditLogStore,
+        audit: &AuditLogStore,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
             accounts: AccountStore::connect_with(ready, window)?,
             tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
             cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
             outbox: MailOutboxStore::connect_with(ready, instance)?,
-            audit,
+            audit: AuditLogStore::connect_with(ready, audit.handles().clone())?,
         })
     }
 }
