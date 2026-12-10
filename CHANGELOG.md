@@ -1841,7 +1841,10 @@ cutover: stop old instances before the new one migrates. (#139)
 
     `DatabaseConfig::validate`, `DatabaseConfigInput::validate` and `resolve` return `DbConfigProblem`.
   - Classification:
-    - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`) and
+    - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`:
+      `Unavailable` only when no connection was obtained, so the statement never reached the
+      server; a connection lost while a statement ran is `OutcomeUnknown`, since it may have
+      applied) and
       `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
       as on `ForgeMigrationsError::kind()`.
     - `DbError::commit_outcome_is_unknown()` is removed; use `kind() == DbErrorKind::OutcomeUnknown`.

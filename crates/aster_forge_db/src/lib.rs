@@ -407,19 +407,27 @@ pub enum DbError {
 }
 
 /// What a [`DbError`] means for the caller, from [`DbError::kind`]: whether the work may have
-/// been written. Forge classifies every variant in one exhaustive `match`, so a new variant
-/// compiles only once classified, and products need no change.
+/// been written, and so whether running it again is safe. Forge classifies every variant in one
+/// exhaustive `match`, so a new variant compiles only once classified.
+///
+/// Only [`Self::Unavailable`] is always safe to repeat; [`Self::RolledBack`] is safe to repeat
+/// when [`DbError::is_retryable`] says the cause is transient; [`Self::OutcomeUnknown`] never is,
+/// without reading back first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum DbErrorKind {
-    /// Nothing was written: the statement or transaction failed and, inside a transaction, the
-    /// server rolled it back (a constraint, a deadlock, a cancelled statement). Running it again
-    /// is safe when [`DbError::is_retryable`] says the cause is transient.
+    /// The work wrote nothing that stays: a statement failed (a constraint, a deadlock, a
+    /// cancelled statement, a conflict a store inferred), and the caller returns the error so the
+    /// transaction rolls back; or a lost `BEGIN` or `ROLLBACK` left no transaction; or a pool
+    /// failed to close after the work. Running it again is safe when [`DbError::is_retryable`]
+    /// says the cause is transient.
     RolledBack,
-    /// The `COMMIT` failed or was cut by a deadline without evidence of a rollback: the work may
-    /// have committed. Reconcile (read it back) instead of repeating it.
+    /// The work may have been applied: the `COMMIT` failed or a deadline cut it without evidence
+    /// of a rollback, or the connection broke while a statement ran (outside a transaction an
+    /// autocommit write may have applied; the driver cannot tell before the send from after).
+    /// Read back (reconcile) instead of repeating it.
     OutcomeUnknown,
-    /// The database could not be reached: no connection was obtained, or the connection was lost
-    /// during a statement (which may or may not have run, outside a commit).
+    /// The statement never reached the server: no connection was obtained (connecting, the pool's
+    /// acquire timeout, a closed pool, a failed acquire check). Safe to repeat.
     Unavailable,
 }
 
@@ -629,15 +637,21 @@ impl DbError {
     #[must_use]
     pub fn kind(&self) -> DbErrorKind {
         match self {
-            Self::Driver(driver) => {
-                if driver.stage() == DriverStage::Connect
-                    || driver.kind() == Some(DatabaseErrorKind::ConnectionLost)
-                {
-                    DbErrorKind::Unavailable
-                } else {
-                    DbErrorKind::RolledBack
+            Self::Driver(driver) => match (driver.stage(), driver.kind()) {
+                // No connection was obtained: every pool acquire failure is `DbErr::Conn` or
+                // `DbErr::ConnectionAcquire` (sea-orm's `sqlx_conn_acquire_err`), which
+                // `DriverError::new` reports at `Connect`. No statement was sent.
+                (DriverStage::Connect, _) => DbErrorKind::Unavailable,
+                // The connection broke while a statement ran: the driver cannot tell whether the
+                // server got it, so an autocommit write may have applied.
+                (DriverStage::Operation, Some(DatabaseErrorKind::ConnectionLost)) => {
+                    DbErrorKind::OutcomeUnknown
                 }
-            }
+                // Every other driver failure wrote nothing that stays: the statement failed, or
+                // a lost `BEGIN`, `ROLLBACK` or known-failed `COMMIT` left no transaction, or the
+                // pool closed after the work.
+                _ => DbErrorKind::RolledBack,
+            },
             Self::CommitOutcomeUnknown(_)
             | Self::PastDeadline {
                 commit_in_flight: true,

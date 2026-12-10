@@ -227,6 +227,11 @@ pub enum StampError {
 /// A placeholder is a dead row (expired, unused) that the caller then overwrites under the lock;
 /// return any later error so the transaction rolls back, or the commit keeps it.
 ///
+/// The read finds the row by the placeholder's own key values, so the key must round-trip: a key
+/// column the database normalizes on write (a datetime it truncates, a collation that folds case
+/// or trailing spaces) can make the read miss the row the upsert touched, which is then reported
+/// as the unique-key conflict below.
+///
 /// # Errors
 ///
 /// The [`DbError`] of a failed statement (on `PostgreSQL` a unique-key conflict outside the

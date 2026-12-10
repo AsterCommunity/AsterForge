@@ -76,12 +76,19 @@ async fn scalar(db: &impl sea_orm::ConnectionTrait, sql: &str) -> Result<i64, Db
     .try_get_by_index::<i64>(0)
 }
 
-/// The next statement's error is a lost connection, and not one `DbError` retries.
+/// The next statement's error is a lost connection, and not one `DbError` retries. Its
+/// [`DbErrorKind`](aster_forge_db::DbErrorKind) is `OutcomeUnknown`: the statement was sent on a
+/// connection that broke, and the driver cannot tell whether the server applied it (#611).
 fn assert_lost(error: DbErr) {
     let error = DbError::from(error);
     assert_eq!(
         error.database_error_kind(),
         Some(DatabaseErrorKind::ConnectionLost),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.kind(),
+        aster_forge_db::DbErrorKind::OutcomeUnknown,
         "{error:?}"
     );
     assert!(!error.is_retryable(), "{error:?}");

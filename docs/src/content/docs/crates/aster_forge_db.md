@@ -151,7 +151,7 @@ db.record_pool_metrics("main");
   - 不覆盖：前面有代理（PgBouncer、ProxySQL 等）、代理把新连接继续路由到旧主库的情况。关掉客户端连接不会让代理
     换后端。也不设 `max_lifetime`。
 - 句柄保存打开时的 recorder：查询回调、reader 的回调和 `record_pool_metrics` 都用它。
-  `DbHandles::single(connection)` 包装已有连接（writer 和 reader 是同一个），没有 recorder，也没有配置。
+  `DbHandles::single(connection)` 包装已有连接（writer 和 reader 是同一个），没有 recorder，也没有配置；只给测试用（feature `test-support`，#611），它跳过 `open()` 的所有检查，所以生产环境的句柄只能来自 `DbWriter::attach_reader`。
 
 指标钩子归本 crate 所有，`aster_forge_db` 不依赖任何指标后端（RFC 0001：L0 不依赖 L1）。
 `DbMetricsRecorder` 只描述 db 产出的事实：每条查询的后端、低基数类型、是否失败和耗时，以及
@@ -346,13 +346,16 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 
 | `DbError` 变体 | 含义 | `kind()` | `is_retryable()` |
 | --- | --- | --- | --- |
-| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段或 `ConnectionLost` 是 `Unavailable`，其余 `RolledBack` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
+| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段的 `ConnectionLost`（语句发出后连接断了，驱动分不清服务器收没收到）是 `OutcomeUnknown`；其余（语句在活连接上失败、`BEGIN`/`ROLLBACK` 断线、已知没发出的 `COMMIT`、关池失败）是 `RolledBack` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
 | `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | `OutcomeUnknown` | 否 |
 | `PastDeadline { deadline, commit_in_flight }` | 事务超过 `RetryConfig::within` 的截止时间 | `commit_in_flight` 时 `OutcomeUnknown`，否则 `RolledBack` | 否 |
 | `Inferred { kind, what }` | store 推断出的冲突（例如 MySQL 上 `ensure_locked` 的占位行撞了别的唯一键） | `RolledBack` | `kind` 是瞬时锁冲突时为真 |
 
-`DbErrorKind`：`RolledBack`（什么也没写；`is_retryable()` 为真时可以重跑）、`OutcomeUnknown`（可能已提交，先读回再决定，
-不要重放）、`Unavailable`（数据库不可达，或语句中途断线）。`kind() == OutcomeUnknown` 取代了原来的
+`DbErrorKind`：`Unavailable`（语句没到服务器：连接失败、取连接超时、池已关闭、取连接时的检查失败；总可以重跑）、
+`RolledBack`（没留下任何写入；`is_retryable()` 为真时可以重跑）、`OutcomeUnknown`（可能已经生效：`COMMIT` 结果未知，
+或语句发出后连接断了，autocommit 写入可能已应用；先读回再决定，不要直接重放）。sea-orm 把取连接的每种失败都映射成
+`DbErr::Conn` / `DbErr::ConnectionAcquire`（`sqlx_conn_acquire_err`），`DriverError::new` 记为 `Connect` 阶段，这是能确定
+"没发出"的唯一信号；语句执行中的 IO 错误不区分发送前后，所以按安全的一边归为 `OutcomeUnknown`。`kind() == OutcomeUnknown` 取代了原来的
 `commit_outcome_is_unknown()`。
 
 | `DbOpenError` 变体 | 含义 | `kind()` |
@@ -1130,7 +1133,7 @@ let others = OtherDbStore::connect(&ready, ())?;
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
 - 数据库 URL 写的后端没有编进来时，`DbConfigProblem::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::system::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
-- 产品的 `From<DbError>` 按 `kind()` 映射（`kind()` 是推荐的分支方式；两个枚举按 R7 不是 `#[non_exhaustive]`，新增变体是 breaking change，穷举变体的映射会被编译器要求更新）：`OutcomeUnknown` 是结果未知（标记出来，不重放），`Unavailable` 是数据库不可达，`RolledBack` 是普通内部错误；`is_retryable()`、`database_error_kind()` 决定重试和冲突语义。`From<DbOpenError>` 也按 `kind()`：`Misconfigured` 是启动配置错误，`Unreachable` 是连接错误，`UnsupportedServer` 是部署错误（换服务器），都直接拒绝启动。不要调用 `DriverError::driver()` 拼文案。
+- 产品的 `From<DbError>` 按 `kind()` 映射（`kind()` 是推荐的分支方式；两个枚举按 R7 不是 `#[non_exhaustive]`，新增变体是 breaking change，穷举变体的映射会被编译器要求更新）：`OutcomeUnknown` 是结果未知（标记出来，不盲目重放），`Unavailable` 是语句没到服务器（可以重试），`RolledBack` 是普通内部错误；`is_retryable()`、`database_error_kind()` 决定重试和冲突语义。`From<DbOpenError>` 也按 `kind()`：`Misconfigured` 是启动配置错误，`Unreachable` 是连接错误，`UnsupportedServer` 是部署错误（换服务器），都直接拒绝启动。不要调用 `DriverError::driver()` 拼文案。
 
 ## 测试要求
 

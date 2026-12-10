@@ -499,7 +499,7 @@ impl DbWriter {
 }
 
 /// Writer and reader database handles, with the metrics recorder they were opened with: what a
-/// service reads and writes through, from [`DbWriter::attach_reader`] (or [`Self::single`]).
+/// service reads and writes through, from [`DbWriter::attach_reader`] (or `DbHandles::single` in tests).
 #[derive(Clone)]
 pub struct DbHandles {
     writer: DatabaseConnection,
@@ -523,7 +523,7 @@ impl std::fmt::Debug for DbHandles {
 impl DbHandles {
     /// Reads native pool state without SQL, network access or fictitious reader pools, and
     /// reports it to the recorder these handles were opened with. Without a recorder (opened
-    /// without [`DatabaseOpen::metrics`], or built by [`Self::single`]) this does nothing.
+    /// without [`DatabaseOpen::metrics`], or built by `DbHandles::single`) this does nothing.
     /// The caller supplies an application-unique, static pool identity (for example
     /// "main" or "audit"); the emitted pool names are "main.writer" / "main.reader".
     /// Never derive identity from connection URLs, credentials, tenants or runtime IDs.
@@ -574,7 +574,11 @@ impl DbHandles {
     }
 
     /// Wraps an existing connection as both writer and reader, with no metrics recorder and no
-    /// configuration (so [`Self::open_dedicated`] has nothing to open).
+    /// configuration (so [`Self::open_dedicated`] has nothing to open). Tests only (feature
+    /// `test-support`): it skips every check of [`DatabaseOpen::open`] (configuration, TLS, the
+    /// server version, the reader split), so production handles come only from
+    /// [`DbWriter::attach_reader`] (#611).
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn single(db: DatabaseConnection) -> Self {
         Self {
@@ -596,7 +600,7 @@ impl DbHandles {
     /// drop the work.
     ///
     /// `None` when there is nothing to keep apart or nothing to connect with: `SQLite` has one
-    /// writer connection, which runs a dropped statement to its end, and [`Self::single`] handles
+    /// writer connection, which runs a dropped statement to its end, and `DbHandles::single` handles
     /// have no configuration. Use [`Self::writer`] then.
     ///
     /// # Errors
