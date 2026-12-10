@@ -15,9 +15,10 @@ use super::{
     Entity, Model, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
     ScheduledTaskStoreError,
 };
+use crate::scheduled::schedule::ScheduledTaskStore;
 use crate::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskKey, ScheduledTaskName, ScheduledTaskStore,
+    ScheduledTaskCompletion, ScheduledTaskKey, ScheduledTaskName,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::ManualClock;

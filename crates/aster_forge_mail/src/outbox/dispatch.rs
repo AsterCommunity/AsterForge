@@ -92,6 +92,7 @@ pub(crate) trait ClaimPorts<R, F> {
 /// # Errors
 ///
 /// Returns the persistence error when listing, claiming or an outcome mark fails.
+#[cfg(any(test, feature = "runtime-component", feature = "test-support"))]
 pub(crate) async fn dispatch_mail_outbox<R, F, P, List, ListFut, Claim, ClaimFut>(
     config: &MailOutboxDispatchConfig,
     sender: &Arc<dyn MailSender>,
@@ -410,6 +411,7 @@ where
 /// # Errors
 ///
 /// Returns the dispatcher error from a drain round that does not complete successfully.
+#[cfg(any(test, feature = "runtime-component"))]
 pub(crate) async fn drain_mail_outbox<E, Dispatch, DispatchFut>(
     config: &MailOutboxDispatchConfig,
     mut dispatch: Dispatch,

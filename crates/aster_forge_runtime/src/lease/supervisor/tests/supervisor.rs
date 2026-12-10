@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::lease::supervisor::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
-    RuntimeLeaseOwner, RuntimeLeaseStore, run_runtime_lease_supervisor, runtime_lease_expires_at,
+    RuntimeLeaseOwner, RuntimeLeaseStore, runtime_lease_expires_at,
 };
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::ManualClock;
@@ -232,7 +232,7 @@ fn spawn_supervisor(
     log: WorkloadLog,
 ) -> tokio::task::JoinHandle<()> {
     let stops = log.stops.clone();
-    tokio::spawn(run_runtime_lease_supervisor(
+    tokio::spawn(crate::lease::supervisor::supervise(
         store,
         config,
         shutdown,
@@ -731,7 +731,7 @@ async fn shutdown_during_a_deadline_stop_still_releases_the_lease() {
     store.script_renewals([RenewStep::Stall]).await;
     let started_at = Instant::now();
     let shutdown = CancellationToken::new();
-    let handle = tokio::spawn(run_runtime_lease_supervisor(
+    let handle = tokio::spawn(crate::lease::supervisor::supervise(
         store.clone(),
         deadline_config(),
         shutdown.clone(),

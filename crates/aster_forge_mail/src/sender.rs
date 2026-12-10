@@ -102,7 +102,7 @@ pub trait MailSender: Send + Sync {
 
     /// The longest one delivery through this sender may run; the outbox dispatcher abandons a
     /// delivery after it and derives its takeover window from it
-    /// ([`crate::MailOutboxDispatchConfig::processing_stale`]).
+    /// (`MailOutboxDispatchConfig::processing_stale`, feature `runtime-component`).
     fn send_timeout(&self) -> MailSendTimeout;
 }
 

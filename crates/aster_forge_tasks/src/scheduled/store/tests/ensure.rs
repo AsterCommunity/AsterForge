@@ -9,7 +9,7 @@ async fn the_migrated_table_takes_the_first_entry() {
 
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert into the migrated table");
 
@@ -25,7 +25,7 @@ async fn ensure_task_rejects_invalid_display_names() {
     let store = sqlite_store().await;
 
     let empty = store
-        .ensure_task(ScheduledTaskCatalogEntry {
+        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             display_name: " ",
             ..entry()
         })
@@ -44,7 +44,7 @@ async fn ensure_task_rejects_invalid_display_names() {
     );
 
     let too_long = store
-        .ensure_task(ScheduledTaskCatalogEntry {
+        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             display_name: "x".repeat(192).as_str(),
             ..entry()
         })
@@ -58,7 +58,7 @@ async fn ensure_task_rejects_invalid_display_names() {
         }
     ));
     store
-        .ensure_task(ScheduledTaskCatalogEntry {
+        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             display_name: "x".repeat(191).as_str(),
             ..entry()
         })
@@ -73,7 +73,7 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
 
     store
         .at(first_run_at)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let inserted = stored_task(&store).await;
@@ -86,7 +86,7 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
     let refreshed_at = first_run_at + ChronoDuration::hours(1);
     store
         .at(refreshed_at)
-        .ensure_task(ScheduledTaskCatalogEntry {
+        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             display_name: "Audit cleanup v2",
             ..entry()
         })

@@ -13,9 +13,10 @@ use sea_orm::{
     sea_query::Expr,
 };
 
+use crate::scheduled::schedule::ScheduledTaskStore;
 use crate::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskStore,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion,
 };
 
 pub(crate) mod entity;
@@ -133,8 +134,8 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 /// Built once at startup with [`ForgeStore::connect`] from the `ForgeReady` that
 /// `aster_forge_db_migration::run_product_migrations` (with `aster_forge_tasks::migrations()`
 /// extended) or a `SchemaPreflight` requiring this store returns, and
-/// cloned into [`LeasedScheduledRuntimeConfig`](crate::LeasedScheduledRuntimeConfig). Its methods
-/// are the [`ScheduledTaskStore`] trait; it never checks the schema again.
+/// cloned into [`LeasedScheduledRuntimeConfig`](crate::LeasedScheduledRuntimeConfig). It never
+/// checks the schema again.
 ///
 /// There is no other constructor, and the entity is not public:
 ///
@@ -160,9 +161,7 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 /// due-work claims across service instances. The table `aster_forge_scheduled_tasks` belongs to
 /// this crate's domain ([`DOMAIN`]): its entity is crate-private, its migration entries are
 /// `crate::migrations()` (feature `migrations`), and products reach it only through
-/// [`ScheduledTaskDbStore`], the [`ScheduledTaskStore`] implementation built from a verified
-/// `ForgeReady`. The name keeps the `Db` suffix because [`ScheduledTaskStore`] is the
-/// backend-neutral contract; this is its database implementation. Product crates still own task
+/// [`ScheduledTaskDbStore`], built from a verified `ForgeReady`. Product crates still own task
 /// names, intervals, execution bodies, and outcome records.
 ///
 /// The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
@@ -202,35 +201,35 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
     ) -> std::result::Result<bool, Self::Error> {
-        self.ensure_task(entry).await
+        Self::ensure_scheduled_task(self, entry).await
     }
 
     async fn claim_scheduled_task(
         &self,
         request: ScheduledTaskClaimRequest<'_>,
     ) -> std::result::Result<Option<ScheduledTaskClaim>, Self::Error> {
-        self.claim_due(request).await
+        Self::claim_scheduled_task(self, request).await
     }
 
     async fn renew_scheduled_task_claim(
         &self,
         renewal: ScheduledTaskClaimRenewal<'_>,
     ) -> std::result::Result<bool, Self::Error> {
-        self.renew_claim(renewal).await
+        Self::renew_scheduled_task_claim(self, renewal).await
     }
 
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
     ) -> std::result::Result<bool, Self::Error> {
-        self.release_claim(claim).await
+        Self::release_scheduled_task_claim(self, claim).await
     }
 
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,
     ) -> std::result::Result<bool, Self::Error> {
-        self.complete_claim(completion).await
+        Self::complete_scheduled_task(self, completion).await
     }
 }
 
@@ -245,14 +244,30 @@ impl ScheduledTaskDbStore {
             .map_err(ScheduledTaskStoreError::Clock)
     }
 
-    /// Ensures one product scheduled task is present in the catalog; returns whether it added it.
-    async fn ensure_task(&self, entry: ScheduledTaskCatalogEntry<'_>) -> Result<bool> {
+    /// Ensures one product scheduled task is present in the catalog, with the entry's display
+    /// name; returns whether this call added it. A task the catalog does not hold yet is due at
+    /// once: its first due time is the store's reading.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScheduledTaskStoreError`] for an invalid entry, a clock reading or a database
+    /// failure.
+    pub async fn ensure_scheduled_task(
+        &self,
+        entry: ScheduledTaskCatalogEntry<'_>,
+    ) -> Result<bool> {
         validate_catalog_entry(entry)?;
         ensure_task(&self.db, entry, self.reading()?).await
     }
 
-    /// Attempts to claim one due scheduled task firing.
-    async fn claim_due(
+    /// Attempts to claim one due scheduled task firing. `None` when the task is not due, another
+    /// runtime holds a fresh claim, or the catalog does not hold the task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScheduledTaskStoreError`] for an invalid request, a clock reading or a database
+    /// failure.
+    pub async fn claim_scheduled_task(
         &self,
         request: ScheduledTaskClaimRequest<'_>,
     ) -> Result<Option<ScheduledTaskClaim>> {
@@ -260,8 +275,17 @@ impl ScheduledTaskDbStore {
         claim_due(&self.db, request, self.reading()?).await
     }
 
-    /// Renews an owned claim while the task body is still running.
-    async fn renew_claim(&self, renewal: ScheduledTaskClaimRenewal<'_>) -> Result<bool> {
+    /// Renews an owned claim while the task body is still running. `Ok(false)` when the claim
+    /// is no longer this owner's.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScheduledTaskStoreError`] for an invalid renewal, a clock reading or a database
+    /// failure.
+    pub async fn renew_scheduled_task_claim(
+        &self,
+        renewal: ScheduledTaskClaimRenewal<'_>,
+    ) -> Result<bool> {
         validate_renewal(&renewal)?;
         renew_claim(&self.db, renewal, self.reading()?).await
     }
@@ -272,13 +296,24 @@ impl ScheduledTaskDbStore {
     /// owner id, claim timestamp) and keeps `next_run_at`, so the same firing
     /// is immediately claimable again; a claim another runtime took over is
     /// left alone. Returns whether the claim was released.
-    async fn release_claim(&self, claim: &ScheduledTaskClaim) -> Result<bool> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScheduledTaskStoreError`] for a clock reading or a database failure.
+    pub async fn release_scheduled_task_claim(&self, claim: &ScheduledTaskClaim) -> Result<bool> {
         release_claim(&self.db, claim, self.reading()?).await
     }
 
     /// Completes a claimed firing: `updated_at` is the store's reading and the next due
     /// timestamp is that reading plus the completion's interval.
-    async fn complete_claim(&self, completion: ScheduledTaskCompletion) -> Result<bool> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ScheduledTaskStoreError`] for a clock reading or a database failure.
+    pub async fn complete_scheduled_task(
+        &self,
+        completion: ScheduledTaskCompletion,
+    ) -> Result<bool> {
         complete_claim(&self.db, completion, self.reading()?).await
     }
 }

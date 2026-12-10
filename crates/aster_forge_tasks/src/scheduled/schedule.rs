@@ -1,15 +1,22 @@
 //! Scheduled runtime task catalog and runner primitives.
 
+// The runner and its claims run only in the leased group, over the database store (#640); the
+// unit tests drive them over doubles.
+#[cfg(any(feature = "store", test))]
 mod claim;
+#[cfg(feature = "store")]
 mod leased;
-mod observed_lease_store;
+#[cfg(any(feature = "store", test))]
 mod run;
 
+#[cfg(feature = "store")]
 pub use leased::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
+#[cfg(any(feature = "store", test))]
 pub(crate) use run::{ScheduledPeriodicTask, run_scheduled_periodic_task};
 
 use std::time::Duration;
 
+#[cfg(any(feature = "store", test))]
 use aster_forge_db::clock::Clock;
 use chrono::{DateTime, Utc};
 
@@ -102,8 +109,9 @@ pub struct ScheduledTaskClaimRenewal<'a> {
 /// through [`ScheduledTaskStore::clock`], only for what it measures itself: when a body started
 /// and finished, which the outcome hook records and the completion stores as the last finish.
 /// One handle serves both by construction (#404).
+#[cfg(any(feature = "store", test))]
 #[async_trait::async_trait]
-pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
+pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
     type Error: std::error::Error + Send + Sync + 'static;
 
@@ -164,5 +172,3 @@ mod tests;
 
 #[cfg(test)]
 mod logging_tests;
-#[cfg(test)]
-mod status_tests;

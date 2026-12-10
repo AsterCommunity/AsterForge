@@ -1989,6 +1989,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
+  #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`
+  and the chained setters; `safety_margin` unset is one fifth of the TTL (no zero sentinel).
+  `LeasedScheduledRuntimeConfig::new(namespace, lease, lease_store, schedule_store, state,
+  panic_outcome, record_outcome)` takes that `RuntimeLeaseConfig` in place of the lease id and
+  owner id, and its `lease_ttl`, `lease_renew_interval`, `lease_standby_retry_interval` and
+  `lease_safety_margin` setters are removed. `RuntimeLeaseStore` and `ScheduledTaskStore` are
+  crate-private (Forge's own test doubles only): `run_runtime_lease_supervisor` (feature `store`)
+  takes a `RuntimeLeaseDbStore` and a `&RuntimeLeaseHealth`, the leased scheduled group (now
+  feature `store` of `aster_forge_tasks`) takes `RuntimeLeaseDbStore` and `ScheduledTaskDbStore`,
+  and `ScheduledRuntimeTaskGroup` lost its store parameter. Both database stores have the methods
+  as their own (`try_acquire`, `renew`, `release`; `ensure_scheduled_task`, `claim_scheduled_task`,
+  `renew_scheduled_task_claim`, `release_scheduled_task_claim`, `complete_scheduled_task`): drop
+  the `use ..Store as _` imports. New `RuntimeLeaseHealth`: whether the lease store answers, as the
+  supervisor last saw it; a leased group's `TaskRuntimeStatus` reads it.
+- **Task temp cleanup is best effort (breaking, #640)** — `cleanup_task_temp_dir_for_lease` and
+  `cleanup_task_temp_dir_for_task` (were `.._in_root`) return nothing: they never failed (a
+  failure is logged at WARN). `prepare_task_temp_dir` (was `prepare_task_temp_dir_in_root`) fails
+  only when creating the directory fails.
 - **The external sign-in kernel moves into `aster_forge_auth`; `aster_forge_external_auth` is
   protocol only (#230)** — the kernel (`sign_in`) and its tables (`store`) are now
   `aster_forge_auth::external::{sign_in, store}`, feature `external` of `aster_forge_auth`
@@ -2688,6 +2707,22 @@ cutover: stop old instances before the new one migrates. (#139)
   shutdown entry only once a start entry was produced and recorded (accepted or kept for a
   retry): neither a startup that aborted before it nor a declined start entry (`None`) leaves a
   shutdown entry without a start.
+- **The mail outbox is its own runtime component (breaking, #605)** — products wired the
+  dispatcher in five steps: a `TaskWakeup` of their own, `MailOutboxConsumer::new(store, config,
+  handler, wakeup)`, a runner in a background-task group, and `mail_outbox_component(resources,
+  drain)` with a closure calling `consumer.drain()`. Now it is three: implement
+  `MailOutboxHandler`, register `consumer.component(config, after)` (feature `runtime-component`,
+  which now implies `store`), and notify `consumer.wakeup()` after an enqueue commits.
+  `MailOutboxConsumer::new(store, config, handler)` owns its wakeup (`wakeup()` returns the same
+  `TaskWakeup` type the account flows take). The component, `MAIL_OUTBOX_COMPONENT`, runs the
+  runner, stops its claiming when the service stops, and at shutdown, after every component in
+  `after`, joins the runner and drains (`MAIL_OUTBOX_DRAIN_SHUTDOWN_PHASE`); `status()` is the
+  runner's status. Removed: `mail_outbox_component`; `MailOutboxConsumer::drain` is
+  crate-private, and so is its `TaskConsumer` implementation: `component` is the only way to run
+  the dispatcher (a `BackgroundTaskComponent` group would run it without the drain). Tests step
+  it through `task_consumer()` (feature `test-support`). The dispatcher (`MailOutboxConsumer`, `MailOutboxHandler`,
+  `MailOutboxDelivery`, the store's claims and marks) now exists with `runtime-component`; `store`
+  alone is the enqueue and read side.
 - **`aster_forge_webdav`: LOCK and UNLOCK run in Forge; the ports have one error type and one future
   style (breaking, #618)** — a product implemented the lock port and then wrote the whole LOCK
   sequence again in its handler (parse, `If`, the parent's locks of a lock that creates a resource,

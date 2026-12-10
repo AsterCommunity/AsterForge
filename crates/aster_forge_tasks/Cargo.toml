@@ -65,9 +65,10 @@ openapi = ["dep:utoipa"]
 # The runners read the product's `aster_forge_db::clock::Clock` (#404).
 runtime = ["dep:aster_forge_config", "dep:aster_forge_db", "dep:aster_forge_runtime", "dep:uuid"]
 runtime-component = ["runtime"]
-# The `aster_forge_scheduled_tasks` table: `ScheduledTaskDbStore` (a `ForgeStore`, the
-# database `ScheduledTaskStore`). Runtime-only consumers enable this alone.
-store = ["runtime", "dep:aster_forge_db", "dep:sea-orm"]
+# The `aster_forge_scheduled_tasks` table: `ScheduledTaskDbStore` (a `ForgeStore`), and the
+# leased scheduled group over it and the runtime lease table (`LeasedScheduledRuntimeConfig`).
+# Runtime-only consumers enable this alone.
+store = ["runtime", "dep:aster_forge_db", "dep:sea-orm", "aster_forge_runtime/store"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -113,6 +114,8 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 # The log capture for the diagnostics tests; the console output for the `consumer_wakeup` example.
 aster_forge_logging = { workspace = true, features = ["fmt", "test-support"] }
+# The runtime lease table the leased group's tests migrate (#640).
+aster_forge_runtime = { workspace = true, features = ["migrations"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

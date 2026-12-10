@@ -30,7 +30,7 @@ aster_forge_runtime::AsterRuntime::builder()
     .component(http_component(...))
     .component(DatabaseRuntimeComponent::new(db_handles, &[..]))
     .component(BackgroundTaskComponent::new(..).spawn(..).consumer(..))
-    .component(mail_outbox_component(...))
+    .component(mail_consumer.component(config, &[BACKGROUND_TASKS_COMPONENT]))
     .component(AuditComponent::new(writer, &[..], state, lifecycle_entry))
     .run()
     .await?;

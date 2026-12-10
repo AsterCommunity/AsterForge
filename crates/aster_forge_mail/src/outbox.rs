@@ -4,8 +4,10 @@
 //! (`migrations`, feature `migrations`).
 
 use std::fmt;
+#[cfg(feature = "runtime-component")]
 use std::time::Duration;
 
+#[cfg(feature = "runtime-component")]
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 #[cfg(feature = "store")]
@@ -14,25 +16,29 @@ use serde::{Deserialize, Serialize};
 #[cfg(all(debug_assertions, feature = "openapi"))]
 use utoipa::ToSchema;
 
+#[cfg(feature = "runtime-component")]
 use crate::MailSendTimeout;
 
-#[cfg(feature = "store")]
+// The dispatcher exists with `runtime-component`: without its runner nothing could run it.
+#[cfg(feature = "runtime-component")]
 mod delivery;
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 mod dispatch;
 #[cfg(feature = "migrations")]
 pub(super) mod migrations;
+#[cfg(feature = "runtime-component")]
 mod retry;
 #[cfg(feature = "store")]
 pub(super) mod store;
 mod template_code;
 
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub use delivery::MailOutboxDelivery;
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub(crate) use dispatch::{dispatch_mail_outbox, drain_mail_outbox, log_summary, process_claim};
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub(crate) use retry::MailOutboxDeliveryFailureDecision;
+#[cfg(feature = "runtime-component")]
 pub use retry::{DEFAULT_ERROR_MAX_LEN, MailOutboxRetryPolicy, retry_delay_secs, truncate_error};
 pub use template_code::MailTemplateCode;
 
@@ -41,6 +47,7 @@ pub use template_code::MailTemplateCode;
 /// The first attempt is immediate. Later attempts provide a short best-effort
 /// window for transient database failures after SMTP has already accepted the
 /// message.
+#[cfg(feature = "runtime-component")]
 pub const DEFAULT_MARK_SENT_RETRY_DELAYS_MS: &[u64] = &[0, 100, 500, 2_000, 5_000];
 
 /// Why a mail outbox value was refused: a [`MailTemplateCode`] that [`MailTemplateCode::parse`]
@@ -166,6 +173,7 @@ impl MailOutboxStatus {
 }
 
 /// Aggregate counters returned by an outbox dispatch or drain pass.
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DispatchStats {
     /// Rows claimed for processing.
@@ -183,6 +191,7 @@ pub struct DispatchStats {
     pub claims_lost: usize,
 }
 
+#[cfg(feature = "runtime-component")]
 impl DispatchStats {
     /// Adds another counter set into this one.
     pub fn merge(&mut self, other: Self) {
@@ -209,7 +218,7 @@ impl DispatchStats {
 /// The claim step returns it. The delivery and the [`MailOutboxDispatchContext`] are built from
 /// `row`, never from the listed snapshot, and every sent, retry and failed mark of this claim
 /// (each `mark_sent` retry included) receives `fence`.
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MailOutboxClaim<R, F> {
     /// The row as the claim left it.
@@ -224,7 +233,7 @@ pub(crate) struct MailOutboxClaim<R, F> {
 }
 
 /// What a fenced sent, retry or failed mark did.
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub(crate) enum MailOutboxMark {
@@ -236,7 +245,7 @@ pub(crate) enum MailOutboxMark {
     ClaimLost,
 }
 
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 impl MailOutboxMark {
     /// The mark as a static `snake_case` string, for the `outcome` log field.
     #[must_use]
@@ -253,6 +262,7 @@ impl MailOutboxMark {
 /// Dispatch callbacks often need stable audit/log fields after the delivery callback has consumed
 /// the database row. Keeping those fields in this small context avoids cloning the full row, which
 /// may contain a large template payload or delivery error.
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxDispatchContext {
     /// Stable row id.
@@ -275,6 +285,7 @@ pub struct MailOutboxDispatchContext {
     pub idempotency_key: IdempotencyKey,
 }
 
+#[cfg(feature = "runtime-component")]
 impl MailOutboxDispatchContext {
     /// Returns the attempt count after the current delivery attempt.
     #[must_use]
@@ -287,6 +298,7 @@ impl MailOutboxDispatchContext {
 ///
 /// Product crates keep their concrete database model and implement this trait on it so Forge can
 /// log and apply retry policy without knowing `SeaORM` entities or product-specific columns.
+#[cfg(feature = "runtime-component")]
 pub trait MailOutboxDispatchRow {
     /// Stable row id.
     fn id(&self) -> i64;
@@ -326,6 +338,7 @@ pub trait MailOutboxDispatchRow {
 /// `mark_sent` retry delays): the duration of the claim, mark and listing statements themselves,
 /// and clock skew between dispatcher nodes, whose clocks write and compare
 /// `processing_started_at`.
+#[cfg(feature = "runtime-component")]
 pub const MAIL_OUTBOX_TAKEOVER_MARGIN: Duration = Duration::from_mins(1);
 
 /// Configuration for the shared mail outbox dispatcher.
@@ -334,6 +347,7 @@ pub const MAIL_OUTBOX_TAKEOVER_MARGIN: Duration = Duration::from_mins(1);
 /// ([`MailSender::send_timeout`](crate::MailSender::send_timeout)) bounds each delivery, and the window after which another
 /// dispatcher may take over a processing row ([`Self::processing_stale`]) is derived from it, so
 /// a takeover only ever happens after the first dispatcher has given up on the row.
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxDispatchConfig {
     /// Maximum rows loaded in one dispatch pass.
@@ -347,6 +361,7 @@ pub struct MailOutboxDispatchConfig {
     pub mark_sent_retry_delays_ms: &'static [u64],
 }
 
+#[cfg(feature = "runtime-component")]
 impl MailOutboxDispatchConfig {
     /// Creates a dispatch config with the default `mark_sent` retry delays
     /// ([`DEFAULT_MARK_SENT_RETRY_DELAYS_MS`]).
@@ -400,6 +415,6 @@ impl MailOutboxDispatchConfig {
     }
 }
 
-// The dispatcher's tests drive the engine, which exists with `store`.
-#[cfg(all(test, feature = "store"))]
+// The dispatcher's tests drive the engine, which exists with `runtime-component`.
+#[cfg(all(test, feature = "runtime-component"))]
 mod tests;

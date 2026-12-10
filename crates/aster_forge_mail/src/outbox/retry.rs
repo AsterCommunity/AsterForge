@@ -1,7 +1,7 @@
 //! The outbox's retry decision: what a failed delivery attempt leads to, from its typed
 //! `MailDeliveryError` and the attempt count, and the backoff between attempts.
 
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 use crate::MailDeliveryError;
 
 /// Default maximum stored delivery error length.
@@ -18,7 +18,7 @@ pub struct MailOutboxRetryPolicy {
 }
 
 /// Decision returned after a mail delivery attempt fails.
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MailOutboxDeliveryFailureDecision {
     /// The row should be moved to a terminal failure state: the failure is permanent
@@ -41,7 +41,7 @@ pub(crate) enum MailOutboxDeliveryFailureDecision {
     },
 }
 
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 impl MailOutboxDeliveryFailureDecision {
     /// The decision as a static `snake_case` string, for the `decision` log field.
     #[must_use]
@@ -89,7 +89,7 @@ impl MailOutboxRetryPolicy {
     /// `attempt_count` should be the post-delivery attempt count that the
     /// product crate will persist on the outbox row. The decision's `error_message` is
     /// `error`'s `Display`, fixed text that never holds server text or an address.
-    #[cfg(feature = "store")]
+    #[cfg(feature = "runtime-component")]
     #[must_use]
     pub(crate) fn delivery_failure_decision(
         &self,
@@ -116,7 +116,7 @@ impl MailOutboxRetryPolicy {
 /// span (which names the row and the attempt): the decision, the attempt budget, the failure's
 /// kind and, for a retry, its delay. Never the error text: the outcome event after the mark has
 /// it.
-#[cfg(feature = "store")]
+#[cfg(feature = "runtime-component")]
 pub(super) fn log_decision(
     policy: &MailOutboxRetryPolicy,
     decision: &MailOutboxDeliveryFailureDecision,
