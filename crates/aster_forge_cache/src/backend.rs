@@ -54,9 +54,9 @@ pub fn parse_counter(bytes: &[u8]) -> Option<u64> {
 ///
 /// A consumer that must behave differently on a per-process and a deployment-wide store (the
 /// middleware's rate limits enforce one limit across instances only on a shared cache) asks the
-/// backend it was given, so the answer follows the backend actually constructed: a Redis
-/// configuration that fell back to memory at startup
-/// ([`CacheBackendFailurePolicy::FallbackToMemory`]) is [`Process`](Self::Process).
+/// backend it was given, never the configuration's backend name. A Redis cache stays
+/// [`Shared`](Self::Shared) while it serves from its local fallback, including when Redis was
+/// unreachable at startup ([`CacheBackendFailurePolicy::FallbackToMemory`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CacheScope {
     /// The state lives in this process only (the memory backend): every instance has its own.

@@ -271,12 +271,13 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
     );
 }
 
-/// A Redis configuration whose startup fell back to memory (Redis unreachable) is per process:
-/// the mode follows the cache constructed, not the configured backend name. Only an unavailable
-/// Redis falls back (#388), so this needs the cache's `redis` feature.
+/// A Redis configuration whose Redis is unreachable at startup still builds the Redis cache, on
+/// its local fallback (#614): the tier is shared, and each request takes the tier's fallback
+/// until Redis answers, as during a runtime outage. Only an unavailable Redis gets there (#388),
+/// so this needs the cache's `redis` feature.
 #[cfg(feature = "shared-rate-limit-redis-tests")]
 #[tokio::test]
-async fn a_startup_fallback_to_memory_selects_the_in_process_limiter() {
+async fn a_redis_unreachable_at_startup_selects_the_shared_limiter() {
     let cache = aster_forge_cache::create_cache(
         &aster_forge_cache::CacheConfig {
             backend: "redis".to_owned(),
@@ -298,10 +299,10 @@ async fn a_startup_fallback_to_memory_selects_the_in_process_limiter() {
     let logs = CapturedLogs::new();
     let limiter: TierLimiter<IpAddr, DefaultClock> =
         logs.capture(|| TierLimiter::new(&gcra, tier(limit(60, 1)), DefaultClock::default()));
-    assert!(!limiter.is_shared());
+    assert!(limiter.is_shared());
     let ready = ready_events(&logs);
-    assert_eq!(ready[0].field("scope"), Some("process"));
-    assert_eq!(ready[0].field("backend"), Some("memory"));
+    assert_eq!(ready[0].field("scope"), Some("shared"));
+    assert_eq!(ready[0].field("backend"), Some("redis"));
 }
 
 /// A shared cache selects the cache's GCRA: one acquisition per request, a burst then limited
