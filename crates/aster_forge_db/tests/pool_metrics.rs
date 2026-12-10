@@ -75,6 +75,8 @@ async fn independent_handle_groups_keep_distinct_names_on_one_recorder() {
     audit.close().await.unwrap();
 }
 
+// `DbHandles::single` is test-support (#611).
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn handles_without_a_recorder_record_nothing() {
     let recorder = Arc::new(Capture::default());

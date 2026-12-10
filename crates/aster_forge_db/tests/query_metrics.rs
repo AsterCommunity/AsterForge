@@ -1,8 +1,7 @@
 //! `(..).opener().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
 //! `aster_forge_db`'s own recorder trait, with no metrics backend involved.
 use aster_forge_db::{
-    DatabaseConfig, DbHandles, DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric,
-    ExecuteSql as _,
+    DatabaseConfig, DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, ExecuteSql as _,
 };
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, Statement};
@@ -208,6 +207,8 @@ async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
     db.close().await.unwrap();
 }
 
+// `DbHandles::single` is test-support (#611).
+#[cfg(feature = "test-support")]
 #[tokio::test]
 async fn attach_without_a_separate_reader_keeps_reading_through_the_writer() {
     // In-memory SQLite has no separate reader pool; a wrapped connection has no configuration.
@@ -219,7 +220,7 @@ async fn attach_without_a_separate_reader_keeps_reading_through_the_writer() {
         .attach_reader()
         .await
         .unwrap();
-    let wrapped = DbHandles::single(opened.writer().clone());
+    let wrapped = aster_forge_db::DbHandles::single(opened.writer().clone());
     for db in [opened, wrapped] {
         assert!(!db.sqlite_read_write_split());
         // Reads and writes still share the writer, so the reader can write.
