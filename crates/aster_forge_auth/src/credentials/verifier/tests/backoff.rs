@@ -158,7 +158,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(16)),
         LoginBackoff::new(
             cache,
-            "ns",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::default(),
             Arc::new(fixed(NOW)),
         ),
@@ -170,7 +170,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
         id: 1,
         login: "alice".into(),
         disabled: false,
-        hash: Some(hash_password_with_policy("pw", &policy(8)).unwrap()),
+        hash: Some(hash_password("pw", &policy(8)).unwrap()),
     };
     let outcome = verifier
         .verify(
@@ -238,7 +238,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
         });
         let backoff = LoginBackoff::new(
             cache,
-            "test:login",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<3>(),
                 crate::credentials::BackoffSeconds::secs::<900>(),

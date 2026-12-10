@@ -131,7 +131,7 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
     let expected = aster_forge_crypto::bytes_to_hex(
         aster_forge_crypto::hmac_sign(
             aster_forge_crypto::HmacAlgorithm::Sha256,
-            &KEY,
+            &master('k').derive_subkey(aster_forge_auth::verification::CODE_HASH_KEY_LABEL)[..],
             format!("code\n{}\n{}\n{code}", EMAIL_CODE.as_str(), alice.as_str()).as_bytes(),
         )
         .expect("hmac")

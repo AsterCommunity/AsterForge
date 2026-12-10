@@ -144,7 +144,10 @@ impl MfaStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::verify_totp_in`].
+    /// [`MfaStoreError::Budget`] when the budget gave no decision (nothing verified),
+    /// [`MfaStoreError::SecretUnreadable`], [`MfaStoreError::Clock`] and
+    /// [`MfaStoreError::Database`]. The attempt stays counted; return the error from the
+    /// transaction callback so the transaction rolls back.
     pub async fn confirm_totp_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
@@ -226,7 +229,7 @@ impl MfaStore {
     /// [`MfaStoreError::SecretUnreadable`], [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`]. The attempt stays counted; return the error from the
     /// transaction callback so the transaction rolls back.
-    pub async fn verify_totp_in(
+    pub(crate) async fn verify_totp_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
         budget: &SecondFactorBudget,

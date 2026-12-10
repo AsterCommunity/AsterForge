@@ -164,7 +164,7 @@ proxy、信任根、User-Agent 和连接池设置原样保留。exporter 用的�
 所以 builder 上的 `read_timeout` 和 `observer` 对它不生效。Forge 在专用线程上 `build_blocking()`，产品不会碰到「在 async runtime 内构造 blocking client」的 panic。
 
 `None` 使用 Forge 的默认：直连（不读代理环境变量）、HTTPS 使用系统信任。TLS 后端始终是产品在 `aster_forge_http` 上编译期选定的那个（RFC 0003）。
-通过 `ObservabilityConfigSource` 构造时，实现 `otlp_outbound_http()` 传入 builder；`ObservabilityConfig::create_provider` 使用 `None`。
+从配置构造 provider 只有一个入口：`ObservabilityConfig::create_provider(&identity, otlp_outbound_http)`。第二个参数是 `Option<OtlpOutboundHttp>`：开 `otlp` 时 `OtlpOutboundHttp` 就是 `aster_forge_http::HttpClientBuilder`，产品把给 external_auth 的同一个 builder 传进来；不开 `otlp` 时这个类型没有值，参数只能是 `None`，所以同一行调用在两种构建下都能编译。要记录共享的基础设施指标，把 provider 交给 `InfrastructureMetricsRecorder::new`（或像 Drive 那样和产品自己的 instrument 组合）。
 
 同一 OTel MeterProvider 为 Prometheus 与 OTLP 分别维护 reader aggregation。OTLP 使用 cumulative temporality 与 descriptor buckets；重启会有新的 start timestamp。失败在下一周期重发累计快照，没有业务重试队列；scrape 不触发 push。只有 collector 成功确认才更新本地成功时间，不代表下游平台已经持久化。
 
@@ -227,7 +227,7 @@ fn create() -> MetricResult<MetricsProvider> {
 | aster.cache.redis.command.failures | aster_cache_redis_command_failures_total | Counter/{failure}，`operation` |
 | aster.cache.startup.fallbacks | aster_cache_startup_fallbacks_total | Counter/{fallback} |
 | aster.cache.group.delete.collapses | aster_cache_group_delete_collapses_total | Counter/{collapse} |
-| aster.cache.gcra.events | aster_cache_gcra_events_total | Counter/{event}，`event`=redis_unavailable/fallback_used/capacity_exhausted，`source`=backend/local_fallback（仅 capacity_exhausted） |
+| aster.cache.gcra.events | aster_cache_gcra_events_total | Counter/{event}，`event`=redis_unavailable/redis_unfit/checks_deferred/late_checks_failed/fallback_used/capacity_exhausted（每个事件一个名字，没有兜底标签，#614），`source`=backend/local_fallback（仅 capacity_exhausted） |
 | db.client.connection.count/max | db_client_connection_count/max | ObservableUpDownCounter/{connection} |
 | process.cpu.time | process_cpu_time_seconds_total | ObservableCounter/s |
 | process.memory.usage | process_memory_usage_bytes | ObservableUpDownCounter/By |
@@ -239,7 +239,7 @@ fn create() -> MetricResult<MetricsProvider> {
 
 标准属性为 http.request.method/url.scheme/http.route/http.response.status_code/error.type、db.system.name/db.operation.name、db.client.connection.pool.name/state。未知的可选属性省略；HTTP outcome 是有限 transport 分类，不是事务提交确认。auth/config/task/external 等扩展位于 aster 命名空间；旧序列删除。
 
-ready 是实际端点结果 0/1；diagnostic health 独立保持 healthy=0/degraded=1/unhealthy=2。task retry 的已确认转换同时增加 retry counter。heap 转成 bytes，kind 为 allocated/peak_or_resident。OTLP exporter 累计成功/失败改为 ObservableCounter，不反复累加快照。
+ready 是实际端点结果 0/1；diagnostic health 独立保持 healthy=0/degraded=1/unhealthy=2。task retry 的已确认转换同时增加 retry counter。heap 以 bytes 记录，kind 为 allocated/peak/resident，只记 `aster_forge_alloc::AllocStats` 中当前构建有的那几项（系统 allocator：allocated、peak；`jemalloc-stats`：allocated、resident）。OTLP exporter 累计成功/失败改为 ObservableCounter，不反复累加快照。
 
 库提供 schema 与记录入口，不会自动拦截全部 HTTP/SQL/auth 流程。产品须显式接入 middleware、数据库 adapter、任务状态转换和认证流程。auth recorder 只接收有限的 action/status/reason，不拥有产品登录策略或用户身份。histogram 精确桶定义可通过 `provider.descriptors()` 或 `src/infrastructure.rs` 查询；变更桶、名称、labels 和单位均应视作监控 schema 变更。
 

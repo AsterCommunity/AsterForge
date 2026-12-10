@@ -1,6 +1,6 @@
-//! JWT token contracts and their validation (feature `tokens`): the claims, keys and domains, the
-//! verifier any stateless service uses, and the signer only the session store uses (feature
-//! `accounts`), with its refresh ID source.
+//! JWT token contracts and their validation (feature `tokens`): the claims, keys and domains, and
+//! the verifier any stateless service uses. Signing is the session store's alone (feature
+//! `accounts`, `sessions::SessionTokens`): there is no public signer.
 
 #[cfg(feature = "accounts")]
 mod id_source;
@@ -10,9 +10,9 @@ pub use crate::shared::setting::{
     JwtLeeway, JwtLeewayBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
 };
 #[cfg(feature = "accounts")]
-pub use id_source::{IdSource, RandomIdSource};
+pub(crate) use id_source::{IdSource, RandomIdSource};
 #[cfg(feature = "accounts")]
-pub use jwt::JwtSigner;
+pub(crate) use jwt::JwtSigner;
 #[cfg(feature = "accounts")]
 pub(crate) use jwt::PairClaims;
 pub use jwt::{

@@ -9,7 +9,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate contains only small, dependency-light, product-neutral primitives with explicit boundaries: backoff, bool-like parsing, HTTP ranges and validators, networking and IP handling, numeric conversions, paths, URLs, text, RAII, and similar mechanics.
+- This crate contains only small, dependency-light, product-neutral primitives with explicit boundaries: backoff, bool-like parsing, HTTP ranges and validators, networking and IP handling, numeric conversions, paths, URLs, RAII, and similar mechanics.
 - Do not add product configuration structures, business defaults, state machines, repositories, API responses, or convenience wrappers used by only one caller.
 
 ## Change Constraints

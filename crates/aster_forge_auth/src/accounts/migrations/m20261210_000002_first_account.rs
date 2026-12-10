@@ -14,7 +14,8 @@ use super::names;
 /// The entry's persistent name, recorded as `com.astercosm.forge.auth.accounts/<NAME>`.
 pub(crate) const NAME: &str = "m20261210_000002_first_account";
 
-/// The table, as [`ENTRY`] creates it.
+/// The table, as [`ENTRY`] creates it. Never added to a set on its own: [`ENTRY`] runs it, then the
+/// backfill.
 pub(crate) const TABLE: CreateForgeTable = CreateForgeTable::new(
     NAME,
     ForgeTableName::new(names::FIRST_ACCOUNT_TABLE),
@@ -46,12 +47,14 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
 
 /// Writes the row from the earliest account when the account table has rows and the row is not
 /// there yet: a database whose accounts were created or imported before this entry. Idempotent,
-/// so a rerun after an interrupted first run completes it.
+/// so a rerun after an interrupted first run completes it. The aggregate is read from a derived
+/// table, so no backend needs `HAVING` without `GROUP BY` (`SQLite` has it from 3.39 only).
 fn backfill() -> String {
     format!(
         "INSERT INTO {first} ({id}, {created_at}) \
-         SELECT 1, MIN({account_created_at}) FROM {accounts} \
-         HAVING COUNT(*) > 0 AND NOT EXISTS (SELECT 1 FROM {first})",
+         SELECT 1, earliest.first_at FROM \
+         (SELECT MIN({account_created_at}) AS first_at FROM {accounts}) AS earliest \
+         WHERE earliest.first_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM {first})",
         first = names::FIRST_ACCOUNT_TABLE,
         id = names::FIRST_ACCOUNT_ID,
         created_at = names::FIRST_ACCOUNT_CREATED_AT,

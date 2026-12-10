@@ -177,9 +177,9 @@ impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
 pub enum SecondFactorInput<'a> {
     /// Nothing yet: enough only for an account without a second factor.
     None,
-    /// A TOTP code (`MfaStore::verify_totp_in`).
+    /// A TOTP code.
     Totp(&'a str),
-    /// A recovery code (`MfaStore::use_recovery_code_in`).
+    /// A recovery code.
     RecoveryCode(&'a str),
 }
 

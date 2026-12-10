@@ -257,11 +257,14 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
     .await
     .expect("copy alice's envelope to bob");
     clock.set(T0 + 2 * STEP);
-    let error = in_txn!(store, &db, BOB, |auth| store.verify_totp_in(
-        auth,
+    let error = check(
+        &db,
+        &store,
+        BOB,
         &budget,
-        &code_at(&secret, clock.now())
-    ))
+        SecondFactorInput::Totp(&code_at(&secret, clock.now())),
+    )
+    .await
     .expect_err("another account's envelope");
     assert!(
         matches!(error, MfaStoreError::SecretUnreadable(Some(_))),
@@ -279,11 +282,14 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
     ))
     .await
     .expect("move the pending envelope");
-    let error = in_txn!(store, &db, ALICE, |auth| store.verify_totp_in(
-        auth,
+    let error = check(
+        &db,
+        &store,
+        ALICE,
         &budget,
-        &code_at(pending.secret_base32(), clock.now())
-    ))
+        SecondFactorInput::Totp(&code_at(pending.secret_base32(), clock.now())),
+    )
+    .await
     .expect_err("pending envelope in the active slot");
     assert!(
         matches!(error, MfaStoreError::SecretUnreadable(Some(_))),
@@ -319,11 +325,14 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
 
     let new_only = with_keys(MfaSecretKeys::new(new_key.clone()));
     clock.set(T0 + 2 * STEP);
-    let error = in_txn!(new_only, &db, ALICE, |auth| new_only.verify_totp_in(
-        auth,
+    let error = check(
+        &db,
+        &new_only,
+        ALICE,
         &budget,
-        &code_at(&secret, clock.now())
-    ))
+        SecondFactorInput::Totp(&code_at(&secret, clock.now())),
+    )
+    .await
     .expect_err("the new key alone cannot open it yet");
     assert!(
         matches!(error, MfaStoreError::SecretUnreadable(Some(_))),

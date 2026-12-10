@@ -72,7 +72,7 @@ impl VerificationTokenStore {
     /// - is live, with more than half of its lifetime (issue to expiry) left;
     /// - has the same target and binding, compared exactly: a change of either always issues a
     ///   new link;
-    /// - derives from the store's [`LinkKey`](crate::verification::LinkKey): after a key change
+    /// - derives from the store's link key: after a key change
     ///   it no longer does.
     ///
     /// A repeat keeps the secret and the issue, and its expiry only ever moves earlier: to

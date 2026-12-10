@@ -16,8 +16,9 @@
 //!   store without it fails at startup naming the missing tables. Every MFA write takes the
 //!   account an `accounts::AccountStore` lock holds (feature `accounts`, which `mfa` implies).
 //!
-//! The product keeps the HTTP flows (enrolment, login challenge), their flow tokens, the UI,
-//! its audit events, and which accounts must use MFA.
+//! The product keeps the HTTP routes (enrolment, the sign-in's code page), the UI, its audit
+//! events, and which accounts must use MFA. The sign-in's pending step is Forge's
+//! (`sessions::PendingToken`); there is no product flow row.
 //!
 //! ```ignore
 //! // Startup.
@@ -38,30 +39,31 @@
 //!     GcraFallback::Local,
 //! );
 //!
-//! // Login, second step, in one auth transaction: the account is locked first, then the
-//! // product's login flow, then the MFA check runs.
-//! let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-//!     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
-//!         return Ok(SecondFactorOutcome::Rejected);
+//! // Sign-in, in one auth transaction: the first factor (`FirstFactor::password` from the
+//! // verifier, or a passkey) locks the account, then the second-factor step is the only way to a
+//! // `SignedIn`, which alone issues the session.
+//! let answer = with_transaction(&AuthConnection::new(&db), async |auth| {
+//!     let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &first_factor).await? else {
+//!         return Ok(Answer::SignInAgain);
 //!     };
-//!     let flow = held.advance::<Flow>();
-//!     lock_login_flow(&flow.auth().transaction(), &flow_token).await?; // the product's flow row
-//!     let mfa = flow.advance::<Mfa>();
-//!     let outcome = store.verify_totp_in(mfa.auth(), &login_budget, &code).await?;
-//!     if outcome == SecondFactorOutcome::Accepted {
-//!         consume_login_flow(&mfa.auth().transaction(), &flow_token).await?;
-//!     }
-//!     Ok(outcome)
+//!     let input = SecondFactorInput::Totp(&code); // or `None` on the first request
+//!     Ok(match store.second_factor_in(pending.advance::<Mfa>(), input, &login_budget).await? {
+//!         SignInDecision::Completed(signed_in) => {
+//!             let (_held, issued) = sessions.issue_in(signed_in, lifetimes).await?;
+//!             Answer::Session(issued)
+//!         }
+//!         // The client brings the pending token back with the code: `Sessions::find_pending`,
+//!         // then `AccountStore::continue_sign_in`, then this step again.
+//!         SignInDecision::SecondFactorNeeded(pending_token) => Answer::AskForCode(pending_token),
+//!         SignInDecision::Rejected => Answer::Unauthorized, // commit: the attempt stays spent
+//!         SignInDecision::Limited { retry_after } => Answer::TooManyRequests(retry_after),
+//!         SignInDecision::SignInAgain => Answer::SignInAgain,
+//!     })
 //! })
 //! .await?;
-//! match outcome {
-//!     SecondFactorOutcome::Accepted => { /* issue the session */ }
-//!     SecondFactorOutcome::Rejected => { /* answer 401 */ }
-//!     SecondFactorOutcome::Limited { retry_after } => { /* answer 429 */ }
-//! }
-//! // `verify_totp_in` takes the budget attempt in the cache before any MFA store operation (the
-//! // product's account and flow locks above come first). The attempt is not part of the
-//! // transaction: a rollback restores the code or step, never the attempt.
+//! // `second_factor_in` takes the budget attempt in the cache before any MFA store operation (the
+//! // account's lock comes first). The attempt is not part of the transaction: a rollback restores
+//! // the code or step, never the attempt.
 //! ```
 
 mod budget;
