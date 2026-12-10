@@ -36,10 +36,9 @@ const PREFIX: &str = "/webdav";
 const NO_CALLS: [Call; 0] = [];
 
 fn send(memory: &Memory, path: &str, headers: &[(&str, &str)]) -> DavResponse {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("{PREFIX}{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
     let mut map = HeaderMap::new();
