@@ -19,7 +19,8 @@ use crate::{PhaseError, PhasePanicked};
 pub(crate) enum TerminationSignal {
     /// Unix SIGINT or cross-platform Ctrl+C.
     Interrupt,
-    /// Unix SIGTERM.
+    /// Unix SIGTERM. Windows has no SIGTERM: only Ctrl+C reaches the runtime there.
+    #[cfg(unix)]
     Terminate,
 }
 
@@ -29,6 +30,7 @@ impl TerminationSignal {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Interrupt => "SIGINT",
+            #[cfg(unix)]
             Self::Terminate => "SIGTERM",
         }
     }
@@ -290,6 +292,7 @@ mod tests {
     #[test]
     fn termination_signal_reports_stable_labels() {
         assert_eq!(TerminationSignal::Interrupt.as_str(), "SIGINT");
+        #[cfg(unix)]
         assert_eq!(TerminationSignal::Terminate.as_str(), "SIGTERM");
     }
 
