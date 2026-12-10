@@ -536,6 +536,8 @@ pub(super) fn profile_from_id_token(
         email_verified: claims.email_verified().unwrap_or(false),
         display_name,
         preferred_username,
+        tenant: None,
+        domain_owner_verified: false,
     })
 }
 

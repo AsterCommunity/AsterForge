@@ -13,9 +13,6 @@ table def "display_name" "varchar" ( 255 )
 table def "expires_at" "timestamp_with_timezone_text" NOT NULL
 table def "flow_hash" "varchar" ( 64 ) NOT NULL PRIMARY KEY
 table def "identity_namespace" "varchar" ( 512 ) NOT NULL
-table def "offer_account_id" "integer"
-table def "offer_basis" "varchar" ( 16 )
-table def "offer_email" "varchar" ( 255 )
 table def "preferred_username" "varchar" ( 255 )
 table def "provider_email" "varchar" ( 255 )
 table def "provider_id" "integer" NOT NULL

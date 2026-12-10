@@ -1,14 +1,14 @@
 //! The login and pending flow tables on every backend: single consumption (also across
 //! independent pools), browser binding, exact expiry at microsecond precision, the clock read
-//! after the lock (consumptions and inserts), offers and their fail-closed decoding, rollback,
+//! after the lock (consumptions and inserts), rollback,
 //! bounded expiry cleanup that keeps what it deleted, and refused values.
 
 use aster_forge_db::ExecuteSql as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use aster_forge_auth::AuthConnection;
 use aster_forge_auth::stage::Flow;
-use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_db::lock::StampError;
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{
@@ -23,8 +23,8 @@ use sea_orm::{
 };
 
 use super::super::flows::{
-    BrowserBinding, ExternalAuthFlowStore, FlowHash, FlowLifetime, LinkOffer, LoginFlow,
-    NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
+    BrowserBinding, ExternalAuthFlowStore, FlowHash, FlowLifetime, LoginFlow, NewLoginFlow,
+    PendingFlow, PendingIdentity, StateHash,
 };
 use super::super::{login_flow, pending_flow};
 use crate::testing::{Backend, SecondsClock, independent_connections, racing_connections, stores};
@@ -43,7 +43,6 @@ const T0: i64 = 1_800_000_000;
 const LOGIN_TTL: u32 = 300;
 const PENDING_TTL: u32 = 1800;
 const GITHUB: ProviderId = ProviderId::new(1);
-const ALICE: AccountId = AccountId::new(7);
 
 type Outcome<T> = Result<T, ExternalAuthStoreError>;
 
@@ -187,6 +186,17 @@ async fn start_rolled_back(
     .await
 }
 
+/// The login flow `state` as stored (consumed or not), read through the entity: what the store
+/// recorded beyond what a consumption returns.
+async fn stored_login(db: &DatabaseConnection, state: &StateHash) -> login_flow::Model {
+    login_flow::Entity::find()
+        .filter(login_flow::Column::StateHash.eq(state.as_str()))
+        .one(db)
+        .await
+        .expect("read")
+        .expect("a login flow")
+}
+
 async fn set_login_expiry(db: &DatabaseConnection, state: &StateHash, expires_at: DateTime<Utc>) {
     #[expect(
         clippy::disallowed_methods,
@@ -228,18 +238,22 @@ async fn lock_pending(
     locked.expect("lock")
 }
 
-async fn offer(
+/// Extends `flow` by 15 minutes, capped 60 minutes after its creation: its new expiry.
+async fn extend(
     db: &DatabaseConnection,
     store: &ExternalAuthFlowStore,
     flow: &FlowHash,
     binding: &BrowserBinding,
-    offer: LinkOffer,
-) -> Outcome<Option<PendingFlow>> {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        let flow_stage = auth.advance::<Flow>();
-        store.offer_in(&flow_stage, flow, binding, offer).await
-    })
-    .await
+) -> Option<DateTime<Utc>> {
+    let extended: Outcome<Option<DateTime<Utc>>> =
+        with_transaction(&AuthConnection::new(db), async |auth| {
+            let flow_stage = auth.advance::<Flow>();
+            store
+                .extend_pending_in(&flow_stage, flow, binding, ttl(900), ttl(3600))
+                .await
+        })
+        .await;
+    extended.expect("extend")
 }
 
 async fn consume_pending(
@@ -306,9 +320,9 @@ async fn contract(backend: Backend) {
     }
     a_consumption_rolls_back_with_the_transaction(backend).await;
     pending_flows_follow_their_browser(backend).await;
+    an_extension_stops_at_the_cap(backend).await;
     pending_expiry_has_microsecond_precision(backend).await;
     pending_flows_expire_and_are_consumed_once(backend).await;
-    stored_offers_fail_closed(backend).await;
     delete_expired_honours_the_limit(backend).await;
     a_failed_pending_read_keeps_the_login_cleanup(backend).await;
     values_are_refused_before_writing(backend).await;
@@ -339,7 +353,7 @@ mod pending;
 use cleanup::{
     a_failed_pending_read_keeps_the_login_cleanup,
     an_expiry_past_the_stored_range_fails_after_the_insert, delete_expired_honours_the_limit,
-    stored_offers_fail_closed, values_are_refused_before_writing,
+    values_are_refused_before_writing,
 };
 use login::{
     a_callback_reads_the_clock_after_the_lock, a_consumption_rolls_back_with_the_transaction,
@@ -347,7 +361,7 @@ use login::{
     login_expiry_has_microsecond_precision, login_flows_are_bound_and_single_use,
 };
 use pending::{
-    a_pending_insert_reads_the_clock_after_the_insert, independent_pools_consume_once,
-    pending_expiry_has_microsecond_precision, pending_flows_expire_and_are_consumed_once,
-    pending_flows_follow_their_browser,
+    a_pending_insert_reads_the_clock_after_the_insert, an_extension_stops_at_the_cap,
+    independent_pools_consume_once, pending_expiry_has_microsecond_precision,
+    pending_flows_expire_and_are_consumed_once, pending_flows_follow_their_browser,
 };

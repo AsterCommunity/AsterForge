@@ -120,12 +120,6 @@ pub(crate) mod pending_flows {
     pub(crate) const PREFERRED_USERNAME: &str = "preferred_username";
     /// Return path column.
     pub(crate) const RETURN_PATH: &str = "return_path";
-    /// Offered account id column.
-    pub(crate) const OFFER_ACCOUNT_ID: &str = "offer_account_id";
-    /// Offer basis column.
-    pub(crate) const OFFER_BASIS: &str = "offer_basis";
-    /// Offer email column.
-    pub(crate) const OFFER_EMAIL: &str = "offer_email";
     /// Creation time column.
     pub(crate) const CREATED_AT: &str = "created_at";
     /// Expiry column.
@@ -144,9 +138,6 @@ pub(crate) mod pending_flows {
         DISPLAY_NAME,
         PREFERRED_USERNAME,
         RETURN_PATH,
-        OFFER_ACCOUNT_ID,
-        OFFER_BASIS,
-        OFFER_EMAIL,
         CREATED_AT,
         EXPIRES_AT,
         CONSUMED_AT,

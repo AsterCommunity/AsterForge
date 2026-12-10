@@ -452,6 +452,8 @@ pub(super) fn profile_from_userinfo(
                 .as_deref()
                 .unwrap_or("preferred_username"),
         )),
+        tenant: None,
+        domain_owner_verified: false,
     })
 }
 
