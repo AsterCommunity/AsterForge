@@ -281,16 +281,12 @@ impl<H: AccountHooks> Inner<H> {
             },
         );
         let delivered = delivery.await;
-        // A mail committed, or may have (a commit cut by the deadline): wake the outbox's
-        // consumer so it sends it now, not at its next poll. The outbox stays the truth.
-        if matches!(
-            delivered,
-            Ok(Outcome::Mailed { .. })
-                | Err(FlowError::Database(DbError::PastDeadline {
-                    commit_in_flight: true,
-                    ..
-                }))
-        ) {
+        // A mail committed, or may have (a commit whose outcome is unknown: the connection lost
+        // at `COMMIT`, or the deadline cutting it): wake the outbox's consumer so it sends it now,
+        // not at its next poll. The outbox stays the truth.
+        if matches!(&delivered, Ok(Outcome::Mailed { .. }))
+            || matches!(&delivered, Err(FlowError::Database(error)) if error.commit_outcome_is_unknown())
+        {
             self.mail_wakeup.notify();
         }
         match delivered {

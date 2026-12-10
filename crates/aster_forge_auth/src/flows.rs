@@ -79,6 +79,10 @@
 //! }
 //!
 //! // In the handler of POST /register (with activation on): one transaction, then one mail.
+//! // Under the flows' delivery deadline: with a taken address, `create` reads the owner's account
+//! // with a shared lock until this transaction ends, which the removal of an account past its
+//! // window waits for.
+//! let retry = RetryConfig::deadlock().within(delivery_deadline);
 //! let mail = with_transaction_retry(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
 //!     match accounts.create(txn, new_account).await? {
 //!         Created::Held(created) => {
