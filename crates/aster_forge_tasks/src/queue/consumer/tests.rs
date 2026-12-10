@@ -1,6 +1,10 @@
+use super::runner::run_task_consumer;
 use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{collections::VecDeque, sync::Mutex};
 use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::time::Instant;
 
 #[derive(Clone, Copy, Default)]
 enum ReleaseMode {
@@ -79,10 +83,17 @@ impl Store {
     }
 }
 
-#[async_trait::async_trait]
+/// An injected store failure.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Failure(&'static str);
+
 impl TaskConsumer for Store {
     type Task = usize;
-    type Error = &'static str;
+    type Error = Failure;
+    fn name(&self) -> &'static str {
+        "test"
+    }
     fn concurrency(&self) -> usize {
         self.concurrency.load(Ordering::Acquire)
     }
@@ -113,7 +124,7 @@ impl TaskConsumer for Store {
             self.claim_gate.acquire().await.unwrap().forget();
         }
         if self.failing.load(Ordering::Acquire) {
-            return Err("database unavailable");
+            return Err(Failure("database unavailable"));
         }
         if return_empty {
             return Ok(Vec::new());
@@ -142,7 +153,7 @@ impl TaskConsumer for Store {
             }
         }
         if task == 14 {
-            return Err("injected execution error");
+            return Err(Failure("injected execution error"));
         }
         Ok(TaskDispatchOutcome::succeeded())
     }
@@ -151,7 +162,7 @@ impl TaskConsumer for Store {
         let mode = *self.release_mode.lock().unwrap();
         match mode {
             ReleaseMode::Normal => {}
-            ReleaseMode::Error => return Err("injected release error"),
+            ReleaseMode::Error => return Err(Failure("injected release error")),
             ReleaseMode::Panic => panic!("injected release panic"),
             ReleaseMode::Pending => std::future::pending::<()>().await,
         }
@@ -189,8 +200,8 @@ async fn independent_consumers_claim_different_tasks_without_a_leader() {
     let (store, mut entered) = Store::new(&[0, 1], 1);
     let stop_a = CancellationToken::new();
     let stop_b = CancellationToken::new();
-    let a = TaskRuntimeStatus::default();
-    let b = TaskRuntimeStatus::default();
+    let a = TaskRuntimeStatus::new();
+    let b = TaskRuntimeStatus::new();
     let first = tokio::spawn(run_task_consumer(
         store.clone(),
         stop_a.clone(),
@@ -220,7 +231,7 @@ async fn independent_consumers_claim_different_tasks_without_a_leader() {
 async fn fills_a_free_slot_without_waiting_for_the_slowest_task() {
     let (store, mut entered) = Store::new(&[0, 1, 2], 2);
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         stop.clone(),
@@ -251,7 +262,7 @@ async fn fills_a_free_slot_without_waiting_for_the_slowest_task() {
 async fn pending_claim_does_not_block_other_handlers_or_shutdown_deadlines() {
     let (store, mut entered) = Store::new(&[0, 1, 2, 3], 3);
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         stop.clone(),
@@ -292,7 +303,7 @@ async fn pending_claim_does_not_block_other_handlers_or_shutdown_deadlines() {
 async fn shutdown_drains_only_owned_work_and_does_not_claim_the_queue() {
     let (store, mut entered) = Store::new(&[0, 1], 1);
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         stop.clone(),
@@ -330,7 +341,7 @@ async fn cancellation_during_claim_releases_without_starting_a_handler() {
             drain_timeout: Duration::from_secs(2),
             cancellation_timeout: Duration::from_secs(2),
         },
-        TaskRuntimeStatus::default(),
+        TaskRuntimeStatus::new(),
     ));
     store.claiming.notified().await;
     stop.cancel();
@@ -345,7 +356,7 @@ async fn uncooperative_work_is_abandoned_without_early_lease_release() {
     let (mut store, mut entered) = Store::new(&[0], 1);
     store.ignore_cancel = true;
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         stop.clone(),
@@ -365,7 +376,7 @@ async fn idle_health_recovers_after_database_errors_without_notification() {
     let (store, _) = Store::new(&[], 1);
     store.failing.store(true, Ordering::Release);
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         stop.clone(),
@@ -385,7 +396,7 @@ async fn idle_health_recovers_after_database_errors_without_notification() {
 async fn paused_consumer_resumes_with_dynamic_capacity() {
     let (store, mut entered) = Store::new(&[0], 0);
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         stop.clone(),
@@ -409,7 +420,7 @@ async fn excess_claims_are_released_instead_of_queued_behind_capacity() {
         store.clone(),
         stop.clone(),
         config(),
-        TaskRuntimeStatus::default(),
+        TaskRuntimeStatus::new(),
     ));
     assert_eq!(receive(&mut entered).await, 0);
     assert_eq!(*store.released.lock().unwrap(), vec![1]);
@@ -422,7 +433,7 @@ async fn cancelled_before_start_does_not_touch_storage() {
     let (store, _) = Store::new(&[0], 1);
     let stop = CancellationToken::new();
     stop.cancel();
-    run_task_consumer(store.clone(), stop, config(), TaskRuntimeStatus::default())
+    run_task_consumer(store.clone(), stop, config(), TaskRuntimeStatus::new())
         .await
         .unwrap();
     assert!(store.claims.lock().unwrap().is_empty());
@@ -439,7 +450,7 @@ async fn invalid_shutdown_budgets_fail_without_claiming() {
                 drain_timeout: budget,
                 cancellation_timeout: Duration::from_secs(1),
             },
-            TaskRuntimeStatus::default(),
+            TaskRuntimeStatus::new(),
         )
         .await;
         assert!(result.is_err());
@@ -450,7 +461,7 @@ async fn invalid_shutdown_budgets_fail_without_claiming() {
 #[tokio::test]
 async fn dropping_consumer_clears_liveness_without_releasing_active_leases() {
     let (store, mut entered) = Store::new(&[0], 1);
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         CancellationToken::new(),
@@ -474,7 +485,7 @@ async fn panic_and_execution_error_do_not_stop_unrelated_tasks() {
         store.clone(),
         stop.clone(),
         config(),
-        TaskRuntimeStatus::default(),
+        TaskRuntimeStatus::new(),
     ));
     assert_eq!(receive(&mut entered).await, 15);
     assert_eq!(receive(&mut entered).await, 14);
@@ -497,7 +508,7 @@ async fn empty_queue_and_failed_claims_preserve_polling_backoff() {
             store.clone(),
             stop.clone(),
             config(),
-            TaskRuntimeStatus::default(),
+            TaskRuntimeStatus::new(),
         ));
         until(|| {
             store.claims.lock().unwrap().len() == 1 && store.claims_live.load(Ordering::SeqCst) == 0
@@ -533,7 +544,7 @@ async fn notification_wakes_idle_consumer_and_claim_panic_recovers() {
     let (store, mut entered) = Store::new(&[], 1);
     store.claim_panics.store(1, Ordering::SeqCst);
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
         stop.clone(),
@@ -563,7 +574,7 @@ async fn pending_release_does_not_block_handler_progress_or_shutdown() {
         store.clone(),
         stop.clone(),
         config(),
-        TaskRuntimeStatus::default(),
+        TaskRuntimeStatus::new(),
     ));
     receive(&mut entered).await;
     until(|| store.releases_live.load(Ordering::SeqCst) == 1).await;
@@ -597,7 +608,7 @@ async fn failed_or_panicked_releases_preserve_unrelated_execution() {
             store.clone(),
             stop.clone(),
             config(),
-            TaskRuntimeStatus::default(),
+            TaskRuntimeStatus::new(),
         ));
         receive(&mut entered).await;
         store.gates[0].add_permits(1);
@@ -623,7 +634,7 @@ async fn dropping_runner_aborts_pending_claim_and_release_io() {
             store.clone(),
             CancellationToken::new(),
             config(),
-            TaskRuntimeStatus::default(),
+            TaskRuntimeStatus::new(),
         ));
         if release {
             receive(&mut entered).await;
@@ -659,7 +670,7 @@ async fn capacity_reduction_during_claim_releases_excess_claims() {
         store.clone(),
         stop.clone(),
         config(),
-        TaskRuntimeStatus::default(),
+        TaskRuntimeStatus::new(),
     ));
     store.claiming.notified().await;
     store.concurrency.store(1, Ordering::Release);
@@ -677,7 +688,7 @@ async fn defaults_and_liveness_track_the_local_runner_during_store_failure() {
     assert_eq!(config.cancellation_timeout, Duration::from_secs(5));
     let (store, _entered) = Store::new(&[], 1);
     store.failing.store(true, Ordering::Release);
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     assert!(!status.is_running());
     let stop = CancellationToken::new();
     let runner = tokio::spawn(run_task_consumer(
@@ -697,7 +708,7 @@ async fn defaults_and_liveness_track_the_local_runner_during_store_failure() {
 async fn completion_during_claim_refills_remaining_slots_without_poll_delay() {
     let (mut store, mut entered) = Store::new(&[0, 1, 2, 3, 4], 3);
     store.poll_interval = Duration::from_mins(1);
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let stop = CancellationToken::new();
     let runner = tokio::spawn(run_task_consumer(
         store.clone(),
@@ -744,7 +755,7 @@ async fn five_idle_lanes_all_wake_and_only_target_executes_without_timer() {
             store.clone(),
             stop.clone(),
             config(),
-            TaskRuntimeStatus::default(),
+            TaskRuntimeStatus::new(),
         )));
         stores.push(store);
         receivers.push(entered);
@@ -792,7 +803,7 @@ async fn notification_during_empty_claim_is_retained_after_claim_returns() {
         store.clone(),
         stop.clone(),
         config(),
-        TaskRuntimeStatus::default(),
+        TaskRuntimeStatus::new(),
     ));
     settle().await;
     assert_eq!(store.claims_live.load(Ordering::SeqCst), 1);
@@ -820,7 +831,7 @@ async fn startup_discovers_enqueue_before_subscription_without_notification() {
         store,
         stop.clone(),
         config(),
-        TaskRuntimeStatus::default(),
+        TaskRuntimeStatus::new(),
     ));
     settle().await;
     assert_eq!(entered.try_recv().unwrap(), 0);
@@ -841,7 +852,7 @@ async fn repeated_claim_failures_warn_once_and_recovery_logs_info() {
     let (store, _) = Store::new(&[], 1);
     store.failing.store(true, Ordering::Release);
     let stop = CancellationToken::new();
-    let status = TaskRuntimeStatus::default();
+    let status = TaskRuntimeStatus::new();
     let (report, ()) = logs
         .capture_future(async {
             tokio::join!(
@@ -881,9 +892,72 @@ async fn repeated_claim_failures_warn_once_and_recovery_logs_info() {
         .collect::<Vec<_>>();
     assert_eq!(recoveries.len(), 1, "{}", logs.text());
     assert_eq!(recoveries[0].level, Level::Info);
-    assert!(
-        !logs.text().contains("database unavailable"),
-        "the product error is classified, not logged: {}",
-        logs.text()
-    );
+    // The product's error text reaches DEBUG only, escaped, once per failed claim; WARN and INFO
+    // carry the classification.
+    let product_errors = events
+        .iter()
+        .filter(|event| {
+            event
+                .fields
+                .iter()
+                .any(|(_, value)| value.contains("database unavailable"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(product_errors.len(), report.claim_errors, "{}", logs.text());
+    for event in product_errors {
+        assert_eq!(event.level, Level::Debug, "{}", logs.text());
+        assert_eq!(event.message, "task consumer claim failed");
+        assert_eq!(event.field("error"), Some("\"database unavailable\""));
+    }
+}
+
+/// Execution failures are edge-triggered (#294 P3): the first of a run at WARN, repeats at
+/// DEBUG, and the first success after them at INFO.
+#[tokio::test]
+async fn repeated_execution_failures_warn_once_and_recovery_logs_info() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    const FAILED: &str = "task consumer execution failed";
+    let logs = CapturedLogs::new();
+    let (store, mut entered) = Store::new(&[14, 14, 0], 1);
+    store.gates[14].add_permits(2);
+    store.gates[0].add_permits(1);
+    let stop = CancellationToken::new();
+    let (report, ()) = logs
+        .capture_future(async {
+            tokio::join!(
+                run_task_consumer(
+                    store.clone(),
+                    stop.clone(),
+                    config(),
+                    TaskRuntimeStatus::new()
+                ),
+                async {
+                    for _ in 0..3 {
+                        receive(&mut entered).await;
+                    }
+                    until(|| store.queue.lock().unwrap().is_empty()).await;
+                    // The last task finished before the runner stops.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    stop.cancel();
+                }
+            )
+        })
+        .await;
+    assert_eq!(report.unwrap().execution_errors, 2);
+
+    let events = logs.events();
+    let failures = events
+        .iter()
+        .filter(|event| event.message == FAILED && event.field("error_kind").is_some())
+        .map(|event| event.level)
+        .collect::<Vec<_>>();
+    assert_eq!(failures, [Level::Warn, Level::Debug], "{}", logs.text());
+    let recoveries = events
+        .iter()
+        .filter(|event| event.message == "task consumer executions recovered")
+        .map(|event| event.level)
+        .collect::<Vec<_>>();
+    assert_eq!(recoveries, [Level::Info], "{}", logs.text());
 }

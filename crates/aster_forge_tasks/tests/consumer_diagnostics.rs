@@ -1,17 +1,23 @@
 //! Contract tests for consumer diagnostics: spawned claims keep runner identity, wakeup
 //! triggering, and timing, and store errors classify into safe, bounded status fields.
-#![cfg(feature = "runtime")]
+#![cfg(feature = "runtime-component")]
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_runtime::RuntimeComponentRegistry;
 use aster_forge_tasks::{
-    TaskConsumer, TaskConsumerConfig, TaskDispatchOutcome, TaskRuntimeStatus, TaskWakeup,
-    run_task_consumer,
+    BackgroundTaskComponent, TaskConsumer, TaskConsumerConfig, TaskDispatchOutcome, TaskWakeup,
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+
+/// A store failure whose text must stay out of WARN: it stands for a driver error quoting a DSN.
+#[derive(Debug, thiserror::Error)]
+#[error("SECRET-database-DSN-canary")]
+struct CanaryFailure;
 
 #[derive(Clone)]
 struct FailingConsumer {
@@ -19,10 +25,9 @@ struct FailingConsumer {
     claimed: Arc<Notify>,
 }
 
-#[async_trait::async_trait]
 impl TaskConsumer for FailingConsumer {
     type Task = ();
-    type Error = &'static str;
+    type Error = CanaryFailure;
     fn name(&self) -> &'static str {
         "fallback"
     }
@@ -38,19 +43,20 @@ impl TaskConsumer for FailingConsumer {
     fn error_kind(&self, _: &Self::Error) -> &'static str {
         "database_unavailable"
     }
-    async fn claim(&self, _: usize) -> Result<Vec<()>, Self::Error> {
+    fn claim(&self, _: usize) -> impl Future<Output = Result<Vec<()>, Self::Error>> + Send {
         self.claimed.notify_one();
-        Err("SECRET-database-DSN-canary")
+        std::future::ready(Err(CanaryFailure))
     }
-    async fn execute(
+    // Never called: nothing is claimed.
+    fn execute(
         &self,
         (): (),
         _: CancellationToken,
-    ) -> Result<TaskDispatchOutcome, Self::Error> {
-        unreachable!()
+    ) -> impl Future<Output = Result<TaskDispatchOutcome, Self::Error>> + Send {
+        std::future::pending()
     }
-    async fn release_unstarted(&self, (): ()) -> Result<(), Self::Error> {
-        unreachable!()
+    fn release_unstarted(&self, (): ()) -> impl Future<Output = Result<(), Self::Error>> + Send {
+        std::future::pending()
     }
 }
 
@@ -61,24 +67,22 @@ async fn spawned_claims_keep_identity_trigger_timing_and_safe_error_classificati
         wakeup: TaskWakeup::default(),
         claimed: Arc::new(Notify::new()),
     };
-    let stop = CancellationToken::new();
-    let (report, ()) = logs
+    let component = BackgroundTaskComponent::new("consumers")
+        .consumer(consumer.clone(), TaskConsumerConfig::default());
+    let status = component.consumer_statuses().remove(0);
+    let report = logs
         .capture_future(async {
-            tokio::join!(
-                run_task_consumer(
-                    consumer.clone(),
-                    stop.clone(),
-                    TaskConsumerConfig::default(),
-                    TaskRuntimeStatus::default()
-                ),
-                async {
-                    consumer.claimed.notified().await;
-                    stop.cancel();
-                }
-            )
+            let mut registry = RuntimeComponentRegistry::new();
+            registry.register_bundle(component);
+            consumer.claimed.notified().await;
+            // The claim's failure is recorded before the runner is stopped.
+            while status.ready() || !status.is_running() {
+                tokio::task::yield_now().await;
+            }
+            registry.shutdown().await
         })
         .await;
-    assert_eq!(report.unwrap().claim_errors, 1);
+    assert!(!report.has_failures());
     let text = logs.text();
     for field in [
         "consumer=fallback",
@@ -92,5 +96,18 @@ async fn spawned_claims_keep_identity_trigger_timing_and_safe_error_classificati
     ] {
         assert!(text.contains(field), "missing {field}: {text}");
     }
-    assert!(!text.contains("SECRET-database-DSN-canary"), "{text}");
+    // The product's error reaches only DEBUG, escaped; WARN carries its classification.
+    let events = logs.events();
+    let warn = events
+        .iter()
+        .find(|event| event.message == "task consumer claim failed; retrying with backoff")
+        .expect("the claim failure is logged");
+    assert_eq!(warn.level, aster_forge_logging::Level::Warn);
+    assert!(warn.field("error").is_none(), "{warn:?}");
+    let debug = events
+        .iter()
+        .find(|event| event.message == "task consumer claim failed")
+        .expect("the product error is logged at DEBUG");
+    assert_eq!(debug.level, aster_forge_logging::Level::Debug);
+    assert_eq!(debug.field("error"), Some("\"SECRET-database-DSN-canary\""));
 }

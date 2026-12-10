@@ -576,23 +576,24 @@ struct BigValueProvider {
     lookups: AtomicUsize,
 }
 
-#[async_trait]
 impl DavExpandPropertyProvider for BigValueProvider {
-    async fn property(
+    fn property(
         &self,
         _href: &str,
         property: &DavRequestedProperty,
-    ) -> Result<Option<DavExpandPropertyValue>, DavBackendError> {
-        match property.name.as_str() {
-            "big" => {
-                self.lookups.fetch_add(1, Ordering::SeqCst);
-                Ok(Some(self.value.clone()))
+    ) -> impl Future<Output = Result<Option<DavExpandPropertyValue>, DavBackendError>> + Send {
+        std::future::ready({
+            match property.name.as_str() {
+                "big" => {
+                    self.lookups.fetch_add(1, Ordering::SeqCst);
+                    Ok(Some(self.value.clone()))
+                }
+                "members" => Ok(Some(DavExpandPropertyValue::Hrefs(
+                    (0..256).map(|index| format!("/{index}")).collect(),
+                ))),
+                _ => Ok(None),
             }
-            "members" => Ok(Some(DavExpandPropertyValue::Hrefs(
-                (0..256).map(|index| format!("/{index}")).collect(),
-            ))),
-            _ => Ok(None),
-        }
+        })
     }
 }
 

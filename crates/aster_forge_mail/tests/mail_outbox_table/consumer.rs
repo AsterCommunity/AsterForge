@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use aster_forge_db::DbQueryKind::{Select, Update};
 use aster_forge_db::testing::statement_log::LoggedStatement::Succeeded;
 use aster_forge_db::testing::statement_log::StatementLog;
+use aster_forge_runtime::RuntimeComponentRegistry;
 use aster_forge_tasks::{
-    TaskConsumer as _, TaskConsumerConfig, TaskRuntimeStatus, run_task_consumer,
+    BackgroundTaskComponent, TaskConsumer as _, TaskConsumerConfig, TaskRuntimeStatus,
 };
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -87,23 +88,17 @@ async fn until(what: &str, mut done: impl FnMut() -> bool) {
     .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
 }
 
-/// A runner of `consumer` until the returned token is cancelled.
+/// `consumer` running as a runtime component, and its runner's status. Shutting the registry down
+/// stops claiming, lets running deliveries finish and joins the runner.
 fn spawn_runner(
     consumer: MailOutboxConsumer<GatedHandler>,
-    status: TaskRuntimeStatus,
-) -> (
-    CancellationToken,
-    tokio::task::JoinHandle<aster_forge_tasks::TaskConsumerReport>,
-) {
-    let stop = CancellationToken::new();
-    let runner = tokio::spawn(run_task_consumer(
-        consumer,
-        stop.clone(),
-        TaskConsumerConfig::default(),
-        status,
-    ));
-    let runner = tokio::spawn(async move { runner.await.expect("runner").expect("report") });
-    (stop, runner)
+) -> (RuntimeComponentRegistry, TaskRuntimeStatus) {
+    let component = BackgroundTaskComponent::new("mail_outbox_runner")
+        .consumer(consumer, TaskConsumerConfig::default());
+    let status = component.consumer_statuses().remove(0);
+    let mut registry = RuntimeComponentRegistry::new();
+    registry.register_bundle(component);
+    (registry, status)
 }
 
 /// A mail enqueued after the runner went idle goes out at the wakeup the product sends after its
@@ -120,8 +115,7 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
         GatedHandler::new(&sender, 4, true),
         wakeup.clone(),
     );
-    let status = TaskRuntimeStatus::default();
-    let (stop, runner) = spawn_runner(consumer, status.clone());
+    let (mut runner, status) = spawn_runner(consumer);
     until("the runner made its startup claim", || status.ready()).await;
 
     let _queued = enqueue(&store, &db, request("woken@example.com"))
@@ -130,9 +124,7 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
         .created();
     wakeup.notify();
     until("the mail went out", || captured(&sender).len() == 1).await;
-    stop.cancel();
-    let report = runner.await.expect("runner task");
-    assert_eq!(report.stats.succeeded, 1, "{:?}", report.stats);
+    assert!(!runner.shutdown().await.has_failures());
     assert_eq!(store.count_active().await.expect("count"), 0);
     db.close().await.expect("close");
     database.cleanup().await;
@@ -167,8 +159,7 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
         handler,
         TaskWakeup::default(),
     );
-    let status = TaskRuntimeStatus::default();
-    let (stop, runner) = spawn_runner(consumer, status.clone());
+    let (mut runner, status) = spawn_runner(consumer);
     until("two deliveries started", || {
         in_flight.load(Ordering::SeqCst) == 2
     })
@@ -193,9 +184,7 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
     );
     gate.add_permits(3);
     until("all three went out", || captured(&sender).len() == 3).await;
-    stop.cancel();
-    let report = runner.await.expect("runner task");
-    assert_eq!(report.stats.succeeded, 3, "{:?}", report.stats);
+    assert!(!runner.shutdown().await.has_failures());
     assert_eq!(
         most_in_flight.load(Ordering::SeqCst),
         2,

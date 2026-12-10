@@ -2,10 +2,19 @@ use actix_web::cookie_0_18::Cookie;
 
 use crate::csrf::{CSRF_COOKIE, CSRF_HEADER, CsrfErrorKind};
 
-use super::{
-    CsrfTokenNames, RequestSourceMode, ensure_double_submit_token, ensure_headers_allowed,
-    ensure_request_source_allowed,
-};
+use super::{CsrfTokenNames, ensure_double_submit_token, ensure_request_source_allowed};
+use crate::csrf::{OwnOrigin, RequestSourceMode, RequestSourcePolicy, ensure_headers_allowed};
+
+fn policy(scheme: &str, host: &str, mode: RequestSourceMode) -> RequestSourcePolicy {
+    RequestSourcePolicy {
+        own_origin: OwnOrigin::Configured {
+            scheme: scheme.to_owned(),
+            host: host.to_owned(),
+        },
+        public_site_origins: Vec::new(),
+        mode,
+    }
+}
 
 fn host_with_len(len: usize) -> String {
     let suffix = ".example.com";
@@ -36,9 +45,12 @@ fn opaque_source_headers_are_rejected_in_optional_mode() {
             ))
             .to_http_request();
         assert_eq!(
-            ensure_request_source_allowed(&req, &[], RequestSourceMode::OptionalWhenPresent)
-                .unwrap_err()
-                .kind(),
+            ensure_request_source_allowed(
+                &req,
+                &policy("http", "localhost", RequestSourceMode::OptionalWhenPresent)
+            )
+            .unwrap_err()
+            .kind(),
             expected
         );
     }
@@ -46,27 +58,26 @@ fn opaque_source_headers_are_rejected_in_optional_mode() {
 
 #[test]
 fn rejects_oversized_request_source_values_before_normalization() {
+    let required = RequestSourceMode::Required;
     let max_host = host_with_len(512);
     let req = actix_web::test::TestRequest::post()
-        .insert_header(("Host", max_host.as_str()))
         .insert_header(("Origin", format!("http://{max_host}")))
         .to_http_request();
-    assert!(ensure_request_source_allowed(&req, &[], RequestSourceMode::Required).is_ok());
+    assert!(ensure_request_source_allowed(&req, &policy("http", &max_host, required)).is_ok());
 
     let long_host = host_with_len(513);
     let req = actix_web::test::TestRequest::post()
-        .insert_header(("Host", long_host))
         .insert_header(("Origin", "https://forge.example.com"))
         .to_http_request();
-    let err = ensure_request_source_allowed(&req, &[], RequestSourceMode::Required).unwrap_err();
+    let err =
+        ensure_request_source_allowed(&req, &policy("https", &long_host, required)).unwrap_err();
     assert_eq!(err.kind(), CsrfErrorKind::RequestHostInvalid);
 
-    let req = actix_web::test::TestRequest::post()
-        .insert_header(("Host", "forge.example.com"))
-        .insert_header(("X-Forwarded-Proto", "x".repeat(17)))
-        .insert_header(("Origin", "https://forge.example.com"))
-        .to_http_request();
-    let err = ensure_request_source_allowed(&req, &[], RequestSourceMode::Required).unwrap_err();
+    let err = ensure_request_source_allowed(
+        &req,
+        &policy(&"x".repeat(17), "forge.example.com", required),
+    )
+    .unwrap_err();
     assert_eq!(err.kind(), CsrfErrorKind::RequestSchemeInvalid);
 
     let max_origin = format!("https://{}", host_with_len(2040));
@@ -152,11 +163,35 @@ fn rejects_oversized_request_source_values_before_normalization() {
 #[test]
 fn accepts_ipv6_request_host_origin_match() {
     let req = actix_web::test::TestRequest::post()
-        .insert_header(("Host", "[2001:db8::1]:8443"))
         .insert_header(("Origin", "http://[2001:db8::1]:8443"))
         .to_http_request();
 
-    assert!(ensure_request_source_allowed(&req, &[], RequestSourceMode::Required).is_ok());
+    assert!(
+        ensure_request_source_allowed(
+            &req,
+            &policy("http", "[2001:db8::1]:8443", RequestSourceMode::Required)
+        )
+        .is_ok()
+    );
+}
+
+/// The request's own `Host` and forwarded headers are never trusted: only the policy says what
+/// the request origin is (#615).
+#[test]
+fn host_and_forwarded_headers_do_not_make_an_origin_trusted() {
+    let req = actix_web::test::TestRequest::post()
+        .insert_header(("Host", "attacker.example"))
+        .insert_header(("X-Forwarded-Host", "attacker.example"))
+        .insert_header(("X-Forwarded-Proto", "https"))
+        .insert_header(("Forwarded", "host=attacker.example;proto=https"))
+        .insert_header(("Origin", "https://attacker.example"))
+        .to_http_request();
+    let err = ensure_request_source_allowed(
+        &req,
+        &policy("https", "forge.example.com", RequestSourceMode::Required),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind(), CsrfErrorKind::RequestOriginUntrusted);
 }
 
 #[test]

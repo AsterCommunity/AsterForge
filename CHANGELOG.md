@@ -1828,6 +1828,229 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
     `sqlite_fts_up_statements_with_rowid`.
+- **`aster_forge_webdav`: PUT and MKCOL run in Forge; one resolution serves the whole request; a
+  refused COPY or MOVE step names its side from its lock (breaking, #618)** — a product resolved
+  the request's path for its capability snapshot and again for the request resource, and ran the
+  PUT and MKCOL sequences (preconditions, parent, `If`, locks, write, status) in its own handlers.
+  - New `methods::put::put(filesystem, lock_system, &request, principal, &snapshot, body, prefix)
+    -> DavResponse` runs a PUT ([RFC 9110 §9.3.4](https://www.rfc-editor.org/rfc/rfc9110#section-9.3.4),
+    [RFC 4918 §9.7](https://www.rfc-editor.org/rfc/rfc4918#section-9.7)) in the order of
+    RFC 9110 §13.2.1: 405 for an undeclared PUT before any backend read, 409 without a parent
+    collection (§9.7.1), 405 for a collection (§9.7.2), 423 for the resource's or the parent's
+    locks, then the preconditions (`If`, `If-Match`, `If-None-Match`, `If-Unmodified-Since`: 412),
+    then `open_write`, every chunk of `body`, and `finish`; 201 with `Content-Location` or 204. A body that fails to read aborts the write (400). A declared partial
+    update answers 501 until its runner follows. `plan_put_request`, `DavPutPlan`,
+    `DavPutWritePlan`, `DavPartialPutPlan`, `DavPutResourceState`, `DavPutPlanError`,
+    `put_plan_error_response` and `put_success_response` are crate-private.
+  - New `methods::resource::mkcol(filesystem, lock_system, &request, principal, prefix) ->
+    DavResponse` runs a MKCOL ([RFC 4918 §9.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.3)):
+    405 for a mapped URL or the mount root, 409 without a parent collection, 423 for the parent's
+    locks, 412 for `If` and for the RFC 9110 preconditions against the unmapped target (any
+    `If-Match` is false, §13.1.1), then `create_dir`; 201 with `Content-Location`, every response
+    `no-store`. A LOCK that creates a resource now checks the parent's locks (423) before its `If`
+    header (412) too.
+    `validate_collection_create_target` and `collection_created_response` are crate-private.
+  - `DavWriteSystem: DavFileSystem` and `DavRandomWriteSystem: DavFileSystem`; `open_write`,
+    `open_random_write` and `DavFileSystem::create_dir` take the resolved target instead of a path.
+    `DavWriteOptions::checksum` (never read) is removed. `DavWriteMode<'a, M>` is the state the
+    preconditions were evaluated against: `CreateOrReplace`, `CreateOnly`, `ReplaceOnly` (`If-Match:
+    *` alone), or `ReplaceUnchanged(&metadata)`, the metadata Forge read and evaluated `If-Match`,
+    `If-None-Match`, `If-Unmodified-Since` or an untagged `If` entity tag against. The backend
+    commits only if it still holds, else `DavWriteError::PreconditionFailed` (412, RFC 9110
+    §13.1.1), so a write landing between the evaluation and the commit is not lost.
+  - `DavRequestResource::resolve(resolver, &head)` is replaced by
+    `DavRequestResource::bind(&head, target) -> Result<_, DavTargetMismatch>`: the product resolves
+    the request's path once, from `DavRequestTarget::target()`, before the head exists (its
+    capability snapshot needs it), and binds that one target to the parsed head.
+  - `DavMutationStepError::Locked(DavLockRefusal)` no longer takes a side: Forge reads it from the
+    resource whose check the lock refused (RFC 4918 §9.8.5, §9.9.4): a COPY's is the destination's;
+    a MOVE's is the source's when it is the source or its parent (§7.4), else the destination's.
+    `DavMutationStepError::locked(role, refusal)` is removed. `DavLockRefusal`'s variants carry
+    `checked`, the resource whose check the lock refused, which
+    `DavBlockingLock::refusal(&lock_root, &checked)` fills in; Forge reads the side from it, so a
+    shared lock cleared at the source and refusing at the destination is reported under the
+    destination.
+  - New `transport::actix::body_stream(&mut payload)` and `transport::axum::body_stream(body)`: the
+    request content as the stream `put` writes. `transport::actix::parent_collection_error_response`
+    is replaced by `methods::resource::parent_collection_error_response`.
+
+  | Before | After |
+  | --- | --- |
+  | the product's PUT handler (metadata, `plan_put_request`, `resolve_mutation_credentials`, locks, `open_write_with_precondition`, chunk loop, `put_success_response`) | `methods::put::put(&fs, &locks, &resource, principal, &snapshot, transport::actix::body_stream(&mut payload), prefix)` |
+  | the product's MKCOL handler | `methods::resource::mkcol(&fs, &locks, &resource, principal, prefix)` |
+  | `open_write(&path, mode, options)` / `create_dir(&path, credentials)` | `open_write(&target, mode, options)` / `create_dir(&target, credentials)` |
+  | `DavWriteOptions { checksum: None, .. }` | `DavWriteOptions { expected_length, credentials }` |
+  | `DavWriteMode::ReplaceOnly` for any `If-Match` | `DavWriteMode::ReplaceUnchanged(&metadata)` unless `If-Match: *` alone |
+  | `DavRequestResource::resolve(&fs, &head)` | `DavRequestResource::bind(&head, target)` with the target resolved before the head |
+  | `DavMutationStepError::locked(role, refusal)` | `DavMutationStepError::Locked(refusal)` |
+  | `DavLockRefusal::TokenNotSubmitted { lock_root }`, `blocking.refusal(&lock_root)` | `DavLockRefusal::TokenNotSubmitted { lock_root, checked }`, `blocking.refusal(&lock_root, &checked)` |
+
+- **The Actix and Axum middleware adapters behave alike (breaking, `aster_forge_middleware`,
+  follow-up of #615)** — the behaviour lives in the framework-neutral core and both adapters only
+  translate request parts and responses; a shared test suite (`contract_tests::parity`,
+  `tests/cors_rejection_contract.rs`) runs the same requests through both.
+  - **Trust is explicit on both.** Actix no longer derives the request origin from
+    `connection_info()`, which trusted the request's `Host`, `Forwarded` and `X-Forwarded-*`
+    headers. CORS: `cors::actix::RuntimeCorsConfig::request_origin(resolver)` (default `None`,
+    no same-origin bypass), as on Axum. CSRF: `csrf::actix::ensure_request_source_allowed(
+    &HttpRequest, &RequestSourcePolicy)`, as on Axum (whose function now takes the request, not
+    its headers); `RequestSourcePolicy { own_origin, public_site_origins, mode }` moves to `csrf`.
+    `OwnOrigin::Configured { scheme, host }` is the product's configured public origin;
+    `OwnOrigin::RequestHost` is the `Host` the request arrived with (never `Forwarded` /
+    `X-Forwarded-*`), for a product without a configured public origin yet, so a fresh install
+    can still log in and save its public URL. AsterDrive `src/api/middleware/auth.rs:80` and
+    `src/api/routes/auth/{external_auth,mfa}.rs`, and AsterYggdrasil
+    `src/api/middleware/csrf/mod.rs:108-128`, build the policy from their runtime public site URL
+    (`Configured`) or, while it is empty (the default), `RequestHost`; their `RuntimeCorsConfig`
+    (Drive `src/api/middleware/cors/mod.rs:19`, Ygg `:52`) adds a `.request_origin(..)` that
+    returns the configured origin, or the request's `Origin` when its host equals the `Host`.
+    Before, any client could claim a same origin by sending `X-Forwarded-Host`.
+  - **The IP rate limit's rejection is the same value.** The Actix rejection factory and
+    `RateLimitKeyExtractor::exceed_rate_limit_response` receive the `RateLimitRejection` (wait and
+    reason: `QuotaExhausted` / `NoDecision`) instead of the seconds, like the Axum mapper; the
+    builder already carries `Retry-After`. AsterDrive and AsterYggdrasil
+    `build_ip_rate_limit_config_with_rejection_response(.., |retry_after, response| ..)` become
+    `|rejection, response| ..` with `rejection.retry_after_seconds()`.
+  - **Client IP:** `client_ip::actix::{direct_peer, client_ip}` join `real_ip_from_headers`, as on
+    Axum, over one core resolution; a request without a peer (a Unix socket) has no client IP and
+    shares the `client_ip::MISSING_PEER_KEY` rate-limit bucket on both.
+  - **One `RequestId`:** `request_id::RequestId` (private field, `as_str()`) replaces
+    `request_id::actix::RequestId(pub String)` and `request_id::axum::RequestId(pub String)`.
+  - Axum resolvers return `Result<_, Response>` (no `Box<Response>`).
+  - `TrustedProxyIpKeyExtractor::is_trusted` and `::real_ip` are removed: twins of
+    `TrustedProxies::contains` and `client_ip::actix::real_ip_from_headers`, unused by the
+    extractor itself and by every product.
+
+- **`aster_forge_webdav`: LOCK and UNLOCK run in Forge; the ports have one error type and one future
+  style (breaking, #618)** — a product implemented the lock port and then wrote the whole LOCK
+  sequence again in its handler (parse, `If`, the parent's locks of a lock that creates a resource,
+  the acquisition, the error responses), and Forge's own tests wrote it a third time. Now Forge runs
+  the method and the product implements only the port.
+  - New `methods::lock::lock(filesystem, lock_system, &request, principal, body, maximum_timeout,
+    prefix) -> DavResponse` runs a LOCK as [RFC 4918 §9.10](https://www.rfc-editor.org/rfc/rfc4918#section-9.10)
+    describes it: 403 for an anonymous principal (§6.4), the `Timeout` negotiation (§10.7), a
+    refresh without a body naming one token in `If` (§9.10.2, `Depth` ignored as it MUST be), a
+    new lock from `DAV:lockinfo` with `Depth` 0 or infinity (§9.10.3), the `If` header (412), the
+    parent's locks of a lock on an unmapped URL (§7.3, §7.4), then the port, and every status of
+    §9.10.6: 200/201 with `Lock-Token`, 423 `no-conflicting-lock`, 412
+    `lock-token-matches-request-uri`, 409, and 507 for a full lock store (§11.5). Every response is
+    `no-store` (§9.10).
+  - New `methods::lock::unlock(filesystem, lock_system, &request, principal, prefix) ->
+    DavResponse` runs an UNLOCK (§9.11): 400 without a Coded-URL `Lock-Token`, the `If` header,
+    403 for a principal that neither created the lock nor passes `may_remove_lock`, 409
+    `lock-token-matches-request-uri`, 204.
+  - Removed: `plan_lock_request`, `DavLockPlan`, `DavLockPlanError`, `refresh_lock`, the typed
+    `unlock`, and the response builders `lock_acquire_success_response`,
+    `lock_refresh_success_response`, `lock_acquire_conflict_response`,
+    `refresh_token_mismatch_response`, `unlock_token_mismatch_response`, `lock_forbidden_response`,
+    `unlock_success_response`, `lock_limit_response`, `lock_xml_error_response`; and from
+    `wire::headers`, `parse_lock_depth`, `parse_lock_timeout` and `parse_lock_token_header`. A
+    product that refused lock management before calling Forge answers with its own 403.
+  - `DavRequestHead` keeps privately the few headers the method runners read later (`Depth`,
+    `Timeout`, `Lock-Token`, and a write's representation and conditional headers), never
+    `Authorization` or `Cookie`, so logging a head prints no credentials. It no longer parses a
+    LOCK's `Depth` (`depth` is `None` for a LOCK): a refresh must ignore it, and only the body says
+    whether a LOCK is one.
+  - A depth-infinity LOCK refused by a lock on a member answers 207 with 423 for the member and 424
+    for the Request-URI (RFC 4918 §9.10.3); a lock on the Request-URI or above stays a 423. A
+    refresh whose token names no covering active lock answers 412 with
+    `lock-token-matches-request-uri` also for an untagged `If` (§9.10.6). `Timeout: second-60` is
+    accepted: the literal is case-insensitive.
+  - `DavLockError::Forbidden` is the one 403: `From<DavBackendError>` turns a `Forbidden` kind into
+    it, and `Backend` never carries one.
+  - `DavLockAcquireRequest<'a, T>` is built only by Forge (`testing::lock_acquire_request` for a
+    product's port tests): its fields are private (`target()`, `owner()`, `timeout()`, `scope()`,
+    `depth()`, `creator()`, `credentials()`), it holds the target, not a `DavRequestResource`, and
+    `timeout` is a `Duration`. `DavLockRenewal` carries the negotiated `timeout()`, so
+    `DavLockSystem::refresh(renewal)` lost its second argument.
+  - `DavLockSystem::prepare_lock` and `DavLockPreflightError` are removed: the port enforces its
+    lock limit in `lock`'s transaction and returns `DavLockError::LimitExceeded`.
+  - `DavLockError` is a thiserror enum: `Conflict { lock_root: DavPath }` (was
+    `Conflict(Box<DavLock>)`), `ParentLocked`, `ParentMissing`, `TokenMismatch`, `Forbidden`,
+    `LimitExceeded`, and `Backend(DavBackendError)` (was a unit `Backend`; `NotFound` became
+    `Backend` with `DavBackendErrorKind::NotFound`).
+  - One backend error: `FsError`, `FsResult` and their conversion are removed. `DavMetaData::
+    modified`/`created` and `DavFileSystem::metadata` return `DavBackendError`; an unmapped target
+    is `DavBackendErrorKind::NotFound`.
+  - One future style: every port method returns `impl Future<Output = ...> + Send` (an
+    implementation may write `async fn`). `FsFuture`, `LsFuture`, `DavResolveFuture` and the
+    `async-trait` dependency are removed; `DavIfStateResolver`, `DavVersionControlPort`,
+    `DavExpandPropertyProvider`, `DavLivePropertyProvider` and `DavCapabilityProvider` follow.
+    The engine functions are generic over the ports (`F: DavFileSystem`,
+    `L: DavLockSystem<Target = F::Target>`) instead of taking `&dyn`.
+  - `DavFileSystem` gains `type Metadata: DavMetaData`, and `metadata` returns it instead of
+    `Box<dyn DavMetaData>`. `DavFileSystem::get_quota` is removed: quota is a live property
+    ([RFC 4331 §3](https://www.rfc-editor.org/rfc/rfc4331#section-3)) that
+    `DavLivePropertyValueSnapshot::quota` supplies, and its default reported 0 bytes used.
+  - New `wire::response::if_evaluation_error_response`.
+  - New feature `test-support` with module `testing`: `lock_acquire_request`, `lock_renewal`,
+    `lock_removal` and `mutation_credentials`, so a product tests its lock port without a request
+    head.
+
+  | Before | After |
+  | --- | --- |
+  | the product's LOCK handler (`plan_lock_request`, `resolve_mutation_credentials`, `refresh_lock` or `prepare_lock` + `enforce_parent_unlocked` + `DavLockAcquireRequest::new` + `lock`, error `match`) | `methods::lock::lock(&fs, &locks, &resource, principal, body, maximum_timeout, prefix)` |
+  | the product's UNLOCK handler | `methods::lock::unlock(&fs, &locks, &resource, principal, prefix)` |
+  | `FsError::NotFound` / `FsResult<T>` | `DavBackendError::new(DavBackendErrorKind::NotFound)` / `Result<T, DavBackendError>` |
+  | `fn resolve<'a>(..) -> DavResolveFuture<'a, T>` / `-> LsFuture<'a, R>` / `-> FsFuture<'a, R>` / `#[async_trait]` | `async fn resolve(&self, path: &DavPath) -> Result<T, DavResolveError>` (any port method) |
+  | `fn metadata(..) -> FsFuture<Box<dyn DavMetaData>>` | `type Metadata = ..; async fn metadata(..) -> Result<Self::Metadata, DavBackendError>` |
+  | `fn prepare_lock` | the limit check inside `lock`, `DavLockError::LimitExceeded` |
+  | `request.owner`, `request.timeout` (`Option<Duration>`), `request.scope`, `request.depth` | `request.owner()`, `request.timeout()` (`Duration`), `request.scope()`, `request.depth()` |
+  | `fn refresh(&self, renewal, timeout: Option<Duration>)` | `fn refresh(&self, renewal)`, `renewal.timeout()` |
+  | `DavLockError::Conflict(Box::new(lock))` / `DavLockError::Backend` / `DavLockError::NotFound` | `DavLockError::Conflict { lock_root }` / `DavLockError::Backend(error)` / `DavLockError::Backend(DavBackendError::new(DavBackendErrorKind::NotFound))` |
+  | `fs.get_quota()` | the product's `DavLivePropertyValueSnapshot::quota` |
+  | `&dyn DavLockSystem<Target = T>` | `&L` where `L: DavLockSystem` |
+
+- **One background-task component, and Forge runs the consumers (breaking, #604, #607)** —
+  `aster_forge_tasks` built its runtime component four ways (`background_task_component`,
+  `_from_shutdown`, `_with_definitions`, `_with_definitions_from_shutdown`, with four types), and
+  every product ran each `TaskConsumer` by hand: a spawn closure calling `run_task_consumer` with
+  its own cancellation token and `TaskRuntimeStatus`. `BackgroundTaskComponent::new(name)` (feature
+  `runtime-component`) replaces all of it, with chained options: `.spawn(|stop| tasks)` for product
+  workers, `.consumer(consumer, config)` for a consumer Forge runs, `.definitions(iter)` for the
+  task descriptors (filter the iterator for a group that mounts part of a catalog) and
+  `.after_service()`. `consumer_statuses()` returns one status per consumer for the product's role
+  health. Registered on a runtime, the group stops with the runtime's shutdown token; its
+  `background_tasks` shutdown phase joins every worker, so the components that depend on it shut
+  down only after claiming stopped and running tasks ended. A consumer whose shutdown budget is
+  refused does not run and fails the required startup phase `task_consumer_config`. The same
+  component registers into a bare `RuntimeComponentRegistry` for graph tests. Migration: build the
+  group with `BackgroundTaskComponent::new` and take the statuses from it; delete the spawn
+  closures and tokens. Removed with no replacement: the four constructors and their types,
+  `run_task_consumer` and `TaskConsumerReport` (the runner logs its report at INFO when it stops).
+- **`TaskConsumer` takes `impl Future` methods, a required name and a real error (breaking, #604)**
+  — the trait no longer uses `async_trait` (write `async fn` in the impl, drop the attribute);
+  `name()` has no default (it was `type_name`, not stable); `Error` is `std::error::Error + Send +
+  Sync + 'static`, logged at DEBUG with its chain escaped, while WARN carries only `error_kind()`.
+- **`TaskRuntimeStatus` is made only by Forge (breaking, #604)** — one status per runner is now
+  enforced by type: no `Default`. A consumer's comes from
+  `BackgroundTaskComponent::consumer_statuses()`, a scheduled group's from
+  `LeasedScheduledRuntimeConfig::status()` (which replaces the `.status(status)` setter: build the
+  config before the spawn closure and read its status). Product tests of role health use
+  `TaskRuntimeStatus::unstarted()` (feature `test-support`).
+- **Zero-caller task runtime pieces removed or made private (breaking, API audit)** — removed:
+  `run_dispatch_worker` (a second consumer loop), `run_leased_background_tasks` (use
+  `LeasedScheduledRuntimeConfig::run`), `dispatch_lanes`, `boxed_task_future`. Now crate-private:
+  `run_with_concurrency_limit`, `run_claimed_task_batch`, `run_task_heartbeat_loop`,
+  `evaluate_heartbeat_result`, `stop_task_heartbeat`, `run_recorded_task_iteration`,
+  `run_scheduled_periodic_task`, `ScheduledPeriodicTask`, `run_scheduled_claim_renewal_loop`,
+  `scheduled_claim_renew_interval`, `periodic_sleep_duration`, `effective_jitter_cap`,
+  `effective_dispatch_base_interval`, `effective_dispatch_max_interval`,
+  `BackgroundTaskDispatch{Backoff,Trigger,Iteration}` and
+  `BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP`. None had a caller outside the crate in Forge,
+  AsterDrive or AsterYggdrasil.
+- **The pass-by-pass dispatch engine is test support only (breaking, #604 review)** —
+  `drain_dispatcher` and `run_claimed_task_batch_with_store` claimed new work at every pass, so a
+  shutdown drain built on them kept claiming while the process stopped. Production now stops
+  through the consumer's runner (stop claiming, finish running tasks, join, in the
+  `background_tasks` phase). Both remain, behind feature `test-support` (`[dev-dependencies]`
+  only), for product tests that step a queue deterministically. Inside `TaskConsumer::execute`, use
+  `process_claimed_task`.
+- **Worker panics and execution failures log less (#604 review)** — a background worker's panic
+  is logged at ERROR with its `task_id` and `error_kind = "panic"` only; its payload, which may be
+  a product's text, is logged at DEBUG, escaped. A consumer's execution failures are
+  edge-triggered like its claim failures: the first of a run at WARN, repeats at DEBUG, and
+  `task consumer executions recovered` at INFO.
 - **No test code in the middleware's rate limiter (`aster_forge_middleware`, #615)** — the
   in-process limiter had a `#[cfg(test)]` sweep counter incremented in its production sweep, and
   the tier had `#[cfg(test)]` accessors. Both are gone; every sweep (on the interval, or by
@@ -2302,10 +2525,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - New trait `ports::backend::DavTarget` (`fn path(&self) -> &DavPath`), implemented by the
     product's resolved type.
   - New trait `ports::backend::DavResolve` (`type Target: DavTarget`,
-    `resolve(&DavPath) -> DavResolveFuture<Target>`), the one resolution port: `DavFileSystem` and
+    `resolve(&DavPath)`), the one resolution port: `DavFileSystem` and
     `DavIfStateResolver` extend it, and `DavFileSystem::metadata` takes `&Self::Target`. Every
     path in the mount resolves: an unmapped one, also below a missing collection, gives a target
-    whose `metadata` is `FsError::NotFound`. Its error, `DavResolveError` (`Forbidden`,
+    whose `metadata` is not found. Its error, `DavResolveError` (`Forbidden`,
     `InvalidInput`, `Internal`), has no "not found", so an id-keyed adapter returns an unmapped
     target at the first missing segment, and the engine answers 412 and 409 as before.
   - New `ports::backend::DavRequestResource<'h, T>`: the request's own resource, built only by
@@ -2318,9 +2541,8 @@ cutover: stop old instances before the new one migrates. (#139)
     resource cannot stand in for it. Untagged lists and lists tagged with the request's resource
     (either spelling of a collection) read it without resolving; every other tagged resource is
     resolved and read once per evaluation.
-  - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's (the engine
-    functions take `&dyn DavFileSystem<Target = T>` and `&dyn DavLockSystem<Target = T>`).
-    `prepare_lock`, `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
+  - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's.
+    `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
     `DavLockRemoval<'a, T>` and `DavLockRenewal<'a, T>` carry it, and `target()` replaces `path()`.
   - `DavIfStateResolver::resolve_if_state` takes `&Self::Target`.
   - `DavDirectoryEnumerator` gains `type Collection: Send + Sync` and

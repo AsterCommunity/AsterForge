@@ -205,10 +205,10 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready, instance)?;
   - `find(id)`：这一行的当前状态（`status`、`attempt_count`、`last_error`，sent/failed 之后 `payload_json` 是 `StoredMailPayload::CLEARED_JSON`），没有这一行是 `None`。
   - `find_latest(&[MailTemplateCode])`：这些 code 里最近入队的一行（id 最大），不按状态过滤；没有匹配或传空切片是 `None`。测试从它取刚入队的验证链接或邀请；自己检查 `status` / `payload_json`，这样已经发出（payload 已清空）的邮件不会被误当成更早的 pending 行。
   - 产品自己的 `deliver` 无法渲染的行（产品不发送的合法 code、无法解码的 payload）照常用 `create_in` 入队：`create_in` 接受任何合法的 `MailTemplateCode` 和任意 payload 文本，不需要另一个插入入口。
-- **发送：`MailOutboxConsumer`（#452、#100）**。它是一个 `aster_forge_tasks::TaskConsumer`，产品用 `run_task_consumer` 运行它，和后台任务的消费者一样：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler, wakeup)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）；`wakeup` 是产品的 `TaskWakeup`，产品在入队的事务提交之后 `notify()`。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
+- **发送：`MailOutboxConsumer`（#452、#100）**。它是一个 `aster_forge_tasks::TaskConsumer`，产品用 `BackgroundTaskComponent::consumer` 运行它，和后台任务的消费者一样：并发上限内同时发送多封、入队后被唤醒、空闲时按退避轮询，关机时两段式排空。`MailOutboxConsumer::new(store, config, handler, wakeup)`：`handler` 是产品的 `MailOutboxHandler`（`sender()`、`deliver`、`on_sent`、`on_failed`，以及可选的 `concurrency()`、`poll_interval()`、`idle_max_interval()`，默认 4、30 秒、5 分钟，每次 claim 和空闲等待时重新读取，所以可以来自运行时设置）；`wakeup` 是产品的 `TaskWakeup`，产品在入队的事务提交之后 `notify()`。唤醒只是优化：轮询总能找到所有到期的行，唤醒也到不了别的进程（跨实例唤醒是 #99）。
   - 每封邮件约两次往返：claim 是一条带 fence 的 `UPDATE`，结果标记再一条；一批列出共用一次 `SELECT`。
   - claim 了但还没开始的行（runner 停止或没有空位时）立即释放：一个立即到期的 retry 标记，`attempt_count` 不变。已经开始的发送不会在关机时取消，它在发送超时内结束。
-  - `drain()` 在关机时一轮接一轮地发送到期的行，直到某一轮什么都没 claim 或跑满 `drain_max_rounds` 轮（每轮列出最多 `batch_size` 行，逐行 claim、发送）。产品测试要逐轮推进时用 `dispatch_pass()`（feature `test-support`，只放进 dev-dependencies）；生产只用 `run_task_consumer`。claim 一批时中途某条 claim 失败，这批已经 claim 到的行立即释放（立即到期，`attempt_count` 和 `last_error` 不变），不会白等整个窗口。
+  - `drain()` 在关机时一轮接一轮地发送到期的行，直到某一轮什么都没 claim 或跑满 `drain_max_rounds` 轮（每轮列出最多 `batch_size` 行，逐行 claim、发送）。产品测试要逐轮推进时用 `dispatch_pass()`（feature `test-support`，只放进 dev-dependencies）；生产只用 consumer 的 runner。claim 一批时中途某条 claim 失败，这批已经 claim 到的行立即释放（立即到期，`attempt_count` 和 `last_error` 不变），不会白等整个窗口。
   - 时间来源是 store 的时钟：构造 store 的 `ForgeReady` 带的时钟（生成 `ForgeReady` 时传入，测试传包着 `ManualClock` 的句柄），dispatcher 不接收时钟参数（#286）。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它。claim 是一条语句（#452），时钟在它之前读：语句生效前的延迟（等连接池，或等同一行别的 claim/标记的单语句写入）是 claim 窗口里损失的时间，claim 时间和截止时间都从这次读数算。
   - claim 结果带着截止时间。就在发送之前，dispatcher 再读一次时钟，算出窗口剩余（截止时间 − 这次读数，已过则为 0）：claim 之后、发送之前的任何耽搁（runner 先 claim 一批再逐行执行、等连接池、等锁）都算进去。剩余不够“发送超时 + `mark_sent` 各次重试延迟 + 一半的 `MAIL_OUTBOX_TAKEOVER_MARGIN`（留给节点之间的时钟偏差）”，dispatcher 就不开始 `deliver`，而是释放这次 claim、不发送：写一个立即到期的 retry 标记，`attempt_count` 不变，错误说明原因，计入 `DispatchStats::retried`。另一半 margin 留给 claim 自己的语句。所以延迟只会让 claim 被释放，接管永远不会和发送竞争。runner 没开始执行的 claim（停止时）释放时 `last_error` 保持不变。
@@ -257,7 +257,10 @@ let consumer = MailOutboxConsumer::new(
     state.mail_outbox_wakeup.clone(),
 );
 // 运行：和后台任务消费者一样；入队的事务提交后 state.mail_outbox_wakeup.notify()。
-aster_forge_tasks::run_task_consumer(consumer.clone(), stop_claiming, consumer_config, status).await?;
+// 在 #605 给它独立 component 之前：放进产品的 BACKGROUND_TASKS_COMPONENT 组，mail_outbox_component 的
+// drain 依赖的正是这个名字。
+let background_tasks = aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
+    .consumer(consumer.clone(), consumer_config);
 // 关机：runner 停止之后。
 consumer.drain().await?;
 ```
@@ -625,7 +628,7 @@ Forge 测试覆盖：
 
 ## 参考项目
 
-- AsterYggdrasil：模板 payload enum、模板渲染、业务 URL 和发信审计 hook 留在产品代码里；sender、dispatch stats、投递失败 decision、重试策略、截断、`mark_sent` 重试、模板 registry、placeholder 渲染和 HTML/text 转换走 Forge。使用 Forge `aster_forge_mail_outbox` 表时，claim/retry/sent/failed 状态机和发送节奏通过 `aster_forge_mail::MailOutboxConsumer`（`run_task_consumer`）接入。
+- AsterYggdrasil：模板 payload enum、模板渲染、业务 URL 和发信审计 hook 留在产品代码里；sender、dispatch stats、投递失败 decision、重试策略、截断、`mark_sent` 重试、模板 registry、placeholder 渲染和 HTML/text 转换走 Forge。使用 Forge `aster_forge_mail_outbox` 表时，claim/retry/sent/failed 状态机和发送节奏通过 `aster_forge_mail::MailOutboxConsumer`（`BackgroundTaskComponent::consumer`）接入。
 
 ## 文本 fallback 与诊断边界
 
