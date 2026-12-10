@@ -7,29 +7,22 @@ use super::ConfigDeclaration;
 
 /// The settings one [`define_config_group!`](crate::define_config_group) declares for the
 /// registry of the marker `R`: a domain module's share of the registry, which the registry's
-/// [`define_config_registry!`](crate::define_config_registry) lists. Only that declaration can
-/// build one, and only for a registry that lists it.
+/// [`define_config_registry!`](crate::define_config_registry) lists.
+///
+/// A group holds only declarations of keys of `R`, which only a granted group can mint
+/// ([`ConfigGroupMember`]), and only the registry's declaration lists groups, so a group needs no
+/// seal of its own: one built by other code from existing keys reaches no registry.
 pub struct ConfigGroup<R: 'static> {
     declarations: &'static [ConfigDeclaration<R>],
 }
 
 impl<R: 'static> ConfigGroup<R> {
-    /// The group [`define_config_group!`](crate::define_config_group) builds. Public only because
-    /// exported macros expand in the caller's crate; call the macro. It takes the group's token,
-    /// which only the macro's output can make, and the token must be granted by the registry of
-    /// `R` ([`ConfigGroupMember`]).
+    /// The group [`define_config_group!`](crate::define_config_group) builds over its keys'
+    /// declarations. Public only because exported macros expand in the caller's crate; call the
+    /// macro.
     #[doc(hidden)]
     #[must_use]
-    pub const fn __from_macro<G: ConfigGroupMember<R>>(
-        _token: &G,
-        declarations: &'static [ConfigDeclaration<R>],
-    ) -> Self {
-        GroupGrant::confirm(G::GRANT);
-        Self::of(declarations)
-    }
-
-    /// The group of `declarations`, for this crate's tests of the registry itself.
-    pub(crate) const fn of(declarations: &'static [ConfigDeclaration<R>]) -> Self {
+    pub const fn __from_macro(declarations: &'static [ConfigDeclaration<R>]) -> Self {
         Self { declarations }
     }
 
@@ -168,7 +161,7 @@ impl<R: 'static> std::fmt::Debug for ConfigGroup<R> {
 /// ```
 ///
 /// And a grant that never makes its value (a `panic!`, a `loop {}`) mints nothing either: a key
-/// and a group read the grant when they are built, so building one fails to compile:
+/// reads the grant when it is built, so building one fails to compile:
 ///
 /// ```compile_fail,E0080
 /// use aster_forge_config::system::{ConfigGroupMember, ConfigKey, GroupGrant};
@@ -226,9 +219,9 @@ impl<R, G> GroupGrant<R, G> {
         Self(PhantomData)
     }
 
-    /// Takes the grant and does nothing with it: a key or a group passes the grant it was given,
-    /// so the grant is evaluated when the key or the group is built, and one that never makes its
-    /// value (a `panic!` in a forged implementation) fails to compile.
+    /// Takes the grant and does nothing with it: a key passes the grant it was given, so the
+    /// grant is evaluated when the key is built, and one that never makes its value (a `panic!`
+    /// in a forged implementation) fails to compile.
     pub(crate) const fn confirm(_grant: Self) {}
 }
 

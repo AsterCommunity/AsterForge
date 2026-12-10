@@ -470,7 +470,6 @@ macro_rules! define_config_group {
             $(#[$attribute])*
             pub const $name: $crate::system::ConfigGroup<$marker> =
                 $crate::system::ConfigGroup::__from_macro(
-                    &GroupToken(()),
                     &[$($key.declaration()$(.$method($($argument),*))*),*],
                 );
         }

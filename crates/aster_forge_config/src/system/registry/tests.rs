@@ -23,13 +23,16 @@ struct Test;
 /// empty keys are the cases under test).
 macro_rules! hand_built {
     ($declarations:expr $(,)?) => {
-        ConfigRegistry::__from_macro(&Test, const { &[ConfigGroup::of($declarations)] })
+        ConfigRegistry::__from_macro(&Test, const { &[ConfigGroup::__from_macro($declarations)] })
     };
 }
 
 /// The key check over groups of `declarations`, as a registry runs it at compile time.
 fn check_keys(groups: &[&'static [ConfigDeclaration<Test>]]) {
-    let groups: Vec<_> = groups.iter().map(|group| ConfigGroup::of(group)).collect();
+    let groups: Vec<_> = groups
+        .iter()
+        .map(|group| ConfigGroup::__from_macro(group))
+        .collect();
     crate::__assert_unique_config_definition_keys(&groups);
 }
 
@@ -165,7 +168,8 @@ fn registry_finds_definitions_by_key() {
 #[test]
 fn static_key_validation_accepts_empty_and_single_definition_lists() {
     const _: () = crate::__assert_unique_config_definition_keys::<Test>(&[]);
-    const _: () = crate::__assert_unique_config_definition_keys(&[ConfigGroup::of(&[PRIMARY])]);
+    const _: () =
+        crate::__assert_unique_config_definition_keys(&[ConfigGroup::__from_macro(&[PRIMARY])]);
     check_keys(&[]);
     check_keys(&[&[]]);
     check_keys(&[&[], &[]]);
@@ -183,7 +187,8 @@ fn static_key_validation_distinguishes_lengths_bytes_and_unicode() {
         keyed("\u{e9}"),
         keyed("\u{ea}"),
     ];
-    const _: () = crate::__assert_unique_config_definition_keys(&[ConfigGroup::of(DEFINITIONS)]);
+    const _: () =
+        crate::__assert_unique_config_definition_keys(&[ConfigGroup::__from_macro(DEFINITIONS)]);
     check_keys(&[DEFINITIONS]);
     check_keys(&[&DEFINITIONS[..3], &[], &DEFINITIONS[3..]]);
 }

@@ -338,10 +338,10 @@ registry 横跨多个模块：`pub static CONFIG_REGISTRY: ConfigRegistry<Produc
 
 **key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。
 
-**只有 registry 的所有者能造 key**：`ConfigKey::new` 是 crate 私有；宏用的 `ConfigKey::__declare`（以及 `ConfigGroup::__from_macro`）是 `#[doc(hidden)]`，要同时满足两件事：
+**只有 registry 的所有者能造 key**：`ConfigKey::new` 是 crate 私有；group 宏用的 `ConfigKey::__declare` 是 `#[doc(hidden)]`，要同时满足两件事：
 
 - 一个 group token 的值：token 的私有字段只在 group 宏生成的子模块里可见，声明 group 的模块、它的子模块、兄弟模块、别的 crate 都造不出（`compile_fail,E0423` doctest 各一个，旁边各有一个能编译的对照）；
-- registry 对这个 token 的授权 `ConfigGroupMember<R>`：它的 `GRANT: GroupGrant<R, Self>` 只能用 `R` 的值造（`GroupGrant::__grant(&R)`），而 `R` 的值只有 registry 的声明造得出，所以只有 registry 能为它列出的 group 写这个 impl。registry 没列出的 group 编译不过（`compile_fail,E0277`）；别的代码给自己写 impl 造不出 `R`（`E0423`），抄一个已列出 group 的授权类型对不上（`GroupGrant<R, 那个 token>`，`E0308`），写一个永远不产出值的授权（`panic!`、`loop {}`）也不行：造 key 和 group 时会读这个授权，编译期求值失败（`E0080`）。
+- registry 对这个 token 的授权 `ConfigGroupMember<R>`：它的 `GRANT: GroupGrant<R, Self>` 只能用 `R` 的值造（`GroupGrant::__grant(&R)`），而 `R` 的值只有 registry 的声明造得出，所以只有 registry 能为它列出的 group 写这个 impl。registry 没列出的 group 编译不过（`compile_fail,E0277`）；别的代码给自己写 impl 造不出 `R`（`E0423`），抄一个已列出 group 的授权类型对不上（`GroupGrant<R, 那个 token>`，`E0308`），写一个永远不产出值的授权（`panic!`、`loop {}`）也不行：造 key 时会读这个授权，编译期求值失败（`E0080`）。`ConfigGroup` 本身不需要封印：它只装已造出的 key 的定义，而 registry 只收它自己列出的 group。
 
 所以 key 只能出自 registry 所有者授权过的 group 声明；`ConfigRegistry::__from_macro` 同样要标记类型的值，别的代码造不出带这个 registry id 的 registry。
 
