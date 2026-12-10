@@ -107,8 +107,7 @@ async fn mysql_connects_with_raw_reserved_password() {
     let username = user.name().to_owned();
 
     let mut config = DatabaseConfig::new(CredentialedUrl::Credentials {
-        base_url: (base_url_for_database_without_userinfo(container.root_url(), &database_name))
-            .into(),
+        base_url: base_url_for_database_without_userinfo(container.root_url(), &database_name),
         username: Some(username.clone()),
         password: Some(RAW_PASSWORD.to_string()),
     });
@@ -124,8 +123,7 @@ async fn mysql_connects_with_raw_reserved_password() {
 
     let wrong_password = "wrong#mysql-secret";
     let mut wrong_config = DatabaseConfig::new(CredentialedUrl::Credentials {
-        base_url: (base_url_for_database_without_userinfo(container.root_url(), &database_name))
-            .into(),
+        base_url: base_url_for_database_without_userinfo(container.root_url(), &database_name),
         username: Some(username.clone()),
         password: Some(wrong_password.to_string()),
     });

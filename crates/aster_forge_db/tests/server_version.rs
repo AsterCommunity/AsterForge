@@ -65,7 +65,7 @@ async fn wait_for_statements(url: &str) {
 #[tokio::test]
 async fn mysql_below_the_minimum_is_refused_at_open() {
     let (_container, url) = mysql("8.0.18").await;
-    let refused = Box::pin(Database::connect(&DatabaseConfig::new(&url)).open())
+    let refused = Box::pin(Database::connect(&DatabaseConfig::new(url.as_str())).open())
         .await
         .expect_err("MySQL 8.0.18 is refused");
     assert!(
@@ -82,7 +82,7 @@ async fn mysql_below_the_minimum_is_refused_at_open() {
 #[tokio::test]
 async fn mysql_at_the_minimum_opens() {
     let (_container, url) = mysql("8.0.19").await;
-    let handles = Box::pin(Database::connect(&DatabaseConfig::new(&url)).open())
+    let handles = Box::pin(Database::connect(&DatabaseConfig::new(url.as_str())).open())
         .await
         .expect("MySQL 8.0.19 opens");
     handles
@@ -115,7 +115,7 @@ async fn mariadb_without_its_suffix_is_refused_at_open() {
         .expect("port");
     let url = format!("mysql://root:rootpass@127.0.0.1:{port}/mysql");
     wait_for_statements(&url).await;
-    let refused = Box::pin(Database::connect(&DatabaseConfig::new(&url)).open())
+    let refused = Box::pin(Database::connect(&DatabaseConfig::new(url.as_str())).open())
         .await
         .expect_err("MariaDB is refused");
     assert!(
