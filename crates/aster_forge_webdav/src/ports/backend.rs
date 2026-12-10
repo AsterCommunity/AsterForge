@@ -18,7 +18,7 @@ use crate::{
 };
 
 mod resolve;
-pub use resolve::{DavRequestResource, DavResolve, DavResolveError, DavTarget};
+pub use resolve::{DavRequestResource, DavResolve, DavResolveError, DavTarget, DavTargetMismatch};
 
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
@@ -151,6 +151,8 @@ pub enum DavLockRefusal {
     TokenNotSubmitted {
         /// Root of the lock.
         lock_root: DavPath,
+        /// Depth of the lock: what it protects below its root.
+        depth: DavTreeDepth,
     },
     /// The request submitted the token, but its principal may not use the lock: another principal
     /// created it, or no `WebDAV` principal did (§6.4). The 423 does not ask for the token again.
@@ -158,6 +160,8 @@ pub enum DavLockRefusal {
     NotUsable {
         /// Root of the lock.
         lock_root: DavPath,
+        /// Depth of the lock: what it protects below its root.
+        depth: DavTreeDepth,
     },
 }
 
@@ -166,7 +170,17 @@ impl DavLockRefusal {
     #[must_use]
     pub const fn lock_root(&self) -> &DavPath {
         match self {
-            Self::TokenNotSubmitted { lock_root } | Self::NotUsable { lock_root } => lock_root,
+            Self::TokenNotSubmitted { lock_root, .. } | Self::NotUsable { lock_root, .. } => {
+                lock_root
+            }
+        }
+    }
+
+    /// Returns the depth of the lock that refuses the request.
+    #[must_use]
+    pub const fn depth(&self) -> DavTreeDepth {
+        match self {
+            Self::TokenNotSubmitted { depth, .. } | Self::NotUsable { depth, .. } => *depth,
         }
     }
 }
@@ -218,7 +232,8 @@ pub enum DavWriteMode {
     ReplaceOnly,
 }
 
-/// What every write passes to the backend: the planned size, a checksum, and the credentials.
+/// What every write passes to the backend: the planned size, whether the request's preconditions
+/// bind the write to the target it resolved, and the credentials.
 ///
 /// A complete write ([`DavWriteSystem::open_write`]) gets a [`DavWriteMode`] as well. A random
 /// write ([`DavRandomWriteSystem::open_random_write`]) changes ranges of an existing
@@ -227,8 +242,15 @@ pub enum DavWriteMode {
 pub struct DavWriteOptions {
     /// Planned final length, when the protocol layer can determine it up front.
     pub expected_length: Option<u64>,
-    /// Integrity checksum the adapter should verify across the committed write, when provided.
-    pub checksum: Option<String>,
+    /// The request carried `If-Match`, `If-None-Match` or `If-Unmodified-Since`, which Forge
+    /// evaluated against the metadata of the target it passes with this write
+    /// ([RFC 9110 §13.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1)). The write then
+    /// commits only if the target's representation is still the current one, or, for an unmapped
+    /// target, if the URL is still unmapped; otherwise it fails with
+    /// [`DavWriteError::PreconditionFailed`]. RFC 9110 §13.1.1 asks for this to avoid the lost
+    /// update the precondition exists for: a write that slipped in between the evaluation and this
+    /// commit would otherwise be overwritten.
+    pub conditional: bool,
     /// Credentials the backend checks again in the transaction that commits.
     pub credentials: DavMutationCredentials,
 }
@@ -404,15 +426,27 @@ pub trait DavWriteHandle: Send {
     fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
 }
 
-/// Product adapter used for complete, sequential representation writes.
-pub trait DavWriteSystem: Send + Sync {
+/// Product adapter for complete, sequential representation writes: the port PUT writes through
+/// ([`crate::methods::put::put`]).
+pub trait DavWriteSystem: DavFileSystem {
     /// Sequential write handle type produced by this system.
     type Handle: DavWriteHandle;
 
-    /// Opens a sequential write that replaces the whole representation, as `mode` allows.
+    /// Opens a sequential write that replaces the whole representation of `target`, as `mode`
+    /// allows.
+    ///
+    /// `target` is the request's resource as it was resolved and read for the preconditions. In
+    /// its transaction the backend resolves `target`'s path again, checks the parent's or the
+    /// resource's locks with `options.credentials`, and, when `options.conditional` is set,
+    /// compares what it finds with what `target` resolved.
+    ///
+    /// # Errors
+    ///
+    /// [`DavWriteError::PreconditionFailed`] when `mode` or `options.conditional` does not allow
+    /// the write now; [`DavWriteError::Locked`] for a lock; a backend error otherwise.
     fn open_write<'a>(
         &'a self,
-        path: &'a DavPath,
+        target: &'a Self::Target,
         mode: DavWriteMode,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
@@ -437,15 +471,15 @@ pub trait DavRandomWriteHandle: Send {
 }
 
 /// Optional product adapter for random writes. Ordinary writers do not implement this port.
-pub trait DavRandomWriteSystem: Send + Sync {
+pub trait DavRandomWriteSystem: DavFileSystem {
     /// Random-write handle type produced by this system.
     type Handle: DavRandomWriteHandle;
 
-    /// Opens an explicit-offset write of an existing representation and returns its handle. It
-    /// fails with [`DavBackendErrorKind::NotFound`] if the representation is gone.
+    /// Opens an explicit-offset write of the existing representation of `target` and returns its
+    /// handle. It fails with [`DavBackendErrorKind::NotFound`] if the representation is gone.
     fn open_random_write<'a>(
         &'a self,
-        path: &'a DavPath,
+        target: &'a Self::Target,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
 }
@@ -487,18 +521,21 @@ pub trait DavFileSystem: DavResolve {
         target: &'a Self::Target,
     ) -> impl Future<Output = Result<Self::Metadata, DavBackendError>> + Send + 'a;
 
-    /// Creates the collection at `path` and checks the parent's locks again in the same
-    /// transaction.
+    /// Creates the collection at `target`'s path, which was unmapped when it was resolved. Called
+    /// through [`crate::methods::resource::mkcol`], which has checked the parent and its locks.
+    ///
+    /// In its transaction the backend resolves the path again and checks the parent's locks with
+    /// `credentials`, since another request may have created the resource or locked the parent.
     ///
     /// # Errors
     ///
-    /// RFC 4918 §9.3.1 gives two failures a status of their own for MKCOL, which the handler sends
-    /// instead of [`write_error_response`](crate::methods::lock::write_error_response): 405 for
-    /// [`DavBackendErrorKind::AlreadyExists`], and 409 for [`DavBackendErrorKind::NotFound`], a
-    /// missing parent.
+    /// [RFC 4918 §9.3.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.3.1) gives two failures
+    /// a status of their own: [`DavBackendErrorKind::AlreadyExists`] is 405 ("MKCOL can only be
+    /// executed on an unmapped URL"), and [`DavBackendErrorKind::NotFound`], a missing parent, is
+    /// 409. Any other failure is answered like any refused write.
     fn create_dir<'a>(
         &'a self,
-        path: &'a DavPath,
+        target: &'a Self::Target,
         credentials: DavMutationCredentials,
     ) -> impl Future<Output = Result<(), DavWriteError>> + Send + 'a;
 }

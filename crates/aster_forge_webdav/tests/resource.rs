@@ -2,11 +2,10 @@
 
 use aster_forge_webdav::{
     methods::resource::{
-        DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, collection_created_response,
-        delete_success_response, is_descendant_path, mutation_multistatus_response,
-        mutation_plan_error_response, mutation_success_response, plan_copy_move_request,
-        replace_relative_prefix, resource_identity_path, same_resource_path,
-        validate_collection_create_target, validate_delete_target,
+        DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, delete_success_response,
+        is_descendant_path, mutation_multistatus_response, mutation_plan_error_response,
+        mutation_success_response, plan_copy_move_request, replace_relative_prefix,
+        resource_identity_path, same_resource_path, validate_delete_target,
     },
     path::DavPath,
     ports::backend::DavResourceKind,
@@ -238,22 +237,10 @@ fn rfc4918_9_8_3_copy_and_move_plan_their_depth() {
 }
 
 #[test]
-fn mkcol_and_delete_success_responses_are_protocol_owned() {
-    assert_eq!(
-        validate_collection_create_target("/"),
-        Err(DavMutationPlanError::MethodNotAllowed)
-    );
-    validate_collection_create_target("/space folder/").expect("non-root MKCOL target");
+fn delete_success_responses_are_protocol_owned() {
     assert_eq!(
         mutation_plan_error_response(DavMutationPlanError::Conflict).status,
         StatusCode::CONFLICT
-    );
-    let path = DavPath::new("/space folder/").expect("path");
-    let created = collection_created_response("/webdav", &path).expect("MKCOL response");
-    assert_eq!(created.status, StatusCode::CREATED);
-    assert_eq!(
-        created.headers.get("Content-Location").unwrap(),
-        "/webdav/space%20folder/"
     );
     assert_eq!(delete_success_response().status, StatusCode::NO_CONTENT);
 }

@@ -192,6 +192,7 @@ impl DavMutationCredentials {
             })
             .map(|(index, lock)| DavBlockingLock {
                 index,
+                depth: lock.depth,
                 submitted: self.submitted(lock.token),
             })
     }
@@ -257,6 +258,7 @@ impl<'a, N> DavLockFacts<'a, N> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavBlockingLock {
     index: usize,
+    depth: DavTreeDepth,
     /// Whether the request submitted the lock's token.
     submitted: bool,
 }
@@ -274,11 +276,11 @@ impl DavBlockingLock {
     /// client for the token (`DAV:lock-token-submitted`) would mislead it.
     #[must_use]
     pub fn refusal(&self, lock_root: &DavPath) -> DavLockRefusal {
-        let lock_root = lock_root.clone();
+        let (lock_root, depth) = (lock_root.clone(), self.depth);
         if self.submitted {
-            DavLockRefusal::NotUsable { lock_root }
+            DavLockRefusal::NotUsable { lock_root, depth }
         } else {
-            DavLockRefusal::TokenNotSubmitted { lock_root }
+            DavLockRefusal::TokenNotSubmitted { lock_root, depth }
         }
     }
 }
@@ -297,7 +299,7 @@ pub(crate) fn is_expired(timeout_at: Option<SystemTime>, now: SystemTime) -> boo
 ///
 /// Every method that changes a resource or a lock calls this once, before any lock check, and uses
 /// the result for all of them. `request` is the request's own resource, resolved once from its
-/// head ([`DavRequestResource::resolve`]); the `If` header is the head's, and its untagged lists
+/// head ([`DavRequestResource::bind`]); the `If` header is the head's, and its untagged lists
 /// apply to the resource.
 ///
 /// # Errors

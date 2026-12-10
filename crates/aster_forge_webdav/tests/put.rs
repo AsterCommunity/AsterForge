@@ -1,567 +1,376 @@
-//! Contract tests for `PUT` plans: content handling, preconditions, and capability snapshots.
+//! PUT runs in Forge ([RFC 9110 §9.3.4](https://www.rfc-editor.org/rfc/rfc9110#section-9.3.4),
+//! [RFC 4918 §9.7](https://www.rfc-editor.org/rfc/rfc4918#section-9.7)).
+//!
+//! Every test sends a request through [`put`] to an in-memory backend that only implements the
+//! ports, and checks the response and the port calls against the cited text. The planner's own
+//! rules (ranges, versioning, validators) are unit tests of `methods::put`.
 
 use aster_forge_webdav::{
     discovery::capability::{
-        DavCapabilityDeclaration, DavCapabilitySnapshot, DavPartialPutCapability,
-        DavPrivateUpdateRangeCapability, DavResourceState, DavVersioningCapabilities,
-        DavVersioningState, DavWriteCapabilities, DavWritePrecondition, plan_capabilities,
+        DavCapabilityDeclaration, DavCapabilitySnapshot, DavResourceState, plan_capabilities,
     },
-    discovery::extension::{DavExtensionPackage, DavExtensionSet},
-    methods::lock::write_error_response,
-    methods::put::{
-        DavPutPlanError, DavPutResourceState, DavPutWritePlan, plan_put_request,
-        put_plan_error_response, put_success_response,
+    methods::put::put,
+    ports::backend::{
+        DavBackendError, DavBackendErrorKind, DavLockScope, DavRequestResource, DavResolve,
+        DavWriteError, DavWriteMode,
     },
-    path::DavPath,
-    ports::backend::{DavWriteError, DavWriteMode},
-    wire::headers::DavProtocolErrorKind,
-    wire::request::{DavMethod, DavMethodSet},
+    ports::credential::{DavPrincipal, DavPrincipalId},
+    wire::headers::DavTreeDepth,
+    wire::request::{DavMethod, DavMethodSet, DavRequestHead, DavRequestOrigin},
+    wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
-use http::header::{
-    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, ETAG, IF_MATCH, IF_NONE_MATCH,
-    IF_UNMODIFIED_SINCE,
-};
-use http::{HeaderMap, HeaderValue, StatusCode};
+use bytes::Bytes;
+use futures::executor::block_on;
+use http::StatusCode;
+use http::header::{HeaderMap, HeaderName, HeaderValue};
 
-fn put_snapshot(writes: DavWriteCapabilities) -> DavCapabilitySnapshot {
-    let mut declaration = DavCapabilityDeclaration::new(
-        DavResourceState::File,
-        DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put]),
-    );
-    declaration.writes = writes;
-    plan_capabilities(declaration).expect("valid PUT capability snapshot")
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend's lock and MKCOL helpers serve the other suites"
+)]
+mod memory;
+
+use memory::{Call, Memory, held};
+
+const PREFIX: &str = "/webdav";
+const NO_CALLS: [Call; 0] = [];
+
+fn alice() -> DavPrincipal {
+    DavPrincipal::Authenticated(DavPrincipalId::new("alice").expect("principal id"))
 }
 
-#[test]
-fn put_planner_applies_core_versioning_preconditions_before_storage_write() {
-    let mut declaration = DavCapabilityDeclaration::new(
+fn snapshot(methods: &[DavMethod]) -> DavCapabilitySnapshot {
+    plan_capabilities(DavCapabilityDeclaration::new(
         DavResourceState::File,
-        DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Put]),
-    );
-    declaration.versioning = DavVersioningCapabilities {
-        state: DavVersioningState::Version,
-        ..DavVersioningCapabilities::default()
+        DavMethodSet::from_methods(methods),
+    ))
+    .expect("capability snapshot")
+}
+
+fn send(
+    memory: &Memory,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<Result<&'static [u8], DavBodyError>>,
+) -> DavResponse {
+    send_with(
+        memory,
+        &snapshot(&[DavMethod::Options, DavMethod::Put]),
+        path,
+        headers,
+        body,
+    )
+}
+
+fn send_with(
+    memory: &Memory,
+    snapshot: &DavCapabilitySnapshot,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<Result<&'static [u8], DavBodyError>>,
+) -> DavResponse {
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
     };
-    declaration.compliance.class1 = true;
-    declaration.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::VersionControl]);
-    let snapshot = plan_capabilities(declaration).expect("immutable version snapshot");
-    let error = plan_put_request(&snapshot, &HeaderMap::new(), existing(Some("v1")))
-        .expect_err("immutable version PUT must be rejected");
-    assert!(matches!(
-        error,
-        DavPutPlanError::Versioning(
-            aster_forge_webdav::methods::deltav::DavVersioningPrecondition::CannotModifyVersion
-        )
-    ));
-    let response = put_plan_error_response(&snapshot, &error);
-    assert_eq!(response.status, StatusCode::FORBIDDEN);
-    assert!(
-        String::from_utf8(match response.body {
-            aster_forge_webdav::wire::response::DavResponseBody::Bytes(body) => body.to_vec(),
-            _ => Vec::new(),
-        })
-        .expect("UTF-8 DAV error")
-        .contains("cannot-modify-version")
-    );
-}
-
-fn ordinary_put_snapshot() -> DavCapabilitySnapshot {
-    put_snapshot(DavWriteCapabilities::default())
-}
-
-fn partial_put_snapshot(precondition: DavWritePrecondition) -> DavCapabilitySnapshot {
-    put_snapshot(DavWriteCapabilities {
-        partial_put: DavPartialPutCapability::ContentRangeBytes { precondition },
-        ..DavWriteCapabilities::default()
+    let uri: http::Uri = format!("{PREFIX}{path}").parse().expect("request URI");
+    let target = DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
+    let mut map = HeaderMap::new();
+    for (name, value) in headers {
+        map.append(
+            HeaderName::from_bytes(name.as_bytes()).expect("header name"),
+            HeaderValue::from_str(value).expect("header value"),
+        );
+    }
+    let head =
+        DavRequestHead::parse_known_method(DavMethod::Put, &target, &map).expect("request head");
+    let body = futures::stream::iter(body.into_iter().map(|chunk| chunk.map(Bytes::from_static)));
+    block_on(async {
+        let resolved = memory
+            .resolve(head.target())
+            .await
+            .expect("the memory backend resolves every path");
+        let request = DavRequestResource::bind(&head, resolved).expect("the request's own path");
+        put(memory, memory, &request, alice(), snapshot, body, PREFIX).await
     })
 }
 
-fn existing(etag: Option<&str>) -> DavPutResourceState<'_> {
-    DavPutResourceState::File {
-        etag,
-        last_modified: None,
+fn header<'a>(response: &'a DavResponse, name: &str) -> Option<&'a str> {
+    response
+        .headers
+        .get(name)
+        .map(|value| value.to_str().expect("ASCII header"))
+}
+
+fn body(response: &DavResponse) -> String {
+    match &response.body {
+        DavResponseBody::Bytes(bytes) => String::from_utf8(bytes.to_vec()).expect("UTF-8 body"),
+        _ => String::new(),
     }
 }
 
+fn opened(mode: DavWriteMode, conditional: bool, path: &str) -> Call {
+    Call::OpenWrite {
+        path: path.to_owned(),
+        mode,
+        conditional,
+        expected_length: None,
+    }
+}
+
+/// RFC 9110 §9.3.4: "If the target resource does not have a current representation and the PUT
+/// successfully creates one, then the origin server MUST inform the user agent by sending a 201
+/// (Created) response"; a replaced representation is 204. The bytes are committed by `finish`
+/// only.
 #[test]
-fn ordinary_put_selects_replace_create_modes_and_expected_length_precedence() {
-    let snapshot = ordinary_put_snapshot();
-    let mut headers = HeaderMap::new();
-    headers.insert(IF_NONE_MATCH, HeaderValue::from_static("*"));
-    headers.insert(CONTENT_LENGTH, HeaderValue::from_static("4"));
-    headers.insert("X-Expected-Entity-Length", HeaderValue::from_static("8"));
-    let plan =
-        plan_put_request(&snapshot, &headers, DavPutResourceState::Missing).expect("PUT plan");
-    assert!(!plan.resource_existed);
-    assert_eq!(plan.content_length_hint, Some(8));
-    assert_eq!(
-        plan.write,
-        DavPutWritePlan::Replace {
-            mode: DavWriteMode::CreateOnly
-        }
+fn rfc9110_9_3_4_put_creates_with_201_and_replaces_with_204() {
+    let memory = Memory::new(&["/docs"], &["/docs/a.txt"]);
+    let created = send(
+        &memory,
+        "/docs/new.txt",
+        &[],
+        vec![Ok(b"hello "), Ok(b"world")],
     );
-
-    headers.insert(
-        "X-Expected-Entity-Length",
-        HeaderValue::from_static("invalid"),
-    );
-    let plan =
-        plan_put_request(&snapshot, &headers, DavPutResourceState::Missing).expect("fallback plan");
-    assert_eq!(plan.content_length_hint, Some(4));
-}
-
-#[test]
-fn put_requires_the_method_and_rejects_undeclared_partial_write_headers() {
-    let disabled = plan_capabilities(DavCapabilityDeclaration::new(
-        DavResourceState::File,
-        DavMethodSet::from_methods(&[DavMethod::Options]),
-    ))
-    .expect("snapshot without PUT");
-    assert!(matches!(
-        plan_put_request(&disabled, &HeaderMap::new(), existing(None)),
-        Err(DavPutPlanError::MethodNotAllowed)
-    ));
-    let response = put_plan_error_response(&disabled, &DavPutPlanError::MethodNotAllowed);
-    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(response.headers.get("Allow").unwrap(), "OPTIONS");
-    assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
-
-    let snapshot = ordinary_put_snapshot();
-    for (name, value) in [
-        (CONTENT_RANGE, "bytes 0-3/10"),
-        (
-            http::header::HeaderName::from_static("x-update-range"),
-            "0-3",
-        ),
-    ] {
-        let mut headers = HeaderMap::new();
-        headers.insert(name, HeaderValue::from_static(value));
-        let error = plan_put_request(&snapshot, &headers, existing(Some("v1")))
-            .expect_err("undeclared partial write must be rejected");
-        let response = put_plan_error_response(&snapshot, &error);
-        assert_eq!(response.status, StatusCode::BAD_REQUEST);
-        assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
-    }
-}
-
-/// RFC 9110 §13.1.1 and §13.1.2: `If-Match` and `If-None-Match: *` decide whether the backend
-/// may create the target, replace it, or both. It decides again when it opens the write.
-#[test]
-fn rfc9110_13_1_put_selects_the_write_mode_from_its_conditions() {
-    let snapshot = ordinary_put_snapshot();
-    for (header, value, state, expected) in [
-        (
-            None,
-            "",
-            existing(Some("v1")),
-            DavWriteMode::CreateOrReplace,
-        ),
-        (
-            None,
-            "",
-            DavPutResourceState::Missing,
-            DavWriteMode::CreateOrReplace,
-        ),
-        (
-            Some(IF_MATCH),
-            "*",
-            existing(Some("v1")),
-            DavWriteMode::ReplaceOnly,
-        ),
-        (
-            Some(IF_MATCH),
-            "\"v1\"",
-            existing(Some("v1")),
-            DavWriteMode::ReplaceOnly,
-        ),
-        (
-            Some(IF_MATCH),
-            "\"v0\", \"v1\"",
-            existing(Some("v1")),
-            DavWriteMode::ReplaceOnly,
-        ),
-        (
-            Some(IF_NONE_MATCH),
-            "*",
-            DavPutResourceState::Missing,
-            DavWriteMode::CreateOnly,
-        ),
-        // An entity tag in `If-None-Match` does not exclude an existing target.
-        (
-            Some(IF_NONE_MATCH),
-            "\"v0\"",
-            existing(Some("v1")),
-            DavWriteMode::CreateOrReplace,
-        ),
-    ] {
-        let mut headers = HeaderMap::new();
-        if let Some(header) = &header {
-            headers.insert(header, HeaderValue::from_static(value));
-        }
-        let plan = plan_put_request(&snapshot, &headers, state).expect("PUT plan");
-        assert_eq!(
-            plan.write,
-            DavPutWritePlan::Replace { mode: expected },
-            "{header:?}: {value}"
-        );
-    }
-}
-
-/// Opens a write on a one-file store as [`DavWriteMode`] documents it, and commits it.
-fn write_file(file_exists: &mut bool, mode: DavWriteMode) -> Result<(), DavWriteError> {
-    match (mode, *file_exists) {
-        (DavWriteMode::CreateOnly, true) | (DavWriteMode::ReplaceOnly, false) => {
-            Err(DavWriteError::PreconditionFailed)
-        }
-        _ => {
-            *file_exists = true;
-            Ok(())
-        }
-    }
-}
-
-/// RFC 9110 §13.1.1: `If-Match: "v1"` holds only while v1 exists. A DELETE that commits between
-/// the plan and the write must not be undone by the write, and the answer is the 412 the client
-/// would have got had the DELETE come first.
-#[test]
-fn rfc9110_13_1_1_if_match_does_not_recreate_a_file_deleted_after_the_plan() {
-    for if_match in ["*", "\"v1\""] {
-        let mut headers = HeaderMap::new();
-        headers.insert(IF_MATCH, HeaderValue::from_static(if_match));
-        let plan = plan_put_request(&ordinary_put_snapshot(), &headers, existing(Some("v1")))
-            .expect("v1 matches when the request is planned");
-        let DavPutWritePlan::Replace { mode } = plan.write else {
-            panic!("a complete PUT plans a replacement: {:?}", plan.write);
-        };
-
-        // Another client's DELETE committed here.
-        let mut file_exists = false;
-        let error = write_file(&mut file_exists, mode).expect_err(if_match);
-        assert!(!file_exists, "{if_match}");
-        let response = write_error_response("/webdav", &error);
-        assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
-        assert_eq!(response.headers.get(CACHE_CONTROL).unwrap(), "no-store");
-    }
-}
-
-#[test]
-fn partial_put_parses_exact_inclusive_ranges_without_allocating_a_body() {
-    let snapshot = partial_put_snapshot(DavWritePrecondition::Optional);
-    for (raw, offset, length, complete_length) in [
-        ("bytes 0-0/1", 0, 1, Some(1)),
-        ("bytes 0-3/10", 0, 4, Some(10)),
-        ("bytes 4-9/*", 4, 6, None),
-    ] {
-        let mut headers = HeaderMap::new();
-        headers.insert(CONTENT_RANGE, HeaderValue::from_static(raw));
-        let plan =
-            plan_put_request(&snapshot, &headers, existing(Some("v1"))).expect("valid partial PUT");
-        assert_eq!(plan.content_length_hint, Some(length));
-        assert!(plan.resource_existed);
-        assert!(matches!(
-            plan.write,
-            DavPutWritePlan::Partial(partial)
-                if partial.offset == offset
-                    && partial.length == length
-                    && partial.complete_length == complete_length
-        ));
-    }
-}
-
-#[test]
-fn partial_put_rejects_every_invalid_content_range_boundary() {
-    let snapshot = partial_put_snapshot(DavWritePrecondition::Optional);
-    for raw in [
-        "bytes */10",
-        "bytes 4-3/10",
-        "bytes 0-9/9",
-        "bytes 0-9/8",
-        "bytes 0-18446744073709551615/*",
-        "items 0-3/10",
-        "bytes 0-3",
-        "bytes 0-3/18446744073709551616",
-    ] {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            CONTENT_RANGE,
-            HeaderValue::from_str(raw).expect("header-safe invalid range"),
-        );
-        let error = plan_put_request(&snapshot, &headers, existing(Some("v1")))
-            .expect_err("invalid Content-Range must fail");
-        assert!(matches!(
-            error,
-            DavPutPlanError::Protocol(ref protocol)
-                if protocol.kind() == DavProtocolErrorKind::BadRequest
-        ));
-    }
-
-    let mut repeated = HeaderMap::new();
-    repeated.append(CONTENT_RANGE, HeaderValue::from_static("bytes 0-1/4"));
-    repeated.append(CONTENT_RANGE, HeaderValue::from_static("bytes 2-3/4"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &repeated, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-
-    let mut non_utf8 = HeaderMap::new();
-    non_utf8.insert(
-        CONTENT_RANGE,
-        HeaderValue::from_bytes(b"bytes 0-1/\xff").expect("opaque header bytes"),
-    );
-    assert!(matches!(
-        plan_put_request(&snapshot, &non_utf8, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-}
-
-#[test]
-fn partial_put_validates_declared_body_length_and_existing_target() {
-    let snapshot = partial_put_snapshot(DavWritePrecondition::Optional);
-    let mut mismatch = HeaderMap::new();
-    mismatch.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 2-5/10"));
-    mismatch.insert(CONTENT_LENGTH, HeaderValue::from_static("3"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &mismatch, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-
-    mismatch.insert(CONTENT_LENGTH, HeaderValue::from_static("4"));
-    assert!(
-        plan_put_request(&snapshot, &mismatch, existing(Some("v1"))).is_ok(),
-        "exact body length is accepted"
-    );
-
-    let mut invalid_length = HeaderMap::new();
-    invalid_length.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 2-5/10"));
-    invalid_length.insert(CONTENT_LENGTH, HeaderValue::from_static("invalid"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &invalid_length, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-
-    let mut range = HeaderMap::new();
-    range.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 0-0/*"));
-    let error = plan_put_request(&snapshot, &range, DavPutResourceState::Missing)
-        .expect_err("partial PUT needs a current representation");
-    assert!(matches!(error, DavPutPlanError::PartialTargetMissing));
-    assert_eq!(
-        put_plan_error_response(&snapshot, &error).status,
-        StatusCode::CONFLICT
-    );
-}
-
-#[test]
-fn partial_put_can_require_a_matching_strong_if_match() {
-    let snapshot = partial_put_snapshot(DavWritePrecondition::RequireStrongIfMatch);
-    let mut headers = HeaderMap::new();
-    headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 0-0/2"));
-
-    for raw in [None, Some("*"), Some("W/\"v1\"")] {
-        match raw {
-            Some(raw) => {
-                headers.insert(IF_MATCH, HeaderValue::from_str(raw).expect("If-Match"));
-            }
-            None => {
-                headers.remove(IF_MATCH);
-            }
-        }
-        let error = plan_put_request(&snapshot, &headers, existing(Some("v1")))
-            .expect_err("strong If-Match is required");
-        assert!(matches!(error, DavPutPlanError::PreconditionRequired));
-        assert_eq!(
-            put_plan_error_response(&snapshot, &error).status,
-            StatusCode::PRECONDITION_REQUIRED
-        );
-    }
-
-    headers.insert(IF_MATCH, HeaderValue::from_static("\"other\""));
-    assert!(matches!(
-        plan_put_request(&snapshot, &headers, existing(Some("v1"))),
-        Err(DavPutPlanError::PreconditionFailed(_))
-    ));
-
-    headers.insert(IF_MATCH, HeaderValue::from_static("\"v1\""));
-    assert!(plan_put_request(&snapshot, &headers, existing(Some("v1"))).is_ok());
-
-    headers.insert(IF_MATCH, HeaderValue::from_static("bare-etag"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &headers, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-}
-
-#[test]
-fn private_update_range_is_separate_and_rejects_ambiguous_headers() {
-    let snapshot = put_snapshot(DavWriteCapabilities {
-        private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
-            precondition: DavWritePrecondition::Optional,
-        },
-        ..DavWriteCapabilities::default()
-    });
-    let mut headers = HeaderMap::new();
-    headers.insert("X-Update-Range", HeaderValue::from_static("bytes=0-3"));
-    let plan =
-        plan_put_request(&snapshot, &headers, existing(Some("v1"))).expect("private range plan");
-    assert!(matches!(
-        plan.write,
-        DavPutWritePlan::PrivateUpdateRange { ref value } if value == "bytes=0-3"
-    ));
-    // A range update changes an existing representation and never creates one.
-    assert!(matches!(
-        plan_put_request(&snapshot, &headers, DavPutResourceState::Missing),
-        Err(DavPutPlanError::PartialTargetMissing)
-    ));
-
-    headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 0-3/10"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &headers, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-
-    for value in [
-        HeaderValue::from_static("  "),
-        HeaderValue::from_bytes(b"\xff").unwrap(),
-    ] {
-        let mut invalid = HeaderMap::new();
-        invalid.insert("X-Update-Range", value);
-        assert!(matches!(
-            plan_put_request(&snapshot, &invalid, existing(Some("v1"))),
-            Err(DavPutPlanError::Protocol(_))
-        ));
-    }
-
-    let mut repeated = HeaderMap::new();
-    repeated.append("X-Update-Range", HeaderValue::from_static("first"));
-    repeated.append("X-Update-Range", HeaderValue::from_static("second"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &repeated, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-}
-
-#[test]
-fn put_plan_enforces_etag_preconditions_and_collection_target() {
-    let snapshot = ordinary_put_snapshot();
-    let mut headers = HeaderMap::new();
-    headers.insert(IF_MATCH, HeaderValue::from_static("*"));
-    let error = plan_put_request(&snapshot, &headers, DavPutResourceState::Missing)
-        .expect_err("If-Match star requires an existing resource");
-    assert!(matches!(error, DavPutPlanError::PreconditionFailed(_)));
-
-    let mut headers = HeaderMap::new();
-    headers.insert(IF_NONE_MATCH, HeaderValue::from_static("*"));
-    let error = plan_put_request(
-        &snapshot,
-        &headers,
-        DavPutResourceState::File {
-            etag: Some("a"),
-            last_modified: Some(std::time::SystemTime::UNIX_EPOCH),
-        },
-    )
-    .expect_err("If-None-Match star rejects an existing resource");
-    assert!(matches!(error, DavPutPlanError::PreconditionFailed(_)));
-
-    let mut collection_headers = HeaderMap::new();
-    collection_headers.insert(CONTENT_RANGE, HeaderValue::from_static("invalid"));
-    assert!(matches!(
-        plan_put_request(
-            &snapshot,
-            &collection_headers,
-            DavPutResourceState::Collection
-        ),
-        Err(DavPutPlanError::CollectionTarget)
-    ));
-    let response = put_plan_error_response(&snapshot, &DavPutPlanError::CollectionTarget);
-    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
-    assert_eq!(response.headers.get("Allow").unwrap(), "OPTIONS, PUT");
-    assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
-}
-
-#[test]
-fn put_success_response_selects_created_or_no_content() {
-    let snapshot = ordinary_put_snapshot();
-    let path = DavPath::new("/space file.txt").expect("path");
-    let created_plan = plan_put_request(&snapshot, &HeaderMap::new(), DavPutResourceState::Missing)
-        .expect("created plan");
-    let created = put_success_response(&created_plan, "/webdav", &path).expect("created response");
     assert_eq!(created.status, StatusCode::CREATED);
     assert_eq!(
-        created.headers.get(CONTENT_LOCATION).unwrap(),
-        "/webdav/space%20file.txt"
+        header(&created, "Content-Location"),
+        Some("/webdav/docs/new.txt")
     );
-
-    let replaced_plan =
-        plan_put_request(&snapshot, &HeaderMap::new(), existing(None)).expect("replace plan");
-    let replaced =
-        put_success_response(&replaced_plan, "/webdav", &path).expect("replace response");
-    assert_eq!(replaced.status, StatusCode::NO_CONTENT);
-    assert!(replaced.headers.get(CONTENT_LOCATION).is_none());
-}
-
-#[test]
-fn put_plan_applies_if_unmodified_since_and_retains_validators_on_412() {
-    let snapshot = ordinary_put_snapshot();
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        IF_UNMODIFIED_SINCE,
-        HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"),
-    );
-    let error = plan_put_request(
-        &snapshot,
-        &headers,
-        DavPutResourceState::File {
-            etag: Some("v1"),
-            last_modified: Some(
-                std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1),
-            ),
-        },
-    )
-    .expect_err("stale PUT should fail");
-    let response = put_plan_error_response(&snapshot, &error);
-    assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
-    assert_eq!(response.headers.get(ETAG).expect("ETag"), "\"v1\"");
     assert_eq!(
-        response
-            .headers
-            .get("Last-Modified")
-            .expect("Last-Modified"),
-        "Thu, 01 Jan 1970 00:00:01 GMT"
+        memory.file("/docs/new.txt").map(|(_, bytes)| bytes),
+        Some(b"hello world".to_vec())
+    );
+    assert_eq!(
+        memory.calls(),
+        [
+            opened(DavWriteMode::CreateOrReplace, false, "/docs/new.txt"),
+            Call::Write { bytes: 6 },
+            Call::Write { bytes: 5 },
+            Call::Finish,
+        ]
+    );
+
+    let replaced = send(&memory, "/docs/a.txt", &[], vec![Ok(b"v2")]);
+    assert_eq!(replaced.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        memory.file("/docs/a.txt").map(|(_, bytes)| bytes),
+        Some(b"v2".to_vec())
     );
 }
 
+/// RFC 4918 §9.7.1: "A PUT that would result in the creation of a resource without an
+/// appropriately scoped parent collection MUST fail with a 409 (Conflict)." A parent that is a
+/// file is no collection either. RFC 9110 §13.2.1: that answer comes before preconditions, so an
+/// `If-Match` does not turn it into 412.
 #[test]
-fn put_plan_preserves_protocol_and_representation_error_boundaries() {
-    let snapshot = ordinary_put_snapshot();
-    let mut malformed = HeaderMap::new();
-    malformed.insert(IF_MATCH, HeaderValue::from_static("bare-etag"));
-    let protocol_error = plan_put_request(&snapshot, &malformed, DavPutResourceState::Missing)
-        .expect_err("malformed If-Match should fail");
-    assert!(matches!(
-        &protocol_error,
-        DavPutPlanError::Protocol(error)
-            if error.kind() == DavProtocolErrorKind::BadRequest
+fn rfc4918_9_7_1_put_without_a_parent_collection_is_409() {
+    let memory = Memory::new(&[], &["/file.txt"]);
+    for (path, headers) in [
+        ("/missing/new.txt", &[][..]),
+        ("/file.txt/new.txt", &[][..]),
+        ("/missing/new.txt", &[("If-Match", "\"v1\"")][..]),
+    ] {
+        let response = send(&memory, path, headers, vec![Ok(b"x")]);
+        assert_eq!(response.status, StatusCode::CONFLICT, "{path} {headers:?}");
+    }
+    assert_eq!(memory.calls(), NO_CALLS);
+}
+
+/// RFC 4918 §9.7.2: "A PUT request to an existing collection MAY be treated as an error (405
+/// Method Not Allowed)." Forge chooses 405; a collection has no representation to replace. A PUT
+/// the product does not declare is 405 too (RFC 9110 §15.5.6), with the `Allow` it declared.
+#[test]
+fn rfc4918_9_7_2_put_to_a_collection_or_undeclared_is_405() {
+    let memory = Memory::new(&["/docs"], &["/a.txt"]);
+    let collection = send(&memory, "/docs/", &[], vec![Ok(b"x")]);
+    assert_eq!(collection.status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let undeclared = send_with(
+        &memory,
+        &snapshot(&[DavMethod::Options, DavMethod::Get]),
+        "/a.txt",
+        &[],
+        vec![Ok(b"x")],
+    );
+    assert_eq!(undeclared.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(header(&undeclared, "Allow").is_some());
+    assert_eq!(memory.calls(), NO_CALLS);
+}
+
+/// RFC 9110 §13.1.1 and §13.1.2: a false `If-Match` or `If-None-Match` is 412 before anything is
+/// written. A true one binds the write to what it was evaluated against: Forge opens it with the
+/// mode it implies and `conditional` set, so the backend re-checks it where it commits.
+#[test]
+fn rfc9110_13_1_put_preconditions_are_412_or_bind_the_write() {
+    for (path, headers, status, open) in [
+        (
+            "/a.txt",
+            &[("If-Match", "\"other\"")][..],
+            StatusCode::PRECONDITION_FAILED,
+            None,
+        ),
+        (
+            "/a.txt",
+            &[("If-None-Match", "*")][..],
+            StatusCode::PRECONDITION_FAILED,
+            None,
+        ),
+        (
+            "/a.txt",
+            &[("If-Match", "\"v1\"")][..],
+            StatusCode::NO_CONTENT,
+            Some(opened(DavWriteMode::ReplaceOnly, true, "/a.txt")),
+        ),
+        (
+            "/new.txt",
+            &[("If-None-Match", "*")][..],
+            StatusCode::CREATED,
+            Some(opened(DavWriteMode::CreateOnly, true, "/new.txt")),
+        ),
+        (
+            "/a.txt",
+            &[("If-Unmodified-Since", "Fri, 01 Jan 2100 00:00:00 GMT")][..],
+            StatusCode::NO_CONTENT,
+            Some(opened(DavWriteMode::CreateOrReplace, true, "/a.txt")),
+        ),
+    ] {
+        let memory = Memory::new(&[], &["/a.txt"]);
+        let response = send(&memory, path, headers, vec![Ok(b"x")]);
+        assert_eq!(response.status, status, "{headers:?}");
+        assert_eq!(memory.calls().first().cloned(), open.clone(), "{headers:?}");
+    }
+}
+
+/// RFC 4918 §10.4: a PUT evaluates its `If` header; a false one is 412 and nothing is written.
+#[test]
+fn rfc4918_10_4_a_false_if_header_is_412() {
+    let memory = Memory::new(&[], &["/a.txt"]);
+    let response = send(
+        &memory,
+        "/a.txt",
+        &[("If", "([\"other\"])")],
+        vec![Ok(b"x")],
+    );
+    assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+    assert_eq!(memory.calls(), NO_CALLS);
+}
+
+/// RFC 4918 §7.4 and §7.5: a locked resource is changed only with its lock's token, and a new
+/// member only with the token of its parent's lock. Without it, 423 with
+/// `DAV:lock-token-submitted` naming the lock root (§16), and the backend is not asked.
+#[test]
+fn rfc4918_7_4_put_needs_the_tokens_of_the_locks_it_meets() {
+    let memory = Memory::new(&["/docs"], &["/docs/a.txt"]);
+    memory.hold(held(
+        "urn:uuid:file",
+        "/docs/a.txt",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
     ));
-    let response = put_plan_error_response(&snapshot, &protocol_error);
+    memory.hold(held(
+        "urn:uuid:parent",
+        "/docs/",
+        "alice",
+        DavLockScope::Shared,
+        DavTreeDepth::Zero,
+    ));
+    for (path, root) in [
+        ("/docs/a.txt", "/webdav/docs/a.txt"),
+        ("/docs/new.txt", "/webdav/docs/"),
+    ] {
+        let response = send(&memory, path, &[], vec![Ok(b"x")]);
+        assert_eq!(response.status, StatusCode::LOCKED, "{path}");
+        let xml = body(&response);
+        assert!(xml.contains("lock-token-submitted"), "{xml}");
+        assert!(xml.contains(root), "{xml}");
+    }
+    assert_eq!(memory.calls(), NO_CALLS);
+
+    let replaced = send(
+        &memory,
+        "/docs/a.txt",
+        &[("If", "(<urn:uuid:file>)")],
+        vec![Ok(b"x")],
+    );
+    assert_eq!(replaced.status, StatusCode::NO_CONTENT);
+    let created = send(
+        &memory,
+        "/docs/new.txt",
+        &[("If", "</webdav/docs/> (<urn:uuid:parent>)")],
+        vec![Ok(b"x")],
+    );
+    assert_eq!(created.status, StatusCode::CREATED);
+}
+
+/// A body that fails to arrive abandons the write: nothing is committed, the handle is aborted,
+/// and the response is the body error's (400).
+#[test]
+fn a_body_that_fails_to_read_abandons_the_write() {
+    let memory = Memory::new(&[], &[]);
+    let response = send(
+        &memory,
+        "/new.txt",
+        &[],
+        vec![Ok(b"part"), Err(DavBodyError::ReadFailed)],
+    );
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
-    assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
+    assert_eq!(memory.file("/new.txt"), None);
+    assert_eq!(
+        memory.calls(),
+        [
+            opened(DavWriteMode::CreateOrReplace, false, "/new.txt"),
+            Call::Write { bytes: 4 },
+            Call::Abort,
+        ]
+    );
+}
 
-    let invalid_state = DavPutResourceState::File {
-        etag: Some("invalid\netag"),
-        last_modified: None,
-    };
-    let plan = plan_put_request(&snapshot, &HeaderMap::new(), invalid_state)
-        .expect("unconditional PUT should ignore an unrenderable ETag");
-    assert!(plan.resource_existed);
+/// The commit's own refusal answers like the check before it: a lock that appeared is 423, a
+/// precondition that no longer holds 412 (RFC 9110 §13.1.1), a full store 507 (RFC 4918 §11.5).
+#[test]
+fn a_refused_commit_answers_like_the_check_before_it() {
+    for (failure, status) in [
+        (
+            DavWriteError::PreconditionFailed,
+            StatusCode::PRECONDITION_FAILED,
+        ),
+        (
+            DavBackendError::new(DavBackendErrorKind::InsufficientStorage).into(),
+            StatusCode::INSUFFICIENT_STORAGE,
+        ),
+    ] {
+        let mut memory = Memory::new(&[], &["/a.txt"]);
+        memory.finish_failure = Some(failure.clone());
+        let response = send(&memory, "/a.txt", &[], vec![Ok(b"x")]);
+        assert_eq!(response.status, status, "{failure:?}");
+        assert_eq!(
+            memory.file("/a.txt").map(|(etag, _)| etag),
+            Some("v1".to_owned())
+        );
+    }
+}
 
-    let mut conditional = HeaderMap::new();
-    conditional.insert(IF_MATCH, HeaderValue::from_static("\"current\""));
-    let representation_error = plan_put_request(&snapshot, &conditional, invalid_state)
-        .expect_err("If-Match requires a representable product ETag");
-    assert!(matches!(
-        representation_error,
-        DavPutPlanError::InvalidRepresentation
-    ));
-    let response = put_plan_error_response(&snapshot, &representation_error);
-    assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
+/// `Content-Length` is passed to the backend as the planned length, so it can refuse an
+/// oversized write before reading it.
+#[test]
+fn the_declared_length_reaches_the_backend() {
+    let memory = Memory::new(&[], &[]);
+    let response = send(
+        &memory,
+        "/new.txt",
+        &[("Content-Length", "3")],
+        vec![Ok(b"abc")],
+    );
+    assert_eq!(response.status, StatusCode::CREATED);
+    assert_eq!(
+        memory.calls().first(),
+        Some(&Call::OpenWrite {
+            path: "/new.txt".to_owned(),
+            mode: DavWriteMode::CreateOrReplace,
+            conditional: false,
+            expected_length: Some(3),
+        })
+    );
 }

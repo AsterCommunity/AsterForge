@@ -582,7 +582,7 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
 #[must_use]
 pub fn write_error_response(prefix: &str, error: &DavWriteError) -> DavResponse {
     match error {
-        DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted { lock_root }) => {
+        DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted { lock_root, .. }) => {
             lock_condition_response(
                 StatusCode::LOCKED,
                 &DavErrorCondition::LockTokenSubmitted {

@@ -157,10 +157,10 @@ fn failed_collection_replacement_does_not_transfer_file() {
         let locked = DavPath::new(locked_path).unwrap();
         let port = Port::default().failing(
             locked_path,
-            DavMutationStepError::locked(
-                DavMutationTargetRole::Destination,
-                DavLockRefusal::TokenNotSubmitted { lock_root: locked },
-            ),
+            DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
+                lock_root: locked,
+                depth: DavTreeDepth::Zero,
+            }),
         );
         let outcome = execute_recursive_mutation(
             DavMutationRequest {

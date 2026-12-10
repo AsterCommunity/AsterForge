@@ -18,9 +18,10 @@ const TOP: &[u32] = &[];
 const OWN: &str = "urn:uuid:own";
 const OTHER: &str = "urn:uuid:other";
 
-fn not_submitted(lock_root: &str) -> DavLockRefusal {
+fn not_submitted(lock_root: &str, depth: DavTreeDepth) -> DavLockRefusal {
     DavLockRefusal::TokenNotSubmitted {
         lock_root: path(lock_root),
+        depth,
     }
 }
 
@@ -193,7 +194,10 @@ fn rfc4918_6_2_a_shared_lock_clears_what_it_protects() {
             assert_eq!(blocking.is_none(), allowed, "{case}");
             if let Some(blocking) = blocking {
                 assert_eq!(locks[blocking.index()], bob, "{case}");
-                assert_eq!(blocking.refusal(&path("/a/")), not_submitted("/a/"));
+                assert_eq!(
+                    blocking.refusal(&path("/a/")),
+                    not_submitted("/a/", locks[blocking.index()].depth)
+                );
             }
         }
     }
@@ -223,7 +227,8 @@ fn only_shared_webdav_locks_are_cleared_by_another_lock() {
                 (!allowed).then(|| (
                     1,
                     DavLockRefusal::NotUsable {
-                        lock_root: path("/a/")
+                        lock_root: path("/a/"),
+                        depth: INF,
                     }
                 )),
                 "{scope:?}, creator {creator:?}"
@@ -333,7 +338,7 @@ fn every_lock_is_cleared_by_a_single_own_lock() {
     let blocking = credentials.blocking_lock(A, INF, &one_left, NOW);
     assert_eq!(
         blocking.map(|blocking| (blocking.index(), blocking.refusal(&path("/a/")))),
-        Some((2, not_submitted("/a/")))
+        Some((2, not_submitted("/a/", ZERO)))
     );
     let together = [own((A, ZERO)), own((A_X, INF)), bob((A, INF))];
     assert!(credentials.blocking_lock(A, INF, &together, NOW).is_some());

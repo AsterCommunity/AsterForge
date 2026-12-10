@@ -184,7 +184,7 @@ impl DavFileSystem for Namespace {
 
     fn create_dir(
         &self,
-        _path: &DavPath,
+        _target: &Counted,
         _credentials: DavMutationCredentials,
     ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
         std::future::ready(Ok(()))
@@ -404,7 +404,8 @@ fn resolve_request<'h>(
     files: &Namespace,
     request: &'h DavRequestHead,
 ) -> DavRequestResource<'h, Counted> {
-    block_on(DavRequestResource::resolve(files, request)).expect("the request's resolution")
+    let target = block_on(files.resolve(request.target())).expect("the request's resolution");
+    DavRequestResource::bind(request, target).expect("the request's own path")
 }
 
 /// Evaluates the request's `If` header against its own resource.
@@ -774,4 +775,36 @@ fn a_listing_resolves_its_collection_once_however_many_members_it_has() {
     // Every page lists the request's own resolution.
     assert_eq!(few_pages, [0]);
     assert_eq!(many_pages, [0, 0, 0]);
+}
+
+/// The product resolves the request's path once, before the method's headers are parsed (its
+/// capability snapshot needs the target), and binds that one resolution to the parsed head. A
+/// target resolved from another path is refused, so no check of the request reads another
+/// resource.
+#[test]
+fn one_resolution_before_the_head_serves_the_request() {
+    let files = Namespace::new(&[], &["/doc.txt", "/other.txt"]);
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let uri: http::Uri = format!("{PREFIX}/doc.txt").parse().expect("request URI");
+    let request_target =
+        DavRequestHead::parse_target(&uri, PREFIX, &origin).expect("request target");
+    // Before the head: the capability gate reads this target.
+    let target = block_on(files.resolve(request_target.target())).expect("resolution");
+    let head =
+        DavRequestHead::parse_known_method(DavMethod::Put, &request_target, &HeaderMap::new())
+            .expect("request head");
+    let resource = DavRequestResource::bind(&head, target).expect("the request's own target");
+    let locks = counted_locks(Vec::new());
+    assert_eq!(evaluate_if(&files, &locks, &resource), Ok(()));
+    assert_eq!(files.resolved(), ["/doc.txt"]);
+
+    let other = block_on(files.resolve(&path("/other.txt"))).expect("resolution");
+    let Err(mismatch) = DavRequestResource::bind(&head, other) else {
+        panic!("another path's target binds to no request");
+    };
+    assert_eq!(mismatch.request.as_str(), "/doc.txt");
+    assert_eq!(mismatch.target.as_str(), "/other.txt");
 }

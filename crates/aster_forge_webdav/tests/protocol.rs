@@ -65,9 +65,11 @@ fn evaluate(
     let mut head = head.clone();
     head.if_header = if_header.cloned();
     futures::executor::block_on(async {
-        let resource = DavRequestResource::resolve(resolver, &head)
+        let target = resolver
+            .resolve(head.target())
             .await
             .map_err(DavBackendError::from)?;
+        let resource = DavRequestResource::bind(&head, target).expect("the request's own path");
         enforce_if_header(resolver, &resource, "/webdav").await
     })
 }

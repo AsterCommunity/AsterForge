@@ -288,7 +288,7 @@ let prepared = aster_forge_webdav::transport::axum::prepare_request_body(
 
 - `DavRepresentation` 是一个已选定的版本：实现 `DavMetaData`，并用 `open(range)` 打开这个版本的全部内容或一段 range。`open` 不接收路径，所以响应的 ETag、`Content-Range` 和实际字节总是来自同一版本（RFC 9110 §8.8.1、§15.3.7），multipart 的每一段也是如此。每次打开返回 `DavOpenedDownload`，同时携带 stream 与精确 `expected_length`。
 - `DavWriteSystem` 打开 `DavWriteHandle`。普通 writer 只接收顺序 `Bytes` chunk，并通过 `finish` 提交或通过 `abort` 清理；它不包含 read、seek 或虚假的随机写能力。顺序写总是替换整个表示。
-- `DavPutWritePlan::Replace { mode }` 带一个 `DavWriteMode`，handler 把它传给 `DavWriteSystem::open_write(path, mode, options)`：`CreateOrReplace`（普通 PUT）、`CreateOnly`（`If-None-Match: *`，已存在时失败）、`ReplaceOnly`（任何形式的 `If-Match`，包括 entity tag；目标不存在时失败）。mode 不允许这次写入时，backend 返回 `DavWriteError::PreconditionFailed`，`write_error_response` 回答 412。条件头求值之后目标仍可能出现或消失（例如中间有一个 DELETE 提交），所以 backend 在 `open_write` 或 `finish` 里和写入一起原子地再判断一次（RFC 9110 §9.3.4、§13.1.1、§13.1.2）。部分写（`Partial`、`PrivateUpdateRange`）没有 mode：`DavRandomWriteSystem::open_random_write` 只修改已有的表示，从不新建；目标不存在时 planner 返回 `PartialTargetMissing`（409）。
+- PUT 由 `methods::put::put` 执行，它从计划得到 `DavWriteMode`，传给 `DavWriteSystem::open_write(target, mode, options)`：`CreateOrReplace`（普通 PUT）、`CreateOnly`（`If-None-Match: *`，已存在时失败）、`ReplaceOnly`（任何形式的 `If-Match`，包括 entity tag；目标不存在时失败）。mode 不允许这次写入时，backend 返回 `DavWriteError::PreconditionFailed`，`write_error_response` 回答 412。条件头求值之后目标仍可能出现或消失（例如中间有一个 DELETE 提交），所以 backend 在 `open_write` 或 `finish` 里和写入一起原子地再判断一次（RFC 9110 §9.3.4、§13.1.1、§13.1.2）。部分写（`Partial`、`PrivateUpdateRange`）没有 mode：`DavRandomWriteSystem::open_random_write` 只修改已有的表示，从不新建；目标不存在时 planner 返回 `PartialTargetMissing`（409）。
 - `DavRandomWriteSystem` 是 partial-write adapter 才实现的独立 port。`DavRandomWriteHandle::write_at` 显式接收 offset，不把远端对象存储伪装成本地 seekable file。
 
 这三组新 port 使用 associated metadata/handle 和 `impl Future` 静态分发。Forge 不要求为 open、每个写入 chunk、finish 或 abort 分配 boxed future/handle；产品只有在自身需要运行时异构 backend 时才在自己的 adapter 边界做 type erasure。下载 body 最终保留一次现有 stream type erasure，用于把异构 storage stream 放入 transport-neutral response。
@@ -373,7 +373,8 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
   `DavBackendErrorKind::NotFound`。按 id 查找的 adapter 在第一个缺失的段停下，返回未映射的 target，而不是错误；协议答复由引擎给出
   （需要状态的 `If` 条件 412，父集合缺失 409），父集合的锁仍然作用于它。`resolve` 的错误是 `DavResolveError`
   （`Forbidden`、`InvalidInput`、`Internal`），没有 “not found”，返回它的 adapter 编译不过。
-- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`）仍收路径，在自己的事务里复核。
+- target 描述的是解析那一刻的资源。提交的写入（`create_dir`、`open_write`、`open_random_write`）收同一个 target，在自己的事务里按路径重新解析并复核；`DavWriteOptions::conditional` 为真时（请求带 `If-Match`、`If-None-Match` 或 `If-Unmodified-Since`），只在 target 解析到的表示仍是当前表示时提交（RFC 9110 §13.1.1）。
+- 请求的路径在 head 之前就有（`DavRequestTarget::target()`）。产品在这里解析一次，能力快照用它，解析出 head 后用 `DavRequestResource::bind(&head, target)` 绑定；路径不一致返回 `DavTargetMismatch`。
 - LOCK 总是锁请求自己的资源：只有 `methods::lock::lock` 构造 `DavLockAcquireRequest`，`DavLockSystem::lock` 通过
   `request.target()` 拿到请求的同一个解析结果。backend 在事务前从它判断资源是否存在、lock-null 资源建在哪里，不再解析路径；
   事务里仍要复核，因为资源可能已经出现或消失。产品测试自己的锁端口时，用 `test-support` feature 的
@@ -449,6 +450,19 @@ aster_forge_webdav::methods::lock::enforce_parent_unlocked(&locks, &source_paren
 - UNLOCK 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
   只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。
 - 刷新只允许创建者。
+
+## PUT 与 MKCOL 由 Forge 执行
+
+产品只实现 `DavWriteSystem` 和 `DavFileSystem::create_dir`。按 [RFC 9110 §13.2.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1) 的顺序，先给出不依赖前置条件的错误，再求值前置条件：
+
+| 方法 | 顺序与状态码 |
+| --- | --- |
+| `methods::put::put` | 无父集合 409（[RFC 4918 §9.7.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.7.1)）→ 集合或未声明 405（§9.7.2，Forge 的选择）→ HTTP 前置条件 412 → `If` 412 → 资源或父集合的锁 423 → `open_write`、逐块写入 body、`finish` → 201 + `Content-Location` / 204。body 读取失败时 abort，回 400。部分写入暂回 501。 |
+| `methods::resource::mkcol` | mount root 或已映射 URL 405（[§9.3.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.3.1)）→ 无父集合 409 → `If` 412 → 父集合的锁 423 → `create_dir` → 201 + `Content-Location`；事务里发现已存在 405、父集合消失 409、空间不足 507。所有响应 `no-store`。MKCOL body 由 transport 按空 body policy 回 415（§9.3）。 |
+
+transport 用 `transport::actix::body_stream(&mut payload)` 或 `transport::axum::body_stream(body)` 把请求内容交给 `put`。
+
+COPY/MOVE 的某一步被锁拒绝时，端口只返回 `DavMutationStepError::Locked(refusal)`；Forge 从锁的根和深度判断是哪一侧（§7.4、§9.8.5、§9.9.4）：COPY 总是目标侧；MOVE 中保护源或以源的父集合为根的锁是源侧，其余是目标侧。
 
 ## LOCK 与 UNLOCK 由 Forge 执行
 

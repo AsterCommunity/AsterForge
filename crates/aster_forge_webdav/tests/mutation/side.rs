@@ -27,9 +27,10 @@ fn run(
     ))
 }
 
-fn token_not_submitted(lock_root: &str) -> DavLockRefusal {
+fn token_not_submitted(lock_root: &str, depth: DavTreeDepth) -> DavLockRefusal {
     DavLockRefusal::TokenNotSubmitted {
         lock_root: DavPath::new(lock_root).unwrap(),
+        depth,
     }
 }
 
@@ -46,24 +47,24 @@ fn response(outcome: &DavMutationOutcome) -> (StatusCode, String) {
 
 /// RFC 4918 §9.9.4: "if a source resource was locked and could not be moved, then the source
 /// resource URL appears with the 423 (Locked) status". A locked destination appears under its own
-/// URL.
+/// URL. The backend reports only the refusal; Forge reads the side from the lock it names.
 #[test]
 fn rfc4918_9_9_4_a_locked_member_is_reported_under_the_url_of_its_side() {
-    for (role, reported, other) in [
+    for (lock_root, reported, other) in [
         (
-            DavMutationTargetRole::Source,
+            "/source/nested/",
             "/source/nested/b.txt",
             "/destination/nested/b.txt",
         ),
         (
-            DavMutationTargetRole::Destination,
+            "/destination/nested/",
             "/destination/nested/b.txt",
             "/source/nested/b.txt",
         ),
     ] {
         let port = Port::default().failing(
             "/destination/nested/b.txt",
-            DavMutationStepError::locked(role, token_not_submitted("/source/nested/")),
+            DavMutationStepError::Locked(token_not_submitted(lock_root, DavTreeDepth::Infinity)),
         );
         let outcome = run(request(DavMutationOperation::Move), &tree(), &port);
 
@@ -71,7 +72,7 @@ fn rfc4918_9_9_4_a_locked_member_is_reported_under_the_url_of_its_side() {
             outcome.failures,
             [DavMutationFailure::locked(
                 DavPath::new(reported).unwrap(),
-                DavPath::new("/source/nested/").unwrap(),
+                DavPath::new(lock_root).unwrap(),
             )]
         );
         let (status, body) = response(&outcome);
@@ -99,13 +100,10 @@ fn rfc4918_9_9_4_a_failure_of_the_request_uri_is_the_status_of_the_request() {
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     };
-    for (role, path) in [
-        (DavMutationTargetRole::Source, "/from.txt"),
-        (DavMutationTargetRole::Destination, "/to.txt"),
-    ] {
+    for (lock_root, path) in [("/", "/from.txt"), ("/to.txt", "/to.txt")] {
         let port = Port::default().failing(
             "/to.txt",
-            DavMutationStepError::locked(role, token_not_submitted("/")),
+            DavMutationStepError::Locked(token_not_submitted(lock_root, DavTreeDepth::Infinity)),
         );
         let outcome = run(file_move.clone(), &Enumerator::default(), &port);
 
@@ -113,7 +111,10 @@ fn rfc4918_9_9_4_a_failure_of_the_request_uri_is_the_status_of_the_request() {
         let (status, body) = response(&outcome);
         assert_eq!(status, StatusCode::LOCKED, "{body}");
         assert!(body.contains("lock-token-submitted"), "{body}");
-        assert!(body.contains("<D:href>/webdav/</D:href>"), "{body}");
+        assert!(
+            body.contains(&format!("<D:href>/webdav{lock_root}</D:href>")),
+            "{body}"
+        );
     }
 }
 
@@ -180,11 +181,11 @@ fn rfc4918_9_9_4_a_tree_transfer_error_is_reported_under_the_root_of_its_side() 
         ),
         (replacement, "/from.txt", "/to"),
     ] {
-        for (role, reported) in [
-            (DavMutationTargetRole::Source, source),
-            (DavMutationTargetRole::Destination, destination),
-        ] {
-            let port = Failing(DavMutationStepError::locked(role, token_not_submitted("/")));
+        for reported in [source, destination] {
+            let port = Failing(DavMutationStepError::Locked(token_not_submitted(
+                reported,
+                DavTreeDepth::Infinity,
+            )));
             let outcome = run(request.clone(), &tree(), &port);
 
             assert_eq!(outcome.failures.len(), 1);
@@ -200,12 +201,10 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
         let destination = DavPath::new("/to.txt").unwrap();
         let port = Port::default().failing(
             destination.as_str(),
-            DavMutationStepError::locked(
-                DavMutationTargetRole::Destination,
-                DavLockRefusal::TokenNotSubmitted {
-                    lock_root: DavPath::new("/locked-root/").unwrap(),
-                },
-            ),
+            DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
+                lock_root: DavPath::new("/locked-root/").unwrap(),
+                depth: DavTreeDepth::Infinity,
+            }),
         );
         let outcome = execute_recursive_mutation(
             DavMutationRequest {
@@ -235,4 +234,80 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
         assert!(xml.contains("/webdav/locked-root/"), "{xml}");
         assert!(xml.contains("lock-token-submitted"), "{xml}");
     });
+}
+
+/// Forge reads the side of a refused step from the lock (RFC 4918 §7.4: what a lock protects is its
+/// root, everything below it at depth infinity, and the members of a locked collection), so a
+/// backend that only knows which lock refused still reports the side RFC 4918 §9.8.5 and §9.9.4
+/// ask for.
+#[test]
+fn rfc4918_7_4_the_side_of_a_refused_step_is_the_one_its_lock_protects() {
+    let file = |operation, source: &str, destination: Option<&str>| DavMutationRequest {
+        operation,
+        source: DavPath::new(source).unwrap(),
+        source_kind: DavResourceKind::File,
+        destination: destination.map(|destination| DavPath::new(destination).unwrap()),
+        destination_kind: None,
+        destination_existed: false,
+        overwrite: DavOverwrite::Allowed,
+        depth: DavTreeDepth::Infinity,
+    };
+    for (case, operation, lock_root, depth, reported) in [
+        // The source's parent loses a member: a depth-0 lock on it protects the source side.
+        (
+            "MOVE, depth-0 lock on the source's parent",
+            DavMutationOperation::Move,
+            "/a/b/",
+            DavTreeDepth::Zero,
+            "/a/b/c.txt",
+        ),
+        // A depth-0 lock on an ancestor protects only that collection's members: here the
+        // destination's parent, not the source.
+        (
+            "MOVE, depth-0 lock on the destination's parent, an ancestor of the source",
+            DavMutationOperation::Move,
+            "/a/",
+            DavTreeDepth::Zero,
+            "/a/d.txt",
+        ),
+        // A depth-infinity lock on a common ancestor protects both; the source cannot move.
+        (
+            "MOVE, depth-infinity lock on a common ancestor",
+            DavMutationOperation::Move,
+            "/a/",
+            DavTreeDepth::Infinity,
+            "/a/b/c.txt",
+        ),
+        // A COPY changes only its destination (§9.8), whatever the lock also protects.
+        (
+            "COPY, lock on a common ancestor",
+            DavMutationOperation::Copy,
+            "/a/",
+            DavTreeDepth::Infinity,
+            "/a/d.txt",
+        ),
+    ] {
+        let port = Port::default().failing(
+            "/a/d.txt",
+            DavMutationStepError::Locked(token_not_submitted(lock_root, depth)),
+        );
+        let outcome = run(
+            file(operation, "/a/b/c.txt", Some("/a/d.txt")),
+            &Enumerator::default(),
+            &port,
+        );
+        assert_eq!(outcome.failures[0].path().as_str(), reported, "{case}");
+    }
+
+    // A DELETE has one resource.
+    let port = Port::default().failing(
+        "/a/b/c.txt",
+        DavMutationStepError::Locked(token_not_submitted("/elsewhere/", DavTreeDepth::Infinity)),
+    );
+    let outcome = run(
+        file(DavMutationOperation::Delete, "/a/b/c.txt", None),
+        &Enumerator::default(),
+        &port,
+    );
+    assert_eq!(outcome.failures[0].path().as_str(), "/a/b/c.txt");
 }

@@ -38,11 +38,11 @@ impl DavFileSystem for Backend<'_> {
 
     fn create_dir(
         &self,
-        path: &DavPath,
+        target: &PathTarget,
         credentials: DavMutationCredentials,
     ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
         std::future::ready('port: {
-            let parent = path.parent().expect("MKCOL target has a parent");
+            let parent = target.path().parent().expect("MKCOL target has a parent");
             let parent = parent.segments().collect::<Vec<_>>();
             for lock in self.locks {
                 let root = lock.path.segments().collect::<Vec<_>>();
@@ -81,8 +81,9 @@ fn a_lock_first_seen_by_the_mkcol_transaction_answers_like_the_check_before_it()
 
         assert_eq!(check(&before), Ok(()));
         let backend = Backend { locks: &after.held };
-        let in_transaction = block_on(backend.create_dir(request.target(), credentials.clone()))
-            .expect_err("the new lock refuses the MKCOL");
+        let in_transaction =
+            block_on(backend.create_dir(&on(request.target()), credentials.clone()))
+                .expect_err("the new lock refuses the MKCOL");
         let earlier = check(&after).expect_err("the check sees the lock now");
 
         let (status, headers, body) = parts(write_error_response("/webdav", &in_transaction));

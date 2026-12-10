@@ -5,8 +5,10 @@
 //! show both the response and what Forge asked the backend to do.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+
+use bytes::Bytes;
 
 use aster_forge_webdav::{
     path::DavPath,
@@ -14,6 +16,7 @@ use aster_forge_webdav::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal, DavLockScope,
         DavLockSystem, DavMetaData, DavResolve, DavResolveError, DavTarget, DavWriteError,
+        DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem,
     },
     ports::credential::{DavLockFacts, DavMutationCredentials, DavPrincipalId},
     wire::headers::DavTreeDepth,
@@ -102,14 +105,26 @@ pub enum Call {
     CreateDir {
         path: String,
     },
+    OpenWrite {
+        path: String,
+        mode: DavWriteMode,
+        conditional: bool,
+        expected_length: Option<u64>,
+    },
+    Write {
+        bytes: usize,
+    },
+    Finish,
+    Abort,
 }
 
 /// Resources by path (a collection without its trailing slash), and the locks on them.
 pub struct Memory {
     collections: Mutex<BTreeSet<String>>,
-    files: Mutex<BTreeMap<String, String>>,
+    files: Arc<Mutex<BTreeMap<String, String>>>,
+    contents: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     locks: Mutex<Vec<DavLock>>,
-    calls: Mutex<Vec<Call>>,
+    calls: Arc<Mutex<Vec<Call>>>,
     next_token: Mutex<u32>,
     /// The most locks the backend stores; one more is [`DavLockError::LimitExceeded`].
     pub lock_limit: usize,
@@ -119,6 +134,10 @@ pub struct Memory {
     pub failure: Option<DavBackendErrorKind>,
     /// A failure `lock` returns after it recorded its call, as a backend's transaction would.
     pub lock_failure: Option<DavLockError>,
+    /// A failure `create_dir` returns after it recorded its call, as its transaction would.
+    pub create_failure: Option<DavWriteError>,
+    /// A failure `finish` returns, as the transaction that commits a write would.
+    pub finish_failure: Option<DavWriteError>,
 }
 
 fn key(path: &DavPath) -> String {
@@ -140,7 +159,7 @@ impl Memory {
         all.insert("/".to_owned());
         Self {
             collections: Mutex::new(all),
-            files: Mutex::new(
+            files: Arc::new(Mutex::new(
                 files
                     .iter()
                     .map(|path| {
@@ -150,15 +169,40 @@ impl Memory {
                         )
                     })
                     .collect(),
-            ),
+            )),
+            contents: Arc::new(Mutex::new(BTreeMap::new())),
             locks: Mutex::new(Vec::new()),
-            calls: Mutex::new(Vec::new()),
+            calls: Arc::new(Mutex::new(Vec::new())),
             next_token: Mutex::new(0),
             lock_limit: usize::MAX,
             lock_administrators: Vec::new(),
             failure: None,
             lock_failure: None,
+            create_failure: None,
+            finish_failure: None,
         }
+    }
+
+    /// The entity tag and the bytes of the file at `path`, if one is mapped.
+    pub fn file(&self, path: &str) -> Option<(String, Vec<u8>)> {
+        let key = key(&DavPath::new(path).expect("path"));
+        let etag = self.files.lock().expect("files").get(&key).cloned()?;
+        let bytes = self
+            .contents
+            .lock()
+            .expect("contents")
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        Some((etag, bytes))
+    }
+
+    /// Whether a collection is mapped at `path`.
+    pub fn has_collection(&self, path: &str) -> bool {
+        self.collections
+            .lock()
+            .expect("collections")
+            .contains(&key(&DavPath::new(path).expect("path")))
     }
 
     /// Stores `lock` as if a request had created it.
@@ -245,6 +289,9 @@ impl Memory {
         self.record(Call::CreateDir {
             path: path.as_str().to_owned(),
         });
+        if let Some(error) = &self.create_failure {
+            return Err(error.clone());
+        }
         if self.lookup(path).is_some() {
             return Err(DavBackendError::new(DavBackendErrorKind::AlreadyExists).into());
         }
@@ -392,6 +439,95 @@ impl Memory {
     }
 }
 
+/// A write that commits its bytes to the file in `finish`, and to nothing before.
+pub struct MemoryWrite {
+    key: String,
+    buffer: Vec<u8>,
+    files: Arc<Mutex<BTreeMap<String, String>>>,
+    contents: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    calls: Arc<Mutex<Vec<Call>>>,
+    finish_failure: Option<DavWriteError>,
+}
+
+impl DavWriteHandle for MemoryWrite {
+    fn write_bytes(
+        &mut self,
+        buf: Bytes,
+    ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_ {
+        self.calls
+            .lock()
+            .expect("calls")
+            .push(Call::Write { bytes: buf.len() });
+        self.buffer.extend_from_slice(&buf);
+        std::future::ready(Ok(()))
+    }
+
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        self.calls.lock().expect("calls").push(Call::Finish);
+        if let Some(error) = self.finish_failure {
+            return std::future::ready(Err(error));
+        }
+        let mut files = self.files.lock().expect("files");
+        let version = files.len() + 2;
+        files.insert(self.key.clone(), format!("v{version}"));
+        self.contents
+            .lock()
+            .expect("contents")
+            .insert(self.key, self.buffer);
+        std::future::ready(Ok(()))
+    }
+
+    fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send {
+        self.calls.lock().expect("calls").push(Call::Abort);
+        std::future::ready(Ok(()))
+    }
+}
+
+impl Memory {
+    fn open_write_now(
+        &self,
+        path: &DavPath,
+        mode: DavWriteMode,
+        options: &DavWriteOptions,
+    ) -> Result<MemoryWrite, DavWriteError> {
+        self.fail()?;
+        self.record(Call::OpenWrite {
+            path: path.as_str().to_owned(),
+            mode,
+            conditional: options.conditional,
+            expected_length: options.expected_length,
+        });
+        let exists = self.lookup(path).is_some();
+        // RFC 9110 §13.1.1, §13.1.2: the mode holds at the commit, not only when it was planned.
+        if (mode == DavWriteMode::CreateOnly && exists)
+            || (mode == DavWriteMode::ReplaceOnly && !exists)
+        {
+            return Err(DavWriteError::PreconditionFailed);
+        }
+        Ok(MemoryWrite {
+            key: key(path),
+            buffer: Vec::new(),
+            files: Arc::clone(&self.files),
+            contents: Arc::clone(&self.contents),
+            calls: Arc::clone(&self.calls),
+            finish_failure: self.finish_failure.clone(),
+        })
+    }
+}
+
+impl DavWriteSystem for Memory {
+    type Handle = MemoryWrite;
+
+    fn open_write(
+        &self,
+        target: &PathTarget,
+        mode: DavWriteMode,
+        options: DavWriteOptions,
+    ) -> impl Future<Output = Result<MemoryWrite, DavWriteError>> + Send {
+        std::future::ready(self.open_write_now(target.path(), mode, &options))
+    }
+}
+
 impl DavResolve for Memory {
     type Target = PathTarget;
 
@@ -418,10 +554,10 @@ impl DavFileSystem for Memory {
 
     fn create_dir(
         &self,
-        path: &DavPath,
+        target: &PathTarget,
         _credentials: DavMutationCredentials,
     ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
-        std::future::ready(self.create_dir_now(path))
+        std::future::ready(self.create_dir_now(target.path()))
     }
 }
 

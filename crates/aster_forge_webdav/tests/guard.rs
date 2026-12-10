@@ -65,9 +65,11 @@ fn plan_request(
 ) -> Result<DavConditionalPlan, DavConditionalEvaluationError> {
     let head = head(method, path, if_header);
     futures::executor::block_on(async {
-        let request = DavRequestResource::resolve(filesystem, &head)
+        let target = filesystem
+            .resolve(head.target())
             .await
             .expect("these backends resolve every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         plan_conditionals_with_backends(filesystem, locks, &request, "/webdav", headers, resource)
             .await
     })
@@ -81,9 +83,11 @@ async fn enforce(
     if_header: Option<&IfHeader>,
 ) -> Result<(), DavIfEvaluationError> {
     let head = head(DavMethod::Put, path, if_header);
-    let request = DavRequestResource::resolve(filesystem, &head)
+    let target = filesystem
+        .resolve(head.target())
         .await
         .expect("these backends resolve every path");
+    let request = DavRequestResource::bind(&head, target).expect("the request's own path");
     enforce_if_header_with_backends(filesystem, locks, &request, "/webdav").await
 }
 
@@ -157,7 +161,7 @@ impl DavFileSystem for TestFileSystem {
 
     fn create_dir(
         &self,
-        _path: &DavPath,
+        _target: &PathTarget,
         _credentials: DavMutationCredentials,
     ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
         std::future::ready(Err(

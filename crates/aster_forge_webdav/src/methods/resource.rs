@@ -3,12 +3,16 @@
 use http::header::{CACHE_CONTROL, CONTENT_LOCATION, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
 
-use crate::wire::response::no_store_empty_response;
+use crate::methods::lock::{enforce_parent_unlocked, write_error_response};
+use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials};
+use crate::wire::response::{
+    backend_error_response, if_evaluation_error_response, no_store_empty_response,
+};
 use crate::{
     path::{DavPath, href_for_dav_path},
     ports::backend::{
-        DavBackendError, DavBackendErrorKind, DavFileSystem, DavMetaData, DavResolveError,
-        DavResourceKind, DavTarget,
+        DavBackendError, DavBackendErrorKind, DavFileSystem, DavLockSystem, DavMetaData,
+        DavRequestResource, DavResolveError, DavResourceKind, DavTarget, DavWriteError,
     },
     wire::headers::{DavOverwrite, DavTreeDepth, Depth},
     wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
@@ -72,7 +76,7 @@ pub enum DavParentCollectionError {
 /// # Errors
 ///
 /// Returns [`DavMutationPlanError`] when the collection target or parent state is invalid.
-pub fn validate_collection_create_target(path: &str) -> Result<(), DavMutationPlanError> {
+pub(crate) fn validate_collection_create_target(path: &str) -> Result<(), DavMutationPlanError> {
     if resource_identity_path(path) == "/" {
         Err(DavMutationPlanError::MethodNotAllowed)
     } else {
@@ -83,7 +87,7 @@ pub fn validate_collection_create_target(path: &str) -> Result<(), DavMutationPl
 /// The canonical parent of a mutation target, resolved once by [`resolve_parent`].
 ///
 /// A mutation checks its parent twice: as a collection ([`enforce_parent_collection`]) and for
-/// locks ([`enforce_parent_unlocked`](crate::methods::lock::enforce_parent_unlocked)). Both take
+/// locks ([`enforce_parent_unlocked`]). Both take
 /// this value, which only [`resolve_parent`] builds, so neither can be given another resource.
 #[derive(Debug)]
 pub struct DavParent<T> {
@@ -141,6 +145,94 @@ pub async fn enforce_parent_collection<F: DavFileSystem>(
             Err(DavParentCollectionError::Conflict)
         }
         Err(error) => Err(DavParentCollectionError::Backend(error)),
+    }
+}
+
+/// The response to a parent that is no collection or cannot be read: 405 for the mount root,
+/// which has no parent, 409 for a missing parent
+/// ([RFC 4918 §9.3.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.3.1),
+/// [§9.7.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.7.1)), and the backend's status
+/// otherwise.
+#[must_use]
+pub fn parent_collection_error_response(error: &DavParentCollectionError) -> DavResponse {
+    match error {
+        DavParentCollectionError::MethodNotAllowed => {
+            mutation_plan_error_response(DavMutationPlanError::MethodNotAllowed)
+        }
+        DavParentCollectionError::Conflict => {
+            mutation_plan_error_response(DavMutationPlanError::Conflict)
+        }
+        DavParentCollectionError::Backend(error) => backend_error_response(error),
+    }
+}
+
+/// Runs a MKCOL request ([RFC 4918 §9.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.3)) on
+/// the request's resolved resource and returns its response.
+///
+/// A body never reaches this function: MKCOL's body policy is empty, and the transport answers a
+/// body with 415, as §9.3 requires for a body type the server does not support. Then, in the
+/// order of [RFC 9110 §13.2.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1), which
+/// evaluates preconditions only for a request that would otherwise succeed:
+///
+/// 1. The mount root, and any URL already mapped to a resource, is 405: "MKCOL can only be
+///    executed on an unmapped URL" (§9.3.1).
+/// 2. A missing parent, or one that is no collection, is 409: "all ancestors MUST already
+///    exist" and the server "MUST NOT create those intermediate collections" (§9.3, §9.3.1).
+/// 3. The `If` header is evaluated ([§10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4));
+///    false is 412.
+/// 4. The new collection becomes a member of its parent, so the parent's locks must allow it
+///    ([§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)): 423 otherwise.
+/// 5. [`DavFileSystem::create_dir`] creates it: 201 with `Content-Location`. A resource that
+///    appeared meanwhile is 405, a parent that went away 409, a full store 507 (§9.3.1).
+///
+/// "Responses to this method MUST NOT be cached" (§9.3): every response is `no-store`.
+pub async fn mkcol<F, L>(
+    filesystem: &F,
+    lock_system: &L,
+    request: &DavRequestResource<'_, F::Target>,
+    principal: DavPrincipal,
+    prefix: &str,
+) -> DavResponse
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
+    let target = request.target();
+    if validate_collection_create_target(target.path().as_str()).is_err() {
+        return mutation_plan_error_response(DavMutationPlanError::MethodNotAllowed);
+    }
+    match filesystem.metadata(target).await {
+        Ok(_) => return mutation_plan_error_response(DavMutationPlanError::MethodNotAllowed),
+        Err(error) if error.kind == DavBackendErrorKind::NotFound => {}
+        Err(error) => return backend_error_response(&error),
+    }
+    let parent = match resolve_parent(filesystem, target).await {
+        Ok(parent) => parent,
+        Err(error) => return backend_error_response(&error.into()),
+    };
+    if let Err(error) = enforce_parent_collection(filesystem, &parent).await {
+        return parent_collection_error_response(&error);
+    }
+    let credentials =
+        match resolve_mutation_credentials(principal, filesystem, lock_system, request, prefix)
+            .await
+        {
+            Ok(credentials) => credentials,
+            Err(error) => return if_evaluation_error_response(&error),
+        };
+    if let Err(error) = enforce_parent_unlocked(lock_system, &parent, &credentials).await {
+        return write_error_response(prefix, &error);
+    }
+    match filesystem.create_dir(target, credentials).await {
+        Ok(()) => collection_created_response(prefix, target.path())
+            .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)),
+        Err(DavWriteError::Backend(DavBackendError {
+            kind: DavBackendErrorKind::AlreadyExists,
+        })) => mutation_plan_error_response(DavMutationPlanError::MethodNotAllowed),
+        Err(DavWriteError::Backend(DavBackendError {
+            kind: DavBackendErrorKind::NotFound,
+        })) => mutation_plan_error_response(DavMutationPlanError::Conflict),
+        Err(error) => write_error_response(prefix, &error),
     }
 }
 
@@ -297,16 +389,12 @@ pub fn mutation_plan_error_response(error: DavMutationPlanError) -> DavResponse 
     no_store_empty_response(status)
 }
 
-/// Builds the successful MKCOL response.
-///
-/// # Errors
-///
-/// Returns [`DavMutationResponseError`] when `Content-Location` cannot be encoded.
-pub fn collection_created_response(
+/// The 201 of a MKCOL, with the new collection in `Content-Location`.
+fn collection_created_response(
     prefix: &str,
     path: &DavPath,
 ) -> Result<DavResponse, DavMutationResponseError> {
-    let mut response = DavResponse::empty(StatusCode::CREATED);
+    let mut response = no_store_empty_response(StatusCode::CREATED);
     let location = HeaderValue::from_str(&href_for_dav_path(prefix, path))
         .map_err(|_| DavMutationResponseError)?;
     response.headers.insert(CONTENT_LOCATION, location);
