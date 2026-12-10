@@ -74,6 +74,9 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .big_integer()
                 .not_null(),
         )
+        // The end of an account's registration window while it awaits activation; `NULL` for
+        // every other account (imports included).
+        .col(timestamp(backend, names::REGISTRATION_EXPIRES_AT).null())
         .col(timestamp(backend, names::DELETED_AT).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())

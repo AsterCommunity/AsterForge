@@ -144,7 +144,7 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Accounts that never activated are removed (#230)** — feature `flows`.
   `AccountStore::create` gives an account created awaiting activation a window end, the claim
   plus the `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
-  `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`),
+  `registration_expires_at` in the unreleased `m20261208_000001_accounts` entry),
   and holds its name until the same end, exactly as `hold_in` holds the name of a registration
   with a taken address. Every other account, imported ones included, has no window and is never
   removed this way (47, 2026-12-10). The end only makes an account eligible: the next run of
@@ -173,8 +173,7 @@ cutover: stop old instances before the new one migrates. (#139)
     new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
     transaction of the first account's `create` or import and never deleted, instead of the
     account rows, so removing the last account, one that never activated, does not offer
-    first-run setup again. The entry writes the row from the earliest account on a database
-    that already has account rows.
+    first-run setup again.
 
 - **Registration that doesn't reveal a taken address, and the activation with the password
   (#230)** — feature `flows`. Both registrations have the same shape and answer alike:

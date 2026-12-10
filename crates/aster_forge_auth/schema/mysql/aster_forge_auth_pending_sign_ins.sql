@@ -5,9 +5,7 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
--- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
--- entry com.astercosm.forge.auth.accounts/m20261211_000001_access_review
 -- current schema
 item CONSTRAINT `fk_aster_forge_auth_pending_sign_ins_account_id` FOREIGN KEY (`account_id`) REFERENCES `aster_forge_auth_accounts` (`id`) ON DELETE RESTRICT
 item KEY `idx_aster_forge_auth_pending_sign_ins_account` (`account_id`,`created_at`)

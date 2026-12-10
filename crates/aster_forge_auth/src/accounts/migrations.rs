@@ -13,7 +13,6 @@ pub(super) mod m20261208_000001_accounts;
 pub(super) mod m20261209_000001_sessions;
 pub(super) mod m20261209_000002_pending_sign_ins;
 pub(super) mod m20261209_000003_username_holds;
-pub(super) mod m20261210_000001_registration_expiry;
 pub(super) mod m20261210_000002_first_account;
 pub(super) mod names;
 
@@ -34,6 +33,5 @@ pub fn migrations() -> ForgeMigrationSet {
     .entry(m20261209_000001_sessions::ENTRY)
     .entry(m20261209_000002_pending_sign_ins::ENTRY)
     .entry(m20261209_000003_username_holds::ENTRY)
-    .entry(m20261210_000001_registration_expiry::ENTRY)
     .entry(m20261210_000002_first_account::ENTRY)
 }
