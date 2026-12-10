@@ -11,8 +11,9 @@
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
-use aster_forge_db::lock::StampError;
+use aster_forge_db::lock::{KeyOrdered, StampError};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_db::transaction;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -315,29 +316,39 @@ impl MailOutboxStore {
 
     /// Releases a claim the dispatcher never started: due again now, its attempt count and its
     /// last error unchanged (nothing was attempted), if the claim still holds.
+    ///
+    /// The write goes through [`KeyOrdered`] (#543) in a transaction of its own: the row by the
+    /// claim's fence, written again only while the fence holds under its lock. It is one row, so
+    /// the order is trivial; the transaction costs a `BEGIN` and a `COMMIT` on a path that runs
+    /// only at shutdown and after a failed claim.
     pub(crate) async fn release_unstarted(&self, fence: ClaimFence) -> Result<MailOutboxMark> {
         let now = self.mark_reading()?;
-        let result = Entity::update_many()
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Retry.to_value()),
-            )
-            .col_expr(Column::NextAttemptAt, Expr::value(now))
-            .col_expr(
-                Column::ProcessingStartedAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(
-                Column::ClaimStaleAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(Column::UpdatedAt, Expr::value(now))
-            .col_expr(Column::StateVersion, Expr::value(fence.released()))
-            .filter(fence.held())
-            .exec(&self.db)
-            .await
-            .map_err(database)?;
-        Ok(mark(result.rows_affected))
+        let released = transaction::with_transaction(&self.db, async |txn| {
+            KeyOrdered::rows(Entity::find().filter(fence.held()))
+                .recheck(fence.held())
+                .update(txn, |update| {
+                    update
+                        .col_expr(
+                            Column::Status,
+                            Expr::value(MailOutboxStatus::Retry.to_value()),
+                        )
+                        .col_expr(Column::NextAttemptAt, Expr::value(now))
+                        .col_expr(
+                            Column::ProcessingStartedAt,
+                            Expr::value(Option::<DateTime<Utc>>::None),
+                        )
+                        .col_expr(
+                            Column::ClaimStaleAt,
+                            Expr::value(Option::<DateTime<Utc>>::None),
+                        )
+                        .col_expr(Column::UpdatedAt, Expr::value(now))
+                        .col_expr(Column::StateVersion, Expr::value(fence.released()))
+                })
+                .await
+                .map_err(database)
+        })
+        .await?;
+        Ok(mark(released))
     }
 
     /// A mark's clock reading: every sent, retry and failed mark is dated when it runs.
