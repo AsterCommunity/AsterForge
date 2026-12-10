@@ -97,13 +97,13 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 外部登录内核（`flows`，K7）
 
-`sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`lock_provider_in(txn, provider, ProviderLock)` 在 `Provider` 阶段锁住并重读产品的 provider 行，返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、是否受信任的单租户目录）。
+`sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`lock_provider_in(txn, provider, ProviderLock)` 在 `Provider` 阶段锁住并重读产品的 provider 行，返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、受信任的 Microsoft 租户 `trusted_tenant: Option<MicrosoftTenantId>`）。受信任租户只来自 `provider::microsoft::trusted_tenant(&config, tenant)`：只给 Microsoft provider，租户必须是 UUID 并等于 provider 配置的单租户（`common`、`organizations`、`consumers`、别的 kind、不一致都拒绝，错误说明怎么改）；产品在保存 provider 时调用它拒绝错误的设置，建 `ProviderPolicy` 时再调用一次。回调时只有这个租户签发的 token（driver 从已验签的 token 读 `tid`，要求等于 issuer 的租户，放进 `ExternalAuthProfile::tenant()`）才让权威域名里的地址算权威。
 
-- **开始**：`start_login(config, driver, redirect_uri, return_path) -> LoginStart`：驱动给出授权 URL，Forge 存登录流程（state 的哈希、浏览器绑定、nonce、PKCE、10 分钟），`browser_secret` 放进 `HttpOnly`、`SameSite=Lax`、`__Host-` cookie。
+- **开始**：`start_login(config, driver, redirect_uri, return_path) -> LoginStart`：驱动给出授权 URL，Forge 存登录流程（state 的哈希、浏览器绑定、nonce、PKCE、10 分钟），`browser_secret` 放进 `HttpOnly`、`SameSite=Lax`、`__Host-` cookie，每个登录一个 cookie 名字（固定名字时第二次开始覆盖第一次）；纯 HTTP 上不能带 `__Host-` 前缀，只用于开发。
 - **回调**：`begin_callback(state, BrowserProofs) -> Option<LoginCallback>`：在发起的浏览器里（最多比对 8 个 cookie）消费一次；产品在没有事务的情况下用 `LoginCallback::exchange(code)` 和驱动交换。
 - **决定**：`finish_callback(callback, profile, ctx) -> ExternalSignIn::{SignedIn { first_factor, how: Linked | Created, return_path }, SignInToLink, VerificationRequired, Rejected(ExternalRejection)}`。先在事务外按 (namespace, subject) 找身份。
   - **已关联**：锁账号 → 锁并重读 provider（关闭、地址不在域名列表里：拒绝；没有地址：照常登录，m9）→ 身份行的 provider 栅栏（经别的 provider：拒绝）、刷新快照 → 这次声明里 provider 权威、且等于锁下账号地址的地址被证明（静默证明）。已删除、停用、待激活、待认领：`AccountUnavailable`。
-  - **新身份**：在 provider 锁下判断。没有地址或 provider 不担保（Microsoft、QQ 的"已核实"不算）：邮件步骤（K8）；地址已有账号（任何状态）：登录再关联，什么都不关联（待认领的：`AskYourAdministrator`，K9 认领）；地址空闲：注册开放并且 `Immediate` 时建账号（provider 权威：已证明，否则已假定；没有密码；用户名从声明来，最多 5 个；产品的 `account_created_in` 写 profile），否则邮件步骤。建账号的事务再锁一次 provider 并重新判断；两个首次回调同时到，一个建账号，另一个回答登录再关联。
+  - **新身份**：在 provider 锁下判断。没有地址或 provider 不担保（Microsoft、QQ 的"已核实"不算）：邮件步骤（K8）；地址已有账号（任何状态，在 provider 锁之后读）：登录再关联，什么都不关联（待认领的：`AskYourAdministrator`，K9 认领）；待定流程只记 provider 担保的地址；地址空闲：注册开放并且 `Immediate` 时建账号（provider 权威：已证明，否则已假定；没有密码；用户名从声明来，最多 5 个；产品的 `account_created_in` 写 profile），否则邮件步骤。建账号的事务再锁一次 provider 并重新判断；地址这时已被占用（`ProviderCreated::EmailTaken { owner }`，主人用共享锁读），用同一个判断重新回答；两个首次回调同时到，一个建账号，另一个回答登录再关联；身份在建账号期间被关联了，回滚并经那个关联登录。
 - `SignedIn` 的 `first_factor` 是 `FirstFactor::provider(&account)`，产品接着走 `lock_first_factor` 和第二因子，和其他登录一样。
 - 待定流程（登录再关联、邮件步骤）只写行，返回 `PendingLink`；邮件步骤、关联页和邮箱快照在 K8。
 

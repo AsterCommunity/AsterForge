@@ -4,7 +4,7 @@
 use aster_forge_validation::email::NormalizedEmail;
 
 use crate::flow::ExternalAuthProfile;
-use crate::provider::ExternalAuthProviderKind;
+use crate::provider::{ExternalAuthProviderKind, MicrosoftTenantId};
 
 /// How the product's provider row is locked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,11 +39,15 @@ pub struct ProviderPolicy {
     /// address outside them is refused, a linked identity's too; one reporting none is not (m9).
     pub allowed_domains: Option<Vec<String>>,
     /// The address domains it is authoritative for (lowercase): a verified address there, or any
-    /// from a trusted single-tenant directory, is proven.
+    /// from the trusted tenant, is proven.
     pub authoritative_domains: Vec<String>,
-    /// Whether it is a single-tenant directory trusted for its authoritative domains (Microsoft
-    /// Entra ID with one tenant): it vouches for those addresses without a verified flag.
-    pub trusted_tenant: bool,
+    /// The Microsoft Entra tenant trusted for the authoritative domains, which vouches for those
+    /// addresses without a verified flag (Microsoft sends none): only from
+    /// `provider::microsoft::trusted_tenant`, which refuses another kind, a multi-tenant alias
+    /// and a tenant the provider isn't configured with. A sign-in counts only when its verified
+    /// token was issued by this tenant ([`ExternalAuthProfile::tenant`]): an address another
+    /// directory asserts never does (nOAuth, O45).
+    pub trusted_tenant: Option<MicrosoftTenantId>,
 }
 
 /// How much a sign-in's claims vouch for the address they report.
@@ -80,7 +84,12 @@ impl ProviderPolicy {
             .authoritative_domains
             .iter()
             .any(|domain| domain == domain_of(email));
-        if authoritative_domain && (reports_verified || self.trusted_tenant) {
+        let from_trusted_tenant = self.kind == ExternalAuthProviderKind::Microsoft
+            && self
+                .trusted_tenant
+                .as_ref()
+                .is_some_and(|tenant| profile.tenant() == Some(tenant));
+        if authoritative_domain && (reports_verified || from_trusted_tenant) {
             Evidence::Authoritative
         } else if reports_verified {
             Evidence::Verified
@@ -97,3 +106,6 @@ fn domain_of(email: &NormalizedEmail) -> &str {
         .rsplit_once('@')
         .map_or("", |(_, domain)| domain)
 }
+
+#[cfg(test)]
+mod tests;

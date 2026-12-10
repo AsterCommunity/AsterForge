@@ -178,7 +178,7 @@ impl AccountStore {
         Ok(match self.create_row(auth, NewRow::from(new)).await? {
             CreatedRow::Held(created) => Created::Held(created),
             CreatedRow::UsernameTaken(_) => Created::UsernameTaken,
-            CreatedRow::EmailTaken(taken) => Created::EmailTaken(taken),
+            CreatedRow::EmailTaken(taken, _) => Created::EmailTaken(taken),
         })
     }
 
@@ -211,15 +211,18 @@ impl AccountStore {
                     )))
                 }
                 rows::Insert::UsernameTaken => CreatedRow::UsernameTaken(auth),
-                rows::Insert::EmailTaken => CreatedRow::EmailTaken(TakenAddress {
-                    auth,
-                    #[cfg(feature = "flows")]
-                    username: new.username.as_str().to_owned(),
-                    #[cfg(feature = "flows")]
-                    email: new.email.clone(),
-                    #[cfg(feature = "flows")]
-                    held_until: window_end,
-                }),
+                rows::Insert::EmailTaken(owner) => CreatedRow::EmailTaken(
+                    TakenAddress {
+                        auth,
+                        #[cfg(feature = "flows")]
+                        username: new.username.as_str().to_owned(),
+                        #[cfg(feature = "flows")]
+                        email: new.email.clone(),
+                        #[cfg(feature = "flows")]
+                        held_until: window_end,
+                    },
+                    owner,
+                ),
             },
         )
     }
@@ -555,5 +558,13 @@ pub(crate) enum CreatedRow<'t> {
         )]
         AuthTxn<'t, Open, NoAccount>,
     ),
-    EmailTaken(TakenAddress<'t>),
+    EmailTaken(
+        TakenAddress<'t>,
+        /// The account that has the address, read with a shared lock.
+        #[cfg_attr(
+            not(feature = "flows"),
+            expect(dead_code, reason = "only the external flows judge the owner")
+        )]
+        Account,
+    ),
 }

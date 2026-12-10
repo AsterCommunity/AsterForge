@@ -306,8 +306,15 @@ cutover: stop old instances before the new one migrates. (#139)
   `FirstFactor::provider`, `AccountStore::find_by_email_in`,
   `AccountFlows::create_from_provider_in` / `prove_through_provider_in`, the
   `account_created_in` hook, `AccountEvent::{CreatedThroughProvider, ProvenThroughProvider}`.
+  A trusted Microsoft tenant (`ProviderPolicy::trusted_tenant: Option<MicrosoftTenantId>`, only
+  from `provider::microsoft::trusted_tenant`, which refuses another kind, `common`,
+  `organizations`, `consumers` and a tenant the provider isn't configured with) vouches for the
+  authoritative domains only in tokens it issued (`ExternalAuthProfile::tenant()`, nOAuth).
   **Breaking for the unreleased API:** the new required hook; products drop
-  `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`.
+  `auto_link_verified_email_enabled` and rename `auto_provision_enabled` to `account_creation`;
+  `ExternalAuthProfile` gains a crate-private `tenant` (build one with `ExternalAuthProfile::new`);
+  `ProviderCreated::EmailTaken { auth, owner }`; `ExternalAuthFieldProblem::{NotSingleTenant,
+  NotConfiguredTenant}`.
 - **Email codes as a second factor (#230, #153)** — `AccountFlows::email_codes_in` decides,
   under the account's lock, whether email codes are a second factor of a sign-in's account: a
   new session or a continued sign-in (not a confirmation in place), an assumed or proven address,

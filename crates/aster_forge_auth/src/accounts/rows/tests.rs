@@ -425,7 +425,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
                 || { taken }
             )
             .await,
-            Ok(Insert::EmailTaken)
+            Ok(Insert::EmailTaken(owner)) if owner.email() == bob_at.as_str()
         ),
         "a taken address is still reported as one"
     );

@@ -795,16 +795,16 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O42 | 寄到没人担保的地址的验证码把它证明了 | 防 | 未核实、待激活、待认领的地址既不提供也不寄验证码；接受的验证码只证明它的目标地址，而且目标必须是账号现在的地址 | `codes_go_only_to_vouched_addresses`、`a_code_to_a_former_address_is_refused` |
 | O43 | 验证码邮件或改邮箱邮件淹没一个邮箱 | 防 | 验证码按账号和按地址同一次判断额度，用完什么都不写；改邮箱的按地址额度见 O36 | `the_allowances_and_attempts_hold`、`a_taken_address_answers_alike` |
 | O44 | 不寄信时注册暴露已被占用的地址 | 接受 | 关闭激活时注册照旧回答"已被使用"（47，2026-12-09） | 文档 |
-| O45 | 用没人核实过的地址建账号（D5） | 防 | 只从 provider 权威的地址（已证明）、报告已核实的地址（已假定）或邮件确认过的地址（K8）建账号；建出的账号没有密码 | `a_vouched_address_creates_the_account`、`a_new_identity_is_judged` |
-| O46 | provider 报告的已核实地址接管已有的本地账号（Drive、Ygg 的 `auto_link_verified_email_enabled`） | 防 | 从不按地址关联：回答"登录你的账号再关联"，什么都不关联；关联在 K8 的关联页、近期登录之后 | `a_new_identity_is_judged` |
-| O47 | 回调期间 provider 被关闭或修改（G1） | 防 | 提交的事务在 `Provider` 阶段共享锁住并重读 provider 行；建账号时再锁一次并重新判断，变了就回滚 | `a_linked_identity_is_judged` |
+| O45 | 用没人核实过的地址建账号（D5），或别的目录断言的地址被当成权威（nOAuth） | 防 | 只从 provider 权威的地址（已证明）、报告已核实的地址（已假定）或邮件确认过的地址（K8）建账号；建出的账号没有密码。Microsoft、QQ 的"已核实"从不算。受信任租户只能是 `provider::microsoft::trusted_tenant` 给出的 `MicrosoftTenantId`（Microsoft provider 且配置的就是这个单租户；`common`、`organizations`、`consumers`、别的 kind、不一致都在保存时拒绝），并且只认这个租户签发的 token（`tid` 等于 issuer 的租户，且等于受信任的租户）：别的租户断言的地址从不算权威 | `a_vouched_address_creates_the_account`、`a_new_identity_is_judged`、`a_verified_flag_counts_only_where_it_means_something`、`a_trusted_tenant_vouches_only_for_its_own_tokens`、`a_trusted_tenant_is_the_configured_single_tenant`、`a_token_reports_the_tenant_that_issued_it` |
+| O46 | provider 报告的已核实地址接管已有的本地账号（Drive、Ygg 的 `auto_link_verified_email_enabled`） | 防 | 从不按地址关联：回答"登录你的账号再关联"，什么都不关联；关联在 K8 的关联页、近期登录之后。待定流程只记 provider 担保的地址（锁下判断的证据），不记原始的 verified 标志 | `a_new_identity_is_judged` |
+| O47 | 回调期间 provider 被关闭或修改（G1） | 防 | 提交的事务在 `Provider` 阶段共享锁住并重读 provider 行（锁本身是产品 `lock_provider_in` 的 SQL，测试只验证重读）；建账号的事务再锁一次并重新判断，变了就回滚；建账号时地址已被占用，用同一个判断（`vouched` 加 `owned`，主人用共享锁读）重新判断 | `a_linked_identity_is_judged`、`the_creation_judges_again`、`a_taken_address_is_judged_again` |
 | O48 | 通过 provider A 关联的身份经 provider B 登录（同一 namespace 和 subject） | 防 | 身份行的 provider 栅栏：拒绝 | `a_linked_identity_is_judged` |
-| O49 | 地址不在 provider 的域名列表里 | 防 | 拒绝，已关联的身份也一样；没有地址的已关联身份照常登录（m9） | `a_linked_identity_is_judged` |
-| O50 | 用旧的或别人的声明静默证明地址 | 防 | 只认这次登录的声明里 provider 权威的地址，并且等于锁下读到的账号地址 | `a_linked_identity_is_judged` |
-| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里 | `a_callback_is_taken_once_in_its_browser` |
+| O49 | 地址不在 provider 的域名列表里 | 防 | 拒绝，新身份和已关联的身份都一样；没有地址的已关联身份照常登录（m9）。解析不了的 `email` 声明当作没有地址，所以已关联身份报一个畸形地址也照常登录（m9 的同一取舍） | `a_new_identity_is_judged`、`a_linked_identity_is_judged` |
+| O50 | 用旧的或别人的声明静默证明地址 | 防 | 只认这次登录的声明里 provider 权威的地址，并且等于锁下读到的账号地址；非权威域名的已核实地址、和账号不同的权威地址都不证明 | `a_linked_identity_is_judged` |
+| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里。产品给每个登录的 cookie 不同的名字（固定一个名字时第二次开始会覆盖第一次，第一次的回调被拒）；纯 HTTP 上 cookie 不能带 `__Host-` 前缀，失去它的保证，只用于开发 | `a_callback_is_taken_once_in_its_browser` |
 | O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
-| O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个得到"登录再关联"，不会出错；用户名最多试 5 个 | `two_first_callbacks_create_one_account`（PostgreSQL、MySQL） |
-| O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged` |
+| O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个等前一个未提交的地址，之后得到"登录再关联"，不会出错；建账号期间身份被别的回调关联了，回滚并经那个关联登录；用户名最多试 5 个，都被占用回答"再试一次"，什么都不写。MySQL 上一个建号事务未结束时，另一个无关的建号会等它：影响吞吐，不影响正确性，#663 跟踪 | `two_first_callbacks_create_one_account`、`an_identity_linked_meanwhile_signs_in_through_the_link`（PostgreSQL、MySQL，等待由锁视图确认）、`exhausted_usernames_answer_try_again` |
+| O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged`（停用、已删除） |
 
 ### 4. 数据库只读泄漏（A5）
 

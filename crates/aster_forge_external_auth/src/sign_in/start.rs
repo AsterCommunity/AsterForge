@@ -17,11 +17,15 @@ use crate::store::flows::{BrowserBinding, FlowLifetime, LoginFlow, NewLoginFlow,
 const LOGIN_FLOW_SECS: u32 = 600;
 
 /// The most browser cookies a callback is checked against: a browser with several sign-ins
-/// started keeps one cookie each.
+/// started keeps one cookie each, so the product names each sign-in's cookie apart (a suffix per
+/// flow); with one fixed name, a second start overwrites the first, whose callback is then
+/// refused.
 pub const MAX_BROWSER_PROOFS: usize = 8;
 
 /// A started sign-in: send the browser to `authorization_url`, with `browser_secret` in a new
-/// `HttpOnly`, `SameSite=Lax`, `__Host-` cookie (unprefixed on plain HTTP). `Debug` hides the secret.
+/// `HttpOnly`, `SameSite=Lax`, `__Host-` cookie. On plain HTTP the cookie can't carry the
+/// `__Host-` prefix, and loses its guarantee (no subdomain or other path can set it): a
+/// development setup only. `Debug` hides the secret.
 pub struct LoginStart {
     /// Where to send the browser.
     pub authorization_url: String,

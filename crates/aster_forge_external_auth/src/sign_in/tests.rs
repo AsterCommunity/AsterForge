@@ -254,7 +254,7 @@ fn open_policy() -> ProviderPolicy {
         registration_open: true,
         allowed_domains: None,
         authoritative_domains: vec!["corp.example".to_owned()],
-        trusted_tenant: false,
+        trusted_tenant: None,
     }
 }
 
@@ -317,6 +317,11 @@ fn flow_policy() -> FlowPolicy {
 }
 
 async fn world_on(db: DatabaseConnection) -> World {
+    world_with(db, UsernamePolicy::ASCII_4_TO_16).await
+}
+
+/// The world on `db` (migrated, accounts 1–9 seeded), its accounts created with `usernames`.
+async fn world_with(db: DatabaseConnection, usernames: UsernamePolicy) -> World {
     let ready = migrate_all(&db).await;
     seed_accounts(&db, 1..=9).await.expect("accounts");
     if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
@@ -329,16 +334,37 @@ async fn world_on(db: DatabaseConnection) -> World {
         .await
         .expect("sequence");
     }
-    let master = MasterKey::generate();
     let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<3600>())
         .expect("account store");
+    let product = Product::default();
+    *product.0.policy.lock().expect("policy") = Some(open_policy());
+    let flows = flows_on(&db, &ready, &product, usernames).await;
+    World {
+        db,
+        product,
+        flows,
+        accounts,
+    }
+}
+
+/// The external flows over `db` (migrated: `ready`), with `product`'s hooks: a second set on
+/// another connection shares the product's state.
+async fn flows_on(
+    db: &DatabaseConnection,
+    ready: &ForgeReady,
+    product: &Product,
+    usernames: UsernamePolicy,
+) -> ExternalFlows<Product> {
+    let master = MasterKey::generate();
+    let accounts = AccountStore::connect_with(ready, RegistrationWindow::secs::<3600>())
+        .expect("account store");
     let stores = FlowStores::connect(
-        &ready,
+        ready,
         RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master),
         CooldownKey::derive(&master),
         aster_forge_utils::id::RuntimeId::generate(),
-        SecondFactors::None(NoSecondFactors::connect(&ready).await.expect("no mfa")),
+        SecondFactors::None(NoSecondFactors::connect(ready).await.expect("no mfa")),
     )
     .expect("flow stores");
     let hasher = PasswordHashRuntime::with_policy(
@@ -358,8 +384,6 @@ async fn world_on(db: DatabaseConnection) -> World {
     let verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
         .await
         .expect("verifier");
-    let product = Product::default();
-    *product.0.policy.lock().expect("policy") = Some(open_policy());
     let (account_flows, _worker) = AccountFlows::new(
         stores,
         verifier,
@@ -367,18 +391,12 @@ async fn world_on(db: DatabaseConnection) -> World {
         flow_policy(),
         TaskWakeup::default(),
     );
-    let flows = ExternalFlows::new(
-        ExternalStores::connect(&db, &ready, accounts.clone()).expect("external stores"),
+    ExternalFlows::new(
+        ExternalStores::connect(db, ready, accounts).expect("external stores"),
         account_flows,
         Arc::new(product.clone()),
-        UsernamePolicy::ASCII_4_TO_16,
-    );
-    World {
-        db,
-        product,
-        flows,
-        accounts,
-    }
+        usernames,
+    )
 }
 
 /// A callback of `provider` taken in the browser that started it (the login flow written as
@@ -422,6 +440,7 @@ fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthPr
         email_verified: verified,
         display_name: Some("Alice Example".to_owned()),
         preferred_username: Some("alice".to_owned()),
+        tenant: None,
     }
 }
 
@@ -468,6 +487,42 @@ async fn has_password(world: &World, id: AccountId) -> bool {
         .is_some()
 }
 
+/// One value `sql` reads.
+async fn scalar<T: sea_orm::TryGetable>(world: &World, sql: String) -> T {
+    world
+        .db
+        .query_one_raw(Statement::from_string(world.db.get_database_backend(), sql))
+        .await
+        .expect("query")
+        .expect("a row")
+        .try_get_by_index::<T>(0)
+        .expect("a value")
+}
+
+/// How many identities with `subject` are linked.
+async fn links_of(world: &World, subject: &str) -> i64 {
+    scalar(
+        world,
+        format!(
+            "SELECT COUNT(*) FROM aster_forge_external_auth_identities WHERE subject = '{subject}'"
+        ),
+    )
+    .await
+}
+
+/// The provider address the pending flow of `subject` kept (m2: only one the provider vouches
+/// for).
+async fn pending_email_of(world: &World, subject: &str) -> Option<String> {
+    scalar(
+        world,
+        format!(
+            "SELECT provider_email FROM aster_forge_external_auth_pending_flows \
+             WHERE subject = '{subject}'"
+        ),
+    )
+    .await
+}
+
 /// A verified address creates an assumed account without a password, an authoritative one a
 /// proven account; the product's profile hook runs; a second sign-in goes through the link.
 async fn a_vouched_address_creates_the_account(backend: Backend) {
@@ -505,9 +560,10 @@ async fn a_vouched_address_creates_the_account(backend: Backend) {
     database.cleanup().await;
 }
 
-/// No address, an unverified one, a Microsoft "verified" one, or creation after mail: the mail
-/// step. An address an account has: sign in to link (awaiting a claim: ask the administrator).
-/// Registration closed: refused. Nothing is created or linked in any of these.
+/// No address, an unverified one, a Microsoft or QQ "verified" one, or creation after mail: the
+/// mail step, which keeps only an address the provider vouches for. An address an account has:
+/// sign in to link (awaiting a claim: ask the administrator). Outside the domain list or
+/// registration closed: refused. Nothing is created or linked in any of these.
 async fn a_new_identity_is_judged(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
@@ -523,6 +579,20 @@ async fn a_new_identity_is_judged(backend: Backend) {
     assert!(verify(
         &finish(&world, &profile("n3", Some("n3@mail.example"), true)).await
     ));
+    assert_eq!(
+        pending_email_of(&world, "n3").await,
+        None,
+        "m2: the raw verified flag is never kept"
+    );
+    set_policy(&world, |policy| policy.kind = ExternalAuthProviderKind::Qq);
+    assert!(verify(
+        &finish(&world, &profile("n3q", Some("n3q@mail.example"), true)).await
+    ));
+    assert_eq!(
+        pending_email_of(&world, "n3q").await,
+        None,
+        "QQ never verifies"
+    );
     set_policy(&world, |policy| {
         policy.kind = ExternalAuthProviderKind::Oidc;
         policy.account_creation = AccountCreation::AfterMailConfirmation;
@@ -530,6 +600,11 @@ async fn a_new_identity_is_judged(backend: Backend) {
     assert!(verify(
         &finish(&world, &profile("n4", Some("n4@mail.example"), true)).await
     ));
+    assert_eq!(
+        pending_email_of(&world, "n4").await.as_deref(),
+        Some("n4@mail.example"),
+        "a vouched address is kept"
+    );
     set_policy(&world, |policy| {
         policy.account_creation = AccountCreation::Immediate;
     });
@@ -537,29 +612,49 @@ async fn a_new_identity_is_judged(backend: Backend) {
         finish(&world, &profile("n5", Some("user5@example.com"), true)).await,
         ExternalSignIn::SignInToLink { .. }
     ));
+    assert_eq!(links_of(&world, "n5").await, 0, "O46: nothing is linked");
+    let user6 = account_by(&world, "user6@example.com").await;
     world
         .db
-        .execute_sql(
-            "UPDATE aster_forge_auth_accounts SET email_standing = 'awaiting_claim' WHERE id = 6",
-        )
+        .execute_sql(&format!(
+            "UPDATE aster_forge_auth_accounts SET email_standing = 'awaiting_claim' WHERE id = {}",
+            user6.id().get()
+        ))
         .await
         .expect("awaiting a claim");
     assert!(matches!(
         finish(&world, &profile("n6", Some("user6@example.com"), true)).await,
         ExternalSignIn::Rejected(ExternalRejection::AskYourAdministrator)
     ));
-    set_policy(&world, |policy| policy.registration_open = false);
+    set_policy(&world, |policy| {
+        policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
+    });
+    assert!(matches!(
+        finish(&world, &profile("n8", Some("n8@mail.example"), true)).await,
+        ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
+    ));
+    set_policy(&world, |policy| {
+        policy.allowed_domains = None;
+        policy.registration_open = false;
+    });
     assert!(matches!(
         finish(&world, &profile("n7", Some("n7@mail.example"), true)).await,
         ExternalSignIn::Rejected(ExternalRejection::RegistrationClosed)
     ));
     assert!(world.product.0.created.lock().expect("created").is_empty());
+    for subject in ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8"] {
+        assert_eq!(
+            links_of(&world, subject).await,
+            0,
+            "{subject}: nothing linked"
+        );
+    }
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A linked identity: refused when the provider is off (read under its lock), when the address is
-/// outside its domain list, through another provider, or for a disabled account; signed in
+/// outside its domain list, or through another provider; signed in
 /// without an address (m9); its address proven by this sign-in's authoritative claims.
 async fn a_linked_identity_is_judged(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -584,11 +679,23 @@ async fn a_linked_identity_is_judged(backend: Backend) {
         finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
         ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
     ));
+    set_policy(&world, |policy| policy.allowed_domains = None);
+    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    assert_eq!(
+        account_by(&world, "carol@mail.example").await.standing(),
+        EmailStanding::Assumed,
+        "O50: verified outside the authoritative domains proves nothing"
+    );
     set_policy(&world, |policy| {
-        policy.allowed_domains = None;
         policy.authoritative_domains = vec!["mail.example".to_owned()];
     });
-    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _signed = finish(&world, &profile("l1", Some("carla@mail.example"), true)).await;
+    assert_eq!(
+        account_by(&world, "carol@mail.example").await.standing(),
+        EmailStanding::Assumed,
+        "O50: an authoritative claim of another address proves nothing"
+    );
+    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
     assert!(
         matches!(
             account_by(&world, "carol@mail.example").await.standing(),
@@ -614,7 +721,33 @@ async fn a_linked_identity_is_judged(backend: Backend) {
         finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
         ExternalSignIn::Rejected(ExternalRejection::ProviderUnavailable)
     ));
-    set_policy(&world, |policy| policy.enabled = true);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A linked identity of an account that may not sign in: awaiting a claim, disabled, or deleted
+/// (O54). `AccountUnavailable`, nothing written.
+async fn a_linked_identity_of_an_unavailable_account_is_refused(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let carol = account_by(&world, "carol@mail.example").await;
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_auth_accounts SET email_standing = 'awaiting_claim', \
+             email_proven_at = NULL WHERE id = {}",
+            carol.id().get()
+        ))
+        .await
+        .expect("awaiting a claim");
+    assert!(
+        matches!(
+            finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+            ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
+        ),
+        "awaiting a claim"
+    );
     world
         .db
         .execute_sql(&format!(
@@ -627,6 +760,155 @@ async fn a_linked_identity_is_judged(backend: Backend) {
         finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
         ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
     ));
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_auth_accounts SET status = 'active', deleted_at = created_at \
+             WHERE id = {}",
+            carol.id().get()
+        ))
+        .await
+        .expect("deleted");
+    assert!(
+        matches!(
+            finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+            ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
+        ),
+        "O54: a deleted account"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The creation is its own transaction after the judgement: it locks the provider again and
+/// judges again (O47), so a provider closed meanwhile creates nothing.
+async fn the_creation_judges_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    let (reached, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    *world.product.0.pause.lock().expect("pause") = Some((reached.clone(), release.clone()));
+    let callback = callback(&world, PROVIDER).await;
+    let create = tokio::spawn({
+        let world = world.clone();
+        async move {
+            world
+                .flows
+                .finish_callback(
+                    callback,
+                    &profile("c1", Some("dana@mail.example"), true),
+                    &"c1",
+                )
+                .await
+        }
+    });
+    // Paused in the creation, before its second provider lock.
+    reached.notified().await;
+    set_policy(&world, |policy| policy.registration_open = false);
+    release.notify_one();
+    assert!(matches!(
+        create.await.expect("create").expect("an answer"),
+        ExternalSignIn::Rejected(ExternalRejection::ProviderChanged)
+    ));
+    assert!(
+        world
+            .accounts
+            .find_by_email_in(
+                &world.db,
+                &NormalizedEmail::parse("dana@mail.example").expect("email")
+            )
+            .await
+            .expect("find")
+            .is_none(),
+        "rolled back"
+    );
+    assert_eq!(links_of(&world, "c1").await, 0);
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The address taken between the judgement and the creation: the creation finds it taken and
+/// judges it again with its owner, read under a shared lock (m1): an owner awaiting a claim is
+/// the administrator's, an address now outside the domain list is refused.
+async fn a_taken_address_is_judged_again(backend: Backend) {
+    use aster_forge_db::testing::interleave::Scenario;
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    let cases: [(&str, &str, i64, bool, ExternalRejection); 2] = [
+        (
+            "t1",
+            "hal@mail.example",
+            3,
+            false,
+            ExternalRejection::AskYourAdministrator,
+        ),
+        (
+            "t2",
+            "ivy@mail.example",
+            4,
+            true,
+            ExternalRejection::DomainNotAllowed,
+        ),
+    ];
+    for (subject, address, owner, close_domains, expected) in cases {
+        let flow = callback(&world, PROVIDER).await;
+        let scenario = Scenario::new();
+        let judged = scenario.arm("external_auth.create.judged").expect("arm");
+        let create = scenario.spawn("create", {
+            let world = world.clone();
+            let claims = profile(subject, Some(address), true);
+            async move { world.flows.finish_callback(flow, &claims, &"create").await }
+        });
+        let paused = judged.reached().await.expect("judged a creation");
+        let standing = if close_domains {
+            "assumed"
+        } else {
+            "awaiting_claim"
+        };
+        world
+            .db
+            .execute_sql(&format!(
+                "UPDATE aster_forge_auth_accounts SET email = '{address}', \
+                 email_standing = '{standing}' WHERE id = {owner}"
+            ))
+            .await
+            .expect("the address taken");
+        if close_domains {
+            set_policy(&world, |policy| {
+                policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
+            });
+        }
+        paused.release();
+        let answer = create.join().await.expect("create").expect("an answer");
+        assert!(
+            matches!(answer, ExternalSignIn::Rejected(rejection) if rejection == expected),
+            "{subject}: {answer:?}"
+        );
+        assert_eq!(links_of(&world, subject).await, 0);
+        set_policy(&world, |policy| policy.allowed_domains = None);
+    }
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// No free username: the creation tries the claims' name, then names with a suffix (none fit a
+/// five-character policy), and answers "try again" with nothing written (O53).
+async fn exhausted_usernames_answer_try_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_with(db, UsernamePolicy::new(4, 5, "-_")).await;
+    world
+        .db
+        .execute_sql("UPDATE aster_forge_auth_accounts SET username = 'alice' WHERE id = 1")
+        .await
+        .expect("alice taken");
+    assert!(matches!(
+        finish(&world, &profile("u1", Some("erin@mail.example"), true)).await,
+        ExternalSignIn::Rejected(ExternalRejection::TryAgain)
+    ));
+    assert!(world.product.0.created.lock().expect("created").is_empty());
+    assert_eq!(links_of(&world, "u1").await, 0);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -679,7 +961,14 @@ async fn contract(backend: Backend) {
     Box::pin(a_vouched_address_creates_the_account(backend)).await;
     Box::pin(a_new_identity_is_judged(backend)).await;
     Box::pin(a_linked_identity_is_judged(backend)).await;
+    Box::pin(a_linked_identity_of_an_unavailable_account_is_refused(
+        backend,
+    ))
+    .await;
     Box::pin(a_callback_is_taken_once_in_its_browser(backend)).await;
+    Box::pin(the_creation_judges_again(backend)).await;
+    Box::pin(a_taken_address_is_judged_again(backend)).await;
+    Box::pin(exhausted_usernames_answer_try_again(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -695,6 +984,7 @@ async fn postgres_sign_in() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::Postgres)).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -702,4 +992,5 @@ async fn postgres_sign_in() {
 async fn mysql_sign_in() {
     contract(Backend::MySql).await;
     Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
+    Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::MySql)).await;
 }

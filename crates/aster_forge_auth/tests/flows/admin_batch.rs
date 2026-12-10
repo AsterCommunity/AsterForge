@@ -1,7 +1,7 @@
 //! Administrative batches (47, 2026-12-10): all or nothing, in the canonical order, and two
 //! renames to one name at once.
 
-use aster_forge_auth::accounts::{AccountStatus, AccountStore, EmailStanding};
+use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_auth::flows::{AdminOutcome, FlowError, OtherWaysIn};
 use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
 use aster_forge_validation::identity::username::UsernamePolicy;

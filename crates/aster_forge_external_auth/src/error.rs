@@ -195,6 +195,11 @@ pub enum ExternalAuthFieldProblem {
     NotMicrosoftIssuerPath,
     /// A Microsoft tenant is not `common`, `organizations`, `consumers` or a tenant ID.
     NotMicrosoftTenant,
+    /// A Microsoft tenant must be one tenant's ID, not `common`, `organizations` or `consumers`.
+    NotSingleTenant,
+    /// A Microsoft tenant ID differs from the tenant the provider is configured with (or the
+    /// provider is configured for several tenants).
+    NotConfiguredTenant,
     /// A stored JSON document does not decode. Only the position is kept: the decoder's message
     /// can quote the stored value.
     NotJson {
@@ -248,6 +253,13 @@ impl fmt::Display for ExternalAuthFieldProblem {
             Self::NotMicrosoftTenant => {
                 formatter.write_str("must be common, organizations, consumers or a tenant ID")
             }
+            Self::NotSingleTenant => {
+                formatter.write_str("must be a tenant ID, not common, organizations or consumers")
+            }
+            Self::NotConfiguredTenant => formatter.write_str(
+                "must be the tenant ID the provider is configured with; configure the provider \
+                 with that single tenant",
+            ),
             Self::NotJson { line, column } => {
                 write!(
                     formatter,

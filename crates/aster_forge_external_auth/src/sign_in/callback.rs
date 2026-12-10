@@ -1,6 +1,6 @@
 //! Deciding a callback with the profile the driver returned: [`ExternalFlows::finish_callback`].
 
-use aster_forge_auth::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
+use aster_forge_auth::accounts::{Account, AccountLock, EmailStanding};
 use aster_forge_auth::sign_in::FirstFactor;
 use aster_forge_auth::stage::{Holder, Identity, NoAccount, Open, Provider};
 use aster_forge_auth::{AuthConnection, AuthTxn};
@@ -170,20 +170,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         {
             return self.linked(flow, &identity, &claims, context).await;
         }
-        let owner = match &claims.email {
-            Some(email) => {
-                self.stores
-                    .accounts
-                    .find_by_email_in(&self.stores.db, email)
-                    .await?
-            }
-            None => None,
-        };
         let hooks = &self.hooks;
         let judged = with_transaction_retry(
             &AuthConnection::new(&self.stores.db),
             &self.retry,
-            |Attempt { txn, .. }| Box::pin(self.judge_in(txn, flow, &claims, owner.as_ref())),
+            |Attempt { txn, .. }| Box::pin(self.judge_in(txn, flow, &claims)),
             |error: &ExternalFlowError<H::Error>| {
                 error.is_retryable(|hook| hooks.is_retryable(hook))
             },
@@ -230,7 +221,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 ExternalRejection::AccountUnavailable,
             ));
         };
-        if !may_sign_in(held.account()) {
+        if !held.account().may_sign_in() {
             return Ok(ExternalSignIn::Rejected(
                 ExternalRejection::AccountUnavailable,
             ));
@@ -285,14 +276,13 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         })
     }
 
-    /// A new identity, judged under the provider's lock (`owner`: the live account with the
-    /// reported address, looked up before the transaction).
+    /// A new identity, judged under the provider's lock: the address ([`vouched`]), then its
+    /// owner ([`owned`], read after the lock), then whether the provider creates the account.
     async fn judge_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
         flow: &LoginFlow,
         claims: &Claims<'_>,
-        owner: Option<&Account>,
     ) -> Result<Judged, ExternalFlowError<H::Error>> {
         let auth = auth.advance::<Provider>();
         let Some(policy) = self.policy_in(&auth, flow).await? else {
@@ -300,32 +290,25 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 ExternalRejection::ProviderUnavailable,
             )));
         };
-        let Some(email) = &claims.email else {
-            return self
-                .pending_in(&auth, flow, claims, Pending::Verify)
-                .await
-                .map(Judged::Answer);
-        };
-        if !policy.admits(email) {
-            return Ok(Judged::Answer(ExternalSignIn::Rejected(
-                ExternalRejection::DomainNotAllowed,
-            )));
-        }
-        let evidence = policy.evidence(claims.profile, email);
-        if evidence == Evidence::None {
-            return self
-                .pending_in(&auth, flow, claims, Pending::Verify)
-                .await
-                .map(Judged::Answer);
-        }
-        if let Some(owner) = owner {
-            if matches!(owner.standing(), EmailStanding::AwaitingClaim) {
-                return Ok(Judged::Answer(ExternalSignIn::Rejected(
-                    ExternalRejection::AskYourAdministrator,
-                )));
+        let (email, evidence) = match vouched(&policy, claims) {
+            Ok(vouched) => vouched,
+            Err(verdict) => {
+                return self
+                    .answer_in(&auth, flow, claims, verdict)
+                    .await
+                    .map(Judged::Answer);
             }
+        };
+        // After the provider's lock, the transaction's first read: an account an administrator
+        // prepared under the provider's exclusive lock (K9) is seen.
+        if let Some(owner) = self
+            .stores
+            .accounts
+            .find_by_email_in(&auth.transaction(), email)
+            .await?
+        {
             return self
-                .pending_in(&auth, flow, claims, Pending::Link)
+                .answer_in(&auth, flow, claims, owned(&owner, evidence))
                 .await
                 .map(Judged::Answer);
         }
@@ -337,9 +320,30 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         match policy.account_creation {
             AccountCreation::Immediate => Ok(Judged::Create(evidence)),
             AccountCreation::AfterMailConfirmation => self
-                .pending_in(&auth, flow, claims, Pending::Verify)
+                .answer_in(
+                    &auth,
+                    flow,
+                    claims,
+                    Verdict::Pending(Pending::Verify, evidence),
+                )
                 .await
                 .map(Judged::Answer),
+        }
+    }
+
+    /// The answer of `verdict`: a refusal, or the pending flow it leaves.
+    pub(super) async fn answer_in<S: Holder>(
+        &self,
+        auth: &AuthTxn<'_, Provider, S>,
+        flow: &LoginFlow,
+        claims: &Claims<'_>,
+        verdict: Verdict,
+    ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
+        match verdict {
+            Verdict::Refused(rejection) => Ok(ExternalSignIn::Rejected(rejection)),
+            Verdict::Pending(pending, evidence) => {
+                self.pending_in(auth, flow, claims, pending, evidence).await
+            }
         }
     }
 
@@ -357,14 +361,19 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         Ok(policy.filter(|policy| policy.enabled))
     }
 
-    /// Writes the pending flow of `claims` for `pending` (a fresh 256-bit key nobody else locks,
-    /// so after the provider's lock), from the consumed login flow.
-    pub(super) async fn pending_in<S: Holder>(
+    /// Writes the pending flow of `claims` for `pending`, from the consumed login flow: the
+    /// address only when the provider vouches for it (`evidence`, judged under its lock), never
+    /// from the raw verified flag. The insert is the transaction's last write, after the
+    /// provider's lock; the other lockers of the pending-flow rows and ranges (the expiry sweep,
+    /// committing per statement, and the mail step under the provider's shared lock) never wait
+    /// on the provider, a username claim or an account, so no cycle forms (K8 keeps it so).
+    async fn pending_in<S: Holder>(
         &self,
         auth: &AuthTxn<'_, Provider, S>,
         flow: &LoginFlow,
         claims: &Claims<'_>,
         pending: Pending,
+        evidence: Evidence,
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
         let token = random_token();
         let identity = PendingIdentity {
@@ -373,7 +382,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             provider_email: claims
                 .email
                 .as_ref()
-                .filter(|_| claims.profile.email_verified)
+                .filter(|_| evidence != Evidence::None)
                 .map(NormalizedEmail::as_str),
             display_name: claims.profile.display_name.as_deref(),
             preferred_username: claims.profile.preferred_username.as_deref(),
@@ -405,12 +414,40 @@ pub(super) enum Pending {
     Verify,
 }
 
-/// Whether a linked account may sign in through its provider: active, and not awaiting
-/// activation or a claim.
-fn may_sign_in(account: &Account) -> bool {
-    account.status() == AccountStatus::Active
-        && !matches!(
-            account.standing(),
-            EmailStanding::AwaitingActivation | EmailStanding::AwaitingClaim
-        )
+/// A new identity's answer that creates nothing.
+pub(super) enum Verdict {
+    /// Refused.
+    Refused(ExternalRejection),
+    /// A pending flow, with what the provider's claims vouch for its address.
+    Pending(Pending, Evidence),
+}
+
+/// The address a new identity reports, judged under the provider's lock: no address, or one the
+/// provider doesn't vouch for, goes to the mail step; one outside the domain list is refused.
+/// `Ok`: the address and how much the provider vouches for it. The judgement and the creation
+/// that finds the address taken (`create_in`) both decide with it, then with [`owned`].
+pub(super) fn vouched<'c>(
+    policy: &ProviderPolicy,
+    claims: &'c Claims<'_>,
+) -> Result<(&'c NormalizedEmail, Evidence), Verdict> {
+    let Some(email) = &claims.email else {
+        return Err(Verdict::Pending(Pending::Verify, Evidence::None));
+    };
+    if !policy.admits(email) {
+        return Err(Verdict::Refused(ExternalRejection::DomainNotAllowed));
+    }
+    match policy.evidence(claims.profile, email) {
+        Evidence::None => Err(Verdict::Pending(Pending::Verify, Evidence::None)),
+        evidence => Ok((email, evidence)),
+    }
+}
+
+/// A vouched address another account has (`owner`, read after the provider's lock): its owner
+/// signs in and links; one awaiting a claim is the administrator's to hand over.
+pub(super) fn owned(owner: &Account, evidence: Evidence) -> Verdict {
+    if matches!(owner.standing(), EmailStanding::AwaitingClaim) {
+        Verdict::Refused(ExternalRejection::AskYourAdministrator)
+    } else {
+        Verdict::Pending(Pending::Link, evidence)
+    }
 }
