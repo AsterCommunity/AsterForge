@@ -15,7 +15,7 @@ use crate::{
     wire::multistatus::DavMultiStatusError,
     wire::response::DavResponse,
     wire::xml::DavXmlError,
-    wire::xml::response::{DavErrorCondition, dav_error_element},
+    wire::xml::response::dav_error_element,
 };
 
 mod children;
@@ -138,6 +138,12 @@ pub enum DavMutationStepError {
     /// every lock of a COPY step is the destination's. For a MOVE, a refusal checked at the source
     /// or at its parent (which loses a member, §7.4) is the source's, any other the destination's.
     Locked(DavLockRefusal),
+    /// The step would exceed the principal's storage quota: 507 with `DAV:quota-not-exceeded`
+    /// ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6) names COPY and MOVE).
+    QuotaExceeded {
+        /// Side of the step whose resource would exceed the quota.
+        role: DavMutationTargetRole,
+    },
     /// The commit failed with a concrete resource status.
     Status {
         /// Side of the step whose resource failed.
@@ -166,7 +172,10 @@ impl DavMutationStepError {
         role: DavMutationTargetRole,
         error: &crate::ports::backend::DavBackendError,
     ) -> Self {
-        Self::status(role, backend_status(error.kind).as_u16())
+        match error.kind {
+            DavBackendErrorKind::QuotaExceeded => Self::QuotaExceeded { role },
+            kind => Self::status(role, backend_status(kind).as_u16()),
+        }
     }
 
     /// The failure of a step of `operation`, reported under the URL of its side.
@@ -192,6 +201,7 @@ impl DavMutationStepError {
                     }
                 }
             }
+            Self::QuotaExceeded { role } => DavMutationFailure::quota_exceeded(path(role)),
             Self::Status { role, status } => DavMutationFailure::status(path(role), status),
         }
     }
@@ -226,7 +236,7 @@ const fn backend_status(kind: DavBackendErrorKind) -> StatusCode {
         DavBackendErrorKind::NotFound => StatusCode::NOT_FOUND,
         DavBackendErrorKind::Forbidden => StatusCode::FORBIDDEN,
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
-        DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
+        DavBackendErrorKind::QuotaExceeded => StatusCode::INSUFFICIENT_STORAGE,
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
@@ -542,16 +552,12 @@ fn direct_failure_response(
 ) -> Result<DavResponse, DavMutationComposeError> {
     let status =
         StatusCode::from_u16(failure.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    if let Some(lock_path) = failure.lock_path() {
-        return xml_document_response(
-            status,
-            &dav_error_element(&DavErrorCondition::LockTokenSubmitted {
-                href: crate::path::href_for_dav_path(prefix, lock_path),
-            }),
-        )
-        .map_err(Into::into);
+    match failure.error_condition(prefix) {
+        Some(condition) => {
+            xml_document_response(status, &dav_error_element(&condition)).map_err(Into::into)
+        }
+        None => Ok(no_store_empty_response(status)),
     }
-    Ok(no_store_empty_response(status))
 }
 
 /// Failure while composing the final recursive mutation response.

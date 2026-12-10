@@ -275,7 +275,7 @@ fn method_parser_recognizes_webdav_extensions() {
     );
     assert_eq!(
         DavMethod::Patch.operation(),
-        aster_forge_webdav::ports::event::DavOperation::Patch
+        aster_forge_webdav::observe::DavOperation::Patch
     );
 }
 

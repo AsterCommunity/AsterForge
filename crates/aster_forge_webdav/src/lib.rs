@@ -31,6 +31,7 @@
 
 pub mod discovery;
 pub mod methods;
+pub mod observe;
 pub mod path;
 pub mod ports;
 #[cfg(feature = "test-support")]

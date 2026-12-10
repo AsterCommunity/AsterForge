@@ -51,11 +51,9 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
             .checked_add(page.entries.len())
             .is_none_or(|count| count > limits.maximum_directory_entries)
         {
-            return Err(DavDirectoryReadError::Backend(
-                crate::ports::backend::DavBackendError::new(
-                    DavBackendErrorKind::InsufficientStorage,
-                ),
-            ));
+            // More members than the walk may hold: a traversal bound, which stops the walk as
+            // a page limit does.
+            return Err(DavDirectoryReadError::PageLimitExceeded);
         }
         for entry in page.entries {
             let is_collection = entry.metadata().is_dir();
@@ -250,11 +248,7 @@ pub(super) fn record_directory_read_failure(
 ) {
     match error {
         DavDirectoryReadError::Cancelled => *stop = Some(DavMutationStop::Cancelled),
-        DavDirectoryReadError::Backend(error)
-            if error.kind == DavBackendErrorKind::InsufficientStorage =>
-        {
-            *stop = Some(DavMutationStop::InsufficientStorage);
-        }
+
         DavDirectoryReadError::PageLimitExceeded
         | DavDirectoryReadError::InvalidLimit
         | DavDirectoryReadError::InvalidPage(_) => {

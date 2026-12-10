@@ -789,22 +789,21 @@ impl DavMutationPort for ProductMutationPort {
 `mutation_outcome_response` 统一生成 DELETE 204、COPY/MOVE 201/204、partial 207，以及在尚无
 resource failure 时的 507/500；Drive 一类产品 adapter 不再维护自己的递归 status composer。
 
-## Backend 与事件
+## Backend 与观测
 
-产品应把已认证、已限定 workspace 的 adapter 交给协议层。backend 调用必须同步完成影响协议正确性的操作；quota、blob 引用、lock 持久化和必要的缓存失效不能依赖事件补写。
+产品应把已认证、已限定 workspace 的 adapter 交给协议层。backend 调用必须同步完成影响协议正确性的操作；quota、blob 引用、lock 持久化和必要的缓存失效不能依赖观测补写。
 
-`DavEventSink` 只观察已经完成的协议操作，适合 tracing、metrics、审计适配和通知。事件使用 transport-neutral `u16` 状态码，不包含请求正文、凭据、lock token 或 object key。
+`observe` 模块只提供观测用的值类型（`DavEvent`、`DavOperation`、`DavEventOutcome`、`DavOperationObservations`、`DavStreamOutcome`、`DavProtocolFailureClass`），它不是 port：Forge 不发事件，也不调用产品的任何 sink。请求由产品的 handler 分派，所以由产品在请求结束时用 `DavEvent::completed(..)` 组装事件，再交给自己的 tracing、metrics 或审计。事件使用 transport-neutral `u16` 状态码，不包含请求正文、凭据、lock token 或 object key。
 
-`DavOperationObservations` 中的 `None` 表示未采集，`Some(0)` 表示已采集且计数为零。`DavStreamOutcome` 区分 completed、cancelled、response start 前失败和 response start 后部分传输失败；默认接口不会为每个 chunk 发布事件。
+`DavOperationObservations` 中的 `None` 表示未采集，`Some(0)` 表示已采集且计数为零。`DavStreamOutcome` 区分 completed、cancelled、response start 前失败和 response start 后部分传输失败。按块统计传输量时，产品在交给 `put` / `patch` 的 `body_stream` 上 `inspect` 每个 chunk，仍是 O(chunk)。
 
-sink 可以返回 `DavObservationError`，但调用边界必须使用 `publish_non_authoritative`。observer 缺失、返回错误或 panic 都会被吞掉，不能改变协议响应、quota、transaction、blob refcount、lock persistence、必要 audit 或缓存正确性。
-
-`DavEventSink::publish` 是同步的快速提交边界，不执行阻塞 I/O。需要异步处理时，产品 sink 必须使用 `try_send` 一类非阻塞操作把事件提交到产品拥有的有界队列，并自行决定队列满时丢弃、合并或计数；Forge 不为每个请求创建线程，也不隐式复制事件。违反该契约的阻塞 sink 会占用当前调用线程。
+产品自己的 sink 不能改变协议响应、quota、transaction、blob refcount、lock persistence、必要 audit 或缓存正确性；需要异步处理时用非阻塞的有界队列。
 
 ## 错误边界
 
 - 协议输入错误使用 `DavProtocolError`，由 transport adapter 映射为 WebDAV 状态码和响应。
 - 产品 adapter 把业务错误压缩为 `DavBackendErrorKind`；详细错误和产品文案留在产品日志与 API 边界。
+- 配额超限用 `DavBackendErrorKind::QuotaExceeded`：PUT、PATCH、MKCOL 回 507，并带 `<D:error><D:quota-not-exceeded/></D:error>`；COPY/MOVE 的某一步用 `DavMutationStepError::from_backend` 报告时，在 207 对应成员的条目里带同一个前置条件，失败的是请求本身时就是这个 507（[RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)）。没有「物理存储已满」的 kind（`DAV:sufficient-disk-space`）：目前没有 backend 能把它和其他失败区分开。
 - `DavReportPlanError` 区分未知 REPORT QName 与已知但当前资源未开放的 REPORT；产品通过
   `DavReportErrorResponsePolicy` 选择这两类错误的状态码、文案和响应 envelope，XML 错误仍由
   Forge 按协议分类生成响应。

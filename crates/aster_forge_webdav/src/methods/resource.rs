@@ -271,7 +271,16 @@ pub struct DavMutationResponseError;
 pub struct DavMutationFailure {
     path: DavPath,
     status: u16,
-    lock_path: Option<DavPath>,
+    condition: Option<FailureCondition>,
+}
+
+/// The precondition a failure names in its `DAV:error` body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FailureCondition {
+    /// `DAV:lock-token-submitted` with the lock root (RFC 4918 §16).
+    LockTokenSubmitted(DavPath),
+    /// `DAV:quota-not-exceeded` (RFC 4331 §6).
+    QuotaNotExceeded,
 }
 
 impl DavMutationFailure {
@@ -281,7 +290,18 @@ impl DavMutationFailure {
         Self {
             path,
             status: StatusCode::LOCKED.as_u16(),
-            lock_path: Some(lock_path),
+            condition: Some(FailureCondition::LockTokenSubmitted(lock_path)),
+        }
+    }
+
+    /// Creates a failure of a resource whose change would exceed the storage quota: 507 with
+    /// `DAV:quota-not-exceeded` ([RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)).
+    #[must_use]
+    pub fn quota_exceeded(path: DavPath) -> Self {
+        Self {
+            path,
+            status: StatusCode::INSUFFICIENT_STORAGE.as_u16(),
+            condition: Some(FailureCondition::QuotaNotExceeded),
         }
     }
 
@@ -291,7 +311,7 @@ impl DavMutationFailure {
         Self {
             path,
             status,
-            lock_path: None,
+            condition: None,
         }
     }
 
@@ -310,17 +330,30 @@ impl DavMutationFailure {
     /// Returns the lock root whose token was not submitted, when applicable.
     #[must_use]
     pub fn lock_path(&self) -> Option<&DavPath> {
-        self.lock_path.as_ref()
+        match &self.condition {
+            Some(FailureCondition::LockTokenSubmitted(lock_path)) => Some(lock_path),
+            Some(FailureCondition::QuotaNotExceeded) | None => None,
+        }
+    }
+
+    /// The `DAV:error` precondition of this failure, with hrefs under `prefix`.
+    pub(crate) fn error_condition(&self, prefix: &str) -> Option<DavErrorCondition> {
+        self.condition.as_ref().map(|condition| match condition {
+            FailureCondition::LockTokenSubmitted(lock_path) => {
+                DavErrorCondition::LockTokenSubmitted {
+                    href: href_for_dav_path(prefix, lock_path),
+                }
+            }
+            FailureCondition::QuotaNotExceeded => DavErrorCondition::QuotaNotExceeded,
+        })
     }
 
     /// Converts this typed failure into the shared Multi-Status response grammar.
     #[must_use]
     pub fn to_multistatus_item(&self, prefix: &str) -> DavMultiStatusItem {
         let item = DavMultiStatusItem::status(href_for_dav_path(prefix, &self.path), self.status);
-        match &self.lock_path {
-            Some(lock_path) => item.with_error(DavErrorCondition::LockTokenSubmitted {
-                href: href_for_dav_path(prefix, lock_path),
-            }),
+        match self.error_condition(prefix) {
+            Some(condition) => item.with_error(condition),
             None => item,
         }
     }
