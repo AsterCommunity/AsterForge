@@ -483,7 +483,7 @@ macro_rules! define_config_registry {
 ///     }
 /// }
 /// fn main() {
-///     let _ = product::auth::AUTH::keys::PEPPER_ROTATION.key();
+///     let _ = product::auth::PEPPER_ROTATION.key();
 /// }
 /// ```
 ///
@@ -504,6 +504,50 @@ macro_rules! define_config_registry {
 /// }
 /// fn main() {
 ///     let _ = product::auth::PEPPER_ROTATION.key();
+/// }
+/// ```
+///
+/// Nor is it reached through the module the macro puts it in, which only the declaring module
+/// sees:
+///
+/// ```compile_fail,E0603
+/// mod product {
+///     aster_forge_config::define_config_registry! {
+///         pub static REGISTRY: ConfigRegistry<Product> = [auth::AUTH];
+///     }
+///     pub mod auth {
+///         use super::Product;
+///         aster_forge_config::define_config_group! {
+///             pub const AUTH: ConfigGroup<Product>;
+///             const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
+///         }
+///     }
+/// }
+/// fn main() {
+///     let _ = product::auth::AUTH::keys::PEPPER_ROTATION.key();
+/// }
+/// ```
+///
+/// (the declaring module reaches it there:)
+///
+/// ```
+/// mod product {
+///     aster_forge_config::define_config_registry! {
+///         pub static REGISTRY: ConfigRegistry<Product> = [auth::AUTH];
+///     }
+///     pub mod auth {
+///         use super::Product;
+///         aster_forge_config::define_config_group! {
+///             pub const AUTH: ConfigGroup<Product>;
+///             const PEPPER_ROTATION: bool = ("pepper_rotation", || false);
+///         }
+///         pub fn pepper_rotation_key() -> &'static str {
+///             AUTH::keys::PEPPER_ROTATION.key()
+///         }
+///     }
+/// }
+/// fn main() {
+///     let _ = product::auth::pepper_rotation_key();
 /// }
 /// ```
 ///

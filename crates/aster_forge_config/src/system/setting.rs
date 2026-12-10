@@ -336,6 +336,23 @@ impl SettingValue for StringList {
 /// # fn main() {}
 /// ```
 ///
+/// (given a token, the same call compiles there:)
+///
+/// ```
+/// use aster_forge_config::system::ConfigKey;
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+/// }
+/// aster_forge_config::define_config_group! {
+///     pub const SETTINGS: ConfigGroup<Product>;
+///     pub const SITE_NAME: String = ("site_name", String::new);
+/// }
+/// const fn shadow(token: &SETTINGS::GroupToken) -> ConfigKey<String, Product> {
+///     ConfigKey::__declare(token, "site_name", String::new)
+/// }
+/// # fn main() {}
+/// ```
+///
 /// Not in a module inside it:
 ///
 /// ```compile_fail,E0423
@@ -351,6 +368,26 @@ impl SettingValue for StringList {
 ///     use super::ConfigKey;
 ///     pub const SHADOW: ConfigKey<String, super::Product> =
 ///         ConfigKey::__declare(&super::SETTINGS::GroupToken(()), "site_name", String::new);
+/// }
+/// # fn main() {}
+/// ```
+///
+/// (given a token, the same call compiles there:)
+///
+/// ```
+/// use aster_forge_config::system::ConfigKey;
+/// aster_forge_config::define_config_registry! {
+///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+/// }
+/// aster_forge_config::define_config_group! {
+///     pub const SETTINGS: ConfigGroup<Product>;
+///     pub const SITE_NAME: String = ("site_name", String::new);
+/// }
+/// mod inner {
+///     use super::ConfigKey;
+///     pub const fn shadow(token: &super::SETTINGS::GroupToken) -> ConfigKey<String, super::Product> {
+///         ConfigKey::__declare(token, "site_name", String::new)
+///     }
 /// }
 /// # fn main() {}
 /// ```
@@ -376,7 +413,7 @@ impl SettingValue for StringList {
 /// # fn main() {}
 /// ```
 ///
-/// (the declared key, through its public path, has the same type:)
+/// (given a token, the same call compiles there: making the token is what fails above:)
 ///
 /// ```
 /// use aster_forge_config::system::ConfigKey;
@@ -391,7 +428,11 @@ impl SettingValue for StringList {
 /// }
 /// mod sibling {
 ///     use super::{ConfigKey, product};
-///     pub const SHADOW: ConfigKey<String, product::Product> = product::SITE_NAME;
+///     pub const fn shadow(
+///         token: &product::SETTINGS::GroupToken,
+///     ) -> ConfigKey<String, product::Product> {
+///         ConfigKey::__declare(token, "site_name", String::new)
+///     }
 /// }
 /// # fn main() {}
 /// ```
