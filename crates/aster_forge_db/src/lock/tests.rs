@@ -185,7 +185,7 @@ async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
         .expect("plain read");
     assert!(matches!(read, LockedOne::Found(_)));
     drop(read);
-    let unlocked = crate::transaction::begin(&second).await;
+    let unlocked = crate::transaction::begin_write(&second).await;
     let txn = unlocked.expect("a DEFERRED read holds no writer lock");
     crate::transaction::rollback(txn).await.expect("rollback");
 
@@ -198,7 +198,7 @@ async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
     .expect("touch") else {
         panic!("row 1 exists");
     };
-    let error = crate::transaction::begin(&second)
+    let error = crate::transaction::begin_write(&second)
         .await
         .expect_err("the touch holds the writer lock");
     assert_eq!(
@@ -210,7 +210,7 @@ async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
     crate::transaction::rollback(deferred)
         .await
         .expect("rollback");
-    crate::transaction::begin(&second)
+    crate::transaction::begin_write(&second)
         .await
         .expect("free after the first ended");
     first.close().await.expect("close");

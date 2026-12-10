@@ -366,7 +366,7 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 /// .await?;
 /// ```
 ///
-/// Every boundary keeps its own semantics (`with_transaction`, `with_effects`
+/// Every boundary keeps its own semantics (`with_transaction`, `with_transaction_effects`
 /// and their retry forms), so auth writes commit together with whatever else the
 /// callback writes, and its commit effects run by the outcome. Each attempt of a retry form gets
 /// a new witness. The callback never sees the raw transaction, and the witness cannot leave it.

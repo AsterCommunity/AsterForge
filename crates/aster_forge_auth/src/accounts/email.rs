@@ -63,8 +63,8 @@ impl AccountStore {
     }
 
     /// Gives the held account `address`, nothing pending: proven now when its mailbox confirmed
-    /// it (`proven`), else assumed (an administrator's change), an account awaiting activation or
-    /// a claim keeping that standing. [`AddressWrite::Taken`] when the address's unique index
+    /// it (`proven`), else assumed (an administrator's change), an account awaiting activation
+    /// keeping that standing. [`AddressWrite::Taken`] when the address's unique index
     /// refuses it: another account took it meanwhile.
     pub(crate) async fn set_email_in<H: HoldsAccount>(
         &self,
@@ -73,11 +73,8 @@ impl AccountStore {
         proven: bool,
     ) -> Result<AddressWrite> {
         let (id, at) = (held.held().id(), held.read_at());
-        let keep_awaiting = !proven
-            && matches!(
-                held.held().standing(),
-                EmailStanding::AwaitingActivation | EmailStanding::AwaitingClaim
-            );
+        let keep_awaiting =
+            !proven && matches!(held.held().standing(), EmailStanding::AwaitingActivation);
         let write = RowWrite::Email {
             address: address.as_str(),
             proven_at: proven.then_some(at),

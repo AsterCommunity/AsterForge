@@ -107,7 +107,7 @@ impl Fixture {
 
 /// Locks row `id` in a transaction of its own and keeps it until the transaction ends.
 async fn hold(db: &DatabaseConnection, id: i64) -> sea_orm::DatabaseTransaction {
-    let holder = transaction::begin(db).await.expect("begin");
+    let holder = transaction::begin_write(db).await.expect("begin");
     let LockedOne::Found(row) = Entity::find_by_id(id)
         .one_for_update(&holder)
         .await

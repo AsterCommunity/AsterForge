@@ -64,14 +64,19 @@ async fn a_writer_contends_with_a_held_writer_lock() {
         .execute_sql("CREATE TABLE t (id INTEGER PRIMARY KEY)")
         .await
         .expect("table");
-    let held = crate::transaction::begin(&holder).await.expect("begin");
+    let held = crate::transaction::begin_write(&holder)
+        .await
+        .expect("begin");
     let contender = pool(&database, 1).await;
     short_lock_waits(&contender).await.expect("short waits");
     let started = std::time::Instant::now();
-    assert_contends(crate::transaction::begin(&contender), |error| Some(error)).await;
+    assert_contends(crate::transaction::begin_write(&contender), |error| {
+        Some(error)
+    })
+    .await;
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     crate::transaction::rollback(held).await.expect("rollback");
-    let free = crate::transaction::begin(&contender)
+    let free = crate::transaction::begin_write(&contender)
         .await
         .expect("free again");
     crate::transaction::rollback(free).await.expect("rollback");

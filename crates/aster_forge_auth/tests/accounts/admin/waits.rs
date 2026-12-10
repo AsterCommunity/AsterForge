@@ -6,7 +6,7 @@ use super::*;
 
 /// An uncommitted change on `holder`, which keeps the rows it touched locked.
 async fn uncommitted(holder: &DatabaseConnection, sql: &str) -> sea_orm::DatabaseTransaction {
-    let txn = aster_forge_db::transaction::begin(holder)
+    let txn = aster_forge_db::transaction::begin_write(holder)
         .await
         .expect("begin");
     txn.execute_sql(sql).await.expect("an uncommitted change");

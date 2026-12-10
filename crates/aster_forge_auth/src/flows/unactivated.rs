@@ -4,7 +4,7 @@
 use std::num::NonZeroU32;
 
 use aster_forge_db::retry::RetryConfig;
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_db::{DatabaseErrorKind, DbError};
 
 use super::error::FlowError;
@@ -321,7 +321,7 @@ impl<H: AccountHooks> Inner<H> {
         retry: &RetryConfig,
         progress: &Progress,
     ) -> Result<Outcome, Abort<H::Error>> {
-        with_transaction_retry(
+        with_transaction_retrying(
             &AuthConnection::new(self.db()),
             retry,
             |Attempt { txn, .. }| Box::pin(self.release_in(txn, hold, progress)),

@@ -3,7 +3,7 @@
 use super::*;
 
 /// A password reset mails a link to an account awaiting activation, unchecked, assumed or
-/// proven; nothing to one awaiting a claim, a disabled one, an unknown address, an account
+/// proven; nothing to a disabled one, an unknown address, an account
 /// without a profile or one the product does not admit. Every mail is audited in the same
 /// transaction and takes one slot of the allowance; a request that mails nothing takes none.
 pub(super) async fn password_reset_rows(backend: Backend) {
@@ -14,7 +14,6 @@ pub(super) async fn password_reset_rows(backend: Backend) {
         (2, "unchecked", "active", true),
         (3, "assumed", "active", true),
         (4, "proven", "active", true),
-        (5, "awaiting_claim", "active", false),
         (6, "assumed", "disabled", false),
         (7, "assumed", "active", false),
         (8, "assumed", "active", false),
@@ -94,7 +93,7 @@ pub(super) async fn activation_rows(backend: Backend) {
     seed(&world.db, 2, "awaiting_activation", "active").await;
     seed(&world.db, 3, "assumed", "active").await;
     seed(&world.db, 4, "proven", "active").await;
-    seed(&world.db, 5, "awaiting_claim", "active").await;
+    seed(&world.db, 5, "unchecked", "active").await;
     seed(&world.db, 6, "awaiting_activation", "disabled").await;
     deliver(
         &world,

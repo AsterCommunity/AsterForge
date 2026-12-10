@@ -1,7 +1,8 @@
-//! `with_effects`: effects are applied exactly once with the real outcome.
+//! `with_transaction_effects`: effects are applied exactly once with the real outcome.
 
 use super::super::{
-    Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
+    Attempt, TransactionEffects, TransactionOutcome, with_transaction_effects,
+    with_transaction_effects_retrying,
 };
 use super::rollback_failure::{FAILING_COMMIT, FAILING_ROLLBACK};
 use super::{ProductError, count_rows, sqlite_db};
@@ -81,7 +82,7 @@ async fn commit_applies_effects_once_with_committed_outcome() {
     let db = items_db().await;
     let (effects, sink) = Recorder::new();
 
-    let value = with_effects(&db, effects, async |txn, effects| {
+    let value = with_transaction_effects(&db, effects, async |txn, effects| {
         insert_on(txn, effects, 1).await?;
         Ok::<_, DbError>("done")
     })
@@ -104,7 +105,7 @@ async fn callback_error_keeps_effects_recorded_before_it_and_reports_rollback() 
     let db = items_db().await;
     let (effects, sink) = Recorder::new();
 
-    let error = with_effects(&db, effects, async |txn, effects| {
+    let error = with_transaction_effects(&db, effects, async |txn, effects| {
         insert_on(txn, effects, 1)
             .await
             .map_err(ProductError::from)?;
@@ -138,7 +139,7 @@ async fn deferred_key_failure_at_commit_finishes_effects_as_rolled_back() {
     .expect("schema should be created");
     let (effects, sink) = Recorder::new();
 
-    let error = with_effects(&db, effects, async |txn, effects| {
+    let error = with_transaction_effects(&db, effects, async |txn, effects| {
         txn.execute_sql("INSERT INTO child VALUES (7, 99)")
             .await
             .map_err(DbError::from)?;
@@ -161,7 +162,7 @@ async fn deferred_key_failure_at_commit_finishes_effects_as_rolled_back() {
 #[tokio::test]
 async fn unclassified_commit_failure_is_reported_to_effects_as_unknown() {
     let (effects, sink) = Recorder::new();
-    let error = with_effects(&FAILING_COMMIT, effects, async |_txn, effects| {
+    let error = with_transaction_effects(&FAILING_COMMIT, effects, async |_txn, effects| {
         effects.record(3);
         Ok::<_, DbError>(())
     })
@@ -185,7 +186,7 @@ async fn begin_failure_reports_rollback_without_running_the_callback() {
     let (effects, sink) = Recorder::new();
     let mut ran = false;
 
-    let error = with_effects(&db, effects, async |_txn, effects| {
+    let error = with_transaction_effects(&db, effects, async |_txn, effects| {
         ran = true;
         effects.record(1);
         Ok::<_, DbError>(())
@@ -207,7 +208,7 @@ async fn begin_failure_reports_rollback_without_running_the_callback() {
 #[tokio::test]
 async fn rollback_failure_keeps_the_callback_error_and_reports_rollback() {
     let (effects, sink) = Recorder::new();
-    let error = with_effects(&FAILING_ROLLBACK, effects, async |_txn, effects| {
+    let error = with_transaction_effects(&FAILING_ROLLBACK, effects, async |_txn, effects| {
         effects.record(5);
         Err::<(), _>(ProductError::Validation("original failure"))
     })
@@ -230,7 +231,7 @@ async fn composed_steps_share_one_transaction_and_one_collector() {
 
     // A later failure undoes every composed step.
     let (effects, sink) = Recorder::new();
-    let error = with_effects(&db, effects, async |txn, effects| {
+    let error = with_transaction_effects(&db, effects, async |txn, effects| {
         insert_on(txn, effects, 1).await?;
         insert_on(txn, effects, 2).await?;
         // Duplicate primary key: the third step fails.
@@ -250,7 +251,7 @@ async fn composed_steps_share_one_transaction_and_one_collector() {
 
     // Without the failure every step commits together.
     let (effects, sink) = Recorder::new();
-    with_effects(&db, effects, async |txn, effects| {
+    with_transaction_effects(&db, effects, async |txn, effects| {
         insert_on(txn, effects, 1).await?;
         insert_on(txn, effects, 2).await
     })
@@ -273,12 +274,16 @@ async fn dropping_before_the_transaction_ends_logs_and_skips_effects() {
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     logs.capture_future(async {
         let entered = tokio::sync::Notify::new();
-        let mut future = Box::pin(with_effects(&db, effects, async |_txn, effects| {
-            effects.record(1);
-            entered.notify_one();
-            std::future::pending::<()>().await;
-            Ok::<_, DbError>(())
-        }));
+        let mut future = Box::pin(with_transaction_effects(
+            &db,
+            effects,
+            async |_txn, effects| {
+                effects.record(1);
+                entered.notify_one();
+                std::future::pending::<()>().await;
+                Ok::<_, DbError>(())
+            },
+        ));
         tokio::select! {
             result = &mut future => panic!("unexpected completion: {result:?}"),
             () = entered.notified() => {}
@@ -296,7 +301,7 @@ async fn dropping_before_the_transaction_ends_logs_and_skips_effects() {
     // The dropped transaction released the single SQLite writer connection.
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        with_effects(&db, Recorder::new().0, async |_txn, _effects| {
+        with_transaction_effects(&db, Recorder::new().0, async |_txn, _effects| {
             Ok::<_, DbError>(())
         }),
     )
@@ -326,11 +331,15 @@ async fn dropping_while_effects_are_applied_logs_the_outcome() {
         let effects = StallingEffects {
             entered: Arc::clone(&entered),
         };
-        let mut future = Box::pin(with_effects(&db, effects, async |txn, _effects| {
-            txn.execute_sql("INSERT INTO transaction_items (id) VALUES (1);")
-                .await
-                .map_err(DbError::from)
-        }));
+        let mut future = Box::pin(with_transaction_effects(
+            &db,
+            effects,
+            async |txn, _effects| {
+                txn.execute_sql("INSERT INTO transaction_items (id) VALUES (1);")
+                    .await
+                    .map_err(DbError::from)
+            },
+        ));
         tokio::select! {
             result = &mut future => panic!("unexpected completion: {result:?}"),
             () = entered.notified() => {}
@@ -361,7 +370,7 @@ async fn diagnostics_record_the_caller_and_outcome() {
     let mut caller_line = 0;
     logs.capture_future(async {
         caller_line = line!() + 1;
-        with_effects(&db, Recorder::new().0, async |_txn, _effects| {
+        with_transaction_effects(&db, Recorder::new().0, async |_txn, _effects| {
             Ok::<_, DbError>(())
         })
         .await
@@ -381,7 +390,7 @@ async fn diagnostics_record_the_caller_and_outcome() {
 fn the_returned_future_is_send_for_send_inputs() {
     fn assert_send<T: Send>(_: &T) {}
     let db = sea_orm::DatabaseConnection::default();
-    let future = with_effects(&db, Recorder::new().0, async |_txn, _effects| {
+    let future = with_transaction_effects(&db, Recorder::new().0, async |_txn, _effects| {
         Ok::<_, DbError>(())
     });
     assert_send(&future);
@@ -402,7 +411,7 @@ async fn retry_finishes_every_attempt_with_its_own_outcome() {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let mut next_id = 0;
 
-    let value = with_effects_retry(
+    let value = with_transaction_effects_retrying(
         &db,
         &retry_config(3),
         || Recorder {
@@ -459,7 +468,7 @@ async fn retry_exhausted_returns_the_last_error_after_finishing_each_attempt() {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let mut attempts = 0;
 
-    let error = with_effects_retry(
+    let error = with_transaction_effects_retrying(
         &db,
         &retry_config(1),
         || Recorder {
@@ -502,7 +511,7 @@ async fn retry_does_not_rerun_errors_the_product_did_not_select() {
     let sink = Arc::new(Mutex::new(Vec::new()));
     let mut attempts = 0;
 
-    let error = with_effects_retry(
+    let error = with_transaction_effects_retrying(
         &db,
         &retry_config(3),
         || Recorder {

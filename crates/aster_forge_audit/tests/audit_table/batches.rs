@@ -51,7 +51,7 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
         "the retry created nothing and changed nothing"
     );
 
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     let outcome = store
         .at(at(950, 0))
         .create_many_in(&txn, requests.clone())
@@ -174,7 +174,7 @@ pub(super) async fn a_conflicting_batch_is_refused_or_separated(backend: Backend
     let mut expected = vec![first];
     for (index, requests) in batches.iter().cloned().enumerate() {
         // In a product transaction, lent as a `TransactionRef` (no savepoint possible).
-        let txn = transaction::begin(&db).await.expect("begin");
+        let txn = transaction::begin_write(&db).await.expect("begin");
         let product = store
             .at(at(5, 0))
             .create_in(&txn, request("product.write"))
@@ -279,7 +279,7 @@ pub(super) async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Ba
     assert_eq!(batch_entries(outcome), 6_000);
     assert_eq!(count_rows(&db, TABLE).await, 6_000, "nothing new");
 
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     let outcome = store
         .create_many_in(&txn, above_every_bind_limit("in-transaction"))
         .await

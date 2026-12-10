@@ -100,7 +100,7 @@ pub(super) async fn invalid_names_are_refused_on_every_backend(backend: Backend)
                 .await
                 .map(AuditLogCreateOutcome::into_entry)
                 .expect_err("refused");
-            let txn = transaction::begin(&db).await.expect("begin");
+            let txn = transaction::begin_write(&db).await.expect("begin");
             let batch = store
                 .create_many_in(&txn, vec![request("valid"), record])
                 .await
@@ -161,7 +161,7 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
             matches!(error, AuditLogStoreError::AfterInsert(StampError::Clock(p)) if p == problem),
             "{outside}: {error:?}"
         );
-        let txn = transaction::begin(&db).await.expect("begin");
+        let txn = transaction::begin_write(&db).await.expect("begin");
         let error = store
             .create_many_in(&txn, vec![request("range.out")])
             .await
@@ -218,7 +218,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
         );
         returned.push(entry);
     }
-    let txn = transaction::begin(&db).await.expect("begin");
+    let txn = transaction::begin_write(&db).await.expect("begin");
     let in_txn = store
         .at(at(5, 7) + sub_micro)
         .create_in(&txn, request("returned"))

@@ -31,7 +31,7 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
             AuditLogCreateOutcome::AlreadyPresent(created.clone()),
             "a retry at {retried_at} is the same entry"
         );
-        let txn = transaction::begin(&db).await.expect("begin");
+        let txn = transaction::begin_write(&db).await.expect("begin");
         assert_eq!(
             store
                 .create_in(&txn, retry)
@@ -96,7 +96,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             .expect("a replay");
         assert_eq!((outcome.entries, outcome.key_conflicts), (1, 1));
         let stored = count_rows(&db, TABLE).await;
-        let txn = transaction::begin(&db).await.expect("begin");
+        let txn = transaction::begin_write(&db).await.expect("begin");
         let error = store
             .create_many_in(&txn, vec![request("other"), different])
             .await
@@ -344,7 +344,7 @@ fn serialization_failure(error: AuditLogStoreError) {
 /// committed), asserted as `MySQL`'s default.
 #[cfg(feature = "database-container-tests")]
 async fn repeatable_read(db: &DatabaseConnection) -> sea_orm::DatabaseTransaction {
-    let txn = transaction::begin(db).await.expect("begin");
+    let txn = transaction::begin_write(db).await.expect("begin");
     match db.get_database_backend() {
         DatabaseBackend::Postgres => {
             txn.execute_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

@@ -2,7 +2,7 @@
 //! [`AccountFlows::confirm_password_reset`].
 
 use aster_forge_db::DbError;
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 
 use super::deliver::{eligible, fresh_key};
 use super::error::FlowError;
@@ -43,9 +43,9 @@ pub enum PasswordReset {
     /// The new password is longer than the verifier's password limit: nothing was checked or
     /// written.
     PasswordTooLong,
-    /// "Link not valid": unknown, used, expired or superseded; or the account is disabled,
-    /// awaiting a claim, has another address now, is past its registration window, the product
-    /// does not admit it, or password sign-in is off. One answer for all.
+    /// "Link not valid": unknown, used, expired or superseded; or the account is disabled, has
+    /// another address now, is past its registration window, the product does not admit it, or
+    /// password sign-in is off. One answer for all.
     LinkNotValid,
 }
 
@@ -159,8 +159,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// gives access, because it replaces the credential.
     ///
     /// 1. A malformed, unknown, used or expired link, or one the account no longer takes
-    ///    (disabled, awaiting a claim, another address, past its registration window, password
-    ///    sign-in off), is refused before any hash: [`PasswordReset::LinkNotValid`].
+    ///    (disabled, another address, past its registration window, password sign-in off), is
+    ///    refused before any hash: [`PasswordReset::LinkNotValid`].
     /// 2. The new password is hashed once, outside the lock, with the verifier's runtime. The
     ///    product checks its own password rules first.
     /// 3. In one transaction under the account's lock, within the policy's
@@ -204,7 +204,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(PasswordReset::PasswordTooLong);
         };
         let retry = inner.policy().delivery_retry();
-        let steps = with_transaction_retry(
+        let steps = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
             |Attempt { txn, .. }| Box::pin(inner.reset_in(txn, &found, new.hash(), context)),

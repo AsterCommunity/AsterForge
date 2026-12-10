@@ -761,7 +761,7 @@ pub(super) async fn csv_export_includes_a_lower_id_committed_late(backend: Backe
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let writer = second_connection(&database).await;
-    let late = transaction::begin(&writer).await.expect("begin");
+    let late = transaction::begin_write(&writer).await.expect("begin");
     let low = store
         .at(at(1, 0))
         .create_in(&late, request("late"))
