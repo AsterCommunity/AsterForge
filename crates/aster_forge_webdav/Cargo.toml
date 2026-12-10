@@ -69,7 +69,6 @@ name = "testing"
 path = "tests/testing.rs"
 required-features = ["test-support"]
 
-
 # Peak heap, wall time and port calls of the request paths Forge runs (`cargo bench --bench
 # resources`): a counting allocator in the bench binary, never in the library.
 [[bench]]
